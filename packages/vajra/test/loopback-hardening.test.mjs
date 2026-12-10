@@ -133,3 +133,53 @@ test('a port 0 or out-of-range entry is never a named loopback port', async t =>
     assert.doesNotMatch(await connectThrough(socketPath, target), /^HTTP\/1\.1 200/, target)
   }
 })
+
+// ---- the inbound-socket directory, through the real shell
+
+import { spawnSync } from 'node:child_process'
+import { realpathSync } from 'node:fs'
+const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
+const view = probeBubblewrap()
+const skip = view.works ? false : `bubblewrap cannot build the view here: ${view.detail}`
+
+test('the confined program cannot create, replace, link or remove anything in the inbound directory of a published port', { skip }, t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-inb-')))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const project = join(root, 'project')
+  const home = join(root, 'home')
+  mkdirSync(project)
+  mkdirSync(home)
+  const port = 47381
+  writeFileSync(join(project, 'probe.py'), `
+import os, socket
+d = '/tmp/.vajra-inbound'
+sock = d + '/in-${port}.sock'
+def attempt(name, fn):
+    try:
+        fn(); print(name + ':ALLOWED')
+    except Exception as e:
+        print(name + ':denied')
+attempt('create', lambda: open(d + '/evil', 'w').close())
+attempt('bind', lambda: socket.socket(socket.AF_UNIX).bind(d + '/new.sock'))
+attempt('symlink', lambda: os.symlink('/etc/passwd', d + '/sl'))
+attempt('hardlink', lambda: os.link(sock, d + '/hl'))
+attempt('rename', lambda: os.rename(sock, d + '/moved'))
+attempt('unlink', lambda: os.unlink(sock))
+attempt('mkdir', lambda: os.mkdir(d + '/sub'))
+attempt('list', lambda: os.listdir(d))
+attempt('write-egress', lambda: open('/tmp/.vajra-egress/x', 'w').close())
+attempt('unlink-egress', lambda: os.unlink('/tmp/.vajra-egress/egress.sock'))
+c = socket.socket(socket.AF_UNIX); c.settimeout(3)
+try:
+    c.connect(sock); print('connect-own-listener:ok')
+except Exception as e:
+    print('connect-own-listener:failed')
+`)
+  const env = { ...process.env, HOME: home, XDG_STATE_HOME: join(root, 'state'), XDG_RUNTIME_DIR: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' }
+  delete env.DISPLAY; delete env.WAYLAND_DISPLAY; delete env.XAUTHORITY
+  const result = spawnSync('node', [join(dist, 'cli', 'index.js'), 'run', '--no-browser', '--headless', '--publish', String(port), '--agent', 'none', '--', 'python3', 'probe.py'], { cwd: project, env, encoding: 'utf-8', timeout: 60_000 })
+  assert.equal(result.status, 0, result.stderr)
+  for (const name of ['create', 'bind', 'symlink', 'hardlink', 'rename', 'unlink', 'mkdir', 'list', 'write-egress', 'unlink-egress']) assert.match(result.stdout, new RegExp(`^${name}:denied$`, 'm'), `${name} must be denied`)
+  assert.doesNotMatch(result.stdout, /:ALLOWED/)
+  assert.match(result.stdout, /connect-own-listener:ok/, 'the program can still talk to its own published listener')
+})

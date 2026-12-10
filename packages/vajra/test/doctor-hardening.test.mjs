@@ -81,3 +81,36 @@ test('what a --version prints cannot move the cursor, forge a line or reorder th
   assert.doesNotMatch(clean, new RegExp('[\\u0000-\\u001f\\u007f-\\u009f\\u061c\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u2069\\ufeff]'))
   assert.match(clean, /^claude 1\.0/)
 })
+
+test('a restricted probe run that ignores SIGTERM is killed at its deadline and reported, not waited for', async t => {
+  const fx = fixture(t)
+  const stuck = join(fx.root, 'stuck.mjs')
+  writeFileSync(stuck, "process.on('SIGTERM', () => {})\nsetTimeout(() => {}, 20000)\n")
+  const { probeRestrictedNetwork } = await import(pathToFileURL(join(dist, 'cli', 'doctor-checks.js')).href)
+  const start = Date.now()
+  const row = await probeRestrictedNetwork({
+    env: { PATH: '/usr/bin:/bin', HOME: fx.home },
+    bwrapPath: '/bin/true',
+    netns: { works: true, detail: 'works', reason: null },
+    startProxySession: async () => ({ close: async () => {} }),
+    indexJs: stuck,
+    tmpRoot: fx.root,
+    timeoutMs: 500,
+  })
+  assert.ok(Date.now() - start < 6000, `doctor waited ${Date.now() - start} ms`)
+  assert.equal(row.status, 'problem')
+  assert.match(row.detail, /did not finish within/)
+})
+
+test('the restricted probe runs only inside its own throwaway tree and leaves nothing behind', async t => {
+  const fx = fixture(t)
+  const script = join(fx.root, 'ok.mjs')
+  writeFileSync(script, "import { writeFileSync } from 'node:fs'\nwriteFileSync(process.env.HOME + '/touched', 'x')\nwriteFileSync(process.cwd() + '/touched', 'x')\n")
+  const { probeRestrictedNetwork } = await import(pathToFileURL(join(dist, 'cli', 'doctor-checks.js')).href)
+  const parent = join(fx.root, 'tmp')
+  mkdirSync(parent)
+  const row = await probeRestrictedNetwork({ env: { PATH: '/usr/bin:/bin', HOME: fx.home, DISPLAY: ':0', WAYLAND_DISPLAY: 'w', XAUTHORITY: '/x' }, bwrapPath: '/bin/true', netns: { works: true, detail: 'works', reason: null }, startProxySession: async () => ({ close: async () => {} }), indexJs: script, tmpRoot: parent })
+  assert.equal(row.status, 'ok')
+  assert.equal(existsSync(join(fx.home, 'touched')), false, 'the real HOME is not the probe\'s HOME')
+  assert.deepEqual((await import('node:fs')).readdirSync(parent), [], 'the throwaway tree is removed')
+})

@@ -753,6 +753,9 @@ export async function probeRestrictedNetwork(options: RestrictedProbeOptions = {
         cwd: proj,
         env: runEnvironment,
         timeout: limit,
+        // SIGKILL: a run that does not leave when asked must not keep doctor waiting. bubblewrap's --die-with-parent takes the
+        // sandbox with it, and the proxy's runtime directory is under the throwaway TMPDIR removed below.
+        killSignal: 'SIGKILL',
         maxBuffer: 1024 * 1024,
         encoding: 'utf-8',
         input: '',
