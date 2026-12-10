@@ -44,6 +44,11 @@ export interface GuardOptions {
   grantPolicy?: import('./policy.js').GuardPolicy
   /** The private temporary directory mounted by the outer view. */
   tmpDir?: string
+  /**
+   * Called after Landlock and seccomp are applied and before the command is spawned.
+   * Restricted networking uses it to print the banner only when every layer is real.
+   */
+  onSandboxApplied?: () => void
 }
 
 function probe(path: string): PathProbe | null {
@@ -220,6 +225,7 @@ export async function runGuarded(options: GuardOptions): Promise<number> {
     for (const warning of applied.warnings) write(`vajra: warning: ${warning}`)
     // After Landlock, so the filter closes what Landlock leaves open: ptrace, io_uring, new namespaces.
     applySeccomp()
+    options.onSandboxApplied?.()
 
     return await new Promise<number>(done => {
       const child = spawn(executable, command.slice(1), {

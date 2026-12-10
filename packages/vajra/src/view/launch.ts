@@ -1,7 +1,16 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, lstatSync, readlinkSync, realpathSync } from 'node:fs'
+import { dirname } from 'node:path'
 import { findExecutable } from '../guard/launch.js'
 import type { ViewPlan } from './plan.js'
+
+/**
+ * Where the egress proxy socket appears inside a restricted shell. The host runtime
+ * directory contains only that one socket and is mounted read-only here; no other host
+ * path is added by restricted mode.
+ */
+export const SANDBOX_EGRESS_DIR = '/tmp/.vajra-egress'
+export const SANDBOX_EGRESS_SOCKET = `${SANDBOX_EGRESS_DIR}/egress.sock`
 
 export interface BubblewrapStatus {
   /** Where bubblewrap is, or null when it is not installed. */
@@ -29,16 +38,49 @@ export function probeBubblewrap(pathValue: string = process.env.PATH ?? ''): Bub
   return { path, works: false, detail: `bubblewrap at ${path} cannot build the view: ${reason}`, reason }
 }
 
+export interface NetworkNamespaceStatus {
+  works: boolean
+  /** What to tell the person: a working note or the reason it cannot. */
+  detail: string
+  reason: string | null
+}
+
+/**
+ * A restricted shell needs its own network namespace with only namespace-local loopback.
+ * A bubblewrap that can build the file view can still be unable to unshare the network
+ * here, so this is checked separately before restricted mode is offered.
+ */
+export function probeNetworkNamespace(bwrapPath: string): NetworkNamespaceStatus {
+  const tried = spawnSync(bwrapPath, ['--ro-bind', '/', '/', '--unshare-net', '--dev', '/dev', '--proc', '/proc', 'true'], { encoding: 'utf-8', timeout: 10_000 })
+  if (tried.status === 0) return { works: true, detail: 'works: bubblewrap can create a private network namespace', reason: null }
+  const reason = (tried.stderr || tried.error?.message || `exit status ${tried.status}`).trim()
+  return { works: false, detail: `cannot create a network namespace: ${reason}`, reason }
+}
+
+/** Stop restricted mode before a shell exists when the namespace cannot be made. */
+export function requireNetworkNamespace(bwrapPath: string, probe: (path: string) => NetworkNamespaceStatus = probeNetworkNamespace): void {
+  const status = probe(bwrapPath)
+  if (!status.works) {
+    throw new Error(`${status.detail}\nRestricted networking needs a private network namespace. Run \`vajra doctor\` to see what this machine is missing.`)
+  }
+}
+
 /**
  * The bubblewrap command line for a shell on a project.
  *
  * There is no base mount of the whole machine. Only the allowlisted paths are bound in, so every
  * other host path, including the rest of the home directory and host sockets, simply does not exist.
  * The private /dev, /proc and /tmp and the project's own view are laid over the allowlist. The
- * network is shared on purpose; Vajra does not restrict it.
+ * network is shared unless `network` is given, in which case the shell gets a private namespace
+ * whose only way out is the one bind-mounted egress proxy socket.
  */
-export function bubblewrapArgs(options: { projectRoot: string; view: ViewPlan; command: string[]; binds?: readonly string[]; readOnlyMounts?: readonly { source: string; dest: string }[]; readOnlyGrants?: readonly string[]; readWriteGrants?: readonly { source: string; dest: string }[]; viewAliases?: readonly { path: string; target: string }[]; home?: { source: string; dest: string } }): string[] {
-  const { projectRoot, view, command, binds = [], readOnlyMounts = [], readOnlyGrants = [], readWriteGrants = [], viewAliases = [], home } = options
+export function bubblewrapArgs(options: { projectRoot: string; view: ViewPlan; command: string[]; binds?: readonly string[]; readOnlyMounts?: readonly { source: string; dest: string }[]; readOnlyGrants?: readonly string[]; readWriteGrants?: readonly { source: string; dest: string }[]; viewAliases?: readonly { path: string; target: string }[]; home?: { source: string; dest: string }; network?: { socketPath: string; sandboxSocketPath: string } }): string[] {
+  const { projectRoot, view, command, binds = [], readOnlyMounts = [], readOnlyGrants = [], readWriteGrants = [], viewAliases = [], home, network } = options
+  if (network && (network.socketPath.split('/').at(-1) !== network.sandboxSocketPath.split('/').at(-1))) {
+    throw new Error('the egress proxy socket must keep its file name inside the view')
+  }
+  const socketSource = network ? dirname(network.socketPath) : ''
+  const socketDestination = network ? dirname(network.sandboxSocketPath) : ''
   const underTmp = projectRoot === '/tmp' || projectRoot.startsWith('/tmp/')
   const systemArgs: string[] = []
   for (const path of ['/usr', '/etc']) {
@@ -64,12 +106,17 @@ export function bubblewrapArgs(options: { projectRoot: string; view: ViewPlan; c
   return [
     '--die-with-parent',
     '--unshare-pid', '--unshare-ipc', '--unshare-uts',
+    ...(network ? ['--unshare-net'] : []),
     ...systemArgs,
     '--dev', '/dev',
     '--proc', '/proc',
     '--tmpfs', '/tmp',
     // The private /tmp would cover a project that lives in /tmp, so it is bound back before the view is laid on it.
     ...(underTmp ? ['--ro-bind', projectRoot, projectRoot] : []),
+    // Restricted mode's only host path beyond the ordinary allowlist: the directory holding the
+    // egress proxy socket, mounted read-only at a fixed name. The relay inside the new network
+    // namespace forwards loopback TCP here; nothing else is reachable from that namespace.
+    ...(network ? ['--dir', socketDestination, '--ro-bind', socketSource, socketDestination] : []),
     // Places outside the project that the shell may write, such as an agent's own state. Landlock grants the same
     // paths, but a read-only mount refuses first, so each has to be mounted read-write here as well.
     ...binds.flatMap(path => ['--bind', path, path]),

@@ -69,7 +69,9 @@ function collectView(project, home) {
       else if (flag === '--tmpfs' || flag === '--dir' || flag === '--dev' || flag === '--proc') mounts.add(launch.args[index + 1])
       else if (flag === '--symlink') mounts.add(launch.args[index + 2])
     }
-    const policy = JSON.parse(launch.args.at(-1))
+    const policy = JSON.parse(launch.args.find(arg => {
+      try { return Array.isArray(JSON.parse(arg).readExecute) } catch { return false }
+    }))
     for (const alias of policy.viewAliases ?? []) mounts.add(alias.path)
   } finally {
     launch.cleanup()
@@ -305,7 +307,9 @@ test('the view mounts every path the inner guard is given, and nothing outside t
   }
   t.after(() => launch.cleanup())
   const args = launch.args
-  const policy = JSON.parse(args.at(-1))
+  const policy = JSON.parse(args.find(arg => {
+    try { return Array.isArray(JSON.parse(arg).readExecute) } catch { return false }
+  }))
   const binds = new Map()
   const mounts = new Set()
   for (let index = 0; index < args.length; index++) {

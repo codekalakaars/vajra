@@ -3,15 +3,17 @@
 // bubblewrap builds the view, shell-inner applies Landlock and seccomp, and the command starts inside
 // all three. The guard-only helper (`run-guarded.mjs`) is not enough for a workflow test, because the
 // view is what makes a path read-only before Landlock is asked.
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const dist = join(import.meta.dirname, '..', '..', 'dist')
 const { prepareLaunch } = await import(pathToFileURL(join(dist, 'cli', 'session-launch.js')).href)
 const { auditGitState, formatGitAudit } = await import(pathToFileURL(join(dist, 'session', 'git-audit.js')).href)
+const { loadProjectPolicy } = await import(pathToFileURL(join(dist, 'guard', 'project-policy.js')).href)
+const { startNetworkSession } = await import(pathToFileURL(join(dist, 'network', 'session.js')).href)
 
 /**
  * Run `sh -c command` in `projectRoot` through bubblewrap, Landlock and seccomp.
@@ -49,6 +51,73 @@ export function runInView(projectRoot, command, bwrapPath = 'bwrap', options = {
     else process.env.GIT_CONFIG_GLOBAL = previous.GIT_CONFIG_GLOBAL
     if (previous.GIT_CONFIG_SYSTEM === undefined) delete process.env.GIT_CONFIG_SYSTEM
     else process.env.GIT_CONFIG_SYSTEM = previous.GIT_CONFIG_SYSTEM
+    launch?.cleanup()
+    if (temporary) rmSync(home, { recursive: true, force: true })
+  }
+}
+
+/**
+ * The same full-stack run as `runInView`, but asynchronous, and it starts the restricted
+ * network session the way `vajra` does. `resolver` and `connector` are injected into the
+ * host proxy, so a test can send an allowed name to a local echo server without DNS or
+ * the Internet. Open mode still works through this helper too.
+ *
+ * Returns the proxy's denial lines and the socket path so a test can check both the
+ * developer-facing report and that teardown removed the socket and its directory.
+ */
+export async function runInViewAsync(projectRoot, command, bwrapPath = 'bwrap', options = {}) {
+  const temporary = options.home === undefined
+  const home = options.home ?? mkdtempSync(join(tmpdir(), 'vajra-home-'))
+  const previous = { HOME: process.env.HOME, GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL, GIT_CONFIG_SYSTEM: process.env.GIT_CONFIG_SYSTEM }
+  const networkLog = []
+  let session = null
+  let launch = null
+  process.env.HOME = home
+  process.env.GIT_CONFIG_GLOBAL = options.gitConfigGlobal ?? '/dev/null'
+  process.env.GIT_CONFIG_SYSTEM = '/dev/null'
+  try {
+    const policy = loadProjectPolicy(projectRoot)
+    if (policy.network.mode === 'restricted') {
+      session = await startNetworkSession({
+        allow: policy.network.effective,
+        ...(options.resolver ? { resolver: options.resolver } : {}),
+        ...(options.connector ? { connector: options.connector } : {}),
+        ...(options.startProxy ? { startProxy: options.startProxy } : {}),
+        write: options.networkWrite ?? (line => networkLog.push(line)),
+      })
+    }
+    launch = prepareLaunch(projectRoot, bwrapPath, null, session === null ? {} : { network: session })
+    launch.env.GIT_CONFIG_GLOBAL = process.env.GIT_CONFIG_GLOBAL
+    launch.env.GIT_CONFIG_SYSTEM = process.env.GIT_CONFIG_SYSTEM
+    launch.env.VAJRA_TEST_COMMAND = command
+    const result = await new Promise(resolve => {
+      const child = spawn(launch.command, launch.args, { env: launch.env })
+      let stdout = ''
+      let stderr = ''
+      child.stdout.on('data', chunk => { stdout += chunk })
+      child.stderr.on('data', chunk => { stderr += chunk })
+      child.once('error', error => resolve({ status: 1, stdout, stderr: `${stderr}${error.message}` }))
+      child.once('exit', (code, signal) => resolve({ status: code ?? (signal ? 128 : 1), stdout, stderr }))
+    })
+    const endAudit = launch.gitAudit ? formatGitAudit(auditGitState(projectRoot, launch.gitAudit)).join('') : ''
+    const startup = options.printLaunchMessages ? launch.messages.join('') : ''
+    return {
+      status: result.status,
+      stdout: result.stdout,
+      stderr: `${startup}${result.stderr}${endAudit}`,
+      denials: session === null ? [] : [...session.denials],
+      networkLog,
+      socketPath: session?.socketPath ?? null,
+      runtimeDirectory: session === null ? null : dirname(session.socketPath),
+    }
+  } finally {
+    if (previous.HOME === undefined) delete process.env.HOME
+    else process.env.HOME = previous.HOME
+    if (previous.GIT_CONFIG_GLOBAL === undefined) delete process.env.GIT_CONFIG_GLOBAL
+    else process.env.GIT_CONFIG_GLOBAL = previous.GIT_CONFIG_GLOBAL
+    if (previous.GIT_CONFIG_SYSTEM === undefined) delete process.env.GIT_CONFIG_SYSTEM
+    else process.env.GIT_CONFIG_SYSTEM = previous.GIT_CONFIG_SYSTEM
+    if (session !== null) await session.close()
     launch?.cleanup()
     if (temporary) rmSync(home, { recursive: true, force: true })
   }

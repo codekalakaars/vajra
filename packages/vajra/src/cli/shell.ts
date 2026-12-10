@@ -1,11 +1,13 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { existsSync, realpathSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
+import { loadProjectPolicy } from '../guard/project-policy.js'
+import { NetworkSessionManager } from '../network/session.js'
 import { policyText } from '../panel/rights.js'
 import { startPanel } from '../panel/server.js'
 import { findAgent, resumeCommand, type RunningAgent } from '../session/resume.js'
 import { auditGitState, formatGitAudit } from '../session/git-audit.js'
-import { probeBubblewrap } from '../view/launch.js'
+import { probeBubblewrap, requireNetworkNamespace } from '../view/launch.js'
 import { prepareLaunch } from './session-launch.js'
 
 /**
@@ -56,40 +58,64 @@ function resetTerminal(): void {
   spawnSync('sh', ['-c', "trap '' TTOU TTIN; exec stty sane"], { stdio: 'inherit' })
 }
 
-function startSession(projectRoot: string, bwrap: string, resume: string[] | null): Session {
+function startSession(projectRoot: string, bwrap: string, resume: string[] | null, network: NetworkSessionManager): Promise<Session> {
   const applied = policyText(projectRoot)
-  const launch = prepareLaunch(projectRoot, bwrap, resume)
-  for (const line of launch.messages) process.stderr.write(line)
+  const policy = loadProjectPolicy(projectRoot)
+  return (async (): Promise<Session> => {
+    try {
+      // Fail closed before anything starts: a restricted policy without a working
+      // namespace or proxy must refuse, never fall back to the shared network.
+      if (policy.network.mode === 'restricted') {
+        requireNetworkNamespace(bwrap)
+        await network.restart({ allow: policy.network.effective, write: line => process.stderr.write(line) })
+      } else {
+        await network.close()
+      }
+      const launch = prepareLaunch(projectRoot, bwrap, resume, network.current === null ? {} : { network: network.current })
+      for (const line of launch.messages) process.stderr.write(line)
 
-  const shell: ChildProcess = spawn(launch.command, launch.args, { stdio: 'inherit', env: launch.env })
-  let restarting = false
-  let agent: RunningAgent | null = null
+      const shell: ChildProcess = spawn(launch.command, launch.args, { stdio: 'inherit', env: launch.env })
+      let restarting = false
+      let agent: RunningAgent | null = null
 
-  const finished = new Promise<Ended>((resolve, reject) => {
-    shell.once('error', reject)
-    shell.once('exit', (code, signal) => {
-      launch.cleanup()
-      const audit = launch.gitAudit ? auditGitState(projectRoot, launch.gitAudit) : []
-      for (const line of formatGitAudit(audit)) process.stderr.write(line)
-      const securityFailure = audit.some(finding => finding.kind === 'security-failure')
-      resolve({ restart: restarting, resume: agent ? resumeCommand(agent.name) : null, code: securityFailure ? 125 : code ?? (signal ? 128 : 1) })
-    })
-  })
+      const finished = new Promise<Ended>((resolve, reject) => {
+        const stop = async (): Promise<void> => {
+          launch.cleanup()
+          await network.close()
+        }
+        shell.once('error', error => { void stop().then(() => reject(error)) })
+        shell.once('exit', (code, signal) => {
+          void (async () => {
+            await stop()
+            const audit = launch.gitAudit ? auditGitState(projectRoot, launch.gitAudit) : []
+            for (const line of formatGitAudit(audit)) process.stderr.write(line)
+            const securityFailure = audit.some(finding => finding.kind === 'security-failure')
+            resolve({ restart: restarting, resume: agent ? resumeCommand(agent.name) : null, code: securityFailure ? 125 : code ?? (signal ? 128 : 1) })
+          })()
+        })
+      })
 
-  const requestRestart = async (): Promise<void> => {
-    if (restarting || shell.pid === undefined) return
-    restarting = true
-    agent = findAgent(shell.pid)
-    // Ask the agent first, so it can finish writing its session before everything is stopped.
-    if (agent) {
-      process.kill(agent.pid, 'SIGTERM')
-      await waitGone(agent.pid, 4000)
+      const requestRestart = async (): Promise<void> => {
+        if (restarting || shell.pid === undefined) return
+        restarting = true
+        agent = findAgent(shell.pid)
+        // Ask the agent first, so it can finish writing its session before everything is stopped.
+        if (agent) {
+          process.kill(agent.pid, 'SIGTERM')
+          await waitGone(agent.pid, 4000)
+        }
+        shell.kill('SIGTERM')
+        if (!(await waitGone(shell.pid, 3000))) shell.kill('SIGKILL')
+      }
+
+      return { pid: shell.pid ?? 0, applied, finished, requestRestart }
+    } catch (error) {
+      // A setup refusal leaves no helper behind, even when the failure was after the
+      // proxy started but before the shell did.
+      await network.close()
+      throw error
     }
-    shell.kill('SIGTERM')
-    if (!(await waitGone(shell.pid, 3000))) shell.kill('SIGKILL')
-  }
-
-  return { pid: shell.pid ?? 0, applied, finished, requestRestart }
+  })()
 }
 
 /** Ask the desktop to open a page. False when there is no way to, so the address is printed instead. */
@@ -114,6 +140,9 @@ export async function runProtectedShell(options: { browser?: boolean } = {}): Pr
   }
 
   let current: Session | undefined
+  const network = new NetworkSessionManager()
+  // Whatever ends this process, the socket and private directory do not survive it.
+  process.once('exit', () => network.closeSync())
   const panel = await startPanel({
     projectRoot,
     appliedPolicy: () => current?.applied ?? '',
@@ -137,7 +166,7 @@ export async function runProtectedShell(options: { browser?: boolean } = {}): Pr
 
     let resume: string[] | null = null
     for (;;) {
-      current = startSession(projectRoot, bubblewrap.path, resume)
+      current = await startSession(projectRoot, bubblewrap.path, resume, network)
       const ended = await current.finished
       if (!ended.restart) {
         process.exitCode = ended.code
@@ -149,6 +178,7 @@ export async function runProtectedShell(options: { browser?: boolean } = {}): Pr
     }
   } finally {
     process.removeListener('SIGINT', ignoreInterrupt)
+    await network.close()
     await panel.close()
   }
 }

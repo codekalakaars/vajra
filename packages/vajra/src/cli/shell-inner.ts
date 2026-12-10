@@ -3,6 +3,7 @@ import '@codekalakaars/vajra-sandbox/platform-guard'
 import { basename } from 'node:path'
 import { runGuarded } from '../guard/launch.js'
 import type { GuardPolicy } from '../guard/policy.js'
+import { startRelay, type Relay } from '../network/relay.js'
 import { cacheEnvironment } from '../session/caches.js'
 import { SHIM_DIR } from '../session/notice.js'
 import { startWith } from '../session/resume.js'
@@ -15,9 +16,44 @@ const resumeWith: unknown = JSON.parse(process.argv[4] ?? '[]')
 const cacheDir = process.argv[5] || undefined
 const tmpDir = process.argv[6] || undefined
 const grantPolicy: GuardPolicy | undefined = process.argv[7] ? JSON.parse(process.argv[7]) as GuardPolicy : undefined
+// Restricted mode passes the in-view egress socket and the effective allow list. An
+// empty path is open mode, which keeps exactly the old launch.
+const networkSocket = process.argv[8] || ''
+const rawNetworkAllow: unknown = JSON.parse(process.argv[9] ?? '[]')
+const networkAllow = Array.isArray(rawNetworkAllow) ? rawNetworkAllow.filter((entry): entry is string => typeof entry === 'string') : []
 if (!projectDir) {
   process.stderr.write('vajra: the view was started without a project\n')
   process.exit(2)
+}
+
+// The relay must listen before Landlock and seccomp are applied: after the guard, the
+// shell needs a socket it can reach, and the relay's listen/accept/connect are the one
+// network path kept open. If it cannot bind, there is no restricted shell to start.
+let relay: Relay | null = null
+let networkEnv: NodeJS.ProcessEnv = {}
+if (networkSocket !== '') {
+  try {
+    relay = await startRelay({ socketPath: networkSocket })
+  } catch (error) {
+    process.stderr.write(`vajra: restricted networking could not start the relay: ${error instanceof Error ? error.message : String(error)}\n`)
+    process.exit(125)
+  }
+  const proxy = `http://127.0.0.1:${relay.port}`
+  networkEnv = {
+    HTTPS_PROXY: proxy, https_proxy: proxy,
+    HTTP_PROXY: proxy, http_proxy: proxy,
+    ALL_PROXY: proxy, all_proxy: proxy,
+    NO_PROXY: '127.0.0.1,localhost,::1', no_proxy: '127.0.0.1,localhost,::1',
+    // Node 24's built-in fetch does not read the proxy variables without this.
+    NODE_USE_ENV_PROXY: '1',
+  }
+}
+// Printed only once the proxy and relay are up and the guard has been applied, and
+// before the shell command starts. A setup failure exits before this runs.
+const networkBanner = (): void => {
+  process.stderr.write(networkAllow.length === 0
+    ? 'vajra: network: restricted: no hosts allowed\n'
+    : `vajra: network: restricted to ${networkAllow.join(', ')}\n`)
 }
 
 // The person's own startup files are in their home directory, which stays closed to the shell, so
@@ -37,18 +73,27 @@ if (resume.length > 0 && resumed === null) process.stderr.write(`vajra: ${basena
 // sets VAJRA_TEST_COMMAND, and it is removed from the environment below so the command cannot see it.
 const { VAJRA_TEST_COMMAND: testCommand, ...env } = process.env
 
-process.exitCode = await runGuarded({
-  projectDir,
-  command: testCommand === undefined ? [shell, ...(resumed ?? flags)] : ['sh', '-c', testCommand],
-  allowRead: [],
-  allowWrite: cacheDir ? [cacheDir] : [],
-  hiddenByView: Array.isArray(hiddenByView) ? hiddenByView.filter((path): path is string => typeof path === 'string') : [],
-  explainPolicyFile: false,
-  launcherDirs: [SHIM_DIR],
-  grantPolicy,
-  tmpDir,
-  dryRun: false,
-  quiet: true,
-  env: { ...env, ...(cacheDir ? cacheEnvironment(cacheDir) : {}), PS1: 'vajra:\\w\\$ ' },
-  write: line => process.stderr.write(`${line}\n`),
-})
+process.exitCode = await (async (): Promise<number> => {
+  try {
+    return await runGuarded({
+      projectDir,
+      command: testCommand === undefined ? [shell, ...(resumed ?? flags)] : ['sh', '-c', testCommand],
+      allowRead: [],
+      allowWrite: cacheDir ? [cacheDir] : [],
+      hiddenByView: Array.isArray(hiddenByView) ? hiddenByView.filter((path): path is string => typeof path === 'string') : [],
+      explainPolicyFile: false,
+      launcherDirs: [SHIM_DIR],
+      grantPolicy,
+      tmpDir,
+      dryRun: false,
+      quiet: true,
+      env: { ...env, ...networkEnv, ...(cacheDir ? cacheEnvironment(cacheDir) : {}), PS1: 'vajra:\\w\\$ ' },
+      write: line => process.stderr.write(`${line}\n`),
+      ...(relay === null ? {} : { onSandboxApplied: networkBanner }),
+    })
+  } finally {
+    // The relay belongs to this process; closing it here releases the loopback port as
+    // soon as the confined shell ends, including on an error path inside the guard.
+    if (relay !== null) await relay.close()
+  }
+})()

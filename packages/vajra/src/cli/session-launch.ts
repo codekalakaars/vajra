@@ -7,7 +7,8 @@ import { loadProjectPolicy } from '../guard/project-policy.js'
 import { ensureProjectCache, projectCacheDir } from '../session/caches.js'
 import { auditGitStateAgainstPrevious, formatGitAudit, readGitAuditSnapshot, snapshotGitState, writeGitAuditSnapshot, type GitAuditSnapshot } from '../session/git-audit.js'
 import { SHIM_DIR, writeNotice } from '../session/notice.js'
-import { bubblewrapArgs } from '../view/launch.js'
+import type { NetworkSession } from '../network/session.js'
+import { bubblewrapArgs, SANDBOX_EGRESS_SOCKET } from '../view/launch.js'
 import { planView, type ViewPlan } from '../view/plan.js'
 
 /**
@@ -32,9 +33,24 @@ export interface SessionLaunch {
   gitAudit: GitAuditSnapshot | null
 }
 
-export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: string[] | null): SessionLaunch {
+export interface SessionLaunchOptions {
+  /**
+   * A restricted-network session that the caller has already started. Open mode leaves
+   * this out, and is synchronous exactly as before.
+   */
+  network?: NetworkSession
+}
+
+export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: string[] | null, options: SessionLaunchOptions = {}): SessionLaunch {
   // A policy the view cannot express exactly is refused here, before anything starts.
   const policy = loadProjectPolicy(projectRoot)
+  const restricted = policy.network.mode === 'restricted'
+  if (restricted && options.network === undefined) {
+    throw new Error('vajra: restricted networking needs a started egress session; refusing to open a shell without one')
+  }
+  if (!restricted && options.network !== undefined) {
+    throw new Error('vajra: an egress session was given for a project whose network mode is open; refusing to mix the two')
+  }
   const view = planView(projectRoot, policy.config, policy.create, undefined, policy.git)
 
   // Resolve HOME once. The view stages a real directory at this path; a symlinked HOME would
@@ -73,7 +89,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   const runtimePackages = [runtimeDir, join(vajraPackage, 'package.json'), sandboxPackage, nativePackage, join(vajraPackage, 'node_modules'), join(sandboxPackage, 'node_modules'), dirname(nodeBinary)]
   const grantPolicy = buildShellGuardPolicy(projectRoot, cacheDir, tmpDir, shellEnv, [SHIM_DIR], runtimePackages)
   const grants = existingShellGrantPaths(grantPolicy, home, tmpDir)
-  const inner = [nodeBinary, join(dirname(fileURLToPath(import.meta.url)), 'shell-inner.js'), projectRoot, JSON.stringify(view.hidden), JSON.stringify(resume ?? []), cacheDir, tmpDir, JSON.stringify(grantPolicy)]
+  const inner = [nodeBinary, join(dirname(fileURLToPath(import.meta.url)), 'shell-inner.js'), projectRoot, JSON.stringify(view.hidden), JSON.stringify(resume ?? []), cacheDir, tmpDir, JSON.stringify(grantPolicy), restricted ? SANDBOX_EGRESS_SOCKET : '', JSON.stringify(restricted ? [...(options.network?.allow ?? [])] : [])]
   // A shell gets every agent's profile, so the directories each keeps its login and history in are writable too.
   // Only those that exist, as in the guard: a path that is not there cannot be mounted.
   const messages = [`vajra: shell on ${projectRoot}\n`]
@@ -91,7 +107,10 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   messages.push(`vajra: tool caches for this project: ${cacheDir}\n`)
   messages.push(...auditMessages)
   if (resume) messages.push(`vajra: resuming ${resume[0]}\n`)
-  messages.push('vajra: the network is not restricted. Type exit to leave.\n')
+  // The restricted banner is printed by shell-inner after the relay is listening and the
+  // guard has been applied, so a failed setup never looks like a restricted shell.
+  if (restricted) messages.push('vajra: Type exit to leave.\n')
+  else messages.push('vajra: network: NOT restricted\n', 'vajra: Type exit to leave.\n')
 
   // The notice to the agent, and the launchers that hand it over. Made for each session, so it names the rules this shell has.
   writeNotice(shims, { writable: view.writable, creatable: view.creatable, hidden: view.hidden, gitCommit: policy.git === 'commit', nestedGitScan: view.gitScanDirectories > 0 })
@@ -121,7 +140,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
 
   return {
     command: bwrapPath,
-    args: bubblewrapArgs({ projectRoot, view, command: inner, readOnlyGrants: grants.readOnly.filter(path => path !== SHIM_DIR), readWriteGrants, viewAliases: symlinkAliases, home: { source: homeStage, dest: home }, readOnlyMounts }),
+    args: bubblewrapArgs({ projectRoot, view, command: inner, readOnlyGrants: grants.readOnly.filter(path => path !== SHIM_DIR), readWriteGrants, viewAliases: symlinkAliases, home: { source: homeStage, dest: home }, readOnlyMounts, ...(restricted ? { network: { socketPath: (options.network as NetworkSession).socketPath, sandboxSocketPath: SANDBOX_EGRESS_SOCKET } } : {}) }),
     env: shellEnv,
     view,
     gitAudit,
