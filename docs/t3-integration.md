@@ -402,7 +402,7 @@ shells, MCP servers and pty daemon. None of these is spawned by T3 directly.
 | Path / endpoint | Needed by | In view today? |
 |-----------------|-----------|----------------|
 | Thread worktree (the project) | all | yes — it *is* the project for Claude; no for Codex/OpenCode (wrong project, see above) |
-| `<main repo>/.git/worktrees/<name>` + common dir (linked-worktree git metadata) | all (any `git` use) | **no** — outside the project (measured failure) |
+| `<main repo>/.git/worktrees/<name>` + common dir (linked-worktree git metadata) | all (any `git` use) | yes, read-only (validated pointer; named pieces only) |
 | `~/.t3/userdata/attachments` | Claude (`--add-dir`) | **no** |
 | `http://127.0.0.1:<port>/mcp` (T3 MCP endpoint) | all | host loopback: yes in open mode, no in restricted mode |
 | `http://127.0.0.1:<opencode port>` | OpenCode server | yes in open mode; unreachable in restricted mode (server in private netns) |
@@ -530,7 +530,7 @@ properly.**
 Verified against the code at `652a3e5`, plus measured behaviour. In priority
 order:
 
-1. **Git in a linked worktree (blocking, measured).** In this worktree,
+1. **Git in a linked worktree (blocking, measured) — read-only done, commit mode remaining.** Read-only git in a linked worktree now works: the pointer file is validated at startup and the common directory's named pieces plus this worktree's own admin directory are bound read-only at their real host paths, with the same list granted to Landlock; see [git-access.md](git-access.md) “Linked worktrees”. Commit mode for linked worktrees remains unbuilt and is refused with a message saying so. The original measurement:
    `vajra run --agent none -- git status` fails with `fatal: not a git
    repository: /mnt/data/Repos/Vajra/vajra/.git/worktrees/vajra` (exit 128):
    the `.git` pointer file targets the main repository's git dir, which the
