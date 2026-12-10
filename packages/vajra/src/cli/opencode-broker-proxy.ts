@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { canonicalHome, isSystemDir, sameFile } from './project-root.js'
+import { displaySafe } from './display.js'
 
 /**
  * The broker core: a loopback HTTP proxy in front of one confined
@@ -37,6 +38,14 @@ const MAX_BODY_BYTES = 16 * 1024 * 1024
 const LEARN_CAP_BYTES = 8 * 1024 * 1024
 const START_TIMEOUT_MS = 30_000
 const CHILD_STOP_GRACE_MS = 3_000
+/**
+ * Most directory children the broker will keep alive at once, not counting
+ * the neutral child. A caller that can name directories (or flood ticketed
+ * PTY connects) must not be able to turn the broker into an unbounded
+ * process spawner; past the cap the longest-idle child is reaped to make
+ * room, and when every child is busy the request is refused instead.
+ */
+export const MAX_BROKER_CHILDREN = 32
 
 export class BrokerRefusal extends Error {
   readonly status: number
@@ -94,6 +103,45 @@ export function basicAuthOk(header: string | undefined, password: string): boole
 
 function basicHeader(password: string): string {
   return `Basic ${Buffer.from(`opencode:${password}`, 'utf-8').toString('base64')}`
+}
+
+/**
+ * Host/Origin gate for a loopback broker a browser could be pointed at.
+ * The password alone is not a boundary against a web page the developer
+ * visits: a DNS-rebinding page lands on this port with its own name in the
+ * Host header, and a cross-origin page announces itself in Origin, while
+ * the real client (T3 Code, a native program) sends neither a foreign
+ * Host nor any Origin. So the Host must be a loopback spelling and an
+ * Origin, when present, must be a loopback origin. Any port is accepted
+ * because the broker's own port is the one the client configured.
+ */
+function brokerHostOriginOk(req: IncomingMessage): boolean {
+  const host = req.headers.host
+  if (typeof host !== 'string' || !/^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(host)) return false
+  const origin = req.headers.origin
+  if (origin === undefined) return true
+  try {
+    const parsed = new URL(origin)
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:')
+      && (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '::1')
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Whether a proxied response may teach the session map. Only session- and
+ * pty-shaped responses carry trustworthy id-to-directory evidence; learning
+ * from every JSON body would let any object a child returns (a file listing
+ * naming a directory, say) poison the routing of a real session id.
+ */
+function learnableResponse(method: string, pathname: string): boolean {
+  if (pathname === '/api/session' || pathname === '/api/pty') return method === 'GET' || method === 'POST'
+  if (pathname === '/session') return method === 'GET' || method === 'POST'
+  if (pathname === '/api/experimental/session/import') return method === 'POST'
+  if (/^\/(?:api\/session|session)\/[^/]+$/.test(pathname)) return method === 'GET'
+  if (/^\/(?:api\/session|session)\/[^/]+\/(?:fork|import)$/.test(pathname)) return method === 'POST'
+  return false
 }
 
 export interface BrokerValidateEnv {
@@ -233,7 +281,11 @@ export class OpencodeBroker {
     this.passwordEnvName = options.passwordEnvName
     this.idleTimeoutMs = options.idleTimeoutMs
     this.vajraEntry = options.vajraEntry ?? join(dirname(fileURLToPath(import.meta.url)), 'index.js')
-    this.logLine = options.log ?? ((line: string) => { process.stderr.write(line + '\n') })
+    // Every broker line is made terminal-safe: a directory name or a child
+    // process's stderr can legally contain escapes and must not act on the
+    // developer's terminal or forge a line that looks like the broker's.
+    const sink = options.log ?? ((line: string) => { process.stderr.write(line + '\n') })
+    this.logLine = (line: string) => sink(displaySafe(line))
     // The neutral child needs a project of its own that no client can name:
     // an empty private directory the broker creates and removes itself.
     this.neutralDirectory = mkdtempSync(join(tmpdir(), 'vajra-opencode-broker-neutral-'))
@@ -243,7 +295,7 @@ export class OpencodeBroker {
 
   /** Live children, for tests and status reporting. */
   childDirectories(): string[] {
-    return [...this.children.values()].filter(c => this.isLive(c)).map(c => c.directory)
+    return [...new Set(this.children.values())].filter(c => this.isLive(c)).map(c => c.directory)
   }
 
   async listen(host: string, port: number): Promise<{ host: string; port: number }> {
@@ -336,15 +388,23 @@ export class OpencodeBroker {
         return again
       }
       if (again) this.children.delete(directory)
+      // Revalidated here, at spawn time, not only when the request arrived:
+      // starts are serialised through a chain that can queue for seconds,
+      // and a directory swapped for a symlink to outside the roots in that
+      // window must be refused rather than handed to a child. The neutral
+      // directory is the broker's own and is exempt by construction.
+      const effective = neutral ? directory : validateBrokerDirectory(directory, this.roots)
+      if (!neutral) await this.enforceChildCap()
       // A child that dies during startup is restarted exactly once: the
       // migration race above is the known cause, and a second death is a
       // real failure the caller should see rather than a loop.
       let lastError: unknown
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
-          const child = await this.startChild(directory, neutral)
+          const child = await this.startChild(effective, neutral)
           this.children.set(directory, child)
-          this.logLine(`vajra: opencode-broker: child for ${directory} on 127.0.0.1:${child.port}`)
+          if (effective !== directory) this.children.set(effective, child)
+          this.logLine(`vajra: opencode-broker: child for ${child.directory} on 127.0.0.1:${child.port}`)
           this.attachEvents(child)
           this.touch(child)
           return child
@@ -352,11 +412,30 @@ export class OpencodeBroker {
           lastError = e
         }
       }
-      throw new BrokerRefusal(502, `could not start a confined opencode child for ${directory}: ${lastError instanceof Error ? lastError.message : String(lastError)}`)
+      throw new BrokerRefusal(502, `could not start a confined opencode child for ${effective}: ${lastError instanceof Error ? lastError.message : String(lastError)}`)
     }
     const run = this.startChain.then(start, start)
     this.startChain = run.then(() => undefined, () => undefined)
     return run
+  }
+
+  /**
+   * Keep live directory children within MAX_BROKER_CHILDREN: reap the
+   * longest-idle child to make room, or refuse when every child is busy.
+   * Runs inside the serialised start chain, so two starts cannot both
+   * pass the check and overshoot together.
+   */
+  private async enforceChildCap(): Promise<void> {
+    for (;;) {
+      const live = [...new Set(this.children.values())].filter(c => this.isLive(c) && !c.neutral)
+      if (live.length < MAX_BROKER_CHILDREN) return
+      const idle = live.filter(c => c.inFlight === 0).sort((a, b) => a.lastUsed - b.lastUsed)[0]
+      if (idle === undefined) {
+        throw new BrokerRefusal(503, 'the broker already has the maximum number of confined children and none is idle; try again when one finishes')
+      }
+      this.logLine(`vajra: opencode-broker: child limit reached; reaping idle child for ${idle.directory}`)
+      await this.stopChild(idle)
+    }
   }
 
   private async startChild(directory: string, neutral: boolean): Promise<BrokerChild> {
@@ -433,7 +512,9 @@ export class OpencodeBroker {
     child.upstreamEvents = null
     await this.killChild(child.proc)
     await child.exited
-    if (this.children.get(child.directory) === child) this.children.delete(child.directory)
+    // A child can be keyed under both the requested and the revalidated
+    // directory; neither alias may outlive it.
+    for (const [key, value] of this.children) if (value === child) this.children.delete(key)
   }
 
   /** A small authenticated JSON call to a child, for readiness/probe/merging. */
@@ -628,8 +709,14 @@ export class OpencodeBroker {
   private async route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1')
     const pathname = url.pathname
+    if (!brokerHostOriginOk(req)) {
+      req.resume()
+      this.sendJson(res, 403, { _tag: 'ForbiddenError', message: 'wrong host or origin' })
+      return
+    }
+    const brokerAuthed = basicAuthOk(req.headers.authorization, this.password)
     const ptyTicket = req.method === 'GET' && PTY_CONNECT_PATH.test(pathname) && url.searchParams.has('ticket')
-    if (!ptyTicket && !basicAuthOk(req.headers.authorization, this.password)) {
+    if (!ptyTicket && !brokerAuthed) {
       req.resume()
       this.sendJson(res, 401, { _tag: 'UnauthorizedError', message: 'Authentication required' }, { 'www-authenticate': 'Basic realm="vajra-opencode-broker"' })
       return
@@ -688,6 +775,10 @@ export class OpencodeBroker {
 
     const child = await this.ensureChild(directory, directory === this.neutralCanonical)
     await this.proxy(req, res, url, child, body, {
+      // A ticket-only caller gets no injected child credential: the child
+      // must validate the single-use ticket itself, or the broker's own
+      // basic auth would wave any ticket value through.
+      injectAuth: brokerAuthed,
       sessionId,
       moveDestination: bodyHints.plain !== undefined && sessionId ? validated.get(bodyHints.plain) : undefined,
       isSessionDelete: method === 'DELETE' && sessionId !== undefined && pathname === `/api/session/${sessionId}`,
@@ -736,7 +827,7 @@ export class OpencodeBroker {
     url: URL,
     child: BrokerChild,
     body: Buffer | undefined,
-    context: { sessionId?: string; moveDestination?: string; isSessionDelete: boolean },
+    context: { injectAuth: boolean; sessionId?: string; moveDestination?: string; isSessionDelete: boolean },
   ): Promise<void> {
     return new Promise((resolveProxy, rejectProxy) => {
       let retried = false
@@ -750,7 +841,7 @@ export class OpencodeBroker {
           if (body && name === 'content-length') continue
           headers[name] = value
         }
-        headers.authorization = basicHeader(current.password)
+        if (context.injectAuth) headers.authorization = basicHeader(current.password)
         headers.host = `127.0.0.1:${current.port}`
         if (body) headers['content-length'] = String(body.length)
         const upstream = httpRequest({
@@ -776,7 +867,7 @@ export class OpencodeBroker {
             current.inFlight--
             this.touch(current)
             const contentType = String(upstreamRes.headers['content-type'] ?? '')
-            if (contentType.includes('json') && learnedBytes <= LEARN_CAP_BYTES) {
+            if (contentType.includes('json') && learnedBytes <= LEARN_CAP_BYTES && learnableResponse(req.method ?? 'GET', url.pathname)) {
               this.learnFromJson(Buffer.concat(learned).toString('utf-8'))
             }
             if (context.moveDestination && status >= 200 && status < 300 && context.sessionId) {
@@ -830,9 +921,14 @@ export class OpencodeBroker {
       void message
     }
     try {
+      if (!brokerHostOriginOk(req)) {
+        refuse(403, 'wrong host or origin')
+        return
+      }
       const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+      const brokerAuthed = basicAuthOk(req.headers.authorization, this.password)
       const ptyTicket = url.searchParams.has('ticket')
-      if (!ptyTicket && !basicAuthOk(req.headers.authorization, this.password)) {
+      if (!ptyTicket && !brokerAuthed) {
         refuse(401, 'Authentication required')
         return
       }
@@ -856,7 +952,9 @@ export class OpencodeBroker {
           lines.push(`${name}: ${raw[i + 1]}`)
         }
         lines.push(`Host: 127.0.0.1:${child.port}`)
-        lines.push(`Authorization: ${basicHeader(child.password)}`)
+        // Ticket-only upgrades reach the child with the ticket and no
+        // injected credential, so the child itself decides if it is valid.
+        if (brokerAuthed) lines.push(`Authorization: ${basicHeader(child.password)}`)
         upstream.write(lines.join('\r\n') + '\r\n\r\n')
         if (head.length > 0) upstream.write(head)
       })
