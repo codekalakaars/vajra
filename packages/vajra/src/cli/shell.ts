@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { constants as signalConstants } from 'node:os'
@@ -20,6 +21,8 @@ import { agentOf, findAgent, findCommand, findShellInnerPid, rebuildResumeComman
 import { waitGone } from '../platform/processes.js'
 import { auditGitState, formatGitAudit } from '../session/git-audit.js'
 import { probeBubblewrap, requireNetworkNamespace } from '../view/launch.js'
+import { POLICY_FILE } from '../guard/project-policy.js'
+import { beginNoPolicySession, rejectPlantedPolicy, type NoPolicySession } from '../guard/policy-trust.js'
 import { loadLaunchPolicy, prepareLaunch } from './session-launch.js'
 import { closeFd } from '@codekalakaars/vajra-sandbox'
 import { startTracing } from '../activity/trace.js'
@@ -327,6 +330,11 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
     throw new Error(`${bubblewrap.detail}\nVajra will not open a shell it cannot confine. Run \`vajra doctor --fix\`.`)
   }
 
+  // A policy file a confined command wrote while a session here ran without one is never loaded (see policy-trust.ts).
+  const planted = rejectPlantedPolicy(projectRoot)
+  if (planted !== null) process.stderr.write(planted)
+  let noPolicy: NoPolicySession | null = null
+
   let current: Session | undefined
   const network = new NetworkSessionManager()
   // Whatever ends this process, the socket and private directory do not survive it.
@@ -383,6 +391,13 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
 
     let next: SessionRequest = request
     for (;;) {
+      // A restart reloads the policy file, so the same check runs again first: the control page's own writes are
+      // recorded as trusted, and anything else that appeared during the session before is moved aside.
+      if (noPolicy !== null) {
+        const moved = rejectPlantedPolicy(projectRoot, { ownSession: true })
+        if (moved !== null) process.stderr.write(moved)
+      }
+      if (noPolicy === null && !existsSync(join(projectRoot, POLICY_FILE))) noPolicy = beginNoPolicySession(projectRoot)
       current = await startSession(projectRoot, bubblewrap.path, next, network, { ...options, headless, workingDir: resolved.workingDir })
       let breached = false
       const stopWatch = options.limits === undefined ? () => {} : startGuardrails({
@@ -426,6 +441,17 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
     process.removeListener('SIGHUP', onHangup)
     await network.close()
     if (panel !== null) await panel.close()
+    // The confined command is gone: a policy file it wrote is moved aside now, while the developer is looking.
+    if (noPolicy !== null) {
+      try {
+        const moved = rejectPlantedPolicy(projectRoot, { ownSession: true })
+        if (moved !== null) process.stderr.write(moved)
+      } catch (error) {
+        process.stderr.write(`vajra: ${error instanceof Error ? error.message : String(error)}\n`)
+      } finally {
+        noPolicy.end()
+      }
+    }
     const finished = finishActivity(lastCode)
     if (options.learnNetwork) for (const line of learnedReport(network.learned)) process.stderr.write(`${line}\n`)
     // The summary is a notice, never part of the outcome: it reuses what

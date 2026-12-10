@@ -1,9 +1,10 @@
-import { existsSync, lstatSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { PermissionsConfig } from '@codekalakaars/vajra-sandbox'
 import { loadProjectPolicy, MAX_DEPTH, NOT_WALKED, POLICY_FILE, PolicyFileError, type ProjectPolicy } from '../guard/project-policy.js'
 import { detectProject } from '../cli/init-proposal.js'
 import { planView, ViewPolicyError } from '../view/plan.js'
+import { recordTrustedPolicy } from '../guard/policy-trust.js'
 
 /**
  * What the control page shows and changes: the rights of each path in the project,
@@ -216,6 +217,19 @@ export function policyProblem(projectRoot: string, preset: PanelPreset | undefin
 }
 
 /**
+ * The text of a policy file Vajra is about to write, recorded as Vajra's own before it lands, so the check for a
+ * policy file planted by a confined command (`guard/policy-trust.ts`) never mistakes it for one, even in another
+ * session's check that runs between the rename and this function returning.
+ */
+function writePolicyTemp(projectRoot: string, temp: string, policy: unknown): void {
+  const text = JSON.stringify(policy, null, 2) + '\n'
+  let real = projectRoot
+  try { real = realpathSync(projectRoot) } catch { /* the write below reports the real problem */ }
+  recordTrustedPolicy(real, text)
+  writeFileSync(temp, text)
+}
+
+/**
  * Write a proposed policy and keep it only if a shell start would accept it. Every control-page
  * edit goes through this: the temporary file, the atomic rename, the start check, and the restore
  * of the old text are one path, so no edit can leave a file that refuses to start.
@@ -224,7 +238,7 @@ export function writePolicyFile(projectRoot: string, next: Record<string, unknow
   const file = join(projectRoot, POLICY_FILE)
   const before = existsSync(file) ? readFileSync(file, 'utf-8') : null
   const temp = `${file}.tmp-${process.pid}`
-  writeFileSync(temp, JSON.stringify(next, null, 2) + '\n')
+  writePolicyTemp(projectRoot, temp, next)
   renameSync(temp, file)
   const problem = policyProblem(projectRoot, preset)
   if (problem === null) return
@@ -274,7 +288,7 @@ export function saveRights(projectRoot: string, rawPath: unknown, isDir: boolean
   }
 
   const temp = `${file}.tmp-${process.pid}`
-  writeFileSync(temp, JSON.stringify(next, null, 2) + '\n')
+  writePolicyTemp(projectRoot, temp, next)
   renameSync(temp, file)
   const problem = policyProblem(projectRoot, preset)
   if (problem === null) return
@@ -302,7 +316,7 @@ export function savePolicy(projectRoot: string, policy: unknown): void {
   const file = join(projectRoot, POLICY_FILE)
   const before = existsSync(file) ? readFileSync(file, 'utf-8') : null
   const temp = `${file}.tmp-${process.pid}`
-  writeFileSync(temp, JSON.stringify(policy, null, 2) + '\n')
+  writePolicyTemp(projectRoot, temp, policy)
   renameSync(temp, file)
   const problem = policyProblem(projectRoot)
   if (problem === null) return
