@@ -31,6 +31,28 @@
 - The longest matching key wins: a file rule beats the folder around it, and a deeper folder beats a shallower one.
 - Unknown keys are an error. So is any value that is not `true` or `false`.
 
+## The `network` key (parsed, not enforced yet)
+
+`network` is optional. When it is omitted, the policy is `open`: exactly today's behaviour, with the shell sharing the host network. The key is parsed and validated now so a later release can apply it; **this version does not restrict the shell's network**, whatever the key says. Do not describe a shell as network-restricted because this key is present.
+
+```json
+{
+  "version": 1,
+  "network": {
+    "mode": "restricted",
+    "presets": ["opencode-go"],
+    "allow": ["registry.npmjs.org:443"]
+  }
+}
+```
+
+- `mode` is `"open"` or `"restricted"`. `"open"` may not be combined with `presets` or `allow`: that would look restrictive while changing nothing.
+- `presets` is an array of names from a local, versioned table in `packages/vajra/src/guard/network-policy.ts`. `opencode-go` expands to `opencode.ai:443`, `anthropic` to `api.anthropic.com:443`, and `openai` to `api.openai.com:443`. These are API hosts only. Login, telemetry and product-service hosts are not included because their exact use has not been verified; list one explicitly if you need it. Presets are never fetched or updated while a shell runs, and a repeated preset is de-duplicated.
+- `allow` is an array of exact `host:port` entries, lowercase ASCII, with port `443` only in this version. Wildcards, subdomain rules such as `.example.com`, IP literals in any spelling, non-ASCII/IDN names, underscores, spaces, paths, URL schemes, ports other than `443`, missing ports, trailing dots, names longer than 253 characters, labels longer than 63 characters and duplicate entries are refused. Vajra does not normalize an entry: the file must show exactly what is enforced.
+- A `"restricted"` policy with an empty effective list is accepted; it is a warning-worthy policy, not invalid.
+- The loader exposes the expanded, sorted, de-duplicated list as `network.effective`, so a later task can print `network: restricted to a:443, b:443` or `network: NOT restricted`.
+- The control page keeps the `network` key and its position when it saves a rights or Git change.
+
 ## What each right means
 
 | Right | On a folder | On a file |

@@ -3,7 +3,7 @@
 | Document | What it is |
 |----------|------------|
 | [README.md](README.md) | This index: what each document covers |
-| [network-policy.md](network-policy.md) | Design for limiting network access to an approved host through a proxy; not implemented, so Vajra shares the host network |
+| [network-policy.md](network-policy.md) | Design for limiting network access to an approved host through a proxy. The proxy and `network` policy parsing exist as modules, but they are not wired into the shell, so Vajra still shares the host network |
 | [output-folders.md](output-folders.md) | Experiments on deleting and recreating build output folders such as `dist/`, and which layer stops each operation |
 | [project-policy.md](project-policy.md) | Reference for `.vajra.json`: the format, what each right means, and why some policies are refused |
 | [view-design.md](view-design.md) | The allowlisted bubblewrap view: what exists in the shell, the private read-only HOME, and how the view matches Landlock |
