@@ -7,9 +7,24 @@ import { currentCapabilities, MINIMUM_KERNEL, MINIMUM_LANDLOCK_ABI } from '../gu
 import { loadUserConfig, userConfigPath } from '../guard/user-config.js'
 import { probeBubblewrap, probeNetworkNamespace, type BubblewrapStatus, type NetworkNamespaceStatus } from '../view/launch.js'
 import { diagnose, guideFixes, readState, runCommand, type MachineState, type Problem } from './doctor-fix.js'
+import {
+  checkActivity,
+  checkAgents,
+  checkWrappers,
+  doctorOneLine,
+  landlockFeatures,
+  landlockFeatureSummary,
+  probeRestrictedNetwork,
+  type DoctorRow,
+} from './doctor-checks.js'
+
+export { checkActivity, checkAgents, checkWrappers, doctorOneLine, landlockFeatures, landlockFeatureSummary, probeRestrictedNetwork } from './doctor-checks.js'
+export type { DoctorRow, DoctorRowStatus, LandlockFeature, RestrictedProbeOptions } from './doctor-checks.js'
 
 export const DOCTOR_EXIT_ENFORCED = 0
 export const DOCTOR_EXIT_UNENFORCED = 1
+/** Usage error (for example `--json` with `--fix`), matching the rest of the CLI. */
+export const DOCTOR_EXIT_USAGE = 125
 
 export interface DoctorReport {
   /** The kernel can confine a process's file access, so a guarded shell would be guarded. */
@@ -55,20 +70,52 @@ function gatherState(): MachineState {
 }
 
 export interface Checklist {
-  /** Everything `vajra` needs is in place. */
+  /** Everything `vajra` needs is in place: no `problem` row and no core problem. */
   ready: boolean
   lines: string[]
+  /** Every row, core and added, in display order — the same rows `--json` prints. */
+  rows: DoctorRow[]
 }
 
-/** One row of the checklist, with a continuation line for a second sentence under the same item. */
-function row(ok: boolean, name: string, text: string, more: string | undefined, paint: (ok: boolean, text: string) => string): string[] {
-  const head = `  ${paint(ok, ok ? '✔' : '✘')}  ${name.padEnd(12)}${text}`
-  return more === undefined ? [head] : [head, `  ${' '.repeat(3)}${' '.repeat(12)}${more}`]
+/** Extra rows beyond the kernel/bubblewrap floor (restricted run, agents, wrappers, activity). */
+export interface DoctorExtra {
+  rows?: readonly DoctorRow[]
+}
+
+function coreRow(partial: Omit<DoctorRow, 'detail' | 'fix' | 'data'> & Partial<Pick<DoctorRow, 'detail' | 'fix' | 'data'>>): DoctorRow {
+  return {
+    id: partial.id,
+    name: partial.name,
+    status: partial.status,
+    text: partial.text,
+    detail: partial.detail ?? null,
+    fix: partial.fix ?? null,
+    data: partial.data ?? {},
+  }
+}
+
+/** Render one row as checklist lines. Info rows are one line and carry no tick or cross, because nothing about them is a failure. */
+function renderRowLines(item: DoctorRow, color: boolean): string[] {
+  const symbol = item.status === 'ok' ? '✔' : item.status === 'problem' ? '✘' : 'ℹ'
+  const code = item.status === 'ok' ? 32 : item.status === 'problem' ? 31 : 33
+  const painted = color ? `\x1b[${code}m${symbol}\x1b[0m` : symbol
+  const head = `  ${painted}  ${item.name.padEnd(12)}${item.text}`
+  const lines = [head]
+  const indent = `  ${' '.repeat(3)}${' '.repeat(12)}`
+  if (item.detail !== null && item.detail !== '') lines.push(`${indent}${item.detail}`)
+  if (item.status === 'problem' && item.fix !== null && item.fix !== '') lines.push(`${indent}Fix: ${item.fix}`)
+  return lines
 }
 
 /**
  * The report as a checklist: what Vajra needs, whether each is there, and for anything missing
  * the cause and what to do. Plain text, with color only when the caller asks for it.
+ *
+ * The first seven parameters are the original kernel/bubblewrap checklist and
+ * keep their exact meaning; `extra` appends the setup rows (restricted run,
+ * agents, wrappers, activity). A `problem` extra row makes the checklist not
+ * ready; an `info` row (an agent that is not installed, no T3 wrappers)
+ * never does.
  */
 export function renderChecklist(
   caps: SandboxCapabilities,
@@ -78,40 +125,91 @@ export function renderChecklist(
   netns: NetworkNamespaceStatus,
   color = false,
   config?: { ok: boolean; text: string },
+  extra?: DoctorExtra,
 ): Checklist {
-  const paint = (ok: boolean, text: string): string => (color ? `\x1b[${ok ? 32 : 31}m${text}\x1b[0m` : text)
   const landlockOk = caps.filesystem === 'enforced'
-  const lines = ['Vajra doctor', '']
-  lines.push(...row(true, 'Kernel', `${kernel} (${caps.platform})`, undefined, paint))
+  const rows: DoctorRow[] = []
+  rows.push(coreRow({
+    id: 'kernel', name: 'Kernel', status: 'ok',
+    text: `${kernel} (${caps.platform})`,
+    data: { kernel, platform: caps.platform },
+  }))
   const landlockText = landlockOk
     ? `enforced${caps.abi === undefined ? '' : ` (ABI ${caps.abi})`}`
     : caps.filesystem === 'partial'
       ? `only partly enforced (ABI ${caps.abi}; Vajra needs ABI ${MINIMUM_LANDLOCK_ABI}, Linux ${MINIMUM_KERNEL} or later)`
       : 'not enforced'
-  lines.push(...row(landlockOk, 'Landlock', landlockText, landlockOk ? undefined : caps.details, paint))
+  rows.push(coreRow({
+    id: 'landlock', name: 'Landlock', status: landlockOk ? 'ok' : 'problem',
+    text: landlockText,
+    detail: landlockOk ? null : caps.details,
+    data: { abi: caps.abi ?? null, filesystem: caps.filesystem },
+  }))
   // Not a failure either way, but a developer choosing between an open and a restricted network needs to
   // know whether the host's abstract unix sockets (X11, a D-Bus session bus) can be reached from the shell.
+  // The continuation names every level above ABI 3 and whether Vajra uses it, so this row explains
+  // itself instead of implying a newer kernel is automatically more confined.
   if (landlockOk && caps.abi !== undefined) {
-    lines.push(...row(true, 'Sockets', caps.abi >= 6
-      ? 'host abstract unix sockets: blocked (Landlock ABI 6)'
-      : 'host abstract unix sockets: reachable while the network is open (needs Linux 6.12); a restricted network closes this', undefined, paint))
+    rows.push(coreRow({
+      id: 'sockets', name: 'Sockets', status: 'ok',
+      text: caps.abi >= 6
+        ? 'host abstract unix sockets: blocked (Landlock ABI 6)'
+        : 'host abstract unix sockets: reachable while the network is open (needs Linux 6.12); a restricted network closes this',
+      detail: landlockFeatureSummary(caps.abi),
+      data: { abi: caps.abi, features: landlockFeatures(caps.abi) },
+    }))
   }
-  if (view.works) lines.push(...row(true, 'Bubblewrap', `works (${view.path})`, undefined, paint))
-  else if (view.path === null) lines.push(...row(false, 'Bubblewrap', 'not installed', undefined, paint))
-  else lines.push(...row(false, 'Bubblewrap', `installed at ${view.path}, but it cannot build the view`, view.reason ?? undefined, paint))
+  if (view.works) {
+    rows.push(coreRow({
+      id: 'bubblewrap', name: 'Bubblewrap', status: 'ok',
+      text: `works (${view.path})`,
+      data: { path: view.path },
+    }))
+  } else if (view.path === null) {
+    rows.push(coreRow({
+      id: 'bubblewrap', name: 'Bubblewrap', status: 'problem',
+      text: 'not installed',
+      data: { path: null },
+    }))
+  } else {
+    rows.push(coreRow({
+      id: 'bubblewrap', name: 'Bubblewrap', status: 'problem',
+      text: `installed at ${view.path}, but it cannot build the view`,
+      detail: view.reason ?? null,
+      data: { path: view.path },
+    }))
+  }
   // Restricted networking is opt-in, but a machine that cannot make a network namespace
   // cannot enforce it, and a developer needs that before writing "mode": "restricted".
-  lines.push(...row(netns.works, 'Network', netns.works ? 'isolation: works' : `isolation: ${netns.detail}`, undefined, paint))
+  rows.push(coreRow({
+    id: 'network', name: 'Network', status: netns.works ? 'ok' : 'problem',
+    text: netns.works ? 'isolation: works' : `isolation: ${netns.detail}`,
+    detail: netns.works ? null : (netns.reason ?? netns.detail),
+    data: { works: netns.works },
+  }))
   // The user config row names the one file that can refuse every startup;
   // an invalid one is a reason Vajra cannot run as configured, not a machine
   // problem the fixes below could repair.
-  if (config !== undefined) lines.push(...row(config.ok, 'Config', config.text, undefined, paint))
+  if (config !== undefined) {
+    rows.push(coreRow({
+      id: 'config', name: 'Config', status: config.ok ? 'ok' : 'problem',
+      text: config.text,
+      data: { ok: config.ok },
+    }))
+  }
+  const extraRows: readonly DoctorRow[] = extra?.rows ?? []
+  rows.push(...extraRows)
 
-  const ready = landlockOk && view.works && netns.works && problems.length === 0 && (config?.ok ?? true)
+  const lines = ['Vajra doctor', '']
+  for (const item of rows) lines.push(...renderRowLines(item, color))
+
+  const ready = landlockOk && view.works && netns.works && problems.length === 0
+    && (config?.ok ?? true)
+    && extraRows.every(item => item.status !== 'problem')
   lines.push('')
   if (ready) {
     lines.push('ok: Vajra can run on this machine.')
-    return { ready, lines }
+    return { ready, lines, rows }
   }
   lines.push('not ok: Vajra cannot open a shell on this machine yet.')
   for (const problem of problems) {
@@ -119,10 +217,10 @@ export function renderChecklist(
     lines.push(problem.fix ? `  Fix     ${problem.fix.title}` : `  To do   ${problem.manual}`)
   }
   if (problems.some(problem => problem.fix)) lines.push('', 'Run `vajra doctor --fix` to apply the fixes. It shows each command and asks first.')
-  return { ready, lines }
+  return { ready, lines, rows }
 }
 
-/** Ask on the terminal. With no terminal there is nobody to agree, so the answer is no and nothing runs. */
+/** Ask on the terminal. With no terminal there is nobody to ask on, so the answer is no and nothing runs. */
 async function confirm(question: string): Promise<boolean> {
   if (!process.stdin.isTTY) {
     console.log(`${question} (no terminal to ask on, so not running)`)
@@ -136,15 +234,30 @@ async function confirm(question: string): Promise<boolean> {
   }
 }
 
-/** `vajra doctor`: report whether this machine can run Vajra. `--fix` walks through the repairs. */
+/**
+ * `vajra doctor`: report whether this machine can run Vajra and what a
+ * developer depending on it day to day would hit — the restricted network
+ * end to end, each known agent, the T3 wrappers and the activity record.
+ * `--fix` walks through the kernel/bubblewrap repairs it knows how to run
+ * (asking before each, and never for the setup rows, whose fixes are printed
+ * for the developer to run). `--json` prints the same rows as structured
+ * data for scripts and for hosts such as T3 Code.
+ */
 export function doctorCommand(): Command {
   return new Command('doctor')
-    .description('Check whether this machine can run Vajra')
+    .description('Check whether this machine can run Vajra, end to end')
     .option('--fix', 'Show what is wrong and offer to run the commands that fix it (asks before each; may use sudo)')
-    .addHelpText('after', '\nExit codes:\n  0  Vajra can run here (with --fix: and nothing is left to fix)\n  1  it cannot\n')
-    .action(async (options: { fix?: boolean }) => {
-      const color = Boolean(process.stdout.isTTY) && process.env.NO_COLOR === undefined
-      const show = (): Checklist => {
+    .option('--json', 'Print every row as JSON for scripts (cannot be combined with --fix)')
+    .addHelpText('after', '\nExit codes:\n  0  Vajra can run here (with --fix: and nothing is left to fix)\n  1  it cannot or a check row is a problem\n  125  bad options (--json with --fix)\n')
+    .action(async (options: { fix?: boolean; json?: boolean }) => {
+      if (options.json && options.fix) {
+        process.stderr.write('vajra doctor: --json and --fix cannot be combined; --fix is interactive and --json is for scripts\n')
+        process.exitCode = DOCTOR_EXIT_USAGE
+        return
+      }
+      const color = Boolean(process.stdout.isTTY) && process.env.NO_COLOR === undefined && !options.json
+      const caps = currentCapabilities()
+      const show = async (): Promise<{ checklist: Checklist; problems: Problem[] }> => {
         const view = probeBubblewrap()
         const netns: NetworkNamespaceStatus = view.path === null
           ? { works: false, detail: 'cannot create a network namespace: bubblewrap is not installed', reason: null }
@@ -158,18 +271,64 @@ export function doctorCommand(): Command {
         } catch (error) {
           config = { ok: false, text: error instanceof Error ? error.message : String(error) }
         }
-        const checklist = renderChecklist(currentCapabilities(), release(), view, diagnose(gatherState()), netns, color, config)
-        for (const line of checklist.lines) console.log(line)
-        return checklist
+        const problems = diagnose(gatherState())
+        // The setup rows come after the floor: restricted networking first,
+        // because it is the default every session now starts with, then the
+        // agents, wrappers and activity record a developer looks at daily.
+        const restricted = await probeRestrictedNetwork({
+          env: process.env,
+          bwrapPath: view.path,
+          netns,
+        })
+        const extraRows: DoctorRow[] = [
+          restricted,
+          ...checkAgents({ env: process.env }),
+          ...checkWrappers({ env: process.env }),
+          checkActivity({ env: process.env }),
+        ]
+        const checklist = renderChecklist(caps, release(), view, problems, netns, color, config, { rows: extraRows })
+        return { checklist, problems }
       }
-      const first = show()
-      if (!options.fix) {
-        process.exitCode = first.ready ? DOCTOR_EXIT_ENFORCED : DOCTOR_EXIT_UNENFORCED
+      const first = await show()
+      if (options.json) {
+        // Stable shape for scripts: see docs/cli.md. Rows always carry
+        // id/name/status/text/detail/fix/data; detail and fix are null when
+        // absent rather than missing, so a consumer never has to guess.
+        const report = {
+          ready: first.checklist.ready,
+          enforced: caps.filesystem === 'enforced',
+          kernel: release(),
+          platform: caps.platform,
+          landlockAbi: caps.abi ?? null,
+          rows: first.checklist.rows,
+          problems: first.problems.map(problem => ({
+            id: problem.id,
+            message: problem.message,
+            fix: problem.fix?.title ?? null,
+            manual: problem.manual ?? null,
+          })),
+        }
+        console.log(JSON.stringify(report, null, 2))
+        process.exitCode = first.checklist.ready ? DOCTOR_EXIT_ENFORCED : DOCTOR_EXIT_UNENFORCED
         return
       }
-      if (first.ready) return
+      for (const line of first.checklist.lines) console.log(line)
+      if (!options.fix) {
+        process.exitCode = first.checklist.ready ? DOCTOR_EXIT_ENFORCED : DOCTOR_EXIT_UNENFORCED
+        return
+      }
+      if (first.checklist.ready) return
+      if (first.problems.length === 0) {
+        // Nothing here has a command --fix may run (the setup rows name their
+        // fixes for the developer); saying so beats a bare "Nothing to fix"
+        // under a "not ok" checklist.
+        console.log('')
+        console.log('Nothing here has a repair `vajra doctor --fix` can run; the rows above name the exact fix for each problem.')
+        process.exitCode = DOCTOR_EXIT_UNENFORCED
+        return
+      }
       console.log('')
-      const ready = await guideFixes(diagnose(gatherState()), {
+      const ready = await guideFixes(first.problems, {
         write: line => console.log(line),
         confirm,
         run: runCommand,

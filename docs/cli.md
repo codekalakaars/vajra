@@ -139,28 +139,72 @@ The generated policy sets `"env": {"mode": "filtered"}`, so secret-looking host 
 
 ## `vajra doctor`
 
-`vajra doctor` prints a checklist:
+`vajra doctor` prints a checklist of the whole setup a developer depends on day to day — not only the kernel floor, but whether the default restricted network actually starts here, whether each known agent is installed, whether the T3 wrappers verify, and whether the activity record is private:
 
 ```
 Vajra doctor
 
   ✔  Kernel      6.8.0-136-generic (linux)
   ✔  Landlock    enforced (ABI 4)
+  ✔  Sockets     host abstract unix sockets: reachable while the network is open (needs Linux 6.12); a restricted network closes this
+                 above ABI 3: ABI 4 tcp-port-rules: not used
   ✔  Bubblewrap  works (/usr/bin/bwrap)
   ✔  Network     isolation: works
   ✔  Config      /home/you/.config/vajra/config.json valid
+  ✔  Restricted  restricted run of true: works (proxy, namespace and relay started in a throwaway project)
+  ✔  claude      2.1.341 (Claude Code) (/home/you/.local/bin/claude); state present: /home/you/.claude
+  ℹ  opencode    not installed (no opencode on PATH); state /home/you/.local/share/opencode missing
+  ℹ  T3 wrappers none in /home/you/.local/share/vajra/wrappers
+  ✔  Activity    /home/you/.local/state/vajra/activity (mode 0700); 3 sessions recorded
 
 ok: Vajra can run on this machine.
 ```
 
-The Network row is the probe for a private network namespace, which restricted mode needs. The Config row names your user configuration file (see [user-config.md](user-config.md)): `valid`, `not present`, or the refusal reason startup would give — an invalid user config is a doctor failure, because every startup would refuse. `vajra doctor` does not read the project policy file.
+Every row is `ok`, a `problem` (✘, with the cause and the exact fix named under it — never a stack trace), or `info` (ℹ). A passing row always takes one line; only a problem row takes the extra cause and `Fix:` lines. The rows are:
+
+- **Kernel, Landlock, Bubblewrap, Network, Config** — the original floor. The Network row is the probe for a private network namespace, which restricted mode needs. The Config row names your user configuration file (see [user-config.md](user-config.md)): `valid`, `not present`, or the refusal reason startup would give — an invalid user config is a doctor failure, because every startup would refuse.
+- **Sockets** — whether host abstract unix sockets (X11, a D-Bus session bus) are reachable from an open-network shell, and the Landlock levels above the ABI 3 floor with whether Vajra uses each: ABI 4 TCP port rules are **not used** (the namespace and egress proxy restrict TCP instead), ABI 5 device-ioctl rules are not used, and ABI 6 abstract-socket scoping — the feature behind this row — **is used** when the kernel has it (Linux 6.12+). ABI 7 (audit-log control) and ABI 8 (pathname-socket scoping/tsync) are likewise listed and not used, so a newer kernel never looks more confined than it is.
+- **Restricted** — restricted networking end to end: the namespace probe, a real start of the egress proxy, and a throwaway restricted `vajra run --headless --network restricted -- true` in a temporary project with its own temporary `HOME`/XDG directories — the same path every restricted session takes, and the default since restricted mode became the default. A machine where that default would fail to start (a Unix socket path too long, a namespace refused by AppArmor, the relay failing to bind) says so here first, with the cause and the fix. The probe changes no real state, makes no connection (`true` dials nothing and nothing is allowlisted), and removes its temporary tree afterwards.
+- **claude, opencode, codex, antigravity** — one row per known agent: whether it is on `PATH`, its first `--version` stdout line (run with a 5-second timeout, display variables removed, stderr never shown, and never a model call), and whether its primary state directory exists (a missing one is created on the first direct run). An agent that is not installed is `info`, not a failure; an installed agent whose `--version` fails or times out is a problem naming the reinstall/update fix.
+- **T3 wrappers** — when wrappers exist in the default wrapper directory (`$XDG_DATA_HOME/vajra/wrappers`, else `~/.local/share/vajra/wrappers`), each is verified the same way `vajra wrappers check` verifies it (marker, executable regular file, the exact confined exec form, this build's launcher, embedded paths present, and `--version` stdout byte-identical to the real binary's), one row per wrapper. When none exist there is one `info` line saying how to install them (`vajra wrappers install`).
+- **Activity** — the activity directory (`$XDG_STATE_HOME/vajra/activity`, else `~/.local/state/vajra/activity`) is a real directory with mode `0700`, or does not exist yet and will be created `0700` on the first session; a symbolic link or a looser mode is a problem (the fix names the `chmod 700` or the link to remove yourself), and the row shows how many sessions are recorded. Doctor only reads it.
+
+`vajra doctor` does not read the project policy file, reads no credentials, makes no network call except to loopback, and changes no state: the fixes it names are for the developer to run, except under `--fix` below.
 
 | Exit code | Meaning |
 |-----------|---------|
-| 0 | Vajra can run here; with `--fix`, nothing is left to fix |
-| 1 | it cannot |
+| 0 | Vajra can run here and no row is a problem (info rows do not count); with `--fix`, nothing is left to fix |
+| 1 | it cannot, or a setup row is a problem |
+| 125 | bad options (`--json` combined with `--fix`) |
 
-`vajra doctor --fix` shows each problem, the exact commands that would repair it, and asks before running them. Some commands use `sudo`. With no terminal it asks nothing and runs nothing. It checks again afterwards.
+`vajra doctor --fix` shows each kernel/bubblewrap problem, the exact commands that would repair it, and asks before running them. Some commands use `sudo`. With no terminal it asks nothing and runs nothing. It checks again afterwards. The setup rows (Restricted, agents, wrappers, Activity) have no repair `--fix` runs for you — they are not machine repairs it can make safely unattended — so under `--fix` they are reported with their exact fixes for you to run; if only setup rows are problems, `--fix` says there is nothing it can run and still exits 1.
+
+### `vajra doctor --json`
+
+`--json` prints the same checklist as structured data, for scripts and for T3-style hosts, and nothing else on stdout. The shape is stable — rows are always in display order and always carry the same keys, with `detail`/`fix` set to `null` rather than omitted when absent:
+
+```json
+{
+  "ready": true,
+  "enforced": true,
+  "kernel": "6.8.0-136-generic",
+  "platform": "linux",
+  "landlockAbi": 4,
+  "rows": [
+    { "id": "kernel", "name": "Kernel", "status": "ok", "text": "6.8.0-136-generic (linux)", "detail": null, "fix": null, "data": { "kernel": "6.8.0-136-generic", "platform": "linux" } },
+    { "id": "sockets", "name": "Sockets", "status": "ok", "text": "host abstract unix sockets: reachable …", "detail": "above ABI 3: ABI 4 tcp-port-rules: not used", "fix": null, "data": { "abi": 4, "features": [{ "abi": 4, "feature": "tcp-port-rules", "used": false, "note": "…" }] } },
+    { "id": "restricted-network", "name": "Restricted", "status": "ok", "text": "restricted run of true: works …", "detail": null, "fix": null, "data": { "probe": "vajra run --network restricted -- true (throwaway project)" } },
+    { "id": "agents.claude", "name": "claude", "status": "ok", "text": "2.1.341 (Claude Code) (…/claude); state present: …", "detail": null, "fix": null, "data": { "agent": "claude", "binary": "claude", "installed": true, "path": "…/claude", "version": "2.1.341 (Claude Code)", "stateDir": "…/.claude", "stateExists": true } },
+    { "id": "wrappers.claude", "name": "T3 claude", "status": "ok", "text": "…/wrappers/claude/claude: --version matches …", "detail": null, "fix": null, "data": { "dir": "…", "path": "…", "agent": "claude", "realBinary": "…" } },
+    { "id": "activity", "name": "Activity", "status": "ok", "text": "…/activity (mode 0700); 3 sessions recorded", "detail": null, "fix": null, "data": { "path": "…", "exists": true, "mode": "700", "symlink": false, "sessions": 3 } }
+  ],
+  "problems": [
+    { "id": "bubblewrap-apparmor", "message": "…", "fix": "…", "manual": null }
+  ]
+}
+```
+
+`status` is one of `ok`, `problem`, `info`. `ready` is true exactly when no row is a `problem` and the kernel/bubblewrap `problems` list (the `--fix` repairs, each with a `fix` title or a `manual` instruction, the other being `null`) is empty. Row `data` by id: `kernel` `{kernel, platform}`; `landlock` `{abi, filesystem}`; `sockets` `{abi, features}` (each `{abi, feature, used, note}`); `bubblewrap` `{path}`; `network` `{works}`; `config` `{ok}`; `restricted-network` `{probe}`; `agents.<name>` `{agent, binary, installed, path, version, stateDir, stateExists}` (`path`/`version` are `null` when not installed); `wrappers` `{dir, wrappers: []}` when none exist, else `wrappers.<agent>` `{dir, path, agent, realBinary}`; `activity` `{path, exists, mode, symlink, sessions}` (`mode` is the three-digit octal string, or `null` when absent or a link). The exit code is the same as without `--json`.
 
 ## `vajra config`
 
