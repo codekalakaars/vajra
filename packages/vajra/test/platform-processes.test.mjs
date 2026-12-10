@@ -192,15 +192,16 @@ test('findAgent works on a supplied table: foreground first, then newest, and th
     // Newer agent, background: foreground still wins.
     { pid: 102, ppid: 100, name: 'opencode', args: ['opencode'], pgrp: 56, tpgid: 55 },
   ]
-  assert.deepEqual(findAgent(100, table), { name: 'claude', pid: 101 })
+  // The chosen process's real argv and exactness travel with it, for the restart rebuild.
+  assert.deepEqual(findAgent(100, table), { name: 'claude', pid: 101, argv: ['claude'], argvExact: true })
   const noForeground = table.map(p => ({ ...p, pgrp: 1, tpgid: 2 }))
-  assert.deepEqual(findAgent(100, noForeground), { name: 'opencode', pid: 102 }, 'with no foreground agent the newest wins')
-  assert.deepEqual(findAgent(101, table), { name: 'claude', pid: 101 }, 'the root may be the agent itself')
+  assert.deepEqual(findAgent(100, noForeground), { name: 'opencode', pid: 102, argv: ['opencode'], argvExact: true }, 'with no foreground agent the newest wins')
+  assert.deepEqual(findAgent(101, table), { name: 'claude', pid: 101, argv: ['claude'], argvExact: true }, 'the root may be the agent itself')
   assert.equal(findAgent(999, table), null)
   // The older {parent, argv} spellings a table might carry are normalised too.
   assert.deepEqual(
     findAgent(100, [{ pid: 100, parent: 1, argv: ['sh'] }, { pid: 105, parent: 100, argv: ['node', '/x/codex.js'] }]),
-    { name: 'codex', pid: 105 },
+    { name: 'codex', pid: 105, argv: ['node', '/x/codex.js'], argvExact: true },
   )
 })
 
@@ -211,7 +212,7 @@ test('findAgent falls back to the executable name only when args are inexact (ma
     { pid: 100, ppid: 1, name: 'sh', args: ['sh'] },
     { pid: 101, ppid: 100, name: 'claude', args: ['/Users/a/My', 'Apps/claude', '--continue'], argsExact: false },
   ]
-  assert.deepEqual(findAgent(100, table), { name: 'claude', pid: 101 })
+  assert.deepEqual(findAgent(100, table), { name: 'claude', pid: 101, argv: ['/Users/a/My', 'Apps/claude', '--continue'], argvExact: false })
   const exact = table.map(p => ({ ...p, argsExact: true, name: 'whatever' }))
   assert.equal(findAgent(100, exact), null, 'an exact argv is trusted as-is')
 })

@@ -231,6 +231,61 @@ test('vajra: changing a rule and applying it restarts the shell and resumes the 
   await new Promise(resolve => vajra.once('exit', resolve))
 })
 
+test('vajra: an agent started in the shell with options is restarted with those same options', { skip: skip || (hasScript ? false : 'needs the script command for a terminal') }, async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-e2e-restart-args-')))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  mkdirSync(join(root, 'bin'))
+  mkdirSync(join(root, 'src'))
+  writeFileSync(join(root, 'a.txt'), 'inside\n')
+  writeFileSync(join(root, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'src/': { write: true } } }))
+  // Unlike the plain-resume fake above, this one stays itself while it runs (a trap, not an
+  // exec), so its real argv still holds the options it was started with when Apply stops it.
+  // On the restarted run it records its arguments NUL-separated and leaves a note.
+  writeFileSync(join(root, 'bin', 'claude'), '#!/bin/bash\nprintf \'%s\\0\' "$@" > src/last-args.bin\nfor a in "$@"; do if [ "$a" = "--continue" ]; then cp src/last-args.bin src/second-args.bin; echo resumed > src/resumed.txt; exit 0; fi; done\ntrap \'exit 0\' TERM\nsleep 300 & wait $!\n')
+  chmodSync(join(root, 'bin', 'claude'), 0o755)
+
+  const env = homeEnv(root, { PATH: `${join(root, 'bin')}:${process.env.PATH}` })
+  delete env.DISPLAY
+  delete env.WAYLAND_DISPLAY
+  delete env.XAUTHORITY
+  const vajra = spawn('script', ['-qec', `node ${join(dist, 'cli', 'index.js')} --verbose --no-browser`, '/dev/null'], { cwd: root, env, stdio: ['pipe', 'pipe', 'pipe'] })
+  t.after(() => vajra.kill('SIGKILL'))
+  let output = ''
+  vajra.stdout.on('data', chunk => { output += chunk })
+  vajra.stderr.on('data', chunk => { output += chunk })
+  const until = async (pattern, ms = 15000) => {
+    for (let waited = 0; waited < ms; waited += 100) {
+      if (pattern.test(output)) return
+      await delay(100)
+    }
+    assert.fail(`never saw ${pattern} in:\n${output}`)
+  }
+
+  await until(/#token=[\w-]+/)
+  const [, port, token] = output.match(/127\.0\.0\.1:(\d+)\/#token=([\w-]+)/)
+  const api = (path, body) => fetch(`http://127.0.0.1:${port}${path}`, { method: body ? 'POST' : 'GET', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
+
+  await until(/Type exit to leave/)
+  vajra.stdin.write('claude --model x --permission-mode plan\n')
+  await delay(1500)
+
+  assert.equal((await api('/api/rights', { path: 'a.txt', isDir: false, read: true, write: true, delete: false })).status, 200)
+  assert.equal((await api('/api/apply', {})).status, 202)
+  await until(/rules changed, restarting the shell/)
+  for (let waited = 0; waited < 10000 && !existsSync(join(root, 'src', 'resumed.txt')); waited += 100) await delay(100)
+  assert.equal(readFileSync(join(root, 'src', 'resumed.txt'), 'utf-8'), 'resumed\n', 'the agent was started again')
+
+  // Minus the notice the new session's launcher injected in front of them, the restarted
+  // arguments are the ones it was first started with, plus --continue.
+  const raw = readFileSync(join(root, 'src', 'second-args.bin'), 'utf-8').split('\0')
+  if (raw.at(-1) === '') raw.pop()
+  const userArgs = raw.filter((word, index) => !(word === '--append-system-prompt' || raw[index - 1] === '--append-system-prompt'))
+  assert.deepEqual(userArgs, ['--model', 'x', '--permission-mode', 'plan', '--continue'])
+
+  vajra.stdin.write('exit\n')
+  await new Promise(resolve => vajra.once('exit', resolve))
+})
+
 test('vajra: inside the shell the notice is there for the agent to read, and cannot be changed', { skip }, (t) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-e2e-notice-')))
   t.after(() => rmSync(root, { recursive: true, force: true }))
