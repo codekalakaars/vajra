@@ -15,6 +15,19 @@ Every session Vajra runs is recorded automatically. The record is private to you
 
 Text output (`show`, `suggest`, `tail`, the list) is made terminal-safe: file names, command lines, host names and reasons are agent-controlled strings, so control characters (including ESC and newlines) are shown as a visible `\xNN` marker rather than printed raw, where they could act on your terminal or forge a line of output. `--json` is unchanged: it carries the exact stored values, escaped by JSON itself.
 
+## At the end of a session
+
+When an interactive (non-headless) session ends, Vajra prints at most a few lines on stderr from what it already computed while closing the record — no second walk of the project — for example:
+
+```
+vajra: session: 3 files changed (src/, README.md); 2 hosts refused (example.com:443, pypi.org:443); see vajra activity show last
+vajra: suggestion: vajra config set default network.allow example.com:443
+```
+
+The suggestion line appears only when a host was refused, and it is one suggestion from `vajra activity suggest` (the exact `vajra config set … network.allow …` command for the first refused host), not a new recommendation invented at exit. Nothing is printed when the session changed nothing and nothing was refused. File and host names pass through the same terminal-safe rendering as the rest of this page, so a hostile name cannot forge a line. A failure to print the summary never changes the session's exit code.
+
+Headless runs print nothing extra — their callers were promised one status line — unless `--summary` is given, which forces the same summary there.
+
 ## What is recorded, and from where
 
 Each source is exact about what it sees, and the session header says which sources were on, so an empty list is never mistaken for "nothing happened".

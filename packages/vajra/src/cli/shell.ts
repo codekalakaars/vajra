@@ -5,6 +5,7 @@ import { currentCapabilities, judgeEnforcement } from '../guard/enforcement.js'
 import type { NetworkPolicy } from '../guard/network-policy.js'
 import { NetworkSessionManager } from '../network/session.js'
 import { finishActivity, getOrStartActivityLog, recordNet } from '../activity/session.js'
+import { sessionSummaryLines } from '../activity/session-summary.js'
 import { safe } from '../activity/sanitize.js'
 import { displayLine } from './display.js'
 import { startGuardrails, type Limits } from '../session/guardrails.js'
@@ -35,6 +36,8 @@ export interface SessionRunOptions {
   verbose?: boolean
   /** `--headless`, or `VAJRA_HEADLESS=1` in the caller's environment. The flag wins. */
   headless?: boolean
+  /** `--summary`: print the session-end summary even when headless. Interactive runs print it by default. */
+  summary?: boolean
   /** `--project <path>`: the project root instead of the current directory. */
   project?: string
   /** `--preset <balanced|review>`: an in-memory policy when the project has no `.vajra.json`. Omitted means balanced. */
@@ -423,8 +426,16 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
     process.removeListener('SIGHUP', onHangup)
     await network.close()
     if (panel !== null) await panel.close()
-    finishActivity(lastCode)
+    const finished = finishActivity(lastCode)
     if (options.learnNetwork) for (const line of learnedReport(network.learned)) process.stderr.write(`${line}\n`)
+    // The summary is a notice, never part of the outcome: it reuses what
+    // finishActivity computed, headless runs skip it unless --summary was
+    // given, and any failure here is swallowed so the exit code is unchanged.
+    try {
+      if (finished !== null && (!headless || options.summary === true)) {
+        for (const line of sessionSummaryLines(finished)) process.stderr.write(displayLine(line))
+      }
+    } catch { /* printing a summary must never delay or change the exit */ }
   }
 }
 
