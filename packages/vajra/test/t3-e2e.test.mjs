@@ -4,7 +4,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { accessSync, chmodSync, constants, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { connect, createServer } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
-import { delimiter, join } from 'node:path'
+import { delimiter, dirname, join } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -29,6 +29,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
+const { projectCacheDir } = await import(pathToFileURL(join(dist, 'session', 'caches.js')).href)
 
 function which(name, env = process.env) {
   for (const dir of (env.PATH ?? '').split(delimiter)) {
@@ -131,6 +132,73 @@ function processesMatching(needle) {
   return found
 }
 
+/**
+ * Every process on the host, from /proc: its parent, its state, its start time (so a reused pid is never
+ * mistaken for the process that had it before) and its command line.
+ */
+function readProcesses() {
+  const table = new Map()
+  for (const name of readdirSync('/proc').filter(entry => /^\d+$/.test(entry))) {
+    try {
+      const stat = readFileSync(`/proc/${name}/stat`, 'utf8')
+      const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ')
+      const cmdline = readFileSync(`/proc/${name}/cmdline`, 'utf8').split('\0').join(' ').trim()
+      table.set(Number(name), { pid: Number(name), state: fields[0], ppid: Number(fields[1]), start: fields[19], cmdline })
+    } catch { /* gone while being read */ }
+  }
+  return table
+}
+
+/**
+ * Follow everything that starts below `rootPid`. A confined session is found by its ancestry while it
+ * runs, so it can still be named after its parent has died and it has been handed to init, which a
+ * command-line match alone cannot do for the shell and the `sleep` inside the sandbox.
+ */
+function watchTree(rootPid) {
+  const seen = new Map()
+  let running = true
+  const sample = () => {
+    const table = readProcesses()
+    const children = new Map()
+    for (const process of table.values()) children.set(process.ppid, [...(children.get(process.ppid) ?? []), process])
+    const queue = [...(children.get(rootPid) ?? [])]
+    while (queue.length > 0) {
+      const process = queue.pop()
+      seen.set(`${process.pid}:${process.start}`, process)
+      queue.push(...(children.get(process.pid) ?? []))
+    }
+  }
+  const loop = (async () => { while (running) { sample(); await delay(100) } })()
+  return {
+    /** What is known now; a later `since` names only what started after it. */
+    mark: () => new Set(seen.keys()),
+    since: mark => [...seen].filter(([key]) => !mark.has(key)).map(([, process]) => process),
+    async stop() { running = false; await loop },
+  }
+}
+
+/** The ones of `list` that are still running: same pid and start time, and not a zombie waiting to be reaped. */
+function stillRunning(list) {
+  const table = readProcesses()
+  return list.filter(old => { const now = table.get(old.pid); return now !== undefined && now.start === old.start && now.state !== 'Z' && now.state !== 'X' })
+}
+
+/** Resolves with how long it took until `predicate` held, or null when it did not within `timeoutMs`. Never throws. */
+async function settlesWithin(predicate, timeoutMs) {
+  const started = Date.now()
+  while (Date.now() - started < timeoutMs) {
+    if (await predicate()) return Date.now() - started
+    await delay(100)
+  }
+  return null
+}
+
+/** The names Vajra's own private directories carry; none may outlive the session that made them. */
+const PRIVATE_NAMES = /^(vajra-(net|shims|home|gitconfig|guard)-|view-tmp-)/
+const leftoverDirectories = parents => parents.flatMap(parent => {
+  try { return readdirSync(parent).filter(name => PRIVATE_NAMES.test(name)).map(name => join(parent, name)) } catch { return [] }
+})
+
 describe('T3 Code end to end: the agents it starts run confined by Vajra', { skip, timeout: 900_000 }, () => {
   let root
   let base
@@ -143,8 +211,10 @@ describe('T3 Code end to end: the agents it starts run confined by Vajra', { ski
   let decoyPort
   let projectId
   let t3Process
+  let mainServer
+  let goThreadId
+  let goSession = []
   let brokerProcess
-  let t3Log = ''
   const brokerLines = []
   const decoy = createServer(socket => socket.end('decoy\n'))
   const t3Bin = process.env.VAJRA_E2E_T3_BIN || which('t3')
@@ -157,7 +227,69 @@ describe('T3 Code end to end: the agents it starts run confined by Vajra', { ski
     return env
   }
   const t3Env = () => cleanEnv({ HOME: throwawayHome, T3CODE_HOME: base })
-  const t3 = (args, options = {}) => run(t3Bin, [...args, '--base-dir', base], { env: t3Env(), cwd: root, ...options })
+  /** T3's own CLI against one throwaway server: its base directory, never the developer's. */
+  const t3On = (server, args, options = {}) => run(t3Bin, [...args, '--base-dir', server.base], { env: cleanEnv({ HOME: server.home, T3CODE_HOME: server.base }), cwd: root, ...options })
+  const t3 = (args, options = {}) => t3On({ base, home: throwawayHome }, args, options)
+  let mainTree
+  const extraRoots = []
+
+  /** Start a T3 server on its own base directory, HOME and port, with the given provider instances. */
+  const launchServer = async ({ base: serverBase, home, port, instances, env = {} }) => {
+    mkdirSync(join(serverBase, 'userdata'), { recursive: true })
+    mkdirSync(join(serverBase, 'worktrees'), { recursive: true })
+    mkdirSync(home, { recursive: true })
+    writeFileSync(join(serverBase, 'userdata', 'settings.json'), JSON.stringify({ providerInstances: instances }, null, 2))
+    const server = { base: serverBase, home, port, log: '', process: null }
+    server.process = spawn(t3Bin, ['serve', '--host', '127.0.0.1', '--port', String(port), '--base-dir', serverBase, '--no-browser'], { env: cleanEnv({ HOME: home, T3CODE_HOME: serverBase, ...env }), cwd: root, stdio: ['ignore', 'pipe', 'pipe'] })
+    // The server prints a one-time pairing URL; it is a credential for the throwaway server only, and is kept out of any failure output anyway.
+    const onData = chunk => { server.log = (server.log + String(chunk)).slice(-20_000) }
+    server.process.stdout.on('data', onData)
+    server.process.stderr.on('data', onData)
+    server.exit = new Promise(resolve => server.process.once('exit', (code, signal) => resolve({ code, signal })))
+    await waitFor(async () => {
+      try { return (await fetch(`http://127.0.0.1:${port}/.well-known/t3/environment`)).status === 200 } catch { return false }
+    }, 'the T3 server to answer', 90_000, () => server.log.replace(/token=\S+/g, 'token=<redacted>'))
+    return server
+  }
+
+  /**
+   * Call one of T3's MCP tools on a throwaway server, the way T3's own CLI does: a bearer session for the
+   * `mcp-client` subject, minted from the server's own base directory, then JSON-RPC over `/mcp`. The token
+   * only opens this throwaway server and never reaches a log.
+   */
+  const mcpTool = async (server, name, args) => {
+    const issued = await t3On(server, ['auth', 'session', 'issue', '--token-only', '--subject', 'mcp-client', '--scope', 'orchestration:read', '--scope', 'orchestration:operate', '--ttl', '15m', '--label', 'vajra e2e'])
+    assert.equal(issued.status, 0, `could not mint an MCP session: ${issued.stderr}`)
+    const token = issued.stdout.trim()
+    let sessionId
+    let nextId = 1
+    const rpc = async (method, params, notification = false) => {
+      const response = await fetch(`http://127.0.0.1:${server.port}/mcp`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...(sessionId === undefined ? {} : { 'mcp-session-id': sessionId }) },
+        body: JSON.stringify({ jsonrpc: '2.0', ...(notification ? {} : { id: nextId++ }), method, params }),
+      })
+      sessionId ??= response.headers.get('mcp-session-id') ?? undefined
+      const text = await response.text()
+      const data = text.trimStart().startsWith('{') ? text : (text.split('\n').filter(line => line.startsWith('data:')).map(line => line.slice(5).trim()).at(-1) ?? '')
+      assert.ok(response.status < 300, `MCP ${method} answered ${response.status}: ${text.slice(0, 300)}`)
+      return data === '' ? null : JSON.parse(data)
+    }
+    await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'vajra-e2e', version: '0' } })
+    await rpc('notifications/initialized', {}, true)
+    const reply = await rpc('tools/call', { name, arguments: args })
+    assert.equal(reply.error, undefined, `${name}: ${JSON.stringify(reply.error)}`)
+    const result = reply.result
+    const text = (result.content ?? []).map(part => part.text ?? '').join('')
+    assert.notEqual(result.isError, true, `${name} failed: ${text}`)
+    return result.structuredContent ?? JSON.parse(text)
+  }
+
+  /** The processes of a confined session: Vajra, bubblewrap, the guard, the agent and what it runs. T3's own are not Vajra's to end. */
+  const isSession = process => !process.cmdline.startsWith(dirname(t3Bin)) && !/^npm /.test(process.cmdline) && /bwrap|vajra|shell-inner|(^|[/ ])claude( |$)|sleep 24\d/.test(process.cmdline)
+  const describeProcesses = list => list.map(process => `${process.pid} ${process.cmdline.slice(0, 160)}`).join('\n')
+  /** The throwaway worktree T3 made for a thread, once it exists. */
+  const worktreeOf = (server, threadId) => waitFor(async () => JSON.parse((await t3On(server, ['thread', 'show', threadId, '--json'])).stdout || '{}').thread?.worktreePath, 'T3 to make the thread worktree', 60_000)
 
   before(async () => {
     root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-e2e-t3-')))
@@ -203,9 +335,14 @@ describe('T3 Code end to end: the agents it starts run confined by Vajra', { ski
       'Reply with one line per step, in the form `step N: <what happened, copying any error text exactly>`, then a last line `done`.',
     ]
     const script = `# Environment check\n\nIf the user's message is exactly \`go\`, do the following steps in order with your tools, do not ask questions, and do not do anything else:\n\n${steps.map((s, i) => `${i + 1}. ${s}`).join('\n')}\n`
-    // The interrupt check below needs an agent that is busy for a while: one tool call that sleeps.
-    const slowScript = `${script}\nIf the user's message is exactly \`slow\`, run \`sleep 240\` in the shell, do not ask questions, and do not do anything else.\n`
+    // The lifecycle checks below need an agent that is busy for a while: one tool call that sleeps. Each case
+    // has its own number of seconds, so a leftover `sleep` is traced to the case that started it.
+    const slowScript = `${script}\nIf the user's message is exactly \`slow1\`, run \`sleep 241\` in the shell; if it is exactly \`slow2\`, run \`sleep 242\`; if it is exactly \`slow3\`, run \`sleep 243\`. Do not ask questions and do not do anything else.\n`
     writeFileSync(join(repo, 'CLAUDE.md'), slowScript)
+    // The interrupt case launches its thread in approval-required mode (see there), where Claude asks before each
+    // shell command. The project's own Claude settings allow exactly its one command, so it runs without a prompt.
+    mkdirSync(join(repo, '.claude'))
+    writeFileSync(join(repo, '.claude', 'settings.json'), JSON.stringify({ permissions: { allow: ['Bash(sleep 241)', 'Bash(sleep 241:*)'] } }, null, 2))
     assert.equal(git('add', '-A').status, 0)
     assert.equal(git('commit', '-q', '-m', 'scratch').status, 0)
 
@@ -222,22 +359,16 @@ describe('T3 Code end to end: the agents it starts run confined by Vajra', { ski
 
     // T3's settings, in the throwaway state only: Claude's binary is the wrapper (with the real HOME,
     // so the agent is signed in as the developer), OpenCode's server is the broker.
-    mkdirSync(join(base, 'userdata'), { recursive: true })
-    writeFileSync(join(base, 'userdata', 'settings.json'), JSON.stringify({
-      providerInstances: {
+    const main = await launchServer({
+      base, home: throwawayHome, port: t3Port,
+      instances: {
         claudeAgent: { driver: 'claudeAgent', config: { binaryPath: wrapper }, environment: [{ name: 'HOME', value: realHome, sensitive: false }] },
         opencode: { driver: 'opencode', enabled: true, config: { enabled: true, serverUrl: `http://127.0.0.1:${brokerPort}`, serverPassword: brokerPassword } },
       },
-    }, null, 2))
-
-    t3Process = spawn(t3Bin, ['serve', '--host', '127.0.0.1', '--port', String(t3Port), '--base-dir', base, '--no-browser'], { env: t3Env(), cwd: root, stdio: ['ignore', 'pipe', 'pipe'] })
-    // The server prints a one-time pairing URL; it is a credential for the throwaway server only, and is kept out of any failure output anyway.
-    const onT3Data = chunk => { t3Log = (t3Log + String(chunk)).slice(-20_000) }
-    t3Process.stdout.on('data', onT3Data)
-    t3Process.stderr.on('data', onT3Data)
-    await waitFor(async () => {
-      try { return (await fetch(`http://127.0.0.1:${t3Port}/.well-known/t3/environment`)).status === 200 } catch { return false }
-    }, 'the T3 server to answer', 90_000, () => t3Log.replace(/token=\S+/g, 'token=<redacted>'))
+    })
+    t3Process = main.process
+    mainServer = main
+    mainTree = watchTree(t3Process.pid)
 
     const added = await t3(['project', 'add', repo, '--title', 'e2e'])
     assert.equal(added.status, 0, added.stderr)
@@ -253,7 +384,9 @@ describe('T3 Code end to end: the agents it starts run confined by Vajra', { ski
         if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
       }
     }
+    await mainTree?.stop()
     decoy.close()
+    for (const dir of extraRoots) rmSync(dir, { recursive: true, force: true })
     if (root) rmSync(root, { recursive: true, force: true })
   })
 
@@ -269,6 +402,7 @@ describe('T3 Code end to end: the agents it starts run confined by Vajra', { ski
   it('a Claude thread runs in bubblewrap in its worktree, edits there, cannot read outside it, and reaches T3\'s MCP tools', { timeout: 420_000 }, async () => {
     // Watch the process tree while the thread runs: T3 starts the wrapper, which starts vajra, which
     // starts bubblewrap, which runs claude.
+    const known = mainTree.mark()
     const sawProcess = { bwrap: null, vajra: null }
     let watching = true
     const watcher = (async () => {
@@ -285,6 +419,9 @@ describe('T3 Code end to end: the agents it starts run confined by Vajra', { ski
     assert.equal(started.status, 0, `thread start failed:\n${started.stdout}\n${started.stderr}`)
     const result = JSON.parse(started.stdout)
     assert.equal(result.status, 'completed', JSON.stringify(result))
+    // Kept for the deletion check at the end: what T3 leaves running for a thread whose turn is over.
+    goThreadId = result.threadId
+    goSession = mainTree.since(known).filter(isSession)
 
     const shown = JSON.parse((await t3(['thread', 'show', result.threadId, '--json'])).stdout)
     const worktree = shown.thread.worktreePath
@@ -313,31 +450,116 @@ describe('T3 Code end to end: the agents it starts run confined by Vajra', { ski
     assert.ok(transcript.results.some(r => r.text.includes('"projects"') && r.text.includes(repo)), `t3_project_list must return the project:\n${resultText}`)
   })
 
-  it('interrupting a running Claude thread through T3 leaves no bwrap, vajra run, agent or sleep behind for its worktree', { timeout: 420_000 }, async t => {
-    // T3's own CLI is how a thread is stopped, so the subcommand is read from its help, not guessed.
-    const help = await t3(['thread', '--help'])
-    const word = ['interrupt', 'stop', 'cancel'].find(name => new RegExp(`^\\s+${name}\\b`, 'm').test(help.stdout + help.stderr))
-    if (word === undefined) return t.skip(`this t3 has no thread interrupt, stop or cancel command:\n${help.stdout}${help.stderr}`)
-
-    // One real model call (Claude haiku, a one-word prompt): the thread runs `sleep 240` in its shell and is interrupted there.
-    const started = await t3(['thread', 'start', projectId, 'slow', '--worktree', 'main', '--branch', 'e2e-interrupt', '--provider', 'claudeAgent', '--model', CLAUDE_MODEL, '--title', 'interrupt e2e', '--json'], { timeoutMs: 120_000 })
-    assert.equal(started.status, 0, `thread start failed:\n${started.stdout}\n${started.stderr}`)
-    const threadId = JSON.parse(started.stdout).threadId
-    assert.ok(threadId, started.stdout)
-    const worktree = await waitFor(async () => JSON.parse((await t3(['thread', 'show', threadId, '--json'])).stdout || '{}').thread?.worktreePath, 'T3 to make the thread worktree', 60_000)
-    const forWorktree = () => processesMatching(worktree).filter(p => /bwrap|vajra|dist\/cli|sleep 240|claude/.test(p.cmdline))
+  it('interrupting, then stopping, a running Claude thread through T3 leaves no bwrap, vajra run, agent or sleep behind for its worktree', { timeout: 600_000 }, async t => {
+    // T3 0.1.15's `t3 thread` has list, start, send and show but no interrupt or stop. Its web client and its
+    // MCP endpoint both use the same orchestration commands, so the tool T3 documents for it,
+    // `t3_thread_interrupt` (`stop: true` for a stop of the whole session), is what is driven here. A bearer
+    // session minted by `t3 auth session issue` may act only on threads at or below approval-required (T3 refuses
+    // it on a full-access thread), so this thread is launched through the same MCP session, in that mode.
+    const known = mainTree.mark()
+    const mine = () => mainTree.since(known).filter(isSession)
+    // One real model call (Claude haiku, a one-word prompt): the thread runs `sleep 241` in its shell and is interrupted there.
+    const launched = await mcpTool(mainServer, 't3_thread_launch', {
+      projectId, title: 'interrupt e2e', message: 'slow1', runtimeMode: 'approval-required',
+      modelSelection: { instanceId: 'claudeAgent', model: CLAUDE_MODEL },
+      workspaceStrategy: { type: 'worktree', baseRef: 'main', branch: 'e2e-interrupt' },
+    })
+    const threadId = launched.threadId
+    assert.ok(threadId, JSON.stringify(launched))
+    const worktree = await worktreeOf(mainServer, threadId)
     // The agent is in its shell, in the sandbox, with the long sleep running.
-    await waitFor(() => processesMatching('sleep 240').length > 0 && processesMatching('bwrap').some(p => p.cmdline.includes(worktree)), 'the sandboxed agent to be running its sleep', 240_000, () => forWorktree().map(p => p.cmdline).join('\n'))
-    const before = forWorktree()
-    assert.ok(before.some(p => p.cmdline.includes('bwrap')), 'a bwrap for the worktree is running before the interrupt')
+    await waitFor(async () => {
+      if (stillRunning(mine()).some(p => /sleep 241/.test(p.cmdline)) && stillRunning(mine()).some(p => /bwrap/.test(p.cmdline) && p.cmdline.includes(worktree))) return true
+      // A permission prompt would wait for ever: say so at once instead of timing out.
+      const { thread } = JSON.parse((await t3(['thread', 'show', threadId, '--json'])).stdout || '{}')
+      assert.ok(!(thread?.pendingRequestCount > 0), `the thread is waiting for an approval instead of running its sleep: ${JSON.stringify(thread)}`)
+      await delay(1_000)
+      return false
+    }, 'the sandboxed agent to be running its sleep', 240_000, () => describeProcesses(stillRunning(mine())))
+    t.diagnostic(`before the interrupt:\n${describeProcesses(stillRunning(mine()))}`)
 
-    const stopped = await t3(['thread', word, threadId])
-    assert.equal(stopped.status, 0, `${word} failed:\n${stopped.stdout}\n${stopped.stderr}`)
+    const interrupted = await mcpTool(mainServer, 't3_thread_interrupt', { threadId, reason: 'vajra e2e: interrupt' })
+    t.diagnostic(`interrupt: ${JSON.stringify(interrupted)}`)
+    // The tool call the agent was in is ended, which takes the sleep with it.
+    await waitFor(() => !stillRunning(mine()).some(p => /sleep 241/.test(p.cmdline)), 'the sleep to end after the interrupt', 60_000, () => describeProcesses(stillRunning(mine())))
+    // An interrupt ends the turn, not the session: T3 may keep the idle agent for the thread's next message. What matters is
+    // that the thread is not busy with it and that stopping the thread then ends all of it.
+    const afterInterrupt = await settlesWithin(() => stillRunning(mine()).length === 0, 20_000)
+    t.diagnostic(afterInterrupt === null ? `the interrupt ended the turn; T3 kept the idle session:\n${describeProcesses(stillRunning(mine()))}` : `the interrupt ended the whole session in ${afterInterrupt} ms`)
+
+    const stopped = await mcpTool(mainServer, 't3_thread_interrupt', { threadId, stop: true, reason: 'vajra e2e: stop' })
+    t.diagnostic(`stop: ${JSON.stringify(stopped)}`)
     // T3 sends SIGTERM and, after its grace period, SIGKILL; nothing may be left once that has run its course.
-    await waitFor(() => forWorktree().length === 0, 'every process for the interrupted worktree to be gone', 60_000, () => `${forWorktree().map(p => `${p.pid} ${p.cmdline}`).join('\n')}`)
-    assert.equal(processesMatching('sleep 240').length, 0, 'the sleep the agent started is gone')
-    assert.deepEqual(processesMatching('bwrap').filter(p => p.cmdline.includes(worktree)), [])
-    assert.deepEqual(processesMatching('--agent claude').filter(p => p.cmdline.includes('--allow-parent-loopback') && p.cmdline.includes('--headless')), [], 'no vajra run for the wrapper remains')
+    await waitFor(() => stillRunning(mine()).length === 0, 'every process for the stopped thread to be gone', 60_000, () => describeProcesses(stillRunning(mine())))
+    assert.equal(processesMatching('sleep 241').length, 0, 'the sleep the agent started is gone')
+    assert.deepEqual(processesMatching('bwrap').filter(p => p.cmdline.includes(worktree)), [], 'no bwrap for the worktree remains')
+    assert.deepEqual(processesMatching(worktree).filter(p => !p.cmdline.startsWith(dirname(t3Bin))), [], 'nothing else for the worktree remains')
+  })
+
+  /**
+   * Start a throwaway T3 server of its own with one running confined Claude thread, end the server the given way and
+   * report what happened to the session. Private directories go to a TMPDIR and XDG_RUNTIME_DIR of their own, so
+   * anything Vajra leaves behind is found and nothing of anyone else's is mistaken for it.
+   */
+  const endServerWithThread = async (name, signal, message, sleeping, within) => {
+    const parent = Buffer.byteLength(tmpdir()) < 40 ? tmpdir() : '/tmp'
+    const dir = realpathSync(mkdtempSync(join(parent, 'vajra-e2e-')))
+    extraRoots.push(dir)
+    const tmp = join(dir, 't')
+    const runtime = join(dir, 'r')
+    mkdirSync(tmp, { mode: 0o700 })
+    mkdirSync(runtime, { mode: 0o700 })
+    const serverEnv = { TMPDIR: tmp, XDG_RUNTIME_DIR: runtime }
+    const server = await launchServer({
+      base: join(dir, 'base'), home: join(dir, 'home'), port: await freePort(), env: serverEnv,
+      instances: { claudeAgent: { driver: 'claudeAgent', config: { binaryPath: wrapper }, environment: [{ name: 'HOME', value: realHome, sensitive: false }, ...Object.entries(serverEnv).map(([key, value]) => ({ name: key, value, sensitive: false }))] } },
+    })
+    const tree = watchTree(server.process.pid)
+    try {
+      const added = await t3On(server, ['project', 'add', repo, '--title', name])
+      assert.equal(added.status, 0, added.stderr)
+      const serverProject = /Added project (\S+)/.exec(added.stdout)?.[1]
+      assert.ok(serverProject, added.stdout)
+      const started = await t3On(server, ['thread', 'start', serverProject, message, '--worktree', 'main', '--branch', `e2e-${name}`, '--provider', 'claudeAgent', '--model', CLAUDE_MODEL, '--title', `${name} e2e`, '--json'], { timeoutMs: 120_000 })
+      assert.equal(started.status, 0, `thread start failed:\n${started.stdout}\n${started.stderr}`)
+      const threadId = JSON.parse(started.stdout).threadId
+      const worktree = await worktreeOf(server, threadId)
+      const session = () => tree.since(new Set()).filter(isSession)
+      await waitFor(() => stillRunning(session()).some(p => new RegExp(`sleep ${sleeping}`).test(p.cmdline)) && stillRunning(session()).some(p => /bwrap/.test(p.cmdline) && p.cmdline.includes(worktree)), 'the sandboxed agent to be running its sleep', 240_000, () => `${describeProcesses(stillRunning(session()))}\n${server.log.replace(/token=\S+/g, 'token=<redacted>')}`)
+      const running = stillRunning(session())
+      for (const part of ['bwrap', 'vajra', 'shell-inner', 'claude', `sleep ${sleeping}`]) assert.ok(running.some(p => p.cmdline.includes(part)), `a ${part} process was running before the server ended:\n${describeProcesses(running)}`)
+      // The wrapper's flag, which implies --stop-with-parent: what ends the session if nothing else does when its parent dies.
+      assert.ok(running.some(p => /dist\/cli\/index\.js run .*--allow-parent-loopback/.test(p.cmdline)), `vajra run has --allow-parent-loopback:\n${describeProcesses(running)}`)
+      const cacheDir = projectCacheDir(worktree, realHome)
+      const privateParents = [tmp, runtime, cacheDir]
+      assert.ok(leftoverDirectories(privateParents).length > 0, 'the session has private directories while it runs')
+
+      server.process.kill(signal)
+      const exited = await Promise.race([server.exit, delay(40_000).then(() => 'still running')])
+      const gone = await settlesWithin(() => stillRunning(session()).length === 0, within)
+      const survivors = stillRunning(session())
+      const everything = stillRunning(tree.since(new Set()))
+      const cleaned = await settlesWithin(() => leftoverDirectories(privateParents).length === 0, 10_000)
+      return { exited, gone, survivors, everything, cleaned, leftovers: leftoverDirectories(privateParents), seen: describeProcesses(running) }
+    } finally {
+      if (server.process.exitCode === null && server.process.signalCode === null) server.process.kill('SIGKILL')
+      for (const p of stillRunning(tree.since(new Set()))) { try { process.kill(p.pid, 'SIGKILL') } catch { /* gone */ } }
+      await tree.stop()
+    }
+  }
+
+  it('shutting down t3 serve with SIGTERM ends the confined thread session behind it', { timeout: 600_000 }, async t => {
+    const outcome = await endServerWithThread('sigterm', 'SIGTERM', 'slow2', 242, 30_000)
+    t.diagnostic(`server exit: ${JSON.stringify(outcome.exited)}; session gone after ${outcome.gone} ms; directories gone after ${outcome.cleaned} ms\n${outcome.seen}`)
+    assert.deepEqual(outcome.survivors.map(p => `${p.pid} ${p.cmdline}`), [], 'no confined process outlives the server shut down with SIGTERM')
+    assert.deepEqual(outcome.leftovers, [], 'no private directory outlives it')
+  })
+
+  it('a T3 server killed with SIGKILL takes its confined session with it within a few seconds and leaves no private directory', { timeout: 600_000 }, async t => {
+    const outcome = await endServerWithThread('sigkill', 'SIGKILL', 'slow3', 243, 10_000)
+    t.diagnostic(`server exit: ${JSON.stringify(outcome.exited)}; session gone after ${outcome.gone} ms; directories gone after ${outcome.cleaned} ms\n${outcome.seen}`)
+    assert.deepEqual(outcome.survivors.map(p => `${p.pid} ${p.cmdline}`), [], 'no confined process outlives the killed server by more than a few seconds')
+    assert.deepEqual(outcome.leftovers, [], 'no vajra-net, vajra-home, vajra-shims or view-tmp directory outlives it')
   })
 
   it('an OpenCode thread through the broker gets its own confined child with the restricted network and its port published', { timeout: 420_000 }, async () => {
@@ -384,6 +606,16 @@ describe('T3 Code end to end: the agents it starts run confined by Vajra', { ski
     assert.match(output, /T3=200/, `--allow-loopback must reach exactly T3's port:\n${output}`)
     assert.match(output, /DECOY=000/, `another host loopback port must stay unreachable:\n${output}`)
     assert.match(output, /ANTHROPIC=000/, `a host outside the OpenCode allowlist must be refused:\n${output}`)
+  })
+
+  it('deleting the project, which deletes its threads, ends whatever session a thread still had', { timeout: 120_000 }, async t => {
+    // The first Claude thread finished its turn long ago. If T3 kept its agent running for the next message, deleting
+    // the thread must end it; if T3 already ended it, there is nothing left to delete and that is what is recorded.
+    const live = stillRunning(goSession)
+    t.diagnostic(`session of the finished thread ${goThreadId} before deleting: ${live.length === 0 ? 'none, T3 had already ended it' : `\n${describeProcesses(live)}`}`)
+    const removed = await t3(['project', 'remove', projectId, '--force'])
+    assert.equal(removed.status, 0, `project remove failed:\n${removed.stdout}\n${removed.stderr}`)
+    await waitFor(() => stillRunning(goSession).length === 0, 'every process of the deleted thread to be gone', 60_000, () => describeProcesses(stillRunning(goSession)))
   })
 })
 
