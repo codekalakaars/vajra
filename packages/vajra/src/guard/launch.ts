@@ -40,6 +40,10 @@ export interface GuardOptions {
   quiet: boolean
   write: (line: string) => void
   env?: NodeJS.ProcessEnv
+  /** A policy computed by Vajra before bubblewrap built the view. */
+  grantPolicy?: import('./policy.js').GuardPolicy
+  /** The private temporary directory mounted by the outer view. */
+  tmpDir?: string
 }
 
 function probe(path: string): PathProbe | null {
@@ -154,7 +158,7 @@ export async function runGuarded(options: GuardOptions): Promise<number> {
   }
   const home = env.HOME ?? homedir()
 
-  const tmpDir = options.dryRun ? join(tmpdir(), 'vajra-guard-XXXXXX') : realpathSync(mkdtempSync(join(tmpdir(), 'vajra-guard-')))
+  const tmpDir = options.tmpDir ?? (options.dryRun ? join(tmpdir(), 'vajra-guard-XXXXXX') : realpathSync(mkdtempSync(join(tmpdir(), 'vajra-guard-'))))
   // Removing a directory needs write access to its parent, which is the shared /tmp
   // and is denied once confined. Until then this process can do it itself.
   let confined = false
@@ -163,7 +167,7 @@ export async function runGuarded(options: GuardOptions): Promise<number> {
   }
 
   try {
-    const policy = buildGuardPolicy({
+    const policy = options.grantPolicy ?? buildGuardPolicy({
       projectDir: project.real,
       home,
       agents: profiles.map(profile => ({ name: profile.name, read: profile.read({ home, env }), write: profile.write({ home, env }), ...(profile.note ? { note: profile.note } : {}) })),

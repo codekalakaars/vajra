@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process'
+import { existsSync, lstatSync, readlinkSync, realpathSync } from 'node:fs'
 import { findExecutable } from '../guard/launch.js'
 import type { ViewPlan } from './plan.js'
 
@@ -31,17 +32,39 @@ export function probeBubblewrap(pathValue: string = process.env.PATH ?? ''): Bub
 /**
  * The bubblewrap command line for a shell on a project.
  *
- * The machine is bound read-only as the base, then the pieces that must differ are
- * laid over it: a private /dev, /proc and /tmp, the writable places, and the project's own view. The
+ * There is no base mount of the whole machine. Only the allowlisted paths are bound in, so every
+ * other host path, including the rest of the home directory and host sockets, simply does not exist.
+ * The private /dev, /proc and /tmp and the project's own view are laid over the allowlist. The
  * network is shared on purpose; Vajra does not restrict it.
  */
-export function bubblewrapArgs(options: { projectRoot: string; view: ViewPlan; command: string[]; binds?: readonly string[]; readOnlyMounts?: readonly { source: string; dest: string }[] }): string[] {
-  const { projectRoot, view, command, binds = [], readOnlyMounts = [] } = options
+export function bubblewrapArgs(options: { projectRoot: string; view: ViewPlan; command: string[]; binds?: readonly string[]; readOnlyMounts?: readonly { source: string; dest: string }[]; readOnlyGrants?: readonly string[]; readWriteGrants?: readonly { source: string; dest: string }[]; viewAliases?: readonly { path: string; target: string }[]; home?: { source: string; dest: string } }): string[] {
+  const { projectRoot, view, command, binds = [], readOnlyMounts = [], readOnlyGrants = [], readWriteGrants = [], viewAliases = [], home } = options
   const underTmp = projectRoot === '/tmp' || projectRoot.startsWith('/tmp/')
+  const systemArgs: string[] = []
+  for (const path of ['/usr', '/etc']) {
+    try {
+      if (!existsSync(path)) continue
+      const info = lstatSync(path)
+      if (info.isSymbolicLink()) {
+        const target = readlinkSync(path)
+        systemArgs.push('--symlink', target, path)
+        const real = realpathSync(path)
+        if (!['/usr', '/etc'].includes(real)) systemArgs.push('--ro-bind', real, real)
+      } else systemArgs.push('--ro-bind', path, path)
+    } catch { /* a system path absent on this host is not part of its view */ }
+  }
+  // Merged-usr systems expose these names as links. Keep their spellings for programs and for Landlock's grants.
+  for (const path of ['/bin', '/sbin', '/lib', '/lib64']) {
+    try {
+      const info = lstatSync(path)
+      if (info.isSymbolicLink()) systemArgs.push('--symlink', readlinkSync(path), path)
+      else systemArgs.push('--ro-bind', path, path)
+    } catch { /* optional system directory */ }
+  }
   return [
     '--die-with-parent',
     '--unshare-pid', '--unshare-ipc', '--unshare-uts',
-    '--ro-bind', '/', '/',
+    ...systemArgs,
     '--dev', '/dev',
     '--proc', '/proc',
     '--tmpfs', '/tmp',
@@ -50,8 +73,16 @@ export function bubblewrapArgs(options: { projectRoot: string; view: ViewPlan; c
     // Places outside the project that the shell may write, such as an agent's own state. Landlock grants the same
     // paths, but a read-only mount refuses first, so each has to be mounted read-write here as well.
     ...binds.flatMap(path => ['--bind', path, path]),
+    // HOME is a private, read-only directory (a staged tree with placeholders for the granted
+    // entries), never the host home. Its writable children are bound over the placeholders below.
+    ...(home ? ['--ro-bind', home.source, home.dest] : []),
+    ...viewAliases.flatMap(({ path, target }) => ['--symlink', target, path]),
+    ...readOnlyGrants.flatMap(path => ['--ro-bind', path, path]),
+    ...readWriteGrants.flatMap(({ source, dest }) => ['--bind', source, dest]),
     // Files Vajra puts in the shell, such as the notice for the agent. They are laid on the private /tmp.
     ...readOnlyMounts.flatMap(mount => ['--ro-bind', mount.source, mount.dest]),
+    // The project is granted by Landlock and therefore needs to exist in the view before its more specific view plan.
+    '--ro-bind', projectRoot, projectRoot,
     ...view.args,
     '--chdir', projectRoot,
     '--',

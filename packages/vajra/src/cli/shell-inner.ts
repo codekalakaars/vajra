@@ -2,6 +2,7 @@
 import '@codekalakaars/vajra-sandbox/platform-guard'
 import { basename } from 'node:path'
 import { runGuarded } from '../guard/launch.js'
+import type { GuardPolicy } from '../guard/policy.js'
 import { cacheEnvironment } from '../session/caches.js'
 import { SHIM_DIR } from '../session/notice.js'
 import { startWith } from '../session/resume.js'
@@ -12,6 +13,8 @@ const projectDir = process.argv[2]
 const hiddenByView: unknown = JSON.parse(process.argv[3] ?? '[]')
 const resumeWith: unknown = JSON.parse(process.argv[4] ?? '[]')
 const cacheDir = process.argv[5] || undefined
+const tmpDir = process.argv[6] || undefined
+const grantPolicy: GuardPolicy | undefined = process.argv[7] ? JSON.parse(process.argv[7]) as GuardPolicy : undefined
 if (!projectDir) {
   process.stderr.write('vajra: the view was started without a project\n')
   process.exit(2)
@@ -42,6 +45,8 @@ process.exitCode = await runGuarded({
   hiddenByView: Array.isArray(hiddenByView) ? hiddenByView.filter((path): path is string => typeof path === 'string') : [],
   explainPolicyFile: false,
   launcherDirs: [SHIM_DIR],
+  grantPolicy,
+  tmpDir,
   dryRun: false,
   quiet: true,
   env: { ...env, ...(cacheDir ? cacheEnvironment(cacheDir) : {}), PS1: 'vajra:\\w\\$ ' },

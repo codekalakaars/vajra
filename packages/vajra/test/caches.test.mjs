@@ -538,8 +538,11 @@ test('a shell on one project can use its own cache but cannot list or write anot
   const readOtherCargoHome = runInView(beta, `cat ${quote(join(alphaCache, 'cargo', 'marker'))}`, bwrap, { home })
   assert.notEqual(readOtherCargoHome.status, 0, 'another project\'s CARGO_HOME must not be readable')
 
-  const listParent = runInView(beta, `ls ${quote(join(home, '.cache', 'vajra'))}`, bwrap, { home })
-  assert.notEqual(listParent.status, 0, 'the shared cache parent must not be listable')
-  const listProjects = runInView(beta, `ls ${quote(join(home, '.cache', 'vajra', 'projects'))}`, bwrap, { home })
-  assert.notEqual(listProjects.status, 0, 'the list of projects must not be listable')
+  // The view now holds only the current project's cache, so listing a parent may show that one
+  // name but must never show another project. (Before the allowlisted view, Landlock denied the
+  // listing outright because the parents did not exist in it.)
+  const listParent = runInView(beta, `ls ${quote(join(home, '.cache', 'vajra'))} 2>&1`, bwrap, { home })
+  assert.ok(listParent.status !== 0 || !listParent.stdout.includes(basename(alphaCache)), 'the shared cache parent must not reveal another project\'s cache')
+  const listProjects = runInView(beta, `ls ${quote(join(home, '.cache', 'vajra', 'projects'))} 2>&1`, bwrap, { home })
+  assert.ok(listProjects.status !== 0 || !listProjects.stdout.includes(basename(alphaCache)), 'the list of projects must not show another project')
 })

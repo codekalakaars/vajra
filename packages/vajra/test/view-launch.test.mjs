@@ -12,10 +12,10 @@ const { bubblewrapArgs, probeBubblewrap } = await import(pathToFileURL(join(dist
 
 const plan = { args: ['--tmpfs', '/p', '--ro-bind', '/p/a', '/p/a', '--remount-ro', '/p'], hidden: ['s'], writable: [] }
 
-test('the machine is bound read-only first, and the project view and command come last', () => {
+test('the allowlisted system roots come first, followed by the project view and command', () => {
   const args = bubblewrapArgs({ projectRoot: '/p', view: plan, command: ['node', 'inner.js'] })
-  assert.deepEqual(args.slice(0, 5), ['--die-with-parent', '--unshare-pid', '--unshare-ipc', '--unshare-uts', '--ro-bind'])
-  assert.ok(args.indexOf('--ro-bind') < args.indexOf('--tmpfs'), 'the base comes before anything laid on it')
+  assert.deepEqual(args.slice(0, 4), ['--die-with-parent', '--unshare-pid', '--unshare-ipc', '--unshare-uts'])
+  assert.ok(args.includes('/usr') && args.includes('/etc'))
   const view = args.indexOf('--remount-ro')
   assert.ok(args.indexOf('--tmpfs', args.indexOf('/tmp') - 1) < view, 'the private /tmp comes before the view')
   assert.deepEqual(args.slice(-5), ['--chdir', '/p', '--', 'node', 'inner.js'])
@@ -33,9 +33,9 @@ test('a project inside /tmp is bound back over the private /tmp, before the view
   assert.ok(back < args.indexOf('--tmpfs', tmp + 1), 'and before the view is laid on it')
 })
 
-test('a project elsewhere is not rebound', () => {
+test('a project elsewhere is explicitly bound into the allowlisted root', () => {
   const args = bubblewrapArgs({ projectRoot: '/home/a/proj', view: plan, command: ['x'] })
-  assert.ok(!args.some((arg, i) => arg === '--ro-bind' && args[i + 1] === '/home/a/proj'))
+  assert.ok(args.some((arg, i) => arg === '--ro-bind' && args[i + 1] === '/home/a/proj'))
 })
 
 test('with no bubblewrap on PATH the probe says so and does not work', () => {

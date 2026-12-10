@@ -52,7 +52,25 @@ export interface GuardPolicy {
 const DEVICES = ['/dev/tty', '/dev/zero', '/dev/full', '/dev/ptmx', '/dev/pts']
 
 /** Read-only places a tool commonly needs beyond /usr, /bin, /lib and /etc, which the addon grants itself. */
-const SYSTEM_READ = ['/opt', '/run/systemd/resolve']
+const SYSTEM_READ = ['/opt']
+
+/**
+ * The files DNS is configured in. `/etc/resolv.conf` is often a symlink into
+ * `/run/systemd/resolve`, and that directory also holds systemd-resolved's varlink
+ * sockets (`io.systemd.Resolve`, world-readable). Grant the configuration files,
+ * never the directory: the sockets are not DNS and must not appear in the shell.
+ */
+function dnsReadPaths(probe: PolicyInput['probe']): string[] {
+  const paths = new Set<string>()
+  const resolv = probe('/etc/resolv.conf')
+  // A plain /etc/resolv.conf is already covered by the read-only /etc grant.
+  if (resolv && !resolv.real.startsWith('/etc/')) paths.add(resolv.real)
+  for (const name of ['resolv.conf', 'stub-resolv.conf']) {
+    const found = probe(`/run/systemd/resolve/${name}`)
+    if (found && !found.isDir) paths.add(found.real)
+  }
+  return [...paths]
+}
 
 /**
  * Tool managers that live directly under the home directory and are safe to open
@@ -113,7 +131,7 @@ export function buildGuardPolicy(input: PolicyInput): GuardPolicy {
   const summary: string[] = [`project   ${input.projectDir}  (rights from ${POLICY_FILE}, see below)`, `temp      ${input.tmpDir}  (private to this run, removed at exit)`]
 
   const runDirs = [input.commandDir, ...(input.agentCommandDirs ?? [])].filter((dir): dir is string => !!dir && dir !== '/' && dir !== input.home)
-  for (const path of [...pathGrants(input), ...runDirs, ...SYSTEM_READ]) {
+  for (const path of [...pathGrants(input), ...runDirs, ...SYSTEM_READ, ...dnsReadPaths(input.probe)]) {
     const found = input.probe(path)
     if (found) readExecute.add(found.real)
   }

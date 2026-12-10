@@ -1,8 +1,8 @@
-import { chmodSync, existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { resolveAgents } from '../guard/agents.js'
+import { buildShellGuardPolicy, existingShellGrantPaths } from '../guard/shell-policy.js'
 import { loadProjectPolicy } from '../guard/project-policy.js'
 import { ensureProjectCache, projectCacheDir } from '../session/caches.js'
 import { auditGitStateAgainstPrevious, formatGitAudit, readGitAuditSnapshot, snapshotGitState, writeGitAuditSnapshot, type GitAuditSnapshot } from '../session/git-audit.js'
@@ -37,7 +37,12 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   const policy = loadProjectPolicy(projectRoot)
   const view = planView(projectRoot, policy.config, policy.create, undefined, policy.git)
 
-  const home = process.env.HOME ?? homedir()
+  // Resolve HOME once. The view stages a real directory at this path; a symlinked HOME would
+  // otherwise make the staged tree and the canonical grants disagree about what path is home.
+  const rawHome = process.env.HOME ?? homedir()
+  let home = rawHome
+  try { home = realpathSync(rawHome) } catch { /* HOME does not exist yet; the stage still mounts */ }
+  if (home === '/') throw new Error('vajra: HOME is the filesystem root; refusing to build a private home directory')
   // The home directory is denied to the shell, so each project gets its own tool caches below it.
   // This directory is made on the host, then mounted and granted on its own; never a shared parent.
   const cacheDir = projectCacheDir(projectRoot, home)
@@ -49,14 +54,28 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   const auditMessages = hasGitMetadata || previousAudit ? formatGitAudit(auditGitStateAgainstPrevious(projectRoot, previousAudit)) : []
   if (gitAudit) writeGitAuditSnapshot(auditFile, gitAudit)
 
-  const inner = [process.execPath, join(dirname(fileURLToPath(import.meta.url)), 'shell-inner.js'), projectRoot, JSON.stringify(view.hidden), JSON.stringify(resume ?? []), cacheDir]
+  const shims = mkdtempSync(join(tmpdir(), 'vajra-shims-'))
+  chmodSync(shims, 0o700)
+  const tmpSource = mkdtempSync(join(cacheDir, 'view-tmp-'))
+  chmodSync(tmpSource, 0o700)
+  const tmpDir = `/tmp/${tmpSource.split('/').at(-1)}`
+  // PATH keeps the spellings the person has, so a symlinked tool directory under HOME is recreated
+  // as a symlink in the view (grants themselves are canonical real paths).
+  const shellEnv = { ...process.env, HOME: home, VAJRA: '1', VAJRA_NOTICE_FILE: `${SHIM_DIR}/notice.md`, PATH: `${SHIM_DIR}:${process.env.PATH ?? ''}` }
+  const runtimeDir = realpathSync(join(dirname(fileURLToPath(import.meta.url)), '..'))
+  const vajraPackage = dirname(runtimeDir)
+  const sandboxPackage = realpathSync(join(runtimeDir, '../../sandbox'))
+  const nativePackage = realpathSync(join(runtimeDir, '../../native'))
+  const nodeBinary = realpathSync(process.execPath)
+  // The launcher and the modules it loads before Landlock is applied. Their node_modules holds the
+  // workspace links, so it is granted too: the view must not contain a path Landlock was not given.
+  // The Node install is here too, in case it was started by a path that is not on PATH.
+  const runtimePackages = [runtimeDir, join(vajraPackage, 'package.json'), sandboxPackage, nativePackage, join(vajraPackage, 'node_modules'), join(sandboxPackage, 'node_modules'), dirname(nodeBinary)]
+  const grantPolicy = buildShellGuardPolicy(projectRoot, cacheDir, tmpDir, shellEnv, [SHIM_DIR], runtimePackages)
+  const grants = existingShellGrantPaths(grantPolicy, home, tmpDir)
+  const inner = [nodeBinary, join(dirname(fileURLToPath(import.meta.url)), 'shell-inner.js'), projectRoot, JSON.stringify(view.hidden), JSON.stringify(resume ?? []), cacheDir, tmpDir, JSON.stringify(grantPolicy)]
   // A shell gets every agent's profile, so the directories each keeps its login and history in are writable too.
   // Only those that exist, as in the guard: a path that is not there cannot be mounted.
-  const binds = [cacheDir, ...resolveAgents([], undefined, true)
-    .flatMap(profile => profile.write({ home, env: process.env }))
-    .filter(path => existsSync(path))
-    .map(path => realpathSync(path))]
-
   const messages = [`vajra: shell on ${projectRoot}\n`]
   if (!policy.fromFile) messages.push('vajra: no .vajra.json here, so the project is read-only. Add rules on the control page, or see docs/project-policy.md\n')
   if (view.hidden.length > 0) messages.push(`vajra: hidden: ${view.hidden.join(', ')}\n`)
@@ -75,17 +94,96 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   messages.push('vajra: the network is not restricted. Type exit to leave.\n')
 
   // The notice to the agent, and the launchers that hand it over. Made for each session, so it names the rules this shell has.
-  const shims = mkdtempSync(join(tmpdir(), 'vajra-shims-'))
-  chmodSync(shims, 0o700)
   writeNotice(shims, { writable: view.writable, creatable: view.creatable, hidden: view.hidden, gitCommit: policy.git === 'commit', nestedGitScan: view.gitScanDirectories > 0 })
+
+  const readOnlyMounts = [
+    { source: shims, dest: SHIM_DIR },
+    ...(gitAudit ? [{ source: auditFile, dest: auditFile }] : []),
+  ].filter(mount => existsSync(mount.source))
+  const readWriteGrants = [...grants.readWrite.map(path => ({ source: path, dest: path })), { source: tmpSource, dest: tmpDir }]
+  // HOME is a private read-only tree. It holds a placeholder for every granted entry under it,
+  // and the real entry is bound over the placeholder, so the rest of the host home never appears.
+  const homeAliases = grantPolicy.viewAliases.filter(alias => isUnder(home, alias.path))
+  // A spelling already inside a bound tree (a system root, /opt, a toolchain grant) arrives with its
+  // symlink; only a spelling whose parents are not bound needs one made, and under HOME that goes in
+  // the staging tree. Trying to make a symlink inside a read-only bind would fail the launch instead.
+  const boundRoots = [...grants.readOnly, ...grants.readWrite, '/usr', '/etc', '/bin', '/sbin', '/lib', '/lib64', projectRoot]
+  const isBound = (path: string) => boundRoots.some(root => path === root || path.startsWith(`${root}/`))
+  const symlinkAliases = grantPolicy.viewAliases.filter(alias => !isUnder(home, alias.path) && !isBound(alias.path))
+  const homeEntries = [
+    ...grants.readOnly.map(path => ({ path, directory: isDirectory(path) })),
+    ...grants.readWrite.map(path => ({ path, directory: isDirectory(path) })),
+    ...readWriteGrants.map(grant => ({ path: grant.dest, directory: isDirectory(grant.source) })),
+    ...readOnlyMounts.map(mount => ({ path: mount.dest, directory: isDirectory(mount.source) })),
+    ...(isUnder(home, projectRoot) ? [{ path: projectRoot, directory: true }] : []),
+  ]
+  const homeStage = stageHome(home, homeEntries, homeAliases)
 
   return {
     command: bwrapPath,
-    args: bubblewrapArgs({ projectRoot, view, command: inner, binds, readOnlyMounts: [{ source: shims, dest: SHIM_DIR }, ...(gitAudit ? [{ source: auditFile, dest: auditFile }] : [])] }),
-    env: { ...process.env, VAJRA: '1', VAJRA_NOTICE_FILE: `${SHIM_DIR}/notice.md`, PATH: `${SHIM_DIR}:${process.env.PATH ?? ''}` },
+    args: bubblewrapArgs({ projectRoot, view, command: inner, readOnlyGrants: grants.readOnly.filter(path => path !== SHIM_DIR), readWriteGrants, viewAliases: symlinkAliases, home: { source: homeStage, dest: home }, readOnlyMounts }),
+    env: shellEnv,
     view,
     gitAudit,
     messages,
-    cleanup: () => rmSync(shims, { recursive: true, force: true }),
+    cleanup: () => { rmSync(shims, { recursive: true, force: true }); rmSync(tmpSource, { recursive: true, force: true }); rmSync(homeStage, { recursive: true, force: true }) },
   }
+}
+
+/** True for a path strictly below `root`, which is the only part of HOME the view stages. */
+function isUnder(root: string, path: string): boolean {
+  return path !== root && path.startsWith(`${root}/`)
+}
+
+function isDirectory(path: string): boolean {
+  try { return statSync(path).isDirectory() } catch { return false }
+}
+
+/**
+ * Build the read-only HOME tree that bubblewrap mounts. It has a placeholder for each path the
+ * shell is granted there and nothing else, so listing HOME names only what Vajra granted and the
+ * directory itself cannot be written. `entries` say whether the bind source is a file or a
+ * directory; symlinked spellings are kept as symlinks in the staging tree.
+ */
+function stageHome(home: string, entries: readonly { path: string; directory: boolean }[], aliases: readonly { path: string; target: string }[]): string {
+  const stage = mkdtempSync(join(tmpdir(), 'vajra-home-'))
+  chmodSync(stage, 0o700)
+  const relative = (path: string) => path.slice(home.length + 1)
+  const ensureParents = (path: string) => mkdirSync(dirname(path), { recursive: true, mode: 0o755 })
+  // Every ancestor of an entry has to exist to hold its mount. Deepest-first creation is not
+  // needed: mkdir with recursive makes the parents, and the set keeps the loop honest.
+  const dirs = new Set<string>()
+  for (const entry of entries) {
+    if (!isUnder(home, entry.path)) continue
+    // A file mount needs only its parents; a directory mount needs the directory too.
+    let current = entry.directory ? entry.path : dirname(entry.path)
+    while (current !== home && current.startsWith(`${home}/`)) {
+      dirs.add(current)
+      current = dirname(current)
+    }
+  }
+  for (const path of dirs) mkdirSync(join(stage, relative(path)), { recursive: true, mode: 0o755 })
+  for (const entry of entries) {
+    if (!isUnder(home, entry.path) || entry.directory) continue
+    ensureParents(join(stage, relative(entry.path)))
+    writeFileSync(join(stage, relative(entry.path)), '', { mode: 0o644 })
+  }
+  const linked = new Set<string>()
+  const below = (path: string) => {
+    let current = dirname(path)
+    while (current !== home && current.startsWith(`${home}/`)) {
+      if (linked.has(current)) return true
+      current = dirname(current)
+    }
+    return false
+  }
+  // A symlink in the staging tree would be followed by later mkdir calls, which would write into
+  // the host target. Nested aliases are skipped; the outer symlink already names the same tree.
+  for (const alias of aliases) {
+    if (!isUnder(home, alias.path) || below(alias.path)) continue
+    ensureParents(join(stage, relative(alias.path)))
+    symlinkSync(alias.target, join(stage, relative(alias.path)))
+    linked.add(alias.path)
+  }
+  return stage
 }
