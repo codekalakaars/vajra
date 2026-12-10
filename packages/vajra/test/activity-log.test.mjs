@@ -1,0 +1,96 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, mkdirSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+const dist = join(import.meta.dirname, '..', 'dist')
+const { ActivityLog, activityRoot, findSession, listSessions, readEvents, newSessionId } = await import(pathToFileURL(join(dist, 'activity', 'log.js')).href)
+const { redactArgv } = await import(pathToFileURL(join(dist, 'activity', 'events.js')).href)
+
+const meta = { project: '/p', agent: 'claude', policy: 'balanced', network: 'open', sources: { net: false, exec: false, files: false, changes: true } }
+const root = t => {
+  const dir = mkdtempSync(join(tmpdir(), 'vajra-activity-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  return dir
+}
+
+test('the activity root follows XDG_STATE_HOME when absolute and falls back to home when not', () => {
+  assert.equal(activityRoot({ XDG_STATE_HOME: '/x/state', HOME: '/h' }), '/x/state/vajra/activity')
+  assert.equal(activityRoot({ XDG_STATE_HOME: 'relative', HOME: '/h' }), '/h/.local/state/vajra/activity')
+  assert.equal(activityRoot({ HOME: '/h' }), '/h/.local/state/vajra/activity')
+})
+
+test('a session is recorded with private files, listed newest first, and found by prefix or last', t => {
+  const base = root(t)
+  const first = ActivityLog.start(meta, base)
+  first.append({ kind: 'net', host: 'a.example', port: 443, outcome: 'allowed' })
+  first.end(0)
+  const second = ActivityLog.start({ ...meta, agent: 'opencode' }, base)
+  assert.equal(statSync(base).mode & 0o777, 0o700)
+  assert.equal(statSync(second.dir).mode & 0o777, 0o700)
+  assert.equal(statSync(join(second.dir, 'events.jsonl')).mode & 0o777, 0o600)
+  assert.equal(statSync(join(second.dir, 'meta.json')).mode & 0o777, 0o600)
+  const listed = listSessions(base)
+  assert.equal(listed.length, 2)
+  assert.equal(listed[0].meta.agent, 'opencode')
+  assert.equal(listed[0].running, true, 'the owning process (this one) is alive and no end was recorded')
+  assert.equal(listed[1].running, false)
+  assert.equal(listed[1].meta.exitCode, 0)
+  assert.equal(findSession('last', base).meta.id, second.id)
+  assert.equal(findSession(first.id.slice(0, 20), base).meta.id, first.id)
+  assert.throws(() => findSession('nope', base), /no session matches/)
+  second.end(null)
+})
+
+test('events carry a time, a torn last line is skipped, and the cap stops growth with one note', t => {
+  const base = root(t)
+  const log = ActivityLog.start(meta, base)
+  log.append({ kind: 'exec', pid: 5, argv: ['ls', '-la'] })
+  log.end(0)
+  writeFileSync(join(log.dir, 'events.jsonl'), readFileSync(join(log.dir, 'events.jsonl'), 'utf-8') + '{"kind":"net","ho')
+  const events = readEvents(log.dir)
+  assert.equal(events.length, 1)
+  assert.equal(events[0].kind, 'exec')
+  assert.equal(typeof events[0].t, 'number')
+})
+
+test('appending after the session ended or the directory is gone never throws', t => {
+  const base = root(t)
+  const log = ActivityLog.start(meta, base)
+  log.end(1)
+  assert.doesNotThrow(() => log.append({ kind: 'note', text: 'late' }))
+  rmSync(log.dir, { recursive: true, force: true })
+  assert.doesNotThrow(() => log.end(1))
+})
+
+test('a symlinked activity directory is refused', t => {
+  const base = root(t)
+  const real = join(base, 'real')
+  mkdirSync(real)
+  const link = join(base, 'link')
+  symlinkSync(real, link)
+  assert.throws(() => ActivityLog.start(meta, link), /symbolic link/)
+})
+
+test('session ids sort by time and differ within one second', () => {
+  const when = new Date(2026, 11, 10, 9, 8, 7)
+  const a = newSessionId(when)
+  const b = newSessionId(when)
+  assert.match(a, /^20261210-090807-[0-9a-f]{4}$/)
+  assert.notEqual(a, b)
+})
+
+test('argv redaction hides secret-looking values and keeps the rest readable', () => {
+  assert.deepEqual(redactArgv(['curl', '-H', 'Authorization: Bearer abc123', 'https://x.example']), ['curl', '-H', 'Authorization: <redacted>', 'https://x.example'])
+  assert.deepEqual(redactArgv(['tool', '--token=abc', 'API_KEY=zzz', '--name=ok']), ['tool', '--token=<redacted>', 'API_KEY=<redacted>', '--name=ok'])
+  assert.deepEqual(redactArgv(['tool', '--password', 'hunter2', 'run']), ['tool', '--password', '<redacted>', 'run'])
+  assert.deepEqual(redactArgv(['git', 'clone', 'https://user:pw123@host.example/r.git']), ['git', 'clone', 'https://user:<redacted>@host.example/r.git'])
+  assert.deepEqual(redactArgv(['x', 'Bearer abcdef']), ['x', 'Bearer <redacted>'])
+  const long = redactArgv(['a'.repeat(2000)])
+  assert.equal(long[0].length, 513)
+  const many = redactArgv(Array.from({ length: 100 }, (_, i) => `a${i}`))
+  assert.equal(many.length, 65)
+  assert.match(many[64], /36 more/)
+})

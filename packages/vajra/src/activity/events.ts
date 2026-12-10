@@ -1,0 +1,130 @@
+/**
+ * What Vajra records about a running agent session, so a developer can tune their settings from what the
+ * agent actually did: which commands it ran, which files it touched, which hosts it reached.
+ *
+ * One event per line in `events.jsonl` (JSON Lines), appended while the session runs and never read by
+ * the confined process: the directory is under the developer's own state home, which the view hides.
+ * Sources, each exact about what it sees and honest about what it does not:
+ *  - `net`: the egress proxy sees every CONNECT in restricted and learning mode. In open mode there is no
+ *    proxy, so a `note` says domains are not observed.
+ *  - `exec` and `file`: the trace supervisor (seccomp user notification) when it is on.
+ *  - `change`: the project's files compared before and after the session, which needs no kernel help.
+ */
+
+/** Where a path sits relative to the session: decides how a setting could change its handling. */
+export type Zone = 'project' | 'agent-state' | 'tool-cache' | 'granted' | 'system' | 'outside'
+
+export type FileOp =
+  | 'read'
+  | 'write'
+  | 'create'
+  | 'delete'
+  | 'rename'
+  | 'mkdir'
+  | 'rmdir'
+  | 'symlink'
+  | 'truncate'
+
+export interface ExecEvent {
+  kind: 'exec'
+  t: number
+  pid: number
+  ppid?: number
+  /** The command line as the program saw it, secret-looking values redacted, bounded in count and length. */
+  argv: string[]
+  cwd?: string
+}
+
+export interface FileEvent {
+  kind: 'file'
+  t: number
+  op: FileOp
+  path: string
+  /** The destination of a rename or the target of a symlink. */
+  path2?: string
+  pid?: number
+  comm?: string
+  zone: Zone
+  /** False when the path does not exist in the confined view, so the attempt failed with ENOENT. */
+  inView?: boolean
+}
+
+export interface NetEvent {
+  kind: 'net'
+  t: number
+  host: string
+  port: number
+  /** `allowed` is a tunnel that was established; `denied` is policy refusing it; `failed` is an allowed host that did not answer. */
+  outcome: 'allowed' | 'denied' | 'failed'
+  reason?: string
+}
+
+/** A change in the project's files found by comparing the tree before and after the session. */
+export interface ChangeEvent {
+  kind: 'change'
+  t: number
+  op: 'created' | 'modified' | 'deleted'
+  /** Relative to the project root. */
+  path: string
+}
+
+/** A fact about the recording itself: a source that was off, a limit that was hit. */
+export interface NoteEvent {
+  kind: 'note'
+  t: number
+  text: string
+}
+
+export type ActivityEvent = ExecEvent | FileEvent | NetEvent | ChangeEvent | NoteEvent
+
+/** Distributive omit: the event with `t` left for the log to stamp. */
+export type NewActivityEvent = ActivityEvent extends infer E ? (E extends { t: number } ? Omit<E, 't'> & { t?: number } : never) : never
+
+export interface SessionMeta {
+  version: 1
+  id: string
+  /** The Vajra process that owns the session; it is running while the session is. */
+  pid: number
+  startedAt: number
+  endedAt?: number
+  exitCode?: number
+  project: string
+  /** `claude`, `opencode`, `antigravity`, `codex`, or null when no single agent was chosen. */
+  agent: string | null
+  /** The one-line summary of the policy in force, as the startup status line says it. */
+  policy: string
+  network: 'open' | 'restricted' | 'learning'
+  /** Which sources were recording, so a reader knows what an empty list means. */
+  sources: { net: boolean; exec: boolean; files: boolean; changes: boolean }
+}
+
+const MAX_ARGS = 64
+const MAX_ARG_LENGTH = 512
+
+// Values after these names are replaced. Best effort: the log is private to the developer, and this is
+// about not printing a token to the terminal or into a pasted report, not about hiding it from the owner.
+const SECRET_NAME = /(?:token|secret|passw(?:or)?d|passwd|api[-_]?key|apikey|authorization|credential|bearer|cookie)/i
+
+/** Redact the values of secret-looking arguments and bound the argv. */
+export function redactArgv(argv: readonly string[]): string[] {
+  const out: string[] = []
+  let redactNext = false
+  for (const raw of argv.slice(0, MAX_ARGS)) {
+    let arg = raw.length > MAX_ARG_LENGTH ? `${raw.slice(0, MAX_ARG_LENGTH)}…` : raw
+    if (redactNext) {
+      out.push('<redacted>')
+      redactNext = false
+      continue
+    }
+    // `--token=abc`, `TOKEN=abc`, `-H Authorization: Bearer abc`, `Authorization: Bearer abc`.
+    const assignment = /^(-{0,2}[A-Za-z0-9_.-]+)=(.*)$/s.exec(arg)
+    if (assignment !== null && SECRET_NAME.test(assignment[1] ?? '')) arg = `${assignment[1]}=<redacted>`
+    else if (/^-{1,2}[A-Za-z0-9_-]+$/.test(arg) && SECRET_NAME.test(arg)) redactNext = true
+    else if (/(?:authorization|cookie)\s*:/i.test(arg)) arg = arg.replace(/(:\s*)(?:bearer\s+|basic\s+|token\s+)?.*$/is, '$1<redacted>')
+    else if (/^bearer\s+\S+/i.test(arg)) arg = 'Bearer <redacted>'
+    else if (/:\/\/[^/\s:@]+:[^/\s@]+@/.test(arg)) arg = arg.replace(/(:\/\/[^/\s:@]+:)[^/\s@]+@/g, '$1<redacted>@')
+    out.push(arg)
+  }
+  if (argv.length > MAX_ARGS) out.push(`…(${argv.length - MAX_ARGS} more)`)
+  return out
+}
