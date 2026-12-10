@@ -16,6 +16,18 @@ This page lists the commands, options and exit codes of the `vajra` CLI. The pol
 | `vajra wrappers install\|check\|remove\|print` | Generate, check and remove the wrapper scripts T3 Code can use as a provider's binary path |
 | `vajra opencode-broker` | Broker loopback OpenCode requests to one confined `opencode serve` child per directory, for per-thread confinement behind T3 Code's external server setting |
 
+## Shell completion
+
+`vajra completion <bash|zsh|fish>` prints a completion script to stdout: the subcommands, the agent names, and the flags of `run`, the agent shortcuts and the other commands (including `--network open|restricted` and its values). The lists are generated from the same command tree the parser runs, so they cannot drift from what the CLI accepts. A missing or unknown shell is a usage error: a message and the usage line on stderr, exit 125.
+
+Install it by saving or appending the script for your shell:
+
+```bash
+vajra completion bash >> ~/.bashrc
+vajra completion zsh > "${fpath[1]}/_vajra"   # then restart the shell (compinit picks it up)
+vajra completion fish > ~/.config/fish/completions/vajra.fish
+```
+
 `vajra --version` prints the package version. No browser is opened automatically: a session prints the control-page address (`vajra: control page: <url>`) instead. `--open` opens the control page in a browser; `--no-browser` is still accepted and does the same as the default now, so existing scripts do not break, and it turns `--open` off if both are given. These options work on `vajra run` and on an agent command too, but they must come before the agent name, or before the `--` on `vajra run`: `vajra --open claude`, `vajra run --no-browser -- make test`. `--verbose` has the same placement rules.
 
 ### Options for running under another program

@@ -66,7 +66,7 @@ vajra run -- make test      # one command, confined
 
 A run starts quietly: one status line on stderr naming the project, the policy in use, what is writable and hidden, the env mode and the network mode, plus warnings that matter and the control-page address on its own line. No browser is opened for you — add `--open` for that (`--no-browser` is still accepted and is the default now) — and `--verbose` prints the detailed startup lines instead.
 
-The full command reference, including `vajra run`, exit codes and restart behaviour, is in [docs/cli.md](docs/cli.md).
+The full command reference, including `vajra run`, exit codes and restart behaviour, is in [docs/cli.md](docs/cli.md). Shell completion for bash, zsh and fish: `vajra completion bash` (see [Shell completion](docs/cli.md#shell-completion)).
 
 `vajra run` infers an agent only from a known agent's basename (`claude`, `opencode`, `codex`, `agy`); a shell or any other command gets no agent state. `vajra run --agent all -- ...` grants every agent's existing state to a directly started command, prints the cross-agent warning, and creates nothing.
 
