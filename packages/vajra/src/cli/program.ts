@@ -161,6 +161,18 @@ export function buildProgram(): Command {
     .option('--allow-unscrubbed-git-config', 'Show git config unscrubbed (credentials readable inside)')
 
   addSessionOptions(program)
+  program.addHelpText('after', `
+Start here:
+  vajra doctor                 check this machine can confine an agent
+  vajra claude                 run Claude confined to this folder (also opencode, codex, agy)
+  vajra init                   propose a .vajra.json for this project, from what it contains
+  vajra why src/app.ts         what a confined agent may do with a path, and which rule decided
+  vajra why example.com:443    the same for a host
+  vajra activity show last     what the last session changed and which hosts it reached
+
+With no .vajra.json the balanced default applies: the project's source folders are writable,
+the rest is read-only, and the network reaches only the agent's model API and the package
+registries the project uses. Docs: docs/quickstart.md in the Vajra repository.`)
 
   program.addCommand(strict(doctorCommand()))
   program.addCommand(strict(whyCommand()))

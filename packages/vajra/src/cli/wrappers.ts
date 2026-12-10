@@ -775,7 +775,7 @@ const WRAPPERS_USAGE = 'Usage: vajra wrappers <install|check|remove|print> [opti
  */
 export function wrappersCommand(): Command {
   const command = strict(new Command('wrappers'))
-    .description('Generate, check and remove wrapper scripts that confine the agents T3 Code starts (Claude today; Antigravity once its profile exists)')
+    .description('Generate, check and remove wrapper scripts that confine the agents T3 Code starts (Claude and Antigravity; OpenCode goes through opencode-broker)')
     .addHelpText('after', `\n${WRAPPERS_USAGE}\n\nCodex and OpenCode get no wrapper: T3 Code runs one shared server per provider instance in its own working directory and hands threads their directories later, so a wrapper cannot confine them per thread.\n`)
   command.addCommand(strict(new Command('install')
     .description('Write wrapper scripts under --dir for T3 Code\'s Claude (and Antigravity, when this build has its profile) provider')
