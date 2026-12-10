@@ -102,7 +102,7 @@ function assertNoAgentState(output) {
 /** The profile's own state directories, relative to HOME: exactly what a direct run may create. */
 const STATE_DIRS = {
   claude: ['.claude', '.cache/claude-cli-nodejs'],
-  opencode: ['.local/share/opencode', '.local/state/opencode', '.cache/opencode'],
+  opencode: ['.local/share/opencode', '.local/state/opencode', '.cache/opencode', '.config/opencode'],
   codex: ['.codex'],
   antigravity: ['.gemini/antigravity-cli', '.gemini/config/projects'],
 }
@@ -721,4 +721,45 @@ test('restricted network works through vajra run, and its banner is on stderr', 
   assert.equal(stdout, 'restricted-out\n')
   assert.match(stderr, /vajra: network: restricted: no hosts allowed/)
   assert.ok(await waitFor(() => readdirSync(fx.temp).length === 0), `temporary directories left behind: ${readdirSync(fx.temp).join(', ')}`)
+})
+
+// Found by running T3 Code's OpenCode provider through the broker on a fresh HOME: `opencode serve`
+// does `mkdir -p ~/.config/opencode` at startup, and the sandbox home is read-only, so without the
+// directory already on the host it died with EROFS on `~/.config` before serving anything.
+test('a direct opencode run on a fresh home also gets its read-only config directory, so its startup mkdir -p succeeds', { skip }, t => {
+  const fx = makeFixture(t, { state: false, agents: [] })
+  writeFileSync(join(fx.bin, 'opencode'), `#!/bin/sh
+mkdir -p "$HOME/.config/opencode" && echo config-dir-ok || echo config-dir-failed
+if echo changed > "$HOME/.config/opencode/settings.json" 2>/dev/null; then echo config-writable; else echo config-read-only; fi
+`)
+  chmodSync(join(fx.bin, 'opencode'), 0o755)
+  const result = fx.run(['--verbose', '--no-browser', 'opencode'])
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /config-dir-ok/, `the config directory could not be made:\n${result.stdout}\n${result.stderr}`)
+  assert.match(result.stdout, /config-read-only/, 'the agent must not be able to edit its own config')
+  assert.ok(statSync(join(fx.home, '.config', 'opencode')).isDirectory())
+  assert.equal(statSync(join(fx.home, '.config', 'opencode')).mode & 0o777, 0o700)
+  assert.equal(existsSync(join(fx.home, '.config', 'opencode', 'settings.json')), false)
+})
+
+test('an opencode config directory that cannot be made safely is left alone, not a reason to refuse the start', { skip }, t => {
+  // A ~/.config that is a link into a dotfiles repository, and an XDG_CONFIG_HOME outside HOME, are both
+  // ordinary; the config directory is only a convenience for opencode's startup mkdir, so neither may
+  // make the run fail (the write directories keep their stricter refusal, tested above).
+  const fx = makeFixture(t, { state: false, agents: [] })
+  writeFileSync(join(fx.bin, 'opencode'), '#!/bin/sh\necho started\n')
+  chmodSync(join(fx.bin, 'opencode'), 0o755)
+  const dotfiles = join(fx.root, 'dotfiles')
+  mkdirSync(dotfiles)
+  symlinkSync(dotfiles, join(fx.home, '.config'))
+  const linked = fx.run(['--no-browser', 'opencode'])
+  assert.equal(linked.status, 0, linked.stderr)
+  assert.match(linked.stdout, /started/)
+  assert.equal(existsSync(join(dotfiles, 'opencode')), false, 'nothing is made through the link')
+
+  const outside = join(fx.root, 'xdg-config')
+  mkdirSync(outside)
+  const moved = fx.run(['--no-browser', 'opencode'], { env: { XDG_CONFIG_HOME: outside } })
+  assert.equal(moved.status, 0, moved.stderr)
+  assert.equal(existsSync(join(outside, 'opencode')), false, 'nothing is made outside HOME')
 })

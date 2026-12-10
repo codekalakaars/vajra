@@ -51,33 +51,44 @@ export function createAgentState(agents: readonly AgentProfile[], env: NodeJS.Pr
   const planned: Planned[] = []
   for (const agent of agents) {
     const files = new Set(agent.writeFiles?.(profileEnv) ?? [])
-    for (const target of agent.write(profileEnv)) {
+    // Read-only config directories the agent makes itself at every start are made empty too; the
+    // view keeps them read-only, so this grants nothing beyond what the profile already lists.
+    // They are a convenience, not state the agent is refused without: where one cannot be made
+    // safely (XDG_CONFIG_HOME outside HOME, a ~/.config that is a link into a dotfiles
+    // repository) it is left alone, exactly as before, instead of refusing the whole start.
+    const optional = new Set(agent.readDirs?.(profileEnv) ?? [])
+    for (const target of [...agent.write(profileEnv), ...optional]) {
       // The profile also lists files it updates in place; only directories are state to make.
       if (files.has(target)) continue
-      if (!isAbsolute(target)) {
-        throw new AgentStateError(`refusing to create ${agent.name} state from the relative path ${JSON.stringify(target)}; an override must be absolute`)
-      }
-      const directory = resolve(target)
-      // A target that already exists is granted by the policy as it always has been. Only a
-      // missing directory is ours to make, so only then is the path checked and created.
-      if (lstatOrNull(directory) !== null) continue
-      const relative = below(home, directory)
-      if (relative === null) {
-        throw new AgentStateError(`refusing to create ${agent.name} state outside HOME: ${directory}`)
-      }
-
-      const missing: string[] = []
-      let current = home
-      for (const part of relative === '' ? [] : relative.split(sep)) {
-        current = join(current, part)
-        const info = lstatOrNull(current)
-        if (info === null) {
-          missing.push(current)
-          continue
+      try {
+        if (!isAbsolute(target)) {
+          throw new AgentStateError(`refusing to create ${agent.name} state from the relative path ${JSON.stringify(target)}; an override must be absolute`)
         }
-        checkRealDirectory(current, uid, `${agent.name} state`)
+        const directory = resolve(target)
+        // A target that already exists is granted by the policy as it always has been. Only a
+        // missing directory is ours to make, so only then is the path checked and created.
+        if (lstatOrNull(directory) !== null) continue
+        const relative = below(home, directory)
+        if (relative === null) {
+          throw new AgentStateError(`refusing to create ${agent.name} state outside HOME: ${directory}`)
+        }
+
+        const missing: string[] = []
+        let current = home
+        for (const part of relative === '' ? [] : relative.split(sep)) {
+          current = join(current, part)
+          const info = lstatOrNull(current)
+          if (info === null) {
+            missing.push(current)
+            continue
+          }
+          checkRealDirectory(current, uid, `${agent.name} state`)
+        }
+        if (missing.length > 0) planned.push({ agent: agent.name, target: directory, missing })
+      } catch (error) {
+        if (optional.has(target) && error instanceof AgentStateError) continue
+        throw error
       }
-      if (missing.length > 0) planned.push({ agent: agent.name, target: directory, missing })
     }
   }
 

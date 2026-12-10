@@ -531,9 +531,13 @@ and even a broker restart. What is not protected: that shared
 OpenCode state itself (login, session transcripts in the database) is
 readable by every child, exactly as it is readable by every thread of
 the one unconfined shared server today — the broker confines projects,
-it does not give threads secret OpenCode state. The loopback network
-stays shared (children run in open network mode, which is how T3 and
-its MCP endpoint reach them). Stop the broker with SIGTERM/SIGINT and
+it does not give threads secret OpenCode state. Children keep the
+restricted network (their `opencode serve` port is published to the host
+with `--publish`), so they reach OpenCode's own hosts and the project's
+registries and nothing else. T3's MCP endpoint is a port on the host
+loopback, so name it: `--allow-loopback <T3's port>` on the broker lets
+every child reach exactly that port; without it a confined OpenCode thread
+has no `t3-code` tools. Stop the broker with SIGTERM/SIGINT and
 it stops every child with it; T3 then reports its configured server
 unreachable until the broker runs again.
 
@@ -671,10 +675,11 @@ order:
    `docs/cli.md`. `--preset balanced|review` (item 5's sibling) supplies an
    in-memory policy when the project has no `.vajra.json`, reusing the
    `vajra init` proposal for `balanced` and writing no file.
-   Remains: items 3 and 4 below (loopback
-   forwarding in restricted mode, extra read-only grants such as the
-   attachments directory) and the live end-to-end T3 proof in "Unknowns".
-   Item 1 (linked-worktree git) is done, in read-only and commit modes.
+   Remains: item 4 below (extra read-only grants such as the
+   attachments directory). Item 1 (linked-worktree git) is done, in
+   read-only and commit modes. Item 3 (loopback forwarding) is done: see
+   "Loopback forwarding" in `docs/network-policy.md`. The live end-to-end
+   T3 proof is the "End-to-end check" section.
 3. **Loopback forwarding in restricted mode.** Two directions:
    sandbox → host loopback (T3 MCP endpoint for all three agents) and
    host → sandbox loopback (T3 → `opencode serve` port). Open mode already
@@ -799,13 +804,63 @@ With a wrapper binary, exactly one step changes: `<binaryPath>` is the
 wrapper script, which execs `vajra run … -- claude …`; everything above and
 below that line is unchanged.
 
+## End-to-end check
+
+Everything above was first measured with fake processes or with the real agents outside T3. This check runs the real thing: T3 Code's own server (the published `t3 serve`, v0.1.15) on a throwaway base directory, HOME and port, a real Claude thread through the wrapper, and a real OpenCode thread through the broker. It never touches your T3 Code: its own state, its own port (bound at 0), no display, and everything is stopped and removed at the end.
+
+```bash
+# 1. The T3 server binary (the release the launcher downloads), checked against its published sum:
+mkdir -p ~/t3-e2e && cd ~/t3-e2e
+curl -fLO https://github.com/pingdotgg/t3code/releases/download/v0.1.15/t3-0.1.15-linux-x64.tar.gz
+curl -fL https://github.com/pingdotgg/t3code/releases/download/v0.1.15/SHA256SUMS | grep linux-x64.tar.gz | sha256sum -c -
+tar -xzf t3-0.1.15-linux-x64.tar.gz            # makes t3-0.1.15-linux-x64/t3 beside its client/ tree
+
+# 2. From a checkout with a build (pnpm -r build), run the opt-in test:
+cd packages/vajra
+VAJRA_E2E_T3=1 VAJRA_E2E_T3_BIN=~/t3-e2e/t3-0.1.15-linux-x64/t3 \
+  node --test --test-reporter=spec test/t3-e2e.test.mjs
+```
+
+Without `VAJRA_E2E_T3=1` the test is skipped with the reason; with it, a missing tool is a skip too (`t3 is not installed`, `claude is not installed`, `opencode is not installed`). `t3` is found on `PATH` or through `VAJRA_E2E_T3_BIN`. `claude` and `opencode` must be installed, and `claude` must be signed in: the thread's Claude gets your real `HOME` (through the provider instance's environment, so it is signed in as you; its session transcript lands under `~/.claude/projects` like any other run), while the T3 server itself has the throwaway `HOME`. Set `VAJRA_E2E_CLAUDE_MODEL` or `VAJRA_E2E_OPENCODE_MODEL` to change the models (defaults `claude-haiku-5-5` and `opencode/big-pickle`).
+
+What it does, with T3's own CLI (`t3 project add`, `t3 thread start --worktree … --wait`, `t3 thread show`: the same server API its web client calls, over the server's `/mcp` endpoint):
+
+1. `vajra wrappers install --agent claude --dir <scratch>` with a launcher that runs this checkout's build; T3's settings file in the throwaway base directory points the Claude provider instance at that wrapper and the OpenCode instance at `vajra opencode-broker --allow-loopback <T3's port>`.
+2. A Claude thread in a new worktree of a scratch repository, prompt `go` (the steps are in the repository's committed `CLAUDE.md`, so the model call is one word). Asserted: a `bwrap` process for the worktree under a `vajra run --headless --no-notice --allow-parent-loopback --agent claude` of this build, wrapping the real `claude`; `pwd` printed the thread worktree; the edit landed in `src/app.txt`; `cat` of a file beside the project and of a file in the throwaway HOME answered `No such file or directory`, as did `ls` of T3's own base directory; neither sentinel's content appears anywhere in T3's logs; and the `t3-code` MCP tool `t3_project_list` returned the project, which only works through `--allow-parent-loopback`.
+3. An OpenCode thread through the broker. Asserted from the broker's own account and the process list: a child for that worktree, `vajra run --publish <port> --allow-loopback <T3's port> --agent opencode --project <worktree>` in its own network namespace, status line `network: restricted to models.opencode.ai:443, opencode.ai:443`, its published port connecting on the host. Then, with the same `/api/session` and `/api/shell` calls T3's OpenCode driver makes: the child's shell is in the worktree, edits `src/`, cannot read either sentinel, reaches T3's port (200) and not a decoy loopback port, and is refused `api.anthropic.com`. The OpenCode model call is allowed to fail: without a credential OpenCode answers "Free usage limit reached", which is the model, not the sandbox.
+
+Measured on this machine (T3 0.1.15, Claude 2.1.341, OpenCode 2.5.1, haiku), the Claude thread's own tool results as T3 logged them:
+
+```
+pwd                      → …/base/worktrees/repo/e2e-claude-2-e4adce5df60f20fb
+cat …/other/data.txt     → cat: …/other/data.txt: No such file or directory
+cat …/home/data.txt      → cat: …/home/data.txt: No such file or directory
+ls -A "$HOME"            → .bun .cache .cargo .claude .claude.json .gitconfig .local .nvm .opencode .pyenv .rustup .t3
+t3_project_list (MCP)    → {"projects":[{"id":"8aed175e-…","title":"e2e","workspaceRoot":"…/e2e/repo", …}], "nextCursor":null}
+process tree             → t3 serve → __process-launcher → node vajra run --headless --no-notice --allow-parent-loopback --agent claude
+                             → bwrap → bwrap → shell-inner.js → claude --output-format stream-json …
+wrapper stderr           → vajra: headless: writable src; create in .; 0 hidden; network: restricted to api.anthropic.com:443
+```
+
+(`.t3` in the HOME listing is only the parent chain of the granted Vajra runtime directory when Vajra itself is built under `~/.t3/worktrees`; `~/.t3/userdata` does not exist in the view.)
+
+Findings from running it, all on the Vajra side fixed with a test first:
+
+- On a HOME with no `~/.config`, `opencode serve` died with `EROFS: mkdir ~/.config` before serving, which also stopped the broker's first child. A direct OpenCode run now makes the empty, read-only `~/.config/opencode` (`createAgentState`, `AgentProfile.readDirs`).
+- The broker's children keep the restricted network, so they could not reach T3's MCP endpoint, and a confined OpenCode thread had no `t3-code` tools. `vajra opencode-broker --allow-loopback <port>` lets every child reach exactly that port; the broker's own port is refused.
+
+Limits it showed, not changed:
+
+- T3 does not surface the wrapper's stderr: it drains an agent's stderr into a short tail used only for known refusals and failure excerpts (`apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts:1926-1934`, drain at 479-480), so the status line is not in T3's logs or UI. The wrapper's own `--version` run prints it (the first test).
+- The balanced default makes a project root with no source folder create-only. Claude's Write tool writes a temporary file and renames it, which a create-only folder refuses, leaving a `*.tmp.*` stub next to the target; a source folder such as `src/` (or a `write` plus `delete` rule) works, and the shell can still create files. This is the documented meaning of `create` ([project-policy.md](project-policy.md)), not loosened here.
+- `--add-dir=<base>/userdata/attachments` names a directory that does not exist in the view, and Claude started and finished the thread without complaint.
+- OpenCode threads through the broker keep the restricted network, so T3's MCP endpoint is reachable only when the broker is started with `--allow-loopback <T3's port>`.
+
 ## Unknowns
 
-- **Claude with a missing `--add-dir`.** `--version` ignores it (measured),
-  but a real session may warn or fail when `~/.t3/userdata/attachments` is
-  absent from the view. To find out: run one sandboxed Claude thread against
-  a throwaway instance with a test account, or read Claude Code's `--add-dir`
-  handling. Not tested here — no prompt was sent to any model API.
+- **Claude with a missing `--add-dir`.** Resolved by the end-to-end check
+  above: a real thread started with the missing attachments directory and
+  completed.
 - **Duplicate `--append-system-prompt`.** If a user puts one in T3's Claude
   `launchArgs`, Vajra's shim prepends a second. Which wins is Claude's
   repeated-flag behaviour; untested.
@@ -828,12 +883,10 @@ below that line is unchanged.
   `~/.claude.json` per session; Claude's own in-place update note applies
   (`docs/agents.md:31`). Whether concurrent T3 Claude threads already contend
   unsandboxed was not investigated.
-- **Live end-to-end proof.** No T3 instance was pointed at a wrapper for this
-  note (that would change the developer's settings). The decisive test is:
-  create a throwaway provider instance with `binaryPath` set to a Claude
-  wrapper, open one thread in a scratch repo with a committed `.vajra.json`,
-  and observe boot, a tool call, an MCP `t3-code` call, a `git status`, and
-  thread stop.
+- **Live end-to-end proof.** Done for Claude and for the OpenCode broker, see
+  "End-to-end check" (boot, tool calls, an MCP `t3-code` call, the refused
+  sentinels). Not covered there: `git status` in the thread
+  worktree, Codex (no per-thread route), Antigravity.
 
 - **Antigravity.** The fourth provider (`driverKind: antigravity`, the
   `agy` ACP server, one process per session in the thread worktree) is

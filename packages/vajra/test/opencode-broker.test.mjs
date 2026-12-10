@@ -308,11 +308,11 @@ function fixture(t) {
     return found.reverse()
   }
 
-  async function startBroker({ idleTimeout = 300 } = {}) {
+  async function startBroker({ idleTimeout = 300, extraArgs = [] } = {}) {
     const child = spawn(process.execPath, [
       cli, 'opencode-broker', '--listen', '127.0.0.1:0',
       '--root', projects, '--password-env', 'VAJRA_BROKER_TEST_PW',
-      '--idle-timeout', String(idleTimeout),
+      '--idle-timeout', String(idleTimeout), ...extraArgs,
     ], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] })
     let output = ''
     child.stdout.on('data', c => { output += c.toString() })
@@ -682,4 +682,41 @@ test('broker: websocket upgrade is proxied by location, with ticket auth accepte
   const refused = await upgrade(`/api/pty/${ptyId}/connect?location%5Bdirectory%5D=${encodeURIComponent(f.projA)}`)
   await waitFor(() => (refused.buf().includes('401') ? refused.buf() : null), 'unauthenticated upgrade refusal')
   refused.socket.destroy()
+})
+
+// Found by the end-to-end T3 check: the broker's restricted children could not reach T3's own MCP
+// endpoint, so a confined OpenCode thread lost every `t3-code` tool. T3's port is not an ancestor of
+// the children, so `--allow-parent-loopback` cannot find it; the operator names it.
+test('broker: --allow-loopback lets every child reach exactly that host port and no other, and is refused for a bad port', { skip: skipView }, async (t) => {
+  const open = await import('node:net')
+  const listen = () => new Promise(resolveListen => {
+    const server = open.createServer(socket => socket.end('hi\n'))
+    server.listen(0, '127.0.0.1', () => resolveListen(server))
+    t.after(() => server.close())
+  })
+  const named = await listen()
+  const other = await listen()
+  const reach = (port) => `bash -c 'exec 3<>/dev/tcp/127.0.0.1/${port} && echo reached-${port}' 2>&1 || echo refused-${port}`
+  const runShell = async (f, brokerPort, command) => {
+    const created = await f.api(brokerPort, '/api/shell?location%5Bdirectory%5D=' + encodeURIComponent(f.projA), { method: 'POST', body: { command } })
+    const id = JSON.parse(created.text).data.id
+    return JSON.parse((await f.api(brokerPort, `/api/shell/${id}/output?location%5Bdirectory%5D=${encodeURIComponent(f.projA)}`)).text).data.output
+  }
+
+  const withFlag = fixture(t)
+  const brokerWith = await withFlag.startBroker({ extraArgs: ['--allow-loopback', String(named.address().port)] })
+  const outWith = await runShell(withFlag, brokerWith.port, `${reach(named.address().port)}; ${reach(other.address().port)}`)
+  assert.match(outWith, new RegExp(`reached-${named.address().port}`), outWith)
+  assert.match(outWith, new RegExp(`refused-${other.address().port}`), `another host port must stay unreachable:\n${outWith}`)
+
+  const without = fixture(t)
+  const brokerWithout = await without.startBroker()
+  const outWithout = await runShell(without, brokerWithout.port, reach(named.address().port))
+  assert.match(outWithout, new RegExp(`refused-${named.address().port}`), `without the flag the restricted child has no route:\n${outWithout}`)
+
+  for (const bad of ['0', '70000', 'abc', '80.5']) {
+    const run = spawnSync(process.execPath, [cli, 'opencode-broker', '--listen', '127.0.0.1:0', '--root', withFlag.projects, '--password-env', 'VAJRA_BROKER_TEST_PW', '--allow-loopback', bad], { cwd: withFlag.root, env: withFlag.env, encoding: 'utf-8', timeout: 30000 })
+    assert.equal(run.status, 125, `--allow-loopback ${bad}: ${run.stderr}`)
+    assert.match(run.stderr, /--allow-loopback/)
+  }
 })

@@ -252,6 +252,8 @@ export interface OpencodeBrokerOptions {
   idleTimeoutMs: number
   /** Where the vajra entry point is; children are this same build run as `run`. */
   vajraEntry?: string
+  /** Host loopback ports every child may reach (`vajra run --allow-loopback`), e.g. T3 Code's own port. */
+  allowLoopbackPorts?: readonly number[]
   /** Log sink for broker lines (never receives a credential). */
   log?: (line: string) => void
 }
@@ -261,6 +263,7 @@ export class OpencodeBroker {
   private readonly password: string
   private readonly passwordEnvName: string
   private readonly idleTimeoutMs: number
+  private readonly allowLoopbackPorts: readonly number[]
   private readonly vajraEntry: string
   private readonly logLine: (line: string) => void
   private readonly children = new Map<string, BrokerChild>()
@@ -280,6 +283,7 @@ export class OpencodeBroker {
     this.password = options.password
     this.passwordEnvName = options.passwordEnvName
     this.idleTimeoutMs = options.idleTimeoutMs
+    this.allowLoopbackPorts = options.allowLoopbackPorts ?? []
     this.vajraEntry = options.vajraEntry ?? join(dirname(fileURLToPath(import.meta.url)), 'index.js')
     // Every broker line is made terminal-safe: a directory name or a child
     // process's stderr can legally contain escapes and must not act on the
@@ -456,7 +460,9 @@ export class OpencodeBroker {
       // The broker reaches a child over host loopback, and a restricted child has a private loopback: so the
       // child publishes its serve port to the host (`--publish`) and keeps the restricted network, reaching only
       // OpenCode's own hosts and the project's registries like any other OpenCode session.
-      this.vajraEntry, 'run', '--headless', '--no-notice', '--publish', String(port), '--agent', 'opencode',
+      this.vajraEntry, 'run', '--headless', '--no-notice', '--publish', String(port),
+      ...this.allowLoopbackPorts.flatMap(allowed => ['--allow-loopback', String(allowed)]),
+      '--agent', 'opencode',
       '--project', directory, '--', 'opencode', 'serve', '--hostname', '127.0.0.1', '--port', String(port),
     ], { cwd: directory, env, stdio: ['ignore', 'pipe', 'pipe'] })
     let tail = ''
