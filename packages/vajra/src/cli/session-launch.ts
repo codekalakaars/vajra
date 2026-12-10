@@ -12,6 +12,7 @@ import { AGENTS, resolveAgents, relativeOverrideNotes } from '../guard/agents.js
 import { buildConfinedEnv } from '../guard/env-policy.js'
 import { createAgentState } from '../session/agent-state.js'
 import { removeTree } from '../session/remove-tree.js'
+import { removeIfKilled } from '../session/reaper.js'
 import { displaySafe } from './display.js'
 import { ensureProjectCache, projectCacheDir } from '../session/caches.js'
 import { auditGitStateAgainstPrevious, formatGitAudit, readGitAuditSnapshot, snapshotGitState, writeGitAuditSnapshot, type GitAuditSnapshot } from '../session/git-audit.js'
@@ -706,6 +707,9 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   ]
   const homeStage = stageHome(home, homeEntries, homeAliases)
 
+  // If Vajra is killed (SIGKILL cannot be caught) these would stay behind: a helper removes them when this process is gone.
+  const forgetKilled = removeIfKilled([shims, tmpSource, homeStage, ...(scrubStore.directory ? [scrubStore.directory] : [])])
+
   return {
     command: bwrapPath,
     // The linked worktree's paths are granted to Landlock above, but bound by the view plan's own
@@ -730,7 +734,11 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     messages,
     // removeTree, not rmSync: the program can chmod 0 a directory in its private TMPDIR, and a plain rmSync then threw out
     // of the exit handler, so the Git audit and the summary after the shell never ran.
-    cleanup: () => { scrubStore.cleanup(); for (const path of [shims, tmpSource, homeStage]) if (!removeTree(path)) process.stderr.write(`vajra: warning: could not remove ${displaySafe(path)}\n`) },
+    cleanup: () => {
+      scrubStore.cleanup()
+      for (const path of [shims, tmpSource, homeStage]) if (!removeTree(path)) process.stderr.write(`vajra: warning: could not remove ${displaySafe(path)}\n`)
+      forgetKilled()
+    },
   }
 }
 

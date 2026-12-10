@@ -55,6 +55,11 @@ export interface SessionRunOptions {
   loopbackPorts?: number[]
   /** `--allow-parent-loopback`: also the loopback ports the programs that started Vajra listen on (T3 Code's MCP). */
   parentLoopback?: boolean
+  /**
+   * `--stop-with-parent`: end the session when the program that started Vajra exits, however it exits. Implied by
+   * `--allow-parent-loopback`, which hands the session that program's own ports.
+   */
+  stopWithParent?: boolean
   /** `--publish <port>`: ports of a server inside a restricted shell that the host reaches at the same port. */
   publishPorts?: number[]
   /** `--network open|restricted`: this run's network, replacing the default, the user's file and the project's. */
@@ -68,6 +73,9 @@ export interface SessionRunOptions {
   /** `--trace-reads`: record read opens too. Implies `--trace`; off by default because reads are the expensive half. */
   traceReads?: boolean
 }
+
+/** How long a session gets to stop after its parent is gone, before it is killed: the same 5 s a host gives an agent. */
+const PARENT_GONE_GRACE_MS = 5000
 
 /** Headless is the flag, or the caller's `VAJRA_HEADLESS=1`; the flag wins over any other value. */
 export function isHeadless(flag: boolean | undefined): boolean {
@@ -364,8 +372,11 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
   // confined one, so SIGINT is forwarded there too, like SIGTERM and SIGHUP.
   const ignoreInterrupt = () => {}
   // Never signal pid 0: that is this whole process group.
+  // A stop that arrives while the session is still starting has nobody to go to yet. It is kept, not dropped, and
+  // delivered the moment the session exists: a thread stopped just after it began must not run on unattended.
+  let pendingSignal: NodeJS.Signals | null = null
   const stop = (signal: NodeJS.Signals) => () => {
-    if (!current || current.pid <= 0) return
+    if (!current || current.pid <= 0) { pendingSignal ??= signal; return }
     // Headless: signal the inner guard on this host, not the bubblewrap
     // monitor, which dies on a signal without forwarding it and would take
     // the confined command down with SIGKILL before its trap could run.
@@ -379,6 +390,26 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
   process.on('SIGINT', onInterrupt)
   process.on('SIGTERM', onTerminate)
   process.on('SIGHUP', onHangup)
+
+  // The program that started this one can die without a signal (T3 Code killed, or crashed): nothing then tells the
+  // session to stop, and the confined agent would run on with nobody to read its output. The parent changing is how
+  // that is seen. Polled because a process cannot ask the kernel for a notification here without a native helper,
+  // and half a second is short next to the 5 s grace a host gives an agent anyway. Once the parent is gone nobody
+  // is left to send the harder signal either, so after the same grace Vajra sends it to the sandbox itself.
+  let parentWatch: ReturnType<typeof setInterval> | null = null
+  if (options.stopWithParent === true || options.parentLoopback === true) {
+    const parent = process.ppid
+    parentWatch = setInterval(() => {
+      if (process.ppid === parent) return
+      if (parentWatch !== null) clearInterval(parentWatch)
+      process.stderr.write('vajra: the program that started this session is gone; stopping the session\n')
+      onTerminate()
+      setTimeout(() => {
+        if (current && current.pid > 0) { try { process.kill(current.pid, 'SIGKILL') } catch { /* already gone */ } }
+      }, PARENT_GONE_GRACE_MS).unref()
+    }, 500)
+    parentWatch.unref()
+  }
 
   let lastCode: number | null = null
   try {
@@ -402,6 +433,11 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
       }
       if (noPolicy === null && !existsSync(join(projectRoot, POLICY_FILE))) noPolicy = beginNoPolicySession(projectRoot)
       current = await startSession(projectRoot, bubblewrap.path, next, network, { ...options, headless, workingDir: resolved.workingDir })
+      if (pendingSignal !== null) {
+        const early = pendingSignal
+        pendingSignal = null
+        stop(early)()
+      }
       let breached = false
       const stopWatch = options.limits === undefined ? () => {} : startGuardrails({
         rootPid: current.pid,
@@ -442,6 +478,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
     process.removeListener('SIGINT', onInterrupt)
     process.removeListener('SIGTERM', onTerminate)
     process.removeListener('SIGHUP', onHangup)
+    if (parentWatch !== null) clearInterval(parentWatch)
     await network.close()
     if (panel !== null) await panel.close()
     // The confined command is gone: a policy file it wrote is moved aside now, while the developer is looking.

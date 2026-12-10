@@ -804,6 +804,23 @@ With a wrapper binary, exactly one step changes: `<binaryPath>` is the
 wrapper script, which execs `vajra run … -- claude …`; everything above and
 below that line is unchanged.
 
+## Lifecycle: nothing outlives what started it
+
+A confined agent must not keep running after the thread that started it is stopped. `packages/vajra/test/lifecycle.test.mjs` checks each way a session can end with `vajra run --headless` and a fake agent that forks children (one detached from its process group), with no T3 and no model. After every case it asks: is any process of the session alive (found in `/proc`: `vajra run`, `bwrap`, `shell-inner.js`, the agent and its children, the helper), does anything listen on the published port, are the egress socket, the inbound sockets and the private directories gone, and what does `vajra activity list` say.
+
+| How the session ends | Result |
+|----------------------|--------|
+| SIGTERM, SIGINT or SIGHUP to `vajra run` (T3 interrupting or stopping a thread) | The signal goes to the inner guard, then the agent. Everything is gone in under a second with an agent that exits on SIGTERM; the record says `ended`. A signal that arrives while the session is still starting is kept and delivered when it exists (before, it was dropped in a window of a few milliseconds). An agent that ignores SIGTERM is not escalated by Vajra: the host's SIGKILL does that. |
+| SIGKILL to `vajra run` | Nothing confined survives: `bwrap --die-with-parent` kills the namespace's init, and the PID namespace takes the agent, its children (also a `setsid` one) and the `--publish` forwarder's inside half with it; the proxy and the host listener lived in the killed process. What did survive was on disk: the proxy runtime directory (with the egress and inbound sockets), the staged home, the shims and the private temporary directory. A helper process (`session/reaper.ts`) now removes them: it holds the read end of a pipe only `vajra run` can write, so the kernel tells it the instant the process is gone. The record says `interrupted`, never `running`: nobody wrote how it ended. |
+| stdin closes | `vajra run` does not read stdin; the agent has it. An agent that exits at end of input ends the session and everything under it. |
+| The agent forks `sleep 1000 &` and exits | The session ends and the sleep goes with it: the sandbox has its own PID namespace, and its init is the guard. |
+| The program that started `vajra run` dies without a signal (T3 killed or crashed) | Before `--stop-with-parent`, `vajra run` and its agent ran on, parented to init, for good. Wrappers pass `--allow-parent-loopback`, which now implies `--stop-with-parent`: within 0.5 s Vajra sees its parent change and stops the session as for SIGTERM, then SIGKILLs it after 5 s. Wrappers installed earlier get this without being reinstalled. |
+| OpenCode broker: SIGTERM or SIGINT | Every child, its published port and its directories go. |
+| OpenCode broker: SIGKILL | Before, every child `vajra run` (and its `opencode serve`, still on its published port) survived. Each child now runs with `--stop-with-parent`. |
+| OpenCode broker: idle child, child killed by hand | An idle child is reaped after `--idle-timeout`, taking its processes and port with it; a child killed by hand is noticed and a new one starts on the next request. Its directories are removed in both cases. |
+
+What cannot be fixed in Vajra: a `vajra run` killed with SIGKILL cannot write the end of its activity record, so it stays `interrupted` (honest: it is not running, and the end was not recorded). The opt-in end-to-end test also interrupts a real Claude thread through T3's CLI and asserts that no `bwrap` or `vajra run` for its worktree remains.
+
 ## End-to-end check
 
 Everything above was first measured with fake processes or with the real agents outside T3. This check runs the real thing: T3 Code's own server (the published `t3 serve`, v0.1.15) on a throwaway base directory, HOME and port, a real Claude thread through the wrapper, and a real OpenCode thread through the broker. It never touches your T3 Code: its own state, its own port (bound at 0), no display, and everything is stopped and removed at the end.
