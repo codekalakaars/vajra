@@ -1,0 +1,48 @@
+name: macOS
+
+# Vajra's macOS backend (Seatbelt) can only be proved on a Mac. These jobs build the TypeScript packages
+# (the Rust addon is Linux-only and is not built here) and run the tests that exercise the real sandbox.
+# They report rather than gate until the backend has run clean for a while.
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    name: ${{ matrix.os }}, Node ${{ matrix.node }}
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, node: 24 }
+          - { os: macos-15-intel, node: 24 }
+    steps:
+      - uses: actions/checkout@v5
+      - name: Show the machine
+        run: |
+          sw_vers
+          uname -m
+          csrutil status || true
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ matrix.node }}
+          cache: pnpm
+      # Scripts are skipped: the native package's build script compiles a Linux-only addon.
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Build the TypeScript packages
+        run: |
+          pnpm --filter @codekalakaars/vajra-sandbox build
+          pnpm --filter @codekalakaars/vajra build
+      - name: Seatbelt tests
+        run: |
+          cd packages/vajra
+          node --test --test-reporter=spec test/seatbelt-profile.test.mjs test/seatbelt-run.test.mjs 2>&1 | tee "$RUNNER_TEMP/seatbelt.log"

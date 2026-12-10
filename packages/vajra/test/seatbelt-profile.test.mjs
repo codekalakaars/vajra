@@ -94,13 +94,14 @@ test('restrictions come after every grant: hidden paths, protected git files and
   assert.ok(profile.trim().endsWith(`(deny file-write* (literal "${P}/.vajra.json"))`), 'the policy file is the last word')
 })
 
-test('network: open allows it, restricted allows one loopback port and loopback servers only', () => {
+test('network: open allows it, restricted allows the relay port, the proxy socket and loopback servers only', () => {
   assert.match(buildSeatbeltProfile(base()), /^\(allow network\*\)$/m)
-  const restricted = buildSeatbeltProfile(base({ network: { mode: 'restricted', proxyPort: 41234 } }))
+  const restricted = buildSeatbeltProfile(base({ network: { mode: 'restricted', relayPort: 41234, socketPath: '/private/var/folders/x/T/vajra-net-abc/egress.sock' } }))
   assert.doesNotMatch(restricted, /\(allow network\*\)/)
   assert.match(restricted, /\(allow network-outbound \(remote ip "localhost:41234"\)\)/)
+  assert.match(restricted, /\(allow network-outbound \(remote unix-socket \(path-literal "\/private\/var\/folders\/x\/T\/vajra-net-abc\/egress\.sock"\)\)\)/)
   assert.match(restricted, /\(allow network-bind \(local ip "localhost:\*"\)\)/)
-  assert.doesNotMatch(restricted, /remote ip "\*|remote tcp/)
+  assert.doesNotMatch(restricted, /remote ip "localhost:\*"|remote ip "\*|remote tcp/, 'no blanket outbound, not even to loopback')
 })
 
 test('hostile text cannot end a string or add a rule', () => {

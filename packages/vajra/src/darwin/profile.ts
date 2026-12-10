@@ -66,7 +66,12 @@ export interface SeatbeltInput {
   readWrite: readonly string[]
   /** Credential folders under home whose existence is hidden from `stat` too. */
   hiddenHome: readonly string[]
-  network: { mode: 'open' } | { mode: 'restricted'; proxyPort: number }
+  /**
+   * Restricted: the shell reaches the outside only through the session's egress proxy, whose Unix socket the
+   * profile names, by way of a relay that listens on `relayPort` on loopback inside the sandbox (the same
+   * design as the Linux network namespace, minus the namespace).
+   */
+  network: { mode: 'open' } | { mode: 'restricted'; relayPort: number; socketPath: string }
   /** The policy file name; the command may never write it, whatever else the project allows. */
   policyFile: string
   fs?: RightsFs
@@ -151,12 +156,14 @@ export function buildSeatbeltProfile(input: SeatbeltInput): string {
   if (input.network.mode === 'open') {
     add('(allow network*)')
   } else {
-    // One loopback port (the egress proxy) and nothing else: a program resolves no names itself, so every
-    // connection it can make goes through the proxy and its allowlist. Servers on loopback may still run.
-    add(`(allow network-outbound (remote ip "localhost:${Math.trunc(input.network.proxyPort)}"))`)
+    // Two ways out and no others: the relay's loopback port, and the proxy's Unix socket the relay talks to.
+    // A program resolves no names itself (name lookup is closed), so every connection goes through the proxy
+    // and its allowlist. Servers may listen on loopback, but without a namespace the host's own loopback
+    // services are the host's: connecting to any port but the relay's stays denied, so they are not reachable.
+    add(`(allow network-outbound (remote ip "localhost:${Math.trunc(input.network.relayPort)}"))`)
+    add(`(allow network-outbound (remote unix-socket (path-literal ${quote(input.network.socketPath)})))`)
     add('(allow network-bind (local ip "localhost:*"))')
     add('(allow network-inbound (local ip "localhost:*"))')
-    add('(allow network-outbound (remote ip "localhost:*"))')
   }
 
   add('')
