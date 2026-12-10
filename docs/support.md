@@ -22,7 +22,7 @@ Vajra is Linux only. On any other operating system it refuses to start. macOS is
 | 2 | 5.19 | `REFER`: moving or hard-linking a file between directories |
 | 3 | 6.2 | `TRUNCATE`: restricting `truncate(2)` and `O_TRUNC` |
 | 4 | 6.7 | TCP port rules (Vajra does not rely on them; the network namespace does the work) |
-| 6 | 6.12 | scoping: no connecting to abstract unix sockets created outside the sandbox (Vajra turns it on; see above) |
+| 6 | 6.12 | scoping: no connecting to abstract unix sockets created outside the sandbox (Vajra turns it on; see below) |
 
 **Abstract unix sockets.** Landlock ABI 6 (Linux 6.12) can forbid connecting to an abstract unix socket created outside the sandbox, and Vajra turns that on when the kernel has it. Below ABI 6, with the network open, a confined process shares the host's network namespace and can reach the host's abstract sockets (the X11 server; on many desktops the D-Bus session bus). A restricted network (`network.mode: restricted`) gives the shell its own namespace and closes the gap on every kernel. Until your kernel is 6.12 or later, prefer a restricted network for agents you do not trust. The Ubuntu 24.04 stock kernel (6.8) is below ABI 6.
 
@@ -33,7 +33,7 @@ Typical default kernels, to give a sense of the boundary (this is general distri
 | System | Typical default kernel | Landlock ABI | Vajra |
 |--------|------------------------|--------------|-------|
 | Ubuntu 24.04 | 6.8 | 4 | runs (this is where Vajra is developed and tested) |
-| Ubuntu 22.04 | 5.15, or 6.5+ with the HWE kernel | 1 to 3, depending on kernel and whether Landlock is enabled | refused on 5.15; runs on an HWE kernel with Landlock enabled |
+| Ubuntu 22.04 | 5.15, or 6.5+ with the HWE kernel | 1 on 5.15; 3 or 4 on an HWE kernel, when Landlock is enabled | refused on 5.15; runs on an HWE kernel with Landlock enabled |
 | Debian 12 | 6.1 | 2 | refused |
 | Debian 13, recent Fedora, Arch | 6.12 or later | 6 or later | runs |
 | RHEL 9 and clones | 5.14 | 1 or none | refused |

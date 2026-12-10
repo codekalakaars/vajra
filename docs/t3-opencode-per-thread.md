@@ -237,7 +237,15 @@ Section 4's broker is a routing layer in front of exactly these children.
 ## 4. Broker routing design (what phase 2 builds)
 
 `vajra opencode-broker [--listen 127.0.0.1:<port>] --root <dir>...
-[--idle-timeout <seconds>] [--password-env <NAME>]`
+[--idle-timeout <seconds>] [--password-env <NAME>]
+[--allow-loopback <port>]...`
+
+*Since this design was written the children keep the restricted network: each
+runs with `--publish <port>`, so the broker reaches it through the host's
+loopback, and with `--stop-with-parent`, so none outlives the broker.
+`--allow-loopback` names a host port, such as T3's, that every child may reach.
+At most 32 directory children are alive at once. The flags are in
+[cli.md](cli.md#vajra-opencode-broker).*
 
 - **Auth.** The broker requires the Basic credential T3 sends
   (`opencode:<password>`, password read from the environment variable the
@@ -304,11 +312,10 @@ agent that bypasses OpenCode and reads the database file directly could
 read other threads' transcripts. That is strictly less exposure than the
 one shared server T3 runs today (where every thread already shares one
 process in one directory), but it is not per-thread secrecy of OpenCode's
-own state. Likewise the network is the shared host loopback in the
-children's default open mode (the T3 MCP endpoint and the broker itself
-live there); restricted network mode inside a child would cut the child
-off from the host loopback it is reached on, so the broker does not offer
-it. File reads T3 asks for *outside* the roots (for example an image
+own state. The network is restricted: a child reaches
+OpenCode's own hosts, the project's registries and the loopback ports named
+with `--allow-loopback`, and the broker refuses to name its own port there.
+File reads T3 asks for *outside* the roots (for example an image
 preview whose file is not under the thread directory,
 `OpenCode2Client.ts:332-343`) are refused 403 rather than routed — the
 preview fails, the session does not.

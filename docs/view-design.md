@@ -22,12 +22,13 @@ Outside the project, the view contains only the paths the session was granted. E
 | the configuration files under `/run/systemd/resolve`, and the real target of `/etc/resolv.conf` when it is outside `/etc` | read; the systemd-resolved varlink sockets are not mounted |
 | the directories on `PATH` | read and run |
 | the command's install directory | read and run |
-| a tool manager directly under home when a `bin` or `shims` directory in it is on `PATH` (`~/.nvm`, `~/.pyenv`, `~/.rbenv`, `~/.nodenv`, `~/.goenv`, `~/.asdf`, `~/.volta`, `~/.fnm`, `~/.sdkman`) | read and run |
+| a tool manager directly under home when a `bin` or `shims` directory in it is on `PATH` (`~/.nvm`, `~/.nodenv`, `~/.volta`, `~/.fnm`, `~/.pyenv`, `~/.goenv`, `~/.sdkman`, `~/.dotnet`, `~/.rbenv`, `~/.rvm`, `~/.deno`, `~/.ghcup`, `~/.asdf`) | read and run |
 | `~/.rustup` when it exists | read and run |
 | `~/.gitconfig` and `~/.config/git` | read (the config files are bound from scrubbed copies with credentials removed; see [git-access.md](git-access.md)) |
 | the agent state named by the chosen profile (see [agents.md](agents.md)) | read, or read and write for that agent's own state |
 | the project's cache at `<home>/.cache/vajra/projects/<name>-<hash>/` | read and write |
 | a private temporary directory, exposed as `TMPDIR` | read and write |
+| paths you granted the agent yourself in your user configuration (`grants.read`, `grants.write`; see [user-config.md](user-config.md)) | read and run, or read and write |
 | the devices a terminal needs: `/dev/tty`, `/dev/zero`, `/dev/full`, `/dev/ptmx`, `/dev/pts` | read and write |
 
 `HOME` itself is a private, read-only staging tree in the view, not the host home. The real granted entry is bound over its placeholder, so a name such as `~/.ssh` or `~/.aws` does not exist. The rest of the host, including `/run`, `/var`, `/mnt`, other projects and every home directory, is absent.
@@ -58,7 +59,7 @@ The rest of the host, including `/run/user`, `/run/dbus`, `/var`, `/mnt`, `/medi
 
 ## What is still shared
 
-- **The network, unless restricted mode is on.** Open mode shares the host network. `"network": { "mode": "restricted" }` adds `--unshare-net`, binds only the egress proxy socket, and gives the shell namespace-local loopback; host loopback, LAN and the host's abstract Unix sockets are then not reachable. The allowed TLS hosts remain an outbound data channel.
-- **Abstract Unix sockets in open mode.** They have no filesystem path, so the view cannot remove them while the network namespace is shared. Restricted mode isolates them with the network namespace.
+- **The network, unless restricted mode is on.** Open mode shares the host network. `"network": { "mode": "restricted" }` (the default) adds `--unshare-net`, binds only the egress proxy socket (and, with `--publish`, a directory for the inbound sockets), and gives the shell namespace-local loopback; LAN, the host's abstract Unix sockets and every host loopback port not named with `--allow-loopback` or `--allow-parent-loopback` are then not reachable. The allowed TLS hosts remain an outbound data channel.
+- **Abstract Unix sockets in open mode.** They have no filesystem path, so the view cannot remove them while the network namespace is shared. Landlock blocks them on Linux 6.12 and later (ABI 6); on an older kernel they stay reachable. Restricted mode isolates them with the network namespace on every kernel.
 - **Names and metadata inside granted directories.** The project, toolchains and agent state are deliberately readable, so names, types and sizes below them are visible.
 - **Sockets inside granted directories.** Landlock does not mediate connecting to a pathname socket. Keep sockets with authority over the host out of directories granted to the shell.

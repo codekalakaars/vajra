@@ -25,6 +25,19 @@ are built and verified (see [docs/releasing.md](docs/releasing.md)) but no
   agreement) writes a `.vajra.json` policy, `vajra doctor` (and
   `vajra doctor --fix`) reports and repairs setup problems, and
   `vajra run` keeps the confined command's own exit code.
+- **Answers before and during a session**: `vajra why <path|host:port>`
+  says what a confined agent may do with one path or host and which rule
+  decides it, without starting anything. `vajra status` lists the sessions
+  running now, and `vajra stop` ends one after checking in `/proc` that
+  the recorded process is still that session. `vajra doctor` also starts a
+  throwaway restricted run and checks each agent, the T3 wrappers and the
+  activity record, with `--json` for scripts.
+- **Shell completion and a man page**: `vajra completion bash|zsh|fish`
+  and `vajra(1)` (also printed by the hidden `vajra manpage`), both
+  generated from the command tree the parser runs.
+- **Workspace-aware `vajra init`**: the members declared by pnpm, npm,
+  Cargo, `go.work` and uv workspaces get rules for their own source and
+  output folders, at most 200 members.
 - **Project policy in `.vajra.json`**: per-path `read`, `write`, `delete`
   and `create` rights that inherit outward-in, discovered secrets hidden,
   git metadata read-only by default with an opt-in commit mode (including
@@ -32,11 +45,26 @@ are built and verified (see [docs/releasing.md](docs/releasing.md)) but no
   per-project package-manager caches. With no policy file, the balanced
   in-memory preset applies (nothing is written) and `review` gives a
   read-only project. A loopback-only control page edits the rights of the
-  running session and restarts it with the agent's original options.
+  running session and restarts it with the agent's original options;
+  options that switch the agent's own checks off, and anything that looks
+  like a credential, are dropped and named.
+- **Saving and removing new files in a `create` folder**: the command may
+  rename and remove the names it made during the session, so editors that
+  write a temporary file and rename it can save. Names that existed at
+  launch stay pinned. A rename that would leave a whiteout device node is
+  refused. See the known limitation below.
+- **A policy file an agent wrote is never loaded**: a `.vajra.json` that
+  appears while a session runs without one is moved aside to
+  `.vajra.json.untrusted-<time>`, unless the control page or `vajra init`
+  wrote its text. Vajra also warns when the sessions of an enclosing
+  project could have written the policy file it is about to use.
 - **Agent profiles** for Claude, OpenCode, Codex and Antigravity (the
   `agy` binary), with direct commands (`vajra claude`, `vajra opencode`,
   `vajra codex`, `vajra agy`, `vajra antigravity`) and per-agent state
-  granted only to the agent that owns it. Per-agent user configuration
+  granted only to the agent that owns it. `agy` keeps its sign-in in a
+  file in its own state directory inside Vajra, because the desktop
+  keyring is out of reach there; its preset includes the token endpoint
+  that sign-in needs, but not its model API, which is not measured yet. Per-agent user configuration
   (`~/.config/vajra/config.json`) sets preset, network and environment
   rules per agent, acting as a floor a project file can tighten but never
   loosen. The environment is filtered in the balanced preset so
@@ -44,22 +72,31 @@ are built and verified (see [docs/releasing.md](docs/releasing.md)) but no
 - **Restricted-by-default networking**: a run can reach only the agent's
   own model API and the package registries of the ecosystems found in the
   project, through a namespace-local relay and egress proxy; everything
-  else is refused, with the exact command to allow a host printed.
+  else is refused, and the refused host is named.
   Registry and provider presets, `--learn-network` host discovery, and an
   explicit `--network open` opt-in are included. Supported ecosystems
   cover Node.js, Python, Go, Rust, Java/Kotlin, C/C++ toolchains, .NET,
   PHP, Ruby, Deno, Dart/Flutter, Elixir, Haskell, Swift and Zig.
 - **Loopback forwarding** inside a restricted network: `--allow-loopback`
-  (shell to a named host loopback port), `--allow-parent-loopback` (the
+  (shell to a named host loopback port, `127.0.0.1` by default and `::1`
+  when written `'[::1]:<port>'`), `--allow-parent-loopback` (the
   ports of the programs that started Vajra, for a caller that hands its
   own URL to the agent after it starts), and `--publish` (a server the
-  shell runs, reachable on the host's loopback at the same port).
+  shell runs, reachable on the host's loopback at the same port). The
+  address family is kept from end to end.
+- **Session lifecycle**: nothing confined outlives what started it. A
+  session ends with its signals, `--stop-with-parent` (implied by
+  `--allow-parent-loopback`) ends it when the program that started it is
+  gone, and a helper removes the session's directories after a SIGKILL.
 - **Session activity**: every session is recorded privately, and
   `vajra activity` lists sessions and summarises files changed and hosts
   reached, with a short summary at session end, live activity on the
   control page, optional `--trace`/`--trace-reads` syscall-level records,
   and opt-in `--max-processes` / `--max-disk` guardrails for runaway
-  sessions.
+  sessions. `vajra activity export` writes one session as a Markdown or
+  JSON report. The record is bounded (200 sessions, 30 days, 500 MiB) at
+  each session start, and `vajra activity prune` applies the same limits
+  or your own on demand.
 - **T3 Code support**: `vajra wrappers install` writes the wrapper
   scripts T3's Claude and Antigravity providers can use as their binary
   path (`vajra wrappers check` verifies them), a loopback broker
@@ -70,10 +107,20 @@ are built and verified (see [docs/releasing.md](docs/releasing.md)) but no
   CLI, the sandbox library, the native loader, and one prebuilt native
   addon package per Linux platform) that install with Node only — no
   Rust toolchain or source checkout — verified by an install proof that
-  runs with no cargo, rustc or pnpm available.
+  runs with no cargo, rustc or pnpm available. `scripts/release-check.sh
+  <version>` rehearses a release and cannot publish anything.
+- **Nightly end-to-end tests**: a workflow runs the opt-in tests that
+  install real packages through the restricted network.
 
 ### Known limitations
 
+- **Removing folders fails in most projects that take new files at the
+  root.** When the root has `create` and any rule lacks `delete` (a
+  manifest such as `package.json`), no directory can be removed, also
+  inside folders with `write` and `delete`. This is a bug.
+- `vajra config set <agent> network.allow <host>` sets a list that
+  replaces the default one: name the agent's own preset as well, or the
+  agent cannot reach its API.
 - **Linux only**: glibc on x86-64 and aarch64, kernel 6.2 or later with
   Landlock ABI 3. **macOS is not supported** (macOS work is paused), and
   neither are Windows nor musl systems; on an unsupported platform the

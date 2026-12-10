@@ -25,7 +25,7 @@ The guard-only rows used `node packages/vajra/test/support/guard-cli.mjs guard -
 | `node -e "require('fs').rmSync('dist',{recursive:true})"` | Exit 1; Node reports `Error: EACCES, Permission denied: dist 'dist'` (`errno: 13`, `syscall: 'rm'`) | Exit 1; Node reports `Error: , Unknown error: Read-only file system 'dist'` (`errno: -4094`, `syscall: 'rm'`) | Guard-only: Landlock denial. Full shell: bubblewrap mount/VFS denial of mount-point removal, surfaced by Node as an unknown error. |
 | `mkdir dist`, when `dist` is absent and root has no `create` | Exit 1; `mkdir: cannot create directory ‘dist’: Permission denied` | Exit 1; `mkdir: cannot create directory ‘dist’: Read-only file system` | Guard-only: Landlock denies `MAKE_DIR` on root. Full shell: root's read-only view denies it (and Landlock has no create grant). |
 | `mkdir dist`, when `dist` is absent and `"default":{"create":true}` | Guard-only refuses before running: `vajra: .vajra.json has "create" rules, which need the shell's read-only view of the existing files, and this command is not running in it. Start it with \`vajra\`` | Exit 0; directory created | The guard-only refusal is an explicit safety check: root `create` needs bubblewrap to pin existing root names read-only. In the shell, root Landlock create is granted and bubblewrap's root view allows a new name. An attempted `echo hacked > .vajra.json` returned `/bin/bash: line 1: .vajra.json: Read-only file system`; the policy file stayed unchanged. |
-| `rm -rf target` (the filesystem part of `cargo clean`) | Exit 1; `rm: cannot remove 'target/x': Permission denied` | Exit 1; `rm: cannot remove 'target/x': Read-only file system` | `target` is in `NOT_WALKED`: it gets no project per-path write/delete policy. The read-only guard/view mount prevents cargo-clean-like removal. Actual `cargo clean` was not run; this shell equivalent establishes the filesystem operation only. |
+| `rm -rf target` (the filesystem part of `cargo clean`) | Exit 1; `rm: cannot remove 'target/x': Permission denied` | Exit 1; `rm: cannot remove 'target/x': Read-only file system` | `target` is in `NOT_WALKED`: it gets no project per-path write/delete policy. The read-only guard/view mount prevents cargo-clean-like removal. Actual `cargo clean` was not run; this shell equivalent establishes the filesystem operation only. (Since this was measured, a rule on the `target/` folder itself is accepted, and with `write` and `delete` its contents can be removed.) |
 
 Also, a policy path explicitly naming `dist/` cannot be loaded when `dist` is absent: named rules must match an existing path at startup. This is a policy validation refusal, before Landlock or bubblewrap. `default.create` is the tested way to create a new root entry while preserving existing root files via the shell view.
 
@@ -52,6 +52,8 @@ node packages/vajra/dist/cli/index.js --no-browser
 ```
 
 with `SHELL=/bin/bash`, followed by `echo RESULT:$?; exit`. The full-shell run was performed for folder deletion, visible and hidden child clearing, `fs.rmSync`, root-create `mkdir` plus the policy-file write check, no-create `mkdir`, and the `target` removal equivalent. `rimraf` was not run in the full shell because the offline package was absent.
+
+These runs predate the removal right of `create` folders. With `"default": { "create": true }` and a rule that lacks `delete`, such as one for `package.json`, removing a nested folder inside `dist/` fails today; see "Known bug" in [project-policy.md](project-policy.md#what-each-right-means).
 
 ## Options and security costs
 

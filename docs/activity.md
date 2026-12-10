@@ -29,7 +29,7 @@ vajra activity export 20260115-100000-ab12 --output report.md # private file, mo
 
 The Markdown report (the default) has a header table — agent, the command (see below), project, start, end and duration, exit code, the policy source (`.vajra.json`, a file, or `balanced`/`review`, a preset), the network mode, and which sources were recording — then files changed as a table, hosts reached and hosts refused (each with its per-host counts, plus any hosts that failed to answer), commands run and file operations attempted only when the session was recorded with `--trace`, and notes (limits reached, a planted policy moved aside, and the like) when the log has them. With no `--trace`, those two sections are absent rather than empty, so "not looked" is never confused with "did nothing"; the header's Recorded row says which sources were on.
 
-The header's command is the launch command the record kept, redacted again on the way out: "a shell" for a plain `vajra` shell, and "not recorded" for a session recorded before commands were kept, rather than a guess from the trace. (For a `--trace` session, the commands section shows what actually ran.)
+The header's command is the launch command the record kept, redacted again on the way out: "a shell (vajra with no command)" for a plain `vajra` shell, and "not recorded" for a session recorded before commands were kept, rather than a guess from the trace. (For a `--trace` session, the commands section shows what actually ran.)
 
 Treat an export as leaving the record's protection: it is 0600 when written to a file, but a copy you attach or send is no longer private to you. Two safeguards are built in for that journey:
 
@@ -46,7 +46,7 @@ One object, with these keys (this shape is stable: keys may be added, but existi
 |-----|-------|
 | `version` | `1` |
 | `session.id`, `session.agent`, `session.project` | The session id; the agent name or `null`; the project path |
-| `session.command` | Always `null`: the record stores no launch command |
+| `session.command` | The launch command as a list of words, redacted; `null` for a plain shell, and for a session recorded before commands were kept |
 | `session.startedAt`, `session.endedAt` | ISO-8601 timestamps; `endedAt` is `null` while the session has not ended |
 | `session.durationMs` | `endedAt − startedAt`, or, for a session that has not ended, the time to the export |
 | `session.exitCode` | The exit code, or `null` when none was recorded |
@@ -70,7 +70,7 @@ vajra: session: 3 files changed (src/, README.md); 2 hosts refused (example.com:
 vajra: suggestion: vajra config set default network.allow example.com:443
 ```
 
-The suggestion line appears only when a host was refused, and it is one suggestion from `vajra activity suggest` (the exact `vajra config set … network.allow …` command for the first refused host), not a new recommendation invented at exit. Nothing is printed when the session changed nothing and nothing was refused. File and host names pass through the same terminal-safe rendering as the rest of this page, so a hostile name cannot forge a line. A failure to print the summary never changes the session's exit code.
+The suggestion line appears only when a host was refused, and it is one suggestion from `vajra activity suggest` (the exact `vajra config set … network.allow …` command for the first refused host), not a new recommendation invented at exit. It sets only that host, so read the note under Settings suggestions before running it. Nothing is printed when the session changed nothing and nothing was refused. File and host names pass through the same terminal-safe rendering as the rest of this page, so a hostile name cannot forge a line. A failure to print the summary never changes the session's exit code.
 
 Headless runs print nothing extra — their callers were promised one status line — unless `--summary` is given, which forces the same summary there.
 
@@ -90,10 +90,14 @@ Limits that follow from how it works: a file written and then restored, or creat
 
 `show` and `suggest` turn the record into concrete next steps, each with the reason, and each only a starting point:
 
-- a host that was **denied** → `vajra config set <agent> network.allow <host>:443`, if the agent needs it;
+- a host that was **denied** → `vajra config set <agent> network.allow <host>:443`, if the agent needs it (`default` in place of the agent when the session had none);
 - a **learning** run → the full list of hosts it used, as `network.allow` commands, to restrict the agent to exactly those once you have reviewed them;
 - an **open** network → how to run once with `--learn-network` to find out what the agent needs;
 - the **folders the agent changed** → which folders need write rights.
+
+A `network.allow` command sets your own list, which **replaces** the default one. After a denial, set the agent's own preset as well (`vajra config set claude network.preset anthropic`), or the agent can no longer reach its model API; see [Your network setting replaces the default](user-config.md#your-network-setting-replaces-the-default). After a learning run the commands name every host the run used, which is the point.
+
+For an open run of a named agent the suggestion prints `vajra <agent> --learn-network`. The flag has to come first, `vajra --learn-network <agent>`; after the name it would go to the agent.
 
 ## Retention
 

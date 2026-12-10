@@ -20,7 +20,8 @@ pnpm install:global
 
 That builds everything and installs a `vajra` launcher at `~/.local/bin/vajra`
 that runs this checkout. It needs no root, and it will not replace a `vajra`
-command it did not create. Rebuilding with `pnpm build:all` updates the
+command it did not create (it does remove older Vajra launchers on `PATH` and a
+copy installed with `npm -g` or `pnpm -g`). Rebuilding with `pnpm build:all` updates the
 installed command; `pnpm uninstall:global` removes it. How a release will be
 packaged and published is in [releasing.md](releasing.md).
 
@@ -31,7 +32,8 @@ vajra doctor
 ```
 
 This reports the kernel, Landlock, bubblewrap, network-namespace and user
-configuration checks, and exits 1 when the machine cannot run Vajra. On
+configuration checks, starts one throwaway restricted run, and says which agents
+are installed. It exits 1 when the machine cannot run Vajra or a row is a problem. On
 Ubuntu 24.04 and later, bubblewrap may be blocked from creating user
 namespaces by AppArmor; in that case
 
@@ -60,20 +62,22 @@ If the project has no `.vajra.json` yet, nothing is written: the balanced
 policy that `vajra init` would save applies in memory for this run
 (`--preset review` gives a read-only project instead).
 
-A run starts with one status line on stderr, something like:
+A run starts with the control-page address and one status line on stderr,
+something like:
 
 ```text
-vajra: /path/to/project: balanced (not saved; run vajra init to save it); writable src/, package.json; create in .; 2 hidden; env: filtered; network: restricted to api.anthropic.com:443, registry.npmjs.org:443
 vajra: control page: http://127.0.0.1:<port>/#token=…
+vajra: /path/to/project: balanced (not saved; run vajra init to save it); writable package.json, src; create in .; 1 hidden (config/secrets); env: filtered; network: restricted to api.anthropic.com:443, platform.claude.com:443, registry.npmjs.org:443
 ```
 
 (The exact writable list, hidden count and hosts depend on the project.)
 Read it as:
 
 - **writable / create** — the project paths the agent may change, and where
-  it may create new names. Everything else in the project is read-only.
-- **hidden** — how many paths are removed from the agent's view entirely
-  (files the policy marks `"read": false`, such as a detected `.env`).
+  it may create new names. Everything else in the project is read-only. With a
+  secret such as `.env` directly in the project root, the root takes no new names.
+- **hidden** — how many paths are removed from the agent's view entirely, and
+  which (files the policy marks `"read": false`, such as a detected `.env`).
 - **env: filtered** — your shell's environment is not passed through except
   for a base set, the chosen agent's own variables, and names the policy
   allows, so exported tokens do not reach the agent by default.
@@ -83,6 +87,10 @@ Read it as:
   browser is opened for you; add `--open` if you want one, and `--verbose`
   for the detailed startup lines instead of the one status line.
 
+A line `vajra: warning: a per-file rule narrows read or delete …` means the agent
+cannot remove folders in this project. That is a known bug; see "Known gaps" in
+the [README](../README.md#known-gaps).
+
 What is hidden overall: the rest of your home directory, including `~/.ssh`,
 other projects, and the other agents' state (a direct `vajra claude` grants
 only Claude's own directories). What is writable outside the project is only
@@ -90,22 +98,33 @@ the agent's own state and a private per-project package cache.
 
 ### The network is restricted by default
 
-With no setting anywhere, the agent can reach only its own model API (for
-example `api.anthropic.com:443` for Claude) and the package registries of the
+With no setting anywhere, the agent can reach only its own model API and token
+endpoint (for example `api.anthropic.com:443` for Claude) and the package registries of the
 ecosystems found in the project (for example `registry.npmjs.org:443` for a
 Node project); every direct connection and every other host is refused. When
-a host is refused, Vajra names it and prints the remedy. To allow a host for
-good, in every project, for one agent:
+a host is refused, Vajra names it. To allow it in this project, open the
+control page, press **Allow** next to the refused host, then **Apply and restart
+shell**; that adds the host and saves the list in `.vajra.json`.
+
+To allow a host in every project, for one agent, use your own configuration.
+Your network setting **replaces** the default list, so name the agent's own
+preset and your registry as well as the new host:
 
 ```bash
+vajra config set claude network.preset anthropic
+vajra config set claude network.preset npm
 vajra config set claude network.allow example.com:443
 ```
 
-(replace `example.com` with the host Vajra named). To check before starting
-a session whether a path or a host would be allowed and which rule decides
-it, run `vajra why <path>` or `vajra why <host>:<port>` (add `--agent <name>`
-for that agent's launch): it exits 0 when allowed and 1 when refused or
-hidden. To open the network for this run only:
+(replace `example.com` with the host Vajra named). The command a refusal prints
+is only the last of these three: on its own it would leave Claude unable to reach
+its own API. A project with a saved policy gets only the hosts that are in both
+lists, so add the host to its `.vajra.json` too.
+
+To check before starting a session whether a path or a host would be allowed and
+which rule decides it, run `vajra why <path>` or `vajra why <host>:<port>` (add
+`--agent <name>` for that agent's launch): it exits 0 when allowed and 1 when
+refused or hidden. To open the network for this run only:
 
 ```bash
 vajra --network open claude
@@ -126,7 +145,11 @@ vajra init
 secrets to hide), shows the proposed `.vajra.json` with the reason for each
 right, and writes it only after you agree. The proposal includes a filtered
 environment and the restricted network above. `--print` shows it without
-writing; `--yes` writes without asking.
+writing; `--yes` writes without asking. In a monorepo it also proposes the source
+and output folders of each workspace member.
+
+An agent cannot write its own policy: a `.vajra.json` that appears during a
+session that started without one is moved aside, with a message.
 
 ## See what happened
 
@@ -137,7 +160,8 @@ vajra activity show last
 ```
 
 This summarises the files the session changed, the hosts it reached, and
-settings worth considering. Sessions record files changed and (in restricted
+settings worth considering. `vajra status` lists the sessions running now, and
+`vajra stop <session>` ends one. Sessions record files changed and (in restricted
 or learning mode) hosts reached by default; to also record the commands the
 agent ran and the file operations it attempted, start the session with
 `--trace`, for example `vajra --trace claude`. See
