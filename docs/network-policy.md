@@ -126,16 +126,19 @@ Abstract Unix sockets are different: the host fixture was listening at `@vajra-n
 
 ### Agent hostname evidence
 
-These are candidates for presets, not a promise that every install contacts every host. Hostnames depend on provider, login method, extensions, telemetry settings and product version. No credentials were read or sent. Each installed command was run with a fresh temporary `HOME` and `--version` under `strace -e connect`; none made a connection during that harmless check. The installed executable strings were inspected locally for endpoint names.
+Measured on 2026-12-10 for the installed versions (Claude Code 2.1.341, Codex CLI 0.175.0, OpenCode 2.5.1; `pi` not installed). The full method, per-agent tables, observed-versus-inferred split and the commands to repeat it are in **[agent-hosts.md](agent-hosts.md)**.
 
-| Agent | Installed here | Hostnames observed / likely needed | Confidence |
-|---|---|---|---|
-| Claude Code | 2.1.341 | `api.anthropic.com` (model API); Claude service hosts under `claude.ai` (login and product services); `ingest.us.sentry.io` (telemetry/error reporting string) | High for the Anthropic API; medium for service and telemetry hosts because `--version` made no requests and static strings do not prove use in this account. |
-| Codex CLI | 0.175.0 | `api.openai.com` (API); `auth.openai.com`, `chatgpt.com`, `api.chatgpt.com` (login/product paths); `o33249.ingest.us.sentry.io` (telemetry string) | High for API/auth candidates; medium for telemetry and account-dependent ChatGPT endpoints. No request occurred during `--version`. |
-| OpenCode | 2.5.1 | `opencode.ai:443` (existing OpenCode Go design target); `models.opencode.ai` (model catalog string); configured provider endpoints including `api.anthropic.com` and `api.openai.com` | High for catalog/provider hosts appearing in the local binary; medium for Go inference because no API startup was attempted. The selected provider controls additional hosts. |
-| Pi | Not installed | No local executable/config evidence. Pi supports provider-specific endpoints, so there is no single hostname to infer here. | None. Determine from the installed version and its selected provider before creating a preset. |
+Each agent ran under `vajra` in restricted mode with an empty allowlist and a throwaway `HOME`, so every attempted connection was denied and printed by the proxy. None of the `--version` runs made a connection. On the first non-interactive model request the hosts below were **observed**:
 
-The `--version` runs proved only that these CLI binaries made no connections for that command. Static strings are clues, not an allowlist. Presets need to be checked against each agent's current vendor documentation and a credential-free `strace` of harmless startup before being shipped. The shipped presets are limited to the three API hosts above; they do not include login, telemetry or product-service hosts.
+| Agent | Observed on the model request | Model API (smallest allowlist) |
+|---|---|---|
+| Claude Code | `api.anthropic.com` | `api.anthropic.com:443` (`anthropic`) |
+| Codex CLI | `github.com`, `api.openai.com`, `api.github.com`, `chatgpt.com` | `api.openai.com:443` (`openai`) |
+| OpenCode | `models.opencode.ai` (catalog), `opencode.ai` (API) | `opencode.ai:443` (`opencode-go`) |
+
+Every shipped preset names the host the agent actually contacted. The `opencode-go` preset is incomplete rather than wrong: it omits `models.opencode.ai`, whose denial did not stop the model request. Codex's `github.com`, `api.github.com` and `chatgpt.com` (plugin marketplace and update check) were denied in the same run in which `api.openai.com` answered `401`; they are not required for a model request. With the model-API host denied, `codex exec` and `opencode run` retry until the caller's timeout instead of reporting a network error.
+
+What this section used to say, and what replaced it: the earlier table listed hosts as "observed / likely needed" from `--version` runs plus binary strings and gave confidence levels. Those confidence statements are superseded by the measured table in [agent-hosts.md](agent-hosts.md). The claim that the three CLIs made no connection during `--version` is confirmed. The older guesses that Claude uses `claude.ai` and Sentry, that Codex uses `auth.openai.com`, `api.chatgpt.com` and Sentry, and that OpenCode uses `models.opencode.ai` are now split: only `models.opencode.ai` was observed, `chatgpt.com` was observed for Codex (but `api.chatgpt.com` was not), and the login, update and telemetry hosts are listed as **inferred** because no credential-free run reached them. The shipped presets remain the three API hosts; they still do not include login, telemetry or product-service hosts.
 
 ## Residual risks
 
