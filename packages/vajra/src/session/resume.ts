@@ -424,8 +424,29 @@ const SECRET_FLAG = /(api[-_]?key|apikey|access[-_]?key|private[-_]?key|client[-
  * A value that looks like a credential, for the rare kept flag given one inline (a settings
  * JSON, a Codex `-c key=value` override). Provider key shapes plus credential-shaped keys;
  * a false positive only drops that one flag, and says so.
+ *
+ * A key counts when its NAME holds a credential word (`MY_TOKEN`, `AWS_SECRET_ACCESS_KEY`, `"apiKey"`, `password`), in JSON
+ * (`"name": "value"`) or env style (`NAME=value`), unless the value is plainly not a secret (a number, true, false, null:
+ * `max_tokens=4096` stays). The word list is wider than the flag list above because here the name is only a hint to the
+ * value next to it, and a value nobody can read back is the cost of a wrong guess.
  */
-const SECRET_VALUE = /(sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]+|AKIA[0-9A-Z]{12,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|Bearer\s+\S+|["']?(api[-_]?key|apikey|access[-_]?token|client[-_]?secret|password)["']?\s*[:=])/i
+const SECRET_KEY_WORDS = '(?:api[-_]?key|apikey|access[-_]?key|secret|token|passw(?:or)?d|passwd|credential|private[-_]?key|bearer|authorization|auth[-_]?key)'
+const SECRET_VALUE = new RegExp(
+  '(sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{8,}|gho_[A-Za-z0-9]{8,}|ghs_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]{8,}|xox[abprs]-[A-Za-z0-9-]{8,}|npm_[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{16,}|AKIA[0-9A-Z]{12,}|ASIA[0-9A-Z]{12,}|eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.|-----BEGIN [A-Z ]*PRIVATE KEY-----|Bearer\\s+\\S+|Basic\\s+[A-Za-z0-9+/=]{8,}' +
+  // Bounded runs on both sides of the credential word: an argv word can be 128 KiB, and an unbounded prefix would make
+  // the test quadratic on one long word. The text before the word is not needed to know that the word names a key.
+  `|${SECRET_KEY_WORDS}[A-Za-z0-9_.-]{0,64}["']?\\s{0,8}[:=]\\s{0,8}(?!(?:\\d+|true|false|null)(?:["'\\s,}\\]]|$))["']?[^\\s"',}\\]]{3,})`,
+  'i',
+)
+
+/**
+ * A kept value that would switch off the agent's own permission checks or sandbox when it is given back at the restart.
+ * `--dangerously-skip-permissions` and Codex's bypass flag are already refused by name; these are the same powers spelled as a
+ * value (`--permission-mode bypassPermissions`, `--sandbox danger-full-access`, `-c sandbox_mode="danger-full-access"`, a settings
+ * JSON holding either). A restart is rebuilt from a running process's argv, and in a shell that process is whatever the agent
+ * named itself, so a mode must not be carried over on its say-so: the developer starts the agent again to choose it again.
+ */
+const UNSAFE_VALUE = /bypass[-_ ]?permissions|danger[-_ ]?full[-_ ]?access|dangerously|skipDangerousModePermissionPrompt|\byolo\b/i
 
 /** The heading of the notice Vajra's launchers inject, used to tell it from a person's own prompt text. */
 const NOTICE_MARKER = 'VAJRA SANDBOX NOTICE'
@@ -520,7 +541,10 @@ export function rebuildResumeCommand(agent: AgentName, argv: readonly string[], 
         continue
       }
       if (kind === 'keep-bool' || kind === 'replace-bool' || kind === 'drop-bool') {
-        if (kind === 'keep-bool') kept.push(word)
+        // `--bare=<value>`: the flag takes no value, so a value glued to it is not an option to repeat, and it may be anything.
+        if (kind === 'keep-bool' && inline !== undefined && (SECRET_VALUE.test(inline) || UNSAFE_VALUE.test(inline))) {
+          pushUnique(SECRET_VALUE.test(inline) ? secretDropped : dropped, reportName(flag))
+        } else if (kind === 'keep-bool') kept.push(word)
         if (kind === 'drop-bool') pushUnique(dropped, reportName(flag))
         i++
         continue
@@ -538,8 +562,9 @@ export function rebuildResumeCommand(agent: AgentName, argv: readonly string[], 
         } else {
           values.push(inline)
         }
-        if (kind === 'keep-variadic' && !values.some(value => SECRET_VALUE.test(value))) kept.push(word, ...(inline === undefined ? values : []))
-        else if (kind === 'keep-variadic') pushUnique(secretDropped, reportName(flag))
+        if (kind === 'keep-variadic' && values.some(value => SECRET_VALUE.test(value))) pushUnique(secretDropped, reportName(flag))
+        else if (kind === 'keep-variadic' && values.some(value => UNSAFE_VALUE.test(value))) pushUnique(dropped, reportName(flag))
+        else if (kind === 'keep-variadic') kept.push(word, ...(inline === undefined ? values : []))
         else pushUnique(dropped, reportName(flag))
         i = j
         continue
@@ -551,6 +576,8 @@ export function rebuildResumeCommand(agent: AgentName, argv: readonly string[], 
       if (value !== undefined && isVajraNotice(agent, flag, value)) { i += consumed; continue }
       if (kind === 'keep-value' && value !== undefined && (SECRET_VALUE.test(value) || isSecretConfigKey(agent, flag, value))) {
         pushUnique(secretDropped, reportName(flag))
+      } else if (kind === 'keep-value' && value !== undefined && UNSAFE_VALUE.test(value)) {
+        pushUnique(dropped, reportName(flag))
       } else if (kind === 'keep-value') {
         kept.push(word, ...(inline === undefined && value !== undefined ? [value] : []))
       } else if (kind === 'drop-value') {
@@ -593,8 +620,11 @@ export function rebuildResumeCommand(agent: AgentName, argv: readonly string[], 
           // Vajra's own injection: consume it and say nothing (see above).
         } else if (kind === 'keep-value' && value !== undefined && (SECRET_VALUE.test(value) || isSecretConfigKey(agent, flag, value))) {
           pushUnique(secretDropped, reportName(flag))
+        } else if (kind === 'keep-value' && value !== undefined && UNSAFE_VALUE.test(value)) {
+          pushUnique(dropped, reportName(flag))
         } else if (kind === 'keep-value' || kind === 'keep-variadic') {
           if (values.some(item => SECRET_VALUE.test(item))) pushUnique(secretDropped, reportName(flag))
+          else if (values.some(item => UNSAFE_VALUE.test(item))) pushUnique(dropped, reportName(flag))
           // An attached value stays attached to its own letter, not to letters bundled before it.
           else kept.push(rest !== '' ? `${flag}${rest}` : flag, ...(rest === '' ? values : []))
         } else if (kind === 'drop-value' || kind === 'drop-variadic') {
@@ -615,3 +645,28 @@ export function rebuildResumeCommand(agent: AgentName, argv: readonly string[], 
   return { command: [...spec.head, ...kept, ...spec.tail], dropped, secretDropped }
 }
 
+
+/**
+ * Which running process a restart may be rebuilt from, and what it is rebuilt to.
+ *
+ * `found` is the agent-looking process the tree scan picked. Its name is whatever the process says it is (`exec -a claude`),
+ * and a program the shell started can say it is one of the four agents, so it is only trusted where nothing else says what
+ * was started:
+ *  - a plain shell: the person typed the agent into it, and its running argv is the only record, so it is used (its values
+ *    still go through the secret and unsafe-value filters above);
+ *  - a direct run of an agent: the command line the person gave Vajra is the record, so the restart is rebuilt from it and
+ *    the running process is only the one asked to stop politely, and only when it is the same agent;
+ *  - a direct run of anything else (`vajra run -- make test`): the restart is that same command. A process in its tree that
+ *    calls itself `claude` does not turn the restart into an agent.
+ */
+export function planRestart(
+  request: { kind: 'shell' } | { kind: 'command'; command: readonly string[] },
+  found: RunningAgent | null,
+): { agent: RunningAgent | null; rebuilt: RebuiltRestart | null } {
+  if (request.kind === 'shell') {
+    return { agent: found, rebuilt: found === null ? null : rebuildResumeCommand(found.name, found.argv, { exact: found.argvExact }) }
+  }
+  const known = agentOf(request.command)
+  if (known === null) return { agent: null, rebuilt: null }
+  return { agent: found !== null && found.name === known ? found : null, rebuilt: rebuildResumeCommand(known, request.command) }
+}
