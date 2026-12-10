@@ -60,6 +60,9 @@ Restricted network: let the shell reach this port on the host's 127.0.0.1 (repea
 .B \-\-allow\-parent\-loopback
 Restricted network: also let the shell reach the 127.0.0.1 ports the program that started Vajra listens on (for example T3 Code's MCP endpoint)
 .TP
+.B \-\-stop\-with\-parent
+End the session when the program that started Vajra exits, however it exits (implied by \-\-allow\-parent\-loopback; for a host that owns the session's lifetime)
+.TP
 .B \-\-publish <port>
 Restricted network: let the host reach a server the shell runs on this 127.0.0.1 port, at the same port (repeatable)
 .TP
@@ -294,7 +297,7 @@ Print help for this command and exit.
 .TP
 .B vajra activity
 Show what each agent session did: the files it changed, the commands it ran, the hosts it reached, and settings to consider
-Subcommands: list, show, suggest, tail, prune.
+Subcommands: list, show, suggest, export, tail, prune.
 .PP
 Options:
 .TP
@@ -339,6 +342,31 @@ a session id, a unique prefix of one, or "last"
 Default: last.
 .PP
 Options:
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra activity export
+.TP
+.B vajra activity export [options] <session>
+Write a shareable report of one session, as Markdown (default) or JSON, to stdout or to a private file
+.PP
+Arguments:
+.TP
+.I <session>
+a session id, a unique prefix of one, or "last"
+.PP
+Options:
+.TP
+.B \-\-format <format>
+Output format: md (a readable Markdown report) or json (one stable object)
+Choices: md, json.
+Default: md.
+.TP
+.B \-\-output <file>
+Write to this file (mode 0600) instead of stdout
+.TP
+.B \-\-force
+With \-\-output, replace the file if it already exists
 .TP
 .B \-h, \-\-help
 Print help for this command and exit.
@@ -480,6 +508,9 @@ Restricted network: let the shell reach this port on the host's 127.0.0.1 (repea
 .TP
 .B \-\-allow\-parent\-loopback
 Restricted network: also let the shell reach the 127.0.0.1 ports the program that started Vajra listens on (for example T3 Code's MCP endpoint)
+.TP
+.B \-\-stop\-with\-parent
+End the session when the program that started Vajra exits, however it exits (implied by \-\-allow\-parent\-loopback; for a host that owns the session's lifetime)
 .TP
 .B \-\-publish <port>
 Restricted network: let the host reach a server the shell runs on this 127.0.0.1 port, at the same port (repeatable)
