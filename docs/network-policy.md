@@ -51,6 +51,30 @@ Keep open networking an explicit mode and restricted networking a separate, vali
 
 `allow` entries are exact ASCII DNS names and ports. IP literals, malformed names, duplicate entries, non-443 ports in the first version, wildcards, and private/special-use resolutions are refused. Presets are versioned, local Vajra data, expanded into visible exact host entries; they are never fetched or silently updated while a shell runs. The developer can inspect the effective list on the control page and add exact entries. `opencode-go` expands to `models.opencode.ai:443` and `opencode.ai:443` (the model-catalog and model-API hosts measured for OpenCode in [agent-hosts.md](agent-hosts.md)), `anthropic` to `api.anthropic.com:443`, and `openai` to `api.openai.com:443`. Agent-specific presets are conveniences only: the effective list is shown and the agent can still call every host in it. Package registries are absent unless opted in.
 
+Ecosystem presets (from the table in `src/ecosystems/index.ts`, each host
+carrying a `measured` or `documented` status with its source in
+[ecosystems.md](ecosystems.md) and in `NETWORK_PRESET_DETAILS`):
+`npm` → `registry.npmjs.org:443`; `pypi` → `pypi.org:443`,
+`files.pythonhosted.org:443`; `go` → `proxy.golang.org:443`,
+`sum.golang.org:443`; `crates` → `crates.io:443`, `index.crates.io:443`,
+`static.crates.io:443`; `maven` → `repo.maven.apache.org:443`,
+`repo1.maven.org:443`; `gradle` → `plugins.gradle.org:443`,
+`services.gradle.org:443`, `repo.maven.apache.org:443`, `repo1.maven.org:443`;
+`nuget` → `api.nuget.org:443`; `packagist` → `repo.packagist.org:443`,
+`api.github.com:443`, `codeload.github.com:443`, `packagist.org:443`;
+`rubygems` → `rubygems.org:443`, `index.rubygems.org:443`; `jsr` →
+`jsr.io:443`, `deno.land:443`, `registry.npmjs.org:443`. Measured hosts were
+observed in an empty-allowlist restricted run and then proven sufficient by a
+succeeding rerun (see the measurement table in [ecosystems.md](ecosystems.md));
+rest are documented from the tools' own docs and labelled as such there.
+
+One ecosystem needs more than the proxy variables: the JVM ignores
+`HTTPS_PROXY`, so in restricted mode a Maven or Gradle project also receives
+the relay as JVM system properties, a generated Gradle
+`gradle.properties`, and (for Maven, whose resolver reads proxies from
+settings, not system properties) a generated Maven `settings.xml`. This is
+restricted-mode-only and JVM-projects-only; see [ecosystems.md](ecosystems.md).
+
 If `network` is omitted, preserve today's behavior and print `network: NOT restricted`. An explicit `"mode": "open"` also prints `network: NOT restricted`. A successfully launched restricted shell prints `network: restricted to <effective host:port list>`. Never print the restricted banner before the namespace and proxy are running.
 
 Restarting after a policy edit tears down the old shell, proxy, relay and socket, then creates them from the newly validated list. No live allowlist edits. If bubblewrap cannot create the network namespace, the relay cannot bind loopback, the Unix socket cannot be mounted, or the proxy fails, refuse restricted mode. Never retry without `--unshare-net`.

@@ -131,7 +131,7 @@ To restrict it, opt in in the policy file:
 }
 ```
 
-`allow` entries are exact lowercase `host:443` names. Wildcards, IP literals and other ports are refused. `presets` are local, versioned host lists: `opencode-go` expands to `models.opencode.ai:443` and `opencode.ai:443`, `anthropic` to `api.anthropic.com:443`, and `openai` to `api.openai.com:443`.
+`allow` entries are exact lowercase `host:443` names. Wildcards, IP literals and other ports are refused. `presets` are local, versioned host lists: `opencode-go` expands to `models.opencode.ai:443` and `opencode.ai:443`, `anthropic` to `api.anthropic.com:443`, `openai` to `api.openai.com:443`, and `npm`, `pypi`, `go`, `crates`, `maven`, `gradle`, `nuget`, `packagist`, `rubygems` and `jsr` to their ecosystems' registry hosts (each marked measured or documented in [docs/ecosystems.md](docs/ecosystems.md)).
 
 A restricted shell gets a private network namespace with only namespace-local loopback. Its only route out is a relay inside that namespace, which forwards every TCP connection to a host egress proxy over one read-only mounted Unix socket. The proxy accepts `CONNECT` only, resolves names itself, refuses private or special-use answers, and permits exactly the effective list. Vajra prints `vajra: network: restricted to a:443, b:443` (or `vajra: network: restricted: no hosts allowed`) only after the namespace, proxy, relay and guard are up, and before the command starts. If any step fails, Vajra refuses to start; it never falls back to the host network.
 
@@ -184,6 +184,8 @@ The home directory is denied, so each project gets its own cache at:
 ```
 
 Vajra creates it with mode 0700, mounts only that project's directory read-write, and sets `npm_config_cache`, `pnpm_config_store_dir`, `YARN_CACHE_FOLDER`, `PIP_CACHE_DIR`, `UV_CACHE_DIR`, `GOCACHE`, `GOMODCACHE`, `BUN_INSTALL_CACHE_DIR` and `CARGO_HOME`. `HOME` and `XDG_CACHE_HOME` do not move. Another project's cache is not in the view.
+
+Supported ecosystems, declared in one table (`packages/vajra/src/ecosystems/index.ts`): Node.js (npm/pnpm/yarn/bun), Python (pip/uv), Go, Rust, Java/Kotlin (Maven and Gradle, including proxy system properties for the JVM in restricted mode), C/C++ (CMake/Make/Meson, `CCACHE_DIR`), .NET (NuGet), PHP (Composer), Ruby (Bundler/RubyGems) and Deno. Detection files, redirected variables, build output folders, registry presets and what was actually verified for each are in [docs/ecosystems.md](docs/ecosystems.md); a few (.NET, Ruby, uv, ccache) are documented but not verified locally because the tool is not installed on the machine that measured the rest.
 
 A cache is deliberately not shared between projects. A tool that ignores its variable fails closed. Cargo and rustc rename and remove build artifacts, so an output folder needs both `write` and `delete`, for example `"target/": { "write": true, "delete": true }`. A folder rule lets a tool remove entries inside the folder, but not the folder itself; a build tool that removes and recreates its output folder needs a disposable parent with `delete`, or must be changed to clear the folder instead. The full cache and Cargo notes are in [docs/caches.md](docs/caches.md); the deletion experiments are in [docs/output-folders.md](docs/output-folders.md).
 

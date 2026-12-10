@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { chmodSync, lstatSync, mkdirSync, realpathSync } from 'node:fs'
 import { basename, join } from 'node:path'
+import { allCacheFolders, allCacheVariables } from '../ecosystems/index.js'
 
 /**
  * Where the package managers a project uses keep their caches.
@@ -20,22 +21,20 @@ const UNSAFE = /[^A-Za-z0-9._-]/g
 /** Long enough for a readable project name, short enough to leave room for the hash in one path component. */
 const MAX_NAME = 100
 
-/** One entry per tool: the environment variable it reads, and the folder under the project's cache. */
-const CACHE_VARIABLES: ReadonlyArray<readonly [string, string]> = [
-  ['npm_config_cache', 'npm'],
-  // pnpm 11 and later read `pnpm_config_*` and ignore `npm_config_*`, so the old name left pnpm writing its
-  // store under home, which the shell cannot write. A pnpm version that does not read `pnpm_config_store_dir`
-  // ignores this name and cannot write its store either, so it fails closed instead of reaching home. npm also
-  // warned `Unknown env config "store-dir"` on every run while the old name was set.
-  ['pnpm_config_store_dir', 'pnpm-store'],
-  ['YARN_CACHE_FOLDER', 'yarn'],
-  ['PIP_CACHE_DIR', 'pip'],
-  ['UV_CACHE_DIR', 'uv'],
-  ['GOCACHE', 'go-build'],
-  ['GOMODCACHE', 'go-mod'],
-  ['BUN_INSTALL_CACHE_DIR', 'bun'],
-  ['CARGO_HOME', 'cargo'],
-]
+/**
+ * One entry per tool: the environment variable it reads, and the folder under the
+ * project's cache. The table lives in `ecosystems/index.ts`, so the cache
+ * variables, detection, outputs, toolchain homes and network presets for an
+ * ecosystem are edited in one place.
+ *
+ * pnpm 11 and later read `pnpm_config_*` and ignore `npm_config_*`, so the old
+ * name left pnpm writing its store under home, which the shell cannot write. A
+ * pnpm version that does not read `pnpm_config_store_dir` ignores this name and
+ * cannot write its store either, so it fails closed instead of reaching home.
+ * npm also warned `Unknown env config "store-dir"` on every run while the old
+ * name was set.
+ */
+const CACHE_VARIABLES = allCacheVariables()
 
 export class ProjectCacheError extends Error {}
 
@@ -63,7 +62,7 @@ export function projectCacheDir(projectRoot: string, home: string): string {
  * "Log files were not written ... ~/.npm/_logs" failure.
  */
 export function cacheEnvironment(dir: string): Record<string, string> {
-  return Object.fromEntries(CACHE_VARIABLES.map(([variable, folder]) => [variable, join(dir, folder)]))
+  return Object.fromEntries(CACHE_VARIABLES.map(cache => [cache.variable, cache.value ? cache.value(dir) : join(dir, cache.folder)]))
 }
 
 /**
@@ -75,7 +74,10 @@ export function cacheEnvironment(dir: string): Record<string, string> {
  */
 export function ensureProjectCache(dir: string): void {
   ensurePrivateDirectory(dir)
-  for (const [, folder] of CACHE_VARIABLES) ensurePrivateDirectory(join(dir, folder))
+  // Nested folders (nuget/packages, composer/cache) have every segment made
+  // private by allCacheFolders, so an intermediate directory cannot be wider
+  // than 0700 or a symlink planted at one segment.
+  for (const folder of allCacheFolders()) ensurePrivateDirectory(join(dir, folder))
 }
 
 function ensurePrivateDirectory(path: string): void {

@@ -1,4 +1,5 @@
 import { basename, delimiter, dirname, isAbsolute, resolve } from 'node:path'
+import { TOOLCHAIN_HOME_NAMES } from '../ecosystems/index.js'
 import { POLICY_FILE } from './project-policy.js'
 
 /** What a path is on this machine, after following symlinks; `null` when it does not exist. */
@@ -78,7 +79,9 @@ function dnsReadPaths(probe: PolicyInput['probe']): string[] {
  * install. The list is explicit, not "anything under home": `~/.cargo` holds a
  * registry token and `~/.local` holds keyrings, and neither is on it.
  */
-const TOOLCHAIN_HOMES = new Set(['.pyenv', '.nvm', '.rbenv', '.nodenv', '.goenv', '.asdf', '.volta', '.fnm', '.rustup', '.sdkman'])
+// The names come from the ecosystem table (plus the generic asdf manager), so
+// adding an ecosystem's toolchain home is one row there, not a second list here.
+const TOOLCHAIN_HOMES = new Set(TOOLCHAIN_HOME_NAMES)
 
 /** Directories whose programs sit beside the files they load. */
 const LAUNCHER_DIRS = new Set(['bin', 'shims'])

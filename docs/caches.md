@@ -10,17 +10,44 @@ Each project gets its own cache instead, at:
 
 The hash is taken from the project's real path, so two projects with the same name do not share a directory. `vajra` makes the directory and each tool's folder before the shell starts, mode 0700, mounts only that one project's directory read-write, and points the tools at it inside the shell.
 
+The table below is generated from the ecosystem table — the single source of
+truth in [`packages/vajra/src/ecosystems/index.ts`](../packages/vajra/src/ecosystems/index.ts),
+which also carries detection files, build outputs, toolchain homes and
+registry presets per ecosystem (see [ecosystems.md](ecosystems.md) for tried
+and verified status). `src/session/caches.ts` reads its variables and folders
+from that table.
+
 | Tool | Environment variable | Folder under the project cache |
 |------|----------------------|--------------------------------|
 | npm | `npm_config_cache` | `npm` |
 | pnpm | `pnpm_config_store_dir` | `pnpm-store` |
 | yarn | `YARN_CACHE_FOLDER` | `yarn` |
+| bun | `BUN_INSTALL_CACHE_DIR` | `bun` |
 | pip | `PIP_CACHE_DIR` | `pip` |
 | uv | `UV_CACHE_DIR` | `uv` |
 | go | `GOCACHE` | `go-build` |
 | go modules | `GOMODCACHE` | `go-mod` |
-| bun | `BUN_INSTALL_CACHE_DIR` | `bun` |
 | Cargo | `CARGO_HOME` | `cargo` |
+| Maven | `MAVEN_OPTS=-Dmaven.repo.local=<cache>/m2/repository` | `m2` |
+| Gradle | `GRADLE_USER_HOME` | `gradle` |
+| ccache | `CCACHE_DIR` | `ccache` |
+| NuGet (packages) | `NUGET_PACKAGES` | `nuget/packages` |
+| NuGet (http cache) | `NUGET_HTTP_CACHE_PATH` | `nuget/http-cache` |
+| .NET CLI | `DOTNET_CLI_HOME` | `dotnet` |
+| Composer | `COMPOSER_HOME` | `composer` |
+| Composer (cache) | `COMPOSER_CACHE_DIR` | `composer/cache` |
+| Bundler | `BUNDLE_USER_HOME` | `bundle` |
+| RubyGems | `GEM_HOME` | `gem` |
+| Bundler (gems) | `BUNDLE_PATH` | `gem` |
+| Deno | `DENO_DIR` | `deno` |
+
+Maven has no environment variable for its local repository, so `MAVEN_OPTS`
+carries `-Dmaven.repo.local=…` (honoured by the `mvn` launcher on all Maven
+versions; `MAVEN_ARGS` exists only since Maven 3.9.0 and is used in
+restricted mode for the generated proxy `settings.xml` instead — see
+[ecosystems.md](ecosystems.md)). In restricted mode a Maven or Gradle project
+also gets the egress proxy as JVM system properties, because the JVM ignores
+`HTTPS_PROXY`.
 
 `HOME` and `XDG_CACHE_HOME` are left alone, so the agent's own state does not move. The rest of `~/.cache` and `~/.cache/vajra` stay denied, and a shell on one project cannot list or write another project's cache.
 
