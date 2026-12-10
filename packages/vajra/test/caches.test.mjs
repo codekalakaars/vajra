@@ -145,7 +145,8 @@ test('the cache directory and every tool folder are made private (0700)', () => 
 test('the environment names each tool and keeps HOME and XDG_CACHE_HOME alone', () => {
   // The nine original entries are unchanged (asserted as a subset in
   // ecosystems.test.mjs); the full set now also covers the ecosystems in the
-  // table (Maven, Gradle, C/C++, .NET, PHP, Ruby, Deno).
+  // table (Maven, Gradle, C/C++, .NET, PHP, Ruby, Deno, Dart/Flutter,
+  // Elixir, Haskell, Zig; SwiftPM has no cache variable to name).
   assert.deepEqual(cacheEnvironment('/cache'), {
     npm_config_cache: '/cache/npm',
     pnpm_config_store_dir: '/cache/pnpm-store',
@@ -169,6 +170,13 @@ test('the environment names each tool and keeps HOME and XDG_CACHE_HOME alone', 
     GEM_HOME: '/cache/gem',
     BUNDLE_PATH: '/cache/gem',
     DENO_DIR: '/cache/deno',
+    PUB_CACHE: '/cache/pub-cache',
+    MIX_HOME: '/cache/mix',
+    HEX_HOME: '/cache/hex',
+    CABAL_DIR: '/cache/cabal',
+    STACK_ROOT: '/cache/stack',
+    ZIG_GLOBAL_CACHE_DIR: '/cache/zig-global',
+    ZIG_LOCAL_CACHE_DIR: '/cache/zig-local',
   })
 })
 

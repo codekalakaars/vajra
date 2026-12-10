@@ -340,6 +340,156 @@ export const ECOSYSTEMS: readonly Ecosystem[] = [
     preset: 'jsr',
     proxy: 'Deno honours HTTPS_PROXY for module downloads and fetch (https://docs.deno.com/runtime/reference/env_variables/ lists HTTP_PROXY/HTTPS_PROXY).',
   },
+  {
+    id: 'dart',
+    label: 'Dart / Flutter',
+    detect: ['pubspec.yaml'],
+    caches: [
+      // https://dart.dev/tools/pub/environment-variables (PUB_CACHE, default $HOME/.pub-cache)
+      { variable: 'PUB_CACHE', folder: 'pub-cache' },
+    ],
+    outputs: ['build/', '.dart_tool/'],
+    // ~/.pub-cache is deliberately not a toolchain home: it is the cache
+    // PUB_CACHE replaces, not a version manager whose bin must reach a
+    // read-only install. There is no canonical Dart/Flutter dot-home under
+    // ~ either: an SDK is cloned or installed wherever the developer put
+    // it, and that path is already on PATH.
+    toolchainHomes: [],
+    registries: [
+      { host: 'pub.dev:443', status: 'documented', source: documented('https://dart.dev/tools/pub/environment-variables (PUB_HOSTED_URL defaults to https://pub.dev; the pub.dev API returns archive_url values on pub.dev itself)') },
+      // The pub repository specification allows archive_url to be a signed
+      // S3/GCS URL (clients must follow redirects), so the storage host a
+      // redirect can name is part of the preset even though pub.dev
+      // currently serves the archives it returns itself.
+      // https://dart.googlesource.com/pub/+show/refs/tags/SDK-3.10.0-107.0.dev/doc/repository-spec-v2.md
+      { host: 'storage.googleapis.com:443', status: 'documented', source: documented('https://dart.googlesource.com/pub/+show/refs/tags/SDK-3.10.0-107.0.dev/doc/repository-spec-v2.md (archive_url may be a signed GCS/S3 URL; pub must follow redirects)') },
+    ],
+    preset: 'pub',
+    // Pub fetches through Dart's HttpClient, whose proxy resolution from
+    // the environment is HttpClient.findProxyFromEnvironment (HTTP_PROXY /
+    // HTTPS_PROXY / NO_PROXY): https://api.dart.dev/dart-io/HttpClient/findProxyFromEnvironment.html
+    // Not measured here: no dart/flutter is installed on this machine.
+    proxy: 'Pub honours HTTPS_PROXY through Dart HttpClient.findProxyFromEnvironment (documented, not measured here).',
+  },
+  {
+    id: 'elixir',
+    label: 'Elixir',
+    detect: ['mix.exs'],
+    caches: [
+      // https://hexdocs.pm/mix/Mix.html (MIX_HOME, default ~/.mix, where Mix
+      // stores configuration files and scripts)
+      { variable: 'MIX_HOME', folder: 'mix' },
+      // https://hexdocs.pm/hex/Mix.Tasks.Hex.Config.html (HEX_HOME, default
+      // ~/.hex, where Hex stores its cache and configuration)
+      { variable: 'HEX_HOME', folder: 'hex' },
+    ],
+    outputs: ['_build/', 'deps/'],
+    // ~/.mix and ~/.hex are deliberately not toolchain homes: HEX_HOME's
+    // own configuration (hex.config) can hold a Hex API key, and both are
+    // replaced by the per-project MIX_HOME/HEX_HOME above. Elixir version
+    // managers are already covered by the generic .asdf home.
+    toolchainHomes: [],
+    registries: [
+      // The default hexpm repository is https://repo.hex.pm, the read-only
+      // endpoint that delivers the registry and package tarballs (Mix.Hex
+      // Repo docs; by default Fastly serves it under this same name).
+      { host: 'repo.hex.pm:443', status: 'documented', source: documented('https://hexdocs.pm/hex/Mix.Tasks.Hex.Repo.html (the default hexpm repository points to https://repo.hex.pm)') },
+      { host: 'hex.pm:443', status: 'documented', source: documented('https://hex.pm/docs/self-hosting (the Hex HTTP API service; hex.pm is the public Hex service name)') },
+    ],
+    preset: 'hex',
+    // Hex documents its https_proxy config key as overridable by the
+    // HTTPS_PROXY environment variable (Mix.Tasks.Hex.Config), which is
+    // what restricted mode sets. Not measured here (mix is not installed).
+    proxy: 'Hex honours HTTPS_PROXY (its https_proxy config is overridden by the HTTPS_PROXY environment variable; documented, not measured here).',
+  },
+  {
+    id: 'haskell',
+    label: 'Haskell',
+    detect: ['stack.yaml', '*.cabal', 'cabal.project'],
+    caches: [
+      // https://cabal.readthedocs.io/en/stable/config.html (CABAL_DIR: if
+      // set, all cabal-install content files are stored under it)
+      { variable: 'CABAL_DIR', folder: 'cabal' },
+      // https://docs.haskellstack.org/en/stable/configure/environment_variables/
+      // (STACK_ROOT specifies the Stack root directory)
+      { variable: 'STACK_ROOT', folder: 'stack' },
+    ],
+    outputs: ['dist-newstyle/', '.stack-work/'],
+    // GHCup is the Haskell toolchain manager: its bin directory on PATH
+    // fronts the GHC/Cabal/Stack installs under ~/.ghcup, which hold no
+    // credentials. ~/.cabal and ~/.stack are not listed: they are the
+    // content/config homes CABAL_DIR and STACK_ROOT above replace, and a
+    // Hackage token can live in that configuration.
+    toolchainHomes: ['.ghcup'],
+    registries: [
+      { host: 'hackage.haskell.org:443', status: 'documented', source: documented('https://cabal.readthedocs.io/en/stable/config.html (cabal configures the central Hackage server, hackage.haskell.org, as its default repository)') },
+    ],
+    preset: 'hackage',
+    // Stack documents using an HTTP proxy by setting http_proxy in the
+    // environment (https://docs.haskellstack.org/en/stable/install_and_upgrade/),
+    // and its downloads go through the http-client manager that reads
+    // https_proxy. Cabal fetches the Hackage index over HTTPS through its
+    // own HTTP transport. Neither was measured here (cabal/stack are not
+    // installed on this machine), so a restricted fetch fails closed if a
+    // transport ignores the proxy variables rather than reaching out.
+    proxy: 'Stack honours http_proxy/https_proxy for downloads (documented); Cabal fetches Hackage over HTTPS through its HTTP transport. Not measured here (no cabal/stack installed).',
+  },
+  {
+    id: 'swift',
+    label: 'Swift (SwiftPM)',
+    detect: ['Package.swift'],
+    // SwiftPM has no documented environment variable for its shared
+    // dependency cache: on Linux it lives under ~/.cache/org.swift.swiftpm,
+    // which follows XDG_CACHE_HOME, and that variable never moves (moving
+    // it would also move the agent's own state). --cache-path is a command
+    // flag, not an environment variable, so there is no paths-only variable
+    // to redirect; the project-local .build output below is what init grants.
+    caches: [],
+    outputs: ['.build/'],
+    // Swift toolchains install into system locations or a directory of the
+    // developer's choosing, and ~/.swiftpm can hold registry/security
+    // configuration, so no home dot-name is granted here.
+    toolchainHomes: [],
+    // SwiftPM has no central registry host to preset: Package.swift names
+    // source repositories (cloned with git) and binary-artifact URLs by
+    // their own hosts, so those exact hosts belong in a project's allow
+    // list, not in a shared preset (the C/C++ precedent above).
+    registries: [],
+    // Git subprocesses inherit https_proxy, but on Linux there is no
+    // system proxy for SwiftPM's own URLSession downloads (binary
+    // artifacts), so those fail closed in restricted mode
+    // (https://github.com/swiftlang/swift-evolution/blob/main/proposals/0549-swiftpm-proxy-configuration.md).
+    proxy: 'No registry of its own: SwiftPM clones dependencies with git (which honours https_proxy) from the hosts Package.swift names; its own Linux downloads have no proxy support, so they fail closed in restricted mode (documented, not measured here).',
+  },
+  {
+    id: 'zig',
+    label: 'Zig',
+    detect: ['build.zig', 'build.zig.zon'],
+    caches: [
+      // https://ziglang.org/documentation/master/build.html (The Cache
+      // System: ZIG_GLOBAL_CACHE_DIR and ZIG_LOCAL_CACHE_DIR override the
+      // global cache and the per-project local cache)
+      { variable: 'ZIG_GLOBAL_CACHE_DIR', folder: 'zig-global' },
+      { variable: 'ZIG_LOCAL_CACHE_DIR', folder: 'zig-local' },
+    ],
+    // .zig-cache is the current (0.14+) local cache name next to build.zig;
+    // zig-cache was the name before 0.13, kept so older projects' folders
+    // are granted too. zig-out/ is where `zig build` installs artifacts.
+    outputs: ['.zig-cache/', 'zig-cache/', 'zig-out/'],
+    // Zig installs as a plain tarball/system package; its cache under the
+    // home directory is exactly what the two variables above replace.
+    toolchainHomes: [],
+    // Zig has no central registry: build.zig.zon lists dependency URLs on
+    // whatever hosts the author chose, so no preset host exists to allow
+    // automatically (the C/C++ precedent above).
+    registries: [],
+    // Dependencies are fetched by Zig's own HTTP client, which does not
+    // read HTTPS_PROXY (upstream-reported; https://github.com/ziglang/zig/issues/18679),
+    // so restricted-mode fetches of remote dependencies fail closed until
+    // Zig honours the proxy environment; local/path dependencies are
+    // unaffected. Not measured here (zig is not installed).
+    proxy: 'No registry of its own and no HTTPS_PROXY support in Zig\'s HTTP client (documented upstream issue, not measured here): dependency URLs in build.zig.zon must be allowed explicitly, and restricted fetches fail closed.',
+  },
 ]
 
 /**

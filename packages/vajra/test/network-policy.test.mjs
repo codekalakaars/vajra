@@ -95,7 +95,7 @@ const refusals = [
   ['wrong mode type', { mode: 1 }, /"network\.mode" must be "open" or "restricted"/],
   ['presets not an array', { mode: 'restricted', presets: 'anthropic' }, /"network\.presets" must be an array/],
   ['non-string preset', { mode: 'restricted', presets: [1] }, /"network\.presets\[0\]" must be a string/],
-  ['unknown preset names the valid ones', { mode: 'restricted', presets: ['nope'] }, /unknown network preset "nope"; valid presets are anthropic, antigravity, chatgpt, crates, go, gradle, jsr, maven, npm, nuget, openai, opencode-go, packagist, pypi, rubygems/],
+  ['unknown preset names the valid ones', { mode: 'restricted', presets: ['nope'] }, /unknown network preset "nope"; valid presets are anthropic, antigravity, chatgpt, crates, go, gradle, hackage, hex, jsr, maven, npm, nuget, openai, opencode-go, packagist, pub, pypi, rubygems/],
   ['allow not an array', { mode: 'restricted', allow: 'example.com:443' }, /"network\.allow" must be an array/],
   ['non-string allow entry', { mode: 'restricted', allow: [1] }, /"network\.allow\[0\]" must be a string/],
   ['duplicate allow entry', { mode: 'restricted', allow: ['api.example.com:443', 'api.example.com:443'] }, /duplicate network allow entry "api\.example\.com:443"/],

@@ -57,10 +57,30 @@ only names a path. `HOME` and `XDG_CACHE_HOME` never move.
 | PHP (Composer) | `composer.json` | `COMPOSER_HOME`→`composer`, `COMPOSER_CACHE_DIR`→`composer/cache` | `vendor/` | — | `packagist` |
 | Ruby | `Gemfile`, `*.gemspec`, `Gemfile.lock` | `BUNDLE_USER_HOME`→`bundle`, `GEM_HOME`→`gem`, `BUNDLE_PATH`→`gem` | `vendor/`, `.bundle/` | `.rbenv`, `.rvm` | `rubygems` |
 | Deno | `deno.json`, `deno.jsonc`, `deno.lock` | `DENO_DIR`→`deno` | `vendor/`, `node_modules/` | `.deno` | `jsr` |
+| Dart / Flutter | `pubspec.yaml` | `PUB_CACHE`→`pub-cache` | `build/`, `.dart_tool/` | — | `pub` |
+| Elixir | `mix.exs` | `MIX_HOME`→`mix`, `HEX_HOME`→`hex` | `_build/`, `deps/` | — | `hex` |
+| Haskell | `stack.yaml`, `*.cabal`, `cabal.project` | `CABAL_DIR`→`cabal`, `STACK_ROOT`→`stack` | `dist-newstyle/`, `.stack-work/` | `.ghcup` | `hackage` |
+| Swift (SwiftPM) | `Package.swift` | — (see below) | `.build/` | — | — |
+| Zig | `build.zig`, `build.zig.zon` | `ZIG_GLOBAL_CACHE_DIR`→`zig-global`, `ZIG_LOCAL_CACHE_DIR`→`zig-local` | `.zig-cache/`, `zig-cache/`, `zig-out/` | — | — |
 
 Plus the generic version manager `.asdf`, which is not tied to one row.
 `~/.m2`, `~/.gradle` and `~/.nuget` are deliberately **not** toolchain homes:
 each can hold credentials or settings, and the per-project cache replaces them.
+The same applies to `~/.pub-cache` (the cache `PUB_CACHE` replaces),
+`~/.mix` and `~/.hex` (`~/.hex`'s config can hold a Hex API key), `~/.cabal`
+and `~/.stack` (replaced by `CABAL_DIR`/`STACK_ROOT`; a Hackage token can live
+in that configuration), and `~/.swiftpm` (SwiftPM security/registry
+configuration). The one new toolchain home is `.ghcup`: GHCup's `bin` on
+`PATH` fronts the GHC/Cabal/Stack installs under it, which hold no credentials.
+
+SwiftPM and Zig have no preset because neither has a central registry host:
+SwiftPM clones the repositories `Package.swift` names (with git) and Zig
+fetches the URLs `build.zig.zon` names, on whatever hosts those are. Those
+exact hosts belong in the project's network allow list — the C/C++ row is
+the precedent. SwiftPM also has no cache variable to redirect: its shared
+cache follows `XDG_CACHE_HOME`, which never moves (see the paths-only note
+above), and `--cache-path` is a flag, not an environment variable; its
+project-local `.build/` output is granted by `vajra init` as usual.
 
 ## Registries and presets
 
@@ -83,6 +103,9 @@ exported as `NETWORK_PRESET_DETAILS` for the control page.
 | `packagist` | `repo.packagist.org:443` — **measured** (round 1); `api.github.com:443` — **measured** (round 2); `codeload.github.com:443` — **measured** (round 3); `packagist.org:443` — **measured** (round 4) |
 | `rubygems` | `rubygems.org:443`, `index.rubygems.org:443` — documented, **not verified locally** (ruby/bundle are not installed here) |
 | `jsr` | `jsr.io:443` — **measured**; `deno.land:443` — documented; `registry.npmjs.org:443` — documented (Deno npm packages use the npm registry) |
+| `pub` | `pub.dev:443` — documented, **not verified locally** (no `dart`/`flutter` is installed on this machine: the `flutter/bin` entries on `PATH` point at directories that do not exist); `storage.googleapis.com:443` — documented (the pub repository spec allows `archive_url` to be a signed GCS/S3 URL and requires following redirects; pub.dev currently serves the archives its API returns itself — checked 2026-12-11 against the pub.dev API for `characters`, which returned `archive_url` values on `pub.dev` and a 200 with no redirect, which is a documentation check, not a restricted-run measurement) |
+| `hex` | `repo.hex.pm:443` — documented, **not verified locally** (mix is not installed here); `hex.pm:443` — documented |
+| `hackage` | `hackage.haskell.org:443` — documented, **not verified locally** (cabal/stack are not installed here) |
 
 Agent presets (`opencode-go`, `anthropic`, `openai`, `antigravity`) are unchanged and
 measured; see [agent-hosts.md](agent-hosts.md).
@@ -141,14 +164,33 @@ host is denied; it is a confinement/tool issue to fix separately, not a
 missing registry host) — and `rubygems`, because Ruby/Bundler are not
 installed on the development machine. Both stay `documented` in the
 table until a harness run succeeds for them; in CI they run whenever the
-runner provides `dotnet`/`bundle`.
+runner provides `dotnet`/`bundle`. The same applies to the newest
+presets: `pub`, `hex` and `hackage` have pinned-install cases in the
+harness files (a `dart pub get` of `characters`, a `mix local.hex` +
+`mix deps.get` of `jason`, a `cabal build` depending on `split`), but no
+`dart`, `mix` or `cabal` is installed on the development machine, so each
+case skips with `<tool> is not installed` there and all three presets
+stay `documented` until a run with the tool present succeeds. SwiftPM
+and Zig have no case because they declare no preset (above).
 
 ## Proxy behaviour and quirks
 
 Tools that honour `HTTPS_PROXY` need nothing extra: npm, pnpm, yarn, bun,
 pip, uv, go, cargo, Composer, NuGet, RubyGems/Bundler and Deno all read the
 proxy variables Vajra sets in restricted mode (Deno's are documented at
-<https://docs.deno.com/runtime/reference/env_variables/>).
+<https://docs.deno.com/runtime/reference/env_variables/>). Of the newer
+ecosystems, Hex documents `HTTPS_PROXY` overriding its `https_proxy`
+config, Dart's `HttpClient.findProxyFromEnvironment` resolves the proxy
+variables for pub, and Stack documents `http_proxy` for its downloads —
+all documented, none measured here, because none of `dart`/`mix`/`cabal`
+is installed on this machine. SwiftPM is split: its git clones inherit
+`https_proxy`, but on Linux its own URLSession downloads have no proxy
+support at all, so binary-artifact fetches fail closed in restricted
+mode. Zig's HTTP client does not read `HTTPS_PROXY` either, so remote
+`build.zig.zon` dependencies fail closed in restricted mode until Zig
+honours the proxy environment (upstream issue
+<https://github.com/ziglang/zig/issues/18679>); that is a tool limitation
+to surface, not a host to add to a preset.
 
 ### The JVM ignores `HTTPS_PROXY`
 
@@ -227,6 +269,11 @@ or a measurement run proves it on this machine; anything less is labelled.
 | PHP (Composer) | verified with Composer 2.11.4's phar downloaded to a throwaway dir: `composer config home/cache-dir --global` reported the redirected paths; the full-stack test in `ecosystems.test.mjs` runs the same probes when a `composer` is installed and skips with `composer is not installed` otherwise | **measured**: `composer install` of psr/log 3.0.2 succeeded in restricted mode with only the four measured hosts | **measured**: `repo.packagist.org`, `api.github.com`, `codeload.github.com`, `packagist.org` (in that discovery order) |
 | Ruby | documented, **not verified locally** (ruby/bundle are not installed here); variable choice decided from Bundler's docs, above | not verified | documented |
 | Deno | verified with Deno 2.9.9 downloaded to a throwaway dir: `deno info --json` reported `denoDir` under `DENO_DIR`; the full-stack test runs when a `deno` is installed and skips with `deno is not installed` otherwise | **measured**: importing `jsr:@std/assert` succeeded in restricted mode with only `jsr.io` allowed | **measured**: `jsr.io`; `deno.land`, `registry.npmjs.org` documented |
+| Dart / Flutter | documented, **not verified locally** (no dart/flutter installed here); the shell-level cache test in `ecosystems.test.mjs` proves `PUB_CACHE` reaches the confined shell under the project cache, and the `dart`-guarded probe skips with `dart is not installed` otherwise | not verified | documented: `pub.dev`, and `storage.googleapis.com` for the signed-storage `archive_url` redirects the pub spec allows |
+| Elixir | documented, **not verified locally** (mix is not installed here); shell-level cache test covers `MIX_HOME`/`HEX_HOME`, and the `mix`-guarded probe skips with `mix is not installed` otherwise | not verified (the harness case runs `mix local.hex --force && mix deps.get` when mix is present) | documented: `repo.hex.pm`, `hex.pm` |
+| Haskell | documented, **not verified locally** (cabal/stack are not installed here); shell-level cache test covers `CABAL_DIR`/`STACK_ROOT`, and the `cabal`-guarded probe skips with `cabal is not installed` otherwise | not verified (the harness case runs `cabal build` when cabal is present) | documented: `hackage.haskell.org` |
+| Swift (SwiftPM) | no cache variable exists to redirect (see the ecosystems table); `.build/` is granted as an output by `vajra init` (table-driven init test) | not verified (swift is not installed here) | none — no central registry; dependency hosts are per-project |
+| Zig | documented, **not verified locally** (zig is not installed here); shell-level cache test covers `ZIG_GLOBAL_CACHE_DIR`/`ZIG_LOCAL_CACHE_DIR`, and the `zig`-guarded probe (`zig env`) skips with `zig is not installed` otherwise | not verified | none — no central registry; dependency URLs are per-project, and Zig's HTTP client ignores `HTTPS_PROXY` |
 
 The JVM proxy path itself is proven by an offline full-stack test in
 `ecosystems.test.mjs`: a single-file `java Foo.java` program in a Maven
