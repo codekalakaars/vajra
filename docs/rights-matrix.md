@@ -32,8 +32,8 @@ The test that keeps this honest is [write-matrix.test.mjs](../packages/vajra/tes
 | mkdir | denied | ok | ok | ok | ok | ok | denied | ok | denied | unspecified |
 | mkdir -p deep tree | denied | ok | ok | ok | ok | ok | denied | ok | denied | unspecified |
 | create symlink | denied | ok | ok | ok | ok | ok | denied | ok | denied | unspecified |
-| create fifo (mkfifo) | denied | denied | denied | denied | denied | denied | denied | denied | denied | unspecified |
-| bind unix socket (python) | denied | denied | denied | denied | denied | denied | denied | denied | denied | unspecified |
+| create fifo (mkfifo) | denied | ok | ok | ok | ok | ok | denied | ok | denied | unspecified |
+| bind unix socket (python) | denied | ok | ok | ok | ok | ok | denied | ok | denied | unspecified |
 | hard link within folder | denied | ok | ok | unspecified | ok | ok | denied | unspecified | denied | unspecified |
 | rewrite a file created in this run | denied | ok | ok | ok | ok | ok | denied | ok | denied | unspecified |
 | truncate a file created in this run | denied | ok | ok | ok | ok | ok | denied | ok | denied | unspecified |
@@ -64,22 +64,7 @@ The test that keeps this honest is [write-matrix.test.mjs](../packages/vajra/tes
 
 ## Where behaviour differs from the documented right
 
-These cells were expected to work from the documented right but were denied. They are `todo` in the test, not failures, so the gap stays visible without weakening the expectation.
-
-| Kind | Operation | Documented | Observed | Error |
-|------|-----------|------------|----------|-------|
-| B | create fifo (mkfifo) | ok | denied | exit 1: mkfifo: cannot create fifo 'box/new-fifo': Permission denied |
-| B | bind unix socket (python) | ok | denied | exit 1: PermissionError: [Errno 13] Permission denied |
-| C | create fifo (mkfifo) | ok | denied | exit 1: mkfifo: cannot create fifo 'box/new-fifo': Permission denied |
-| C | bind unix socket (python) | ok | denied | exit 1: PermissionError: [Errno 13] Permission denied |
-| D | create fifo (mkfifo) | ok | denied | exit 1: mkfifo: cannot create fifo 'box/new-fifo': Permission denied |
-| D | bind unix socket (python) | ok | denied | exit 1: PermissionError: [Errno 13] Permission denied |
-| E | create fifo (mkfifo) | ok | denied | exit 1: mkfifo: cannot create fifo 'box/node_modules/new-fifo': Permission denied |
-| E | bind unix socket (python) | ok | denied | exit 1: PermissionError: [Errno 13] Permission denied |
-| F | create fifo (mkfifo) | ok | denied | exit 1: mkfifo: cannot create fifo 'box/target/new-fifo': Permission denied |
-| F | bind unix socket (python) | ok | denied | exit 1: PermissionError: [Errno 13] Permission denied |
-| H | create fifo (mkfifo) | ok | denied | exit 1: mkfifo: cannot create fifo './new-fifo': Permission denied |
-| H | bind unix socket (python) | ok | denied | exit 1: PermissionError: [Errno 13] Permission denied |
+Every asserted cell matched the documented right.
 
 ## Notes
 

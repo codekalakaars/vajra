@@ -34,11 +34,13 @@
 | Right | On a folder | On a file |
 |-------|-------------|-----------|
 | `read` | List the folder, and open what is in it | Open the file |
-| `write` | Create files and folders in it, change the files already there, and rewrite the files it creates during this session | Change the file |
+| `write` | Create files, folders, named pipes (FIFOs) and unix sockets in it, change the files already there, and rewrite the files it creates during this session. Device nodes are still refused | Change the file |
 | `delete` | Remove what is directly in it. The folder itself is not removed | Not allowed on its own (see below) |
 | `create` | Make new files and folders directly in it. What is already there stays read-only, and nothing can be removed or renamed. Not inherited by the folders inside. Write already includes it | Not for files |
 
 `create` is what to give a folder (or the project root, with `"default": { "create": true }`) when the agent should add files and not touch the ones that exist. A new file can be changed and rewritten for as long as the shell runs; after a restart it is an existing file and read-only, unless a `write` rule covers it.
+
+`write` also lets the shell make named pipes and unix sockets. That is no more power than making a regular file in a folder it may already write: the name lives in the same folder and grants nothing outside it. Language servers, watchers, test runners, gpg-agent and ssh put such names in the project or in the private `TMPDIR`, which is why the right is there. Device nodes are different: `mknod` of a character or block device is still refused, because it reaches the hardware rather than just adding a name.
 
 ## Why the policy is limited
 
