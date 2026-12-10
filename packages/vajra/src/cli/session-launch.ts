@@ -4,7 +4,8 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildShellGuardPolicy, existingShellGrantPaths } from '../guard/shell-policy.js'
 import { loadProjectPolicy } from '../guard/project-policy.js'
-import { resolveAgents, relativeOverrideNotes } from '../guard/agents.js'
+import { AGENTS, resolveAgents, relativeOverrideNotes } from '../guard/agents.js'
+import { buildConfinedEnv } from '../guard/env-policy.js'
 import { createAgentState } from '../session/agent-state.js'
 import { ensureProjectCache, projectCacheDir } from '../session/caches.js'
 import { auditGitStateAgainstPrevious, formatGitAudit, readGitAuditSnapshot, snapshotGitState, writeGitAuditSnapshot, type GitAuditSnapshot } from '../session/git-audit.js'
@@ -69,14 +70,35 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   if (home === '/') throw new Error('vajra: HOME is the filesystem root; refusing to build a private home directory')
   // PATH keeps the spellings the person has, so a symlinked tool directory under HOME is recreated
   // as a symlink in the view (grants themselves are canonical real paths).
-  const shellEnv = { ...process.env, HOME: home, VAJRA: '1', VAJRA_NOTICE_FILE: `${SHIM_DIR}/notice.md`, PATH: `${SHIM_DIR}:${process.env.PATH ?? ''}` }
+  // The developer's environment, before Vajra adds anything: this is the input the
+  // env policy counts and filters. `vajraOverrides` are the values Vajra itself
+  // computes in the outer process, so they win over the developer's and `deny`
+  // can never remove them. The raw merged environment is kept only for resolving
+  // grants (agent overrides, PATH and SHELL) exactly as before; the environment
+  // handed to the confined process is `shellEnv` below, built once here so a
+  // shell, a direct command and the test harness all see the same result.
+  const developerEnv = { ...process.env }
+  const vajraOverrides = { HOME: home, VAJRA: '1', VAJRA_NOTICE_FILE: `${SHIM_DIR}/notice.md`, PATH: `${SHIM_DIR}:${process.env.PATH ?? ''}` }
+  const rawShellEnv = { ...developerEnv, ...vajraOverrides }
   const direct = options.command !== undefined && options.command.length > 0
   // A direct command names the agent it will start, so its missing state directories can be
   // made here, in the outer process. Only a single resolved profile is created: `--agent all`
   // grants what already exists for every agent but chooses none of them, so the command does
   // not get to create four logins just because it was started under Vajra.
   const chosen = direct ? resolveAgents(options.command ?? [], options.agent, false) : []
-  const madeState = createAgentState(chosen.length === 1 ? chosen : [], shellEnv)
+  const madeState = createAgentState(chosen.length === 1 ? chosen : [], rawShellEnv)
+  // Which agent's own variables filtered mode keeps follows the same resolution as
+  // agent state: a direct command (including `vajra run`'s inference of the agent)
+  // keeps only its own, `--agent all` keeps the union, and a plain shell keeps the
+  // union because it grants all four agents' state before an agent is chosen.
+  const envAgentProfiles = direct ? chosen : [...AGENTS]
+  const confinedEnv = buildConfinedEnv({
+    policy: policy.env,
+    developerEnv,
+    vajraEnv: vajraOverrides,
+    agentEnvPatterns: envAgentProfiles.flatMap(profile => profile.env),
+  })
+  const shellEnv = confinedEnv.env
 
   const view = planView(projectRoot, policy.config, policy.create, undefined, policy.git)
 
@@ -91,7 +113,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   const auditMessages = hasGitMetadata || previousAudit ? formatGitAudit(auditGitStateAgainstPrevious(projectRoot, previousAudit)) : []
   if (gitAudit) writeGitAuditSnapshot(auditFile, gitAudit)
 
-  const shims = mkdtempSync(join(tmpdir(), 'vajra-shims-'))
+  const shims = mkdtempSync(join(outerTmpdir(), 'vajra-shims-'))
   chmodSync(shims, 0o700)
   const tmpSource = mkdtempSync(join(cacheDir, 'view-tmp-'))
   chmodSync(tmpSource, 0o700)
@@ -105,7 +127,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   // workspace links, so it is granted too: the view must not contain a path Landlock was not given.
   // The Node install is here too, in case it was started by a path that is not on PATH.
   const runtimePackages = [runtimeDir, join(vajraPackage, 'package.json'), sandboxPackage, nativePackage, join(vajraPackage, 'node_modules'), join(sandboxPackage, 'node_modules'), dirname(nodeBinary)]
-  const grantPolicy = buildShellGuardPolicy(projectRoot, cacheDir, tmpDir, shellEnv, [SHIM_DIR], runtimePackages, direct ? options.command ?? null : null, options.agent)
+  const grantPolicy = buildShellGuardPolicy(projectRoot, cacheDir, tmpDir, rawShellEnv, [SHIM_DIR], runtimePackages, direct ? options.command ?? null : null, options.agent)
   const grants = existingShellGrantPaths(grantPolicy, home, tmpDir)
   const inner = [nodeBinary, join(dirname(fileURLToPath(import.meta.url)), 'shell-inner.js'), projectRoot, JSON.stringify(view.hidden), JSON.stringify(resume ?? []), cacheDir, tmpDir, JSON.stringify(grantPolicy), restricted ? SANDBOX_EGRESS_SOCKET : '', JSON.stringify(restricted ? [...(options.network?.allow ?? [])] : []), JSON.stringify(direct ? options.command : [])]
   // A shell gets every agent's profile, so the directories each keeps its login and history in are writable too.
@@ -117,7 +139,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   // An override that was ignored is named once, for the profiles this session resolved, before
   // the command starts: a relative path silently becoming a different directory is a surprise.
   const resolved = new Set(grantPolicy.agentState.map(state => state.name))
-  for (const note of relativeOverrideNotes(shellEnv)) {
+  for (const note of relativeOverrideNotes(rawShellEnv)) {
     if (resolved.has(note.agent)) messages.push(`${note.message}\n`)
   }
   messages.push(direct ? `vajra: run on ${projectRoot}\n` : `vajra: shell on ${projectRoot}\n`)
@@ -137,6 +159,9 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   }
   if (view.creatable.length > 0) messages.push(`vajra: new files allowed in: ${view.creatable.join(', ')}\n`)
   messages.push(`vajra: tool caches for this project: ${cacheDir}\n`)
+  // Env warnings name variables only, never values, and sit with the other
+  // `vajra:` startup lines on stderr.
+  for (const line of confinedEnv.lines) messages.push(`${line}\n`)
   messages.push(...auditMessages)
   if (resume) messages.push(`vajra: resuming ${resume[0]}\n`)
   // The restricted banner is printed by shell-inner after the relay is listening and the
@@ -228,6 +253,20 @@ function isUnder(root: string, path: string): boolean {
   return path !== root && path.startsWith(`${root}/`)
 }
 
+/**
+ * Where Vajra stages its own temporary directories in the outer process. The
+ * developer's `TMPDIR` is filtered out of the confined environment and replaced
+ * with a private directory, so a `TMPDIR` naming a missing directory must not
+ * break staging before that replacement can happen.
+ */
+function outerTmpdir(): string {
+  const candidate = tmpdir()
+  try {
+    if (statSync(candidate).isDirectory()) return candidate
+  } catch { /* fall through to the system temporary directory */ }
+  return '/tmp'
+}
+
 function isDirectory(path: string): boolean {
   try { return statSync(path).isDirectory() } catch { return false }
 }
@@ -239,7 +278,7 @@ function isDirectory(path: string): boolean {
  * directory; symlinked spellings are kept as symlinks in the staging tree.
  */
 function stageHome(home: string, entries: readonly { path: string; directory: boolean }[], aliases: readonly { path: string; target: string }[]): string {
-  const stage = mkdtempSync(join(tmpdir(), 'vajra-home-'))
+  const stage = mkdtempSync(join(outerTmpdir(), 'vajra-home-'))
   chmodSync(stage, 0o700)
   const relative = (path: string) => path.slice(home.length + 1)
   const ensureParents = (path: string) => mkdirSync(dirname(path), { recursive: true, mode: 0o755 })

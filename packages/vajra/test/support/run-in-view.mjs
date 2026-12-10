@@ -15,6 +15,34 @@ const { auditGitState, formatGitAudit } = await import(pathToFileURL(join(dist, 
 const { loadProjectPolicy } = await import(pathToFileURL(join(dist, 'guard', 'project-policy.js')).href)
 const { startNetworkSession } = await import(pathToFileURL(join(dist, 'network', 'session.js')).href)
 
+/** Extra developer variables for one launch, and the launch options they imply. */
+function applyOptionEnv(options) {
+  const previous = {}
+  for (const [name, value] of Object.entries(options.env ?? {})) {
+    previous[name] = process.env[name]
+    if (value === undefined) delete process.env[name]
+    else process.env[name] = String(value)
+  }
+  return previous
+}
+
+function restoreOptionEnv(previous) {
+  for (const [name, value] of Object.entries(previous)) {
+    if (value === undefined) delete process.env[name]
+    else process.env[name] = value
+  }
+}
+
+function launchOptions(options, networkSession) {
+  const out = {}
+  if (networkSession) out.network = networkSession
+  if (options.agent !== undefined || options.directCommand !== undefined) {
+    out.command = options.directCommand ?? ['env']
+    if (options.agent !== undefined) out.agent = options.agent
+  }
+  return out
+}
+
 /**
  * Run `sh -c command` in `projectRoot` through bubblewrap, Landlock and seccomp.
  * `bwrapPath` is the one `probeBubblewrap()` found, so a caller can skip first on a machine
@@ -29,11 +57,18 @@ export function runInView(projectRoot, command, bwrapPath = 'bwrap', options = {
   const home = options.home ?? mkdtempSync(join(tmpdir(), 'vajra-home-'))
   const previous = { HOME: process.env.HOME, GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL, GIT_CONFIG_SYSTEM: process.env.GIT_CONFIG_SYSTEM }
   let launch
+  let optionPrevious = {}
+  process.env.HOME = home
+  process.env.GIT_CONFIG_GLOBAL = options.gitConfigGlobal ?? '/dev/null'
+  process.env.GIT_CONFIG_SYSTEM = '/dev/null'
+  optionPrevious = applyOptionEnv(options)
+  // Apply HOME and the test Git config after any caller-supplied variables, so a
+  // caller cannot accidentally point the launch at a real home.
   process.env.HOME = home
   process.env.GIT_CONFIG_GLOBAL = options.gitConfigGlobal ?? '/dev/null'
   process.env.GIT_CONFIG_SYSTEM = '/dev/null'
   try {
-    launch = prepareLaunch(projectRoot, bwrapPath, null)
+    launch = prepareLaunch(projectRoot, bwrapPath, null, launchOptions(options))
     // Tests must not consult the developer's Git configuration.
     launch.env.GIT_CONFIG_GLOBAL = process.env.GIT_CONFIG_GLOBAL
     launch.env.GIT_CONFIG_SYSTEM = process.env.GIT_CONFIG_SYSTEM
@@ -45,6 +80,7 @@ export function runInView(projectRoot, command, bwrapPath = 'bwrap', options = {
     const startup = options.printLaunchMessages ? launch.messages.join('') : ''
     return { status: result.status, stdout: result.stdout ?? '', stderr: `${startup}${result.stderr ?? ''}${endAudit}` }
   } finally {
+    restoreOptionEnv(optionPrevious)
     if (previous.HOME === undefined) delete process.env.HOME
     else process.env.HOME = previous.HOME
     if (previous.GIT_CONFIG_GLOBAL === undefined) delete process.env.GIT_CONFIG_GLOBAL
@@ -75,6 +111,10 @@ export async function runInViewAsync(projectRoot, command, bwrapPath = 'bwrap', 
   process.env.HOME = home
   process.env.GIT_CONFIG_GLOBAL = options.gitConfigGlobal ?? '/dev/null'
   process.env.GIT_CONFIG_SYSTEM = '/dev/null'
+  const optionPrevious = applyOptionEnv(options)
+  process.env.HOME = home
+  process.env.GIT_CONFIG_GLOBAL = options.gitConfigGlobal ?? '/dev/null'
+  process.env.GIT_CONFIG_SYSTEM = '/dev/null'
   try {
     const policy = loadProjectPolicy(projectRoot)
     if (policy.network.mode === 'restricted') {
@@ -86,7 +126,7 @@ export async function runInViewAsync(projectRoot, command, bwrapPath = 'bwrap', 
         write: options.networkWrite ?? (line => networkLog.push(line)),
       })
     }
-    launch = prepareLaunch(projectRoot, bwrapPath, null, session === null ? {} : { network: session })
+    launch = prepareLaunch(projectRoot, bwrapPath, null, launchOptions(options, session))
     launch.env.GIT_CONFIG_GLOBAL = process.env.GIT_CONFIG_GLOBAL
     launch.env.GIT_CONFIG_SYSTEM = process.env.GIT_CONFIG_SYSTEM
     launch.env.VAJRA_TEST_COMMAND = command
@@ -111,6 +151,7 @@ export async function runInViewAsync(projectRoot, command, bwrapPath = 'bwrap', 
       runtimeDirectory: session === null ? null : dirname(session.socketPath),
     }
   } finally {
+    restoreOptionEnv(optionPrevious)
     if (previous.HOME === undefined) delete process.env.HOME
     else process.env.HOME = previous.HOME
     if (previous.GIT_CONFIG_GLOBAL === undefined) delete process.env.GIT_CONFIG_GLOBAL
