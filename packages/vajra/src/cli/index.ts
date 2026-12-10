@@ -11,6 +11,7 @@ import { AGENTS, type AgentName } from '../guard/agents.js'
 import { doctorCommand } from './doctor.js'
 import { initCommand } from './init.js'
 import { runCommand, runProtectedShell } from './shell.js'
+import { wrappersCommand } from './wrappers.js'
 
 function readPackageVersion(): string {
   try {
@@ -108,6 +109,7 @@ addSessionOptions(program)
 
 program.addCommand(strict(doctorCommand()))
 program.addCommand(strict(initCommand()))
+program.addCommand(strict(wrappersCommand()))
 
 program.addCommand(
   strict(addSessionOptions(new Command('run')

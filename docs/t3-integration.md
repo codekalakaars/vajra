@@ -434,6 +434,55 @@ shells, MCP servers and pty daemon. None of these is spawned by T3 directly.
 
 ## 5. Integration options, ranked
 
+### One-command setup
+
+Pointing T3's Claude provider at a wrapper is now one command. From a
+checkout this build is installed from:
+
+```bash
+vajra wrappers install            # writes the Claude wrapper; prints the T3 steps
+vajra wrappers check              # wrapper --version stdout must equal claude's, byte for byte
+```
+
+`install` writes `$XDG_DATA_HOME/vajra/wrappers/claude/claude` (else
+`~/.local/share/vajra/wrappers/claude/claude`; `--dir` overrides), mode
+0755, carrying a `# vajra-wrapper v1` marker line:
+
+```sh
+#!/bin/sh
+# vajra-wrapper v1
+exec "<vajra launcher>" run --headless --no-notice --agent claude -- "<real claude>" "$@"
+```
+
+The real `claude` and the `vajra` launcher are resolved at install time
+(PATH lookup that skips the wrapper directory itself, and how the current
+process was started — see `docs/cli.md`), printed, and quoted for `sh`.
+`vajra wrappers print` repeats the exact T3 steps afterwards: set
+Settings → Providers → Claude → Binary path to the wrapper path, then
+start a new thread (existing sessions keep the old process). Nothing else
+is changed automatically; `vajra wrappers` never reads or edits T3's own
+settings files. Remove the wrappers with `vajra wrappers remove`, which
+deletes only marked files.
+
+The measured notes in section 6 still describe what the wrapper relies
+on: `claude --version` through it prints exactly the real version on
+stdout, `--headless` keeps stdout pure and disables the restart loop,
+and `--no-notice` leaves the agent's argv unchanged. The caveats in (a)
+below are the ones that remain true with the generated wrapper: Codex
+and OpenCode are not confined by it (one shared `app-server`/`serve`
+process per provider instance, started in the T3 server's own cwd),
+the project is the thread's worktree, and a project with no
+`.vajra.json` gets the balanced default in memory with the status line
+on stderr.
+
+Antigravity follows the same route once this build has its
+`antigravity` profile — `--agent antigravity` is feature-detected
+against the profiles in `guard/agents.ts`, so the command starts
+accepting it by itself then, and until then refuses with a message
+rather than generating a wrapper that cannot start a session (see
+[t3-antigravity.md](t3-antigravity.md) section 6.1). The generated
+Antigravity wrapper is named exactly `agy`, as T3 requires.
+
 ### (a) Wrapper-script binary path — feasible today for Claude only, with caveats
 
 Set each instance's `binaryPath` (UI, section 1) to a wrapper:

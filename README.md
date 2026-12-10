@@ -79,6 +79,17 @@ exec "$HOME/.local/bin/vajra" run --headless --preset balanced --agent claude --
 
 `--preset balanced` uses the same in-memory policy `vajra init --yes` would write when the project has no `.vajra.json`, without writing any file; it is also the default with no `.vajra.json` and no `--preset`, and `--preset review` gives the read-only project instead. A project's own `.vajra.json` always wins. `--project <path>` names the project root when the caller's working directory is elsewhere, and `--no-notice` leaves the agent's argv exactly as the caller passed it. Running Vajra with the home directory itself (or a parent of it, `/`, or a system directory) as the project is refused with exit 125; a project inside home such as `~/code/app` is fine, and `--allow-home-project` is the only way past the home refusal. The full reference is in [docs/cli.md](docs/cli.md).
 
+### Confining the agents T3 Code starts
+
+For T3 Code, `vajra wrappers install` writes the wrapper script its Claude provider can use as the binary path, and prints the exact setting to change (Settings → Providers → Claude → Binary path), then start a new thread:
+
+```bash
+vajra wrappers install   # Claude wrapper, ready to point T3 at
+vajra wrappers check     # wrapper --version must match the real claude exactly
+```
+
+Today this supports T3's Claude provider: T3 starts one `claude` process per thread with its working directory in the thread's worktree, which is the project Vajra confines it to. Codex and OpenCode are not confined by this yet, and `vajra wrappers` refuses to generate wrappers for them: T3 runs one shared Codex `app-server` and one shared OpenCode `serve` process per provider instance in its own working directory and hands threads their directories later, so a wrapper would confine the wrong project. The Antigravity wrapper follows the same route once this build has its `antigravity` profile; until then the command says so and writes nothing. See [docs/t3-integration.md](docs/t3-integration.md) and [docs/cli.md](docs/cli.md).
+
 ## Exit codes
 
 A command started by `vajra run` or `vajra <agent>` keeps its own exit code. Vajra's own codes are:
