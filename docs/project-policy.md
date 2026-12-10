@@ -56,6 +56,40 @@
 - Changing the allowlist does not change the running shell. A restart after an edit tears down the old proxy, socket and shell and starts new ones from the freshly validated list. The page says this next to the list, and the startup summary prints `vajra: denied hosts can be allowed on the control page`.
 - The control page still listens on host loopback only, with its token and Host/Origin checks. A restricted shell cannot reach it, because host loopback is not its loopback.
 
+## The `env` key
+
+`env` is optional. When it is omitted, the policy is `passthrough`: the confined shell inherits the developer's environment exactly as before this key existed, except that variables matching `deny` are removed and Vajra prints a warning (below) naming any secret-looking variables still passed through. A variable's value is never printed by Vajra: warnings name variables only.
+
+```json
+{
+  "version": 1,
+  "env": {
+    "mode": "filtered",
+    "allow": ["MY_PROJECT_TOKEN", "CUSTOM_*"],
+    "deny": ["AWS_*", "DROP_ME"]
+  }
+}
+```
+
+- `mode` is `"passthrough"` (the default) or `"filtered"`. Any other value or type is refused.
+- `allow` and `deny` are arrays of variable names. A name is `[A-Za-z_][A-Za-z0-9_]*` optionally ending in a single `*`, which is a prefix wildcard (`AWS_*` matches every name starting `AWS_`). Matching is case sensitive, and lowercase names are allowed because environment variable names are case sensitive.
+- `deny` is allowed in either mode and removes every matching developer variable. In filtered mode it removes matches from the base set, the chosen agent's variables and `allow` matches, so **deny wins** over all three; the same exact name may appear in both `allow` and `deny` for that reason.
+- `allow` with `"mode": "passthrough"` (including the default mode when `mode` is omitted) is refused: it would look restrictive while changing nothing. Remove `allow` or set `"mode": "filtered"`.
+- Every refusal is a `PolicyFileError` whose message contains `env` and the offending entry, and startup refuses (for `vajra run`, exit 125). Refused: `env` not an object; an unknown key inside `env` (only `mode`, `allow` and `deny` are known); a wrong `mode` value or type; `allow` or `deny` not an array; a non-string entry; an empty name; a bare `*`; a `*` anywhere except as the single last character; a name not matching the pattern above; and the same exact name twice within one list. Vajra does not normalize a name: the file must say exactly what is matched.
+
+In `passthrough` mode the environment is the developer's, minus `deny`, with Vajra's own values applied on top. In `filtered` mode the confined environment contains only:
+
+1. The **base set**: `PATH HOME USER LOGNAME SHELL TERM COLORTERM LANG LANGUAGE TZ PWD HOSTNAME SHLVL NO_COLOR FORCE_COLOR CLICOLOR CLICOLOR_FORCE COLUMNS LINES EDITOR VISUAL PAGER CI`, and every `LC_*`.
+2. **Vajra's own variables**, with exactly the values Vajra computes for the session, never the developer's: `VAJRA` and every `VAJRA_*` Vajra sets, `PS1`, `TMPDIR`, `TMP` and `TEMP`, the proxy variables (`HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy NO_PROXY no_proxy NODE_USE_ENV_PROXY`) when Vajra sets them for a restricted session, the per-project cache variables (`npm_config_cache pnpm_config_store_dir YARN_CACHE_FOLDER PIP_CACHE_DIR UV_CACHE_DIR GOCACHE GOMODCACHE BUN_INSTALL_CACHE_DIR CARGO_HOME`), and `GIT_CONFIG_GLOBAL`/`GIT_CONFIG_SYSTEM` when Vajra set them. A developer-supplied value for one of these names that Vajra did not compute is dropped in filtered mode, not passed through under Vajra's name. **`deny` never removes Vajra's own variables**: deny cannot break the private `HOME`, the shim `PATH`, the notice file, the relay proxy variables, the cache variables or the private temporary directory, in either mode.
+3. The **chosen agent's own variables**, declared in its profile in `packages/vajra/src/guard/agents.ts`: claude `ANTHROPIC_*`, `CLAUDE_*`; codex `OPENAI_*`, `CODEX_*`; opencode `OPENCODE_*`, `XDG_*`; pi `PI_*`. So `vajra claude` keeps `ANTHROPIC_API_KEY` but not `OPENAI_API_KEY`; `--agent none` keeps none of them; `--agent all` keeps the union; and the plain `vajra` shell keeps the union of all four, like it grants all four agents' state. For `vajra run`, the inferred or chosen agent decides this set.
+4. Names matching **`allow`**.
+
+Warnings go to stderr only, one line each, with the other `vajra:` startup lines. Values are never shown. In passthrough mode, if any variable still passed to the shell looks secret, Vajra prints `vajra: env: passing through N secret-looking variables: A, B, C (values are not shown); see docs/project-policy.md to filter them`, with names sorted; it prints nothing when none do. In filtered mode it prints `vajra: env: filtered; kept K of M variables` (`M` is the developer's original variable count, `K` how many of those are kept), and if `allow` kept anything secret-looking, a second line `vajra: env: secret-looking variables kept by allow: ...` naming them.
+
+**Secret-looking** is exactly this rule, applied to the uppercased name: split on `_` and secret if any whole part is one of `TOKEN TOKENS SECRET SECRETS PASSWORD PASSWD PASSPHRASE CREDENTIAL CREDENTIALS COOKIE APIKEY AUTH KEY`; or the name starts with `AWS_`, `AZURE_`, `GH_`, `GITHUB_` or `GITLAB_`; or it is exactly `GPG_AGENT_INFO`, `DOCKER_HOST`, `KUBECONFIG`, `DATABASE_URL`, `REDIS_URL` or `MONGODB_URI`. So `MONKEY` and `KEYBOARD` are not secret-looking (no whole part matches), while `API_KEY`, `SSH_AUTH_SOCK`, `GITHUB_ACTIONS` and lowercase `npm_token` are. Vajra's own variables and the chosen agent's own variables are never reported. This rule only decides what a warning names; it never decides what is kept.
+
+The control page keeps the `env` key and its position when it saves a rights, Git or network change, and a restart applies the new key like any other edit.
+
 ## What each right means
 
 | Right | On a folder | On a file |

@@ -34,6 +34,15 @@ A direct run creates the missing state directories only when it resolves exactly
 
 An override that is set to a relative path is ignored: the default directory is used, and Vajra prints one line naming the variable and the default (`vajra: ignoring relative CLAUDE_CONFIG_DIR; using ~/.claude`). An override must be an absolute path.
 
+## Environment variables at startup
+
+The confined environment is built once in the outer Vajra process from the developer's environment, the policy's `env` key and the variables Vajra itself sets (see [project-policy.md](project-policy.md) for the key and every refusal; a refused `env` key is a startup refusal, exit 125 for `vajra run`). Vajra's own messages go to stderr only and never contain a variable's value:
+
+- Passthrough mode (the default, including when the `env` key is absent): if any variable still passed to the shell looks secret, one line such as `vajra: env: passing through 2 secret-looking variables: MY_TOKEN, NPM_TOKEN (values are not shown); see docs/project-policy.md to filter them`. Nothing is printed when none do. `deny` entries are removed in this mode too.
+- Filtered mode: `vajra: env: filtered; kept K of M variables`, where `M` is the developer's original variable count. If `allow` kept anything secret-looking, a second line follows: `vajra: env: secret-looking variables kept by allow: MY_TOKEN`.
+
+In filtered mode the chosen agent decides which agent variables are kept, exactly as it decides agent state: `vajra <agent>` and an inferred `vajra run -- <agent>` keep only that agent's variables, `--agent all` and the plain `vajra` shell keep the union of all four, and `--agent none` keeps none. Restricted-network proxy variables and the per-project cache variables keep the values Vajra computes in filtered mode.
+
 ## `vajra run`
 
 ```

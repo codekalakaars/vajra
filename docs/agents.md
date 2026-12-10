@@ -21,6 +21,8 @@ The plain `vajra` shell is different. It is opened before the agent is chosen, a
 | `codex` | `~/.codex` | its install directory | `CODEX_HOME` |
 | `pi` | `~/.pi/agent` | its install directory | `PI_CODING_AGENT_DIR`, `PI_CODING_AGENT_SESSION_DIR` |
 
+Each profile also declares its own environment variables in the same file (`env`): claude `ANTHROPIC_*` and `CLAUDE_*`, codex `OPENAI_*` and `CODEX_*`, opencode `OPENCODE_*` and `XDG_*`, pi `PI_*`. In filtered env mode only the chosen agent's variables are kept (the plain shell and `--agent all` keep the union, `--agent none` keeps none); see [project-policy.md](project-policy.md).
+
 Only paths that exist are granted; a missing directory is skipped. Set an override to an absolute path. A relative value is ignored for every override, so the default is used, and Vajra prints one line saying which variable it ignored and what it used instead (`vajra: ignoring relative CLAUDE_CONFIG_DIR; using ~/.claude`).
 
 The OpenCode config directory is read-only, so the agent cannot edit its own settings or add plugins. A Claude install directory is read-only, so it cannot rewrite itself. Codex applies a sandbox of its own, which stacks inside this one.
