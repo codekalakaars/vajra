@@ -94,3 +94,21 @@ test('argv redaction hides secret-looking values and keeps the rest readable', (
   assert.equal(many.length, 65)
   assert.match(many[64], /36 more/)
 })
+
+test('argv redaction also finds a credential inside a larger argument, and leaves ordinary text and numbers readable', () => {
+  const secret = 'S3cr3tV4lue99'
+  const hidden = [
+    `{"env":{"MY_TOKEN":"${secret}"}}`, `{"apiKey": "${secret}", "model": "x"}`, `X-Auth-Token: ${secret}`, `x-api-key: ${secret}`,
+    `model_providers.x.experimental_bearer_token="${secret}"`, `--header=Cookie: sid=${secret}`, `AWS_SECRET_ACCESS_KEY=${secret}`,
+    'use sk-abcdefgh12345678 here', 'ghp_abcdefghijkl', 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.sig', 'xoxb-1234567890-abcdef',
+  ]
+  for (const word of hidden) {
+    const [out] = redactArgv([word])
+    assert.ok(!out.includes(secret) && !out.includes('abcdefgh12') && !out.includes('abcdefghijkl') && !out.includes('eyJhbGciOiJIUzI1NiJ9') && !out.includes('1234567890-abcdef'), `${word} -> ${out}`)
+    assert.ok(out.includes('<redacted>'), `${word} -> ${out}`)
+  }
+  assert.deepEqual(redactArgv(['x', '--settings', '{"maxTokens": 4096, "verbose": true}', 'git', 'commit', '-m', 'fix the token cache']), ['x', '--settings', '{"maxTokens": 4096, "verbose": true}', 'git', 'commit', '-m', 'fix the token cache'])
+  const start = process.hrtime.bigint()
+  redactArgv(['token'.repeat(100_000), 'a'.repeat(500_000)])
+  assert.ok(Number(process.hrtime.bigint() - start) / 1e6 < 1500, 'bounded work per word')
+})
