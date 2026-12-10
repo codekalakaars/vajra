@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { lstatSync, readFileSync, realpathSync } from 'node:fs'
+import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { PermissionsConfig } from '@codekalakaars/vajra-sandbox'
 
@@ -51,7 +51,39 @@ export function discoverSubmoduleGitRepos(projectRoot: string, rootGitDir: strin
     }
   }
   visit(rootGitDir, projectRoot)
+  const modulesRoot = join(rootGitDir, 'modules')
+  const stack = [modulesRoot]
+  let visitedDirectories = 0
+  while (stack.length) {
+    const dir = stack.pop() as string
+    let info: ReturnType<typeof lstatSync>
+    try { info = lstatSync(dir) } catch { continue }
+    if (!info.isDirectory() || info.isSymbolicLink()) continue
+    if (++visitedDirectories > 10_000) throw new GitConfigProtectionError('submodule gitdir scan reached its 10,000 directory limit; refusing to skip module configuration')
+    for (const name of readdirNames(dir)) {
+      const child = join(dir, name)
+      let childInfo: ReturnType<typeof lstatSync>
+      try { childInfo = lstatSync(child) } catch { continue }
+      if (!childInfo.isDirectory() || childInfo.isSymbolicLink()) continue
+      if (isGitDirectory(child)) {
+        if (!found.some(repo => repo.gitDir === child)) found.push({ cwd: projectRoot, gitDir: child })
+        stack.push(join(child, 'modules'))
+      } else stack.push(child)
+    }
+  }
   return found
+}
+
+function readdirNames(path: string): string[] {
+  try { return readdirSync(path) } catch { return [] }
+}
+
+function isGitDirectory(path: string): boolean {
+  try {
+    const head = lstatSync(join(path, 'HEAD'))
+    const objects = lstatSync(join(path, 'objects'))
+    return head.isFile() && objects.isDirectory() && !head.isSymbolicLink() && !objects.isSymbolicLink()
+  } catch { return false }
 }
 
 export interface GitConfigProtection {
@@ -84,6 +116,7 @@ export function discoverGitConfigProtection(
 ): GitConfigProtection {
   const paths = new Set<string>()
   const warnings = new Set<string>()
+  const hasUnresolvedSubmodule = repos.some(repo => repo.gitDir && !repo.worktree)
   for (const repo of uniqueRepos(repos)) {
     const baseArgs = repo.worktree
       ? ['-C', repo.worktree, 'config']
@@ -103,8 +136,8 @@ export function discoverGitConfigProtection(
       if (setting.key === 'core.hookspath') {
         const normalized = typePath(repo, setting.origin, setting.key)
         for (const value of normalized) {
-          if (!isAbsolute(value) && repo.gitDir && !repo.worktree) {
-            throw new GitConfigProtectionError(`cannot resolve relative core.hooksPath from ${setting.origin}; the submodule worktree pointer does not safely identify a project path`)
+          if (!isAbsolute(value) && (repo.gitDir && !repo.worktree || hasUnresolvedSubmodule)) {
+            throw new GitConfigProtectionError(`cannot resolve relative core.hooksPath from ${setting.origin}; a submodule worktree pointer does not safely identify every project path`)
           }
           const target = isAbsolute(value) ? value : `${repo.worktree ?? repo.cwd}${sep}${value}`
           addTarget(target, 'directory', `core.hooksPath from ${setting.origin}`, projectRoot, policy, writable, hidden, paths, warnings)
