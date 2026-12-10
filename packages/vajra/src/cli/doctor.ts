@@ -3,7 +3,7 @@ import { release } from 'node:os'
 import { createInterface } from 'node:readline/promises'
 import { Command } from 'commander'
 import { sandboxCapabilities, type SandboxCapabilities } from '@codekalakaars/vajra-sandbox'
-import { probeBubblewrap, type BubblewrapStatus } from '../view/launch.js'
+import { probeBubblewrap, probeNetworkNamespace, type BubblewrapStatus, type NetworkNamespaceStatus } from '../view/launch.js'
 import { diagnose, guideFixes, readState, runCommand, type MachineState, type Problem } from './doctor-fix.js'
 
 export const DOCTOR_EXIT_ENFORCED = 0
@@ -72,6 +72,7 @@ export function renderChecklist(
   kernel: string,
   view: BubblewrapStatus,
   problems: readonly Problem[],
+  netns: NetworkNamespaceStatus,
   color = false,
 ): Checklist {
   const paint = (ok: boolean, text: string): string => (color ? `\x1b[${ok ? 32 : 31}m${text}\x1b[0m` : text)
@@ -82,8 +83,11 @@ export function renderChecklist(
   if (view.works) lines.push(...row(true, 'Bubblewrap', `works (${view.path})`, undefined, paint))
   else if (view.path === null) lines.push(...row(false, 'Bubblewrap', 'not installed', undefined, paint))
   else lines.push(...row(false, 'Bubblewrap', `installed at ${view.path}, but it cannot build the view`, view.reason ?? undefined, paint))
+  // Restricted networking is opt-in, but a machine that cannot make a network namespace
+  // cannot enforce it, and a developer needs that before writing "mode": "restricted".
+  lines.push(...row(netns.works, 'Network', netns.works ? 'isolation: works' : `isolation: ${netns.detail}`, undefined, paint))
 
-  const ready = landlockOk && view.works && problems.length === 0
+  const ready = landlockOk && view.works && netns.works && problems.length === 0
   lines.push('')
   if (ready) {
     lines.push('ok: Vajra can run on this machine.')
@@ -121,7 +125,11 @@ export function doctorCommand(): Command {
     .action(async (options: { fix?: boolean }) => {
       const color = Boolean(process.stdout.isTTY) && process.env.NO_COLOR === undefined
       const show = (): Checklist => {
-        const checklist = renderChecklist(sandboxCapabilities(), release(), probeBubblewrap(), diagnose(gatherState()), color)
+        const view = probeBubblewrap()
+        const netns: NetworkNamespaceStatus = view.path === null
+          ? { works: false, detail: 'cannot create a network namespace: bubblewrap is not installed', reason: null }
+          : probeNetworkNamespace(view.path)
+        const checklist = renderChecklist(sandboxCapabilities(), release(), view, diagnose(gatherState()), netns, color)
         for (const line of checklist.lines) console.log(line)
         return checklist
       }
