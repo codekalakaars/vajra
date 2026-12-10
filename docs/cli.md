@@ -234,15 +234,17 @@ What is protected is each thread's directory: a child's tools cannot read anothe
 
 The control page is the only place that changes rules while Vajra runs. Edits are written to `.vajra.json` and checked with the startup parser and view planner; an edit that could not start is refused and the old file is restored. When the project has no `.vajra.json`, the page starts from the policy actually running (the balanced default, or `--preset review`), and the first edit writes a file that starts from it, filtered `env` included, so the restart keeps those rights plus the edit. A project's own `.vajra.json` is unchanged by this.
 
-**Apply and restart shell** stops the running session and starts a new one from the new file. A known agent is started again with:
+**Apply and restart shell** stops the running session and starts a new one from the new file. A known agent is started again from its own running command line, read from the process list at restart time, with its resume option appended:
 
 | Agent | Restarted with |
 |-------|----------------|
-| `claude` | `claude --continue` |
-| `opencode` | `opencode --continue` |
-| `codex` | `codex resume --last` |
-| `antigravity` | `agy --continue` |
+| `claude` | `claude <kept options> --continue` |
+| `opencode` | `opencode <kept options> --continue` |
+| `codex` | `codex resume <kept options> --last` |
+| `antigravity` | `agy <kept options> --continue` |
 
-Only the agent name and that one option carry over; the flags it was first started with do not. An unknown command is restarted with the same command and arguments. Anything else that was running in the shell is stopped.
+So a developer who started `claude --model x --permission-mode plan` gets that same model and permission mode back, in the continued conversation, instead of a bare `claude --continue`. The kept options are an allowlist per agent, from what its `--help` documents (for Codex, from `codex --help` and `codex resume --help`, valid after `resume` too; for OpenCode, `--model`/`--agent` as documented by `opencode run --help`): the model (and Claude's fallback model, effort and session name), the permission mode (Claude's `--permission-mode`, Codex's `--sandbox` and `--ask-for-approval`, OpenCode's `--auto`, Antigravity's `--mode`), settings and config files and config overrides (Claude's `--settings`/`--setting-sources`, Codex's `--profile`/`--config`, Antigravity's `--settings`, `--log-file`, `--project` and `--gemini-dir`), add-dir style flags (Claude's variadic `--add-dir`, Codex's `--add-dir` and `--cd`), tool, plugin and MCP choices, a system or appended system prompt the person passed themselves, and verbosity flags such as Claude's `--verbose` and OpenCode's `--log-level`. Anything else is not carried over, and the restart line names it (`vajra: rules changed, restarting agent claude without --bogus-flag …`): an unknown flag, a print-mode or one-shot placement flag, and a flag that turns the agent's own checks off (`--dangerously-skip-permissions` and the like) are dropped and named, so they can be typed again by hand. Two kinds of flag are dropped without being named. A prompt is never re-sent — a positional prompt, a `-p`/`--print` prompt, an OpenCode `--prompt` value and a Codex image attached to the first prompt are all left behind, because sending them again would run the prompt twice — and a one-shot resume selector (`--resume <id>`, `--session <id>`, Codex's `resume <id>`, `--session-id`) is replaced by the agent's own continue option above. A flag that looks like a credential (an api-key or token flag, or a credential hiding in a kept flag's value) is dropped and named as secret-looking, but its value is never printed and never passed on. The sandbox notice Vajra's own launchers inject is likewise left behind silently: the new session's launcher injects the notice for the new rules.
+
+A direct `vajra run -- <command>` that is not a known agent is restarted with the same command and arguments, unchanged. Anything else that was running in the shell is stopped. Where a platform's process list cannot give the agent's exact argv (macOS `ps` text, where a value holding spaces is already split into words), the restart falls back to the agent name plus its resume option alone, never to a mangled rebuild.
 
 The control page and its protections are described in [control-page.md](control-page.md).

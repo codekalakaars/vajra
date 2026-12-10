@@ -7,13 +7,110 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 
-const { agentOf, findAgent, quote, resumeCommand, startWith } = await import(pathToFileURL(join(import.meta.dirname, '..', 'dist', 'session', 'resume.js')).href)
+const { agentOf, findAgent, quote, rebuildResumeCommand, resumeCommand, startWith } = await import(pathToFileURL(join(import.meta.dirname, '..', 'dist', 'session', 'resume.js')).href)
 
 test('each agent resumes with its own option', () => {
   assert.deepEqual(resumeCommand('claude'), ['claude', '--continue'])
   assert.deepEqual(resumeCommand('opencode'), ['opencode', '--continue'])
   assert.deepEqual(resumeCommand('codex'), ['codex', 'resume', '--last'])
   assert.deepEqual(resumeCommand('antigravity'), ['agy', '--continue'])
+})
+
+// The restart rebuild: the agent's kept options survive, its prompt and one-shot resume
+// selector do not, and anything unrecognised or secret-looking is dropped by name only.
+test('a claude restart keeps its model and permission mode, and does not re-send its prompt', () => {
+  const rebuilt = rebuildResumeCommand('claude', ['/usr/bin/claude', '--model', 'x', '--permission-mode', 'plan', '-p', 'do it'])
+  assert.deepEqual(rebuilt.command, ['claude', '--model', 'x', '--permission-mode', 'plan', '--continue'])
+  assert.deepEqual(rebuilt.dropped, [])
+  assert.deepEqual(rebuilt.secretDropped, [])
+  // A positional prompt and a one-shot --resume are likewise replaced, not repeated.
+  assert.deepEqual(
+    rebuildResumeCommand('claude', ['claude', '--resume', 'abc-123', '--model', 'y', 'hello world']).command,
+    ['claude', '--model', 'y', '--continue'],
+  )
+  // `--flag=value` and a variadic --add-dir keep their exact words.
+  assert.deepEqual(
+    rebuildResumeCommand('claude', ['claude', '--model=x', '--add-dir', '/a', '/b', '--', 'do it']).command,
+    ['claude', '--model=x', '--add-dir', '/a', '/b', '--continue'],
+  )
+})
+
+test('codex, opencode and agy restarts keep their options behind their own resume option', () => {
+  assert.deepEqual(
+    rebuildResumeCommand('codex', ['codex', '--model', 'x', '--ask-for-approval', 'never', 'do it']).command,
+    ['codex', 'resume', '--model', 'x', '--ask-for-approval', 'never', '--last'],
+  )
+  // Already under `resume <id>`: the id is replaced by --last, the options stay.
+  assert.deepEqual(
+    rebuildResumeCommand('codex', ['codex', 'resume', 'abc123', '--model', 'x', '--last']).command,
+    ['codex', 'resume', '--model', 'x', '--last'],
+  )
+  assert.deepEqual(
+    rebuildResumeCommand('codex', ['codex', '-m', 'x', '-a', 'never', 'prompt']).command,
+    ['codex', 'resume', '-m', 'x', '-a', 'never', '--last'],
+  )
+  assert.deepEqual(
+    rebuildResumeCommand('opencode', ['opencode', '--model', 'x', '--auto', '-p', 'do it']).command,
+    ['opencode', '--model', 'x', '--auto', '--continue'],
+  )
+  assert.deepEqual(
+    rebuildResumeCommand('opencode', ['opencode', '-s', 'ses-1', '--continue']).command,
+    ['opencode', '--continue'],
+  )
+  assert.deepEqual(
+    rebuildResumeCommand('antigravity', ['agy', '--model', 'x', '--mode', 'plan', '-p', 'do it']).command,
+    ['agy', '--model', 'x', '--mode', 'plan', '--continue'],
+  )
+  assert.deepEqual(
+    rebuildResumeCommand('antigravity', ['agy', '--conversation', 'id-1', '--effort', 'high']).command,
+    ['agy', '--effort', 'high', '--continue'],
+  )
+})
+
+test('an unknown flag is dropped and named, and a token-looking flag is dropped without its value anywhere', () => {
+  const rebuilt = rebuildResumeCommand('claude', ['claude', '--model', 'x', '--bogus-flag', 'zz', '--api-key', 'SECRETVALUE123', '--token=SECRETVALUE456'])
+  assert.deepEqual(rebuilt.command, ['claude', '--model', 'x', '--continue'])
+  assert.deepEqual(rebuilt.dropped, ['--bogus-flag'])
+  assert.deepEqual(rebuilt.secretDropped, ['--api-key', '--token'])
+  assert.doesNotMatch(JSON.stringify(rebuilt), /SECRETVALUE/, 'no dropped value may appear in the result that the restart line prints from')
+  // A credential hiding in a kept flag's value drops that flag, still without printing the value.
+  const settings = rebuildResumeCommand('claude', ['claude', '--settings', '{"apiKey":"SECRETVALUE789"}'])
+  assert.deepEqual(settings.command, ['claude', '--continue'])
+  assert.deepEqual(settings.secretDropped, ['--settings'])
+  assert.doesNotMatch(JSON.stringify(settings), /SECRETVALUE/)
+  const config = rebuildResumeCommand('codex', ['codex', '-c', 'api_key=SECRETVALUE000', '--model', 'x'])
+  assert.deepEqual(config.command, ['codex', 'resume', '--model', 'x', '--last'])
+  assert.deepEqual(config.secretDropped, ['-c'])
+  assert.doesNotMatch(JSON.stringify(config), /SECRETVALUE/)
+})
+
+test("vajra's own injected notice is not carried over, but a person's own system prompt is", () => {
+  // The launchers inject these in front of the person's arguments; the new session's launcher
+  // injects the notice for the new rules, so the old one must not survive or be reported dropped.
+  const claude = rebuildResumeCommand('claude', ['claude', '--append-system-prompt', 'VAJRA SANDBOX NOTICE\nold rules', '--model', 'x', '--append-system-prompt', 'be nice'])
+  assert.deepEqual(claude.command, ['claude', '--model', 'x', '--append-system-prompt', 'be nice', '--continue'])
+  assert.deepEqual(claude.dropped, [])
+  const codex = rebuildResumeCommand('codex', ['codex', '-c', 'developer_instructions="VAJRA SANDBOX NOTICE old rules"', '--model', 'x'])
+  assert.deepEqual(codex.command, ['codex', 'resume', '--model', 'x', '--last'])
+  assert.deepEqual(codex.dropped, [])
+})
+
+test('a launcher argv and an inexact argv rebuild to the right restart', () => {
+  // `node claude.js …` and a shell-script wrapper: the options follow the script word.
+  assert.deepEqual(
+    rebuildResumeCommand('claude', ['node', '/usr/lib/node_modules/claude.js', '--model', 'x']).command,
+    ['claude', '--model', 'x', '--continue'],
+  )
+  assert.deepEqual(
+    rebuildResumeCommand('claude', ['/bin/bash', '/home/a/.local/bin/claude', '--model', 'x']).command,
+    ['claude', '--model', 'x', '--continue'],
+  )
+  // Split ps text may have broken a value containing spaces, so nothing is rebuilt from it.
+  assert.deepEqual(
+    rebuildResumeCommand('claude', ['claude', '--model', 'x'], { exact: false }).command,
+    ['claude', '--continue'],
+  )
+  assert.deepEqual(rebuildResumeCommand('claude', []).command, ['claude', '--continue'])
 })
 
 test('an agent is recognised by its program name, or by the script a runtime was given', () => {
@@ -67,6 +164,9 @@ test('the agent running under a process is found in the real process tree, and n
   const found = findAgent(parent.pid)
   assert.equal(found?.name, 'claude')
   assert.notEqual(found.pid, parent.pid)
+  // Its real argv travels with it, so a restart can rebuild the options it was started with.
+  assert.deepEqual(found.argv, [process.execPath, join(dir, 'claude.js')])
+  assert.equal(found.argvExact, true)
   process.kill(found.pid, 'SIGKILL')
   const idle = spawn('sh', ['-c', 'sleep 30'], { stdio: 'ignore' })
   t.after(() => idle.kill('SIGKILL'))

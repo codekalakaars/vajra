@@ -601,6 +601,113 @@ while :; do sleep 1; done
   assert.ok(await waitFor(() => readdirSync(temp).length === 0), `temporary directories left behind: ${readdirSync(temp).join(', ')}`)
 })
 
+/**
+ * Start a fake agent with `startArgs`, change a rule through the control page API and Apply,
+ * and hand back the exit, everything vajra printed, and the arguments of the restarted run.
+ * The fake records its arguments NUL-separated (a notice argument holds newlines) and exits on
+ * its second start, so `secondArgs` is exactly what the restart rebuilt. The fake's own and
+ * vajra's injected words are told apart by the caller (see withoutVajraNotice).
+ */
+async function restartFakeAgent(t, agent, startArgs) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-run-restart-args-')))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const project = join(root, 'project')
+  const home = join(root, 'home')
+  const bin = join(root, 'bin')
+  const temp = join(root, 'tmp')
+  for (const dir of [project, home, bin, temp]) mkdirSync(dir, { recursive: true })
+  mkdirSync(join(project, 'out'))
+  writeFileSync(join(project, 'a.txt'), 'inside\n')
+  writeFileSync(join(project, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'out/': { write: true } } }))
+  writeFileSync(join(bin, agent), `#!/bin/bash
+printf '%s\\0' "$@" > out/last-args.bin
+if [ -e out/first-started ]; then
+  cp out/last-args.bin out/second-args.bin
+  exit 0
+fi
+touch out/first-started
+while :; do sleep 1; done
+`)
+  chmodSync(join(bin, agent), 0o755)
+  const env = {
+    ...process.env, HOME: home, TMPDIR: temp, SHELL: '/bin/bash',
+    PATH: `${bin}:${process.env.PATH ?? ''}`, XDG_DATA_HOME: '', XDG_STATE_HOME: '', XDG_CONFIG_HOME: '', XDG_RUNTIME_DIR: '',
+    GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null',
+  }
+  // No display variables reach anything these tests start.
+  delete env.DISPLAY
+  delete env.WAYLAND_DISPLAY
+  delete env.XAUTHORITY
+  const child = spawn('node', [cli, '--no-browser', agent, ...startArgs], { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] })
+  reap(t, child)
+  let output = ''
+  child.stdout.on('data', chunk => { output += chunk })
+  child.stderr.on('data', chunk => { output += chunk })
+  const until = async (pattern, ms = 25_000) => {
+    for (let waited = 0; waited < ms; waited += 100) {
+      if (pattern.test(output)) return
+      await delay(100)
+    }
+    assert.fail(`never saw ${pattern} in:\n${output}`)
+  }
+  await until(/#token=[\w-]+/)
+  const [, port, token] = output.match(/127\.0\.0\.1:(\d+)\/#token=([\w-]+)/)
+  const api = (path, body) => fetch(`http://127.0.0.1:${port}${path}`, {
+    method: body ? 'POST' : 'GET',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: body ? JSON.stringify(body) : undefined,
+  })
+  assert.ok(await waitFor(() => existsSync(join(project, 'out', 'first-started'))), output)
+  assert.equal((await api('/api/rights', { path: 'a.txt', isDir: false, read: true, write: true, delete: false })).status, 200)
+  assert.equal((await api('/api/apply', {})).status, 202)
+  await until(/rules changed, restarting/)
+  const ended = await exited(child)
+  const raw = readFileSync(join(project, 'out', 'second-args.bin'), 'utf-8').split('\0')
+  if (raw.at(-1) === '') raw.pop()
+  return { ended, output: () => output, secondArgs: raw, temp }
+}
+
+/** The restarted run's arguments minus the notice the session launcher injected in front of them. */
+function withoutVajraNotice(args, agent) {
+  const out = []
+  for (let i = 0; i < args.length; i++) {
+    if (agent === 'claude' && args[i] === '--append-system-prompt') { i++; continue }
+    if (agent === 'codex' && args[i] === '-c' && (args[i + 1] ?? '').startsWith('developer_instructions=')) { i++; continue }
+    out.push(args[i])
+  }
+  return out
+}
+
+test('a directly started claude comes back with its model and permission mode, and no prompt, after Apply', { skip }, async t => {
+  const { ended, output, secondArgs, temp } = await restartFakeAgent(t, 'claude', ['--model', 'x', '--permission-mode', 'plan', '-p', 'do it'])
+  assert.equal(ended.code, 0, output())
+  assert.deepEqual(withoutVajraNotice(secondArgs, 'claude'), ['--model', 'x', '--permission-mode', 'plan', '--continue'])
+  assert.ok(await waitFor(() => readdirSync(temp).length === 0), `temporary directories left behind: ${readdirSync(temp).join(', ')}`)
+})
+
+test('a directly started codex comes back under resume --last with its options, and no prompt, after Apply', { skip }, async t => {
+  const { ended, output, secondArgs, temp } = await restartFakeAgent(t, 'codex', ['--model', 'x', '--ask-for-approval', 'never', 'do it'])
+  assert.equal(ended.code, 0, output())
+  assert.deepEqual(withoutVajraNotice(secondArgs, 'codex'), ['resume', '--model', 'x', '--ask-for-approval', 'never', '--last'])
+  assert.ok(await waitFor(() => readdirSync(temp).length === 0), `temporary directories left behind: ${readdirSync(temp).join(', ')}`)
+})
+
+test('a directly started opencode comes back with its options and --continue, and no prompt, after Apply', { skip }, async t => {
+  const { ended, output, secondArgs, temp } = await restartFakeAgent(t, 'opencode', ['--model', 'x', '--auto', '-p', 'do it'])
+  assert.equal(ended.code, 0, output())
+  assert.deepEqual(secondArgs, ['--model', 'x', '--auto', '--continue'])
+  assert.ok(await waitFor(() => readdirSync(temp).length === 0), `temporary directories left behind: ${readdirSync(temp).join(', ')}`)
+})
+
+test('an unknown flag and a token-looking flag are dropped on restart, named, and never printed with their values', { skip }, async t => {
+  const { ended, output, secondArgs } = await restartFakeAgent(t, 'claude', ['--model', 'x', '--bogus-flag', 'zz', '--api-key', 'SECRETVALUE123'])
+  assert.equal(ended.code, 0, output())
+  assert.deepEqual(withoutVajraNotice(secondArgs, 'claude'), ['--model', 'x', '--continue'])
+  assert.match(output(), /--bogus-flag/, 'the restart line names the unknown flag that was not carried over')
+  assert.match(output(), /--api-key \(secret-looking\)/, 'the restart line names the secret-looking flag that was dropped')
+  assert.doesNotMatch(output(), /SECRETVALUE123/, 'the dropped value is never printed')
+})
+
 test('restricted network works through vajra run, and its banner is on stderr', { skip }, async t => {
   const fx = makeFixture(t, { agents: [], policy: { version: 1, network: { mode: 'restricted', allow: [] } } })
   const child = spawn('node', [cli, 'run', '--verbose', '--no-browser', '--agent', 'none', '--', 'sh', '-c', 'echo restricted-out'], { cwd: fx.project, env: fx.env, stdio: ['ignore', 'pipe', 'pipe'] })

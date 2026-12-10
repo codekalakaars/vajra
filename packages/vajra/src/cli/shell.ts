@@ -12,7 +12,7 @@ import { currentActivityLog } from '../activity/session.js'
 import { projectCacheDir } from '../session/caches.js'
 import { policyText } from '../panel/rights.js'
 import { startPanel } from '../panel/server.js'
-import { agentOf, findAgent, findCommand, findShellInnerPid, resumeCommand, type RunningAgent } from '../session/resume.js'
+import { agentOf, findAgent, findCommand, findShellInnerPid, rebuildResumeCommand, resumeCommand, type RunningAgent } from '../session/resume.js'
 import { waitGone } from '../platform/processes.js'
 import { auditGitState, formatGitAudit } from '../session/git-audit.js'
 import { probeBubblewrap, requireNetworkNamespace } from '../view/launch.js'
@@ -82,6 +82,8 @@ interface Ended {
   resume: string[] | null
   /** For a direct-run restart: the argv to start again. */
   command: string[] | null
+  /** Flag names the rebuilt restart argv did not carry over, for the restart line. Names only, never values. */
+  droppedFlags?: string[]
   /** The `--agent` choice to keep for a direct run. */
   agent?: string
 }
@@ -186,6 +188,9 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
       }
       let restarting = false
       let agent: RunningAgent | null = null
+      // The restart argv rebuilt from the running agent's real argv (see resume.ts), filled in
+      // by requestRestart while that process is still there to be read.
+      let rebuilt: ReturnType<typeof rebuildResumeCommand> | null = null
 
       const finished = new Promise<Ended>((resolve, reject) => {
         const stop = async (): Promise<void> => {
@@ -204,8 +209,11 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
             resolve({
               restart: restarting,
               code: securityFailure ? 125 : code ?? (signal ? 128 + (signalConstants.signals[signal] ?? 0) : 1),
-              resume: request.kind === 'shell' && agent ? resumeCommand(agent.name) : null,
-              command: request.kind === 'command' ? (known ? resumeCommand(known) : [...request.command]) : null,
+              // A rebuilt restart carries the agent's own kept options; without one (no agent
+              // was found in time) the old name-plus-resume-option restart is the fallback.
+              resume: request.kind === 'shell' && agent ? (rebuilt?.command ?? resumeCommand(agent.name)) : null,
+              command: request.kind === 'command' ? (rebuilt?.command ?? (known ? resumeCommand(known) : [...request.command])) : null,
+              ...(rebuilt && restarting ? { droppedFlags: [...rebuilt.dropped, ...rebuilt.secretDropped.map(flag => `${flag} (secret-looking)`)] } : {}),
               ...(request.kind === 'command' && known ? { agent: known } : request.kind === 'command' ? { agent: request.agent } : {}),
             })
           })()
@@ -216,6 +224,15 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         if (restarting || child.pid === undefined) return
         restarting = true
         agent = findAgent(child.pid)
+        // Read the agent's argv now, while it is still running: rebuild the restart from it so
+        // the model, permission mode and other kept options survive the rule change. A direct
+        // run whose agent was not found falls back to the argv it was started with.
+        if (agent) {
+          rebuilt = rebuildResumeCommand(agent.name, agent.argv, { exact: agent.argvExact })
+        } else if (request.kind === 'command') {
+          const knownDirect = agentOf(request.command)
+          if (knownDirect) rebuilt = rebuildResumeCommand(knownDirect, request.command)
+        }
         // The directly started command is the confined main process, not a descendant of a shell,
         // so when it is not a known agent its own argv is how it is found for a polite stop.
         const direct = request.kind === 'command' && agent === null ? findCommand(child.pid, request.command) : null
@@ -359,12 +376,15 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
       if (breached) return 124
       if (headless || !ended.restart) return ended.code
       resetTerminal()
+      // Names only on this line: a dropped flag's value may be a credential, and the line is
+      // read on a terminal and possibly kept in a log.
+      const droppedNote = ended.droppedFlags?.length ? ` without ${ended.droppedFlags.map(flag => displaySafe(flag)).join(', ')} (not carried over)` : ''
       if (next.kind === 'shell') {
-        process.stderr.write('vajra: rules changed, restarting the shell\n')
+        process.stderr.write(`vajra: rules changed, restarting the shell${droppedNote}\n`)
         next = { kind: 'shell', resume: ended.resume, ...(next.allowUnscrubbedGitConfig ? { allowUnscrubbedGitConfig: true } : {}) }
       } else {
         const known = agentOf(ended.command ?? [])
-        process.stderr.write(`vajra: rules changed, restarting ${known ? `agent ${known}` : 'the command'}\n`)
+        process.stderr.write(`vajra: rules changed, restarting ${known ? `agent ${known}` : 'the command'}${known ? droppedNote : ''}\n`)
         next = { kind: 'command', command: ended.command ?? next.command, ...(ended.agent !== undefined ? { agent: ended.agent } : {}), ...(next.allowUnscrubbedGitConfig ? { allowUnscrubbedGitConfig: true } : {}) }
       }
     }
