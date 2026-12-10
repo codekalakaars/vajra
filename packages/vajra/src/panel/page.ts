@@ -18,7 +18,7 @@ export function renderPage(nonce: string): string {
   #banner[hidden] { display: none; }
   button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid var(--accent); background: var(--accent); color: #fff; cursor: pointer; }
   button:disabled { opacity: .5; cursor: default; }
-  #git-control, #network-control { margin: 14px 0; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
+  #git-control, #network-control, #activity-control { margin: 14px 0; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
   #git-mode { font: inherit; margin-left: 8px; }
   #network-mode { margin: 6px 0; }
   #network-applied, #network-pending { margin: 6px 0 10px; }
@@ -57,6 +57,10 @@ export function renderPage(nonce: string): string {
     <div><input id="network-add-host" type="text" placeholder="host.example:443" spellcheck="false" autocomplete="off"> <button id="network-add" type="button">Add host</button></div>
     <div class="tag">The add box takes one exact lowercase host:443 entry. A denied host from the list has its own Allow button.</div>
   </section>
+  <section id="activity-control"><strong>Session activity</strong>
+    <div id="activity">Loading...</div>
+    <div class="tag">What the running session has done so far, refreshed every few seconds. Allow adds a refused host to the on-disk allowlist through the Network section; it takes effect after "Apply and restart shell".</div>
+  </section>
   <div class="head"><span>Path</span><span>Read</span><span>Write</span><span>Delete</span><span>Create</span><span>Source</span></div>
   <div id="tree"></div>
 </main>
@@ -78,6 +82,7 @@ export function renderPage(nonce: string): string {
   var networkAddHost = document.getElementById('network-add-host');
   var networkConfirm = { open: '', restricted: '' };
   var diskMode = 'open';
+  var activityBody = document.getElementById('activity');
 
   function api(path, body) {
     return fetch(path, {
@@ -165,6 +170,66 @@ export function renderPage(nonce: string): string {
 
   function pollNetwork() {
     return api('/api/network').then(renderNetwork, function (error) { show(error.message, true); });
+  }
+
+  // Activity names (hosts, file paths, command lines) come from inside the shell and are
+  // untrusted, so every one is written with textContent below and never as HTML.
+  function renderActivity(data) {
+    activityBody.replaceChildren();
+    if (!data || !data.running) { line(activityBody, 'No activity record is running for this session.'); return; }
+    line(activityBody, 'Session ' + data.sessionId + (data.agent ? ' \\u00b7 ' + data.agent : '') + ' \\u00b7 network ' + data.network);
+    line(activityBody, 'Hosts reached and refused');
+    var hosts = data.hosts || [];
+    if (!hosts.length) line(activityBody, 'No hosts recorded yet.');
+    hosts.forEach(function (host) {
+      var row = document.createElement('div'); row.className = 'denial';
+      var target = document.createElement('span'); target.className = 'name'; target.textContent = host.target; row.appendChild(target);
+      var bits = [];
+      if (host.allowed) bits.push('allowed ' + host.allowed + ' times');
+      if (host.denied) bits.push('refused ' + host.denied + ' times');
+      if (host.failed) bits.push('failed ' + host.failed + ' times');
+      var counts = document.createElement('span'); counts.className = 'tag'; counts.textContent = bits.join(' \\u00b7 '); row.appendChild(counts);
+      if (host.denied > 0 && host.offerable) {
+        var allow = document.createElement('button'); allow.type = 'button'; allow.textContent = 'Allow ' + host.target;
+        allow.onclick = function () {
+          allow.disabled = true;
+          api('/api/network/allow-denied', { host: host.target }).then(function () { return pollNetwork().then(pollActivity); }, function (error) { show(error.message, true); }).then(function () { allow.disabled = false; });
+        };
+        row.appendChild(allow);
+      } else if (host.denied > 0) {
+        var whyNot = document.createElement('span'); whyNot.className = 'tag';
+        whyNot.textContent = 'refused, but not a valid host:443 name, so it cannot be allowed here';
+        row.appendChild(whyNot);
+      }
+      activityBody.appendChild(row);
+    });
+    line(activityBody, 'Project files changed so far');
+    var changes = data.changes || { created: [], modified: [], deleted: [] };
+    function changeLines(title, prefix, list) {
+      var paths = list || [];
+      line(activityBody, title + ': ' + paths.length);
+      paths.forEach(function (path) { line(activityBody, prefix + ' ' + path); });
+    }
+    changeLines('Created', '+', changes.created);
+    changeLines('Modified', '~', changes.modified);
+    changeLines('Deleted', '-', changes.deleted);
+    if (data.traced) {
+      line(activityBody, 'Commands run (' + (data.commands ? data.commands.total : 0) + ')');
+      var commandLines = (data.commands && data.commands.lines) || [];
+      if (!commandLines.length) line(activityBody, 'None recorded yet.');
+      commandLines.forEach(function (commandLine) { line(activityBody, '$ ' + commandLine); });
+    } else {
+      line(activityBody, 'Commands are not recorded: this session was not started with --trace.');
+    }
+    if (data.notes && data.notes.length) {
+      line(activityBody, 'Notes');
+      data.notes.forEach(function (note) { line(activityBody, note); });
+    }
+    if (data.truncated) line(activityBody, 'Some activity is not shown because the list is long; run vajra activity show last for the full record.');
+  }
+
+  function pollActivity() {
+    return api('/api/activity').then(renderActivity, function (error) { show(error.message, true); });
   }
 
   function checkbox(entry, right) {
@@ -267,10 +332,14 @@ export function renderPage(nonce: string): string {
 
   apply.onclick = function () {
     apply.disabled = true; message.textContent = 'Restarting the shell...';
-    api('/api/apply', {}).then(function () { setTimeout(function () { poll(); pollNetwork(); }, 1500); }, function (error) { show(error.message, true); });
+    api('/api/apply', {}).then(function () { setTimeout(function () { poll(); pollNetwork(); pollActivity(); }, 1500); }, function (error) { show(error.message, true); });
   };
 
-  refresh(); poll(); pollNetwork(); setInterval(function () { poll(); pollNetwork(); }, 2000);
+  refresh(); poll(); pollNetwork(); pollActivity();
+  setInterval(function () { poll(); pollNetwork(); }, 2000);
+  // Activity is recomputed against a project baseline on the server, so it
+  // refreshes on its own slower cadence instead of with the status poll.
+  setInterval(pollActivity, 4000);
 })();
 </script></body></html>`
 }

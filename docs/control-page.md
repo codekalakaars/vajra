@@ -32,6 +32,14 @@ Switching between open and restricted mode requires the exact confirmation text 
 
 Every network edit also takes effect only after **Apply and restart shell**. The running proxy keeps the old allowlist until then.
 
+## Session activity on the page
+
+The Session activity section shows what the running session has done so far, refreshed every few seconds from `GET /api/activity` (which has the same token, Host and Origin checks as every other API call): the hosts it reached and was refused, with counts, the project files created, modified and deleted so far (computed now against the session's stored baseline, as `vajra activity show` does for a running session), the commands it ran when the session was started with `--trace`, and the record's notes. When no activity record is running, the section says so.
+
+A refused host that is a valid lowercase DNS name on port 443 gets the same one-click **Allow** button as a Network denial, through the same endpoint, which re-checks it against the running proxy's denial log and validates it with the policy parser before writing `.vajra.json`; like every other edit here it takes effect only after **Apply and restart shell**. A refused host the parser cannot accept gets an explanation instead of a button.
+
+`GET /api/activity` is read-only: it writes no file and changes no rule, and it is bounded whatever the stored record holds (at most 100 hosts, 100 files per change kind, 100 command lines and 50 notes, with any one name or line cut at 1024 characters; the response says when something was not shown). Host names, file names and command lines are untrusted — they come from inside the shell — so they travel only as JSON strings and the page writes them with `textContent`, never as HTML.
+
 ## The protections
 
 - The server listens on `127.0.0.1` only.
@@ -43,4 +51,4 @@ Every network edit also takes effect only after **Apply and restart shell**. The
 
 In open network mode the shell shares the host network, so it can reach the port. It does not receive the token and cannot list the host home, so it cannot authenticate an edit. In restricted mode the page is on host loopback, which is not the shell's loopback, so the shell cannot reach it at all.
 
-The server code is in [`packages/vajra/src/panel/server.ts`](../packages/vajra/src/panel/server.ts), the page in [`page.ts`](../packages/vajra/src/panel/page.ts), and the network edits in [`network.ts`](../packages/vajra/src/panel/network.ts). The tests are [`panel-server.test.mjs`](../packages/vajra/test/panel-server.test.mjs), [`panel-rights.test.mjs`](../packages/vajra/test/panel-rights.test.mjs), [`panel-network.test.mjs`](../packages/vajra/test/panel-network.test.mjs) and [`panel-network-page.test.mjs`](../packages/vajra/test/panel-network-page.test.mjs).
+The server code is in [`packages/vajra/src/panel/server.ts`](../packages/vajra/src/panel/server.ts), the page in [`page.ts`](../packages/vajra/src/panel/page.ts), the network edits in [`network.ts`](../packages/vajra/src/panel/network.ts), and the activity snapshot (the running session's stored record, bounded for the page) in [`activity.ts`](../packages/vajra/src/panel/activity.ts). The tests are [`panel-server.test.mjs`](../packages/vajra/test/panel-server.test.mjs), [`panel-rights.test.mjs`](../packages/vajra/test/panel-rights.test.mjs), [`panel-network.test.mjs`](../packages/vajra/test/panel-network.test.mjs), [`panel-network-page.test.mjs`](../packages/vajra/test/panel-network-page.test.mjs) and [`panel-activity.test.mjs`](../packages/vajra/test/panel-activity.test.mjs).
