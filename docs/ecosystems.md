@@ -84,6 +84,57 @@ pip's measured set is what the `pypi` preset carries. A project whose uv
 config points at a private index needs that host added explicitly, as with
 any tool.
 
+## Verifying the presets against the real registries
+
+[`packages/vajra/test/registry-presets.e2e.test.mjs`](../packages/vajra/test/registry-presets.e2e.test.mjs)
+turns the table above into a check that can be re-run: for each preset it
+creates a tiny project with one small, pinned dependency (`is-odd` for npm,
+`six` for pip, `itoa` for Cargo, `github.com/pkg/errors` for Go,
+`commons-io` for Maven/Gradle, `psr/log` for Composer, …), runs a real
+install through `vajra run --no-browser --headless --agent none` in
+restricted mode with **only that preset** allowed (in a fresh project with
+a throwaway sibling `HOME`), asserts the install produced its expected
+output, and then asserts that a CONNECT to `example.com:443` — a host in
+no preset — is refused with a proxy 403 and appears in the denial log. A
+pass therefore proves the preset's hosts are sufficient for that install
+and that nothing else was reachable. If a case fails, its diagnostic
+prints the proxy's exact denied hosts (`vajra: network denied <host>:443
+(...)`): a host the tool really needs belongs in the table above, marked
+`measured` with that run as its source, never in a loosened proxy rule.
+
+The file is skipped unless the opt-in is set, so an ordinary test run
+never touches the internet:
+
+```bash
+pnpm build:all
+VAJRA_E2E_NETWORK=1 node --test packages/vajra/test/registry-presets.e2e.test.mjs
+```
+
+A case whose tool is not installed skips with `<tool> is not installed`.
+Composer may be given as a phar instead of an installed binary with
+`COMPOSER_PHAR=/path/to/composer.phar` (PHP still required), the same
+escape hatch the measurement script uses. On CI the separate
+`registry-presets` job in `.github/workflows/ci.yml` runs exactly this
+file on Ubuntu 24.04 with Node 24 (plus pinned Maven/Gradle/Deno/Composer
+downloads where the runner image lacks a new enough tool), writes a
+per-preset pass/fail/skip table to the step summary, and is
+continue-on-error: it depends on the public internet and registry
+uptime, so it informs rather than gates.
+
+Measured by this harness (local run, 2026-12-10, with Maven 3.9.16,
+Gradle 8.10.2, Deno 2.9.9 and a Composer phar fetched into a throwaway
+directory, as in the measurement runs below): `npm`, `pypi`, `go`,
+`crates`, `maven`, `gradle` (the core-plugin `mavenCentral()` case only;
+plugin-portal sufficiency is still not proven), `packagist` and `jsr`.
+Not yet measured by it: `nuget` — the local case fails before any network
+attempt, in the .NET CLI's first-run `NuGet-Migrations` mutex inside the
+shell (the same failure occurs in open mode with a tarball SDK, and no
+host is denied; it is a confinement/tool issue to fix separately, not a
+missing registry host) — and `rubygems`, because Ruby/Bundler are not
+installed on the development machine. Both stay `documented` in the
+table until a harness run succeeds for them; in CI they run whenever the
+runner provides `dotnet`/`bundle`.
+
 ## Proxy behaviour and quirks
 
 Tools that honour `HTTPS_PROXY` need nothing extra: npm, pnpm, yarn, bun,
