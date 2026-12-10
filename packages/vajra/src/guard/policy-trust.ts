@@ -2,7 +2,8 @@ import { createHash, randomBytes } from 'node:crypto'
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { activityRoot } from '../activity/log.js'
-import { POLICY_FILE } from './project-policy.js'
+import type { FilePermissions, PermissionsConfig } from '@codekalakaars/vajra-sandbox'
+import { loadProjectPolicy, POLICY_FILE } from './project-policy.js'
 
 /**
  * A `.vajra.json` that a confined agent wrote must never be the policy of a later session.
@@ -147,4 +148,53 @@ export function rejectPlantedPolicy(projectReal: string, options: { ownSession?:
   }
   clearDead()
   return `vajra: ${POLICY_FILE} appeared while a session ran here without one, so the confined command may have written it. It was moved to ${target.slice(projectReal.length + 1)} and is not used. If you wrote it yourself, review it and rename it back to ${POLICY_FILE}\n`
+}
+
+/**
+ * Warnings for a policy file that a session in an enclosing project could have written.
+ *
+ * The project is the folder `vajra` starts in, so `vajra` started in `app/src` loads `app/src/.vajra.json`. If the
+ * enclosing project's own policy (`app/.vajra.json`) lets a confined command write that file, or create names in
+ * that folder, an agent confined to `app` could have chosen the policy for this session. Nothing is moved: the file
+ * may well be the developer's, and the folders are theirs to arrange. It is named so they can look.
+ *
+ * Only enclosing folders that have their own policy file are checked, up to (not including) the home directory and
+ * `/`, which are never projects. An enclosing project that runs on the in-memory default is not checked; see the
+ * residual risks in docs/threat-model.md.
+ */
+export function enclosingPolicyWarnings(projectReal: string, home: string): string[] {
+  if (!existsSync(join(projectReal, POLICY_FILE))) return []
+  const warnings: string[] = []
+  let above = dirname(projectReal)
+  while (above !== '/' && above !== home && projectReal.startsWith(`${above}/`)) {
+    const file = join(above, POLICY_FILE)
+    let isFile = false
+    try { isFile = lstatSync(file).isFile() } catch { /* none here */ }
+    if (isFile) {
+      const rel = projectReal.slice(above.length + 1)
+      let reach: 'write' | 'create' | null = null
+      try {
+        const policy = loadProjectPolicy(above)
+        if (policy.create.includes(`${rel}/`)) reach = 'create'
+        else if (rightsFor(policy.config, `${rel}/${POLICY_FILE}`).write) reach = 'write'
+      } catch { /* an enclosing policy that does not load cannot run a session either */ }
+      if (reach !== null) {
+        warnings.push(`vajra: warning: ${POLICY_FILE} here may have been written by a confined command: the enclosing project ${above} lets its sessions ${reach === 'write' ? 'write' : 'create new names in'} ${rel}/. Review this ${POLICY_FILE}, or start vajra in ${above}\n`)
+      }
+    }
+    above = dirname(above)
+  }
+  return warnings
+}
+
+/** The rights of one path under a resolved policy: its own rule, else the nearest folder rule above it, else default. */
+function rightsFor(config: PermissionsConfig, rel: string): FilePermissions {
+  const own = config.files[rel]
+  if (own !== undefined) return own
+  let best: string | null = null
+  for (const key of Object.keys(config.files)) {
+    if (!key.endsWith('/') || !rel.startsWith(key)) continue
+    if (best === null || key.length > best.length) best = key
+  }
+  return best === null ? config.default : config.files[best] as FilePermissions
 }

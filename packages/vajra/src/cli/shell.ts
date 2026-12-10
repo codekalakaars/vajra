@@ -22,11 +22,11 @@ import { waitGone } from '../platform/processes.js'
 import { auditGitState, formatGitAudit } from '../session/git-audit.js'
 import { probeBubblewrap, requireNetworkNamespace } from '../view/launch.js'
 import { POLICY_FILE } from '../guard/project-policy.js'
-import { beginNoPolicySession, rejectPlantedPolicy, type NoPolicySession } from '../guard/policy-trust.js'
+import { beginNoPolicySession, enclosingPolicyWarnings, rejectPlantedPolicy, type NoPolicySession } from '../guard/policy-trust.js'
 import { loadLaunchPolicy, prepareLaunch } from './session-launch.js'
 import { closeFd } from '@codekalakaars/vajra-sandbox'
 import { startTracing } from '../activity/trace.js'
-import { homeProjectWarning, resolveProject } from './project-root.js'
+import { canonicalHome, homeProjectWarning, resolveProject } from './project-root.js'
 import { displaySafe } from './display.js'
 
 /** The caller-facing choices shared by `vajra`, `vajra run` and `vajra <agent>`. */
@@ -335,6 +335,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
   // A policy file a confined command wrote while a session here ran without one is never loaded (see policy-trust.ts).
   const planted = rejectPlantedPolicy(projectRoot)
   if (planted !== null) process.stderr.write(planted)
+  for (const warning of enclosingPolicyWarnings(projectRoot, canonicalHome())) process.stderr.write(warning)
   let noPolicy: NoPolicySession | null = null
 
   let current: Session | undefined

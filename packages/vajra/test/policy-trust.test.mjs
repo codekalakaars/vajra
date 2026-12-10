@@ -137,3 +137,25 @@ test('the control page and vajra init record what they write as trusted', async 
   assert.equal(trust.rejectPlantedPolicy(project, { env }), null)
   assert.equal(existsSync(join(project, '.vajra.json')), true)
 })
+
+test('a policy file inside a folder an enclosing project lets its sessions write is named, and nothing else is', t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-enclosing-')))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const home = join(root, 'home')
+  const outer = join(home, 'app')
+  for (const dir of ['src/inner', 'docs/sub', 'ro/sub', 'drop']) mkdirSync(join(outer, dir), { recursive: true })
+  writeFileSync(join(outer, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'src/': { write: true }, 'drop/': { create: true } } }))
+  for (const dir of ['src/inner', 'ro/sub', 'drop', 'docs/sub']) writeFileSync(join(outer, dir, '.vajra.json'), JSON.stringify({ version: 1 }))
+
+  const warned = dir => trust.enclosingPolicyWarnings(join(outer, dir), home)
+  assert.equal(warned('src/inner').length, 1)
+  assert.match(warned('src/inner')[0], /lets its sessions write src\/inner\//)
+  assert.match(warned('drop')[0], /create new names in drop\//)
+  assert.deepEqual(warned('ro/sub'), [], 'a read-only folder of the enclosing project cannot have been written')
+  assert.deepEqual(warned('docs/sub'), [])
+  // No policy file here: nothing to warn about. The walk stops at home, which is never a project.
+  rmSync(join(outer, 'src', 'inner', '.vajra.json'))
+  assert.deepEqual(warned('src/inner'), [])
+  writeFileSync(join(home, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'app/': { write: true } } }))
+  assert.deepEqual(trust.enclosingPolicyWarnings(join(outer, 'ro', 'sub'), home), [])
+})
