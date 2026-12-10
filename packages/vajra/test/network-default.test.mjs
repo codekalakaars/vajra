@@ -52,11 +52,11 @@ test('no file: restricted to the chosen agent\'s model API and the project\'s re
   const fx = fixture(t)
   const claude = fx.resolve({ command: ['claude'], agent: 'claude' })
   assert.equal(claude.mode, 'restricted')
-  assert.deepEqual(claude.effective, ['api.anthropic.com:443', 'registry.npmjs.org:443'])
+  assert.deepEqual(claude.effective, ['api.anthropic.com:443', 'platform.claude.com:443', 'registry.npmjs.org:443'])
   const none = fx.resolve({ command: ['true'], agent: 'none' })
   assert.deepEqual(none.effective, ['registry.npmjs.org:443'])
   const codex = fx.resolve({ command: ['codex'], agent: 'codex' })
-  assert.deepEqual(codex.effective, ['api.openai.com:443', 'registry.npmjs.org:443'])
+  assert.deepEqual(codex.effective, ['api.openai.com:443', 'auth.openai.com:443', 'chatgpt.com:443', 'registry.npmjs.org:443'])
   // A shell grants every agent's state before one is chosen, so it gets every agent's model host.
   const shell = fx.resolve({})
   for (const host of ['api.anthropic.com:443', 'api.openai.com:443', 'registry.npmjs.org:443']) assert.ok(shell.effective.includes(host), host)
@@ -64,7 +64,7 @@ test('no file: restricted to the chosen agent\'s model API and the project\'s re
 
 test('a project with nothing recognisable gets no registry, only the agent', t => {
   const fx = fixture(t, { 'notes.txt': 'x\n' })
-  assert.deepEqual(fx.resolve({ command: ['claude'], agent: 'claude' }).effective, ['api.anthropic.com:443'])
+  assert.deepEqual(fx.resolve({ command: ['claude'], agent: 'claude' }).effective, ['api.anthropic.com:443', 'platform.claude.com:443'])
   assert.deepEqual(fx.resolve({ command: ['true'], agent: 'none' }).effective, [])
 })
 
@@ -72,7 +72,7 @@ test('a project file with no network key gets the default; one that says so keep
   const fx = fixture(t)
   writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1 }))
   assert.equal(fx.resolve({ command: ['claude'], agent: 'claude' }).mode, 'restricted')
-  assert.deepEqual(fx.resolve({ command: ['claude'], agent: 'claude' }).effective, ['api.anthropic.com:443', 'registry.npmjs.org:443'])
+  assert.deepEqual(fx.resolve({ command: ['claude'], agent: 'claude' }).effective, ['api.anthropic.com:443', 'platform.claude.com:443', 'registry.npmjs.org:443'])
   writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, network: { mode: 'open' } }))
   assert.equal(fx.resolve({ command: ['claude'], agent: 'claude' }).mode, 'open', 'a project that chose an open network is not overridden')
   writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, network: { mode: 'restricted', allow: ['only.example:443'] } }))
@@ -87,7 +87,7 @@ test('--network open and --network restricted are this run only and beat the fil
   writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, network: { mode: 'open' } }))
   const closed = fx.resolve({ command: ['claude'], agent: 'claude', networkMode: 'restricted' })
   assert.equal(closed.mode, 'restricted')
-  assert.deepEqual(closed.effective, ['api.anthropic.com:443', 'registry.npmjs.org:443'])
+  assert.deepEqual(closed.effective, ['api.anthropic.com:443', 'platform.claude.com:443', 'registry.npmjs.org:443'])
 })
 
 test('the user\'s own network setting replaces the default, and still floors a project file', t => {

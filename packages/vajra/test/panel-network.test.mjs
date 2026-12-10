@@ -54,7 +54,7 @@ test('the network state shows the applied policy and the on-disk policy separate
   assert.deepEqual(state.applied.effective, ['applied.example:443'])
   assert.equal(state.pending.mode, 'restricted')
   assert.deepEqual(state.pending.allow, ['allowed.example:443'])
-  assert.deepEqual(state.pending.effective, ['allowed.example:443', 'api.anthropic.com:443'])
+  assert.deepEqual(state.pending.effective, ['allowed.example:443', 'api.anthropic.com:443', 'platform.claude.com:443'])
   assert.deepEqual(state.problem, null)
   assert.match(state.confirm.restricted, /Switch to restricted networking: .*127\.0\.0\.1/)
   assert.match(state.confirm.open, /Switch to open networking: the network restriction is removed/)
@@ -72,7 +72,7 @@ test('a typed allow adds one exact host, keeps the network key and the key order
     presets: ['anthropic'],
     allow: ['allowed.example:443', 'new.example:443'],
   })
-  assert.deepEqual(loadProjectPolicy(root).network.effective, ['allowed.example:443', 'api.anthropic.com:443', 'new.example:443'])
+  assert.deepEqual(loadProjectPolicy(root).network.effective, ['allowed.example:443', 'api.anthropic.com:443', 'new.example:443', 'platform.claude.com:443'])
 })
 
 test('a typed allow refuses everything the parser refuses, and leaves the file untouched', async (t) => {

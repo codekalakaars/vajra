@@ -51,6 +51,7 @@ test('a restricted policy expands and sorts presets and exact hosts', () => {
     'api.openai.com:443',
     'models.opencode.ai:443',
     'opencode.ai:443',
+    'platform.claude.com:443',
     'registry.npmjs.org:443',
   ])
   assert.deepEqual(effectiveAllowList(network), network.effective)
@@ -59,7 +60,7 @@ test('a restricted policy expands and sorts presets and exact hosts', () => {
 test('presets are deduplicated, and an allow entry may repeat a preset host', () => {
   const network = parseNetworkPolicy({ mode: 'restricted', presets: ['anthropic', 'anthropic'], allow: ['api.anthropic.com:443'] })
   assert.deepEqual(network.presets, ['anthropic'])
-  assert.deepEqual(network.effective, ['api.anthropic.com:443'])
+  assert.deepEqual(network.effective, ['api.anthropic.com:443', 'platform.claude.com:443'])
 })
 
 test('opencode-go expands to the measured API and catalog hosts, deduplicated against allow', () => {
@@ -72,17 +73,18 @@ test('a restricted policy with an empty effective list is accepted', () => {
   assert.deepEqual(parseNetworkPolicy({ mode: 'restricted', presets: [], allow: [] }), { mode: 'restricted', presets: [], allow: [], effective: [] })
 })
 
-test('agent presets contain the measured model hosts only, never login or telemetry hosts', () => {
-  assert.deepEqual(NETWORK_PRESETS.anthropic, ['api.anthropic.com:443'])
+test('agent presets hold measured model hosts and the token endpoints named in the agents\' binaries, never telemetry', () => {
+  // A signed-in agent refreshes its login when the token expires, long after a short measured run ends, so the
+  // refresh host named in its own binary is in the preset; a refusal there would end a long session.
+  assert.deepEqual(NETWORK_PRESETS.anthropic, ['api.anthropic.com:443', 'platform.claude.com:443'])
   assert.deepEqual(NETWORK_PRESETS.openai, ['api.openai.com:443'])
+  assert.deepEqual(NETWORK_PRESETS.chatgpt, ['chatgpt.com:443', 'auth.openai.com:443'])
   assert.deepEqual(NETWORK_PRESETS['opencode-go'], ['models.opencode.ai:443', 'opencode.ai:443'])
   // Antigravity's preset is the one host confined startup was measured attempting
   // before sign-in stopped it (docs/agent-hosts.md); no login or update host is in it.
   assert.deepEqual(NETWORK_PRESETS.antigravity, ['play.googleapis.com:443'])
-  // Ecosystem presets are read from the ecosystem table; their exact hosts
-  // are asserted against that table in ecosystems.test.mjs.
-  const agentHosts = ['anthropic', 'openai', 'opencode-go'].flatMap(name => NETWORK_PRESETS[name]).join(' ')
-  assert.doesNotMatch(agentHosts, /claude\.ai|chatgpt|auth\.openai|sentry|ingest|login/i)
+  const agentHosts = ['anthropic', 'openai', 'chatgpt', 'opencode-go', 'antigravity'].flatMap(name => NETWORK_PRESETS[name]).join(' ')
+  assert.doesNotMatch(agentHosts, /sentry|ingest|datadog|statsig|telemetry|segment|mcp-proxy/i)
 })
 
 const refusals = [
@@ -93,7 +95,7 @@ const refusals = [
   ['wrong mode type', { mode: 1 }, /"network\.mode" must be "open" or "restricted"/],
   ['presets not an array', { mode: 'restricted', presets: 'anthropic' }, /"network\.presets" must be an array/],
   ['non-string preset', { mode: 'restricted', presets: [1] }, /"network\.presets\[0\]" must be a string/],
-  ['unknown preset names the valid ones', { mode: 'restricted', presets: ['nope'] }, /unknown network preset "nope"; valid presets are anthropic, antigravity, crates, go, gradle, jsr, maven, npm, nuget, openai, opencode-go, packagist, pypi, rubygems/],
+  ['unknown preset names the valid ones', { mode: 'restricted', presets: ['nope'] }, /unknown network preset "nope"; valid presets are anthropic, antigravity, chatgpt, crates, go, gradle, jsr, maven, npm, nuget, openai, opencode-go, packagist, pypi, rubygems/],
   ['allow not an array', { mode: 'restricted', allow: 'example.com:443' }, /"network\.allow" must be an array/],
   ['non-string allow entry', { mode: 'restricted', allow: [1] }, /"network\.allow\[0\]" must be a string/],
   ['duplicate allow entry', { mode: 'restricted', allow: ['api.example.com:443', 'api.example.com:443'] }, /duplicate network allow entry "api\.example\.com:443"/],

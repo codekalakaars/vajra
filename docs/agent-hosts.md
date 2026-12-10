@@ -165,3 +165,8 @@ run claude -p "say hi" </dev/null
 ```
 
 Replace the `allow` entry with `api.openai.com:443` for Codex or `opencode.ai:443` for OpenCode (add `models.opencode.ai:443` if you want to silence the catalog denial; the `opencode-go` preset now includes both hosts). Keep the second-pass request to one attempt per agent, do not set credentials, and do not allow any host you did not first see denied. To classify a host beyond the denial log, inspect the installed binary locally, for example `strings -n 8 "$(readlink -f "$(command -v codex)")" | grep -i <host>`, and treat that as inference, not observation.
+
+## Signed-in measurements and token endpoints (2026-12-11)
+
+- **Claude Code 2.1.341**, signed in, one confined `claude -p` with `--learn-network`: `api.anthropic.com:443` (the answer), `mcp-proxy.anthropic.com:443` (connectors) and `http-intake.logs.us5.datadoghq.com:443` (telemetry). Under the restricted default only the first is allowed and the call succeeds; the other two are refused without effect on the answer. The token endpoint `https://platform.claude.com/v1/oauth/token` is named in the installed binary, so `platform.claude.com:443` is in the `anthropic` preset (status `documented`): a refresh is not reached by a short run, and refusing it would end a long session.
+- **Codex 0.175.0**, signed in with ChatGPT, one confined `codex exec` with `--learn-network`: `chatgpt.com:443` only (that account had reached its usage limit, so the request was answered with an error, but the host is the one it uses). The binary names `https://auth.openai.com/oauth/token` for refresh. Both are the `chatgpt` preset; Codex gets `openai` and `chatgpt`, so either login works restricted.

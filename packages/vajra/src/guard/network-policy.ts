@@ -21,15 +21,36 @@ export type NetworkMode = 'open' | 'restricted'
  * product-service hosts are not included because their exact use has not been
  * verified; a developer who needs one writes it in `allow` explicitly.
  */
-const AGENT_PRESETS: Readonly<Record<string, readonly string[]>> = {
-  'opencode-go': ['models.opencode.ai:443', 'opencode.ai:443'],
-  anthropic: ['api.anthropic.com:443'],
-  openai: ['api.openai.com:443'],
+const MEASURED = 'docs/agent-hosts.md (measured in restricted mode with an empty allowlist)'
+
+/**
+ * Each agent preset host with how it is known. `measured`: seen in a confined run (docs/agent-hosts.md and
+ * `--learn-network`). `documented`: the token-refresh endpoint named in the installed agent's own binary; a
+ * signed-in agent refreshes its login there when the token expires, which a short measured run does not reach,
+ * and a refusal there would end the session long after it started.
+ */
+const AGENT_PRESET_DETAILS: Readonly<Record<string, readonly RegistryEntry[]>> = {
+  'opencode-go': [
+    { host: 'models.opencode.ai:443', status: 'measured', source: MEASURED },
+    { host: 'opencode.ai:443', status: 'measured', source: MEASURED },
+  ],
+  anthropic: [
+    { host: 'api.anthropic.com:443', status: 'measured', source: MEASURED },
+    { host: 'platform.claude.com:443', status: 'documented', source: 'token endpoint https://platform.claude.com/v1/oauth/token in the installed claude binary (Claude Code 2.1.341)' },
+  ],
+  // An API-key login talks to the OpenAI API.
+  openai: [{ host: 'api.openai.com:443', status: 'measured', source: MEASURED }],
+  // A ChatGPT login talks to ChatGPT's backend instead: measured with a confined `codex exec` (Codex 0.175.0,
+  // `--learn-network`, 2026-12-11), and refreshes at OpenAI's auth host.
+  chatgpt: [
+    { host: 'chatgpt.com:443', status: 'measured', source: 'confined codex exec with a ChatGPT login (--learn-network, Codex 0.175.0)' },
+    { host: 'auth.openai.com:443', status: 'documented', source: 'token endpoint https://auth.openai.com/oauth/token in the installed codex binary (0.175.0)' },
+  ],
   // Measured only (docs/agent-hosts.md): confined `agy -p` and ACP startup with an
   // empty allowlist attempted just this host before stopping at sign-in. The model
   // API host was not reached in that state, so it is not in the preset; a developer
   // who is signed in adds the host Vajra reports, as for the other agents' login.
-  antigravity: ['play.googleapis.com:443'],
+  antigravity: [{ host: 'play.googleapis.com:443', status: 'measured', source: MEASURED }],
 }
 
 /**
@@ -40,9 +61,7 @@ const AGENT_PRESETS: Readonly<Record<string, readonly string[]>> = {
  */
 export const NETWORK_PRESET_DETAILS: Readonly<Record<string, readonly RegistryEntry[]>> = (() => {
   const details: Record<string, RegistryEntry[]> = {}
-  for (const [name, hosts] of Object.entries(AGENT_PRESETS)) {
-    details[name] = hosts.map(host => ({ host, status: 'measured' as const, source: 'docs/agent-hosts.md (measured in restricted mode with an empty allowlist)' }))
-  }
+  for (const [name, entries] of Object.entries(AGENT_PRESET_DETAILS)) details[name] = [...entries]
   for (const ecosystem of ECOSYSTEMS) {
     if (ecosystem.preset === undefined) continue
     details[ecosystem.preset] = [...ecosystem.registries]

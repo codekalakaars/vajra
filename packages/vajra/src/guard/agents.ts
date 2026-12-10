@@ -125,7 +125,8 @@ export const AGENTS: readonly AgentProfile[] = [
   },
   {
     name: 'codex',
-    networkPresets: ['openai'],
+    // Codex signs in with an API key (the OpenAI API) or with ChatGPT (ChatGPT's backend); both are its own hosts.
+    networkPresets: ['openai', 'chatgpt'],
     commands: ['codex'],
     write: e => [overridden(e, 'CODEX_HOME') ?? join(e.home, '.codex')],
     read: () => [],

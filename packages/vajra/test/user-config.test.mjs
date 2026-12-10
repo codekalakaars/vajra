@@ -329,7 +329,7 @@ test('per-agent separation: one file gives claude, opencode and agy different ne
   const claude = fx.run(['run', '--headless', '--agent', 'claude', '--', 'claude'], { env: vars })
   assert.equal(claude.status, 0, claude.stderr)
   assert.match(claude.stdout, /CLAUDE_ONLY_VAR=\[c\] OPENCODE_ONLY_VAR=\[unset\] AGY_ONLY_VAR=\[unset\]/)
-  assert.match(claude.stderr, /network: restricted to api\.anthropic\.com:443; config: claude/)
+  assert.match(claude.stderr, /network: restricted to api\.anthropic\.com:443, platform\.claude\.com:443; config: claude/)
 
   const opencode = fx.run(['run', '--headless', '--agent', 'opencode', '--', 'opencode'], { env: vars })
   assert.equal(opencode.status, 0, opencode.stderr)
