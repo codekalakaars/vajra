@@ -6,10 +6,19 @@ import {
   runCommandAsyncTimeout as nativeRunCommandAsyncTimeout,
   loadEnvFile as nativeLoadEnvFile,
   redact as nativeRedact,
+  startTraceSupervisor as nativeStartTraceSupervisor,
+  type TraceSupervisor,
+  type TraceOptions,
 } from '@codekalakaars/vajra-native'
 
 // Re-exported as they are: the addon's own types describe them exactly.
 export { sandboxCapabilities, applySandbox, applySeccomp, type SandboxCapabilities, type SandboxResult } from '@codekalakaars/vajra-native'
+export { traceSocketpair, closeFd, installTraceFilter, type TraceOptions, type TraceSupervisor } from '@codekalakaars/vajra-native'
+
+/** The trace supervisor's typed door: one JSON event string per callback. */
+export function startTraceSupervisor(socketFd: number, options: TraceOptions, callback: (json: string) => void): TraceSupervisor {
+  return nativeStartTraceSupervisor(socketFd, options, callback)
+}
 import type { PermissionsConfig, ProjectFileEntry } from './types.js'
 
 /** Shape returned by the native `loadEnvFile` / consumed by `redact`. */

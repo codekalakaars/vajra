@@ -61,6 +61,8 @@ interface CliSessionOptions {
   learnNetwork?: boolean
   maxProcesses?: number
   maxDisk?: number
+  trace?: boolean
+  traceReads?: boolean
 }
 
 /**
@@ -84,6 +86,8 @@ function addSessionOptions<T extends Command>(command: T): T {
     .addOption(new Option('--max-disk <size>', 'Stop the session when it has written more than this much (for example 2G) under the project and its tool cache').argParser((value: string) => {
       try { return parseSize(value) } catch (error) { throw new InvalidArgumentError(error instanceof Error ? error.message : String(error)) }
     }))
+    .option('--trace', 'Record which commands the session runs and which files it writes, so settings can be tuned from what the agent really did')
+    .option('--trace-reads', 'With --trace, also record files read (much more output; implies --trace)')
     .option('--allow-home-project', 'Allow the project to be the home directory itself (prints a warning)') as T
 }
 
@@ -99,6 +103,8 @@ function sessionOptions(options: CliSessionOptions) {
     ...(options.allowHomeProject ? { allowHomeProject: true } : {}),
     ...(options.learnNetwork ? { learnNetwork: true } : {}),
     ...(options.maxProcesses !== undefined || options.maxDisk !== undefined ? { limits: { ...(options.maxProcesses !== undefined ? { maxProcesses: options.maxProcesses } : {}), ...(options.maxDisk !== undefined ? { maxDiskBytes: options.maxDisk } : {}) } } : {}),
+    ...(options.trace ? { trace: true } : {}),
+    ...(options.traceReads ? { traceReads: true } : {}),
     ...(options.allowUnscrubbedGitConfig ? { allowUnscrubbedGitConfig: true } : {}),
   }
 }

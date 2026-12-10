@@ -152,4 +152,39 @@ export declare function redact(text: string, secrets: Array<EnvVar>): string
  * warn that a given variable will not be scrubbed, rather than assuming it was.
  */
 export declare function minRedactableLength(): number
+/**
+ * The outer process makes the pair before spawning bubblewrap and passes the
+ * inner end down as fd 3; both ends are close-on-exec so nothing confined
+ * ever inherits them past the guard that needs them.
+ */
+export declare function traceSocketpair(): Array<number>
+/**
+ * Close one fd in the calling process. The guard uses it to drop the trace
+ * socket and its listener copy before the confined command starts.
+ */
+export declare function closeFd(fd: number): void
+/**
+ * Guard side: prove the socket can carry an fd, install the notification
+ * filter, ship the listener fd to the supervisor, and wait until the
+ * supervisor is in its loop before returning. Any failure before the filter
+ * is installed leaves nothing behind, so the caller can run untraced; the
+ * caller is told either way, and a failure datagram goes to the supervisor
+ * so it can record why there is no trace.
+ */
+export declare function installTraceFilter(socketFd: number, traceReads: boolean): void
+export interface TraceOptions {
+  traceReads?: boolean
+}
+/**
+ * Start the supervisor on the outer end of the trace socketpair. It runs on
+ * its own thread and calls `callback` with one JSON event per traced call.
+ */
+export declare function startTraceSupervisor(socketFd: number, options: TraceOptions, callback: (...args: any[]) => any): TraceSupervisor
 export declare function version(): string
+export declare class TraceSupervisor {
+  /**
+   * Stop the loop. Pending notified syscalls get ENOSYS when the listener
+   * closes, so callers stop the supervisor only as the session ends.
+   */
+  stop(): void
+}

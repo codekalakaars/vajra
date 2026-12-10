@@ -13,32 +13,33 @@
 
 use napi::Error;
 
-const BPF_LD_W_ABS: u16 = 0x20;
-const BPF_JEQ_K: u16 = 0x15;
+pub(crate) const BPF_LD_W_ABS: u16 = 0x20;
+pub(crate) const BPF_JEQ_K: u16 = 0x15;
 // Only the x86_64 x32 check below uses this; on other architectures the arch
 // check alone separates the native and compat tables (see build_filter).
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
-const BPF_JGE_K: u16 = 0x35;
-const BPF_JSET_K: u16 = 0x45;
-const BPF_RET_K: u16 = 0x06;
+pub(crate) const BPF_JGE_K: u16 = 0x35;
+pub(crate) const BPF_JSET_K: u16 = 0x45;
+pub(crate) const BPF_RET_K: u16 = 0x06;
 
-const SECCOMP_RET_ALLOW: u32 = 0x7fff_0000;
+pub(crate) const SECCOMP_RET_ALLOW: u32 = 0x7fff_0000;
 const SECCOMP_RET_KILL_PROCESS: u32 = 0x8000_0000;
 const SECCOMP_RET_ERRNO: u32 = 0x0005_0000;
 
 /// Offsets into `struct seccomp_data`.
-const OFFSET_NR: u32 = 0;
-const OFFSET_ARCH: u32 = 4;
-const OFFSET_ARG0: u32 = 16;
-const OFFSET_ARG1: u32 = 24;
+pub(crate) const OFFSET_NR: u32 = 0;
+pub(crate) const OFFSET_ARCH: u32 = 4;
+pub(crate) const OFFSET_ARG0: u32 = 16;
+pub(crate) const OFFSET_ARG1: u32 = 24;
+pub(crate) const OFFSET_ARG2: u32 = 32;
 
 /// The ioctl that pushes a character into a terminal's input queue.
 const TIOCSTI: u32 = 0x5412;
 
 #[cfg(target_arch = "x86_64")]
-const AUDIT_ARCH: u32 = 0xc000_003e;
+pub(crate) const AUDIT_ARCH: u32 = 0xc000_003e;
 #[cfg(target_arch = "aarch64")]
-const AUDIT_ARCH: u32 = 0xc000_00b7;
+pub(crate) const AUDIT_ARCH: u32 = 0xc000_00b7;
 
 /// The calls that create a namespace, as `clone` flags.
 const CLONE_NEW_MASK: u32 = 0x0002_0000 // NEWNS
@@ -52,19 +53,19 @@ const CLONE_NEW_MASK: u32 = 0x0002_0000 // NEWNS
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct SockFilter {
-    code: u16,
-    jt: u8,
-    jf: u8,
-    k: u32,
+    pub(crate) code: u16,
+    pub(crate) jt: u8,
+    pub(crate) jf: u8,
+    pub(crate) k: u32,
 }
 
 #[repr(C)]
-struct SockFprog {
-    len: u16,
-    filter: *const SockFilter,
+pub(crate) struct SockFprog {
+    pub(crate) len: u16,
+    pub(crate) filter: *const SockFilter,
 }
 
-const fn insn(code: u16, jt: u8, jf: u8, k: u32) -> SockFilter {
+pub(crate) const fn insn(code: u16, jt: u8, jf: u8, k: u32) -> SockFilter {
     SockFilter { code, jt, jf, k }
 }
 
