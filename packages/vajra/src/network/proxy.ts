@@ -631,6 +631,13 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
     }
   })
 
+  // A Unix socket path has a 108-byte limit (107 plus the terminating NUL). Node 22 does not refuse a longer one: it
+  // binds the truncated path, a different file from the one named, and the chmod below then fails while the listener
+  // stays open. Refuse it here on every version, before anything is created.
+  if (Buffer.byteLength(options.socketPath) > 107) {
+    throw new Error(`the egress proxy socket path is too long for a Unix socket (${Buffer.byteLength(options.socketPath)} bytes, the limit is 107): ${options.socketPath}`)
+  }
+
   try {
     const existing = lstatSync(options.socketPath)
     // A leftover socket from an interrupted run is replaced. Anything else is
@@ -656,8 +663,15 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
     server.listen(options.socketPath)
   })
   // The directory is 0700, but set the socket itself to 0600 as well so a later
-  // directory-mode mistake does not expose it.
-  chmodSync(options.socketPath, 0o600)
+  // directory-mode mistake does not expose it. If that fails the listener is closed
+  // rather than left open with no owner.
+  try {
+    chmodSync(options.socketPath, 0o600)
+  } catch (error) {
+    closing = true
+    await new Promise<void>(resolve => server.close(() => resolve()))
+    throw error
+  }
 
   return {
     socketPath: options.socketPath,

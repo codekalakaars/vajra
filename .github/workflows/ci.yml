@@ -15,6 +15,8 @@ jobs:
     # The primary runner gates a merge. The others exist to find out where Vajra runs: a failure there is
     # information to record in docs/support.md, not a broken build.
     continue-on-error: ${{ matrix.experimental }}
+    # A full run takes a few minutes; a test that hangs must fail the job, not hold a runner for six hours.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -119,7 +121,7 @@ jobs:
         shell: bash
         working-directory: packages/vajra
         run: |
-          node --test --test-reporter=spec "test/**/*.test.mjs" 2>&1 | tee "$RUNNER_TEMP/vajra-tests.log"
+          node --test --test-timeout=300000 --test-reporter=spec "test/**/*.test.mjs" 2>&1 | tee "$RUNNER_TEMP/vajra-tests.log"
           allowed='is not installed|VAJRA_E2E_NETWORK=1 is off|set VAJRA_E2E_T3=1 to run|user namespaces unavailable here|this is not macOS'
           skips=$(grep -E '^ *﹣ ' "$RUNNER_TEMP/vajra-tests.log" || true)
           unexplained=$(printf '%s\n' "$skips" | grep -E '^ *﹣ ' | grep -Ev "# .*($allowed)" || true)
