@@ -3,245 +3,33 @@
 // Must stay the first import: it runs before the native addon is loaded, so an
 // unsupported platform gets the real reason rather than a loader error.
 import '@codekalakaars/vajra-sandbox/platform-guard'
-import { Command, CommanderError, InvalidArgumentError, Option } from 'commander'
-import { parseCount, parseSize } from '../session/guardrails.js'
-import { parsePort } from '../network/forward.js'
-import { dirname, resolve } from 'node:path'
+import { CommanderError } from 'commander'
+import { realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { readFileSync } from 'node:fs'
-import { AGENTS, type AgentName } from '../guard/agents.js'
-import { configCommand } from './config.js'
-import { doctorCommand } from './doctor.js'
-import { initCommand } from './init.js'
-import { opencodeBrokerCommand } from './opencode-broker.js'
-import { runCommand, runProtectedShell } from './shell.js'
-import { wrappersCommand } from './wrappers.js'
-import { activityCommand } from './activity.js'
-import { whyCommand } from './why.js'
+import { buildProgram, usageError, usageFor } from './program.js'
 
-function readPackageVersion(): string {
+export async function main(): Promise<void> {
   try {
-    const pkgPath = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'package.json')
-    const pkg = JSON.parse(readFileSync(pkgPath, 'utf-8')) as { version?: string }
-    return pkg.version ?? '0.0.0'
-  } catch {
-    return '0.0.0'
+    await buildProgram().parseAsync()
+  } catch (error: unknown) {
+    if (error instanceof CommanderError) {
+      // Help and version are successful exits; Commander already printed them to stdout.
+      if (error.code === 'commander.helpDisplayed' || error.code === 'commander.version' || error.code === 'commander.help') return
+      usageError(error.message.replace(/^error: /, ''), usageFor(process.argv.slice(2)))
+      return
+    }
+    process.stderr.write(`vajra: ${error instanceof Error ? error.message : String(error)}\n`)
+    process.exitCode = 1
   }
 }
 
-const known = AGENTS.map(agent => agent.name).join(', ')
-
-const RUN_USAGE = 'Usage: vajra run [options] -- <command> [args...]'
-const WHY_USAGE = 'Usage: vajra why [--agent <id>] [--network open|restricted] [--json] <path|host:port>'
-const ROOT_USAGE = 'Usage: vajra [options] [command]'
-
-/**
- * Make one command reject what Vajra does not understand instead of printing Commander's own
- * error and exiting 1. `main` prints the message and the usage line, then exits 125 like the
- * other setup refusals. `writeErr` is silenced because Commander would otherwise duplicate the
- * message under its own `error:` label; help and version still go to stdout.
- */
-function strict(command: Command): Command {
-  return command.exitOverride().configureOutput({ writeErr: () => {} })
+// Run only as the entry point, never on import: completion generation and
+// the tests build the same command tree (program.ts) without parsing the
+// importer's argv. realpath resolves a `vajra` bin symlink to this file.
+let isEntryPoint = false
+try {
+  isEntryPoint = process.argv[1] !== undefined && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)
+} catch {
+  isEntryPoint = false
 }
-
-/** Print a usage error the way every Vajra setup refusal is printed, and set its exit code. */
-function usageError(message: string, usage: string): void {
-  process.stderr.write(`vajra: ${message}\n${usage}\n`)
-  process.exitCode = 125
-}
-
-interface CliSessionOptions {
-  browser: boolean
-  open?: boolean
-  verbose?: boolean
-  headless?: boolean
-  summary?: boolean
-  project?: string
-  preset?: 'balanced' | 'review'
-  notice?: boolean
-  allowHomeProject?: boolean
-  allowUnscrubbedGitConfig?: boolean
-  learnNetwork?: boolean
-  network?: 'open' | 'restricted'
-  allowLoopback?: number[]
-  allowParentLoopback?: boolean
-  publish?: number[]
-  maxProcesses?: number
-  maxDisk?: number
-  trace?: boolean
-  traceReads?: boolean
-}
-
-/**
- * The session options every entry point shares. They go before the agent name
- * on `vajra <agent>` and before `--` on `vajra run`, exactly like `--no-browser`.
- * `--preset` is validated to its two values here, so anything else is a usage
- * error (125) before anything starts; it is never read from the project or
- * the environment. `--headless` also comes from `VAJRA_HEADLESS=1` (shell.ts).
- */
-function addSessionOptions<T extends Command>(command: T): T {
-  return command
-    .option('--verbose', 'Print the detailed startup lines instead of one quiet status line')
-    .option('--headless', 'No control page or browser, no restart loop; one status line on stderr, and the command runs once')
-    .option('--summary', 'Print the short session-end summary (files changed, hosts refused) even when headless; interactive runs print it by default')
-    .option('--project <path>', 'Project root instead of the current directory')
-    .addOption(new Option('--preset <name>', 'In-memory policy when the project has no .vajra.json: balanced (the vajra init proposal; the default with no .vajra.json) or review (read-only)').choices(['balanced', 'review']))
-    .option('--no-notice', 'Do not install the per-agent launcher shims; the agent argv is exactly what was passed')
-    .addOption(new Option('--network <mode>', 'This run only: open (no network restriction) or restricted (the default: only the agent\'s model API and the registries of what the project uses)').choices(['open', 'restricted']))
-    .addOption(new Option('--allow-loopback <port>', 'Restricted network: let the shell reach this port on the host\'s 127.0.0.1 (repeatable)').argParser((value: string, previous: number[] = []) => {
-      try { return [...previous, parsePort(value, '--allow-loopback')] } catch (error) { throw new InvalidArgumentError(error instanceof Error ? error.message : String(error)) }
-    }))
-    .option('--allow-parent-loopback', 'Restricted network: also let the shell reach the 127.0.0.1 ports the program that started Vajra listens on (for example T3 Code\'s MCP endpoint)')
-    .addOption(new Option('--publish <port>', 'Restricted network: let the host reach a server the shell runs on this 127.0.0.1 port, at the same port (repeatable)').argParser((value: string, previous: number[] = []) => {
-      try { return [...previous, parsePort(value, '--publish')] } catch (error) { throw new InvalidArgumentError(error instanceof Error ? error.message : String(error)) }
-    }))
-    .option('--learn-network', 'Record which hosts the program uses: every host on port 443 is allowed through the proxy and listed at the end, so you can build a restricted allowlist')
-    .addOption(new Option('--max-processes <n>', 'Stop the session when its process tree grows past n processes').argParser((value: string) => {
-      try { return parseCount(value, '--max-processes') } catch (error) { throw new InvalidArgumentError(error instanceof Error ? error.message : String(error)) }
-    }))
-    .addOption(new Option('--max-disk <size>', 'Stop the session when it has written more than this much (for example 2G) under the project and its tool cache').argParser((value: string) => {
-      try { return parseSize(value) } catch (error) { throw new InvalidArgumentError(error instanceof Error ? error.message : String(error)) }
-    }))
-    .option('--trace', 'Record which commands the session runs and which files it writes, so settings can be tuned from what the agent really did')
-    .option('--trace-reads', 'With --trace, also record files read (much more output; implies --trace)')
-    .option('--allow-home-project', 'Allow the project to be the home directory itself (prints a warning)') as T
-}
-
-function sessionOptions(options: CliSessionOptions) {
-  return {
-    browser: options.browser,
-    ...(options.open ? { open: true } : {}),
-    ...(options.verbose ? { verbose: true } : {}),
-    ...(options.headless ? { headless: true } : {}),
-    ...(options.summary ? { summary: true } : {}),
-    ...(options.project !== undefined ? { project: options.project } : {}),
-    ...(options.preset !== undefined ? { preset: options.preset } : {}),
-    ...(options.notice === false ? { noNotice: true } : {}),
-    ...(options.allowHomeProject ? { allowHomeProject: true } : {}),
-    ...(options.learnNetwork ? { learnNetwork: true } : {}),
-    ...(options.network !== undefined ? { networkMode: options.network } : {}),
-    ...(options.allowLoopback !== undefined && options.allowLoopback.length > 0 ? { loopbackPorts: options.allowLoopback } : {}),
-    ...(options.allowParentLoopback ? { parentLoopback: true } : {}),
-    ...(options.publish !== undefined && options.publish.length > 0 ? { publishPorts: options.publish } : {}),
-    ...(options.maxProcesses !== undefined || options.maxDisk !== undefined ? { limits: { ...(options.maxProcesses !== undefined ? { maxProcesses: options.maxProcesses } : {}), ...(options.maxDisk !== undefined ? { maxDiskBytes: options.maxDisk } : {}) } } : {}),
-    ...(options.trace ? { trace: true } : {}),
-    ...(options.traceReads ? { traceReads: true } : {}),
-    ...(options.allowUnscrubbedGitConfig ? { allowUnscrubbedGitConfig: true } : {}),
-  }
-}
-
-/** The usage line that belongs to a Commander failure: `run` if it was named, else the whole command. */
-function usageFor(argv: string[]): string {
-  const firstWord = argv.find(token => !token.startsWith('-'))
-  return firstWord === 'run' ? RUN_USAGE : firstWord === 'why' ? WHY_USAGE : ROOT_USAGE
-}
-
-const program = strict(new Command())
-
-program
-  .name('vajra')
-  .description('Confine a shell so an AI coding agent running inside it cannot go haywire')
-  .version(readPackageVersion())
-  // The run and agent subcommands pass the command's own flags through untouched.
-  .enablePositionalOptions()
-  .option('--open', 'Open the control page in a browser (it is not opened automatically)')
-  .option('--no-browser', 'Do not open the control page in a browser; the default now, kept for existing scripts')
-  .option('--allow-unscrubbed-git-config', 'Show git config unscrubbed (credentials readable inside)')
-
-addSessionOptions(program)
-
-program.addCommand(strict(doctorCommand()))
-program.addCommand(strict(whyCommand()))
-program.addCommand(strict(configCommand()))
-program.addCommand(strict(initCommand()))
-program.addCommand(strict(wrappersCommand()))
-program.addCommand(strict(activityCommand()))
-program.addCommand(strict(opencodeBrokerCommand()))
-
-program.addCommand(
-  strict(addSessionOptions(new Command('run')
-    .description('Run one command confined to this project, with only its own agent state')
-    .argument('<command...>', 'The command and its arguments. Put them after -- so Vajra options stay Vajra\'s')
-    .passThroughOptions()
-    .option('--open', 'Open the control page in a browser (it is not opened automatically)')
-    .option('--no-browser', 'Do not open the control page in a browser; the default now, kept for existing scripts')
-    .option('--allow-unscrubbed-git-config', 'Show git config files to the shell unscrubbed; credentials in them become readable in the shell')
-    .option('--agent <name>', `Which agent's state to grant: ${known}, all, or none (default: the command's own name, or none)`)
-    .addHelpText(
-      'after',
-      `
-The command inherits stdin, stdout and stderr unchanged, so pipes work and a command with no
-terminal still runs. Vajra writes its own messages to stderr only, so stdout carries exactly
-the command's output. The exit code is the command's own, or:
-
-  125  Vajra could not start (bad option, missing command, no such project, cannot confine here)
-  126  the command could not be executed
-  127  the command was not found
-
-An unknown option before -- is a usage error: Vajra does not pass it on.
-
-Examples:
-  vajra run -- make test
-  vajra run --agent claude -- claude --model opus
-  vajra run --agent all -- sh -c 'claude --version && opencode --version'
-  vajra run --no-browser --agent none -- sh -c 'ls'
-
-A named --agent grants only that agent's own directories. The other agents' state directories
-do not exist in the view at all. Without --agent, a command named claude, opencode, codex or
-agy is recognised by name; anything else, including a shell, gets no agent state. --agent all grants
-every agent's existing state to the command, prints the same cross-agent warning as the plain
-shell, and creates nothing.
-`,
-    )
-    .action(async (command: string[], options: CliSessionOptions & { agent?: string }) => {
-      process.exitCode = await runCommand({ ...sessionOptions(options), command, ...(options.agent !== undefined ? { agent: options.agent } : {}) })
-    }),
-  )),
-)
-
-/**
- * `vajra claude` and the other known agents: the same as `vajra run --agent <name> -- <binary> ...`.
- * The agent's own flags pass through unchanged; Vajra's flags, such as `--no-browser`, go before
- * the agent name (`vajra --no-browser claude`). Antigravity's binary is `agy`, so both
- * `vajra antigravity` and `vajra agy` start `agy` with the antigravity profile.
- */
-function agentCommand(name: AgentName, commandName: string = name): Command {
-  const binary = name === 'antigravity' ? 'agy' : name
-  return strict(new Command(commandName)
-    .description(`Run ${binary} confined to this project, with only ${name}'s own state`)
-    .argument('[args...]', `Arguments for ${binary}, passed through unchanged`)
-    .allowUnknownOption(true)
-    .passThroughOptions()
-    .action(async (args: string[]) => {
-      process.exitCode = await runCommand({ ...sessionOptions(program.opts() as CliSessionOptions), command: [binary, ...args], agent: name })
-    }),
-  )
-}
-
-for (const agent of AGENTS) {
-  program.addCommand(agentCommand(agent.name))
-  // The binary's name is a second spelling of the same direct command.
-  if (agent.name === 'antigravity') program.addCommand(agentCommand(agent.name, 'agy'))
-}
-
-program.action(async (options: CliSessionOptions, command: Command) => {
-  // A word that is not a subcommand or a known agent is not a command to run: the plain shell
-  // takes no operands, so silently opening one would hide a typo.
-  if (command.args.length > 0) {
-    usageError(`unknown command '${command.args[0]}'`, ROOT_USAGE)
-    return
-  }
-  await runProtectedShell(sessionOptions(options))
-})
-
-program.parseAsync().catch((error: unknown) => {
-  if (error instanceof CommanderError) {
-    // Help and version are successful exits; Commander already printed them to stdout.
-    if (error.code === 'commander.helpDisplayed' || error.code === 'commander.version' || error.code === 'commander.help') return
-    usageError(error.message.replace(/^error: /, ''), usageFor(process.argv.slice(2)))
-    return
-  }
-  process.stderr.write(`vajra: ${error instanceof Error ? error.message : String(error)}\n`)
-  process.exitCode = 1
-})
+if (isEntryPoint) void main()
