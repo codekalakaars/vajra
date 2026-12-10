@@ -1,6 +1,6 @@
-import { readFileSync, readdirSync } from 'node:fs'
 import { basename } from 'node:path'
 import { AGENTS, type AgentName } from '../guard/agents.js'
+import { listProcesses, resolveProcessLister, type ProcessInfo, type ProcessListSource } from '../platform/processes.js'
 
 /**
  * When the rules change the shell is restarted, and an agent that was running in it is started
@@ -46,32 +46,38 @@ export function agentOf(argv: readonly string[]): AgentName | null {
 interface Proc {
   pid: number
   parent: number
-  group: number
-  /** The foreground process group of the terminal this process is on, or -1. */
-  foreground: number
+  /** Process group, when the platform's list gives one (Linux does; macOS `ps` here does not). */
+  group: number | undefined
+  /** The foreground process group of the terminal this process is on, when known. */
+  foreground: number | undefined
   argv: string[]
+  /** The executable name from the platform list, kept for the macOS fallback in findAgent. */
+  name: string
+  /** False when argv was split from `ps` output on whitespace, so a word may have held spaces. */
+  argsExact: boolean
 }
 
-function readProc(root: string, pid: number): Proc | null {
-  try {
-    const stat = readFileSync(`${root}/${pid}/stat`, 'utf-8')
-    // The name is in parentheses and can hold spaces and brackets, so fields are counted from the last ")".
-    const rest = stat.slice(stat.lastIndexOf(')') + 2).split(' ')
-    const argv = readFileSync(`${root}/${pid}/cmdline`, 'utf-8').split('\0').filter(Boolean)
-    return { pid, parent: Number(rest[1]), group: Number(rest[2]), foreground: Number(rest[5]), argv }
-  } catch {
-    return null
+function toProc(proc: ProcessInfo): Proc {
+  return {
+    pid: proc.pid,
+    parent: proc.ppid,
+    group: proc.pgrp,
+    foreground: proc.tpgid,
+    argv: proc.args,
+    name: proc.name,
+    argsExact: proc.argsExact,
   }
 }
 
-function processes(procRoot: string): Proc[] {
-  const all: Proc[] = []
-  for (const entry of readdirSync(procRoot)) {
-    if (!/^\d+$/.test(entry)) continue
-    const proc = readProc(procRoot, Number(entry))
-    if (proc) all.push(proc)
-  }
-  return all
+/**
+ * The process table to search: the platform's own list by default, a `/proc`
+ * directory when a path is given (the Linux reader, as before), or a fixed
+ * table or lister a test supplies. Reading the table goes through the portable
+ * module so Linux keeps reading `/proc` and macOS reads `ps` instead.
+ */
+function processes(source?: ProcessListSource): Proc[] {
+  const list = source === undefined ? listProcesses() : resolveProcessLister(source)()
+  return list.map(toProc)
 }
 
 /** The processes at or below `rootPid`, including the root itself. */
@@ -96,14 +102,20 @@ function treeOf(all: Proc[], rootPid: number): Set<number> {
  * The root itself counts: `vajra run` starts the agent as the confined main process, not below an
  * interactive shell, and that process is the one to resume.
  */
-export function findAgent(rootPid: number, procRoot = '/proc'): RunningAgent | null {
-  const all = processes(procRoot)
+export function findAgent(rootPid: number, source?: ProcessListSource): RunningAgent | null {
+  const all = processes(source)
   const below = treeOf(all, rootPid)
   const found = all
     .filter(proc => below.has(proc.pid))
     .flatMap(proc => {
-      const name = agentOf(proc.argv)
-      return name ? [{ name, pid: proc.pid, inForeground: proc.group === proc.foreground }] : []
+      // On macOS the words were split from `ps` output, so a path holding a
+      // space can break argv[0]; the executable name from `comm` still names
+      // the agent then. Linux argv is exact, so this fallback never fires there.
+      const name = agentOf(proc.argv) ?? (!proc.argsExact && proc.name !== '' ? agentOf([proc.name]) : null)
+      // Foreground needs both numbers; where the platform list has neither,
+      // nobody is marked foreground and the newest agent wins, as before.
+      const inForeground = proc.group !== undefined && proc.foreground !== undefined && proc.group === proc.foreground
+      return name ? [{ name, pid: proc.pid, inForeground }] : []
     })
   const chosen = found.filter(agent => agent.inForeground).at(-1) ?? found.at(-1)
   return chosen ? { name: chosen.name, pid: chosen.pid } : null
@@ -114,11 +126,11 @@ export function findAgent(rootPid: number, procRoot = '/proc'): RunningAgent | n
  * politely when it is not a known agent. argv[0] is compared by basename because the guard starts
  * an absolute path while the person typed a name.
  */
-export function findCommand(rootPid: number, command: readonly string[], procRoot = '/proc'): number | null {
+export function findCommand(rootPid: number, command: readonly string[], source?: ProcessListSource): number | null {
   if (command.length === 0) return null
   const wanted = basename(command[0] as string)
   const rest = command.slice(1)
-  const all = processes(procRoot)
+  const all = processes(source)
   const below = treeOf(all, rootPid)
   const matches = (argv: string[]): boolean => {
     if (argv.length === 0) return false
@@ -143,8 +155,8 @@ export function findCommand(rootPid: number, command: readonly string[], procRoo
  * must send it to this process, which forwards it to the command. Its
  * command line is the one descendant whose argv names `shell-inner.js`.
  */
-export function findShellInnerPid(rootPid: number, procRoot = '/proc'): number | null {
-  const all = processes(procRoot)
+export function findShellInnerPid(rootPid: number, source?: ProcessListSource): number | null {
+  const all = processes(source)
   const below = treeOf(all, rootPid)
   const found = all
     // argv[1], not any word: bubblewrap's own argv (and its clone's) also
