@@ -95,6 +95,16 @@ The confined environment is built once in the outer Vajra process from the devel
 
 In filtered mode the chosen agent decides which agent variables are kept, exactly as it decides agent state: `vajra <agent>` and an inferred `vajra run -- <agent>` keep only that agent's variables, `--agent all` and the plain `vajra` shell keep the union of all four, and `--agent none` keeps none. Restricted-network proxy variables and the per-project cache variables keep the values Vajra computes in filtered mode.
 
+### Startup timings (`VAJRA_TIMING=1`)
+
+A program that starts one confined run per agent thread and per turn (T3 Code does) pays Vajra's startup every time, so where that time goes is measurable. With `VAJRA_TIMING=1` in the environment of the `vajra` command, a session writes one `vajra-timing:` line per startup phase to stderr — module loading (`imports`), the bubblewrap and network-namespace probes, policy resolution and project detection, the view plan and its Git scans, the egress proxy start, the activity baseline, and the inner guard process's own phases (`inner-imports`, `inner-relay-start`, `inner-guard-applied`) — each with its duration in milliseconds. The variable changes no decision and adds no output when unset; stdout stays the confined command's own. It is carried into the inner guard process the same way `VAJRA_ALLOW_DEGRADED` is, as one of Vajra's own environment values, so the env filter cannot strip it.
+
+To measure whole runs rather than one phase, `packages/vajra/scripts/bench-startup.mjs` runs `vajra run --headless --no-notice --agent none -- true` repeatedly in a temporary project with a temporary `HOME` and reports the median and p90 wall time per case: network open vs the restricted default, no `.vajra.json` vs one, and a small project vs one of about 20,000 files (created by the script). `--runs N` sets the repetitions (default 20), `--timing` also prints the last run's `vajra-timing` phases per case, and naming cases (`small-restricted`, `large-open`, …) runs only those:
+
+```bash
+node packages/vajra/scripts/bench-startup.mjs --timing
+```
+
 ## Kernel support
 
 Before anything is created, Vajra checks that Landlock can enforce every right: ABI 3, Linux 6.2 or later. A kernel with an older ABI is refused (exit 125 for `vajra run` and the direct agent commands), and a kernel with no Landlock is always refused. `VAJRA_ALLOW_DEGRADED=1` in the environment of the `vajra` command lets a partly enforced kernel run with a `DEGRADED SANDBOX` warning. `VAJRA_TEST_LANDLOCK_ABI=<n>` makes Vajra behave as if the kernel had a lower ABI, for tests; it can only lower it. The details, and which systems have been tested, are in [support.md](support.md).

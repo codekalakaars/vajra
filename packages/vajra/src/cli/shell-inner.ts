@@ -2,15 +2,20 @@
 import '@codekalakaars/vajra-sandbox/platform-guard'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
-import { appendJvmOptions, detectEcosystems, gradlePropertiesContent, hasJvmEcosystem, jvmProxyProperties, mavenSettingsContent } from '../ecosystems/index.js'
 import { runGuarded } from '../guard/launch.js'
 import type { GuardPolicy } from '../guard/policy.js'
-import { startRelay, type Relay } from '../network/relay.js'
-import { dedupeLoopbackEndpoints, inboundSocketName, startInwardListener, startOutwardForward, type Forwarder, type LoopbackEndpoint, type LoopbackFamily } from '../network/forward.js'
+// The relay and the port forwarders are started (and the relay and ecosystem helpers loaded) only when a
+// restricted socket was passed (below): an open run starts this process for every command too, and loading
+// them would be pure startup cost there. forward.js is light (node:net only) and its endpoint parsing runs here.
+import type { Relay } from '../network/relay.js'
+import { dedupeLoopbackEndpoints, type Forwarder, type LoopbackEndpoint, type LoopbackFamily } from '../network/forward.js'
 import { SANDBOX_INBOUND_DIR } from '../view/launch.js'
 import { cacheEnvironment } from '../session/caches.js'
 import { SHIM_DIR } from '../session/notice.js'
 import { startWith } from '../session/resume.js'
+import { timingMark, timingMeasureAsync } from '../timing.js'
+
+timingMark('inner-imports')
 
 // Runs inside the bubblewrap view. It applies Landlock and the seccomp filter and then
 // starts the person's shell, so everything the shell starts is confined by all three.
@@ -82,8 +87,10 @@ let relay: Relay | null = null
 const forwarders: Forwarder[] = []
 let networkEnv: NodeJS.ProcessEnv = {}
 if (networkSocket !== '') {
+  const { startRelay } = await import('../network/relay.js')
+  const { inboundSocketName, startInwardListener, startOutwardForward } = await import('../network/forward.js')
   try {
-    relay = await startRelay({ socketPath: networkSocket })
+    relay = await timingMeasureAsync('inner-relay-start', () => startRelay({ socketPath: networkSocket }))
   } catch (error) {
     process.stderr.write(`vajra: restricted networking could not start the relay: ${error instanceof Error ? error.message : String(error)}\n`)
     process.exit(125)
@@ -133,6 +140,7 @@ if (networkSocket !== '') {
 const cacheEnvForLaunch: Record<string, string> = cacheDir ? cacheEnvironment(cacheDir) : {}
 let jvmEnv: NodeJS.ProcessEnv = {}
 if (relay !== null) {
+  const { appendJvmOptions, detectEcosystems, gradlePropertiesContent, hasJvmEcosystem, jvmProxyProperties, mavenSettingsContent } = await import('../ecosystems/index.js')
   const detected = detectEcosystems(projectDir)
   if (hasJvmEcosystem(detected)) {
     const properties = jvmProxyProperties(relay.port)
@@ -173,6 +181,7 @@ if (relay !== null) {
 // Printed only once the proxy and relay are up and the guard has been applied, and
 // before the shell command starts. A setup failure exits before this runs.
 const networkBanner = (): void => {
+  timingMark('inner-guard-applied')
   // A quiet run already said the network mode in its one status line
   // (headless, or interactive without `--verbose`).
   if (headless || quietStatus) return
@@ -218,6 +227,7 @@ const command = testCommand !== undefined
 
 process.exitCode = await (async (): Promise<number> => {
   try {
+    timingMark('inner-guard-start')
     return await runGuarded({
       projectDir,
       command,
@@ -243,5 +253,6 @@ process.exitCode = await (async (): Promise<number> => {
     // soon as the confined shell ends, including on an error path inside the guard.
     for (const forwarder of forwarders) await forwarder.close()
     if (relay !== null) await relay.close()
+    timingMark('inner-done')
   }
 })()

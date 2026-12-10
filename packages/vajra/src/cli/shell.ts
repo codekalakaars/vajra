@@ -17,14 +17,16 @@ import { parentLoopbackPorts } from '../network/parent-loopback.js'
 import { currentActivityLog } from '../activity/session.js'
 import { projectCacheDir } from '../session/caches.js'
 import { policyText } from '../panel/rights.js'
-import { startPanel } from '../panel/server.js'
+// The control page server is imported lazily below: a headless run never starts it,
+// and loading its module graph for every T3 Code turn would be pure startup cost.
 import { agentOf, findAgent, findCommand, findShellInnerPid, planRestart, resumeCommand, type RunningAgent } from '../session/resume.js'
 import { waitGone } from '../platform/processes.js'
 import { auditGitState, formatGitAudit } from '../session/git-audit.js'
 import { probeBubblewrap, requireNetworkNamespace } from '../view/launch.js'
 import { POLICY_FILE } from '../guard/project-policy.js'
 import { beginNoPolicySession, enclosingPolicyWarnings, rejectPlantedPolicy, type NoPolicySession } from '../guard/policy-trust.js'
-import { loadLaunchPolicy, prepareLaunch } from './session-launch.js'
+import { loadLaunchPolicy, prepareLaunch, type LaunchPolicyResolution } from './session-launch.js'
+import { timingMark, timingMeasure, timingMeasureAsync } from '../timing.js'
 import { closeFd } from '@codekalakaars/vajra-sandbox'
 import { startTracing } from '../activity/trace.js'
 import { canonicalHome, homeProjectWarning, resolveProject } from './project-root.js'
@@ -148,11 +150,11 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
   // prepareLaunch resolves it — project file, preset, and the user config's
   // floor included — so the egress session and the panel's applied list
   // always name the session that actually runs.
-  const resolution = loadLaunchPolicy(projectRoot, {
+  const resolution = timingMeasure('policy-resolution', () => loadLaunchPolicy(projectRoot, {
     ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
     ...(options.preset !== undefined ? { preset: options.preset } : {}),
     ...(request.kind === 'command' ? { command: request.command, ...(request.agent !== undefined ? { agent: request.agent } : {}) } : {}),
-  })
+  }))
   const policy = resolution.policy
   // The control page's first edit must start from the network this session really has, except for a one-run `--network`:
   // that is not a setting, and writing it into `.vajra.json` would keep the network open (or closed) after the run.
@@ -167,15 +169,18 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
       if (options.learnNetwork) {
         // Learning replaces the policy's own network mode for this run: the proxy lets every host on
         // port 443 through and records it, still inside a namespace with no other route out.
-        requireNetworkNamespace(bwrap)
-        await network.restart({ allow: [], learn: true, loopbackPorts, onDecision: recordDecision, write: line => process.stderr.write(displayLine(line)) })
+        timingMeasure('netns-probe', () => requireNetworkNamespace(bwrap))
+        await timingMeasureAsync('network-start', () => network.restart({ allow: [], learn: true, loopbackPorts, onDecision: recordDecision, write: line => process.stderr.write(displayLine(line)) }))
       } else if (policy.network.mode === 'restricted') {
-        requireNetworkNamespace(bwrap)
-        await network.restart({ allow: policy.network.effective, loopbackPorts, onDecision: recordDecision, write: line => process.stderr.write(displayLine(line)) })
+        timingMeasure('netns-probe', () => requireNetworkNamespace(bwrap))
+        await timingMeasureAsync('network-start', () => network.restart({ allow: policy.network.effective, loopbackPorts, onDecision: recordDecision, write: line => process.stderr.write(displayLine(line)) }))
       } else {
         await network.close()
       }
-      const launch = prepareLaunch(projectRoot, bwrap, request.kind === 'shell' ? request.resume : null, {
+      const launch = timingMeasure('prepare-launch', () => prepareLaunch(projectRoot, bwrap, request.kind === 'shell' ? request.resume : null, {
+        // The resolution above, computed for this same session start: prepareLaunch
+        // reuses it instead of resolving the policy (and detecting the project) again.
+        resolution,
         ...(request.kind === 'command' ? { command: request.command } : {}),
         ...(request.kind === 'command' && request.agent !== undefined ? { agent: request.agent } : {}),
         ...(request.allowUnscrubbedGitConfig ? { allowUnscrubbedGitConfig: true } : {}),
@@ -190,10 +195,10 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         ...(options.publishPorts !== undefined && options.publishPorts.length > 0 ? { publishPorts: options.publishPorts } : {}),
         ...(options.trace === true || options.traceReads === true ? { trace: true, ...(options.traceReads === true ? { traceReads: true } : {}) } : {}),
         workingDir: options.workingDir,
-      })
+      }))
       for (const line of launch.messages) process.stderr.write(displayLine(line))
       // Only now: a launch that was refused above created nothing, so it leaves no record either.
-      startRecording(projectRoot, request, options)
+      startRecording(projectRoot, request, options, resolution)
 
       // `--publish`: the host side of each published port, listening on the host's 127.0.0.1 and carrying each
       // connection to the shell's inbound socket. A port already taken on the host is a clear refusal.
@@ -208,6 +213,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         }
       }
       const child: ChildProcess = spawn(launch.command, launch.args, { stdio: launch.traceSocket === undefined ? 'inherit' : ['inherit', 'inherit', 'inherit', launch.traceSocket.innerFd], env: launch.env })
+      timingMark('command-started')
       // `--trace`: the supervisor thread (outer end) starts receiving once the
       // inner guard hands it the listener; it must be started before the guard
       // reaches its handshake, which the spawn above has just begun.
@@ -249,6 +255,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         }
         child.once('error', error => { void stop().then(() => reject(error)) })
         child.once('exit', (code, signal) => {
+          timingMark('command-exited')
           void (async () => {
             await stop()
             const audit = launch.gitAudit ? auditGitState(projectRoot, launch.gitAudit) : []
@@ -318,6 +325,7 @@ async function openBrowser(url: string): Promise<boolean> {
  * the loop, and a setup refusal is the caller's to map to its documented code.
  */
 async function runSession(request: SessionRequest, options: SessionRunOptions): Promise<number> {
+  timingMark('session-start')
   const headless = isHeadless(options.headless)
   // The project refusal comes before anything is created, in every mode:
   // `--project` names it, else the current directory is the project, and
@@ -331,12 +339,12 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
 
   // First of all, before a proxy, a cache or a state directory exists: a kernel that enforces Landlock only
   // partly is a refusal unless the developer opted in by name, and then the weaker sandbox is announced.
-  const enforcement = judgeEnforcement(currentCapabilities(), process.env)
+  const enforcement = timingMeasure('enforcement', () => judgeEnforcement(currentCapabilities(), process.env))
   if (!enforcement.allowed) throw new Error(enforcement.message)
   if (enforcement.degraded) process.stderr.write(`vajra: warning: ${enforcement.message}\n`)
 
   // An unavailable view is a refusal, never a quieter shell: a shell that looks confined and is not is worse than none.
-  const bubblewrap = probeBubblewrap()
+  const bubblewrap = timingMeasure('bwrap-probe', () => probeBubblewrap())
   if (!bubblewrap.works || !bubblewrap.path) {
     throw new Error(`${bubblewrap.detail}\nVajra will not open a shell it cannot confine. Run \`vajra doctor --fix\`.`)
   }
@@ -353,7 +361,8 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
   process.once('exit', () => network.closeSync())
   // Headless starts no control page at all: no listener, no browser attempt,
   // no token URL, and no restart loop below. The caller owns the lifecycle.
-  const panel = headless ? null : await startPanel({
+  // The server module is loaded only here, when a page will actually run.
+  const panel = headless ? null : await (await import('../panel/server.js')).startPanel({
     projectRoot,
     // The page starts from the policy actually running: with no file, the
     // named preset, or the balanced default when none was named.
@@ -495,7 +504,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
         process.stderr.write(`vajra: ${error instanceof Error ? error.message : String(error)}\n`)
       }
     }
-    const finished = finishActivity(lastCode)
+    const finished = timingMeasure('activity-finish', () => finishActivity(lastCode))
     if (options.learnNetwork) for (const line of learnedReport(network.learned)) process.stderr.write(`${line}\n`)
     // The summary is a notice, never part of the outcome: it reuses what
     // finishActivity computed, headless runs skip it unless --summary was
@@ -505,6 +514,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
         for (const line of sessionSummaryLines(finished)) process.stderr.write(displayLine(line))
       }
     } catch { /* printing a summary must never delay or change the exit */ }
+    timingMark('session-done')
   }
 }
 
@@ -556,7 +566,7 @@ export async function runCommand(options: SessionRunOptions & { command: string[
  * only when the network is restricted or learning, and the before/after project comparison always does.
  * Recording never stops a session, so a failure here is one stderr line inside `getOrStartActivityLog`.
  */
-function startRecording(projectRoot: string, request: SessionRequest, options: SessionRunOptions): void {
+function startRecording(projectRoot: string, request: SessionRequest, options: SessionRunOptions, resolution?: LaunchPolicyResolution): void {
   let policyLine = 'unknown'
   let network: 'open' | 'restricted' | 'learning' = 'open'
   let allowlistSize: number | null = null
@@ -565,7 +575,9 @@ function startRecording(projectRoot: string, request: SessionRequest, options: S
   const traced = options.trace === true || options.traceReads === true
   try {
     const agent = request.kind === 'command' ? request.agent : undefined
-    const loaded = loadLaunchPolicy(projectRoot, {
+    // The session's own resolution, when the caller has it: recording names the policy and
+    // agent that are actually running, and resolving again would only re-read them.
+    const loaded = resolution ?? loadLaunchPolicy(projectRoot, {
       ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
       ...(options.preset !== undefined ? { preset: options.preset } : {}),
       ...(request.kind === 'command' ? { command: request.command } : {}),
@@ -578,7 +590,7 @@ function startRecording(projectRoot: string, request: SessionRequest, options: S
   } catch {
     // The launch below reports a real policy problem properly; the record just says unknown.
   }
-  getOrStartActivityLog({
+  timingMeasure('activity-baseline', () => getOrStartActivityLog({
     project: projectRoot,
     agent: named,
     policy: policyLine,
@@ -587,5 +599,5 @@ function startRecording(projectRoot: string, request: SessionRequest, options: S
     command: request.kind === 'command' ? redactArgv(request.command) : null,
     headless: isHeadless(options.headless),
     allowlistSize,
-  })
+  }))
 }

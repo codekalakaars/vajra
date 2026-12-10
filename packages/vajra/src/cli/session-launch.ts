@@ -6,7 +6,8 @@ import { ALLOW_DEGRADED, currentCapabilities, judgeEnforcement } from '../guard/
 import { buildShellGuardPolicy, existingShellGrantPaths } from '../guard/shell-policy.js'
 import { loadProjectPolicy, POLICY_FILE, type ProjectPolicy } from '../guard/project-policy.js'
 import { effectiveUserSettings, floorEnv, floorNetwork, loadUserConfig, userConfigPath, validateGrantsForSession, type EffectiveUserSettings, type UserConfig } from '../guard/user-config.js'
-import { detectProject } from './init-proposal.js'
+import { detectEcosystemPresets, detectProject, type InitProposal } from './init-proposal.js'
+import { timingMeasure } from '../timing.js'
 import { defaultNetwork } from '../guard/default-network.js'
 import { AGENTS, resolveAgents, relativeOverrideNotes } from '../guard/agents.js'
 import { buildConfinedEnv } from '../guard/env-policy.js'
@@ -156,6 +157,16 @@ export interface SessionLaunchOptions {
   publishPorts?: readonly number[]
   /** `--network open|restricted`: the developer's choice for this run only; it replaces the default, the user's file and the project's. */
   networkMode?: 'open' | 'restricted'
+  /**
+   * A policy resolution the caller already computed for this exact session start
+   * (the shell resolves it to decide the network session, then launches). Passed
+   * so a launch does not resolve — and re-detect the project — a second time for
+   * the same inputs in the same process. It is used only when its recorded inputs
+   * match this call's preset, command, agent and network mode; anything else
+   * resolves fresh, so a resolution can never be reused across a policy edit or
+   * a different command.
+   */
+  resolution?: LaunchPolicyResolution
   /** `--trace`: record exec and file syscalls through the seccomp supervisor. */
   trace?: boolean
   /** `--trace` with reads recorded too; off by default because reads are the expensive half. */
@@ -190,6 +201,24 @@ export interface LaunchPolicyResolution {
   userConfig: UserConfig | null
   grantRead: string[]
   grantWrite: string[]
+  /**
+   * The inputs this resolution was computed from (preset, command, agent, network
+   * mode), so a caller handing the resolution to `prepareLaunch` can be checked:
+   * the reuse is valid only for the same inputs in the same process.
+   */
+  resolutionKey: string
+}
+
+/** The inputs a resolution depends on, as one comparable string. */
+function resolutionInputsKey(options: { preset?: 'balanced' | 'review'; command?: readonly string[]; agent?: string; networkMode?: 'open' | 'restricted' }): string {
+  return JSON.stringify([options.preset ?? null, options.command ?? null, options.agent ?? null, options.networkMode ?? null])
+}
+
+/** What an outer resolution pass already learned about this project's ecosystems, for the standing-network second pass. */
+interface DetectionReuse {
+  proposal: InitProposal | null
+  done: boolean
+  presets: (string | undefined)[] | null
 }
 
 const sameNetwork = (a: ProjectPolicy['network'], b: ProjectPolicy['network']): boolean =>
@@ -205,7 +234,7 @@ const sameEnv = (a: ProjectPolicy['env'], b: ProjectPolicy['env']): boolean =>
  * resolution to decide whether to start a restricted-network session, so the
  * session and the launch can never disagree about the mode.
  */
-export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balanced' | 'review'; command?: readonly string[]; agent?: string; networkMode?: 'open' | 'restricted' } = {}): LaunchPolicyResolution {
+export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balanced' | 'review'; command?: readonly string[]; agent?: string; networkMode?: 'open' | 'restricted'; detected?: DetectionReuse } = {}): LaunchPolicyResolution {
   const direct = options.command !== undefined && options.command.length > 0
   const chosen = direct ? resolveAgents(options.command ?? [], options.agent, false) : []
   const agentName = direct && chosen.length === 1 ? chosen[0]!.name : null
@@ -241,17 +270,42 @@ export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balan
   // The network nobody asked for is restricted: the agent's own model API and the registries of the ecosystems
   // found here (guard/default-network.ts). A shell grants every agent's state, so it gets every agent's hosts.
   const agentPresets = (direct ? chosen : AGENTS).flatMap(profile => [...profile.networkPresets])
-  let ecosystems: ReturnType<typeof detectProject> | null = null
-  try { ecosystems = detectProject(projectRoot, { agentPresets }) } catch { /* detection must not stop a launch; the policy loader reports real problems */ }
-  const defaultNet = defaultNetwork(agentPresets, ecosystems?.detectedEcosystems.map(found => found.preset) ?? [])
+  // Detection is lazy, and in two sizes. The full proposal (paths, hidden secrets,
+  // workspace members) is needed only for the balanced in-memory policy when the
+  // project has no file; every other case needs only the detected ecosystems'
+  // registry presets for the default network, which is a root listing. Detecting
+  // in full for a project that has its own file walked the whole tree for nothing.
+  // An outer pass (the standing-network recursion below) hands its result in, so
+  // the second pass detects nothing at all.
+  let ecosystems: InitProposal | null = options.detected?.proposal ?? null
+  let detectionDone = options.detected?.done ?? false
+  let detectedPresets: (string | undefined)[] | null = options.detected?.presets ?? (detectionDone ? (ecosystems?.detectedEcosystems.map(found => found.preset) ?? []) : null)
+  const fullDetection = (): InitProposal | null => {
+    if (!detectionDone) {
+      detectionDone = true
+      try {
+        ecosystems = timingMeasure('detect-project', () => detectProject(projectRoot, { agentPresets }))
+        detectedPresets = ecosystems.detectedEcosystems.map(found => found.preset)
+      } catch { /* detection must not stop a launch; the policy loader reports real problems */ ecosystems = null; detectedPresets = [] }
+    }
+    return ecosystems
+  }
+  const ecosystemPresets = (): (string | undefined)[] => {
+    if (detectedPresets === null) {
+      try { detectedPresets = timingMeasure('detect-ecosystem-presets', () => detectEcosystemPresets(projectRoot)) } catch { detectedPresets = [] }
+    }
+    return detectedPresets
+  }
+  let defaultNetCache: ReturnType<typeof defaultNetwork> | undefined
+  const defaultNet = (): ReturnType<typeof defaultNetwork> => (defaultNetCache ??= defaultNetwork(agentPresets, ecosystemPresets()))
   const userNetwork = user?.network === undefined ? undefined : { mode: user.network.mode, ...(user.network.presets.length > 0 ? { presets: [...user.network.presets] } : {}), ...(user.network.allow.length > 0 ? { allow: [...user.network.allow] } : {}) }
   // `--network` is the developer at the terminal, for this run only: it replaces every other source, the
   // user's file included, and is never read from a project file or the environment.
   const cliNetwork = options.networkMode === 'open' ? { mode: 'open' } : undefined
   let presetPolicy: Record<string, unknown> | undefined
   if (!hasPolicyFile) {
-    presetPolicy = JSON.parse(JSON.stringify(effectivePreset === 'balanced' ? (ecosystems?.policy ?? { version: 1 }) : { version: 1 })) as Record<string, unknown>
-    presetPolicy.network = cliNetwork ?? userNetwork ?? defaultNet
+    presetPolicy = JSON.parse(JSON.stringify(effectivePreset === 'balanced' ? (fullDetection()?.policy ?? { version: 1 }) : { version: 1 })) as Record<string, unknown>
+    presetPolicy.network = cliNetwork ?? userNetwork ?? defaultNet()
   }
   const basePolicy = loadProjectPolicy(projectRoot, {}, new Set(), presetPolicy)
 
@@ -262,8 +316,8 @@ export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balan
   // `--network restricted` closes an open one. Both are decided here so the shell and the launch agree.
   let networkOverride: Record<string, unknown> | undefined
   if (cliNetwork !== undefined && hasPolicyFile) networkOverride = cliNetwork
-  else if (hasPolicyFile && !basePolicy.networkExplicit && userNetwork === undefined) networkOverride = defaultNet as unknown as Record<string, unknown>
-  else if (options.networkMode === 'restricted' && basePolicy.network.mode === 'open') networkOverride = (userNetwork?.mode === 'restricted' ? userNetwork : defaultNet) as unknown as Record<string, unknown>
+  else if (hasPolicyFile && !basePolicy.networkExplicit && userNetwork === undefined) networkOverride = defaultNet() as unknown as Record<string, unknown>
+  else if (options.networkMode === 'restricted' && basePolicy.network.mode === 'open') networkOverride = (userNetwork?.mode === 'restricted' ? userNetwork : defaultNet()) as unknown as Record<string, unknown>
   if (user !== null || networkOverride !== undefined) {
     // `--network open` is the developer at the terminal and replaces the user's file too (docs/network-policy.md). The floor
     // is for what a project file says, so it is not applied to the flag's own network; before this, with no project file the
@@ -317,9 +371,10 @@ export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balan
   }
 
   // Resolved again without the one-run flag; the flag is the only input that differs, so this is a plain second pass.
+  // It reuses this pass's detection (the flag changes no ecosystem), so the project is not walked twice.
   const standingNetwork = options.networkMode === undefined
     ? policy.network
-    : loadLaunchPolicy(projectRoot, { ...(options.preset !== undefined ? { preset: options.preset } : {}), ...(options.command !== undefined ? { command: options.command } : {}), ...(options.agent !== undefined ? { agent: options.agent } : {}) }).policy.network
+    : loadLaunchPolicy(projectRoot, { ...(options.preset !== undefined ? { preset: options.preset } : {}), ...(options.command !== undefined ? { command: options.command } : {}), ...(options.agent !== undefined ? { agent: options.agent } : {}), detected: { proposal: ecosystems, done: detectionDone, presets: detectedPresets } }).policy.network
 
   const configName = userConfig !== null && user !== null && (user.agentContributed || user.defaultContributed)
     ? (user.agentContributed && agentName !== null ? agentName : 'default')
@@ -341,6 +396,7 @@ export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balan
     userConfig,
     grantRead: user?.grantsRead.map(grant => grant.path) ?? [],
     grantWrite: user?.grantsWrite.map(grant => grant.path) ?? [],
+    resolutionKey: resolutionInputsKey(options),
   }
 }
 
@@ -350,12 +406,18 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   // balanced default), with the user config's network/env floor applied.
   // `loadLaunchPolicy` is also what the shell uses to start the network
   // session, so the two can never disagree about the mode.
-  const resolution = loadLaunchPolicy(projectRoot, {
+  const launchOptions = {
     ...(options.preset !== undefined ? { preset: options.preset } : {}),
     ...(options.command !== undefined ? { command: options.command } : {}),
     ...(options.agent !== undefined ? { agent: options.agent } : {}),
     ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
-  })
+  }
+  // The shell already resolved this session's policy to start its network
+  // session; reuse that resolution when it is for these exact inputs, instead
+  // of resolving (and re-detecting the project) again in the same process.
+  const resolution = options.resolution !== undefined && options.resolution.resolutionKey === resolutionInputsKey(launchOptions)
+    ? options.resolution
+    : loadLaunchPolicy(projectRoot, launchOptions)
   const policy = resolution.policy
   const presetIgnored = resolution.cliPresetIgnored
   const effectivePreset = resolution.effectivePreset
@@ -393,7 +455,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   // have trimmed. So when the developer knowingly accepted a partly enforced kernel, the outer process hands that decision down
   // as one of Vajra's own variables, which `deny` cannot remove, instead of hoping the original variable survives filtering.
   const enforcement = judgeEnforcement(currentCapabilities(process.env), process.env)
-  const vajraOverrides: Record<string, string> = { HOME: home, VAJRA: '1', VAJRA_NOTICE_FILE: `${SHIM_DIR}/notice.md`, PATH: `${SHIM_DIR}:${process.env.PATH ?? ''}`, ...(enforcement.degraded ? { [ALLOW_DEGRADED]: '1' } : {}), ...(linkedWorktree ? { GIT_OPTIONAL_LOCKS: '0' } : {}) }
+  const vajraOverrides: Record<string, string> = { HOME: home, VAJRA: '1', VAJRA_NOTICE_FILE: `${SHIM_DIR}/notice.md`, PATH: `${SHIM_DIR}:${process.env.PATH ?? ''}`, ...(enforcement.degraded ? { [ALLOW_DEGRADED]: '1' } : {}), ...(linkedWorktree ? { GIT_OPTIONAL_LOCKS: '0' } : {}), ...(process.env.VAJRA_TIMING === '1' ? { VAJRA_TIMING: '1' } : {}) }
   // Variables an agent profile needs set because of the sandbox (setEnv): the chosen agent's for a direct run,
   // every agent's for a shell that grants every agent's state. They are Vajra's values, so nothing removes them.
   for (const profile of resolution.direct ? resolution.chosen : AGENTS) Object.assign(vajraOverrides, profile.setEnv ?? {})
@@ -426,7 +488,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   const envConfigFiles = [developerEnv.GIT_CONFIG_GLOBAL, developerEnv.GIT_CONFIG_SYSTEM].filter((value): value is string => !!value && value.startsWith('/'))
   let view: ViewPlan
   try {
-    view = planView(projectRoot, policy.config, policy.create, undefined, policy.git, linkedWorktree, { scrubStore, home, extraConfigFiles: envConfigFiles })
+    view = timingMeasure('view-plan', () => planView(projectRoot, policy.config, policy.create, undefined, policy.git, linkedWorktree, { scrubStore, home, extraConfigFiles: envConfigFiles }))
   } catch (error) {
     scrubStore.cleanup()
     throw error

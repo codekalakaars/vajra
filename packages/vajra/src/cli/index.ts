@@ -6,11 +6,22 @@ import '@codekalakaars/vajra-sandbox/platform-guard'
 import { CommanderError } from 'commander'
 import { realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { buildProgram, usageError, usageFor } from './program.js'
+import { buildSessionProgram, isSessionInvocation, usageError, usageFor } from './session-program.js'
+import { timingMark } from '../timing.js'
+
+// With VAJRA_TIMING=1 this line says how long loading the session tree took; a
+// full-tree invocation reports the tree it actually loaded instead (below).
+timingMark('imports')
 
 export async function main(): Promise<void> {
   try {
-    await buildProgram().parseAsync()
+    // A session (`vajra`, `vajra run`, `vajra <agent>`) builds only the session
+    // tree: loading every other subcommand's module for each T3 Code turn was
+    // pure startup cost. Anything else builds the full tree in program.ts.
+    const program = isSessionInvocation(process.argv.slice(2))
+      ? buildSessionProgram()
+      : (await import('./program.js')).buildProgram()
+    await program.parseAsync()
   } catch (error: unknown) {
     if (error instanceof CommanderError) {
       // Help and version are successful exits; Commander already printed them to stdout.
