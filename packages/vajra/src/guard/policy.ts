@@ -117,6 +117,15 @@ export function buildGuardPolicy(input: PolicyInput): GuardPolicy {
     const found = input.probe(path)
     if (found) readExecute.add(found.real)
   }
+  // Rustup proxies live in ~/.cargo/bin, whose parent must stay closed because it can hold credentials.
+  // Rustup needs its separate settings and installed toolchains, so grant only that named home read-only.
+  if (input.home) {
+    const rustupHome = input.probe(`${input.home}/.rustup`)
+    if (rustupHome?.isDir && basename(rustupHome.real) === '.rustup' && rustupHome.real !== '/') {
+      readExecute.add(rustupHome.real)
+      summary.push(`read+run  ${rustupHome.real} (rustup settings and toolchains; read-only)`)
+    }
+  }
   if (input.home) {
     for (const path of [`${input.home}/.gitconfig`, `${input.home}/.config/git`]) {
       const found = input.probe(path)

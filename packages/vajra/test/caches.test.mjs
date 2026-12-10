@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -149,6 +150,7 @@ test('the environment names each tool and keeps HOME and XDG_CACHE_HOME alone', 
     GOCACHE: '/cache/go-build',
     GOMODCACHE: '/cache/go-mod',
     BUN_INSTALL_CACHE_DIR: '/cache/bun',
+    CARGO_HOME: '/cache/cargo',
   })
 })
 
@@ -419,6 +421,94 @@ test('go build writes GOCACHE under the project cache and not under home', { ski
 
 // ---- isolation -----------------------------------------------------------------------------------
 
+const cargo = toolPath('cargo')
+
+test('rustup cargo works with a read-only toolchain and a project-only Cargo home', { skip: skipView || (!cargo ? 'cargo is not installed' : false) }, t => {
+  const { root, home, project } = fixture(t)
+  writeFileSync(join(project, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'src/': { write: true, delete: true } } }))
+  const rustup = realpathSync(join(dirname(cargo), 'rustup'))
+  const cargoBin = join(home, '.cargo', 'bin')
+  const rustupHome = join(home, '.rustup')
+  const realCargoHome = dirname(dirname(cargo))
+  const cargoEntriesBefore = readdirSync(realCargoHome).sort()
+  mkdirSync(cargoBin, { recursive: true })
+  copyFileSync(rustup, join(cargoBin, 'rustup'))
+  symlinkSync('rustup', join(cargoBin, 'cargo'))
+  symlinkSync('rustup', join(cargoBin, 'rustc'))
+  // Reuse the installed toolchain through a symlink, while HOME and all writable cargo state stay fake.
+  symlinkSync(realpathSync(join(dirname(cargo), '..', '..', '.rustup')), rustupHome)
+  const realRustupHome = realpathSync(rustupHome)
+  const rustupSettingsBefore = readFileSync(join(realRustupHome, 'settings.toml'), 'utf-8')
+  writeFileSync(join(home, '.cargo', 'credentials.toml'), 'token = "must-not-be-visible"\n')
+  writeFileSync(join(home, '.cargo', 'config.toml'), '[net]\noffline = true\n')
+  mkdirSync(join(home, '.cargo', 'registry'), { recursive: true })
+  writeFileSync(join(home, '.cargo', 'registry', 'must-not-be-visible'), 'private cache')
+
+  const dep = join(project, 'src', 'dep')
+  mkdirSync(join(dep, 'src'), { recursive: true })
+  writeFileSync(join(dep, 'Cargo.toml'), '[package]\nname = "localdep"\nversion = "0.1.0"\nedition = "2021"\n')
+  writeFileSync(join(dep, 'src', 'lib.rs'), 'pub fn answer() -> u32 { 42 }\n')
+  writeFileSync(join(project, 'src', 'Cargo.toml'), '[package]\nname = "tiny"\nversion = "0.1.0"\nedition = "2021"\n[dependencies]\nlocaldep = { path = "dep" }\n')
+  writeFileSync(join(project, 'src', 'Cargo.lock'), 'version = 4\n\n[[package]]\nname = "localdep"\nversion = "0.1.0"\n\n[[package]]\nname = "tiny"\nversion = "0.1.0"\ndependencies = [\n "localdep",\n]\n')
+  mkdirSync(join(project, 'src', 'src'), { recursive: true })
+  mkdirSync(join(project, 'src', 'out'))
+  writeFileSync(join(project, 'src', 'src', 'main.rs'), 'fn main() { assert_eq!(localdep::answer(), 42); }\n')
+
+  const previousPath = process.env.PATH
+  const result = (() => {
+    process.env.PATH = `${cargoBin}:${previousPath ?? ''}`
+    try {
+      return runInView(project,
+        `cd src && cargo --version && CARGO_TARGET_DIR=out cargo build --offline && CARGO_TARGET_DIR=out cargo test --offline && ` +
+        `! cat "$HOME/.cargo/credentials.toml" >/dev/null 2>&1 && ` +
+        `! cat "$HOME/.cargo/config.toml" >/dev/null 2>&1 && ` +
+        `! ls "$HOME/.cargo/registry" >/dev/null 2>&1 && ` +
+        `! touch "$HOME/.rustup/should-not-write"`, bwrap, { home })
+    } finally {
+      process.env.PATH = previousPath
+    }
+  })()
+  assert.equal(result.status, 0, result.stderr || result.stdout)
+  assert.match(result.stdout, /cargo 1\./)
+  assert.ok(existsSync(join(project, 'src', 'out', 'debug', 'tiny')) || existsSync(join(project, 'src', 'out', 'debug', 'deps')))
+  assert.equal(existsSync(join(rustupHome, 'should-not-write')), false)
+  assert.ok(existsSync(join(projectCacheDir(project, home), 'cargo')), 'Cargo must use this project\'s CARGO_HOME')
+  assert.deepEqual(readdirSync(realCargoHome).sort(), cargoEntriesBefore, 'Cargo must not create files in the developer\'s ~/.cargo')
+  assert.equal(readFileSync(join(realRustupHome, 'settings.toml'), 'utf-8'), rustupSettingsBefore, 'rustup settings must stay unchanged')
+})
+
+test('cargo build and test use a policy-writable target folder', { skip: skipView || (!cargo ? 'cargo is not installed' : false) }, t => {
+  const { project, home } = fixture(t)
+  mkdirSync(join(project, 'target'), { recursive: true })
+  writeFileSync(join(project, '.vajra.json'), JSON.stringify({ version: 1, default: { create: true }, paths: { 'target/': { write: true, delete: true } } }))
+
+  const cargoBin = join(home, '.cargo', 'bin')
+  mkdirSync(cargoBin, { recursive: true })
+  copyFileSync(realpathSync(join(dirname(cargo), 'rustup')), join(cargoBin, 'rustup'))
+  symlinkSync('rustup', join(cargoBin, 'cargo'))
+  symlinkSync('rustup', join(cargoBin, 'rustc'))
+  symlinkSync(realpathSync(join(dirname(cargo), '..', '..', '.rustup')), join(home, '.rustup'))
+
+  mkdirSync(join(project, 'dep', 'src'), { recursive: true })
+  mkdirSync(join(project, 'src'), { recursive: true })
+  writeFileSync(join(project, 'Cargo.toml'), '[package]\nname = "tiny-target"\nversion = "0.1.0"\nedition = "2021"\n[dependencies]\nlocaldep = { path = "dep" }\n')
+  writeFileSync(join(project, 'src', 'main.rs'), 'fn main() { assert_eq!(localdep::answer(), 42); }\n')
+  writeFileSync(join(project, 'dep', 'Cargo.toml'), '[package]\nname = "localdep"\nversion = "0.1.0"\nedition = "2021"\n')
+  writeFileSync(join(project, 'dep', 'src', 'lib.rs'), 'pub fn answer() -> u32 { 42 }\n')
+
+  const previousPath = process.env.PATH
+  let result
+  process.env.PATH = `${cargoBin}:${previousPath ?? ''}`
+  try {
+    result = runInView(project, 'cargo --version && cargo build --offline && cargo test --offline', bwrap, { home })
+  } finally {
+    process.env.PATH = previousPath
+  }
+  assert.equal(result.status, 0, result.stderr || result.stdout)
+  assert.match(result.stdout, /cargo 1\./)
+  assert.ok(existsSync(join(project, 'target', 'debug', 'tiny-target')) || existsSync(join(project, 'target', 'debug', 'deps')))
+})
+
 test('a shell on one project can use its own cache but cannot list or write another project\'s', { skip: skipView }, t => {
   const root = tempRoot(t, 'vajra-cache-isolation-')
   const home = join(root, 'home')
@@ -433,6 +523,7 @@ test('a shell on one project can use its own cache but cannot list or write anot
   const betaCache = projectCacheDir(beta, home)
   ensureProjectCache(alphaCache)
   ensureProjectCache(betaCache)
+  writeFileSync(join(alphaCache, 'cargo', 'marker'), 'project A cargo home')
 
   // The project the shell is on can use its own cache; otherwise the denials below would prove nothing.
   const own = runInView(beta, `touch ${quote(join(betaCache, 'npm', 'ok'))}`, bwrap, { home })
@@ -444,6 +535,8 @@ test('a shell on one project can use its own cache but cannot list or write anot
   const writeOther = runInView(beta, `touch ${quote(join(alphaCache, 'npm', 'intruder'))}`, bwrap, { home })
   assert.notEqual(writeOther.status, 0, 'another project\'s cache must not be writable')
   assert.equal(existsSync(join(alphaCache, 'npm', 'intruder')), false)
+  const readOtherCargoHome = runInView(beta, `cat ${quote(join(alphaCache, 'cargo', 'marker'))}`, bwrap, { home })
+  assert.notEqual(readOtherCargoHome.status, 0, 'another project\'s CARGO_HOME must not be readable')
 
   const listParent = runInView(beta, `ls ${quote(join(home, '.cache', 'vajra'))}`, bwrap, { home })
   assert.notEqual(listParent.status, 0, 'the shared cache parent must not be listable')

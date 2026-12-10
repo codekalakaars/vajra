@@ -5,7 +5,7 @@ import { basename, join } from 'node:path'
 /**
  * Where the package managers a project uses keep their caches.
  *
- * The home directory is denied inside the shell, so `npm`, `pnpm`, `yarn`, `pip`, `uv`, `go` and `bun`
+ * The home directory is denied inside the shell, so `npm`, `pnpm`, `yarn`, `pip`, `uv`, `go`, `bun` and `cargo`
  * cannot write their usual cache under `~`. Each project gets its own directory under
  * `<home>/.cache/vajra/projects/`, and the tools are pointed at it with environment variables.
  *
@@ -34,6 +34,7 @@ const CACHE_VARIABLES: ReadonlyArray<readonly [string, string]> = [
   ['GOCACHE', 'go-build'],
   ['GOMODCACHE', 'go-mod'],
   ['BUN_INSTALL_CACHE_DIR', 'bun'],
+  ['CARGO_HOME', 'cargo'],
 ]
 
 export class ProjectCacheError extends Error {}
