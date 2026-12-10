@@ -131,7 +131,9 @@ test('the cache directory and every tool folder are made private (0700)', () => 
   try {
     const dir = projectCacheDir(project, home)
     ensureProjectCache(dir)
-    for (const path of [dir, ...Object.values(cacheEnvironment(dir))]) {
+    // MAVEN_OPTS is an option string naming a path under dir, not a path
+    // itself, so only values that are paths under dir are statted here.
+    for (const path of [dir, ...Object.values(cacheEnvironment(dir)).filter(value => value.startsWith(`${dir}/`))]) {
       assert.equal(statSync(path).mode & 0o777, 0o700, `${path} must be 0700`)
     }
   } finally {
@@ -141,6 +143,9 @@ test('the cache directory and every tool folder are made private (0700)', () => 
 })
 
 test('the environment names each tool and keeps HOME and XDG_CACHE_HOME alone', () => {
+  // The nine original entries are unchanged (asserted as a subset in
+  // ecosystems.test.mjs); the full set now also covers the ecosystems in the
+  // table (Maven, Gradle, C/C++, .NET, PHP, Ruby, Deno).
   assert.deepEqual(cacheEnvironment('/cache'), {
     npm_config_cache: '/cache/npm',
     pnpm_config_store_dir: '/cache/pnpm-store',
@@ -151,6 +156,18 @@ test('the environment names each tool and keeps HOME and XDG_CACHE_HOME alone', 
     GOMODCACHE: '/cache/go-mod',
     BUN_INSTALL_CACHE_DIR: '/cache/bun',
     CARGO_HOME: '/cache/cargo',
+    MAVEN_OPTS: '-Dmaven.repo.local=/cache/m2/repository',
+    GRADLE_USER_HOME: '/cache/gradle',
+    CCACHE_DIR: '/cache/ccache',
+    NUGET_PACKAGES: '/cache/nuget/packages',
+    NUGET_HTTP_CACHE_PATH: '/cache/nuget/http-cache',
+    DOTNET_CLI_HOME: '/cache/dotnet',
+    COMPOSER_HOME: '/cache/composer',
+    COMPOSER_CACHE_DIR: '/cache/composer/cache',
+    BUNDLE_USER_HOME: '/cache/bundle',
+    GEM_HOME: '/cache/gem',
+    BUNDLE_PATH: '/cache/gem',
+    DENO_DIR: '/cache/deno',
   })
 })
 
