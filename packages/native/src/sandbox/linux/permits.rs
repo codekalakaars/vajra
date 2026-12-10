@@ -57,10 +57,6 @@ pub fn perms_to_bits(perm: &FilePermissions, is_dir: bool, supported: u64, narro
                 bits |= access::TRUNCATE;
             }
         }
-        if perm.edit {
-            // Landlock handles truncating existing descendant files separately from writing them.
-            bits |= access::TRUNCATE;
-        }
         if perm.delete && !narrowed.delete {
             bits |= access::REMOVE_DIR | access::REMOVE_FILE;
         }
