@@ -11,6 +11,7 @@ This page lists the commands, options and exit codes of the `vajra` CLI. The pol
 | `vajra run -- <command> [args...]` | Run one command confined to the current project |
 | `vajra init` | Propose a project policy, and optionally write `.vajra.json` |
 | `vajra doctor` | Check whether this machine can run Vajra |
+| `vajra wrappers install\|check\|remove\|print` | Generate, check and remove the wrapper scripts T3 Code can use as a provider's binary path |
 
 `vajra --version` prints the package version. No browser is opened automatically: a session prints the control-page address (`vajra: control page: <url>`) instead. `--open` opens the control page in a browser; `--no-browser` is still accepted and does the same as the default now, so existing scripts do not break, and it turns `--open` off if both are given. These options work on `vajra run` and on an agent command too, but they must come before the agent name, or before the `--` on `vajra run`: `vajra --open claude`, `vajra run --no-browser -- make test`. `--verbose` has the same placement rules.
 
@@ -94,7 +95,7 @@ The top-level `vajra` command uses the same code: an unknown option (`vajra --bo
 | 126 | a directly started command was found but could not be executed |
 | 127 | a directly started command was not found |
 
-`vajra doctor` still exits 1 when the machine cannot run Vajra, and `vajra init` exits 1 when it does not write a policy; those are outcomes of the command, not usage errors.
+`vajra doctor` still exits 1 when the machine cannot run Vajra, and `vajra init` exits 1 when it does not write a policy; those are outcomes of the command, not usage errors. `vajra wrappers install`, `check` and `remove` likewise exit 1 on a refusal or a failed check (for example a real agent binary that is not on PATH, a symlink or non-wrapper file at the wrapper path, or a wrapper whose `--version` output differs from the real binary's); an unknown `wrappers` option or subcommand is a usage error and exits 125 like the rest.
 
 ## `vajra init`
 
@@ -147,6 +148,36 @@ The Network row is the probe for a private network namespace, which restricted m
 | 1 | it cannot |
 
 `vajra doctor --fix` shows each problem, the exact commands that would repair it, and asks before running them. Some commands use `sudo`. With no terminal it asks nothing and runs nothing. It checks again afterwards.
+
+## `vajra wrappers`
+
+```
+vajra wrappers install [--dir <path>] [--agent <claude|antigravity>]... [--force]
+vajra wrappers check   [--dir <path>]
+vajra wrappers remove  [--dir <path>]
+vajra wrappers print   [--dir <path>]
+```
+
+`vajra wrappers` generates the small wrapper scripts that make confining the agents T3 Code starts a one-command setup (see [t3-integration.md](t3-integration.md)). A generated wrapper execs `vajra run --headless --no-notice --agent <agent> -- <real agent binary> "$@"` — headless keeps stdout pure and disables the restart loop, and `--no-notice` leaves the agent's argv exactly as T3 passed it — so every agent T3 starts for a thread is confined to that thread's worktree. The command only ever creates, checks and removes files under its `--dir`; it never reads or changes any T3 settings file.
+
+| Subcommand | What it does |
+|------------|--------------|
+| `install` | Write `<dir>/<agent-id>/<exe-name>` for each requested agent (default `--agent claude`): `claude` for Claude, and `agy` for Antigravity, the exact executable name T3's Antigravity provider requires. Mode 0755, written atomically (a temporary file in the same directory, renamed over the target). |
+| `check` | For each installed wrapper, run it with `--version` (20 s timeout, no stdin) and compare its stdout byte for byte with the real binary's `--version` output; stdout must contain nothing else, while stderr is reported but allowed. It also verifies the wrapper is executable and marked, and that the absolute launcher and real-binary paths embedded in it still exist. Exits 0 only when every wrapper passes. Run this after installing or updating an agent: it is the check that stops a broken wrapper from taking T3's provider offline silently. |
+| `remove` | Remove only files carrying the `# vajra-wrapper v1` marker line, then the empty agent directories and the `--dir` directory itself when they are empty. Nothing else under `--dir` is touched. |
+| `print` | Print the exact T3 steps for using the wrappers (also printed after `install`), and nothing is changed automatically. |
+
+`--dir` defaults to `$XDG_DATA_HOME/vajra/wrappers` when `XDG_DATA_HOME` is an absolute path, else `~/.local/share/vajra/wrappers`.
+
+At install time the real agent binary is resolved through `PATH`, skipping any directory this command generated under `--dir` (and any file carrying the wrapper marker), so a wrapper can never call itself even when the wrapper directory is first on `PATH`; if the agent is not found, nothing is written and the command exits 1. The `vajra` launcher is resolved from how the current process was started (`process.argv[1]`, realpath), falling back to the `vajra` found on `PATH` the way `scripts/install-global.sh` finds its launcher, and then to this build's entry point; both resolved paths are printed. Every path is quoted for POSIX `sh`, so directory names containing spaces, quotes, `$` or backticks stay inert.
+
+Safety rails on the files themselves: a symbolic link at a wrapper path is always refused (never followed or overwritten), and an existing regular file without the marker line is never overwritten without `--force`.
+
+`--agent antigravity` is accepted only when this build knows `--agent antigravity`, feature-detected against the profiles in `packages/vajra/src/guard/agents.ts`. Until the Antigravity profile lands (see [t3-antigravity.md](t3-antigravity.md) section 6.1), it prints that the Antigravity profile is not available in this build and exits 1 rather than generating a wrapper that could not start a session.
+
+Codex and OpenCode get no wrapper, and asking for one is refused with the reason: T3 Code runs one shared Codex `app-server` and one shared OpenCode `serve` process per provider instance, started in the T3 server's own working directory, and gives them each thread's directory later over RPC/HTTP. A sandbox built around the server process's directory would be the wrong project for every thread, so a wrapper there would look confined and not be (see [t3-integration.md](t3-integration.md) sections 2 and 5).
+
+The printed T3 steps are, for Claude, Settings → Providers → Claude → Binary path set to the wrapper path, and for Antigravity, Settings → Antigravity → Binary path likewise, then start a **new** thread for each provider changed (existing sessions keep the old process). The caveats printed with them: Codex/OpenCode are not confined by this; the project is the thread's worktree; and for a project with no `.vajra.json` the balanced default applies in memory (nothing written) with the headless status line on stderr.
 
 ## Restarting after a policy change
 
