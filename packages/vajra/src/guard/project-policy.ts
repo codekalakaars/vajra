@@ -176,6 +176,12 @@ function policyJson(top: Record<string, unknown>, paths: Record<string, unknown>
 }
 
 function readPolicyFile(file: string): Record<string, unknown> {
+  // A policy is a small hand-written file; refusing an oversized one before
+  // reading it whole stops a cloned repo from making startup allocate
+  // unbounded memory on a file the developer has not reviewed yet.
+  if (statSync(file).size > 1024 * 1024) {
+    throw new PolicyFileError(`${POLICY_FILE} is larger than 1 MiB; refusing to read a policy that size`)
+  }
   let raw: unknown
   try {
     raw = JSON.parse(readFileSync(file, 'utf-8'))
