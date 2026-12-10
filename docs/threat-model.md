@@ -20,7 +20,7 @@ An AI coding agent, or code the agent runs, that is prompt-injected, buggy or ma
 |--------|---------------------|------|
 | Read `~/.ssh`, `~/.aws`, `~/.bash_history` or another host home path | bubblewrap view and Landlock | `packages/vajra/test/view-invisible.test.mjs` (host sockets and denied names are absent), `packages/vajra/test/guard.test.mjs` (the home directory is closed) |
 | Read or write another project | bubblewrap view and Landlock | `packages/vajra/test/view-invisible.test.mjs` (a sibling project is `ENOENT`), `packages/vajra/test/guard.test.mjs` (a file outside the project cannot be read or written) |
-| Read another supported agent's login or history | per-agent profile and view | `packages/vajra/test/run-command.test.mjs` (only the chosen agent's state is in the view; the other three are `ENOENT`) |
+| Read another supported agent's login or history | per-agent profile and view | `packages/vajra/test/run-command.test.mjs` (only the chosen agent's state is in the view; the other two are `ENOENT`) |
 | Write, rename or delete a project path without the right | Landlock, with the view | `packages/vajra/test/write-matrix.test.mjs`, `packages/vajra/test/guard-project-policy.test.mjs`, `packages/vajra/test/refer.test.mjs` |
 | Write, move or delete the policy file | bubblewrap view and Landlock | `packages/vajra/test/guard-project-policy.test.mjs` (the policy file cannot be written), `packages/vajra/test/refer.test.mjs` (it cannot be moved, linked or replaced) |
 | List or open a path hidden with `read: false` | bubblewrap view rebuilds the folder | `packages/vajra/test/view-plan.test.mjs`, `packages/vajra/test/view-launch.test.mjs`, `packages/vajra/test/view-invisible.test.mjs` |

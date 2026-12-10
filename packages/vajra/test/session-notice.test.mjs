@@ -94,7 +94,7 @@ function launchers(t, realProgram, noticeInput = { writable: ['src'], hidden: []
 /** The notice an agent's launcher actually hands over, read back from what the fake agent received. */
 function deliveredNotice(t, agent, noticeInput) {
   const { run } = launchers(t, agent, noticeInput)
-  if (agent === 'claude' || agent === 'pi') {
+  if (agent === 'claude') {
     const out = run(agent).stdout
     const at = out.indexOf('ARG:VAJRA SANDBOX NOTICE')
     assert.ok(at >= 0, `${agent} received the notice`)
@@ -134,7 +134,7 @@ for (const agent of LAUNCHED_AGENTS) {
 
 test('the files are written read-only, with a launcher for each agent that was checked', (t) => {
   const { shims } = launchers(t)
-  assert.deepEqual(LAUNCHED_AGENTS.sort(), ['claude', 'codex', 'opencode', 'pi'])
+  assert.deepEqual(LAUNCHED_AGENTS.sort(), ['claude', 'codex', 'opencode'])
   assert.equal(statSync(join(shims, 'notice.md')).mode & 0o222, 0, 'the notice cannot be written')
   for (const name of LAUNCHED_AGENTS) assert.equal(statSync(join(shims, name)).mode & 0o111, 0o111, `${name} is executable`)
   assert.equal(SHIM_DIR, '/tmp/vajra-shims')
@@ -219,14 +219,6 @@ test('an agent behind a launcher can still be run, because its install directory
   const broken = run({ agent: 'all' })
   assert.doesNotMatch(broken.stdout, /REAL-CLAUDE-RAN/)
   assert.match(broken.stderr, /Permission denied/)
-})
-
-test('the pi launcher starts the real pi with the notice appended to its system prompt', (t) => {
-  const { run } = launchers(t, 'pi')
-  const out = run('pi', ['--continue']).stdout.split('\n')
-  assert.equal(out[0], 'ARG:--append-system-prompt')
-  assert.ok(out[1].startsWith('ARG:VAJRA SANDBOX NOTICE'))
-  assert.ok(out.includes('ARG:--continue'))
 })
 
 test('the codex launcher passes the notice as a config override, before the subcommand, as one TOML string', (t) => {

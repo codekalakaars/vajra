@@ -7,7 +7,7 @@ Vajra is a CLI that confines a shell so an AI coding agent running inside it can
 | You want to change | Look in |
 |--------------------|---------|
 | The `vajra` command and its options | `packages/vajra/src/cli/` |
-| What the guard allows, and how it launches the command | `packages/vajra/src/guard/` (`policy.ts`: the rules; `project-policy.ts`: the `.vajra.json` rights; `agents.ts`: the claude, opencode, codex and pi profiles) |
+| What the guard allows, and how it launches the command | `packages/vajra/src/guard/` (`policy.ts`: the rules; `project-policy.ts`: the `.vajra.json` rights; `agents.ts`: the claude, opencode and codex profiles) |
 | The `.vajra.json` format, and why some policies are refused | `docs/project-policy.md` (keep it in step with `project-policy.ts`) |
 | The threat model, the layer for each attack, and the test that proves it | `docs/threat-model.md` (keep every security claim backed by a test or by code) |
 | What exists in the shell (bubblewrap mounts built from `.vajra.json`) | `packages/vajra/src/view/` (`plan.ts`: the mounts; `launch.ts`: the bubblewrap command line) |

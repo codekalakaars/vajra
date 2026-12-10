@@ -7,7 +7,7 @@ This page lists the commands, options and exit codes of the `vajra` CLI. The pol
 | Command | What it does |
 |---------|--------------|
 | `vajra` | Open an interactive shell confined to the current project |
-| `vajra claude`, `vajra opencode`, `vajra codex`, `vajra pi` | Start that agent confined, with only its own state |
+| `vajra claude`, `vajra opencode`, `vajra codex` | Start that agent confined, with only its own state |
 | `vajra run -- <command> [args...]` | Run one command confined to the current project |
 | `vajra init` | Propose a project policy, and optionally write `.vajra.json` |
 | `vajra doctor` | Check whether this machine can run Vajra |
@@ -18,14 +18,14 @@ This page lists the commands, options and exit codes of the `vajra` CLI. The pol
 
 `vajra` starts `$SHELL` (or `/bin/sh`) inside the view. Its startup files are skipped because the home directory is closed, and the prompt is set to `vajra:\w\$ `.
 
-`vajra claude`, `vajra opencode`, `vajra codex` and `vajra pi` are shorthand for `vajra run --agent <name> -- <name> ...`. Everything after the agent name is passed to the agent unchanged, including its own options.
+`vajra claude`, `vajra opencode` and `vajra codex` are shorthand for `vajra run --agent <name> -- <name> ...`. Everything after the agent name is passed to the agent unchanged, including its own options.
 
 Agent state selection:
 
 - `--agent <name>` grants only that agent's state.
 - `--agent all` grants every agent's existing state. It prints the same cross-agent warning as the plain `vajra` shell and creates nothing.
 - `--agent none` grants no agent state.
-- Without `--agent`, a command whose basename is `claude`, `opencode`, `codex` or `pi` gets that agent's profile.
+- Without `--agent`, a command whose basename is `claude`, `opencode` or `codex` gets that agent's profile.
 - A command whose basename is a shell (`sh`, `bash`, `zsh`, `dash`, `fish`, `ksh`), or any other command, gets no agent state.
 
 The plain `vajra` shell is the exception: it is opened before an agent is chosen, so it grants every agent's existing state at once and prints the warning that one agent can read another's login. It creates nothing. The paths each profile grants are in [agents.md](agents.md).
@@ -41,7 +41,7 @@ The confined environment is built once in the outer Vajra process from the devel
 - Passthrough mode (the default, including when the `env` key is absent): if any variable still passed to the shell looks secret, one line such as `vajra: env: passing through 2 secret-looking variables: MY_TOKEN, NPM_TOKEN (values are not shown); see docs/project-policy.md to filter them`. Nothing is printed when none do. `deny` entries are removed in this mode too.
 - Filtered mode: `vajra: env: filtered; kept K of M variables`, where `M` is the developer's original variable count. If `allow` kept anything secret-looking, a second line follows: `vajra: env: secret-looking variables kept by allow: MY_TOKEN`.
 
-In filtered mode the chosen agent decides which agent variables are kept, exactly as it decides agent state: `vajra <agent>` and an inferred `vajra run -- <agent>` keep only that agent's variables, `--agent all` and the plain `vajra` shell keep the union of all four, and `--agent none` keeps none. Restricted-network proxy variables and the per-project cache variables keep the values Vajra computes in filtered mode.
+In filtered mode the chosen agent decides which agent variables are kept, exactly as it decides agent state: `vajra <agent>` and an inferred `vajra run -- <agent>` keep only that agent's variables, `--agent all` and the plain `vajra` shell keep the union of all three, and `--agent none` keeps none. Restricted-network proxy variables and the per-project cache variables keep the values Vajra computes in filtered mode.
 
 ## Kernel support
 
@@ -133,7 +133,6 @@ The control page is the only place that changes rules while Vajra runs. Edits ar
 | `claude` | `claude --continue` |
 | `opencode` | `opencode --continue` |
 | `codex` | `codex resume --last` |
-| `pi` | `pi --continue` |
 
 Only the agent name and that one option carry over; the flags it was first started with do not. An unknown command is restarted with the same command and arguments. Anything else that was running in the shell is stopped.
 

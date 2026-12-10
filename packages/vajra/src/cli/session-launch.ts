@@ -89,13 +89,13 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   // A direct command names the agent it will start, so its missing state directories can be
   // made here, in the outer process. Only a single resolved profile is created: `--agent all`
   // grants what already exists for every agent but chooses none of them, so the command does
-  // not get to create four logins just because it was started under Vajra.
+  // not get to create every agent's login just because it was started under Vajra.
   const chosen = direct ? resolveAgents(options.command ?? [], options.agent, false) : []
   const madeState = createAgentState(chosen.length === 1 ? chosen : [], rawShellEnv)
   // Which agent's own variables filtered mode keeps follows the same resolution as
   // agent state: a direct command (including `vajra run`'s inference of the agent)
   // keeps only its own, `--agent all` keeps the union, and a plain shell keeps the
-  // union because it grants all four agents' state before an agent is chosen.
+  // union because it grants every agent's state before an agent is chosen.
   const envAgentProfiles = direct ? chosen : [...AGENTS]
   const confinedEnv = buildConfinedEnv({
     policy: policy.env,

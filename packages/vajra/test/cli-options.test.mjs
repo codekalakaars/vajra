@@ -66,6 +66,15 @@ test('the top-level command uses the same 125 for an unknown option or command',
   assert.match(command.stderr, /Usage: vajra \[options\] \[command\]/)
 })
 
+test('vajra pi is an unknown command (125), like any other unknown word', t => {
+  const fx = fixture(t)
+  // pi support was removed (it was never installed or measured), so it is not a direct agent command.
+  const result = fx.run(['pi'])
+  assert.equal(result.status, 125, result.stderr)
+  assert.match(result.stderr, /vajra: unknown command 'pi'/)
+  assert.match(result.stderr, /Usage: vajra \[options\] \[command\]/)
+})
+
 test('help and version still exit 0 and print to stdout', t => {
   const fx = fixture(t)
   for (const args of [['--help'], ['run', '--help']]) {

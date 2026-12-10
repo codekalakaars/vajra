@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url'
 
 /**
  * A relative CLAUDE_CONFIG_DIR used to be taken as written, so it resolved against whatever
- * directory the agent started in. It must now be ignored like the XDG, CODEX_HOME and pi
+ * directory the agent started in. It must now be ignored like the XDG and CODEX_HOME
  * overrides: the default is granted, the default is created, and one line names the variable.
  */
 

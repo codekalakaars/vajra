@@ -8,7 +8,7 @@ The initial product is for **one person, one machine, and one project per Vajra 
 
 ## Target user and situation
 
-The target user is a developer running Claude Code, OpenCode, Codex, pi, or another supported coding agent locally. They want the agent to be useful on a real project without giving it unrestricted access to their home directory, credentials, or other projects.
+The target user is a developer running Claude Code, OpenCode, Codex, or another supported coding agent locally. They want the agent to be useful on a real project without giving it unrestricted access to their home directory, credentials, or other projects.
 
 Typical situations include:
 
@@ -28,7 +28,7 @@ Vajra must refuse to start if it cannot enforce a requested boundary. It must no
 
 The current CLI implements the core local confinement workflow:
 
-- **Commands.** `vajra` opens a shell confined to the current project; `vajra run -- <command>` runs one command; `vajra claude|opencode|codex|pi` starts one supported agent directly with only its own state; `vajra init` proposes a policy; `vajra doctor` checks the machine, and `--fix` offers the repairs. See [docs/cli.md](docs/cli.md).
+- **Commands.** `vajra` opens a shell confined to the current project; `vajra run -- <command>` runs one command; `vajra claude|opencode|codex` starts one supported agent directly with only its own state; `vajra init` proposes a policy; `vajra doctor` checks the machine, and `--fix` offers the repairs. See [docs/cli.md](docs/cli.md).
 - **Policy.** A project's `.vajra.json` defines project read, write, create and delete rights. Without a policy file, the project is read-only by default. Rules that the kernel cannot express exactly, or that would hide a name inside a writable folder, are refused at startup with a reason. See [docs/project-policy.md](docs/project-policy.md).
 - **Layers.** A bubblewrap filesystem view, Landlock file restrictions, and a seccomp syscall filter provide separate layers of enforcement. Startup fails when a required layer cannot be set up.
 - **Home directory.** Home-directory paths are denied by default, apart from read-only Git config, read-only toolchain directories such as `~/.rustup`, the agent state directories that let supported agents launch and keep their sessions, and a private per-project cache.

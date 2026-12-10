@@ -24,8 +24,8 @@ test('an agent is picked by the name the person typed, whatever directory it is 
 test('the plain shell gets every profile, but a shell started as a direct command gets none', () => {
   assert.deepEqual(resolveAgents(['sh'], undefined, false), [], 'vajra run -- sh is a plain command, not the chosen shell')
   assert.deepEqual(resolveAgents(['/usr/bin/zsh'], undefined, false), [], 'the basename is a shell, but nothing chose an agent')
-  assert.deepEqual(names(resolveAgents([], undefined, true)), ['claude', 'opencode', 'codex', 'pi'], 'the plain interactive shell')
-  assert.deepEqual(names(resolveAgents(['/bin/whatever'], undefined, true)), ['claude', 'opencode', 'codex', 'pi'], 'no command given: the interactive shell')
+  assert.deepEqual(names(resolveAgents([], undefined, true)), ['claude', 'opencode', 'codex'], 'the plain interactive shell')
+  assert.deepEqual(names(resolveAgents(['/bin/whatever'], undefined, true)), ['claude', 'opencode', 'codex'], 'no command given: the interactive shell')
 })
 
 test('an unknown program gets no profile', () => {
@@ -35,11 +35,11 @@ test('an unknown program gets no profile', () => {
 test('--agent names one profile, all turns every profile on, none turns them off, and a wrong name lists the choices', () => {
   assert.deepEqual(names(resolveAgents(['sh'], 'claude', false)), ['claude'])
   assert.deepEqual(names(resolveAgents([], 'codex', true)), ['codex'])
-  assert.deepEqual(names(resolveAgents(['sh'], 'all', false)), ['claude', 'opencode', 'codex', 'pi'])
-  assert.deepEqual(names(resolveAgents([], 'all', true)), ['claude', 'opencode', 'codex', 'pi'])
+  assert.deepEqual(names(resolveAgents(['sh'], 'all', false)), ['claude', 'opencode', 'codex'])
+  assert.deepEqual(names(resolveAgents([], 'all', true)), ['claude', 'opencode', 'codex'])
   assert.deepEqual(resolveAgents(['claude'], 'none', false), [])
   assert.deepEqual(resolveAgents([], 'none', true), [])
-  assert.throws(() => resolveAgents(['sh'], 'gemini', false), error => error instanceof UnknownAgentError && /claude, opencode, codex, pi, all or none/.test(error.message))
+  assert.throws(() => resolveAgents(['sh'], 'gemini', false), error => error instanceof UnknownAgentError && /claude, opencode, codex, all or none/.test(error.message))
 })
 
 test('claude: its config directory and file, and the cache it writes; nothing shared', () => {
@@ -85,8 +85,6 @@ test('every agent override is honoured when absolute and ignored with a one-line
     { agent: 'opencode', variable: 'XDG_CACHE_HOME', absolute: '/data/cache', absolutePath: '/data/cache/opencode', relative: 'relative/cache', defaultPath: '/home/ada/.cache/opencode', fallback: '~/.cache/opencode' },
     { agent: 'opencode', variable: 'XDG_CONFIG_HOME', absolute: '/data/config', absolutePath: '/data/config/opencode', relative: 'relative/config', defaultPath: '/home/ada/.config/opencode', fallback: '~/.config/opencode' },
     { agent: 'codex', variable: 'CODEX_HOME', absolute: '/data/codex', absolutePath: '/data/codex', relative: 'relative/codex', defaultPath: '/home/ada/.codex', fallback: '~/.codex' },
-    { agent: 'pi', variable: 'PI_CODING_AGENT_DIR', absolute: '/data/pi', absolutePath: '/data/pi', relative: 'relative/pi', defaultPath: '/home/ada/.pi/agent', fallback: '~/.pi/agent' },
-    { agent: 'pi', variable: 'PI_CODING_AGENT_SESSION_DIR', absolute: '/data/sessions', absolutePath: '/data/sessions', relative: 'relative/sessions', defaultPath: '/home/ada/.pi/agent', fallback: 'the default session directory' },
   ]
   for (const item of overrides) {
     const absolute = at(item.agent, { [item.variable]: item.absolute })
@@ -142,16 +140,10 @@ test('every profile of a shell is granted, and the summary warns that they can r
   assert.match(text, /agents\s+every known agent's own directories/)
 })
 
-test('pi: only its agent directory is writable, and its two override variables are followed', () => {
-  assert.deepEqual(at('pi').write, ['/home/ada/.pi/agent'])
-  assert.deepEqual(at('pi').read, [])
-  // PI_CODING_AGENT_DIR moves everything, so the home directory is then not granted. A relative value is ignored.
-  assert.deepEqual(at('pi', { PI_CODING_AGENT_DIR: '/data/pi' }).write, ['/data/pi'])
-  assert.deepEqual(at('pi', { PI_CODING_AGENT_DIR: 'relative' }).write, ['/home/ada/.pi/agent'])
-  assert.deepEqual(at('pi', { PI_CODING_AGENT_SESSION_DIR: '/data/sessions' }).write.sort(), ['/data/sessions', '/home/ada/.pi/agent'])
-  assert.ok(!at('pi').write.includes('/home/ada/.pi'), 'not the parent, which is not pi\'s alone')
-})
-
-test('pi is picked by name', () => {
-  assert.deepEqual(names(resolveAgents(['pi', '--continue'], undefined, false)), ['pi'])
+// pi was never installed or measured, so its profile was removed: it is neither picked by
+// name nor accepted as an explicit choice, and the error lists the agents that remain.
+test('pi is not a known agent: it is not picked by name, and --agent pi lists the valid names', () => {
+  assert.deepEqual(resolveAgents(['pi', '--continue'], undefined, false), [])
+  assert.deepEqual(names(resolveAgents(['sh'], 'all', false)), ['claude', 'opencode', 'codex'])
+  assert.throws(() => resolveAgents(['sh'], 'pi', false), error => error instanceof UnknownAgentError && /--agent pi: expected claude, opencode, codex, all or none/.test(error.message))
 })

@@ -27,7 +27,6 @@ The denial log is therefore a precise list of the hosts the agent asked for. A d
 | Claude Code | 2.1.341 | `api.anthropic.com` | `api.anthropic.com:443` | `api.anthropic.com:443` (`anthropic` preset) |
 | Codex CLI | 0.175.0 | `github.com`, `api.openai.com`, `api.github.com`, `chatgpt.com` | `api.openai.com:443` | `api.openai.com:443` (`openai` preset) |
 | OpenCode | 2.5.1 | `models.opencode.ai`, `opencode.ai` | `opencode.ai:443` | `models.opencode.ai:443`, `opencode.ai:443` (`opencode-go` preset) |
-| pi | not installed | — | — | — (not measured) |
 
 All three installed agents honoured `HTTPS_PROXY`; none ignored the proxy variables. None of the hosts below is a *wrong* preset entry: each preset names the host(s) the agent actually contacted. The `opencode-go` preset now includes both hosts measured for OpenCode — the model-API host `opencode.ai` and the catalog host `models.opencode.ai` — so the earlier omission is resolved; that omission did not stop the model request, but it printed a denial line at startup (see OpenCode).
 
@@ -84,10 +83,6 @@ Second pass: with both hosts allowed, the run finished quickly (exit 1) with `Fr
 **Inferred, not observed here:** the binary's catalog URL is `https://models.opencode.ai/experimental/v2.0/api.json`; `opencode.ai` serves the console, OAuth metadata and the Go/free API. Other provider hosts (`api.anthropic.com`, `api.openai.com`, `api.x.ai`, `generativelanguage.googleapis.com`, and others) are present in the binary but are only used when the developer configures that provider. `models.dev` appears as a fallback catalog name, but the observed fetch went to `models.opencode.ai`. A login-only host such as `opencode.ai/oauth/...` uses the same `opencode.ai` host; no separate auth host was contacted.
 
 **Recommendation:** `models.opencode.ai:443` and `opencode.ai:443`, exactly the `opencode-go` preset. The catalog host is safe to omit for a model request, but the denial line will appear at startup in every session and the catalog will not refresh; the preset includes it so a session using the preset has neither. If the developer writes their own `allow` list with only `opencode.ai:443`, add `models.opencode.ai:443` if they want an up-to-date catalog without the noise. If the developer selects a provider other than OpenCode Go, add that provider's API host as the agent reports it.
-
-## pi
-
-`pi` was not installed on the measurement machine (`command -v pi` returned nothing), so there is no measurement. The `pi` profile and its state paths exist in [agents.md](agents.md); follow the procedure below on a machine with `pi` installed before creating or changing any `pi` preset.
 
 ## What this does not prove
 

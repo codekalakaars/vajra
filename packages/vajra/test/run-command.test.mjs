@@ -10,7 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 /**
  * `vajra run` and `vajra claude` start one command directly under the same three layers as the
  * shell, but grant only that agent's own state. These tests use fake agents in a temporary bin
- * directory and a throwaway HOME with all four agents' state, so a leak into another agent's
+ * directory and a throwaway HOME with every agent's state, so a leak into another agent's
  * login is a real kernel result, not a policy summary.
  */
 
@@ -20,12 +20,11 @@ const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launc
 const view = probeBubblewrap()
 const skip = view.works ? false : `bubblewrap cannot build the view here: ${view.detail}`
 
-const AGENTS = ['claude', 'opencode', 'codex', 'pi']
+const AGENTS = ['claude', 'opencode', 'codex']
 const OWN_DIR = {
   claude: '.claude',
   opencode: '.local/share/opencode',
   codex: '.codex',
-  pi: '.pi/agent',
 }
 
 const probeSnippet = () => AGENTS.map(name => `if stat "$HOME/${OWN_DIR[name]}" >/dev/null 2>&1; then echo "PRESENT ${name}"; else echo "ENOENT ${name}"; fi`).join('\n')
@@ -94,7 +93,7 @@ function makeFixture(t, { policy = { version: 1, paths: { 'out/': { write: true 
 
 function assertNoAgentState(output) {
   for (const name of AGENTS) assert.match(output, new RegExp(`ENOENT ${name}`), `${name}'s state must not exist:\n${output}`)
-  assert.doesNotMatch(output, /PRESENT (claude|opencode|codex|pi)/)
+  assert.doesNotMatch(output, /PRESENT (claude|opencode|codex)/)
 }
 
 /** The profile's own state directories, relative to HOME: exactly what a direct run may create. */
@@ -102,7 +101,6 @@ const STATE_DIRS = {
   claude: ['.claude', '.cache/claude-cli-nodejs'],
   opencode: ['.local/share/opencode', '.local/state/opencode', '.cache/opencode'],
   codex: ['.codex'],
-  pi: ['.pi/agent'],
 }
 
 /** No agent state directory (and no `.claude.json`) was made. The project cache below `.cache` is separate. */
@@ -161,7 +159,7 @@ async function waitFor(predicate, ms = 10_000) {
   return predicate()
 }
 
-test('vajra run --agent claude: only claude state is in the view, and the other three are ENOENT', { skip }, t => {
+test('vajra run --agent claude: only claude state is in the view, and the other two are ENOENT', { skip }, t => {
   const fx = makeFixture(t)
   const script = [
     'cat "$HOME/.claude/marker"',
@@ -175,8 +173,8 @@ test('vajra run --agent claude: only claude state is in the view, and the other 
   assert.match(result.stdout, /own-wrote/)
   assert.match(result.stdout, /host-key-hidden/)
   assert.match(result.stdout, /PRESENT claude/)
-  for (const other of ['opencode', 'codex', 'pi']) assert.match(result.stdout, new RegExp(`ENOENT ${other}`))
-  assert.doesNotMatch(result.stdout, /PRESENT (opencode|codex|pi)/)
+  for (const other of ['opencode', 'codex']) assert.match(result.stdout, new RegExp(`ENOENT ${other}`))
+  assert.doesNotMatch(result.stdout, /PRESENT (opencode|codex)/)
   assert.match(result.stderr, /agent state granted: claude/)
   assert.equal(readFileSync(join(fx.home, '.claude', 'written'), 'utf-8'), 'wrote\n', 'the write reached the real directory')
 })
@@ -195,7 +193,7 @@ test('vajra <agent> sugar grants only that agent state, for every known agent', 
   }
 })
 
-test('--agent none and an unknown command see none of the four agents', { skip }, t => {
+test('--agent none and an unknown command see none of the agents', { skip }, t => {
   const fx = makeFixture(t)
   const none = fx.run(['run', '--no-browser', '--agent', 'none', '--', 'sh', '-c', probeSnippet()])
   assert.equal(none.status, 0, none.stderr)
@@ -238,10 +236,10 @@ test('vajra run --agent creates the named agent state, and an inferred known com
   assert.match(byFlag.stderr, /vajra: created codex state directory ~\/\.codex/)
 
   const inferred = makeFixture(t, { state: false })
-  const byName = inferred.run(['run', '--no-browser', '--', 'pi'])
+  const byName = inferred.run(['run', '--no-browser', '--', 'claude'])
   assert.equal(byName.status, 0, byName.stderr)
-  assert.equal(statSync(join(inferred.home, '.pi', 'agent')).mode & 0o777, 0o700)
-  assert.match(byName.stderr, /vajra: created pi state directory ~\/\.pi\/agent/)
+  assert.equal(statSync(join(inferred.home, '.claude')).mode & 0o777, 0o700)
+  assert.match(byName.stderr, /vajra: created claude state director.*~\/\.claude/)
 })
 
 test('a symlinked state parent is refused, with nothing created', { skip }, t => {
@@ -334,6 +332,7 @@ test('--agent all grants every existing agent state, warns, and creates nothing'
   const fx = makeFixture(t)
   const result = fx.run(['run', '--no-browser', '--agent', 'all', '--', 'sh', '-c', probeSnippet()])
   assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(AGENTS, ['claude', 'opencode', 'codex'], '--agent all is exactly these three agents')
   for (const name of AGENTS) assert.match(result.stdout, new RegExp(`PRESENT ${name}`))
   assert.match(result.stderr, /agent state granted: .*\(all known agents\)/)
   assert.match(result.stderr, /one agent can read another agent's login/)
@@ -394,12 +393,27 @@ test('not found is 127, an unusable executable is 126, and a refusal is 125', { 
 
   const badAgent = fx.run(['run', '--no-browser', '--agent', 'gemini', '--', 'sh', '-c', 'true'])
   assert.equal(badAgent.status, 125, badAgent.stderr)
-  assert.match(badAgent.stderr, /--agent gemini: expected claude, opencode, codex, pi, all or none/)
+  assert.match(badAgent.stderr, /--agent gemini: expected claude, opencode, codex, all or none/)
 
   writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'a.txt': { delete: true } } }))
   const badPolicy = fx.run(['run', '--no-browser', '--agent', 'none', '--', 'sh', '-c', 'true'])
   assert.equal(badPolicy.status, 125, badPolicy.stderr)
   assert.match(badPolicy.stderr, /vajra:/)
+})
+
+test('vajra pi is an unknown command and --agent pi is refused, both 125', { skip }, t => {
+  const fx = makeFixture(t)
+  // pi support was removed (it was never installed or measured), so `vajra pi` is an
+  // unknown word like any other, not a direct agent command.
+  const direct = fx.run(['--no-browser', 'pi'])
+  assert.equal(direct.status, 125, direct.stderr)
+  assert.match(direct.stderr, /vajra: unknown command 'pi'/)
+  assert.match(direct.stderr, /Usage: vajra \[options\] \[command\]/)
+  assert.doesNotMatch(direct.stderr, /agent state granted/)
+
+  const badAgent = fx.run(['run', '--no-browser', '--agent', 'pi', '--', 'sh', '-c', 'true'])
+  assert.equal(badAgent.status, 125, badAgent.stderr)
+  assert.match(badAgent.stderr, /--agent pi: expected claude, opencode, codex, all or none/)
 })
 
 test('a directly started known agent is stopped, restarted and resumed after Apply', { skip }, async t => {

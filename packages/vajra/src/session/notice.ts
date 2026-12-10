@@ -128,8 +128,6 @@ exec "$real" "$@"\n`,
 // Codex takes a config override on the command line, and `developer_instructions` is placed in the prompt the model sees
 // (checked with `codex debug prompt-input`). The value is a TOML string, written when the notice is, so the launcher only reads it.
 LAUNCHERS.codex = `${HEADER}${finder('codex')}exec "$real" -c "developer_instructions=$(cat "$here/codex-instructions")" "$@"\n`
-// pi appends text to its system prompt, as Claude Code does (`pi --help`).
-LAUNCHERS.pi = `${HEADER}${finder('pi')}exec "$real" --append-system-prompt "$(cat "$here/notice.md")" "$@"\n`
 
 export const LAUNCHED_AGENTS = Object.keys(LAUNCHERS)
 

@@ -89,7 +89,7 @@ Examples:
   vajra run --no-browser --agent none -- sh -c 'ls'
 
 A named --agent grants only that agent's own directories. The other agents' state directories
-do not exist in the view at all. Without --agent, a command named claude, opencode, codex or pi
+do not exist in the view at all. Without --agent, a command named claude, opencode or codex
 is recognised by name; anything else, including a shell, gets no agent state. --agent all grants
 every agent's existing state to the command, prints the same cross-agent warning as the plain
 shell, and creates nothing.

@@ -33,7 +33,7 @@ export interface AgentProfile {
   note?: string
 }
 
-export type AgentName = 'claude' | 'opencode' | 'codex' | 'pi'
+export type AgentName = 'claude' | 'opencode' | 'codex'
 
 export interface AgentEnv {
   home: string
@@ -82,8 +82,6 @@ export function relativeOverrideNotes(env: Readonly<Record<string, string | unde
   note('opencode', 'XDG_CACHE_HOME', '~/.cache/opencode')
   note('opencode', 'XDG_CONFIG_HOME', '~/.config/opencode')
   note('codex', 'CODEX_HOME', '~/.codex')
-  note('pi', 'PI_CODING_AGENT_DIR', '~/.pi/agent')
-  note('pi', 'PI_CODING_AGENT_SESSION_DIR', 'the default session directory')
   return notes
 }
 
@@ -125,18 +123,6 @@ export const AGENTS: readonly AgentProfile[] = [
     env: ['OPENAI_*', 'CODEX_*'],
     note: 'it also applies a sandbox of its own, which stacks inside this one',
   },
-  {
-    name: 'pi',
-    commands: ['pi'],
-    // Run with an empty home: pi writes only under its agent directory (sessions, auth.json, models-store.json).
-    // PI_CODING_AGENT_DIR moves all of it, and PI_CODING_AGENT_SESSION_DIR moves just the sessions.
-    write: e => {
-      const session = overridden(e, 'PI_CODING_AGENT_SESSION_DIR')
-      return [overridden(e, 'PI_CODING_AGENT_DIR') ?? join(e.home, '.pi', 'agent'), ...(session ? [session] : [])]
-    },
-    read: () => [],
-    env: ['PI_*'],
-  },
 ]
 
 export class UnknownAgentError extends Error {}
@@ -149,7 +135,7 @@ export class UnknownAgentError extends Error {}
  * from inside it after the sandbox is applied and cannot be given more rights then. A direct
  * command (`vajra run`) gets only the profile named by its own basename; a shell or any other
  * program gets none. A shell command is a plain command there: starting `sh -c 'make test'`
- * must not hand it every agent's login or create all four state directories.
+ * must not hand it every agent's login or create every agent's state directories.
  */
 export function resolveAgents(command: readonly string[], choice: string | undefined, interactive: boolean): AgentProfile[] {
   if (choice === 'none') return []

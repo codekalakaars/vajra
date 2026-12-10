@@ -164,7 +164,6 @@ test('agent profiles declare their own env variables', () => {
     claude: ['ANTHROPIC_*', 'CLAUDE_*'],
     opencode: ['OPENCODE_*', 'XDG_*'],
     codex: ['OPENAI_*', 'CODEX_*'],
-    pi: ['PI_*'],
   })
 })
 
@@ -423,7 +422,7 @@ test('full stack: filtered keeps only the chosen agent variables', { skip }, (t)
   assert.equal(names.has('ANTHROPIC_API_KEY'), false)
   assert.equal(names.has('OPENAI_API_KEY'), false)
 
-  // A plain shell keeps the union, like it grants all four agents' state.
+  // A plain shell keeps the union, like it grants every agent's state.
   result = run({})
   names = envNames(result.stdout)
   assert.equal(names.get('ANTHROPIC_API_KEY'), 'anthropic-value')

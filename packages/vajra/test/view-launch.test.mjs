@@ -137,17 +137,17 @@ test('vajra: every agent can write its own state directory, and no other place i
   const project = join(root, 'project')
   const home = join(root, 'home')
   mkdirSync(project)
-  for (const dir of ['.local/share/opencode', '.pi/agent', '.codex', '.claude']) mkdirSync(join(home, dir), { recursive: true })
+  for (const dir of ['.local/share/opencode', '.codex', '.claude']) mkdirSync(join(home, dir), { recursive: true })
   mkdirSync(join(home, '.ssh'), { recursive: true })
   writeFileSync(join(home, '.ssh/id'), 'key\n')
 
   const script = [
     'echo log > ~/.local/share/opencode/opencode.log && echo wrote-state',
-    'echo k > ~/.pi/agent/auth.json && echo pi-wrote',
+    'echo k > ~/.codex/auth.json && echo codex-wrote',
     'echo k > ~/.claude/state && echo claude-wrote',
     // Codex makes symlinks to itself in its own tmp directory every time it starts.
     'mkdir -p ~/.codex/tmp/arg0 && ln -s /bin/true ~/.codex/tmp/arg0/apply_patch && echo codex-linked',
-    'ln -s /bin/true ~/.pi/escape 2>/dev/null && echo pi-escaped || echo pi-parent-closed',
+    'ln -s /bin/true ~/.local/share/escape 2>/dev/null && echo opencode-escaped || echo opencode-parent-closed',
     'echo x > ~/.local/share/other 2>/dev/null || echo blocked-other',
     'cat ~/.ssh/id 2>/dev/null || echo blocked-ssh',
     'exit',
@@ -155,7 +155,7 @@ test('vajra: every agent can write its own state directory, and no other place i
   const result = spawnSync('node', [join(dist, 'cli', 'index.js'), '--no-browser'], { cwd: project, input: script, encoding: 'utf-8', env: { ...process.env, HOME: home, SHELL: '/bin/bash', XDG_DATA_HOME: '', XDG_STATE_HOME: '', XDG_CACHE_HOME: '' } })
 
   assert.match(result.stdout, /wrote-state/)
-  for (const line of [/pi-wrote/, /claude-wrote/, /codex-linked/, /pi-parent-closed/]) assert.match(result.stdout, line)
+  for (const line of [/codex-wrote/, /claude-wrote/, /codex-linked/, /opencode-parent-closed/]) assert.match(result.stdout, line)
   assert.match(result.stdout, /blocked-other/)
   assert.match(result.stdout, /blocked-ssh/)
   assert.equal(spawnSync('cat', [join(home, '.local/share/opencode/opencode.log')], { encoding: 'utf-8' }).stdout, 'log\n', 'the write reached the real directory')

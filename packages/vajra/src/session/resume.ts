@@ -20,7 +20,6 @@ const RESUME: Record<AgentName, string[]> = {
   claude: ['claude', '--continue'],
   opencode: ['opencode', '--continue'],
   codex: ['codex', 'resume', '--last'],
-  pi: ['pi', '--continue'],
 }
 
 export function resumeCommand(agent: AgentName): string[] {

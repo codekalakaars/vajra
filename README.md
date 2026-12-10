@@ -40,7 +40,7 @@ That builds the native addon and every package, then installs a launcher at `~/.
 ```bash
 cd ~/my-project
 vajra init                  # inspect the proposal; answer y to write .vajra.json
-vajra claude                # or: vajra opencode, vajra codex, vajra pi
+vajra claude                # or: vajra opencode, vajra codex
 ```
 
 For a shell instead of one agent:
@@ -52,11 +52,11 @@ vajra run -- make test      # one command, confined
 
 `vajra init` looks at the folders and manifests in the project, prints the proposed rights and risks, and writes `.vajra.json` only after you agree. `--print` shows the proposal without writing; `--yes` writes without asking (required when there is no terminal); `--force` replaces an existing policy; `--create-output-dirs` creates common missing build folders for the detected ecosystem; `--git commit` enables the opt-in Git commit mode.
 
-`vajra claude`, `vajra opencode`, `vajra codex` and `vajra pi` are shorthand for `vajra run --agent <name> -- <name> ...`. Vajra's own flags go before the agent name (`vajra --no-browser claude`); everything after the name belongs to the agent and passes through unchanged.
+`vajra claude`, `vajra opencode` and `vajra codex` are shorthand for `vajra run --agent <name> -- <name> ...`. Vajra's own flags go before the agent name (`vajra --no-browser claude`); everything after the name belongs to the agent and passes through unchanged.
 
 The full command reference, including `vajra run`, exit codes and restart behaviour, is in [docs/cli.md](docs/cli.md).
 
-`vajra run` infers an agent only from a known agent's basename (`claude`, `opencode`, `codex`, `pi`); a shell or any other command gets no agent state. `vajra run --agent all -- ...` grants every agent's existing state to a directly started command, prints the cross-agent warning, and creates nothing.
+`vajra run` infers an agent only from a known agent's basename (`claude`, `opencode`, `codex`); a shell or any other command gets no agent state. `vajra run --agent all -- ...` grants every agent's existing state to a directly started command, prints the cross-agent warning, and creates nothing.
 
 ## Exit codes
 
@@ -197,7 +197,7 @@ A cache is deliberately not shared between projects. A tool that ignores its var
 
 ## Known gaps
 
-- **The plain `vajra` shell grants every supported agent's existing state at once**, so one agent can read another agent's login. `vajra run --agent all -- ...` does the same for a directly started command. Use `vajra claude`, `vajra opencode`, `vajra codex` or `vajra pi`, or `--agent none` when the command will not start another agent. A `vajra run` command that is not itself one of those agents gets no agent state.
+- **The plain `vajra` shell grants every supported agent's existing state at once**, so one agent can read another agent's login. `vajra run --agent all -- ...` does the same for a directly started command. Use `vajra claude`, `vajra opencode` or `vajra codex`, or `--agent none` when the command will not start another agent. A `vajra run` command that is not itself one of those agents gets no agent state.
 - **The environment is passed through unchanged by default**, including any tokens exported in your shell, with a warning naming secret-looking variables. The opt-in filtered `env` mode drops everything except the base set, the chosen agent's own variables, `allow` matches and Vajra's own variables; see [docs/project-policy.md](docs/project-policy.md).
 - **Open mode is the default and shares the host network.** A confined agent can send the project, or anything it can read, to any reachable host. Restricted mode closes the direct route, but every allowed TLS host remains an outbound data channel, and the proxy cannot judge whether a request is appropriate.
 - **Open mode does not isolate abstract Unix sockets.** A host service listening on one can be reachable. Restricted mode isolates them, but a pathname socket inside a granted directory (the project, `TMPDIR`, or agent state) remains reachable in either mode. Keep sockets with authority over the host out of granted directories.
