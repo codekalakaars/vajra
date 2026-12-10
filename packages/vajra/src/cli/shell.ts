@@ -5,12 +5,12 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { currentCapabilities, judgeEnforcement } from '../guard/enforcement.js'
 import type { NetworkPolicy } from '../guard/network-policy.js'
 import { NetworkSessionManager } from '../network/session.js'
-import { loadPanelPolicy, policyText } from '../panel/rights.js'
+import { policyText } from '../panel/rights.js'
 import { startPanel } from '../panel/server.js'
 import { agentOf, findAgent, findCommand, findShellInnerPid, resumeCommand, type RunningAgent } from '../session/resume.js'
 import { auditGitState, formatGitAudit } from '../session/git-audit.js'
 import { probeBubblewrap, requireNetworkNamespace } from '../view/launch.js'
-import { prepareLaunch } from './session-launch.js'
+import { loadLaunchPolicy, prepareLaunch } from './session-launch.js'
 import { homeProjectWarning, resolveProject } from './project-root.js'
 
 /** The caller-facing choices shared by `vajra`, `vajra run` and `vajra <agent>`. */
@@ -106,10 +106,14 @@ function resetTerminal(): void {
 
 function startSession(projectRoot: string, bwrap: string, request: SessionRequest, network: NetworkSessionManager, options: SessionRunOptions & { headless: boolean; workingDir: string }): Promise<Session> {
   const applied = policyText(projectRoot)
-  // The network mode this session is started from: the file's when there is
-  // one, else the running in-memory preset, exactly as prepareLaunch below
-  // resolves it, so the panel's applied list names the real session.
-  const policy = loadPanelPolicy(projectRoot, options.preset)
+  // The network mode this session is started from, resolved exactly as
+  // prepareLaunch resolves it — project file, preset, and the user config's
+  // floor included — so the egress session and the panel's applied list
+  // always name the session that actually runs.
+  const policy = loadLaunchPolicy(projectRoot, {
+    ...(options.preset !== undefined ? { preset: options.preset } : {}),
+    ...(request.kind === 'command' ? { command: request.command, ...(request.agent !== undefined ? { agent: request.agent } : {}) } : {}),
+  }).policy
   return (async (): Promise<Session> => {
     try {
       // Fail closed before anything starts: a restricted policy without a working

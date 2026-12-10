@@ -8,6 +8,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readFileSync } from 'node:fs'
 import { AGENTS, type AgentName } from '../guard/agents.js'
+import { configCommand } from './config.js'
 import { doctorCommand } from './doctor.js'
 import { initCommand } from './init.js'
 import { runCommand, runProtectedShell } from './shell.js'
@@ -111,6 +112,7 @@ program
 addSessionOptions(program)
 
 program.addCommand(strict(doctorCommand()))
+program.addCommand(strict(configCommand()))
 program.addCommand(strict(initCommand()))
 program.addCommand(strict(wrappersCommand()))
 

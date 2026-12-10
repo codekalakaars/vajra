@@ -1,0 +1,117 @@
+# Your configuration for each agent: `config.json`
+
+A project's `.vajra.json` decides what a confined command may do **inside that project**. It says nothing about which agent you prefer, how much network that agent gets, or which of your environment variables it may keep — and it should not: a project file travels with the code, and code you cloned did not write your preferences.
+
+So Vajra also reads **one file of your own**, outside every project:
+
+```
+$XDG_CONFIG_HOME/vajra/config.json   when XDG_CONFIG_HOME is an absolute path
+~/.config/vajra/config.json          otherwise
+```
+
+Only the outer `vajra` process reads it. Vajra never writes it except through `vajra config set/unset` (below), and the confined shell cannot see it: it sits under a home directory the view does not contain, no grant may name it, and a test proves it is absent inside.
+
+A missing file is not an error. It means no user configuration, and every launch behaves exactly as it did before this file existed.
+
+## The shape
+
+```json
+{
+  "version": 1,
+  "default": { "preset": "review" },
+  "agents": {
+    "claude": {
+      "preset": "review",
+      "network": { "mode": "restricted", "presets": ["anthropic"] },
+      "env": { "mode": "filtered", "allow": ["MY_PROJECT_TOKEN"] }
+    },
+    "opencode": {
+      "network": { "mode": "restricted", "allow": ["registry.npmjs.org:443"] }
+    },
+    "antigravity": {
+      "env": { "mode": "filtered", "allow": ["AGY_CUSTOM_VAR"] }
+    },
+    "codex": { "git": "commit" }
+  }
+}
+```
+
+Each section (`default`, and one per agent) may contain the same keys a `.vajra.json` has for these settings, with the same shapes and the same refusals:
+
+- `preset` — `"balanced"` or `"review"`. Used only when the project has no `.vajra.json`.
+- `network` — the `.vajra.json` `network` key: `mode` (`open`/`restricted`), `presets`, `allow`, validated exactly the same way (see [project-policy.md](project-policy.md#the-network-key-enforced-when-restricted)).
+- `env` — the `.vajra.json` `env` key: `mode` (`passthrough`/`filtered`), `allow`, `deny`, validated exactly the same way.
+- `grants` — `{ "read": [absolute paths], "write": [absolute paths] }`: extra paths **outside the project** this agent may use. See [Grants](#grants-outside-the-project) below.
+- `git` — `"commit"` to opt in, or `"read-only"`. The same refusals as a project file setting it: a real `.git` directory inside the project is required, and linked worktrees are refused.
+
+`agy` and `antigravity` name the same agent; write one of them, not both — having both sections is refused. `default` applies to every launch; an agent's own section overrides it field by field (`network.presets` and `allow` lists, `env.allow`/`deny` lists and `grants` are unioned across the two).
+
+Unknown keys, unknown agents, wrong types, an unreadable file, or a file or directory writable by group or other are refused at startup with exit 125 and a message naming the file, the key and the reason — exactly like a bad `.vajra.json`. A file anyone can write could change your protections, which is why its permissions are checked too. `vajra config validate` runs the same checks without starting anything.
+
+This applies to every way an agent is started: `vajra <agent>`, `vajra run --agent <agent>`, a command recognised by its basename (`vajra run -- agy`), and the T3 wrappers (`vajra run --headless --no-notice --agent <agent> -- <binary>`). A plain shell or `--agent all` has no single agent, so only the `default` section applies there; `--agent none` likewise.
+
+## Precedence, and the floor
+
+Per setting, the order is:
+
+1. the project's own `.vajra.json`,
+2. `agents.<name>` in your file,
+3. `default` in your file,
+4. the built-in balanced default.
+
+(An explicit `--preset` on the command line is your choice for that one run, so it sits above the user file — and below a project file, as before.)
+
+Two keys are the exception, and the exception is the point of the file. For **`network` and `env`, your configuration is a floor**: a project's `.vajra.json` may make them stricter, but may not loosen them below what your configuration sets for that agent. The loosening parts are dropped, and one line on stderr says so:
+
+```
+vajra: ignored .vajra.json network: it is looser than your configuration for claude
+vajra: ignored .vajra.json env: it is looser than your configuration for claude
+```
+
+The reason is simple: a cloned repository ships its `.vajra.json`. If that file could switch your agent to open networking or passthrough environment, cloning a project would quietly turn off the protections you configured for that agent. Rights *inside* the project are the project's to state; the floor below your settings is yours.
+
+"Looser" is defined conservatively, per key:
+
+- **Network mode:** `open` is looser than `restricted`. A project that omits `network`, or sets it open, under your restricted setting is loosened by the floor and your setting runs instead.
+- **Network hosts:** under a restricted project, a host in the project's effective list (presets expanded) that is not in yours is looser, and only those hosts are dropped — the intersection of the two lists runs. A project restricted to a subset of your hosts is stricter and honoured as written. A restricted project under your `open` is stricter and honoured whole.
+- **Env mode:** `passthrough` is looser than `filtered`. A project that omits `env`, or sets passthrough, under your filtered setting is loosened by the floor.
+- **Env allow:** in filtered mode, an `allow` pattern the project lists that your allow list does not cover is looser and is dropped. A name is covered by itself or by a wildcard whose prefix it starts with; a wildcard (`FOO_*`) is covered only by a wildcard with a prefix of its own prefix. A project filtering to fewer variables than you allow is stricter and honoured.
+- **Env deny:** a `deny` pattern you set always survives, whatever the project says; the effective deny list is the union. A project dropping your deny is loosening, and the dropped protection is restored.
+
+With no user file there is no floor and nothing changes. The same rules apply when the project has no `.vajra.json` at all: your `network`/`env` simply take their place above the built-in preset (your `env` replaces the balanced preset's filtered env if you set passthrough, for example).
+
+When a user file contributed to a session, the startup status line names it:
+
+```
+vajra: /home/you/code/app: balanced (not saved; …); writable none (read-only); create in .; 0 hidden; env: filtered; network: restricted: no hosts allowed; config: claude
+```
+
+`config: claude` means Claude's section contributed; `config: default` means only the `default` section did.
+
+## Grants outside the project
+
+`grants` are the only way the user file widens file access beyond the project and the agent profiles. A read grant names a path the agent may read but not change; a write grant names one it may also change. They go through exactly the same machinery as profile paths and `--allow-*` grants — the bubblewrap view binds them and Landlock grants them — so a granted path is visible and usable, and an ungranted neighbour is not.
+
+They are deliberately hard to aim at anything sensitive. Each path must be absolute, contain no `..`, exist already (Vajra creates nothing for a grant), and is stored and enforced after resolving symlinks. Refused, with the reason: `/`, the home directory itself, a parent of the home directory, a system directory (`/usr`, `/etc`, …), a path inside or overlapping the project (rights inside the project are `.vajra.json`'s alone, and a grant there would override it because Landlock adds rights up), a path inside **another** agent's state directory (one agent's session must not reach another's login), a write grant over a directory the agent's profile deliberately keeps read-only (such as OpenCode's config directory), the configuration directory itself, and Vajra's per-project caches. A grant into the agent's *own* state directory is allowed but redundant: the profile already grants it.
+
+## `vajra config`
+
+```
+vajra config path                          print the file's path
+vajra config show [--agent <name>]         effective settings + where each came from
+vajra config validate                      check it the way startup would (exit 0/125)
+vajra config set <agent|default> <key> <value>
+vajra config unset <agent|default> <key> [value]
+```
+
+`show` prints the merged settings for one agent (or the `default` section with no `--agent`), one line per setting with its source — `agents.claude`, `default`, or `built-in`. With no file it prints the built-in defaults. It never prints an environment variable's **value**; it reads no environment at all, only names you wrote in `allow`/`deny`.
+
+`set` accepts a small whitelist: `preset`, `network.mode`, `network.preset` (adds), `network.allow` (adds), `env.mode`, `env.allow` (adds), `env.deny` (adds), `grants.read` (adds), `grants.write` (adds). Adding a network preset or host implies `network.mode: restricted` when no mode is set yet, and adding an `env.allow` implies `env.mode: filtered` when no mode is set yet; adding under an explicit opposite mode is refused by the same validation a session uses. Every write is validated with the startup loader **before** anything is replaced, written atomically (a temp file in the same directory, renamed over the target) with the file at mode `0600` in a `0700` directory Vajra creates, refuses to follow a symbolic link at the config path, and keeps unrelated content. An edit whose result startup would refuse leaves the old file byte-for-byte untouched.
+
+`unset` removes a key, or one entry of a list when a value is given (`vajra config unset claude network.allow registry.npmjs.org:443`). `git` can be unset but not set — commit mode is a hand-written opt-in, on purpose.
+
+`vajra doctor` prints one `Config` row: the path and `valid`, `not present`, or the refusal reason startup would give.
+
+## Security reasoning, in one paragraph
+
+The user file is the developer's standing instructions to their own tool, read only by the trusted outer process. The project file is data that arrives with a clone. Keeping the second from loosening the first — for the two settings that decide what leaves the machine and what secrets enter the shell — is what makes per-agent configuration safe to rely on: an agent's network and environment are the developer's choice in every project, while each project still controls the rights to its own files. Grants widen access only where the developer named an exact, existing, resolved path outside the project, never over the project, another agent's state, a deliberately read-only profile directory, or the file itself. Everything is validated before anything starts, and a refusal is a refusal (exit 125), never a quieter fallback.

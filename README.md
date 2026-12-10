@@ -190,6 +190,54 @@ To filter them in a project with its own file, set the top-level `env` key:
 
 In filtered mode only a base set (such as `PATH`, `HOME`, `TERM` and every `LC_*`), the chosen agent's own variables (for example `ANTHROPIC_*` for Claude), names matching `allow`, and variables Vajra itself sets for the session are kept. `deny` removes matching variables in either mode and wins over `allow`, the base set and agent variables; it can never remove Vajra's own variables, which keep exactly the values Vajra computes. Vajra prints `vajra: env: filtered; kept K of M variables`, plus a second line naming any secret-looking variables kept only because `allow` named them. The full key, every refusal and the secret-looking rule are in [docs/project-policy.md](docs/project-policy.md).
 
+## Configure each agent separately
+
+Your preferences per agent live in one file of your own, outside every project: `$XDG_CONFIG_HOME/vajra/config.json` (else `~/.config/vajra/config.json`). Claude can run restricted with a review preset while OpenCode runs balanced with its own extra hosts, and `agy` keeps its own environment rules — in every project, on every launch path (`vajra claude`, `vajra run --agent …`, the T3 wrappers included). A project's `.vajra.json` still decides rights inside that project, and it can make `network`/`env` stricter than your settings, but never looser: a cloned repo cannot switch your protections off. See [docs/user-config.md](docs/user-config.md) for the floor's exact rules, grants, and refusals.
+
+Claude restricted, with the review preset and Anthropic's host; OpenCode balanced, with the npm registry added:
+
+```json
+{
+  "version": 1,
+  "agents": {
+    "claude": {
+      "preset": "review",
+      "network": { "mode": "restricted", "presets": ["anthropic"] }
+    },
+    "opencode": {
+      "preset": "balanced",
+      "network": { "mode": "restricted", "allow": ["registry.npmjs.org:443"] }
+    }
+  }
+}
+```
+
+Or with the command that writes the same file, one key at a time:
+
+```bash
+vajra config set claude network.mode restricted
+vajra config set claude network.preset anthropic
+vajra config set claude preset review
+vajra config set opencode network.mode restricted
+vajra config set opencode network.allow registry.npmjs.org:443
+vajra config show --agent claude    # effective settings, each with its source
+```
+
+Antigravity with its own environment allow list (`agy` and `antigravity` are the same agent):
+
+```json
+{
+  "version": 1,
+  "agents": {
+    "antigravity": {
+      "env": { "mode": "filtered", "allow": ["AGY_CUSTOM_VAR"] }
+    }
+  }
+}
+```
+
+When a session uses your file, its status line says so (`…; config: claude`). `vajra config validate` checks the file the way startup would, and `vajra doctor` prints a Config row for it.
+
 ## Git
 
 Git metadata is read-only by default, so `git add`, commits and other history writes fail. Set the top-level key to opt in:

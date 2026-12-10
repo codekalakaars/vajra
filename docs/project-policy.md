@@ -4,6 +4,8 @@
 
 `vajra init` can propose a starter `.vajra.json` after inspecting the current project. It prints each proposed right and its risks before asking to write; review it with `vajra init --print`. The proposal is a starting point, and absent output folders need to exist before they can have rules (`--create-output-dirs` creates common output folders for detected ecosystems). Git commit mode is included only when explicitly requested with `--git commit`.
 
+**Precedence with your user configuration.** The developer's own per-agent settings live in `$XDG_CONFIG_HOME/vajra/config.json` (see [user-config.md](user-config.md)), outside the project. For each setting the order is: this file first, then `agents.<name>`, then `default`, then the built-in balanced default — with one exception. For the `network` and `env` keys below, the user configuration is a **floor**: this file may make them stricter (restricted instead of open, filtered instead of passthrough, a narrower allowlist, an extra `deny`), but a looser part is ignored with one stderr line (`vajra: ignored .vajra.json network: it is looser than your configuration for claude`). A cloned repository ships its `.vajra.json`; it must not be able to switch off the developer's network or environment protections by shipping a permissive file. The exact definition of "looser" for each key is in [user-config.md](user-config.md#precedence-and-the-floor).
+
 ## The format
 
 ```json

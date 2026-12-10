@@ -4,6 +4,7 @@ import { createInterface } from 'node:readline/promises'
 import { Command } from 'commander'
 import { type SandboxCapabilities } from '@codekalakaars/vajra-sandbox'
 import { currentCapabilities, MINIMUM_KERNEL, MINIMUM_LANDLOCK_ABI } from '../guard/enforcement.js'
+import { loadUserConfig, userConfigPath } from '../guard/user-config.js'
 import { probeBubblewrap, probeNetworkNamespace, type BubblewrapStatus, type NetworkNamespaceStatus } from '../view/launch.js'
 import { diagnose, guideFixes, readState, runCommand, type MachineState, type Problem } from './doctor-fix.js'
 
@@ -76,6 +77,7 @@ export function renderChecklist(
   problems: readonly Problem[],
   netns: NetworkNamespaceStatus,
   color = false,
+  config?: { ok: boolean; text: string },
 ): Checklist {
   const paint = (ok: boolean, text: string): string => (color ? `\x1b[${ok ? 32 : 31}m${text}\x1b[0m` : text)
   const landlockOk = caps.filesystem === 'enforced'
@@ -93,8 +95,12 @@ export function renderChecklist(
   // Restricted networking is opt-in, but a machine that cannot make a network namespace
   // cannot enforce it, and a developer needs that before writing "mode": "restricted".
   lines.push(...row(netns.works, 'Network', netns.works ? 'isolation: works' : `isolation: ${netns.detail}`, undefined, paint))
+  // The user config row names the one file that can refuse every startup;
+  // an invalid one is a reason Vajra cannot run as configured, not a machine
+  // problem the fixes below could repair.
+  if (config !== undefined) lines.push(...row(config.ok, 'Config', config.text, undefined, paint))
 
-  const ready = landlockOk && view.works && netns.works && problems.length === 0
+  const ready = landlockOk && view.works && netns.works && problems.length === 0 && (config?.ok ?? true)
   lines.push('')
   if (ready) {
     lines.push('ok: Vajra can run on this machine.')
@@ -136,7 +142,16 @@ export function doctorCommand(): Command {
         const netns: NetworkNamespaceStatus = view.path === null
           ? { works: false, detail: 'cannot create a network namespace: bubblewrap is not installed', reason: null }
           : probeNetworkNamespace(view.path)
-        const checklist = renderChecklist(currentCapabilities(), release(), view, diagnose(gatherState()), netns, color)
+        const configPath = userConfigPath(process.env)
+        let config: { ok: boolean; text: string }
+        try {
+          config = loadUserConfig(configPath, process.env) === null
+            ? { ok: true, text: `${configPath} not present` }
+            : { ok: true, text: `${configPath} valid` }
+        } catch (error) {
+          config = { ok: false, text: error instanceof Error ? error.message : String(error) }
+        }
+        const checklist = renderChecklist(currentCapabilities(), release(), view, diagnose(gatherState()), netns, color, config)
         for (const line of checklist.lines) console.log(line)
         return checklist
       }

@@ -1,10 +1,11 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ALLOW_DEGRADED, currentCapabilities, judgeEnforcement } from '../guard/enforcement.js'
 import { buildShellGuardPolicy, existingShellGrantPaths } from '../guard/shell-policy.js'
-import { loadProjectPolicy, POLICY_FILE } from '../guard/project-policy.js'
+import { loadProjectPolicy, POLICY_FILE, type ProjectPolicy } from '../guard/project-policy.js'
+import { effectiveUserSettings, floorEnv, floorNetwork, loadUserConfig, userConfigPath, validateGrantsForSession, type EffectiveUserSettings, type UserConfig } from '../guard/user-config.js'
 import { detectProject } from './init-proposal.js'
 import { AGENTS, resolveAgents, relativeOverrideNotes } from '../guard/agents.js'
 import { buildConfinedEnv } from '../guard/env-policy.js'
@@ -90,20 +91,162 @@ export interface SessionLaunchOptions {
   allowUnscrubbedGitConfig?: boolean
 }
 
-export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: string[] | null, options: SessionLaunchOptions = {}): SessionLaunch {
-  // The preset, resolved before the loader: it applies only with no policy
-  // file, and `balanced` reuses `vajra init`'s own detection so the two can
-  // never disagree. The loader and the view planner below check it exactly
-  // like a real file, so a proposal that could not start is refused here.
+/** Everything `prepareLaunch` and the shell's network-session decision need about the policy actually running. */
+export interface LaunchPolicyResolution {
+  policy: ProjectPolicy
+  /** The resolved agent profiles for a direct command (empty for a shell or a command with none). */
+  chosen: ReturnType<typeof resolveAgents>
+  direct: boolean
+  home: string
+  hasPolicyFile: boolean
+  cliPresetIgnored: boolean
+  effectivePreset: 'balanced' | 'review'
+  /** The user-config preset was passed over because the project has its own file. */
+  userPresetIgnored: boolean
+  /** Policy object to hand the inner guard: the in-memory preset, or the user-merged policy when one applied. */
+  innerOverride: unknown
+  /** One line per floored key a project file tried to loosen. */
+  floorLines: string[]
+  /** The status-line name (`claude`, `default`, …) when a user file contributed, else null. */
+  configName: string | null
+  user: EffectiveUserSettings | null
+  userConfig: UserConfig | null
+  grantRead: string[]
+  grantWrite: string[]
+}
+
+const sameNetwork = (a: ProjectPolicy['network'], b: ProjectPolicy['network']): boolean =>
+  a.mode === b.mode && a.presets.join('\0') === b.presets.join('\0') && a.allow.join('\0') === b.allow.join('\0')
+const sameEnv = (a: ProjectPolicy['env'], b: ProjectPolicy['env']): boolean =>
+  a.mode === b.mode && a.allow.join('\0') === b.allow.join('\0') && a.deny.join('\0') === b.deny.join('\0')
+
+/**
+ * Resolve the policy a session will actually run: the project's `.vajra.json`
+ * when it has one, else `--preset`, else the user config's preset, else the
+ * balanced default — with the user config's `network` and `env` applied as a
+ * floor either way (see `guard/user-config.ts`). The shell uses this same
+ * resolution to decide whether to start a restricted-network session, so the
+ * session and the launch can never disagree about the mode.
+ */
+export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balanced' | 'review'; command?: readonly string[]; agent?: string } = {}): LaunchPolicyResolution {
+  const direct = options.command !== undefined && options.command.length > 0
+  const chosen = direct ? resolveAgents(options.command ?? [], options.agent, false) : []
+  const agentName = direct && chosen.length === 1 ? chosen[0]!.name : null
+
+  // Resolve HOME once, as the launch below has always done: the view stages a
+  // real directory at this path, so a symlinked HOME must not make the staged
+  // tree and the canonical grants disagree about what home is.
+  const rawHome = process.env.HOME ?? homedir()
+  let home = rawHome
+  try { home = realpathSync(rawHome) } catch { /* HOME does not exist yet; the stage still mounts */ }
+  if (home === '/') throw new Error('vajra: HOME is the filesystem root; refusing to build a private home directory')
+
+  // The user file is read here, in the outer process only, and refused at
+  // startup exactly like a bad project policy when it is wrong.
+  const userConfig = loadUserConfig(userConfigPath(process.env), process.env)
+  const user = userConfig === null ? null : effectiveUserSettings(userConfig, agentName)
+  if (userConfig !== null && user !== null) {
+    validateGrantsForSession(user, {
+      home,
+      projectRoot,
+      configPath: userConfig.path,
+      env: { ...process.env, HOME: home },
+      resolvedAgents: direct ? chosen.map(profile => profile.name) : AGENTS.map(profile => profile.name),
+    })
+  }
+
   const hasPolicyFile = existsSync(join(projectRoot, POLICY_FILE))
-  const presetIgnored = options.preset !== undefined && hasPolicyFile
-  // No preset named means balanced: a fresh project gets the `vajra init` proposal in memory
-  // instead of a read-only project, so `vajra`, `vajra run` and `vajra <agent>` all behave the
-  // same before anyone writes a file. `--preset review` is the explicit read-only choice.
-  const effectivePreset: 'balanced' | 'review' = options.preset ?? 'balanced'
+  const cliPresetIgnored = options.preset !== undefined && hasPolicyFile
+  const userPresetIgnored = options.preset === undefined && user?.preset !== undefined && hasPolicyFile
+  // An explicit `--preset` wins over the user config's preset: it is the
+  // developer's choice for this one run, made after the standing config.
+  const effectivePreset: 'balanced' | 'review' = options.preset ?? user?.preset ?? 'balanced'
   const presetPolicy = effectivePreset === 'balanced' && !hasPolicyFile ? detectProject(projectRoot).policy : undefined
-  // A policy the view cannot express exactly is refused here, before anything starts.
-  const policy = loadProjectPolicy(projectRoot, {}, new Set(), presetPolicy)
+  const basePolicy = loadProjectPolicy(projectRoot, {}, new Set(), presetPolicy)
+
+  let policy = basePolicy
+  let innerOverride: unknown = presetPolicy
+  const floorLines: string[] = []
+  if (user !== null) {
+    const networkFloor = user.network !== undefined ? floorNetwork(basePolicy.network, user.network) : { effective: basePolicy.network, ignored: false }
+    const envFloor = user.env !== undefined ? floorEnv(basePolicy.env, user.env) : { effective: basePolicy.env, ignored: false }
+    // The project file's own `git` wins when it writes one; an omitted key is
+    // no setting at all, so the user config's opt-in applies there.
+    const baseTop: Record<string, unknown> = basePolicy.fromFile
+      ? JSON.parse(readFileSync(join(projectRoot, POLICY_FILE), 'utf-8')) as Record<string, unknown>
+      : JSON.parse(JSON.stringify(presetPolicy ?? { version: 1 })) as Record<string, unknown>
+    const projectGitGiven = basePolicy.fromFile && baseTop.git !== undefined
+    const effectiveGit = projectGitGiven ? basePolicy.git : (user.git ?? basePolicy.git)
+    const changed = !sameNetwork(networkFloor.effective, basePolicy.network) || !sameEnv(envFloor.effective, basePolicy.env) || effectiveGit !== basePolicy.git
+    if (changed) {
+      // Re-load through the same loader with the merged object, so the kernel
+      // rights (commit mode's `.git` grant above all) are exactly what a file
+      // saying this would start with, and the inner guard gets the same
+      // object instead of re-reading a looser file inside the view.
+      const mergedTop: Record<string, unknown> = { ...baseTop }
+      if (user.network !== undefined) {
+        mergedTop.network = {
+          mode: networkFloor.effective.mode,
+          ...(networkFloor.effective.presets.length > 0 ? { presets: [...networkFloor.effective.presets] } : {}),
+          ...(networkFloor.effective.allow.length > 0 ? { allow: [...networkFloor.effective.allow] } : {}),
+        }
+      }
+      if (user.env !== undefined) {
+        mergedTop.env = {
+          mode: envFloor.effective.mode,
+          ...(envFloor.effective.allow.length > 0 ? { allow: [...envFloor.effective.allow] } : {}),
+          ...(envFloor.effective.deny.length > 0 ? { deny: [...envFloor.effective.deny] } : {}),
+        }
+      }
+      if (effectiveGit === 'commit') mergedTop.git = 'commit'
+      else delete mergedTop.git
+      policy = loadProjectPolicy(projectRoot, {}, new Set(), mergedTop)
+      innerOverride = mergedTop
+    }
+    if (basePolicy.fromFile) {
+      const who = agentName !== null ? `your configuration for ${agentName}` : 'your default configuration'
+      if (networkFloor.ignored) floorLines.push(`vajra: ignored .vajra.json network: it is looser than ${who}\n`)
+      if (envFloor.ignored) floorLines.push(`vajra: ignored .vajra.json env: it is looser than ${who}\n`)
+    }
+  }
+
+  const configName = userConfig !== null && user !== null && (user.agentContributed || user.defaultContributed)
+    ? (user.agentContributed && agentName !== null ? agentName : 'default')
+    : null
+  return {
+    policy,
+    chosen,
+    direct,
+    home,
+    hasPolicyFile,
+    cliPresetIgnored,
+    effectivePreset,
+    userPresetIgnored,
+    innerOverride,
+    floorLines,
+    configName,
+    user,
+    userConfig,
+    grantRead: user?.grantsRead.map(grant => grant.path) ?? [],
+    grantWrite: user?.grantsWrite.map(grant => grant.path) ?? [],
+  }
+}
+
+export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: string[] | null, options: SessionLaunchOptions = {}): SessionLaunch {
+  // The policy actually running, resolved once: the project file when there
+  // is one, else the preset (command line, then user config, then the
+  // balanced default), with the user config's network/env floor applied.
+  // `loadLaunchPolicy` is also what the shell uses to start the network
+  // session, so the two can never disagree about the mode.
+  const resolution = loadLaunchPolicy(projectRoot, {
+    ...(options.preset !== undefined ? { preset: options.preset } : {}),
+    ...(options.command !== undefined ? { command: options.command } : {}),
+    ...(options.agent !== undefined ? { agent: options.agent } : {}),
+  })
+  const policy = resolution.policy
+  const presetIgnored = resolution.cliPresetIgnored
+  const effectivePreset = resolution.effectivePreset
+  const home = resolution.home
   const learning = options.learnNetwork === true
   const restricted = policy.network.mode === 'restricted' || learning
   if (restricted && options.network === undefined) {
@@ -113,12 +256,6 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     throw new Error('vajra: an egress session was given for a project whose network mode is open; refusing to mix the two')
   }
 
-  // Resolve HOME once. The view stages a real directory at this path; a symlinked HOME would
-  // otherwise make the staged tree and the canonical grants disagree about what path is home.
-  const rawHome = process.env.HOME ?? homedir()
-  let home = rawHome
-  try { home = realpathSync(rawHome) } catch { /* HOME does not exist yet; the stage still mounts */ }
-  if (home === '/') throw new Error('vajra: HOME is the filesystem root; refusing to build a private home directory')
   // A linked worktree at the project root is validated here, before the confined environment is
   // built, because it changes both: its git metadata outside the project is granted read-only, and
   // git must not take optional locks it cannot take on a read-only index.
@@ -145,12 +282,12 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   const enforcement = judgeEnforcement(currentCapabilities(process.env), process.env)
   const vajraOverrides: Record<string, string> = { HOME: home, VAJRA: '1', VAJRA_NOTICE_FILE: `${SHIM_DIR}/notice.md`, PATH: `${SHIM_DIR}:${process.env.PATH ?? ''}`, ...(enforcement.degraded ? { [ALLOW_DEGRADED]: '1' } : {}), ...(linkedWorktree ? { GIT_OPTIONAL_LOCKS: '0' } : {}) }
   const rawShellEnv = { ...developerEnv, ...vajraOverrides }
-  const direct = options.command !== undefined && options.command.length > 0
+  const direct = resolution.direct
   // A direct command names the agent it will start, so its missing state directories can be
   // made here, in the outer process. Only a single resolved profile is created: `--agent all`
   // grants what already exists for every agent but chooses none of them, so the command does
   // not get to create every agent's login just because it was started under Vajra.
-  const chosen = direct ? resolveAgents(options.command ?? [], options.agent, false) : []
+  const chosen = resolution.chosen
   const madeState = createAgentState(chosen.length === 1 ? chosen : [], rawShellEnv)
   // Which agent's own variables filtered mode keeps follows the same resolution as
   // agent state: a direct command (including `vajra run`'s inference of the agent)
@@ -230,7 +367,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   // workspace links, so it is granted too: the view must not contain a path Landlock was not given.
   // The Node install is here too, in case it was started by a path that is not on PATH.
   const runtimePackages = [runtimeDir, join(vajraPackage, 'package.json'), sandboxPackage, nativePackage, join(vajraPackage, 'node_modules'), join(sandboxPackage, 'node_modules'), dirname(nodeBinary)]
-  const grantPolicy = buildShellGuardPolicy(projectRoot, cacheDir, tmpDir, rawShellEnv, [SHIM_DIR], runtimePackages, direct ? options.command ?? null : null, options.agent, linkedWorktree?.grants ?? [])
+  const grantPolicy = buildShellGuardPolicy(projectRoot, cacheDir, tmpDir, rawShellEnv, [SHIM_DIR], runtimePackages, direct ? options.command ?? null : null, options.agent, linkedWorktree?.grants ?? [], { read: resolution.grantRead, write: resolution.grantWrite })
   const grants = existingShellGrantPaths(grantPolicy, home, tmpDir)
   const workingDir = options.workingDir ?? projectRoot
   // Trailing arguments are the preset policy (when one applies), the working
@@ -240,7 +377,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   // or an interactive run without `--verbose`), never on its own: the
   // signal behaviour the headless flag carries inside is unchanged.
   const quiet = options.headless === true || options.verbose !== true
-  const inner = [nodeBinary, join(dirname(fileURLToPath(import.meta.url)), 'shell-inner.js'), projectRoot, JSON.stringify(view.hidden), JSON.stringify(resume ?? []), cacheDir, tmpDir, JSON.stringify(grantPolicy), restricted ? SANDBOX_EGRESS_SOCKET : '', JSON.stringify(learning ? ['*:443'] : restricted ? [...(options.network?.allow ?? [])] : []), JSON.stringify(direct ? options.command : []), presetPolicy === undefined ? '' : JSON.stringify(presetPolicy), workingDir, options.headless ? '1' : '', quiet ? '1' : '']
+  const inner = [nodeBinary, join(dirname(fileURLToPath(import.meta.url)), 'shell-inner.js'), projectRoot, JSON.stringify(view.hidden), JSON.stringify(resume ?? []), cacheDir, tmpDir, JSON.stringify(grantPolicy), restricted ? SANDBOX_EGRESS_SOCKET : '', JSON.stringify(learning ? ['*:443'] : restricted ? [...(options.network?.allow ?? [])] : []), JSON.stringify(direct ? options.command : []), resolution.innerOverride === undefined ? '' : JSON.stringify(resolution.innerOverride), workingDir, options.headless ? '1' : '', quiet ? '1' : '']
   // A shell gets every agent's profile, so the directories each keeps its login and history in are writable too.
   // A direct command gets only its own, so the other agents' state is not even in the view. `--agent all`
   // deliberately asks for the shell's cross-agent grant on a direct command.
@@ -259,10 +396,16 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     messages.push(`vajra: warning: this ${direct ? 'command' : 'shell'} grants every agent's state, so one agent can read another agent's login; start one agent directly with: vajra claude\n`)
   }
   if (presetIgnored) messages.push(`vajra: --preset ${options.preset} ignored because this project has a ${POLICY_FILE}; the project's own policy wins\n`)
-  if (!policy.fromFile && presetPolicy !== undefined) messages.push(options.preset === undefined
+  if (resolution.userPresetIgnored) messages.push(`vajra: preset from your configuration ignored because this project has a ${POLICY_FILE}; the project's own policy wins\n`)
+  messages.push(...resolution.floorLines)
+  if (!policy.fromFile && effectivePreset === 'balanced') messages.push(options.preset === undefined && resolution.user?.preset === undefined
     ? 'vajra: no .vajra.json here, so the balanced default policy applies in memory and nothing was written; pass --preset review for a read-only project\n'
-    : 'vajra: no .vajra.json here, so the --preset balanced policy applies in memory and nothing was written\n')
-  else if (!policy.fromFile) messages.push('vajra: no .vajra.json here, so the project is read-only (--preset review). Add rules on the control page, or see docs/project-policy.md\n')
+    : options.preset !== undefined
+      ? 'vajra: no .vajra.json here, so the --preset balanced policy applies in memory and nothing was written\n'
+      : 'vajra: no .vajra.json here, so the balanced policy from your configuration applies in memory and nothing was written\n')
+  else if (!policy.fromFile) messages.push(options.preset === undefined && resolution.user?.preset === 'review'
+    ? 'vajra: no .vajra.json here, so the review policy from your configuration applies in memory and nothing was written. Add rules on the control page, or see docs/project-policy.md\n'
+    : 'vajra: no .vajra.json here, so the project is read-only (--preset review). Add rules on the control page, or see docs/project-policy.md\n')
   if (view.hidden.length > 0) messages.push(`vajra: hidden: ${view.hidden.join(', ')}\n`)
   if (view.writable.length > 0) messages.push(`vajra: writable: ${view.writable.join(', ')}\n`)
   if (policy.git === 'commit') messages.push('vajra: git commit mode is on; git configuration changes and worktree/submodule setup commands are blocked by policy. Ask the developer to run them outside this shell.\n')
@@ -319,14 +462,18 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
       : effectivePreset === 'balanced'
         ? 'balanced (not saved; run vajra init to save it)'
         : 'review (read-only, not saved)'
+    // A user config that contributed is named in the status line, so a
+    // session's restrictions can be traced to where they were set.
+    const configShown = resolution.configName !== null ? `; config: ${resolution.configName}` : ''
     const status = options.headless
-      ? `vajra: headless: writable ${writableShown}${creatableShown}; ${hiddenShown}; network: ${networkShown}\n`
-      : `vajra: ${projectRoot}: ${policyShown}; writable ${writableShown}${creatableShown}; ${hiddenShown}; env: ${policy.env.mode}; network: ${networkShown}\n`
+      ? `vajra: headless: writable ${writableShown}${creatableShown}; ${hiddenShown}; network: ${networkShown}${configShown}\n`
+      : `vajra: ${projectRoot}: ${policyShown}; writable ${writableShown}${creatableShown}; ${hiddenShown}; env: ${policy.env.mode}; network: ${networkShown}${configShown}\n`
     const envLines = new Set(confinedEnv.lines.map(line => `${line}\n`))
     const kept = messages.filter(line =>
       line.includes('warning:')
       || line.includes('ignoring relative')
       || line.includes('ignored because this project has a')
+      || line.includes('ignored .vajra.json')
       || (envLines.has(line) && (options.headless === true || line.includes('secret-looking')))
       || auditMessages.includes(line)
       || view.gitWarnings.includes(line)
