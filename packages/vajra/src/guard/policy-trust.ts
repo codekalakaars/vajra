@@ -57,6 +57,12 @@ function readTrusted(dir: string): string[] {
 /** Record that Vajra itself wrote this policy text for this project. */
 export function recordTrustedPolicy(projectReal: string, text: string, env: NodeJS.ProcessEnv = process.env): void {
   const dir = projectDir(projectReal, env)
+  // Best effort: without the record the write still happens, and the only cost is that a file written during a
+  // session that began without one is moved aside at its end, with a message, which is the safe side.
+  try { writeTrusted(dir, text) } catch { /* the state directory cannot be written */ }
+}
+
+function writeTrusted(dir: string, text: string): void {
   ensureDir(dir)
   const hashes = [hashText(text), ...readTrusted(dir).filter(hash => hash !== hashText(text))].slice(0, MAX_TRUSTED)
   const temp = join(dir, `${TRUSTED_FILE}.${process.pid}.${randomBytes(4).toString('hex')}`)
@@ -93,9 +99,15 @@ export interface NoPolicySession {
 /** Leave this process's marker: a session is starting here with no policy file. Idempotent per process. */
 export function beginNoPolicySession(projectReal: string, env: NodeJS.ProcessEnv = process.env): NoPolicySession {
   const dir = projectDir(projectReal, env)
-  ensureDir(dir)
   const name = `session-${process.pid}-${processStart(process.pid) ?? '0'}`
-  writeFileSync(join(dir, name), `${projectReal}\n`, { mode: 0o600 })
+  // Best effort, like the activity record: a state directory that cannot be written must not stop the session.
+  // The end check in this process still runs without the marker; only a killed session's file goes unchecked.
+  try {
+    ensureDir(dir)
+    writeFileSync(join(dir, name), `${projectReal}\n`, { mode: 0o600 })
+  } catch (error) {
+    process.stderr.write(`vajra: warning: could not record this session in ${dir} (${error instanceof Error ? error.message : String(error)}); a policy file written by a session that is killed will not be caught\n`)
+  }
   return { end: () => { try { rmSync(join(dir, name), { force: true }) } catch { /* the state directory is gone */ } } }
 }
 
