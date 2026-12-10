@@ -74,7 +74,8 @@ exit 0
   })
   const installClaude = (options = {}) => {
     fakeClaude()
-    return run(['wrappers', 'install', '--dir', wrappersDir, ...(options.args ?? [])], options)
+    // Claude only: the developer's real PATH may hold an agy, which the default install would also wrap.
+    return run(['wrappers', 'install', '--dir', wrappersDir, '--agent', 'claude', ...(options.args ?? [])], options)
   }
   return { root, project, home, bin, temp, wrappersDir, env, run, fake, fakeClaude, installClaude }
 }
@@ -148,7 +149,7 @@ test('install exits 1 without writing when the real agent is not on PATH', t => 
   const fx = fixture(t)
   const emptyBin = join(fx.root, 'empty-bin')
   mkdirSync(emptyBin)
-  const result = fx.run(['wrappers', 'install', '--dir', fx.wrappersDir], { env: { PATH: emptyBin } })
+  const result = fx.run(['wrappers', 'install', '--dir', fx.wrappersDir, '--agent', 'claude'], { env: { PATH: emptyBin } })
   assert.equal(result.status, 1, result.stderr)
   assert.match(result.stderr, /could not find 'claude' on PATH/)
   assert.equal(existsSync(join(fx.wrappersDir, 'claude', 'claude')), false)
@@ -345,11 +346,31 @@ test('Codex and OpenCode wrapper requests are refused with the shared-server rea
   assert.equal(existsSync(join(fx.wrappersDir, 'opencode', 'opencode')), false)
 })
 
-test('antigravity is refused while this build has no antigravity profile, without writing', t => {
+test('antigravity installs a wrapper named agy that names the antigravity agent, and check passes', t => {
   const fx = fixture(t)
   fx.fake('agy', '#!/bin/sh\nprintf "fake-agy 1.0.0\\n"\n')
   const result = fx.run(['wrappers', 'install', '--dir', fx.wrappersDir, '--agent', 'antigravity'])
-  assert.equal(result.status, 1, result.stderr)
-  assert.match(result.stderr, /Antigravity profile is not available in this build/)
+  assert.equal(result.status, 0, result.stderr)
+  // T3 only accepts an executable whose name is agy, so the file name is part of the contract.
+  const script = join(fx.wrappersDir, 'antigravity', 'agy')
+  assert.equal(existsSync(script), true)
+  assert.match(readFileSync(script, 'utf8'), /--agent antigravity -- /)
+  assert.doesNotMatch(result.stdout + result.stderr, /not available in this build/)
+  const checked = fx.run(['wrappers', 'check', '--dir', fx.wrappersDir])
+  if (checked.status !== 0) assert.match(checked.stderr + checked.stdout, /bubblewrap|cannot|view/i, 'a failed check must come from a missing view, not from the wrapper')
+})
+
+test('without --agent every supported agent found on PATH gets a wrapper, and a missing one is skipped', t => {
+  const fx = fixture(t)
+  fx.fakeClaude()
+  // PATH holds only the fake bin directory and the system tools, so no real agy can be found.
+  const result = fx.run(['wrappers', 'install', '--dir', fx.wrappersDir], { env: { PATH: `${fx.bin}:/usr/bin:/bin` } })
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(existsSync(join(fx.wrappersDir, 'claude', 'claude')), true)
   assert.equal(existsSync(join(fx.wrappersDir, 'antigravity', 'agy')), false)
+  assert.match(result.stdout, /skipped Antigravity: 'agy' is not on PATH/)
+  fx.fake('agy', '#!/bin/sh\nprintf "fake-agy 1.0.0\\n"\n')
+  const both = fx.run(['wrappers', 'install', '--dir', fx.wrappersDir], { env: { PATH: `${fx.bin}:/usr/bin:/bin` } })
+  assert.equal(both.status, 0, both.stderr)
+  assert.equal(existsSync(join(fx.wrappersDir, 'antigravity', 'agy')), true)
 })

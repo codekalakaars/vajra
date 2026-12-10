@@ -162,7 +162,7 @@ vajra wrappers print   [--dir <path>]
 
 | Subcommand | What it does |
 |------------|--------------|
-| `install` | Write `<dir>/<agent-id>/<exe-name>` for each requested agent (default `--agent claude`): `claude` for Claude, and `agy` for Antigravity, the exact executable name T3's Antigravity provider requires. Mode 0755, written atomically (a temporary file in the same directory, renamed over the target). |
+| `install` | Write `<dir>/<agent-id>/<exe-name>` for each requested agent (default: every supported agent found on `PATH`; one that is not installed is skipped with a line saying so, and naming `--agent` asks for exactly that agent): `claude` for Claude, and `agy` for Antigravity, the exact executable name T3's Antigravity provider requires. Mode 0755, written atomically (a temporary file in the same directory, renamed over the target). |
 | `check` | For each installed wrapper, run it with `--version` (20 s timeout, no stdin) and compare its stdout byte for byte with the real binary's `--version` output; stdout must contain nothing else, while stderr is reported but allowed. It also verifies the wrapper is executable and marked, and that the absolute launcher and real-binary paths embedded in it still exist. Exits 0 only when every wrapper passes. Run this after installing or updating an agent: it is the check that stops a broken wrapper from taking T3's provider offline silently. |
 | `remove` | Remove only files carrying the `# vajra-wrapper v1` marker line, then the empty agent directories and the `--dir` directory itself when they are empty. Nothing else under `--dir` is touched. |
 | `print` | Print the exact T3 steps for using the wrappers (also printed after `install`), and nothing is changed automatically. |

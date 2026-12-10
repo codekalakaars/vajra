@@ -468,7 +468,9 @@ interface PlannedWrapper { def: WrapperAgentDef; target: string; realBinary: str
 
 function runInstall(options: InstallOptions): void {
   const dir = resolveWrappersDir(options.dir)
-  const requested = [...new Set(options.agent && options.agent.length > 0 ? options.agent : ['claude'])]
+  // With no --agent, every supported agent that is installed gets a wrapper; naming one asks for exactly it.
+  const explicit = options.agent !== undefined && options.agent.length > 0
+  const requested = [...new Set(explicit ? options.agent : WRAPPER_AGENTS.filter(candidate => candidate.id !== 'antigravity' || antigravityAvailable()).map(candidate => candidate.id))]
   const problems: string[] = []
   const defs: WrapperAgentDef[] = []
   for (const name of requested) {
@@ -500,12 +502,17 @@ function runInstall(options: InstallOptions): void {
   for (const def of defs) {
     const target = join(dir, def.id, def.exeName)
     const realBinary = findRealBinary(def.binaryName, dir, target)
+    if (realBinary === null && !explicit) {
+      console.log(`vajra wrappers: skipped ${def.display}: '${def.binaryName}' is not on PATH.`)
+      continue
+    }
     if (realBinary === null) {
       problems.push(`could not find '${def.binaryName}' on PATH, so no ${def.display} wrapper was written. Install ${def.binaryName}, or put a directory containing it on PATH, and run this again.`)
       continue
     }
     planned.push({ def, target, realBinary })
   }
+  if (planned.length === 0 && problems.length === 0) problems.push(`found none of ${defs.map(def => `'${def.binaryName}'`).join(', ')} on PATH, so no wrapper was written. Install an agent, or put its directory on PATH, and run this again.`)
   for (const item of planned) {
     let stat
     try {
@@ -732,7 +739,7 @@ export function wrappersCommand(): Command {
   command.addCommand(strict(new Command('install')
     .description('Write wrapper scripts under --dir for T3 Code\'s Claude (and Antigravity, when this build has its profile) provider')
     .option('--dir <path>', 'Directory to write wrappers under (default: $XDG_DATA_HOME/vajra/wrappers, else ~/.local/share/vajra/wrappers)')
-    .option('--agent <name>', 'Agent to generate a wrapper for (repeatable; default: claude)', collectAgent, [] as string[])
+    .option('--agent <name>', 'Agent to generate a wrapper for (repeatable; default: every supported agent found on PATH)', collectAgent, [] as string[])
     .option('--force', 'Replace an existing file at the wrapper path even if it is not a Vajra wrapper (a symbolic link is still refused)')
     .action((options: InstallOptions) => { runInstall(options) })))
   command.addCommand(strict(new Command('check')
