@@ -142,3 +142,157 @@ jobs:
             node packages/vajra/dist/cli/index.js doctor 2>&1 || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # Real-network verification of the restricted-network registry presets:
+  # one tiny pinned install per preset through `vajra run` with only that
+  # preset's hosts allowed, plus a refused request to example.com
+  # (packages/vajra/test/registry-presets.e2e.test.mjs). It depends on the
+  # public internet and on registry uptime, so it is informational only:
+  # continue-on-error, with a per-ecosystem pass/fail/skip table written to
+  # the step summary either way. It never gates the `check` jobs above.
+  registry-presets:
+    name: Registry presets (real network, informational)
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Show the machine
+        shell: bash
+        run: |
+          echo "kernel: $(uname -r) ($(uname -m))"
+          echo "os: $(. /etc/os-release && echo "$PRETTY_NAME")"
+          echo "active security modules: $(cat /sys/kernel/security/lsm 2>/dev/null || echo unknown)"
+          echo "apparmor_restrict_unprivileged_userns: $(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo 'not set')"
+
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal --component clippy
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Cache cargo
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            packages/native/target
+          key: cargo-ubuntu-24.04-${{ hashFiles('packages/native/Cargo.lock') }}
+
+      # The same bubblewrap + AppArmor user-namespace setup as the primary
+      # job above: without it the view cannot be built and every case would
+      # skip without exercising the proxy.
+      - name: Install bubblewrap
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+
+      - name: Allow bubblewrap to make user namespaces
+        shell: bash
+        run: |
+          if [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null)" = "1" ]; then
+            sudo tee /etc/apparmor.d/vajra-bwrap >/dev/null <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          /usr/bin/bwrap flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+            sudo apparmor_parser -r /etc/apparmor.d/vajra-bwrap
+          fi
+
+      # Tools the hosted image does not put on PATH at a new-enough version,
+      # pinned to the versions measured in docs/ecosystems.md. Each download
+      # is best-effort: a failure leaves that case to skip with
+      # "<tool> is not installed" in the summary table, which is the honest
+      # result, rather than failing the whole job here. (apt's Maven predates
+      # the MAVEN_ARGS settings file restricted mode generates, which needs
+      # Maven 3.9+, hence the pinned tarball. Python, Go, .NET, Ruby and PHP
+      # come from the image; Composer runs from the phar through that PHP.)
+      - name: Install registry tools (best effort)
+        continue-on-error: true
+        shell: bash
+        run: |
+          tools="$RUNNER_TEMP/registry-tools"
+          mkdir -p "$tools/bin"
+          ( curl -fsSL https://archive.apache.org/dist/maven/maven-3/3.9.16/binaries/apache-maven-3.9.16-bin.tar.gz | tar xz -C "$tools" \
+            && echo "$tools/apache-maven-3.9.16/bin" >> "$GITHUB_PATH" ) || echo "::warning::Maven download failed; the maven case will skip"
+          ( curl -fsSL https://services.gradle.org/distributions/gradle-8.10.2-bin.zip -o "$tools/gradle.zip" \
+            && unzip -q -o "$tools/gradle.zip" -d "$tools" \
+            && echo "$tools/gradle-8.10.2/bin" >> "$GITHUB_PATH" ) || echo "::warning::Gradle download failed; the gradle case will skip"
+          ( curl -fsSL https://dl.deno.land/release/v2.9.9/deno-x86_64-unknown-linux-gnu.zip -o "$tools/deno.zip" \
+            && unzip -q -o "$tools/deno.zip" -d "$tools/bin" && chmod +x "$tools/bin/deno" \
+            && echo "$tools/bin" >> "$GITHUB_PATH" ) || echo "::warning::Deno download failed; the jsr case will skip"
+          ( curl -fsSL https://getcomposer.org/download/latest-stable/composer.phar -o "$tools/composer.phar" \
+            && echo "COMPOSER_PHAR=$tools/composer.phar" >> "$GITHUB_ENV" ) || echo "::warning::Composer phar download failed; the packagist case will skip"
+          for tool in node npm python3 go cargo java dotnet ruby bundle php composer; do
+            printf '%-10s %s\n' "$tool" "$(command -v "$tool" || echo missing)"
+          done
+          echo "mvn: $(command -v mvn || echo missing)"; echo "gradle: $(command -v gradle || echo missing)"; echo "deno: $(command -v deno || echo missing)"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build native addon
+        run: pnpm run build
+
+      - name: Build TypeScript packages
+        run: pnpm build:all
+
+      # Diagnostic only here: the test step below reports the real outcome
+      # per ecosystem, so a doctor failure must not skip it.
+      - name: Vajra doctor (diagnostic)
+        continue-on-error: true
+        shell: bash
+        run: node packages/vajra/dist/cli/index.js doctor
+
+      - name: Registry preset installs through the restricted proxy (real network)
+        shell: bash
+        run: |
+          set -o pipefail
+          rm -f "$RUNNER_TEMP/registry-presets.jsonl"
+          VAJRA_E2E_NETWORK=1 VAJRA_E2E_RESULTS="$RUNNER_TEMP/registry-presets.jsonl" \
+            node --test --test-reporter=spec "packages/vajra/test/registry-presets.e2e.test.mjs" 2>&1 \
+            | tee "$RUNNER_TEMP/registry-presets.log"
+
+      # The per-ecosystem table: read back from the JSON-lines sidecar the
+      # harness wrote (one line per case, in table order), never by parsing
+      # the spec reporter's text.
+      - name: Per-ecosystem summary
+        if: always()
+        shell: bash
+        run: |
+          node - <<'NODE' >> "$GITHUB_STEP_SUMMARY"
+          const fs = require('node:fs')
+          const path = require('node:path')
+          const file = path.join(process.env.RUNNER_TEMP ?? '/tmp', 'registry-presets.jsonl')
+          const lines = ['',
+            '### Registry presets (real network, informational)',
+            '',
+            'One tiny pinned install per preset through `vajra run` with only that preset allowed, plus a refused CONNECT to example.com. A fail names the exact denied host when the preset is missing one.']
+          let rows = []
+          try {
+            rows = fs.readFileSync(file, 'utf-8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
+          } catch { rows = [] }
+          if (rows.length === 0) {
+            lines.push('', 'No results recorded: the harness did not run (see the log of the preceding step).')
+          } else {
+            rows.sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+            const counts = { pass: 0, fail: 0, skip: 0 }
+            lines.push('', '| Preset | Tool | Hosts allowed | Result | Detail |', '|---|---|---|---|---|')
+            for (const row of rows) {
+              counts[row.status] = (counts[row.status] ?? 0) + 1
+              const cell = value => String(value ?? '').replaceAll('|', '\\|').replaceAll('\n', ' ').slice(0, 300)
+              lines.push(`| ${cell(row.preset)} | ${cell(row.tool)} | ${cell((row.hosts ?? []).join(', '))} | ${cell(row.status)} | ${cell(row.detail)} |`)
+            }
+            lines.push('', `Totals: ${counts.pass ?? 0} pass, ${counts.fail ?? 0} fail, ${counts.skip ?? 0} skip.`)
+          }
+          console.log(lines.join('\n'))
+          NODE
