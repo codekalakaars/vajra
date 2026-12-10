@@ -51,7 +51,7 @@ function makeFixture(t, { state = true } = {}) {
     WAYLAND_DISPLAY: '',
     CLAUDE_CONFIG_DIR: 'relative/claude',
   }
-  const run = args => spawnSync('node', [cli, ...args], { cwd: project, env, encoding: 'utf-8', timeout: 60_000 })
+  const run = args => spawnSync(process.execPath, [cli, ...args], { cwd: project, env, encoding: 'utf-8', timeout: 60_000 })
   return { root, project, home, run }
 }
 

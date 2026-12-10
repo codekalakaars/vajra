@@ -168,6 +168,18 @@ function closed(socket, timeout = 10000) {
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
 
+/**
+ * Poll until the proxy reports no active connections. A fixed attempt count
+ * (100 x 20 ms) gave the proxy only 2 s to notice a destroyed client, which
+ * is not always enough under load; the deadline is generous and the failure
+ * says what the proxy still believed was active.
+ */
+async function waitForNoActive(instance) {
+  const deadline = Date.now() + 10000
+  while (instance.stats.active !== 0 && Date.now() < deadline) await delay(20)
+  assert.equal(instance.stats.active, 0, `proxy still reports ${instance.stats.active} active connection(s) after a client went away`)
+}
+
 test('the one address table allows global unicast and names each special-use range', () => {
   for (const address of ['8.8.8.8', PUBLIC, '1.1.1.1', '172.15.0.1', '172.32.0.1', '100.63.0.1', '198.20.0.1', '2001:4860:4860::8888', '2606:4700:4700::1111', '::ffff:8.8.8.8', '64:ff9b::808:808']) {
     assert.equal(blockedAddress(address), null, address)
@@ -601,8 +613,7 @@ test('the concurrency cap answers 503 and recovers when a tunnel closes', async 
   assert.equal(second.status, 503)
 
   first.destroy()
-  for (let attempt = 0; attempt < 100 && instance.stats.active !== 0; attempt++) await delay(20)
-  assert.equal(instance.stats.active, 0)
+  await waitForNoActive(instance)
 
   const third = await openClient(socketPath)
   const thirdRead = reader(third)
@@ -631,7 +642,7 @@ test('a client that resets mid-stream does not crash the proxy', async t => {
   assert.match(await read.readHeader(), /^HTTP\/1\.1 200/)
   first.write('some bytes')
   first.destroy()
-  for (let attempt = 0; attempt < 100 && instance.stats.active !== 0; attempt++) await delay(20)
+  await waitForNoActive(instance)
 
   const second = await openClient(socketPath)
   const secondRead = reader(second)

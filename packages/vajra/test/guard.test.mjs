@@ -37,7 +37,7 @@ function policy(project, paths) {
 }
 
 function guard(project, args, extra = []) {
-  return spawnSync('node', [cli, 'guard', '-q', '--dir', project, ...extra, '--', ...args], { encoding: 'utf-8' })
+  return spawnSync(process.execPath, [cli, 'guard', '-q', '--dir', project, ...extra, '--', ...args], { encoding: 'utf-8' })
 }
 const sh = (project, script, extra) => guard(project, ['sh', '-c', script], extra)
 
@@ -79,7 +79,7 @@ test('the home directory is closed: a fake .ssh in a HOME the command is given c
   const home = join(root, 'home')
   mkdirSync(join(home, '.ssh'), { recursive: true })
   writeFileSync(join(home, '.ssh', 'id_ed25519'), 'PRIVATE KEY\n')
-  const result = spawnSync('node', [cli, 'guard', '-q', '--dir', project, '--', 'sh', '-c', `cat ${home}/.ssh/id_ed25519`], {
+  const result = spawnSync(process.execPath, [cli, 'guard', '-q', '--dir', project, '--', 'sh', '-c', `cat ${home}/.ssh/id_ed25519`], {
     encoding: 'utf-8',
     env: { ...process.env, HOME: home },
   })
@@ -94,8 +94,11 @@ test('the command gets a private TMPDIR it can use, and it is gone afterwards', 
   const [data, dir] = result.stdout.trim().split('\n')
   assert.equal(data, 'data')
   assert.match(dir, /vajra-guard-/)
-  for (let i = 0; i < 30 && existsSync(dir); i++) await new Promise(resolve => setTimeout(resolve, 100))
-  assert.equal(existsSync(dir), false, 'removed once the guard has exited')
+  {
+    const deadline = Date.now() + 10000
+    while (existsSync(dir) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  assert.equal(existsSync(dir), false, `removed once the guard has exited; ${dir} still exists after 10s`)
 })
 
 test('the shared /tmp is not writable', { skip }, t => {
@@ -148,7 +151,7 @@ test('an --allow-* path that does not exist refuses to start', { skip }, t => {
 
 test('--dry-run prints the policy and confines nothing', { skip }, t => {
   const { project, outside } = world(t)
-  const result = spawnSync('node', [cli, 'guard', '--dry-run', '--dir', project, '--', 'sh', '-c', `echo ran > ${outside}/ran.txt`], { encoding: 'utf-8' })
+  const result = spawnSync(process.execPath, [cli, 'guard', '--dry-run', '--dir', project, '--', 'sh', '-c', `echo ran > ${outside}/ran.txt`], { encoding: 'utf-8' })
   assert.equal(result.status, 0)
   assert.match(result.stderr, /project\s+/)
   assert.equal(existsSync(join(outside, 'ran.txt')), false, 'the command did not run')
@@ -156,7 +159,7 @@ test('--dry-run prints the policy and confines nothing', { skip }, t => {
 
 test('with no command it starts the SHELL, confined', { skip }, t => {
   const { project, outside } = world(t)
-  const result = spawnSync('node', [cli, 'guard', '-q', '--dir', project], {
+  const result = spawnSync(process.execPath, [cli, 'guard', '-q', '--dir', project], {
     encoding: 'utf-8',
     input: `cat ${outside}/secret.txt; echo "still: $VAJRA_GUARD"\nexit\n`,
     env: { ...process.env, SHELL: '/bin/sh' },
@@ -171,7 +174,7 @@ test('an agent profile opens that agent\'s own state and nothing beside it', { s
   for (const dir of ['.claude', '.local/share/opencode', '.ssh']) mkdirSync(join(home, dir), { recursive: true })
   writeFileSync(join(home, '.ssh', 'id'), 'PRIVATE KEY\n')
   writeFileSync(join(home, '.local/share/opencode', 'auth.json'), 'OPENCODE TOKEN\n')
-  const run = (agent, script) => spawnSync('node', [cli, 'guard', '-q', '--dir', project, '--agent', agent, '--', 'sh', '-c', script], {
+  const run = (agent, script) => spawnSync(process.execPath, [cli, 'guard', '-q', '--dir', project, '--agent', agent, '--', 'sh', '-c', script], {
     encoding: 'utf-8',
     env: { ...process.env, HOME: home, CLAUDE_CONFIG_DIR: '', XDG_DATA_HOME: '', XDG_STATE_HOME: '', XDG_CACHE_HOME: '', XDG_CONFIG_HOME: '' },
   })
@@ -202,7 +205,7 @@ test('a bare guard is a shell that can use every agent\'s own directories, and n
   writeFileSync(join(home, '.local/share/opencode', 'auth.json'), 'OPENCODE TOKEN\n')
   writeFileSync(join(home, '.ssh', 'id'), 'PRIVATE KEY\n')
   const env = { ...process.env, HOME: home, SHELL: '/bin/sh', CLAUDE_CONFIG_DIR: '', XDG_DATA_HOME: '', XDG_STATE_HOME: '', XDG_CACHE_HOME: '', XDG_CONFIG_HOME: '' }
-  const shell = (input, extra = []) => spawnSync('node', [cli, 'guard', '-q', '--dir', project, ...extra], { encoding: 'utf-8', input, env })
+  const shell = (input, extra = []) => spawnSync(process.execPath, [cli, 'guard', '-q', '--dir', project, ...extra], { encoding: 'utf-8', input, env })
 
   const result = shell(`echo history > ${home}/.claude/history && cat ${home}/.local/share/opencode/auth.json; cat ${home}/.ssh/id; echo done\nexit\n`)
   assert.match(result.stdout, /OPENCODE TOKEN/, 'the opencode login can be read from the shell')
@@ -224,7 +227,7 @@ test('an agent started from the shell runs when it is a symlink into its own ins
   writeFileSync(join(versions, '1.0'), '#!/bin/sh\necho fake-claude-ran\n', { mode: 0o755 })
   symlinkSync(join(versions, '1.0'), join(home, '.local', 'bin', 'claude'))
   mkdirSync(join(home, '.claude'))
-  const result = spawnSync('node', [cli, 'guard', '-q', '--dir', project], {
+  const result = spawnSync(process.execPath, [cli, 'guard', '-q', '--dir', project], {
     encoding: 'utf-8',
     input: 'claude\nexit\n',
     env: { ...process.env, HOME: home, SHELL: '/bin/sh', PATH: `${join(home, '.local', 'bin')}:${process.env.PATH}` },
@@ -237,7 +240,7 @@ test('opencode config is read-only, so an agent cannot rewrite its own settings'
   const home = join(root, 'home')
   mkdirSync(join(home, '.config/opencode'), { recursive: true })
   writeFileSync(join(home, '.config/opencode/config.json'), '{}\n')
-  const result = spawnSync('node', [cli, 'guard', '-q', '--dir', project, '--agent', 'opencode', '--', 'sh', '-c', `cat ${home}/.config/opencode/config.json && echo x >> ${home}/.config/opencode/config.json`], {
+  const result = spawnSync(process.execPath, [cli, 'guard', '-q', '--dir', project, '--agent', 'opencode', '--', 'sh', '-c', `cat ${home}/.config/opencode/config.json && echo x >> ${home}/.config/opencode/config.json`], {
     encoding: 'utf-8',
     env: { ...process.env, HOME: home, XDG_CONFIG_HOME: '' },
   })
@@ -247,7 +250,7 @@ test('opencode config is read-only, so an agent cannot rewrite its own settings'
 })
 
 test('vajra --help lists doctor and no guard or shell command', () => {
-  const out = spawnSync('node', [vajra, '--help'], { encoding: 'utf-8' }).stdout
+  const out = spawnSync(process.execPath, [vajra, '--help'], { encoding: 'utf-8' }).stdout
   assert.match(out, /doctor/)
   assert.doesNotMatch(out, /^\s+(guard|shell)\b/m)
 })

@@ -36,7 +36,7 @@ test('a project path with an escape sequence and a newline cannot reach the term
   mkdirSync(home)
   writeFileSync(join(project, 'package.json'), '{}\n')
   mkdirSync(join(project, 'src'))
-  const result = spawnSync('node', [cli, 'run', '--no-browser', '--verbose', '--agent', 'none', '--', 'true'], {
+  const result = spawnSync(process.execPath, [cli, 'run', '--no-browser', '--verbose', '--agent', 'none', '--', 'true'], {
     cwd: project,
     env: { ...process.env, HOME: home, XDG_STATE_HOME: join(root, 'state'), XDG_RUNTIME_DIR: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', DISPLAY: '', WAYLAND_DISPLAY: '' },
     encoding: 'utf-8',

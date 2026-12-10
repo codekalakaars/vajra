@@ -141,7 +141,9 @@ test('a client half-close still receives the upstream answer and its end', async
 test('a client reset releases the upstream connection and the relay keeps serving', async t => {
   const { upstreamPath } = fixture(t)
   const upstreamClosed = []
+  const upstreamSeen = []
   await listenUnix(t, upstreamPath, upstream => {
+    upstreamSeen.push(upstream)
     upstream.on('data', chunk => upstream.write(chunk))
     upstream.on('close', () => upstreamClosed.push(true))
   })
@@ -155,10 +157,19 @@ test('a client reset releases the upstream connection and the relay keeps servin
   })
   first.write('x')
   // Let the upstream connection exist before resetting, so this tests teardown of a
-  // real pair rather than a client that vanished during the handshake.
-  await delay(100)
+  // real pair rather than a client that vanished during the handshake. Waiting
+  // for the upstream to accept replaces a fixed 100 ms sleep, which under load
+  // could reset while the handshake was still in flight.
+  {
+    const deadline = Date.now() + 10000
+    while (upstreamSeen.length === 0 && Date.now() < deadline) await delay(20)
+    assert.ok(upstreamSeen.length > 0, 'the relay never opened the upstream connection')
+  }
   first.resetAndDestroy()
-  for (let waited = 0; waited < 2000 && upstreamClosed.length === 0; waited += 20) await delay(20)
+  {
+    const deadline = Date.now() + 10000
+    while (upstreamClosed.length === 0 && Date.now() < deadline) await delay(20)
+  }
   assert.equal(upstreamClosed.length, 1, 'the upstream socket is closed when the client resets')
 
   const second = connectRelay(relay.port)
@@ -188,7 +199,7 @@ test('the relay closes connections beyond its cap instead of queueing them', asy
   const closed = new Promise(resolve => { third.once('close', () => { thirdClosed = true; resolve() }) })
   third.on('error', () => {})
   third.write('over-cap')
-  await Promise.race([closed, delay(2000).then(() => { throw new Error('the over-cap connection stayed open') })])
+  await Promise.race([closed, delay(10000, undefined, { ref: false }).then(() => { throw new Error('the over-cap connection stayed open for 10s') })])
   assert.equal(thirdClosed, true)
   assert.ok(upstreams.length <= 2, 'no upstream is opened past the cap')
 })

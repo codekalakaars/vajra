@@ -69,7 +69,7 @@ function project(t) {
   mkdirSync(join(projectDir, 'src'), { recursive: true })
   mkdirSync(home)
   writeFileSync(join(projectDir, 'package.json'), '{}\n')
-  const run = args => spawnSync('node', [cli, 'run', '--no-browser', '--headless', ...args], {
+  const run = args => spawnSync(process.execPath, [cli, 'run', '--no-browser', '--headless', ...args], {
     cwd: projectDir,
     env: { ...process.env, HOME: home, XDG_STATE_HOME: join(root, 'state'), XDG_RUNTIME_DIR: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', DISPLAY: '', WAYLAND_DISPLAY: '' },
     encoding: 'utf-8',

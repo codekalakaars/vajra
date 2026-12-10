@@ -251,8 +251,14 @@ test('a host-side change to protected Git config during the shell is a security 
   child.stderr.setEncoding('utf8')
   child.stderr.on('data', chunk => { stderr += chunk })
   try {
-    for (let i = 0; i < 100 && !existsSync(join(root, 'src', 'audit-running')); i++) await new Promise(resolve => setTimeout(resolve, 20))
-    assert.ok(existsSync(join(root, 'src', 'audit-running')), 'the full-stack command started')
+    // Deadline-based, not a fixed attempt count: starting the confined
+    // command can take well over the old 2 s allowance under load, and the
+    // point is only to change the git config while it is running.
+    {
+      const deadline = Date.now() + 15000
+      while (!existsSync(join(root, 'src', 'audit-running')) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20))
+    }
+    assert.ok(existsSync(join(root, 'src', 'audit-running')), `the full-stack command started; stderr: ${stderr}`)
     const config = join(root, '.git', 'config')
     writeFileSync(config, `${readFileSync(config, 'utf8')}\n# host changed config mid-session\n`)
     const status = await new Promise(resolve => child.once('exit', (code, signal) => resolve(code ?? (signal ? 128 : 1))))

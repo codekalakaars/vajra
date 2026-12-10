@@ -78,7 +78,7 @@ test('vajra: a hidden name is gone, writes land only where allowed, and the shel
     'cat secret.txt 2>/dev/null || echo no-secret',
     'exit',
   ].join('\n') + '\n'
-  const result = spawnSync('node', [join(dist, 'cli', 'index.js'), '--no-browser'], { cwd: root, input: script, encoding: 'utf-8', env: homeEnv(root) })
+  const result = spawnSync(process.execPath, [join(dist, 'cli', 'index.js'), '--no-browser'], { cwd: root, input: script, encoding: 'utf-8', env: homeEnv(root) })
 
   assert.match(result.stdout, /wrote-src/)
   assert.match(result.stdout, /blocked-a/)
@@ -157,7 +157,7 @@ test('vajra: every agent can write its own state directory, and no other place i
     'cat ~/.ssh/id 2>/dev/null || echo blocked-ssh',
     'exit',
   ].join('\n') + '\n'
-  const result = spawnSync('node', [join(dist, 'cli', 'index.js'), '--no-browser'], { cwd: project, input: script, encoding: 'utf-8', env: { ...process.env, HOME: home, SHELL: '/bin/bash', XDG_DATA_HOME: '', XDG_STATE_HOME: '', XDG_CACHE_HOME: '' } })
+  const result = spawnSync(process.execPath, [join(dist, 'cli', 'index.js'), '--no-browser'], { cwd: project, input: script, encoding: 'utf-8', env: { ...process.env, HOME: home, SHELL: '/bin/bash', XDG_DATA_HOME: '', XDG_STATE_HOME: '', XDG_CACHE_HOME: '' } })
 
   assert.match(result.stdout, /wrote-state/)
   for (const line of [/codex-wrote/, /claude-wrote/, /codex-linked/, /opencode-parent-closed/]) assert.match(result.stdout, line)
@@ -207,7 +207,14 @@ test('vajra: changing a rule and applying it restarts the shell and resumes the 
 
   await until(/Type exit to leave/)
   vajra.stdin.write('claude\n')
-  await delay(1500)
+  // The stand-in agent writes its argv to first-args.txt before settling
+  // into sleep, so that file appearing is the condition that it has started;
+  // a fixed 1500 ms sleep only worked while the machine was fast enough.
+  {
+    const deadline = Date.now() + 15000
+    while (!existsSync(join(root, 'src', 'first-args.txt')) && Date.now() < deadline) await delay(100)
+    assert.ok(existsSync(join(root, 'src', 'first-args.txt')), `the agent never started after being typed at the shell:\n${output}`)
+  }
 
   // Allow writing a.txt, and see that the page reports the change as waiting, with the agent it would resume.
   assert.equal((await api('/api/rights', { path: 'a.txt', isDir: false, read: true, write: true, delete: false })).status, 200)
@@ -218,12 +225,29 @@ test('vajra: changing a rule and applying it restarts the shell and resumes the 
   assert.equal((await api('/api/apply', {})).status, 202)
   await until(/rules changed, restarting the shell/)
   await until(/resuming claude/)
-  for (let waited = 0; waited < 10000 && !existsSync(join(root, 'src', 'resumed.txt')); waited += 100) await delay(100)
+  {
+    const deadline = Date.now() + 10000
+    while (!existsSync(join(root, 'src', 'resumed.txt')) && Date.now() < deadline) await delay(100)
+    assert.ok(existsSync(join(root, 'src', 'resumed.txt')), `the agent was never resumed with --continue:\n${output}`)
+  }
   assert.equal(readFileSync(join(root, 'src', 'resumed.txt'), 'utf-8'), 'resumed\n', 'the agent was started again with --continue')
   assert.match(readFileSync(join(root, 'src', 'first-args.txt'), 'utf-8'), /--append-system-prompt\nVAJRA SANDBOX NOTICE/, 'and the first start was given the sandbox notice')
 
-  // The new shell has the new rule: a.txt is writable now.
-  await delay(500)
+  // The new shell has the new rule: a.txt is writable now. The resumed agent
+  // has exited (its marker is written just before it exits), so the new
+  // shell is at its prompt; wait until the control page reports no pending
+  // change for the restarted session instead of sleeping a fixed 500 ms.
+  // Input typed into the tty is buffered by the line discipline in any case,
+  // and the until(/now-writable/) below is the final proof.
+  {
+    const deadline = Date.now() + 10000
+    let pending = true
+    while (pending && Date.now() < deadline) {
+      pending = (await (await api('/api/status')).json()).pending === true
+      if (pending) await delay(100)
+    }
+    assert.equal(pending, false, `the restarted session never settled:\n${output}`)
+  }
   vajra.stdin.write('echo changed > a.txt && echo now-writable\n')
   await until(/now-writable/)
   assert.equal(readFileSync(join(root, 'a.txt'), 'utf-8'), 'changed\n')
@@ -302,7 +326,7 @@ test('vajra: inside the shell the notice is there for the agent to read, and can
     'mount | head -1 | cut -c1-5',
     'exit',
   ].join('\n') + '\n'
-  const result = spawnSync('node', [join(dist, 'cli', 'index.js'), '--no-browser'], { cwd: root, input: script, encoding: 'utf-8', env: homeEnv(root) })
+  const result = spawnSync(process.execPath, [join(dist, 'cli', 'index.js'), '--no-browser'], { cwd: root, input: script, encoding: 'utf-8', env: homeEnv(root) })
   assert.match(result.stdout, /vajra: that command is not available in this sandbox/, 'sudo says why instead of a sudo configuration error')
   assert.doesNotMatch(result.stdout, /no new privileges/)
   assert.match(result.stdout, /env:1:\/tmp\/vajra-shims\/notice\.md/)
@@ -334,7 +358,7 @@ test('vajra: create lets the shell make new files in the root and a folder, and 
     'echo x >> .git 2>/dev/null || echo blocked-git',
     'exit',
   ].join('\n') + '\n'
-  const result = spawnSync('node', [join(dist, 'cli', 'index.js'), '--no-browser'], { cwd: root, input: script, encoding: 'utf-8', env: homeEnv(root) })
+  const result = spawnSync(process.execPath, [join(dist, 'cli', 'index.js'), '--no-browser'], { cwd: root, input: script, encoding: 'utf-8', env: homeEnv(root) })
   for (const line of ['made-root', 'made-folder', 'made-src', 'blocked-docs', 'blocked-a', 'blocked-old', 'blocked-policy', 'kept-a']) assert.match(result.stdout, new RegExp(line), `${line}\n${result.stdout}${result.stderr}`)
   assert.equal(spawnSync('cat', [join(root, 'new.txt')], { encoding: 'utf-8' }).stdout, 'n\n', 'the new file reached the real project')
   assert.equal(spawnSync('cat', [join(root, 'a.txt')], { encoding: 'utf-8' }).stdout, 'inside\n')

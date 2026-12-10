@@ -35,7 +35,7 @@ function policy(project, paths) {
 }
 
 function sh(project, script, extra = []) {
-  return spawnSync('node', [cli, 'guard', '-q', '--dir', project, ...extra, '--', 'sh', '-c', script], { encoding: 'utf-8' })
+  return spawnSync(process.execPath, [cli, 'guard', '-q', '--dir', project, ...extra, '--', 'sh', '-c', script], { encoding: 'utf-8' })
 }
 
 test('the TypeScript policy skip list matches the native walker list', () => {
@@ -202,7 +202,7 @@ test('a policy file that is not JSON refuses to start', { skip }, t => {
 test('--dry-run lists each rule the policy file gives', { skip }, t => {
   const { project } = world(t)
   policy(project, { 'src/': { write: true }, 'b.txt': { read: false } })
-  const result = spawnSync('node', [cli, 'guard', '--dry-run', '--dir', project, '--', 'true'], { encoding: 'utf-8' })
+  const result = spawnSync(process.execPath, [cli, 'guard', '--dry-run', '--dir', project, '--', 'true'], { encoding: 'utf-8' })
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stderr, /rights    default: read/)
   assert.match(result.stderr, /rights    src\/: read, write/)
@@ -211,12 +211,12 @@ test('--dry-run lists each rule the policy file gives', { skip }, t => {
 
 test('a --allow-write path inside the project is ignored, so the policy file still decides', { skip }, t => {
   const { project } = world(t)
-  const result = spawnSync('node', [cli, 'guard', '--dry-run', '--dir', project, '--allow-write', join(project, 'src'), '--', 'true'], { encoding: 'utf-8' })
+  const result = spawnSync(process.execPath, [cli, 'guard', '--dry-run', '--dir', project, '--allow-write', join(project, 'src'), '--', 'true'], { encoding: 'utf-8' })
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stderr, /ignored .*inside the project/)
 })
 
-const dryRun = (project, args) => spawnSync('node', [cli, 'guard', '--dry-run', '--dir', project, ...args, '--', 'true'], { encoding: 'utf-8' })
+const dryRun = (project, args) => spawnSync(process.execPath, [cli, 'guard', '--dry-run', '--dir', project, ...args, '--', 'true'], { encoding: 'utf-8' })
 const rightsLines = text => text.split('\n').filter(line => /^\s+rights\s/.test(line)).map(line => line.trim())
 
 /** The JSON the guard prints after its "save this as" line: two spaces of indent, then the object. */

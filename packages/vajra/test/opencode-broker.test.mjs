@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { connect as netConnect } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -44,7 +44,33 @@ const shellFile = path.join(stateDir, 'fake-shell.json')
 const ptysFile = path.join(stateDir, 'fake-ptys.json')
 function log(obj) { try { fs.appendFileSync(logFile, JSON.stringify(obj) + '\\n') } catch {} }
 function readJson(file, fallback) { try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return fallback } }
-function writeJson(file, value) { fs.writeFileSync(file, JSON.stringify(value)) }
+function writeJson(file, value) {
+  // Write to a per-process temp file and rename, so a reader in the other
+  // fake child never observes a truncated file while this one is writing.
+  const tmp = file + '.' + process.pid + '.tmp'
+  fs.writeFileSync(tmp, JSON.stringify(value))
+  fs.renameSync(tmp, file)
+}
+// The session/shell/pty state files are shared by every fake child the
+// broker starts, and each update is a read-modify-write: without a lock two
+// children whose requests happen to overlap lose one another's updates. The
+// failures that causes are timing-dependent, so they look like flakes.
+function updateJson(file, fallback, mutate) {
+  const lockDir = file + '.lock'
+  let locked = false
+  const deadline = Date.now() + 5000
+  while (Date.now() < deadline) {
+    try { fs.mkdirSync(lockDir); locked = true; break } catch { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10) }
+  }
+  try {
+    const value = readJson(file, fallback)
+    mutate(value)
+    writeJson(file, value)
+    return value
+  } finally {
+    if (locked) { try { fs.rmdirSync(lockDir) } catch {} }
+  }
+}
 const mySessions = new Map()
 const sseClients = new Set()
 let counter = 0
@@ -101,9 +127,7 @@ const server = http.createServer((req, res) => {
       if (url.pathname === '/api/session' && req.method === 'POST') {
         const directory = (body.location && body.location.directory) || process.cwd()
         const id = 'ses_fake' + port + '_' + (++counter)
-        const sessions = readJson(sessionsFile, {})
-        sessions[id] = { id, location: { directory } }
-        writeJson(sessionsFile, sessions)
+        const sessions = updateJson(sessionsFile, {}, all => { all[id] = { id, location: { directory } } })
         mySessions.set(id, sessions[id])
         log({ type: 'session-create', port, cwd: process.cwd(), location: directory, id })
         emit({ id: 'evt_' + id, type: 'session.created', data: { sessionID: id }, port, location: { directory } })
@@ -128,8 +152,7 @@ const server = http.createServer((req, res) => {
         }
         if (sub === '/move' && req.method === 'POST') {
           if (!sessions[id]) return sendJson(res, 404, { message: 'no session' })
-          sessions[id].location.directory = body.directory
-          writeJson(sessionsFile, sessions)
+          updateJson(sessionsFile, {}, all => { if (all[id]) all[id].location.directory = body.directory })
           log({ type: 'session-move', port, cwd: process.cwd(), sessionID: id, directory: body.directory })
           res.writeHead(204); return res.end()
         }
@@ -139,12 +162,11 @@ const server = http.createServer((req, res) => {
         }
         if (sub === '' && req.method === 'PATCH') {
           if (!sessions[id]) return sendJson(res, 404, { message: 'no session' })
-          if (body.title) sessions[id].title = body.title
-          writeJson(sessionsFile, sessions)
+          if (body.title) updateJson(sessionsFile, {}, all => { if (all[id] && body.title) all[id].title = body.title })
           res.writeHead(204); return res.end()
         }
         if (sub === '' && req.method === 'DELETE') {
-          delete sessions[id]; writeJson(sessionsFile, sessions); mySessions.delete(id)
+          updateJson(sessionsFile, {}, all => { delete all[id] }); mySessions.delete(id)
           res.writeHead(204); return res.end()
         }
         if (!sessions[id]) return sendJson(res, 404, { message: 'no session' })
@@ -157,9 +179,7 @@ const server = http.createServer((req, res) => {
           output = cp.execFileSync('/bin/bash', ['-c', String(body.command || '')], { cwd: body.cwd || directory, timeout: 5000, encoding: 'utf8' })
         } catch (e) { output = String(e.stdout || '') + String(e.stderr || '') }
         const id = 'sh_fake' + port + '_' + (++counter)
-        const shells = readJson(shellFile, {})
-        shells[id] = { output, location: directory }
-        writeJson(shellFile, shells)
+        updateJson(shellFile, {}, all => { all[id] = { output, location: directory } })
         log({ type: 'shell', port, cwd: process.cwd(), command: String(body.command || '') })
         return sendJson(res, 200, { location: { directory }, data: { id, status: 'completed', command: body.command, cwd: body.cwd || directory } })
       }
@@ -172,9 +192,7 @@ const server = http.createServer((req, res) => {
       if (url.pathname === '/api/pty' && req.method === 'POST') {
         const directory = locationOf(req, url)
         const id = 'pty_fake' + port + '_' + (++counter)
-        const ptys = readJson(ptysFile, {})
-        ptys[id] = { id, location: { directory } }
-        writeJson(ptysFile, ptys)
+        const ptys = updateJson(ptysFile, {}, all => { all[id] = { id, location: { directory } } })
         return sendJson(res, 200, { location: { directory }, data: ptys[id] })
       }
       return sendJson(res, 404, { message: 'fake: unhandled ' + req.method + ' ' + url.pathname })
@@ -221,19 +239,27 @@ function fixture(t) {
     XDG_STATE_HOME: join(home, '.local', 'state'),
     XDG_CACHE_HOME: join(home, '.cache'),
     XDG_CONFIG_HOME: join(home, '.config'),
-    DISPLAY: '',
-    WAYLAND_DISPLAY: '',
-    XAUTHORITY: '',
     [ 'VAJRA_BROKER_TEST_PW' ]: BROKER_PASSWORD,
   }
   delete env.OPENCODE_PASSWORD
   delete env.OPENCODE_SERVER_PASSWORD
   delete env.VAJRA_HEADLESS
+  // Unset, not emptied: a process started by a test must never inherit a
+  // display from the developer's session, and an empty string would still
+  // be a present variable for anything that checks presence rather than truthiness.
+  delete env.DISPLAY
+  delete env.WAYLAND_DISPLAY
+  delete env.XAUTHORITY
 
   const fakeLogFile = join(home, '.local', 'share', 'opencode', 'fake-opencode-log.jsonl')
   const fakeLog = () => {
     if (!existsSync(fakeLogFile)) return []
-    return readFileSync(fakeLogFile, 'utf-8').split('\n').filter(Boolean).map(line => JSON.parse(line))
+    // Every fake child appends to this one file, so a reader can observe a
+    // partially written last line. Skipping an unparseable line treats it as
+    // not written yet; the polling waits re-read until it is complete.
+    return readFileSync(fakeLogFile, 'utf-8').split('\n').filter(Boolean).map(line => {
+      try { return JSON.parse(line) } catch { return null }
+    }).filter(Boolean)
   }
 
   const api = (port, path, { method = 'GET', auth = true, headers = {}, body = undefined } = {}) => new Promise((resolveCall, rejectCall) => {
@@ -251,10 +277,36 @@ function fixture(t) {
       res.on('end', () => resolveCall({ status: res.statusCode, headers: res.headers, text: Buffer.concat(chunks).toString('utf-8') }))
     })
     req.on('error', rejectCall)
-    req.on('timeout', () => req.destroy(new Error('broker request timed out')))
+    req.on('timeout', () => req.destroy(new Error(`broker request timed out after 15s: ${method} ${path} (port ${port})`)))
     if (payload) req.write(payload)
     req.end()
   })
+
+  // Every pid under `rootPid`, deepest first, read from /proc. Used only
+  // for teardown: the broker's children are `vajra run` processes whose own
+  // children (inner guard, bubblewrap, the fake) must all be gone before the
+  // fixture directory is removed, or they outlive the test holding ports.
+  function descendantPids(rootPid) {
+    const parentOf = new Map()
+    for (const entry of readdirSync('/proc')) {
+      if (!/^\d+$/.test(entry)) continue
+      try {
+        const stat = readFileSync(`/proc/${entry}/stat`, 'utf-8')
+        const ppid = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1])
+        if (Number.isInteger(ppid)) parentOf.set(Number(entry), ppid)
+      } catch { /* process exited while scanning */ }
+    }
+    const found = []
+    let frontier = [rootPid]
+    while (frontier.length > 0) {
+      const next = []
+      for (const [pid, ppid] of parentOf) {
+        if (frontier.includes(ppid) && pid !== rootPid) { found.push(pid); next.push(pid) }
+      }
+      frontier = next
+    }
+    return found.reverse()
+  }
 
   async function startBroker({ idleTimeout = 300 } = {}) {
     const child = spawn(process.execPath, [
@@ -265,37 +317,97 @@ function fixture(t) {
     let output = ''
     child.stdout.on('data', c => { output += c.toString() })
     child.stderr.on('data', c => { output += c.toString() })
+    const exitPromise = new Promise(r => child.once('exit', () => r()))
+    const stop = async () => {
+      if (child.exitCode !== null || child.signalCode !== null) return
+      // Teardown must be fast and must leave nothing behind, in success and
+      // in failure alike. A graceful SIGTERM to the broker costs its full
+      // 3 s child-stop grace on every test, because a `vajra run` child does
+      // not exit promptly after the confined fake does (measured: the fake
+      // logs its exit ~25 ms after SIGTERM, the broker exits 3 s later when
+      // its grace expires and it SIGKILLs the child). That graceful path is
+      // asserted by the dedicated SIGTERM test; here we kill the broker's
+      // whole tree deepest-first, then SIGTERM the broker under a bounded
+      // wait. The losing timers use ref:false so a race that finishes early
+      // cannot hold the process open.
+      for (const pid of descendantPids(child.pid)) {
+        try { process.kill(pid, 'SIGKILL') } catch { /* already gone */ }
+      }
+      child.kill('SIGTERM')
+      // Measured: even with every descendant already dead, the broker can
+      // still take its full ~3 s child-stop grace to exit, so teardown waits
+      // only briefly for the clean close and then kills the broker itself.
+      // The dedicated SIGTERM test asserts the graceful path; this is only
+      // cleanup, and by now nothing is left for the broker to orphan.
+      await Promise.race([exitPromise, delay(750, undefined, { ref: false })])
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill('SIGKILL')
+        await Promise.race([exitPromise, delay(2000, undefined, { ref: false })])
+      }
+    }
+    // Registered before the port is awaited: if startup fails, the broker is
+    // still stopped instead of leaking into the rest of the suite.
+    t.after(stop)
     const port = await new Promise((resolvePort, rejectPort) => {
-      const timer = setTimeout(() => rejectPort(new Error(`broker did not start: ${output}`)), 20000)
+      const timer = setTimeout(() => {
+        rejectPort(new Error(`broker did not start within 10s; output so far: ${output.trim() || '(none)'}`))
+      }, 10000)
       const check = () => {
         const match = /listening on http:\/\/127\.0\.0\.1:(\d+)/.exec(output)
         if (match) { clearTimeout(timer); resolvePort(Number(match[1])) }
       }
       child.stderr.on('data', check)
       child.stdout.on('data', check)
-      child.once('exit', code => { clearTimeout(timer); rejectPort(new Error(`broker exited early (${code}): ${output}`)) })
+      exitPromise.then(() => {
+        if (!/listening on/.test(output)) {
+          clearTimeout(timer)
+          rejectPort(new Error(`broker exited early (code ${child.exitCode}, signal ${child.signalCode}); output: ${output.trim() || '(none)'}`))
+        }
+      })
+    }).catch(async error => {
+      await stop()
+      throw error
     })
-    const stop = async () => {
-      if (child.exitCode !== null || child.signalCode !== null) return
-      child.kill('SIGTERM')
-      await Promise.race([new Promise(r => child.once('exit', r)), delay(10000)])
-      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
-    }
-    t.after(stop)
-    return { child, port, output: () => output, stop }
+    return { child, port, output: () => output, stop, exitPromise }
   }
 
   return { root, home, bin, projects, projA, projB, env, api, fakeLog, startBroker }
 }
 
-async function waitFor(predicate, what, timeoutMs = 15000) {
+async function waitFor(predicate, what, timeoutMs = 15000, context = undefined) {
   const deadline = Date.now() + timeoutMs
+  let lastError = null
   while (Date.now() < deadline) {
-    const value = predicate()
-    if (value) return value
+    // A predicate that throws (a half-read log line, a file that does not
+    // exist yet) means "not yet", not failure: only the deadline decides.
+    try {
+      const value = predicate()
+      if (value) return value
+    } catch (e) {
+      lastError = e
+    }
     await delay(100)
   }
-  assert.fail(`timed out waiting for ${what}`)
+  assert.fail(
+    `timed out after ${timeoutMs}ms waiting for ${what}` +
+    (lastError ? ` (last predicate error: ${lastError.message})` : '') +
+    (context ? `\n${context()}` : ''),
+  )
+}
+
+/** Wait until nothing answers on a loopback port: the listening process is gone. */
+async function waitForPortClosed(port, what, timeoutMs = 15000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const closed = await new Promise(resolve => {
+      const socket = netConnect(port, '127.0.0.1', () => { socket.destroy(); resolve(false) })
+      socket.on('error', () => resolve(true))
+      socket.setTimeout(1000, () => { socket.destroy(); resolve(false) })
+    })
+    if (closed) return
+    await delay(100)
+  }
+  assert.fail(`timed out after ${timeoutMs}ms waiting for ${what} (port ${port} still accepts connections)`)
 }
 
 test('broker proxy: auth comparison is exact and user is pinned', () => {
@@ -469,7 +581,11 @@ test('broker: a child that dies is restarted on the next request', { skip: skipV
 
   const killed = await f.api(broker.port, `/__fake/exit?location%5Bdirectory%5D=${encodeURIComponent(f.projA)}`, { method: 'POST', body: {} })
   assert.equal(killed.status, 200)
-  await delay(500)
+  // Wait for the death itself, not a fixed 500 ms: the restart assertion
+  // below only means something once the first child is actually gone. The
+  // fake exits via process.exit(3) here, which writes no exit log line, so
+  // the observable condition is its port no longer accepting connections.
+  await waitForPortClosed(firstSpawn.port, 'the projA child to stop listening')
 
   const after = await f.api(broker.port, `/api/provider?location%5Bdirectory%5D=${encodeURIComponent(f.projA)}`)
   assert.equal(after.status, 200, after.text)
@@ -501,12 +617,20 @@ test('broker: SIGTERM leaves no orphan children', { skip: skipView }, async (t) 
   const spawnPorts = f.fakeLog().filter(e => e.type === 'spawn').map(e => e.port)
   assert.ok(spawnPorts.length >= 2, `neutral + projA children: ${spawnPorts}`)
   broker.child.kill('SIGTERM')
-  await Promise.race([new Promise(r => broker.child.once('exit', r)), delay(15000)])
-  assert.notEqual(broker.child.exitCode ?? broker.child.signalCode, null, 'broker exited')
+  // One bounded wait for the whole condition (broker gone AND every child
+  // logged its exit). The previous shape raced a 15 s exit wait and then a
+  // separate 20 s child wait, so a failure burned 35 s and reported neither
+  // the broker's output nor which ports were still missing.
   await waitFor(() => {
+    if (broker.child.exitCode === null && broker.child.signalCode === null) return null
     const exits = new Set(f.fakeLog().filter(e => e.type === 'exit').map(e => e.port))
     return spawnPorts.every(p => exits.has(p)) ? true : null
-  }, 'every child to exit after broker SIGTERM', 20000)
+  }, 'the broker to exit and every child to log its exit after SIGTERM', 15000, () => {
+    const exits = f.fakeLog().filter(e => e.type === 'exit').map(e => e.port)
+    return `broker exitCode=${broker.child.exitCode} signalCode=${broker.child.signalCode}; ` +
+      `child ports expected to have exited: ${JSON.stringify(spawnPorts)}; logged exits: ${JSON.stringify(exits)}\n` +
+      `broker output tail: ${broker.output().slice(-2000)}`
+  })
 })
 
 test('broker: a fresh broker recovers a session directory by probing the shared state', { skip: skipView }, async (t) => {

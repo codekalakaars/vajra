@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -84,7 +84,7 @@ function launch(extraEnv, args = ['run', '--no-browser', '--agent', 'none', '--'
   mkdirSync(project)
   spawnSync('git', ['init', '-q', project])
   writeFileSync(join(project, '.vajra.json'), JSON.stringify({ version: 1 }))
-  const result = spawnSync('node', [cli, ...args], {
+  const result = spawnSync(process.execPath, [cli, ...args], {
     cwd: project,
     encoding: 'utf-8',
     timeout: 120_000,
@@ -124,7 +124,7 @@ test('the opt-in survives a filtered environment, which the inner guard would ot
   mkdirSync(project)
   spawnSync('git', ['init', '-q', project])
   writeFileSync(join(project, '.vajra.json'), JSON.stringify({ version: 1, env: { mode: 'filtered' } }))
-  const run = spawnSync('node', [cli, 'run', '--no-browser', '--agent', 'none', '--', 'echo', 'ran'], {
+  const run = spawnSync(process.execPath, [cli, 'run', '--no-browser', '--agent', 'none', '--', 'echo', 'ran'], {
     cwd: project,
     encoding: 'utf-8',
     timeout: 120_000,
@@ -153,18 +153,23 @@ test('the guard applied on its own refuses a partly enforced kernel too', () => 
   spawnSync('git', ['init', '-q', project])
   writeFileSync(join(project, '.vajra.json'), JSON.stringify({ version: 1 }))
   const base = { PATH: process.env.PATH, HOME: project, TERM: 'xterm', LANG: 'C.UTF-8', [SIMULATE_ABI]: '2' }
-  const refused = spawnSync('node', [guardCli, 'guard', '-q', '-d', project, '--', 'echo', 'ran'], { encoding: 'utf-8', env: base, timeout: 60_000 })
+  const refused = spawnSync(process.execPath, [guardCli, 'guard', '-q', '-d', project, '--', 'echo', 'ran'], { encoding: 'utf-8', env: base, timeout: 60_000 })
   assert.equal(refused.status, 125, refused.stderr)
   assert.match(refused.stderr, /will not run: this kernel has Landlock ABI 2/)
   assert.equal(refused.stdout, '')
-  const allowed = spawnSync('node', [guardCli, 'guard', '-q', '-d', project, '--', 'echo', 'ran'], { encoding: 'utf-8', env: { ...base, [ALLOW_DEGRADED]: '1' }, timeout: 60_000 })
+  const allowed = spawnSync(process.execPath, [guardCli, 'guard', '-q', '-d', project, '--', 'echo', 'ran'], { encoding: 'utf-8', env: { ...base, [ALLOW_DEGRADED]: '1' }, timeout: 60_000 })
   assert.equal(allowed.status, 0, allowed.stderr)
   assert.match(allowed.stderr, /DEGRADED SANDBOX/)
   assert.equal(allowed.stdout.trim(), 'ran')
 })
 
-test('vajra doctor reports the partial ABI, the needed kernel and exits 1', () => {
-  const run = spawnSync('node', [cli, 'doctor'], { encoding: 'utf-8', env: { PATH: process.env.PATH, HOME: process.env.HOME, [SIMULATE_ABI]: '2' } })
+test('vajra doctor reports the partial ABI, the needed kernel and exits 1', (t) => {
+  // A throwaway HOME, never the developer's: doctor reads the user config
+  // under HOME, so the real one could add rows (or failures) to this output
+  // depending on whose machine the suite runs on.
+  const home = mkdtempSync(join(tmpdir(), 'vajra-doctor-home-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const run = spawnSync(process.execPath, [cli, 'doctor'], { encoding: 'utf-8', env: { PATH: process.env.PATH, HOME: home, [SIMULATE_ABI]: '2' } })
   assert.equal(run.status, 1)
   assert.match(run.stdout, /✘ +Landlock +only partly enforced \(ABI 2; Vajra needs ABI 3, Linux 6\.2 or later\)/)
   assert.match(run.stdout, new RegExp(`${ALLOW_DEGRADED}=1`))
