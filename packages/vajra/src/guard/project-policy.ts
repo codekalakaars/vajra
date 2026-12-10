@@ -1,6 +1,10 @@
 import { readFileSync, realpathSync, statSync, existsSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import type { FilePermissions, PermissionsConfig } from '@codekalakaars/vajra-sandbox'
+import { PolicyFileError } from './policy-error.js'
+import { parseNetworkPolicy, type NetworkPolicy } from './network-policy.js'
+
+export { PolicyFileError }
 
 /**
  * `.vajra.json`: what the command may do to each file and folder in the project.
@@ -34,10 +38,8 @@ export const MAX_DEPTH = 8
 /** Keep this list in sync with `should_skip_dir` in packages/native/src/permissions.rs. */
 export const NOT_WALKED = new Set(['.git', 'node_modules', 'target'])
 
-const TOP_KEYS = new Set(['version', 'default', 'paths', 'git'])
+const TOP_KEYS = new Set(['version', 'default', 'paths', 'git', 'network'])
 const RIGHT_KEYS = new Set(['read', 'write', 'delete', 'create'])
-
-export class PolicyFileError extends Error {}
 
 export interface ProjectPolicy {
   /** Git metadata is read-only by default; commit mode grants the project's own git directory. */
@@ -62,6 +64,12 @@ export interface ProjectPolicy {
   json: string
   /** Whether any command-line rule was added, so the file does not already say all of it. */
   changed: boolean
+  /**
+   * The validated `network` key. Parsing it today does not restrict anything: the
+   * shell launch does not apply it yet. A later task uses `effective` for the
+   * restricted-mode banner and proxy allowlist.
+   */
+  network: NetworkPolicy
 }
 
 /**
@@ -86,6 +94,7 @@ export function loadProjectPolicy(projectDir: string, changes: PolicyChanges = {
   const file = join(projectDir, POLICY_FILE)
   const fromFile = existsSync(file)
   const top = policyOverride === undefined ? (fromFile ? readPolicyFile(file) : { version: 1 }) : object(policyOverride, POLICY_FILE, TOP_KEYS)
+  const network = parseNetworkPolicy(top.network)
   const projectReal = realpathSync(projectDir)
 
   const paths: Record<string, unknown> = {}
@@ -128,8 +137,33 @@ export function loadProjectPolicy(projectDir: string, changes: PolicyChanges = {
     kernel.files['.git/'] = { read: true, write: true, edit: true, delete: true }
     lines.push('.git/: read and write (commit mode; protected settings stay read-only)')
   }
-  const json = JSON.stringify({ version: 1, ...(top.default !== undefined ? { default: top.default } : {}), ...(git !== 'read-only' ? { git } : {}), paths }, null, 2) + '\n'
-  return { git, config, create, kernel, lines, fromFile, json, changed }
+  const json = policyJson(top, paths, git)
+  return { git, config, create, kernel, lines, fromFile, json, changed, network }
+}
+
+/**
+ * Rebuild the file the way the control page saves it. The key order follows the
+ * file so `network` (and anything else that is passed through) stays where the
+ * developer wrote it; `JSON.stringify` of a parsed object would otherwise be the
+ * only ordering, and rebuilding only the known file-rights keys would drop it.
+ */
+function policyJson(top: Record<string, unknown>, paths: Record<string, unknown>, git: 'read-only' | 'commit'): string {
+  const out: Record<string, unknown> = {}
+  for (const key of Object.keys(top)) {
+    if (key === 'version') out.version = 1
+    else if (key === 'default') {
+      if (top.default !== undefined) out.default = top.default
+    } else if (key === 'git') {
+      if (git !== 'read-only') out.git = git
+    } else if (key === 'network') {
+      if (top.network !== undefined) out.network = top.network
+    } else if (key === 'paths') {
+      out.paths = paths
+    }
+  }
+  if (!('version' in out)) out.version = 1
+  if (!('paths' in out)) out.paths = paths
+  return JSON.stringify(out, null, 2) + '\n'
 }
 
 function readPolicyFile(file: string): Record<string, unknown> {

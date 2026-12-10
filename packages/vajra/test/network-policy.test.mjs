@@ -1,0 +1,186 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+/**
+ * The `network` key in `.vajra.json`: what is accepted, what is refused and why.
+ * This is parsing only: these tests must not suggest that the shell is
+ * restricted yet. The proxy and namespace come in a later task.
+ */
+
+const dist = join(import.meta.dirname, '..', 'dist')
+const { parseNetworkPolicy, effectiveAllowList, NETWORK_PRESETS } = await import(pathToFileURL(join(dist, 'guard', 'network-policy.js')).href)
+const { loadProjectPolicy, PolicyFileError } = await import(pathToFileURL(join(dist, 'guard', 'project-policy.js')).href)
+const { saveRights, saveGitMode } = await import(pathToFileURL(join(dist, 'panel', 'rights.js')).href)
+
+function project(t, policy) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-network-policy-')))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  writeFileSync(join(root, 'a.txt'), 'a\n')
+  if (policy !== undefined) writeFileSync(join(root, '.vajra.json'), JSON.stringify(policy))
+  return root
+}
+
+const restricted = { mode: 'restricted', presets: ['opencode-go'], allow: ['registry.npmjs.org:443'] }
+
+test('no network key means open, exactly as today', (t) => {
+  const root = project(t, { version: 1 })
+  const loaded = loadProjectPolicy(root)
+  assert.deepEqual(loaded.network, { mode: 'open', presets: [], allow: [], effective: [] })
+})
+
+test('an explicit open mode is the same as no mode', () => {
+  assert.deepEqual(parseNetworkPolicy({ mode: 'open' }), { mode: 'open', presets: [], allow: [], effective: [] })
+  assert.deepEqual(parseNetworkPolicy({}), { mode: 'open', presets: [], allow: [], effective: [] })
+})
+
+test('a restricted policy expands and sorts presets and exact hosts', () => {
+  const network = parseNetworkPolicy({
+    mode: 'restricted',
+    presets: ['openai', 'anthropic', 'opencode-go'],
+    allow: ['registry.npmjs.org:443', 'api.anthropic.com:443'],
+  })
+  assert.equal(network.mode, 'restricted')
+  assert.deepEqual(network.presets, ['openai', 'anthropic', 'opencode-go'])
+  assert.deepEqual(network.allow, ['registry.npmjs.org:443', 'api.anthropic.com:443'])
+  assert.deepEqual(network.effective, [
+    'api.anthropic.com:443',
+    'api.openai.com:443',
+    'opencode.ai:443',
+    'registry.npmjs.org:443',
+  ])
+  assert.deepEqual(effectiveAllowList(network), network.effective)
+})
+
+test('presets are deduplicated, and an allow entry may repeat a preset host', () => {
+  const network = parseNetworkPolicy({ mode: 'restricted', presets: ['anthropic', 'anthropic'], allow: ['api.anthropic.com:443'] })
+  assert.deepEqual(network.presets, ['anthropic'])
+  assert.deepEqual(network.effective, ['api.anthropic.com:443'])
+})
+
+test('a restricted policy with an empty effective list is accepted', () => {
+  assert.deepEqual(parseNetworkPolicy({ mode: 'restricted' }), { mode: 'restricted', presets: [], allow: [], effective: [] })
+  assert.deepEqual(parseNetworkPolicy({ mode: 'restricted', presets: [], allow: [] }), { mode: 'restricted', presets: [], allow: [], effective: [] })
+})
+
+test('presets contain API hosts only, never login or telemetry hosts', () => {
+  assert.deepEqual(NETWORK_PRESETS, {
+    anthropic: ['api.anthropic.com:443'],
+    openai: ['api.openai.com:443'],
+    'opencode-go': ['opencode.ai:443'],
+  })
+  const all = Object.values(NETWORK_PRESETS).flat().join(' ')
+  assert.doesNotMatch(all, /claude\.ai|chatgpt|auth\.openai|sentry|ingest|login/i)
+})
+
+const refusals = [
+  ['network is not an object', 'nope', /"network" must be an object/],
+  ['network is an array', [], /"network" must be an object/],
+  ['unknown network key', { mode: 'restricted', hosts: [] }, /unknown key "hosts" in "network"/],
+  ['wrong mode value', { mode: 'strict' }, /"network\.mode" must be "open" or "restricted"/],
+  ['wrong mode type', { mode: 1 }, /"network\.mode" must be "open" or "restricted"/],
+  ['presets not an array', { mode: 'restricted', presets: 'anthropic' }, /"network\.presets" must be an array/],
+  ['non-string preset', { mode: 'restricted', presets: [1] }, /"network\.presets\[0\]" must be a string/],
+  ['unknown preset names the valid ones', { mode: 'restricted', presets: ['nope'] }, /unknown network preset "nope"; valid presets are anthropic, openai, opencode-go/],
+  ['allow not an array', { mode: 'restricted', allow: 'example.com:443' }, /"network\.allow" must be an array/],
+  ['non-string allow entry', { mode: 'restricted', allow: [1] }, /"network\.allow\[0\]" must be a string/],
+  ['duplicate allow entry', { mode: 'restricted', allow: ['api.example.com:443', 'api.example.com:443'] }, /duplicate network allow entry "api\.example\.com:443"/],
+  ['open mode with a preset', { mode: 'open', presets: ['anthropic'] }, /"network\.mode" is "open".*Remove them or set "mode": "restricted"/],
+  ['open mode with allow', { mode: 'open', allow: ['api.example.com:443'] }, /"network\.mode" is "open".*Remove them or set "mode": "restricted"/],
+  ['empty allow entry', { mode: 'restricted', allow: [''] }, /is empty; write an exact "host:port"/],
+  ['URL scheme', { mode: 'restricted', allow: ['https://example.com:443'] }, /not a URL with a scheme/],
+  ['path', { mode: 'restricted', allow: ['example.com/path:443'] }, /without a path, query or fragment/],
+  ['query', { mode: 'restricted', allow: ['example.com:443?x=1'] }, /without a path, query or fragment/],
+  ['wildcard', { mode: 'restricted', allow: ['*.example.com:443'] }, /must not contain a wildcard/],
+  ['subdomain rule', { mode: 'restricted', allow: ['.example.com:443'] }, /must not be a subdomain rule/],
+  ['uppercase', { mode: 'restricted', allow: ['Example.com:443'] }, /must be lowercase/],
+  ['IDN', { mode: 'restricted', allow: ['bücher.example:443'] }, /must be ASCII; write the punycode form/],
+  ['underscore', { mode: 'restricted', allow: ['_dmarc.example.com:443'] }, /must not contain underscores/],
+  ['space', { mode: 'restricted', allow: ['example .com:443'] }, /must not contain spaces/],
+  ['at sign', { mode: 'restricted', allow: ['user@example.com:443'] }, /must not contain userinfo/],
+  ['missing port', { mode: 'restricted', allow: ['example.com'] }, /is missing its port/],
+  ['empty port', { mode: 'restricted', allow: ['example.com:'] }, /is missing its port/],
+  ['empty host', { mode: 'restricted', allow: [':443'] }, /has an empty host name/],
+  ['port not a number', { mode: 'restricted', allow: ['example.com:https'] }, /port that is not a number/],
+  ['port with leading zero', { mode: 'restricted', allow: ['example.com:0443'] }, /port with a leading zero/],
+  ['port 80', { mode: 'restricted', allow: ['example.com:80'] }, /uses port 80; only port 443 is allowed/],
+  ['port 8443', { mode: 'restricted', allow: ['example.com:8443'] }, /uses port 8443; only port 443 is allowed/],
+  ['port 0', { mode: 'restricted', allow: ['example.com:0'] }, /outside 1-65535/],
+  ['port too large', { mode: 'restricted', allow: ['example.com:70000'] }, /outside 1-65535/],
+  ['trailing dot', { mode: 'restricted', allow: ['example.com.:443'] }, /must not end with a trailing dot/],
+  ['two colons', { mode: 'restricted', allow: ['example.com:443:444'] }, /IPv6 or IP-literal target/],
+  ['IPv4 dotted', { mode: 'restricted', allow: ['127.0.0.1:443'] }, /is an IP literal/],
+  ['IPv4 decimal', { mode: 'restricted', allow: ['2130706433:443'] }, /is an IP literal/],
+  ['IPv4 hex', { mode: 'restricted', allow: ['0x7f000001:443'] }, /is an IP literal/],
+  ['IPv4 octal', { mode: 'restricted', allow: ['017700000001:443'] }, /is an IP literal/],
+  ['IPv4 shortened', { mode: 'restricted', allow: ['127.1:443'] }, /is an IP literal/],
+  ['IPv6 bracketed', { mode: 'restricted', allow: ['[::1]:443'] }, /IPv6 or IP-literal target/],
+  ['IPv6 bare', { mode: 'restricted', allow: ['::1:443'] }, /IPv6 or IP-literal target/],
+  ['empty label', { mode: 'restricted', allow: ['example..com:443'] }, /not a valid lowercase DNS name/],
+  ['leading hyphen', { mode: 'restricted', allow: ['-example.com:443'] }, /not a valid lowercase DNS name/],
+  ['trailing hyphen', { mode: 'restricted', allow: ['example-.com:443'] }, /not a valid lowercase DNS name/],
+  ['label longer than 63', { mode: 'restricted', allow: [`${'a'.repeat(64)}.example:443`] }, /label longer than 63/],
+  ['name longer than 253', { mode: 'restricted', allow: [`${Array.from({ length: 5 }, () => 'a'.repeat(60)).join('.')}:443`] }, /longer than 253/],
+]
+
+for (const [name, input, expected] of refusals) {
+  test(`refuses ${name}`, () => {
+    assert.throws(() => parseNetworkPolicy(input), error => error instanceof PolicyFileError && expected.test(error.message))
+  })
+}
+
+test('the loader refuses a bad network key with PolicyFileError', (t) => {
+  const root = project(t, { version: 1, network: { mode: 'open', allow: ['example.com:443'] } })
+  assert.throws(() => loadProjectPolicy(root), error => error instanceof PolicyFileError && /"network\.mode" is "open"/.test(error.message))
+})
+
+test('the loader returns the network policy alongside the file rights', (t) => {
+  const root = project(t, { version: 1, network: restricted })
+  const loaded = loadProjectPolicy(root)
+  assert.deepEqual(loaded.network, {
+    mode: 'restricted',
+    presets: ['opencode-go'],
+    allow: ['registry.npmjs.org:443'],
+    effective: ['opencode.ai:443', 'registry.npmjs.org:443'],
+  })
+  assert.equal(loaded.fromFile, true)
+})
+
+test('the loader JSON preserves network and its position', (t) => {
+  const root = project(t, {
+    version: 1,
+    network: restricted,
+    paths: { 'a.txt': { write: true } },
+  })
+  const parsed = JSON.parse(loadProjectPolicy(root).json)
+  assert.deepEqual(Object.keys(parsed), ['version', 'network', 'paths'])
+  assert.deepEqual(parsed.network, restricted)
+})
+
+test('saving rights from the control page keeps network and its position', (t) => {
+  const root = project(t, {
+    version: 1,
+    network: restricted,
+    paths: { 'a.txt': { read: true } },
+  })
+  saveRights(root, 'a.txt', false, { read: true, write: true, delete: false, create: false })
+  const saved = JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf-8'))
+  assert.deepEqual(Object.keys(saved), ['version', 'network', 'paths'])
+  assert.deepEqual(saved.network, restricted)
+  assert.deepEqual(saved.paths, { 'a.txt': { write: true } })
+})
+
+test('saving the Git mode from the control page keeps network and its position', (t) => {
+  const root = project(t, {
+    version: 1,
+    network: restricted,
+    paths: {},
+  })
+  saveGitMode(root, 'read-only')
+  const saved = JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf-8'))
+  assert.deepEqual(Object.keys(saved), ['version', 'network', 'paths'])
+  assert.deepEqual(saved.network, restricted)
+})
