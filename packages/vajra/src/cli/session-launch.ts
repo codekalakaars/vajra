@@ -15,6 +15,7 @@ import type { NetworkSession } from '../network/session.js'
 import { bubblewrapArgs, SANDBOX_EGRESS_SOCKET } from '../view/launch.js'
 import { detectLinkedWorktree, LinkedWorktreeError } from '../view/linked-worktree.js'
 import { planView, type ViewPlan } from '../view/plan.js'
+import { ScrubbedConfigStore, type ScrubbedConfigMount } from '../view/scrubbed-git-config.js'
 
 /**
  * Everything the confined shell needs before it starts: the policy as a view, the command that applies
@@ -36,6 +37,8 @@ export interface SessionLaunch {
   cleanup: () => void
   /** Host-side baseline used after the bubblewrap process exits. */
   gitAudit: GitAuditSnapshot | null
+  /** Every scrubbed git config copy bound in the view (project plan and global files). */
+  gitConfigScrubbed: ScrubbedConfigMount[]
 }
 
 export interface SessionLaunchOptions {
@@ -51,6 +54,8 @@ export interface SessionLaunchOptions {
   command?: readonly string[]
   /** The `--agent` choice for a direct command: a known name, `none`, or undefined to infer it. */
   agent?: string
+  /** Bind git config files unscrubbed: credentials in them become readable in the shell. */
+  allowUnscrubbedGitConfig?: boolean
 }
 
 export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: string[] | null, options: SessionLaunchOptions = {}): SessionLaunch {
@@ -116,7 +121,45 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   })
   const shellEnv = confinedEnv.env
 
-  const view = planView(projectRoot, policy.config, policy.create, undefined, policy.git, linkedWorktree)
+  // Git config files are shown to the shell from scrubbed copies (see view/scrubbed-git-config.ts):
+  // git reads the settings it needs, but credentials in remote URLs, headers and secret-named keys
+  // are removed in the outer process first. One store serves the project plan and the global files
+  // below, and is removed when the confined process ends.
+  const scrubStore = new ScrubbedConfigStore({ allowUnscrubbed: options.allowUnscrubbedGitConfig })
+  const envConfigFiles = [developerEnv.GIT_CONFIG_GLOBAL, developerEnv.GIT_CONFIG_SYSTEM].filter((value): value is string => !!value && value.startsWith('/'))
+  let view: ViewPlan
+  try {
+    view = planView(projectRoot, policy.config, policy.create, undefined, policy.git, linkedWorktree, { scrubStore, home, extraConfigFiles: envConfigFiles })
+  } catch (error) {
+    scrubStore.cleanup()
+    throw error
+  }
+  // The global config files outside the project, bound over the real grants at the same paths.
+  // The Landlock grants are unchanged: they name these paths, and inside the view the paths are
+  // backed by the scrubbed copies. An env-named config inside the project was scrubbed by the plan.
+  const globalScrubMounts: ScrubbedConfigMount[] = []
+  const registerGlobal = (path: string, kind: 'config' | 'ignore' = 'config'): void => {
+    try {
+      const mount = scrubStore.register(path, kind)
+      if (mount) globalScrubMounts.push(mount)
+    } catch (error) {
+      scrubStore.cleanup()
+      throw error
+    }
+  }
+  registerGlobal(join(home, '.gitconfig'))
+  registerGlobal(join(home, '.config/git/config'))
+  registerGlobal(join(home, '.config/git/ignore'), 'ignore')
+  registerGlobal('/etc/gitconfig')
+  for (const path of envConfigFiles) {
+    // Only where the view certainly shows the file can an overlay bind land: the home git config
+    // grants and /etc. An env-named file anywhere else is not in the view at all, so git inside
+    // cannot read it (the same as before scrubbing existed), and inside the project the plan did it.
+    const visibleOutsideProject = path === join(home, '.gitconfig')
+      || path.startsWith(`${join(home, '.config/git')}/`)
+      || path === '/etc/gitconfig'
+    if (visibleOutsideProject) registerGlobal(path)
+  }
 
   // The home directory is denied to the shell, so each project gets its own tool caches below it.
   // This directory is made on the host, then mounted and granted on its own; never a shared parent.
@@ -167,7 +210,11 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   if (view.hidden.length > 0) messages.push(`vajra: hidden: ${view.hidden.join(', ')}\n`)
   if (view.writable.length > 0) messages.push(`vajra: writable: ${view.writable.join(', ')}\n`)
   if (policy.git === 'commit') messages.push('vajra: git commit mode is on; git configuration changes and worktree/submodule setup commands are blocked by policy. Ask the developer to run them outside this shell.\n')
-  if (linkedWorktree) messages.push(`vajra: linked worktree: read-only git metadata at ${linkedWorktree.commonDir} (including its config, which may name remote credentials in URLs); git commands that write under .git will fail. Commit mode is not supported for linked worktrees.\n`)
+  if (linkedWorktree) messages.push(`vajra: linked worktree: read-only git metadata at ${linkedWorktree.commonDir} (its config is shown scrubbed of credentials); git commands that write under .git will fail. Commit mode is not supported for linked worktrees.\n`)
+  const scrubLine = scrubStore.summaryLine()
+  if (scrubLine) messages.push(scrubLine)
+  const scrubWarning = scrubStore.warningLine()
+  if (scrubWarning) messages.push(scrubWarning)
   if (view.gitScanDirectories > 0) messages.push(`vajra: protected git metadata in repositories found at startup (${view.gitScanDirectories} writable-folder directories scanned). Repositories created later need a shell restart to be protected.\n`)
   for (const path of view.gitConfigProtected) messages.push(`vajra: git config points at ${JSON.stringify(path)}, kept read-only\n`)
   messages.push(...view.gitWarnings)
@@ -203,6 +250,10 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   const readOnlyMounts = [
     { source: shims, dest: SHIM_DIR },
     ...(gitAudit ? [{ source: auditFile, dest: auditFile }] : []),
+    // Scrubbed global git config copies, laid over the real grants at the same paths. The plan's
+    // own mounts (project, nested, submodule, included and linked-worktree configs) ride in
+    // view.args, after these, because the project binds they overlay are laid there too.
+    ...globalScrubMounts,
   ].filter(mount => existsSync(mount.source))
   const readWriteGrants = [...grants.readWrite.map(path => ({ source: path, dest: path })), { source: tmpSource, dest: tmpDir }]
   // HOME is a private read-only tree. It holds a placeholder for every granted entry under it,
@@ -233,8 +284,9 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     env: shellEnv,
     view,
     gitAudit,
+    gitConfigScrubbed: [...view.gitConfigScrubbed, ...globalScrubMounts],
     messages,
-    cleanup: () => { rmSync(shims, { recursive: true, force: true }); rmSync(tmpSource, { recursive: true, force: true }); rmSync(homeStage, { recursive: true, force: true }) },
+    cleanup: () => { scrubStore.cleanup(); rmSync(shims, { recursive: true, force: true }); rmSync(tmpSource, { recursive: true, force: true }); rmSync(homeStage, { recursive: true, force: true }) },
   }
 }
 

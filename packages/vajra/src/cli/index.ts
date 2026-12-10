@@ -58,6 +58,7 @@ program
   // The run and agent subcommands pass the command's own flags through untouched.
   .enablePositionalOptions()
   .option('--no-browser', 'Do not open the control page in a browser; its address is printed instead')
+  .option('--allow-unscrubbed-git-config', 'Show git config unscrubbed (credentials readable inside)')
 
 program.addCommand(strict(doctorCommand()))
 program.addCommand(strict(initCommand()))
@@ -68,6 +69,7 @@ program.addCommand(
     .argument('<command...>', 'The command and its arguments. Put them after -- so Vajra options stay Vajra\'s')
     .passThroughOptions()
     .option('--no-browser', 'Do not open the control page in a browser; its address is printed instead')
+    .option('--allow-unscrubbed-git-config', 'Show git config files to the shell unscrubbed; credentials in them become readable in the shell')
     .option('--agent <name>', `Which agent's state to grant: ${known}, all, or none (default: the command's own name, or none)`)
     .addHelpText(
       'after',
@@ -95,8 +97,8 @@ every agent's existing state to the command, prints the same cross-agent warning
 shell, and creates nothing.
 `,
     )
-    .action(async (command: string[], options: { browser: boolean; agent?: string }) => {
-      process.exitCode = await runCommand({ browser: options.browser, command, ...(options.agent !== undefined ? { agent: options.agent } : {}) })
+    .action(async (command: string[], options: { browser: boolean; agent?: string; allowUnscrubbedGitConfig?: boolean }) => {
+      process.exitCode = await runCommand({ browser: options.browser, command, ...(options.agent !== undefined ? { agent: options.agent } : {}), ...(options.allowUnscrubbedGitConfig ? { allowUnscrubbedGitConfig: true } : {}) })
     }),
   ),
 )
@@ -113,21 +115,22 @@ function agentCommand(name: AgentName): Command {
     .allowUnknownOption(true)
     .passThroughOptions()
     .action(async (args: string[]) => {
-      process.exitCode = await runCommand({ browser: program.opts().browser, command: [name, ...args], agent: name })
+      const root = program.opts() as { browser: boolean; allowUnscrubbedGitConfig?: boolean }
+      process.exitCode = await runCommand({ browser: root.browser, command: [name, ...args], agent: name, ...(root.allowUnscrubbedGitConfig ? { allowUnscrubbedGitConfig: true } : {}) })
     }),
   )
 }
 
 for (const agent of AGENTS) program.addCommand(agentCommand(agent.name))
 
-program.action(async (options: { browser: boolean }, command: Command) => {
+program.action(async (options: { browser: boolean; allowUnscrubbedGitConfig?: boolean }, command: Command) => {
   // A word that is not a subcommand or a known agent is not a command to run: the plain shell
   // takes no operands, so silently opening one would hide a typo.
   if (command.args.length > 0) {
     usageError(`unknown command '${command.args[0]}'`, ROOT_USAGE)
     return
   }
-  await runProtectedShell({ browser: options.browser })
+  await runProtectedShell({ browser: options.browser, ...(options.allowUnscrubbedGitConfig ? { allowUnscrubbedGitConfig: true } : {}) })
 })
 
 program.parseAsync().catch((error: unknown) => {

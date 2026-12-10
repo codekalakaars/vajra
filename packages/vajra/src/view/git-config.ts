@@ -89,6 +89,8 @@ function isGitDirectory(path: string): boolean {
 export interface GitConfigProtection {
   paths: string[]
   warnings: string[]
+  /** Every config file git actually read, by `--show-origin`: local, included, global and system. */
+  configFiles: string[]
 }
 
 interface Setting {
@@ -116,6 +118,7 @@ export function discoverGitConfigProtection(
 ): GitConfigProtection {
   const paths = new Set<string>()
   const warnings = new Set<string>()
+  const configFiles = new Set<string>()
   const hasUnresolvedSubmodule = repos.some(repo => repo.gitDir && !repo.worktree)
   for (const repo of uniqueRepos(repos)) {
     const baseArgs = repo.worktree
@@ -145,6 +148,7 @@ export function discoverGitConfigProtection(
       }
     }
 
+    for (const origin of origins) configFiles.add(origin)
     for (const origin of origins) {
       const converted = includePaths(repo, origin)
       // Git's path converter preserves relative paths. Relative includes are based on the
@@ -155,7 +159,7 @@ export function discoverGitConfigProtection(
       }
     }
   }
-  return { paths: [...paths].sort(), warnings: [...warnings].sort() }
+  return { paths: [...paths].sort(), warnings: [...warnings].sort(), configFiles: [...configFiles].sort() }
 }
 
 function moduleWorktreePointsAt(worktree: string, gitDir: string): boolean {

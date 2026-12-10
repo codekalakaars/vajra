@@ -51,8 +51,8 @@ interface Session {
 
 /** What one session starts: the person's shell, or one command. */
 type SessionRequest =
-  | { kind: 'shell'; resume: string[] | null }
-  | { kind: 'command'; command: string[]; agent?: string }
+  | { kind: 'shell'; resume: string[] | null; allowUnscrubbedGitConfig?: boolean }
+  | { kind: 'command'; command: string[]; agent?: string; allowUnscrubbedGitConfig?: boolean }
 
 const processGone = (pid: number): boolean => !existsSync(`/proc/${pid}`)
 
@@ -90,6 +90,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
       const launch = prepareLaunch(projectRoot, bwrap, request.kind === 'shell' ? request.resume : null, {
         ...(request.kind === 'command' ? { command: request.command } : {}),
         ...(request.kind === 'command' && request.agent !== undefined ? { agent: request.agent } : {}),
+        ...(request.allowUnscrubbedGitConfig ? { allowUnscrubbedGitConfig: true } : {}),
         ...(network.current === null ? {} : { network: network.current }),
       })
       for (const line of launch.messages) process.stderr.write(line)
@@ -221,11 +222,11 @@ async function runSession(request: SessionRequest, browser: boolean | undefined)
       resetTerminal()
       if (next.kind === 'shell') {
         process.stderr.write('vajra: rules changed, restarting the shell\n')
-        next = { kind: 'shell', resume: ended.resume }
+        next = { kind: 'shell', resume: ended.resume, ...(next.allowUnscrubbedGitConfig ? { allowUnscrubbedGitConfig: true } : {}) }
       } else {
         const known = agentOf(ended.command ?? [])
         process.stderr.write(`vajra: rules changed, restarting ${known ? `agent ${known}` : 'the command'}\n`)
-        next = { kind: 'command', command: ended.command ?? next.command, ...(ended.agent !== undefined ? { agent: ended.agent } : {}) }
+        next = { kind: 'command', command: ended.command ?? next.command, ...(ended.agent !== undefined ? { agent: ended.agent } : {}), ...(next.allowUnscrubbedGitConfig ? { allowUnscrubbedGitConfig: true } : {}) }
       }
     }
   } finally {
@@ -237,9 +238,19 @@ async function runSession(request: SessionRequest, browser: boolean | undefined)
   }
 }
 
-/** `vajra`: the interactive shell, unchanged. */
-export async function runProtectedShell(options: { browser?: boolean } = {}): Promise<void> {
-  process.exitCode = await runSession({ kind: 'shell', resume: null }, options.browser)
+/** `vajra`: the interactive shell, unchanged. A git-config scrub refusal is exit 125, like `vajra run`. */
+export async function runProtectedShell(options: { browser?: boolean; allowUnscrubbedGitConfig?: boolean } = {}): Promise<void> {
+  try {
+    process.exitCode = await runSession({ kind: 'shell', resume: null, ...(options.allowUnscrubbedGitConfig ? { allowUnscrubbedGitConfig: true } : {}) }, options.browser)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    if (message.includes('--allow-unscrubbed-git-config')) {
+      process.stderr.write(`vajra: ${message}\n`)
+      process.exitCode = 125
+      return
+    }
+    throw error
+  }
 }
 
 /**
@@ -247,9 +258,9 @@ export async function runProtectedShell(options: { browser?: boolean } = {}): Pr
  * state its own profile needs. The command's stdin, stdout, stderr and exit code are its own;
  * Vajra's messages go to stderr, and a setup refusal is 125 like the guard's.
  */
-export async function runCommand(options: { browser?: boolean; command: string[]; agent?: string }): Promise<number> {
+export async function runCommand(options: { browser?: boolean; command: string[]; agent?: string; allowUnscrubbedGitConfig?: boolean }): Promise<number> {
   try {
-    return await runSession({ kind: 'command', command: options.command, ...(options.agent !== undefined ? { agent: options.agent } : {}) }, options.browser)
+    return await runSession({ kind: 'command', command: options.command, ...(options.agent !== undefined ? { agent: options.agent } : {}), ...(options.allowUnscrubbedGitConfig ? { allowUnscrubbedGitConfig: true } : {}) }, options.browser)
   } catch (error) {
     process.stderr.write(`vajra: ${error instanceof Error ? error.message : String(error)}\n`)
     return 125
