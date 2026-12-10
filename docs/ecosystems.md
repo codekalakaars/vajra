@@ -47,8 +47,8 @@ only names a path. `HOME` and `XDG_CACHE_HOME` never move.
 | Ecosystem | Detected by | Redirected to `<cache>/…` | Outputs (write+delete) | Toolchain homes | Preset |
 |---|---|---|---|---|---|
 | Node.js | `package.json`, `package-lock.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `yarn.lock`, `bun.lockb`, `bun.lock` | `npm_config_cache`→`npm`, `pnpm_config_store_dir`→`pnpm-store`, `YARN_CACHE_FOLDER`→`yarn`, `BUN_INSTALL_CACHE_DIR`→`bun` | `node_modules/`, `dist/`, `build/`, `out/`, `coverage/` | `.nvm`, `.nodenv`, `.volta`, `.fnm` | `npm` |
-| Python | `pyproject.toml`, `requirements*.txt`, `setup.py`, `setup.cfg`, `Pipfile` | `PIP_CACHE_DIR`→`pip`, `UV_CACHE_DIR`→`uv` | `build/`, `dist/`, `__pycache__/`, `.venv/`, `venv/` | `.pyenv` | `pypi` |
-| Go | `go.mod` | `GOCACHE`→`go-build`, `GOMODCACHE`→`go-mod` | `bin/`, `build/` | `.goenv` | `go` |
+| Python | `pyproject.toml`, `requirements*.txt`, `setup.py`, `setup.cfg`, `Pipfile` | `PIP_CACHE_DIR`→`pip`, `UV_CACHE_DIR`→`uv` | `build/`, `dist/`, `__pycache__/`, `.venv/`, `venv/`, `.pytest_cache/` | `.pyenv` | `pypi` |
+| Go | `go.mod` | `GOCACHE`→`go-build`, `GOMODCACHE`→`go-mod`, `GOTMPDIR`→`go-tmp` | `bin/`, `build/` | `.goenv` | `go` |
 | Rust | `Cargo.toml` | `CARGO_HOME`→`cargo` | `target/` | `.rustup` | `crates` |
 | Java (Maven) | `pom.xml` | `MAVEN_OPTS=-Dmaven.repo.local=<cache>/m2/repository` | `target/`, `build/` | `.sdkman` | `maven` |
 | Java (Gradle) | `build.gradle`, `build.gradle.kts`, `settings.gradle`, `settings.gradle.kts`, `gradle.properties`, `gradlew` | `GRADLE_USER_HOME`→`gradle` | `build/`, `.gradle/`, `target/` | `.sdkman` | `gradle` |
@@ -172,6 +172,54 @@ harness files (a `dart pub get` of `characters`, a `mix local.hex` +
 case skips with `<tool> is not installed` there and all three presets
 stay `documented` until a run with the tool present succeeds. SwiftPM
 and Zig have no case because they declare no preset (above).
+
+## Default-policy stack workflows
+
+[`packages/vajra/test/stack-workflows.test.mjs`](../packages/vajra/test/stack-workflows.test.mjs)
+proves the assessment behind the restricted default: a new user can enter a
+typical Node, Python, Go or Rust project with **no `.vajra.json`**, start an
+agent, run the test suite, make a normal edit, and exit — without editing
+JSON or repairing permissions. Each offline case runs one agent-like script
+through `vajra run --headless --agent none -- sh -c '...'` (test, `sed -i`
+edit, test again, new source file in an existing source folder, create and
+remove a real build output, `git diff`) in a throwaway project with a
+throwaway `HOME`, and asserts a planted host env secret is filtered and
+`.env`/`secret.key` at the root stay unreadable. Output folders must exist
+before launch to be granted (the rule `vajra init` already follows), so the
+fixtures create them host-side first, as a project that has installed or
+built once outside Vajra already has them.
+
+Two gaps the cases found were fixed in the table above, never by loosening
+the sandbox:
+
+- **Go:** `go test` builds its test binary in a temporary work directory
+  and executes it there; the shell's `/tmp` is noexec, so a plain
+  `go test ./...` failed with `fork/exec .../math.test: permission denied`.
+  `GOTMPDIR` (`go help environment`) is the go command's own override for
+  that directory, so the Go row now redirects it to `<cache>/go-tmp` — an
+  exec-allowed bind — and the plain test command passes. Both `GOCACHE`
+  and `GOTMPDIR` are paths-only.
+- **Python:** pytest writes `.pytest_cache/` at the root; with no rule for
+  it, a pre-existing cache folder stayed read-only and every run warned
+  (`PytestCacheWarning: could not create cache path ...`). `.pytest_cache/`
+  is now a Python output, granted with write+delete when it exists.
+
+One step does **not** succeed by design, and is asserted as a clean refusal
+in every case: read-only git refuses `git add` as well as `git commit`,
+because `add` writes `index.lock` and loose objects under `.git` (see
+[git-access.md](git-access.md)). Making `add` succeed needs the
+`"git": "commit"` opt-in, which widens `.git` enough for the agent to move
+any branch of the repository — an isolation loosening this work deliberately
+does not make. `git diff` works, and the cases assert `HEAD` is unchanged.
+
+The file also carries an opt-in variant (skipped unless
+`VAJRA_E2E_NETWORK=1`) that drops the workflow down to its install step
+against the real registries through the same no-config restricted default
+(`npm install` of `is-odd`, `pip install` of `six` into a project `.venv`,
+`go mod download` of `github.com/pkg/errors`, `cargo fetch` of `itoa`):
+a pass proves the default network — ecosystem preset only, no agent — is
+sufficient for those installs, complementing the preset-only proof in
+`registry-presets.e2e.test.mjs`.
 
 ## Proxy behaviour and quirks
 

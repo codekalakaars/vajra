@@ -155,6 +155,10 @@ test('the environment names each tool and keeps HOME and XDG_CACHE_HOME alone', 
     UV_CACHE_DIR: '/cache/uv',
     GOCACHE: '/cache/go-build',
     GOMODCACHE: '/cache/go-mod',
+    // GOTMPDIR joins the set so `go test` can execute its test binary from
+    // the project cache instead of the noexec view /tmp (see the Go row in
+    // src/ecosystems/index.ts and test/stack-workflows.test.mjs).
+    GOTMPDIR: '/cache/go-tmp',
     BUN_INSTALL_CACHE_DIR: '/cache/bun',
     CARGO_HOME: '/cache/cargo',
     MAVEN_OPTS: '-Dmaven.repo.local=/cache/m2/repository',
