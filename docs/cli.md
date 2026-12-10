@@ -13,6 +13,7 @@ This page lists the commands, options and exit codes of the `vajra` CLI. The pol
 | `vajra doctor` | Check whether this machine can run Vajra |
 | `vajra config path\|show\|validate\|set\|unset` | See and change your user-level per-agent configuration (`$XDG_CONFIG_HOME/vajra/config.json`, else `~/.config/vajra/config.json`); see [user-config.md](user-config.md) |
 | `vajra wrappers install\|check\|remove\|print` | Generate, check and remove the wrapper scripts T3 Code can use as a provider's binary path |
+| `vajra opencode-broker` | Broker loopback OpenCode requests to one confined `opencode serve` child per directory, for per-thread confinement behind T3 Code's external server setting |
 
 `vajra --version` prints the package version. No browser is opened automatically: a session prints the control-page address (`vajra: control page: <url>`) instead. `--open` opens the control page in a browser; `--no-browser` is still accepted and does the same as the default now, so existing scripts do not break, and it turns `--open` off if both are given. These options work on `vajra run` and on an agent command too, but they must come before the agent name, or before the `--` on `vajra run`: `vajra --open claude`, `vajra run --no-browser -- make test`. `--verbose` has the same placement rules.
 
@@ -193,6 +194,29 @@ Safety rails on the files themselves: a symbolic link at a wrapper path is alway
 Codex and OpenCode get no wrapper, and asking for one is refused with the reason: T3 Code runs one shared Codex `app-server` and one shared OpenCode `serve` process per provider instance, started in the T3 server's own working directory, and gives them each thread's directory later over RPC/HTTP. A sandbox built around the server process's directory would be the wrong project for every thread, so a wrapper there would look confined and not be (see [t3-integration.md](t3-integration.md) sections 2 and 5).
 
 The printed T3 steps are, for Claude, Settings → Providers → Claude → Binary path set to the wrapper path, and for Antigravity, Settings → Antigravity → Binary path likewise, then start a **new** thread for each provider changed (existing sessions keep the old process). The caveats printed with them: Codex/OpenCode are not confined by this; the project is the thread's worktree; and for a project with no `.vajra.json` the balanced default applies in memory (nothing written) with the headless status line on stderr.
+
+## `vajra opencode-broker`
+
+```
+vajra opencode-broker [--listen <host:port>] --root <dir>... [--idle-timeout <seconds>] [--password-env <NAME>]
+```
+
+T3 Code runs one shared `opencode serve` process per provider instance and hands it each thread's directory over HTTP afterwards, so a wrapper script around `opencode` (see `vajra wrappers` above) can only confine that one shared server to the wrong project. The broker closes that gap with no change to T3 Code beyond its existing external-server setting: it listens on loopback and speaks OpenCode's HTTP API, and for every request it routes by the request's directory to a separate confined child — `vajra run --headless --no-notice --agent opencode --project <directory> -- opencode serve --hostname 127.0.0.1 --port <free>` — started lazily, restarted once if it dies, and reaped after the idle timeout. The evidence and the routing rules are in [t3-opencode-per-thread.md](t3-opencode-per-thread.md); the user-facing steps are in the "OpenCode per thread" section of [t3-integration.md](t3-integration.md).
+
+| Option | Effect |
+|--------|--------|
+| `--listen <host:port>` | Loopback address to listen on (default `127.0.0.1:0`, a free port; the chosen address is printed on stderr). A non-loopback host is refused with exit 125 before anything binds: the broker is meant to sit on loopback behind T3 Code, not on a network. |
+| `--root <dir>` (repeatable, at least one required) | The directories every request may name must resolve (realpath, no symlink escape) inside one of these roots. A request naming a directory outside every root, or `$HOME`, a parent of `$HOME`, `/` or a system directory, is refused with 403 and starts nothing — this is the guard that stops an API caller choosing an arbitrary directory for a child. A root that is `/` or a system directory is refused at startup with exit 125. |
+| `--idle-timeout <seconds>` | Reap a directory child this long after its last request (default `300`; `0` disables reaping). The neutral child (below) is never reaped while the broker runs. |
+| `--password-env <NAME>` | Name of the environment variable holding the broker password (default `OPENCODE_PASSWORD`). The password is never a command-line value and never printed; a missing or empty variable refuses startup with exit 125. Set the same value as T3 Code's OpenCode server password. |
+
+Every request must carry `Authorization: Basic` with user `opencode` and that password (the credential T3 Code sends its external server), compared in constant time; anything else is 401. The broker replaces it upstream with each child's own generated password, which is never exposed. The one exception is a PTY WebSocket upgrade carrying a single-use `ticket`, which the child itself validates.
+
+How requests are routed, in order: `/api/event` (the SSE stream) is merged from all children, so one subscription sees every directory's events; `/api/session/active` is merged from all live children, because the server answers it per process; a request carrying a session id goes to the child that owns the session (learned from create/get/list responses and recovered from the shared session database after a broker restart); a request naming a directory — `location[directory]` query, `directory` query, `x-opencode-directory` header, or `location.directory` in the session-create body — goes to that directory's child; anything else goes to a neutral child in an empty broker-created directory. WebSocket upgrades (OpenCode's PTY connect) are proxied raw to the routed child. Responses, including streaming ones, pass through unbuffered with their status and headers preserved.
+
+Signals: SIGTERM, SIGINT and SIGHUP stop the listener, forward termination to every child, and leave no orphans; the broker then exits 128+*n*. Children are started one at a time (two first-starts against a fresh OpenCode database race its migrations) and each start is retried once.
+
+What is protected is each thread's directory: a child's tools cannot read another thread's project or the rest of `$HOME`. What is not: all children share the one opencode profile state (login and the shared session database), because OpenCode itself keeps sessions there and they must survive a child restart — a confined agent that read the database file directly could see other threads' transcripts. File reads outside the roots (for example a preview image that is not under the thread directory) are refused rather than routed. See [t3-opencode-per-thread.md](t3-opencode-per-thread.md) for the full account.
 
 ## Restarting after a policy change
 
