@@ -80,6 +80,10 @@ test('--print and non-TTY without --yes never write; --force replaces and --crea
   assert.equal(existsSync(join(root, '.vajra.json')), false)
   const created = invoke(root, ['--yes', '--create-output-dirs'])
   assert.equal(created.status, 0, created.stderr)
+  // The written proposal is the balanced preset, filtered env included, so the
+  // in-memory default and `vajra init --yes` can never disagree.
+  assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf8')).env, { mode: 'filtered' })
+  assert.deepEqual(detectProject(root).policy.env, { mode: 'filtered' })
   assert.ok(existsSync(join(root, 'dist')))
   assert.match(created.stdout, /Created output folders/)
   writeFileSync(join(root, '.vajra.json'), '{"version":1}')

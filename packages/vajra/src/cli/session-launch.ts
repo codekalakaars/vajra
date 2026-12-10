@@ -58,9 +58,11 @@ export interface SessionLaunchOptions {
   /**
    * `--preset`: in-memory policy used only when the project has no
    * `.vajra.json`. `balanced` is exactly the proposal `vajra init --yes`
-   * would write; `review` is today's read-only default. A policy file
-   * always wins (and is named). Never read from the project or the
-   * environment: only the caller supplies it.
+   * would write; `review` is the read-only policy. Omitting it means
+   * `balanced`: with no policy file the balanced proposal is the default,
+   * in memory, and nothing is written. A policy file always wins (an
+   * explicit preset is ignored and named). Never read from the project or
+   * the environment: only the caller supplies it.
    */
   preset?: 'balanced' | 'review'
   /**
@@ -83,7 +85,11 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   // like a real file, so a proposal that could not start is refused here.
   const hasPolicyFile = existsSync(join(projectRoot, POLICY_FILE))
   const presetIgnored = options.preset !== undefined && hasPolicyFile
-  const presetPolicy = options.preset === 'balanced' && !hasPolicyFile ? detectProject(projectRoot).policy : undefined
+  // No preset named means balanced: a fresh project gets the `vajra init` proposal in memory
+  // instead of a read-only project, so `vajra`, `vajra run` and `vajra <agent>` all behave the
+  // same before anyone writes a file. `--preset review` is the explicit read-only choice.
+  const effectivePreset: 'balanced' | 'review' = options.preset ?? 'balanced'
+  const presetPolicy = effectivePreset === 'balanced' && !hasPolicyFile ? detectProject(projectRoot).policy : undefined
   // A policy the view cannot express exactly is refused here, before anything starts.
   const policy = loadProjectPolicy(projectRoot, {}, new Set(), presetPolicy)
   const restricted = policy.network.mode === 'restricted'
@@ -235,8 +241,10 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     messages.push(`vajra: warning: this ${direct ? 'command' : 'shell'} grants every agent's state, so one agent can read another agent's login; start one agent directly with: vajra claude\n`)
   }
   if (presetIgnored) messages.push(`vajra: --preset ${options.preset} ignored because this project has a ${POLICY_FILE}; the project's own policy wins\n`)
-  if (!policy.fromFile && presetPolicy !== undefined) messages.push('vajra: no .vajra.json here, so the --preset balanced policy applies in memory and nothing was written\n')
-  else if (!policy.fromFile) messages.push('vajra: no .vajra.json here, so the project is read-only. Add rules on the control page, or see docs/project-policy.md\n')
+  if (!policy.fromFile && presetPolicy !== undefined) messages.push(options.preset === undefined
+    ? 'vajra: no .vajra.json here, so the balanced default policy applies in memory and nothing was written; pass --preset review for a read-only project\n'
+    : 'vajra: no .vajra.json here, so the --preset balanced policy applies in memory and nothing was written\n')
+  else if (!policy.fromFile) messages.push('vajra: no .vajra.json here, so the project is read-only (--preset review). Add rules on the control page, or see docs/project-policy.md\n')
   if (view.hidden.length > 0) messages.push(`vajra: hidden: ${view.hidden.join(', ')}\n`)
   if (view.writable.length > 0) messages.push(`vajra: writable: ${view.writable.join(', ')}\n`)
   if (policy.git === 'commit') messages.push('vajra: git commit mode is on; git configuration changes and worktree/submodule setup commands are blocked by policy. Ask the developer to run them outside this shell.\n')

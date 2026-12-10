@@ -64,7 +64,7 @@ function addSessionOptions<T extends Command>(command: T): T {
   return command
     .option('--headless', 'No control page or browser, no restart loop; one status line on stderr, and the command runs once')
     .option('--project <path>', 'Project root instead of the current directory')
-    .addOption(new Option('--preset <name>', 'In-memory policy when the project has no .vajra.json: balanced (the vajra init proposal) or review (read-only)').choices(['balanced', 'review']))
+    .addOption(new Option('--preset <name>', 'In-memory policy when the project has no .vajra.json: balanced (the vajra init proposal; the default with no .vajra.json) or review (read-only)').choices(['balanced', 'review']))
     .option('--no-notice', 'Do not install the per-agent launcher shims; the agent argv is exactly what was passed')
     .option('--allow-home-project', 'Allow the project to be the home directory itself (prints a warning)') as T
 }

@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { ECOSYSTEMS } from '../ecosystems/index.js'
 
 export interface InitProposal {
-  policy: { version: 1; default: { create?: true }; paths: Record<string, Record<string, boolean>>; git?: 'commit' }
+  policy: { version: 1; default: { create?: true }; env: { mode: 'filtered' }; paths: Record<string, Record<string, boolean>>; git?: 'commit' }
   ecosystems: string[]
   detectedEcosystems: { id: string; label: string; outputs: string[]; preset?: string }[]
   rows: { path: string; rights: string; why: string }[]
@@ -40,7 +40,7 @@ export function detectProject(root: string): InitProposal {
 
   const paths: Record<string, Record<string, boolean>> = {}
   const reasons = new Map<string, string>()
-  const risks: string[] = ['The project root can create new names; existing root files remain read-only unless listed.']
+  const risks: string[] = ['The project root can create new names; existing root files remain read-only unless listed.', 'The environment is filtered (env.mode "filtered"): secret-looking host variables do not reach the confined shell, while the chosen agent keeps its own variables.']
   // Informational only: restricted networking is opt-in, so naming its preset
   // here must not turn it on or write a "network" key into the proposal.
   for (const ecosystem of detectedEcosystems) {
@@ -150,7 +150,10 @@ export function detectProject(root: string): InitProposal {
   }
   const rows = Object.entries(paths).map(([path, rights]) => ({ path, rights: Object.keys(rights).map(k => `${k}: ${rights[k]}`).join(', '), why: reasons.get(path) ?? '' }))
   return {
-    policy: { version: 1, default: rootSecret ? {} : { create: true }, paths },
+    // Filtered env is part of every proposal, so `vajra init --yes` and the in-memory balanced preset
+    // (the default with no policy file) agree: exported tokens on the host do not reach the confined
+    // process unless a project's own file says otherwise.
+    policy: { version: 1, default: rootSecret ? {} : { create: true }, env: { mode: 'filtered' }, paths },
     ecosystems,
     detectedEcosystems: detectedEcosystems.map(ecosystem => ({
       id: ecosystem.id,

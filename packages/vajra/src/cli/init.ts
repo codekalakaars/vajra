@@ -111,7 +111,7 @@ function describeChanges(file: string, next: ReturnType<typeof detectProject>['p
   let current: Record<string, unknown>
   try { current = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown> } catch { return 'The existing file is not valid JSON; the proposal would replace it.' }
   const changes: string[] = []
-  for (const key of ['version', 'default', 'git'] as const) {
+  for (const key of ['version', 'default', 'env', 'git'] as const) {
     const before = current[key]
     const after = next[key]
     if (JSON.stringify(before) !== JSON.stringify(after)) changes.push(`${key}: ${before === undefined ? 'not set' : JSON.stringify(before)} -> ${after === undefined ? 'not set' : JSON.stringify(after)}`)

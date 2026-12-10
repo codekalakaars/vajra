@@ -21,7 +21,7 @@ export interface SessionRunOptions {
   headless?: boolean
   /** `--project <path>`: the project root instead of the current directory. */
   project?: string
-  /** `--preset <balanced|review>`: an in-memory policy when the project has no `.vajra.json`. */
+  /** `--preset <balanced|review>`: an in-memory policy when the project has no `.vajra.json`. Omitted means balanced. */
   preset?: 'balanced' | 'review'
   /** `--no-notice`: no per-agent launcher shims. */
   noNotice?: boolean
