@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 /**
  * `.vajra.json` against the real kernel: each right, on files and folders, tried
@@ -13,6 +14,7 @@ import { join } from 'node:path'
 
 const cli = join(import.meta.dirname, 'support', 'guard-cli.mjs')
 const vajra = join(import.meta.dirname, '..', 'dist', 'cli', 'index.js')
+const { NOT_WALKED } = await import(pathToFileURL(join(import.meta.dirname, '..', 'dist', 'guard', 'project-policy.js')).href)
 const { sandboxCapabilities } = await import('@codekalakaars/vajra-sandbox')
 const enforced = sandboxCapabilities().filesystem === 'enforced'
 const skip = enforced ? false : 'this machine cannot confine file access'
@@ -35,6 +37,14 @@ function policy(project, paths) {
 function sh(project, script, extra = []) {
   return spawnSync('node', [cli, 'guard', '-q', '--dir', project, ...extra, '--', 'sh', '-c', script], { encoding: 'utf-8' })
 }
+
+test('the TypeScript policy skip list matches the native walker list', () => {
+  const rust = readFileSync(join(import.meta.dirname, '..', '..', 'native', 'src', 'permissions.rs'), 'utf-8')
+  const match = rust.match(/pub\(crate\) fn should_skip_dir\(name: &str\) -> bool\s*\{\s*matches!\(name, ([^)]*)\)/)
+  assert.ok(match, 'the native skip list should remain a simple, reviewable match')
+  const native = [...match[1].matchAll(/"([^"]+)"/g)].map((entry) => entry[1]).sort()
+  assert.deepEqual([...NOT_WALKED].sort(), native)
+})
 
 test('without a policy file the project is read-only: it can be read, nothing is written', { skip }, t => {
   const { project } = world(t)

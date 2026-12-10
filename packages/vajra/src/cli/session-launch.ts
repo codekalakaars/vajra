@@ -46,6 +46,9 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   if (!policy.fromFile) messages.push('vajra: no .vajra.json here, so the project is read-only. Add rules on the control page, or see docs/project-policy.md\n')
   if (view.hidden.length > 0) messages.push(`vajra: hidden: ${view.hidden.join(', ')}\n`)
   if (view.writable.length > 0) messages.push(`vajra: writable: ${view.writable.join(', ')}\n`)
+  for (const path of view.writable.filter(path => ['node_modules', 'target'].includes(path.split('/').at(-1) ?? ''))) {
+    messages.push(`vajra: warning: ${path}/ is writable. Changes there do not show in git diff, and run when you build or test.\n`)
+  }
   if (view.creatable.length > 0) messages.push(`vajra: new files allowed in: ${view.creatable.join(', ')}\n`)
   if (resume) messages.push(`vajra: resuming ${resume[0]}\n`)
   messages.push('vajra: the network is not restricted. Type exit to leave.\n')

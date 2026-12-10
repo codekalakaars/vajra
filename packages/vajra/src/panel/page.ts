@@ -60,8 +60,8 @@ export function renderPage(nonce: string): string {
   function checkbox(entry, right) {
     var cell = document.createElement('span'); cell.className = 'cell';
     var box = document.createElement('input'); box.type = 'checkbox'; box.checked = entry.rights[right];
-    box.disabled = !!entry.locked || ((right === 'delete' || right === 'create') && !entry.isDir) || (entry.root && right !== 'create');
-    box.title = entry.locked || '';
+    box.disabled = !!entry.locked || (right === 'create' && !!entry.createLocked) || ((right === 'delete' || right === 'create') && !entry.isDir) || (entry.root && right !== 'create');
+    box.title = right === 'create' ? entry.createLocked || entry.locked || '' : entry.locked || '';
     cell.appendChild(box);
     return { cell: cell, box: box };
   }
@@ -70,12 +70,12 @@ export function renderPage(nonce: string): string {
     var wrap = document.createElement('div');
     var line = document.createElement('div'); line.className = 'row' + (entry.locked ? ' locked' : '');
     var name = document.createElement('span'); name.className = 'name'; name.title = entry.locked || entry.path;
-    var caret = document.createElement('span'); caret.className = 'caret'; caret.textContent = entry.isDir && !entry.root ? (expanded[entry.path] ? '\\u25be' : '\\u25b8') : '';
+    var caret = document.createElement('span'); caret.className = 'caret'; caret.textContent = entry.expandable && !entry.root ? (expanded[entry.path] ? '\\u25be' : '\\u25b8') : '';
     name.appendChild(caret); name.appendChild(document.createTextNode(entry.root ? '(project root)' : entry.name + (entry.isDir ? '/' : '')));
-    if (entry.isDir && !entry.root) caret.onclick = name.onclick = function () { expanded[entry.path] = !expanded[entry.path]; refresh(); };
+    if (entry.expandable && !entry.root) caret.onclick = name.onclick = function () { expanded[entry.path] = !expanded[entry.path]; refresh(); };
     var r = checkbox(entry, 'read'), w = checkbox(entry, 'write'), d = checkbox(entry, 'delete'), c = checkbox(entry, 'create');
     // Write already includes create, so the two are not both asked for.
-    function sync() { c.box.disabled = !!entry.locked || !entry.isDir || w.box.checked; if (w.box.checked) c.box.checked = false; }
+    function sync() { c.box.disabled = !!entry.locked || !!entry.createLocked || !entry.isDir || w.box.checked; if (w.box.checked) c.box.checked = false; }
     sync();
     var tag = document.createElement('span'); tag.className = 'tag';
     tag.textContent = entry.root ? 'root' : entry.rights.read ? entry.source : 'hidden';
@@ -106,7 +106,7 @@ export function renderPage(nonce: string): string {
         into.appendChild(row({ name: '', path: '', isDir: true, root: true, source: 'default', locked: null, rights: { read: data.read, write: false, delete: false, create: data.create } }, null));
       }
       var pending = data.entries.map(function (entry) {
-        if (!entry.isDir || !expanded[entry.path] || entry.locked) return Promise.resolve(row(entry, null));
+        if (!entry.isDir || !entry.expandable || !expanded[entry.path]) return Promise.resolve(row(entry, null));
         var kids = document.createElement('div'); kids.className = 'kids';
         return folder(entry.path, kids).then(function () { return row(entry, kids); });
       });

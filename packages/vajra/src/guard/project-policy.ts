@@ -28,10 +28,10 @@ import type { FilePermissions, PermissionsConfig } from '@codekalakaars/vajra-sa
 
 export const POLICY_FILE = '.vajra.json'
 
-/** The native walker descends this many levels; a rule deeper than that would be ignored. */
+/** The native walker descends this many levels generally, then follows paths to explicit node_modules/target folder rules. */
 export const MAX_DEPTH = 8
 
-/** The native walker grants these folders read and run only, and does not look inside them. */
+/** Keep this list in sync with `should_skip_dir` in packages/native/src/permissions.rs. */
 export const NOT_WALKED = new Set(['.git', 'node_modules', 'target'])
 
 const TOP_KEYS = new Set(['version', 'default', 'paths'])
@@ -158,6 +158,10 @@ function resolvePolicy(projectReal: string, top: Record<string, unknown>, absent
   for (const key of ordered) {
     const rule = rules.get(key) as { isDir: boolean; given: Rights }
     const parent = nearest(key, resolved) ?? { name: 'the project', perms: root }
+    const skippedFolder = key.endsWith('/') && ['node_modules', 'target'].includes(key.slice(0, -1).split('/').at(-1) ?? '')
+    if (skippedFolder && rule.given.create !== undefined) {
+      throw new PolicyFileError(`${POLICY_FILE}: "create" is not supported on "${key}"; use "write" for a writable folder rule`)
+    }
     if (rule.given.create !== undefined && !rule.isDir) {
       throw new PolicyFileError(`${POLICY_FILE}: "${key}" is a file, and "create" is for folders. Use "write" to let the command change it`)
     }
@@ -224,12 +228,20 @@ function normalizeKey(raw: string, projectReal: string, absent: ReadonlySet<stri
   if (body === '' || parts.some(part => part === '' || part === '.' || part === '..')) {
     throw new PolicyFileError(`${POLICY_FILE}: "${raw}" is not a path inside the project. The project as a whole is set by "default"`)
   }
-  if (parts.length > MAX_DEPTH) {
+  const skippedFolderRule = wantsDir && ['node_modules', 'target'].includes(parts.at(-1) ?? '')
+  if (parts.length > MAX_DEPTH && !skippedFolderRule) {
     throw new PolicyFileError(`${POLICY_FILE}: "${raw}" is more than ${MAX_DEPTH} folders deep, which the sandbox does not reach`)
   }
-  const inside = parts.find(part => NOT_WALKED.has(part))
-  if (inside) {
-    throw new PolicyFileError(`${POLICY_FILE}: "${raw}" is inside ${inside}, where the sandbox does not apply per-path rules`)
+  const skippedIndex = parts.findIndex(part => NOT_WALKED.has(part))
+  if (skippedIndex >= 0) {
+    const skipped = parts[skippedIndex] as string
+    const isSkippedFolderRule = wantsDir && skippedIndex === parts.length - 1 && skipped !== '.git'
+    if (!isSkippedFolderRule) {
+      if (skipped === '.git') {
+        throw new PolicyFileError(`${POLICY_FILE}: rules for ".git" and anything inside it are refused; .git stays read-only`)
+      }
+      throw new PolicyFileError(`${POLICY_FILE}: a rule may name the ${skipped}/ folder itself, with a trailing slash, but not a path inside it or a file named ${skipped}`)
+    }
   }
   if (body === POLICY_FILE) {
     throw new PolicyFileError(`${POLICY_FILE}: the policy file cannot have rules of its own. It stays read-only and undeletable through "default"`)

@@ -46,6 +46,10 @@ pub fn perms_to_bits(perm: &FilePermissions, is_dir: bool, supported: u64, narro
             // is required alongside MAKE_REG for open(O_WRONLY|O_CREAT) of children.
             bits |= access::WRITE_FILE | access::MAKE_DIR | access::MAKE_REG | access::MAKE_SYM;
         }
+        if perm.edit {
+            // Landlock handles truncating existing descendant files separately from writing them.
+            bits |= access::TRUNCATE;
+        }
         if perm.delete && !narrowed.delete {
             bits |= access::REMOVE_DIR | access::REMOVE_FILE;
         }
@@ -64,8 +68,35 @@ pub fn perms_to_bits(perm: &FilePermissions, is_dir: bool, supported: u64, narro
     bits & supported
 }
 
-pub(crate) fn should_skip_dir(name: &str) -> bool {
-    matches!(name, ".git" | "node_modules" | "target")
+fn skipped_dir_bits(
+    name: &str,
+    rel: &str,
+    perms: &PermissionsConfig,
+    supported: u64,
+    narrowed: &Narrowed,
+) -> u64 {
+    let explicit_key = format!("{}/", rel);
+    if name != ".git" && perms.files.contains_key(&explicit_key) {
+        let perm = effective(perms, rel);
+        perms_to_bits(&perm, true, supported, narrowed)
+    } else {
+        access::EXECUTE | access::READ_FILE | access::READ_DIR
+    }
+}
+
+fn leads_to_skipped_folder_rule(rel: &str, perms: &PermissionsConfig) -> bool {
+    let prefix = if rel.is_empty() {
+        String::new()
+    } else {
+        format!("{}/", rel)
+    };
+    perms.files.keys().any(|key| {
+        let folder = key.trim_end_matches('/');
+        key.ends_with('/')
+            && folder.starts_with(&prefix)
+            && folder != rel
+            && matches!(folder.rsplit('/').next(), Some("node_modules" | "target"))
+    })
 }
 
 pub(crate) fn apply_per_file_rules(
@@ -149,11 +180,11 @@ pub(crate) fn apply_per_file_rules(
                 file_type.is_dir()
             };
 
-            // 9.3: Don't skip toolchain directories - they need read-execute
-            if is_dir && should_skip_dir(&name) {
-                // Grant read-execute on toolchain directories so workers can access dependencies
-                let toolchain_bits = access::EXECUTE | access::READ_FILE | access::READ_DIR;
-                let _ = add_path_rule(ruleset_fd, &path.to_string_lossy(), toolchain_bits);
+            // These folders stay unwalked because their contents can be very large and need one uniform rule.
+            if is_dir && crate::permissions::should_skip_dir(&name) {
+                // A rule on this exact folder is uniform for its contents, so Landlock can enforce it without walking dependencies.
+                let bits = skipped_dir_bits(&name, &rel, perms, supported, &narrowed);
+                let _ = add_path_rule(ruleset_fd, &path.to_string_lossy(), bits);
                 // Don't recurse into these directories - they're too deep and we only need top-level access
                 continue;
             }
@@ -171,11 +202,92 @@ pub(crate) fn apply_per_file_rules(
 
             let _ = add_path_rule(ruleset_fd, &path.to_string_lossy(), bits);
 
-            if is_dir && depth < MAX_DEPTH {
+            if is_dir && (depth < MAX_DEPTH || leads_to_skipped_folder_rule(&rel, perms)) {
                 stack.push((path, depth + 1));
             }
         }
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::permissions::FilePermissions;
+    use std::collections::HashMap;
+
+    fn perms(read: bool, write: bool, delete: bool) -> FilePermissions {
+        FilePermissions {
+            read,
+            write,
+            edit: write,
+            delete,
+        }
+    }
+
+    fn config(files: HashMap<String, FilePermissions>) -> PermissionsConfig {
+        PermissionsConfig {
+            version: 1,
+            default: perms(true, false, false),
+            files,
+        }
+    }
+
+    #[test]
+    fn skipped_dependency_folder_uses_its_explicit_rule_without_walking_contents() {
+        let mut files = HashMap::new();
+        files.insert("node_modules/".into(), perms(true, true, true));
+        let policy = config(files);
+        let bits = skipped_dir_bits(
+            "node_modules",
+            "node_modules",
+            &policy,
+            u64::MAX,
+            &Narrowed::default(),
+        );
+        assert_ne!(bits & access::WRITE_FILE, 0);
+        assert_ne!(bits & access::REMOVE_FILE, 0);
+        assert_ne!(bits & access::MAKE_REG, 0);
+        assert_ne!(bits & access::TRUNCATE, 0);
+    }
+
+    #[test]
+    fn skipped_folder_without_an_exact_rule_keeps_read_execute() {
+        let policy = config(HashMap::new());
+        let bits = skipped_dir_bits("target", "target", &policy, u64::MAX, &Narrowed::default());
+        assert_eq!(bits, access::EXECUTE | access::READ_FILE | access::READ_DIR);
+    }
+
+    #[test]
+    fn git_keeps_read_execute_even_if_native_input_contains_a_git_rule() {
+        let mut files = HashMap::new();
+        files.insert(".git/".into(), perms(true, true, true));
+        let policy = config(files);
+        let bits = skipped_dir_bits(".git", ".git", &policy, u64::MAX, &Narrowed::default());
+        assert_eq!(bits, access::EXECUTE | access::READ_FILE | access::READ_DIR);
+    }
+
+    #[test]
+    fn skipped_folder_rule_keeps_narrowed_read_and_delete_handling() {
+        let mut files = HashMap::new();
+        files.insert("target/".into(), perms(true, true, true));
+        let policy = config(files);
+        let narrowed = Narrowed { read: true, delete: true };
+        let bits = skipped_dir_bits("target", "target", &policy, u64::MAX, &narrowed);
+        assert_ne!(bits & access::READ_DIR, 0);
+        assert_eq!(bits & access::READ_FILE, 0);
+        assert_eq!(bits & access::REMOVE_FILE, 0);
+        assert_ne!(bits & access::WRITE_FILE, 0);
+    }
+
+    #[test]
+    fn traversal_continues_past_the_general_depth_limit_only_toward_a_skipped_folder_rule() {
+        let mut files = HashMap::new();
+        files.insert("a/b/c/d/e/f/g/h/i/node_modules/".into(), perms(true, true, false));
+        let policy = config(files);
+        assert!(leads_to_skipped_folder_rule("a/b/c/d/e/f/g/h/i", &policy));
+        assert!(leads_to_skipped_folder_rule("a/b/c", &policy));
+        assert!(!leads_to_skipped_folder_rule("a/b/c/d/e/f/g/h/i/other", &policy));
+    }
 }
