@@ -2,7 +2,7 @@
 
 Vajra supports Claude Code, OpenCode, Codex and Google's Antigravity CLI directly. Each profile names only the directories that agent keeps its login, settings and history in, never a shared parent such as `~/.local`, `~/.config` or `~/.cache`.
 
-pi support was removed until it can be measured; it may return.
+`pi` is not a supported agent in this build: there is no `pi` profile in `guard/agents.ts` and no `vajra pi` command. Support for it was removed.
 
 The profiles are in [`packages/vajra/src/guard/agents.ts`](../packages/vajra/src/guard/agents.ts). The tests in [`guard-agents.test.mjs`](../packages/vajra/test/guard-agents.test.mjs) and [`run-command.test.mjs`](../packages/vajra/test/run-command.test.mjs) assert the paths and the isolation described here.
 

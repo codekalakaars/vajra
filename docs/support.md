@@ -12,7 +12,7 @@ Vajra confines files with Landlock, and Landlock gained the controls Vajra relie
 | Node | 22 or later to run; the suite has been run on Node 24 only | No |
 | CPU | x86-64 is tested on the development machine. The seccomp filter has per-architecture syscall tables and tests for x86-64 and arm64, and the native code is compile-checked for `aarch64-unknown-linux-gnu`; the whole suite, seccomp tests included, passes on a real arm64 runner (see below) | No |
 
-Vajra is Linux only. On any other operating system it refuses to start.
+Vajra is Linux only. On any other operating system it refuses to start. macOS is not supported (macOS work is paused), and neither is Windows.
 
 ## Landlock ABI and kernels
 
@@ -56,7 +56,7 @@ What stays unenforced in that mode is whatever the older ABI cannot restrict: on
 
 ## Installing without a build toolchain
 
-`npm install -g @codekalakaars/vajra` (or `npx`) needs only Node 22 or later on Linux/glibc x86-64 or arm64: the CLI package carries the compiled TypeScript and lists the per-platform native addons (`@codekalakaars/vajra-native-linux-x64-gnu`, `@codekalakaars/vajra-native-linux-arm64-gnu`) as optional dependencies, so npm installs exactly the addon for the machine and skips the other. No Rust, no pnpm and no checkout are involved at install time. On a machine with no matching addon — another architecture, a musl libc, macOS or Windows — the loader stops with a message naming the platform and the missing package instead of a bare module error, and the CLI's platform check refuses non-Linux systems before the addon is even loaded. The packages are not published from automation; how they are built and released by hand is in [releasing.md](releasing.md).
+The npm packages are built and verified but **not published yet**, so there is no `npm install -g @codekalakaars/vajra` (or `npx`) today: install from a checkout with `pnpm install:global`, which needs Node 22 or later, pnpm and a Rust toolchain. When the packages are published, that npm install will need only Node 22 or later on Linux/glibc x86-64 or arm64: the CLI package carries the compiled TypeScript and lists the per-platform native addons (`@codekalakaars/vajra-native-linux-x64-gnu`, `@codekalakaars/vajra-native-linux-arm64-gnu`) as optional dependencies, so npm installs exactly the addon for the machine and skips the other, with no Rust, pnpm or checkout involved at install time. On a machine with no matching addon — another architecture, a musl libc, macOS or Windows — the loader stops with a message naming the platform and the missing package instead of a bare module error, and the CLI's platform check refuses non-Linux systems before the addon is even loaded. Nothing publishes from automation; how the packages are built and will be released by hand is in [releasing.md](releasing.md).
 
 Verified so far:
 
