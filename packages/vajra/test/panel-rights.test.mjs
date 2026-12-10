@@ -146,10 +146,10 @@ test('the root can be given create and nothing else', (t) => {
   const root = project(t, ['a.txt'])
   saveRights(root, '', true, all(true, false, false, true))
   // With no file, the edit starts from the balanced base, filtered env included.
-  assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf-8')), { version: 1, default: { create: true }, env: { mode: 'filtered' }, paths: {} })
+  assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf-8')), { version: 1, default: { create: true }, env: { mode: 'filtered' }, network: { mode: 'restricted', presets: [] }, paths: {} })
   assert.deepEqual(loadProjectPolicy(root).create, [''])
   saveRights(root, '', true, all(true))
-  assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf-8')), { version: 1, env: { mode: 'filtered' }, paths: {} })
+  assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf-8')), { version: 1, env: { mode: 'filtered' }, network: { mode: 'restricted', presets: [] }, paths: {} })
 })
 
 test('create on a folder is written, shows in the listing, and is not inherited by what is inside', (t) => {

@@ -74,6 +74,9 @@ export interface NetworkSessionOptions {
   startProxy?: (options: EgressProxyOptions) => Promise<EgressProxy>
 }
 
+/** The longest Unix socket path used, kept under the platform limit (104 on macOS, 108 on Linux) with room to spare. */
+const SOCKET_PATH_LIMIT = 100
+
 /** How many denials are kept for tests and a later status view; the terminal sees one line per target. */
 const MAX_DENIALS = 50
 
@@ -106,7 +109,12 @@ export function prepareRuntimeDirectory(base?: string): string {
     const xdg = process.env.XDG_RUNTIME_DIR
     // The temp directory is shared, but mkdtemp below makes a 0700 child there. Using
     // XDG_RUNTIME_DIR keeps the socket out of the shared /tmp when the session has one.
-    parent = xdg !== undefined && isPrivateDirectory(xdg) ? xdg : tmpdir()
+    // A Unix socket path is limited to about 108 bytes, and a long TMPDIR (a deep home, a
+    // name with many characters) would make the proxy refuse to start, which restricted
+    // mode, now the default, cannot afford: take the first candidate the socket fits in.
+    const candidates = [xdg !== undefined && isPrivateDirectory(xdg) ? xdg : tmpdir(), tmpdir(), '/tmp']
+    const fits = (dir: string): boolean => Buffer.byteLength(join(dir, 'vajra-net-XXXXXX', 'egress.sock')) <= SOCKET_PATH_LIMIT
+    parent = candidates.find(fits) ?? '/tmp'
   }
 
   let directory: string
@@ -142,6 +150,7 @@ export async function startNetworkSession(options: NetworkSessionOptions): Promi
   const write = options.write ?? (() => {})
   const denials: NetworkDenial[] = []
   const reported = new Set<string>()
+  let hinted = false
   let closed = false
   let proxyLost = false
 
@@ -165,6 +174,12 @@ export async function startNetworkSession(options: NetworkSessionOptions): Promi
     reported.add(key)
     const target = decision.host === '' ? 'request' : `${decision.host}:${decision.port}`
     write(`vajra: network denied ${target} (${shortReason(decision)})\n`)
+    // Said once per session, at the first refusal: the network is restricted by default, so the first denial
+    // is where a developer needs to learn how to let a host through, or how to turn the restriction off.
+    if (!hinted && kind === 'denied' && decision.host !== '') {
+      hinted = true
+      write(`vajra: to allow ${decision.host}:${decision.port} for good: vajra config set <agent> network.allow ${decision.host}:${decision.port}; for this run only: --network open\n`)
+    }
   }
 
   const startProxy = options.startProxy ?? startEgressProxy

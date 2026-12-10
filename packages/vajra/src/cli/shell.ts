@@ -7,6 +7,7 @@ import { finishActivity, getOrStartActivityLog, recordNet } from '../activity/se
 import { safe } from '../activity/sanitize.js'
 import { displayLine } from './display.js'
 import { startGuardrails, type Limits } from '../session/guardrails.js'
+import { setPanelBaseNetwork } from '../panel/rights.js'
 import { currentActivityLog } from '../activity/session.js'
 import { projectCacheDir } from '../session/caches.js'
 import { policyText } from '../panel/rights.js'
@@ -41,6 +42,8 @@ export interface SessionRunOptions {
   allowHomeProject?: boolean
   /** `--allow-unscrubbed-git-config`: show the real git config files, credentials included, instead of scrubbed copies. */
   allowUnscrubbedGitConfig?: boolean
+  /** `--network open|restricted`: this run's network, replacing the default, the user's file and the project's. */
+  networkMode?: 'open' | 'restricted'
   /** `--learn-network`: run behind the egress proxy in learning mode and report the hosts the program used. */
   learnNetwork?: boolean
   /** `--max-processes` and `--max-disk`: stop the session when it crosses a limit. Off unless given. */
@@ -120,9 +123,12 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
   // floor included — so the egress session and the panel's applied list
   // always name the session that actually runs.
   const policy = loadLaunchPolicy(projectRoot, {
+    ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
     ...(options.preset !== undefined ? { preset: options.preset } : {}),
     ...(request.kind === 'command' ? { command: request.command, ...(request.agent !== undefined ? { agent: request.agent } : {}) } : {}),
   }).policy
+  // The control page's first edit must start from the network this session really has.
+  setPanelBaseNetwork(policy.network)
   return (async (): Promise<Session> => {
     try {
       // Fail closed before anything starts: a restricted policy without a working
@@ -148,6 +154,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         ...(options.preset !== undefined ? { preset: options.preset } : {}),
         ...(options.noNotice ? { noNotice: true } : {}),
         ...(options.learnNetwork ? { learnNetwork: true } : {}),
+        ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
         ...(options.trace === true || options.traceReads === true ? { trace: true, ...(options.traceReads === true ? { traceReads: true } : {}) } : {}),
         workingDir: options.workingDir,
       })
@@ -431,6 +438,7 @@ function startRecording(projectRoot: string, request: SessionRequest, options: S
   try {
     const agent = request.kind === 'command' ? request.agent : undefined
     const loaded = loadLaunchPolicy(projectRoot, {
+      ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
       ...(options.preset !== undefined ? { preset: options.preset } : {}),
       ...(request.kind === 'command' ? { command: request.command } : {}),
       ...(agent !== undefined ? { agent } : {}),

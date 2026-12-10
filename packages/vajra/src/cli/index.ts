@@ -59,6 +59,7 @@ interface CliSessionOptions {
   allowHomeProject?: boolean
   allowUnscrubbedGitConfig?: boolean
   learnNetwork?: boolean
+  network?: 'open' | 'restricted'
   maxProcesses?: number
   maxDisk?: number
   trace?: boolean
@@ -79,6 +80,7 @@ function addSessionOptions<T extends Command>(command: T): T {
     .option('--project <path>', 'Project root instead of the current directory')
     .addOption(new Option('--preset <name>', 'In-memory policy when the project has no .vajra.json: balanced (the vajra init proposal; the default with no .vajra.json) or review (read-only)').choices(['balanced', 'review']))
     .option('--no-notice', 'Do not install the per-agent launcher shims; the agent argv is exactly what was passed')
+    .addOption(new Option('--network <mode>', 'This run only: open (no network restriction) or restricted (the default: only the agent\'s model API and the registries of what the project uses)').choices(['open', 'restricted']))
     .option('--learn-network', 'Record which hosts the program uses: every host on port 443 is allowed through the proxy and listed at the end, so you can build a restricted allowlist')
     .addOption(new Option('--max-processes <n>', 'Stop the session when its process tree grows past n processes').argParser((value: string) => {
       try { return parseCount(value, '--max-processes') } catch (error) { throw new InvalidArgumentError(error instanceof Error ? error.message : String(error)) }
@@ -102,6 +104,7 @@ function sessionOptions(options: CliSessionOptions) {
     ...(options.notice === false ? { noNotice: true } : {}),
     ...(options.allowHomeProject ? { allowHomeProject: true } : {}),
     ...(options.learnNetwork ? { learnNetwork: true } : {}),
+    ...(options.network !== undefined ? { networkMode: options.network } : {}),
     ...(options.maxProcesses !== undefined || options.maxDisk !== undefined ? { limits: { ...(options.maxProcesses !== undefined ? { maxProcesses: options.maxProcesses } : {}), ...(options.maxDisk !== undefined ? { maxDiskBytes: options.maxDisk } : {}) } } : {}),
     ...(options.trace ? { trace: true } : {}),
     ...(options.traceReads ? { traceReads: true } : {}),

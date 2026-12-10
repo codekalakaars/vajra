@@ -1,9 +1,13 @@
 import { lstatSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { ECOSYSTEMS } from '../ecosystems/index.js'
+import { AGENTS } from '../guard/agents.js'
+import { defaultNetwork, type DefaultNetwork } from '../guard/default-network.js'
+import { findExecutable } from '../guard/launch.js'
+import { NETWORK_PRESETS } from '../guard/network-policy.js'
 
 export interface InitProposal {
-  policy: { version: 1; default: { create?: true }; env: { mode: 'filtered' }; paths: Record<string, Record<string, boolean>>; git?: 'commit' }
+  policy: { version: 1; default: { create?: true }; env: { mode: 'filtered' }; network: DefaultNetwork; paths: Record<string, Record<string, boolean>>; git?: 'commit' }
   ecosystems: string[]
   detectedEcosystems: { id: string; label: string; outputs: string[]; preset?: string }[]
   rows: { path: string; rights: string; why: string }[]
@@ -26,7 +30,17 @@ function outputName(output: string): string {
   return output.endsWith('/') ? output.slice(0, -1) : output
 }
 
-export function detectProject(root: string): InitProposal {
+/** The network presets of the agents installed on this machine (found on PATH): what `vajra init` allows by default. */
+function installedAgentPresets(): string[] {
+  const pathValue = process.env.PATH ?? ''
+  return AGENTS.filter(agent => agent.commands.some(command => findExecutable(command, pathValue) !== null)).flatMap(agent => [...agent.networkPresets])
+}
+
+/**
+ * `agentPresets` names the agents the network should serve: a launch passes the one it is starting, and
+ * `vajra init`, which writes a file for any agent, leaves it out so every installed agent is covered.
+ */
+export function detectProject(root: string, options: { agentPresets?: readonly string[] } = {}): InitProposal {
   const info = (path: string) => {
     try { return lstatSync(join(root, path)) } catch { return null }
   }
@@ -41,12 +55,11 @@ export function detectProject(root: string): InitProposal {
   const paths: Record<string, Record<string, boolean>> = {}
   const reasons = new Map<string, string>()
   const risks: string[] = ['The project root can create new names; existing root files remain read-only unless listed.', 'The environment is filtered (env.mode "filtered"): secret-looking host variables do not reach the confined shell, while the chosen agent keeps its own variables.']
-  // Informational only: restricted networking is opt-in, so naming its preset
-  // here must not turn it on or write a "network" key into the proposal.
-  for (const ecosystem of detectedEcosystems) {
-    if (ecosystem.preset === undefined) continue
-    risks.push(`Restricted mode has a "network" preset for ${ecosystem.label}: "${ecosystem.preset}". This proposal does not enable it; add "network": {"mode": "restricted", "presets": ["${ecosystem.preset}"]} to .vajra.json yourself if you want restricted networking.`)
-  }
+  // Restricted networking is the default: the agent's own model API and the registries of what was found
+  // here, exact hosts only. The control page and `vajra config` add more; nothing else gets through.
+  const network = defaultNetwork(options.agentPresets ?? installedAgentPresets(), detectedEcosystems.map(ecosystem => ecosystem.preset))
+  const hosts = [...new Set(network.presets.flatMap(name => NETWORK_PRESETS[name] ?? []))].sort()
+  risks.push(`The network is restricted (network.mode "restricted"): ${hosts.length > 0 ? `only ${hosts.join(', ')} can be reached` : 'no host can be reached'}. A host the agent needs and is denied is named when it is refused; add it with: vajra config set <agent> network.allow <host>:443`)
   const add = (path: string, isDir: boolean, why: string) => {
     if (path === '.vajra.json') return
     try {
@@ -153,7 +166,7 @@ export function detectProject(root: string): InitProposal {
     // Filtered env is part of every proposal, so `vajra init --yes` and the in-memory balanced preset
     // (the default with no policy file) agree: exported tokens on the host do not reach the confined
     // process unless a project's own file says otherwise.
-    policy: { version: 1, default: rootSecret ? {} : { create: true }, env: { mode: 'filtered' }, paths },
+    policy: { version: 1, default: rootSecret ? {} : { create: true }, env: { mode: 'filtered' }, network, paths },
     ecosystems,
     detectedEcosystems: detectedEcosystems.map(ecosystem => ({
       id: ecosystem.id,

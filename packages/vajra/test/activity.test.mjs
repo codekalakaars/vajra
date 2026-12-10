@@ -36,7 +36,7 @@ function fixture(t) {
 
 test('a real session records its project changes, and activity show lists them', { skip }, t => {
   const fx = fixture(t)
-  const run = fx.vajra(['run', '--no-browser', '--headless', '--agent', 'none', '--', 'sh', '-c', 'echo new > src/new.js; echo more >> src/a.js; rm src/gone.js'])
+  const run = fx.vajra(['run', '--no-browser', '--headless', '--network', 'open', '--agent', 'none', '--', 'sh', '-c', 'echo new > src/new.js; echo more >> src/a.js; rm src/gone.js'])
   assert.equal(run.status, 0, run.stderr)
   const shown = fx.vajra(['activity', 'show', 'last'])
   assert.equal(shown.status, 0, shown.stderr)

@@ -35,7 +35,7 @@
 
 ## The `network` key (enforced when `restricted`)
 
-`network` is optional. When it is omitted, the policy is `open`: exactly today's behaviour, with the shell sharing the host network, and `vajra` prints `vajra: network: NOT restricted`. An explicit `"mode": "open"` does the same. When it is `"restricted"`, `vajra` runs the shell in a private network namespace with only namespace-local loopback, and the effective `allow` list is the only way out: an in-namespace relay forwards to a host egress proxy that permits exactly those `host:443` entries. The banner `vajra: network: restricted to a:443, b:443` is printed only after the namespace, proxy and relay are up. If any of them cannot be set up, `vajra` refuses to start; it never falls back to the shared network.
+`network` is optional. When it is omitted the policy took no position, and the default applies: **restricted**, to the agent's model API and the registries of the ecosystems found in the project (see [network-policy.md](network-policy.md)). A file that wants the host network says `"network": { "mode": "open" }`. `vajra init` writes the restricted network it proposes.
 
 ```json
 {

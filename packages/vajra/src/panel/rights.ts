@@ -147,22 +147,44 @@ export function listFolder(projectRoot: string, rel: string, config: Permissions
  */
 export type PanelPreset = 'balanced' | 'review'
 
+/**
+ * The network of the session that is running, so a first edit on the control page starts from what the agent is
+ * really allowed and not from a default that does not know which agent this is. Set by the shell at each start;
+ * without it the base is the project's own registries only.
+ */
+let runningNetwork: { mode: string; presets?: string[]; allow?: string[] } | null = null
+export function setPanelBaseNetwork(network: { mode: string; presets: readonly string[]; allow: readonly string[] } | null): void {
+  runningNetwork = network === null ? null : { mode: network.mode, ...(network.presets.length > 0 ? { presets: [...network.presets] } : {}), ...(network.allow.length > 0 ? { allow: [...network.allow] } : {}) }
+}
+
 function balancedPolicyObject(projectRoot: string): Record<string, unknown> {
   // A fresh copy each time: callers spread and replace keys in what they
   // get back, and the proposal object must never be mutated through them.
-  return JSON.parse(JSON.stringify(detectProject(projectRoot).policy)) as Record<string, unknown>
+  const policy = JSON.parse(JSON.stringify(detectProject(projectRoot, { agentPresets: [] }).policy)) as Record<string, unknown>
+  if (runningNetwork !== null) policy.network = JSON.parse(JSON.stringify(runningNetwork))
+  return policy
 }
 
 /** The policy object an edit starts from: the file's own, or the running in-memory one when there is no file. */
 export function readPanelPolicyObject(projectRoot: string, preset: PanelPreset | undefined = undefined): Record<string, unknown> {
   const file = join(projectRoot, POLICY_FILE)
   if (existsSync(file)) return readPolicyObject(file)
-  return preset === 'review' ? { version: 1 } : balancedPolicyObject(projectRoot)
+  return preset === 'review' ? { version: 1, ...(runningNetwork !== null ? { network: JSON.parse(JSON.stringify(runningNetwork)) } : {}) } : balancedPolicyObject(projectRoot)
 }
 
 /** Load the policy the panel should show: the file's, or the running in-memory preset when there is no file. */
 export function loadPanelPolicy(projectRoot: string, preset: PanelPreset | undefined = undefined): ProjectPolicy {
-  if (existsSync(join(projectRoot, POLICY_FILE)) || preset === 'review') return loadProjectPolicy(projectRoot)
+  const file = join(projectRoot, POLICY_FILE)
+  // A policy that wrote no `network` key runs with the default, so the page shows the running session's network
+  // for it rather than the loader's bare "open", which would misstate what the shell is allowed to reach.
+  if (existsSync(file)) {
+    let top: Record<string, unknown>
+    try { top = readPolicyObject(file) } catch { return loadProjectPolicy(projectRoot) }
+    return top.network === undefined && runningNetwork !== null
+      ? loadProjectPolicy(projectRoot, {}, new Set(), { ...top, network: JSON.parse(JSON.stringify(runningNetwork)) })
+      : loadProjectPolicy(projectRoot)
+  }
+  if (preset === 'review') return loadProjectPolicy(projectRoot, {}, new Set(), runningNetwork === null ? undefined : { version: 1, network: JSON.parse(JSON.stringify(runningNetwork)) })
   return loadProjectPolicy(projectRoot, {}, new Set(), balancedPolicyObject(projectRoot))
 }
 

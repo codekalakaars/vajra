@@ -315,7 +315,7 @@ test('the scrubbed copies are private, removed at exit, and unreachable from ins
   process.env.GIT_CONFIG_SYSTEM = '/dev/null'
   let launch
   try {
-    launch = prepareLaunch(root, bwrap, null)
+    launch = prepareLaunch(root, bwrap, null, { networkMode: 'open', networkMode: 'open' })
     const mount = launch.gitConfigScrubbed.find(item => item.dest === join(root, '.git', 'config'))
     assert.ok(mount, 'the project config has a scrubbed copy')
     assert.equal(statSync(mount.source).mode & 0o777, 0o600, 'the copy is not world- or group-readable')

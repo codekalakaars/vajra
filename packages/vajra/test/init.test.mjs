@@ -124,7 +124,7 @@ test('init policies support Node, Rust and Python edit/build steps through the f
     }
     assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf8')).paths['config/.env'], { read: false })
     if (item.name === 'rust') assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf8')).paths['target/'], { write: true, delete: true })
-    const result = runInView(root, `${item.command} && ${item.check}`, probeBubblewrap().path, { home })
+    const result = runInView(root, `${item.command} && ${item.check}`, probeBubblewrap().path, { home, networkMode: 'open' })
     assert.equal(result.status, 0, result.stderr)
     assert.ok(existsSync(join(root, item.output)))
   }
@@ -157,13 +157,10 @@ test('init follows the ecosystem table for every ecosystem', t => {
     }
     // No policy path may ever contain a glob from the table.
     assert.ok(Object.keys(proposal.policy.paths).every(path => !path.includes('*')), ecosystem.id)
-    // Naming a restricted preset never turns restricted networking on.
-    assert.equal(proposal.policy.network, undefined, ecosystem.id)
-    if (ecosystem.preset === undefined) {
-      assert.ok(!proposal.risks.some(line => line.includes(`preset for ${ecosystem.label}`)), ecosystem.id)
-    } else {
-      assert.ok(proposal.risks.some(line => line.includes(`preset for ${ecosystem.label}`) && line.includes(`"${ecosystem.preset}"`) && line.includes('does not enable it')), ecosystem.id)
-    }
+    // The network is restricted by default: the ecosystem's registries, plus the model API of any installed agent.
+    assert.equal(proposal.policy.network.mode, 'restricted', ecosystem.id)
+    if (ecosystem.preset !== undefined) assert.ok(proposal.policy.network.presets.includes(ecosystem.preset), `${ecosystem.id}: ${ecosystem.preset}`)
+    assert.ok(proposal.risks.some(line => line.startsWith('The network is restricted')), ecosystem.id)
     assertPlannable(root, proposal)
   }
 })

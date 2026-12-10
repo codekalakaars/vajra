@@ -158,7 +158,7 @@ test('view mounts and Landlock grants for a linked worktree are the same list', 
   let launch
   process.env.HOME = home
   try {
-    launch = prepareLaunch(worktree, bwrap, null)
+    launch = prepareLaunch(worktree, bwrap, null, { networkMode: 'open', networkMode: 'open' })
   } finally {
     if (previousHome === undefined) delete process.env.HOME
     else process.env.HOME = previousHome
@@ -197,7 +197,7 @@ test('commit mode in a linked worktree loads, and a malicious pointer still refu
   const previousHome = process.env.HOME
   process.env.HOME = home
   try {
-    const launch = prepareLaunch(worktree, bwrap, null)
+    const launch = prepareLaunch(worktree, bwrap, null, { networkMode: 'open', networkMode: 'open' })
     t.after(() => launch.cleanup())
     assert.ok(launch.view.linkedWorktree, 'the linked worktree was detected')
   } finally {
@@ -209,7 +209,7 @@ test('commit mode in a linked worktree loads, and a malicious pointer still refu
   assert.throws(() => loadProjectPolicy(worktree), err => /pointer file/.test(err.message) && /does not belong to this worktree/.test(err.message))
   process.env.HOME = home
   try {
-    assert.throws(() => prepareLaunch(worktree, bwrap, null), /does not belong to this worktree/)
+    assert.throws(() => prepareLaunch(worktree, bwrap, null, { networkMode: 'open', networkMode: 'open' }), /does not belong to this worktree/)
   } finally {
     if (previousHome === undefined) delete process.env.HOME
     else process.env.HOME = previousHome
@@ -333,7 +333,7 @@ test('view mounts and Landlock grants agree in commit mode, with the writable su
   let launch
   process.env.HOME = home
   try {
-    launch = prepareLaunch(worktree, bwrap, null)
+    launch = prepareLaunch(worktree, bwrap, null, { networkMode: 'open', networkMode: 'open' })
   } finally {
     if (previousHome === undefined) delete process.env.HOME
     else process.env.HOME = previousHome
@@ -515,7 +515,7 @@ test('prepareLaunch refuses a project whose .git pointer is not its own admin di
   const previousHome = process.env.HOME
   process.env.HOME = home
   try {
-    assert.throws(() => prepareLaunch(worktree, bwrap, null), /does not belong to this worktree/)
+    assert.throws(() => prepareLaunch(worktree, bwrap, null, { networkMode: 'open', networkMode: 'open' }), /does not belong to this worktree/)
   } finally {
     if (previousHome === undefined) delete process.env.HOME
     else process.env.HOME = previousHome

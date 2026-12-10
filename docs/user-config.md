@@ -115,3 +115,7 @@ vajra config unset <agent|default> <key> [value]
 ## Security reasoning, in one paragraph
 
 The user file is the developer's standing instructions to their own tool, read only by the trusted outer process. The project file is data that arrives with a clone. Keeping the second from loosening the first — for the two settings that decide what leaves the machine and what secrets enter the shell — is what makes per-agent configuration safe to rely on: an agent's network and environment are the developer's choice in every project, while each project still controls the rights to its own files. Grants widen access only where the developer named an exact, existing, resolved path outside the project, never over the project, another agent's state, a deliberately read-only profile directory, or the file itself. Everything is validated before anything starts, and a refusal is a refusal (exit 125), never a quieter fallback.
+
+## The built-in default network
+
+Without a `network` setting here, in the project, or on the command line, a session is restricted to the agent's model API and the project's registries (see [network-policy.md](network-policy.md)). Your own `network` setting for an agent (or `default`) replaces that default, and is also the floor a project file cannot loosen. To go back to an open network everywhere: `vajra config set default network.mode open`; to allow one more host for Claude: `vajra config set claude network.allow host.example:443`.

@@ -72,6 +72,8 @@ export interface ProjectPolicy {
    * shared host network.
    */
   network: NetworkPolicy
+  /** True when the policy wrote a `network` key itself; false means the built-in default applies, which the launch decides. */
+  networkExplicit: boolean
   /**
    * The validated `env` key. Absent means passthrough, exactly as before this key
    * existed, except that `deny` in a file and the secret-looking warning apply.
@@ -168,7 +170,7 @@ export function loadProjectPolicy(projectDir: string, changes: PolicyChanges = {
     }
   }
   const json = policyJson(top, paths, git)
-  return { git, config, create, kernel, lines, fromFile, json, changed, network, env }
+  return { git, config, create, kernel, lines, fromFile, json, changed, network, networkExplicit: top.network !== undefined, env }
 }
 
 /**

@@ -107,7 +107,7 @@ function listeningSocketInodes(pid) {
 
 test('headless: stdout carries only the command output, one status line on stderr, exit code kept', { skip }, t => {
   const fx = fixture(t)
-  const result = fx.run(['run', '--headless', '--agent', 'none', '--', 'sh', '-c', 'printf "{\\"k\\":1}\\n{\\"k\\":2}\\n"; exit 7'])
+  const result = fx.run(['run', '--headless', '--network', 'open', '--agent', 'none', '--', 'sh', '-c', 'printf "{\\"k\\":1}\\n{\\"k\\":2}\\n"; exit 7'])
   assert.equal(result.status, 7, result.stderr)
   assert.equal(result.stdout, '{"k":1}\n{"k":2}\n')
   const statusLines = result.stderr.split('\n').filter(line => line.startsWith('vajra: headless:'))

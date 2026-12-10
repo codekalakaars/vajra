@@ -244,7 +244,8 @@ console.log('direct-host-loopback:' + await probe('127.0.0.1', ${echo.port}))
 })
 
 test('open mode is unchanged: the host loopback is reachable and the banner says NOT restricted', { skip }, async t => {
-  const root = project(t, undefined)
+  // Restricted is the default now, so a project that wants the host network says so.
+  const root = project(t, { mode: 'open' })
   const echo = await hostEcho(t)
   const command = `node -e 'const net=require("node:net");const s=net.connect(${echo.port},"127.0.0.1");s.setTimeout(3000,()=>{console.log("open-timeout");s.destroy()});s.on("connect",()=>{console.log("open-connected");s.destroy()});s.on("error",e=>console.log("open-"+e.code))'`
   const result = runInView(root, command, bwrap, { printLaunchMessages: true, verbose: true })

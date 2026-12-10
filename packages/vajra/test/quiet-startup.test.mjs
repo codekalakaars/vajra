@@ -87,8 +87,9 @@ test('default interactive run: one status line plus the control-page line, nothi
   const lines = fx.vajraLines(result.stderr)
   assert.equal(lines.length, 2, result.stderr)
   assert.match(lines[0], /^vajra: control page: http:\/\/127\.0\.0\.1:\d+\/#token=[A-Za-z0-9_-]+$/, 'the single control-page line carries the token address')
-  assert.equal(lines[1], `vajra: ${fx.project}: balanced (not saved; run vajra init to save it); writable package.json, src; 1 hidden (.env); env: filtered; network: open`)
+  assert.equal(lines[1], `vajra: ${fx.project}: balanced (not saved; run vajra init to save it); writable package.json, src; 1 hidden (.env); env: filtered; network: restricted to registry.npmjs.org:443`)
   assert.doesNotMatch(result.stderr, /tool caches|run on|agent state granted|Type exit|network: NOT restricted|env: filtered; kept/)
+  // The restricted default is the project's own registry and nothing else: nothing here uses an agent.
   assert.equal(existsSync(join(fx.project, '.vajra.json')), false, 'the balanced default writes no file')
 
   const shell = fx.run([], { input: 'echo from-shell\nexit\n' })
@@ -113,7 +114,7 @@ test('--verbose prints the detailed startup lines the quiet default folds away',
   assert.match(result.stderr, /^vajra: writable: package\.json, src$/m)
   assert.match(result.stderr, /^vajra: tool caches for this project: .+[/\\]project-[0-9a-f]+$/m)
   assert.match(result.stderr, /^vajra: env: filtered; kept \d+ of \d+ variables$/m)
-  assert.match(result.stderr, /^vajra: network: NOT restricted$/m)
+  assert.match(result.stderr, /^vajra: network: restricted to registry\.npmjs\.org:443$/m)
 
   const shell = fx.run(['--verbose'], { input: 'exit\n' })
   assert.match(shell.stderr, /vajra: Type exit to leave\./)
@@ -127,7 +128,7 @@ test('warnings still appear in the quiet default: the cross-agent warning', { sk
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stderr, /vajra: warning: this command grants every agent's state, so one agent can read another agent's login/)
   assert.match(result.stderr, /^vajra: control page: /m)
-  assert.match(result.stderr, /network: open/)
+  assert.match(result.stderr, /network: restricted to /)
   assert.doesNotMatch(result.stderr, /agent state granted/)
 })
 
@@ -139,7 +140,7 @@ test('warnings still appear in the quiet default: the degraded-sandbox warning',
   assert.equal(result.status, 0, result.stderr)
   assert.equal(result.stdout, 'ran\n')
   assert.match(result.stderr, /^vajra: warning: DEGRADED SANDBOX/m)
-  assert.match(result.stderr, /env: filtered; network: open/)
+  assert.match(result.stderr, /env: filtered; network: restricted to /)
 })
 
 test('no browser opens by default or with --no-browser; --open asks the opener', { skip }, t => {

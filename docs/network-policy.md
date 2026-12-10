@@ -75,7 +75,7 @@ the relay as JVM system properties, a generated Gradle
 settings, not system properties) a generated Maven `settings.xml`. This is
 restricted-mode-only and JVM-projects-only; see [ecosystems.md](ecosystems.md).
 
-If `network` is omitted, preserve today's behavior and print `network: NOT restricted`. An explicit `"mode": "open"` also prints `network: NOT restricted`. A successfully launched restricted shell prints `network: restricted to <effective host:port list>`. Never print the restricted banner before the namespace and proxy are running.
+If `network` is omitted, the default applies and the shell is restricted (see "The default" below). An explicit `"mode": "open"` prints `network: NOT restricted`. A successfully launched restricted shell prints `network: restricted to ...` (or `restricted: no hosts allowed`).
 
 Restarting after a policy edit tears down the old shell, proxy, relay and socket, then creates them from the newly validated list. No live allowlist edits. If bubblewrap cannot create the network namespace, the relay cannot bind loopback, the Unix socket cannot be mounted, or the proxy fails, refuse restricted mode. Never retry without `--unshare-net`.
 
@@ -188,3 +188,18 @@ What this section used to say, and what replaced it: the earlier table listed ho
 ## Learning an allowlist
 
 `--learn-network` (on `vajra run` and the agent commands, command line only) starts the same namespace, relay and proxy as restricted mode, but the proxy lets any hostname on port 443 through and records it. The run ends with the list of hosts used and a `network` key to paste into `.vajra.json`. It keeps every other proxy check: only port 443, no IP literal targets, and a name that resolves to a loopback, private, link-local or special-use address is refused. It widens what the proxy allows, not what the shell can reach: there is still no direct route out (tested). It is deliberately not a restricted mode, so the status line says `network: learning` and a warning line is printed. Use it to measure what an agent needs (see [agent-hosts.md](agent-hosts.md)), review the list, then run restricted with it. A host the run did not exercise, such as an update or a login flow, will not be in the list.
+
+## The default
+
+Nothing needs to be configured for a session to be restricted. When no `.vajra.json` says otherwise, the user's configuration has no `network` setting, and `--network` was not given, the network is `restricted` to:
+
+- the agent's own preset: `anthropic` for Claude, `openai` for Codex, `opencode-go` for OpenCode, `antigravity` for `agy` (measured hosts only; see [agent-hosts.md](agent-hosts.md)). A plain shell grants every agent's state, so it gets every agent's preset; `--agent none` gets none;
+- the registry preset of each ecosystem found at the project root (`npm`, `pypi`, `crates`, `go`, `maven`, ...).
+
+The same default applies to a project file that has no `network` key, and to `--preset review`. It is replaced, never added to, by: a `network` key in the project file, the user's `network` setting for that agent (or `default`), and `--network open|restricted` for one run. The first refusal in a session prints one line saying how to allow that host for good or how to open the network once. `vajra init` writes the same proposal (installed agents' presets plus the ecosystems') into `.vajra.json`.
+
+Known limits of the default:
+
+- A host an agent needs that was not measured (a login or token-refresh host, the model API of a provider other than the one preset, a package host the project does not declare) is refused until you allow it; the refusal names it. `vajra run --learn-network` records what a program really uses, and `vajra activity suggest` turns a session's refusals into `vajra config set` commands.
+- `agy` is the weakest preset: only the host measured before sign-in is in it, so a signed-in `agy` needs hosts added.
+- The host cannot reach a server the shell started on loopback, and the shell cannot reach one on the host: the loopback inside a restricted shell is its own. T3 Code's MCP endpoint and the OpenCode broker's children both need the host's loopback, so the broker runs its children with `--network open` and a T3 Claude thread has no T3 MCP tools until loopback forwarding exists.

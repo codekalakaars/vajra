@@ -66,7 +66,7 @@ function fixture(t) {
 test('open network: a host abstract socket is blocked by Landlock scoping on ABI 6+, reachable (a documented gap) before it', { skip }, async t => {
   const { run } = fixture(t)
   const name = `vajra-test-open-${process.pid}`
-  const result = await withHostSocket(name, () => run('--agent', 'none', '--', 'python3', '-c', client(name)))
+  const result = await withHostSocket(name, () => run('--network', 'open', '--agent', 'none', '--', 'python3', '-c', client(name)))
   assert.equal(result.status, 0, result.stderr)
   if (abi >= 6) assert.match(result.stdout, /BLOCKED/, `ABI ${abi} must block abstract sockets created outside the sandbox: ${result.stdout}`)
   else assert.match(result.stdout, /REACHED HOST-SECRET/, `ABI ${abi} cannot scope abstract sockets; the gap is documented in docs/threat-model.md and this pin changes when the kernel can: ${result.stdout}`)
@@ -82,7 +82,7 @@ test('restricted network: the shell has its own namespace and cannot reach a hos
 
 test('a socket the sandboxed processes make among themselves still works under scoping', { skip }, t => {
   const { run } = fixture(t)
-  const result = run('--agent', 'none', '--', 'python3', '-c', `
+  const result = run('--network', 'open', '--agent', 'none', '--', 'python3', '-c', `
 import socket, os
 a = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); a.bind('\\0inside-${process.pid}'); a.listen(1)
 pid = os.fork()

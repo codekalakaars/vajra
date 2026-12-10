@@ -55,7 +55,7 @@ function collectView(project, home) {
   process.env.GIT_CONFIG_SYSTEM = '/dev/null'
   let launch
   try {
-    launch = prepareLaunch(project, bwrap.path, null)
+    launch = prepareLaunch(project, bwrap.path, null, { networkMode: 'open', networkMode: 'open' })
   } finally {
     if (previous.HOME === undefined) delete process.env.HOME; else process.env.HOME = previous.HOME
     if (previous.GIT_CONFIG_GLOBAL === undefined) delete process.env.GIT_CONFIG_GLOBAL; else process.env.GIT_CONFIG_GLOBAL = previous.GIT_CONFIG_GLOBAL
@@ -300,7 +300,7 @@ test('the view mounts every path the inner guard is given, and nothing outside t
   let launch
   process.env.HOME = home
   try {
-    launch = prepareLaunch(project, bwrap.path, null)
+    launch = prepareLaunch(project, bwrap.path, null, { networkMode: 'open', networkMode: 'open' })
   } finally {
     if (previousHome === undefined) delete process.env.HOME
     else process.env.HOME = previousHome

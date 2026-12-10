@@ -157,7 +157,7 @@ test('a writable dependency or build folder gets the startup warning', t => {
   process.env.HOME = scratchHome
   process.env.GIT_CONFIG_GLOBAL = '/dev/null'
   process.env.GIT_CONFIG_SYSTEM = '/dev/null'
-  const launch = prepareLaunch(root, bwrap, null, { verbose: true })
+  const launch = prepareLaunch(root, bwrap, null, { networkMode: 'open', verbose: true })
   try {
     assert.ok(launch.messages.includes('vajra: warning: packages/app/node_modules/ is writable. Changes there do not show in git diff, and run when you build or test.\n'))
     assert.ok(launch.messages.includes('vajra: warning: target/ is writable. Changes there do not show in git diff, and run when you build or test.\n'))
@@ -239,7 +239,7 @@ test('a host-side change to protected Git config during the shell is a security 
   process.env.GIT_CONFIG_SYSTEM = '/dev/null'
   let launch
   try {
-    launch = prepareLaunch(root, bwrap, null)
+    launch = prepareLaunch(root, bwrap, null, { networkMode: 'open', networkMode: 'open' })
   } finally {
     if (saved.HOME === undefined) delete process.env.HOME; else process.env.HOME = saved.HOME
     if (saved.GLOBAL === undefined) delete process.env.GIT_CONFIG_GLOBAL; else process.env.GIT_CONFIG_GLOBAL = saved.GLOBAL
@@ -387,7 +387,7 @@ test('include.path files and their core.hooksPath directories stay read-only thr
   process.env.GIT_CONFIG_SYSTEM = '/dev/null'
   let launch
   try {
-    launch = prepareLaunch(root, bwrap, null)
+    launch = prepareLaunch(root, bwrap, null, { networkMode: 'open', networkMode: 'open' })
     assert.ok(launch.messages.includes(`vajra: git config points at ${JSON.stringify(join(root, 'src', 'include.conf'))}, kept read-only\n`))
     assert.ok(launch.messages.includes(`vajra: git config points at ${JSON.stringify(join(root, 'src', 'hooks'))}, kept read-only\n`))
   } finally {
@@ -465,7 +465,7 @@ test('commit mode refuses when it cannot ask Git for the effective config', { sk
   const previous = process.env.PATH
   process.env.PATH = join(root, 'no-git-here')
   try {
-    assert.throws(() => prepareLaunch(root, bwrap, null), /cannot read the effective Git configuration/)
+    assert.throws(() => prepareLaunch(root, bwrap, null, { networkMode: 'open', networkMode: 'open' }), /cannot read the effective Git configuration/)
   } finally {
     if (previous === undefined) delete process.env.PATH
     else process.env.PATH = previous
@@ -485,7 +485,7 @@ test('missing includes warn and pin their nearest safe parent; an explicit writa
   process.env.GIT_CONFIG_SYSTEM = '/dev/null'
   let launch
   try {
-    launch = prepareLaunch(root, bwrap, null)
+    launch = prepareLaunch(root, bwrap, null, { networkMode: 'open', networkMode: 'open' })
     assert.ok(launch.messages.some(line => /Git config references missing.*missing\.conf/.test(line)))
     assert.ok(launch.args.some((arg, index) => arg === '--ro-bind' && launch.args[index + 1] === join(root, 'config')))
   } finally {

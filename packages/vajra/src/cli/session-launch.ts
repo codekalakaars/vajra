@@ -7,6 +7,7 @@ import { buildShellGuardPolicy, existingShellGrantPaths } from '../guard/shell-p
 import { loadProjectPolicy, POLICY_FILE, type ProjectPolicy } from '../guard/project-policy.js'
 import { effectiveUserSettings, floorEnv, floorNetwork, loadUserConfig, userConfigPath, validateGrantsForSession, type EffectiveUserSettings, type UserConfig } from '../guard/user-config.js'
 import { detectProject } from './init-proposal.js'
+import { defaultNetwork } from '../guard/default-network.js'
 import { AGENTS, resolveAgents, relativeOverrideNotes } from '../guard/agents.js'
 import { buildConfinedEnv } from '../guard/env-policy.js'
 import { createAgentState } from '../session/agent-state.js'
@@ -143,6 +144,8 @@ export interface SessionLaunchOptions {
   workingDir?: string
   /** Bind git config files unscrubbed: credentials in them become readable in the shell. */
   allowUnscrubbedGitConfig?: boolean
+  /** `--network open|restricted`: the developer's choice for this run only; it replaces the default, the user's file and the project's. */
+  networkMode?: 'open' | 'restricted'
   /** `--trace`: record exec and file syscalls through the seccomp supervisor. */
   trace?: boolean
   /** `--trace` with reads recorded too; off by default because reads are the expensive half. */
@@ -186,7 +189,7 @@ const sameEnv = (a: ProjectPolicy['env'], b: ProjectPolicy['env']): boolean =>
  * resolution to decide whether to start a restricted-network session, so the
  * session and the launch can never disagree about the mode.
  */
-export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balanced' | 'review'; command?: readonly string[]; agent?: string } = {}): LaunchPolicyResolution {
+export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balanced' | 'review'; command?: readonly string[]; agent?: string; networkMode?: 'open' | 'restricted' } = {}): LaunchPolicyResolution {
   const direct = options.command !== undefined && options.command.length > 0
   const chosen = direct ? resolveAgents(options.command ?? [], options.agent, false) : []
   const agentName = direct && chosen.length === 1 ? chosen[0]!.name : null
@@ -219,37 +222,63 @@ export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balan
   // An explicit `--preset` wins over the user config's preset: it is the
   // developer's choice for this one run, made after the standing config.
   const effectivePreset: 'balanced' | 'review' = options.preset ?? user?.preset ?? 'balanced'
-  const presetPolicy = effectivePreset === 'balanced' && !hasPolicyFile ? detectProject(projectRoot).policy : undefined
+  // The network nobody asked for is restricted: the agent's own model API and the registries of the ecosystems
+  // found here (guard/default-network.ts). A shell grants every agent's state, so it gets every agent's hosts.
+  const agentPresets = (direct ? chosen : AGENTS).flatMap(profile => [...profile.networkPresets])
+  let ecosystems: ReturnType<typeof detectProject> | null = null
+  try { ecosystems = detectProject(projectRoot, { agentPresets }) } catch { /* detection must not stop a launch; the policy loader reports real problems */ }
+  const defaultNet = defaultNetwork(agentPresets, ecosystems?.detectedEcosystems.map(found => found.preset) ?? [])
+  const userNetwork = user?.network === undefined ? undefined : { mode: user.network.mode, ...(user.network.presets.length > 0 ? { presets: [...user.network.presets] } : {}), ...(user.network.allow.length > 0 ? { allow: [...user.network.allow] } : {}) }
+  // `--network` is the developer at the terminal, for this run only: it replaces every other source, the
+  // user's file included, and is never read from a project file or the environment.
+  const cliNetwork = options.networkMode === 'open' ? { mode: 'open' } : undefined
+  let presetPolicy: Record<string, unknown> | undefined
+  if (!hasPolicyFile) {
+    presetPolicy = JSON.parse(JSON.stringify(effectivePreset === 'balanced' ? (ecosystems?.policy ?? { version: 1 }) : { version: 1 })) as Record<string, unknown>
+    presetPolicy.network = cliNetwork ?? userNetwork ?? defaultNet
+  }
   const basePolicy = loadProjectPolicy(projectRoot, {}, new Set(), presetPolicy)
 
   let policy = basePolicy
   let innerOverride: unknown = presetPolicy
   const floorLines: string[] = []
-  if (user !== null) {
-    const networkFloor = user.network !== undefined ? floorNetwork(basePolicy.network, user.network) : { effective: basePolicy.network, ignored: false }
-    const envFloor = user.env !== undefined ? floorEnv(basePolicy.env, user.env) : { effective: basePolicy.env, ignored: false }
+  // A project file with no `network` key took no position, so the default (or the user's own setting) applies;
+  // `--network restricted` closes an open one. Both are decided here so the shell and the launch agree.
+  let networkOverride: Record<string, unknown> | undefined
+  if (cliNetwork !== undefined && hasPolicyFile) networkOverride = cliNetwork
+  else if (hasPolicyFile && !basePolicy.networkExplicit && userNetwork === undefined) networkOverride = defaultNet as unknown as Record<string, unknown>
+  else if (options.networkMode === 'restricted' && basePolicy.network.mode === 'open') networkOverride = (userNetwork?.mode === 'restricted' ? userNetwork : defaultNet) as unknown as Record<string, unknown>
+  if (user !== null || networkOverride !== undefined) {
+    const networkFloor = user?.network !== undefined && basePolicy.networkExplicit
+      ? floorNetwork(basePolicy.network, user.network)
+      : { effective: basePolicy.network, ignored: false }
+    const envFloor = user?.env !== undefined ? floorEnv(basePolicy.env, user.env) : { effective: basePolicy.env, ignored: false }
     // The project file's own `git` wins when it writes one; an omitted key is
     // no setting at all, so the user config's opt-in applies there.
     const baseTop: Record<string, unknown> = basePolicy.fromFile
       ? JSON.parse(readFileSync(join(projectRoot, POLICY_FILE), 'utf-8')) as Record<string, unknown>
       : JSON.parse(JSON.stringify(presetPolicy ?? { version: 1 })) as Record<string, unknown>
     const projectGitGiven = basePolicy.fromFile && baseTop.git !== undefined
-    const effectiveGit = projectGitGiven ? basePolicy.git : (user.git ?? basePolicy.git)
-    const changed = !sameNetwork(networkFloor.effective, basePolicy.network) || !sameEnv(envFloor.effective, basePolicy.env) || effectiveGit !== basePolicy.git
+    const effectiveGit = projectGitGiven ? basePolicy.git : (user?.git ?? basePolicy.git)
+    const changed = networkOverride !== undefined || (user?.network !== undefined && !basePolicy.networkExplicit) || !sameNetwork(networkFloor.effective, basePolicy.network) || !sameEnv(envFloor.effective, basePolicy.env) || effectiveGit !== basePolicy.git
     if (changed) {
       // Re-load through the same loader with the merged object, so the kernel
       // rights (commit mode's `.git` grant above all) are exactly what a file
       // saying this would start with, and the inner guard gets the same
       // object instead of re-reading a looser file inside the view.
       const mergedTop: Record<string, unknown> = { ...baseTop }
-      if (user.network !== undefined) {
+      if (networkOverride !== undefined) {
+        mergedTop.network = networkOverride
+      } else if (user?.network !== undefined && basePolicy.networkExplicit) {
         mergedTop.network = {
           mode: networkFloor.effective.mode,
           ...(networkFloor.effective.presets.length > 0 ? { presets: [...networkFloor.effective.presets] } : {}),
           ...(networkFloor.effective.allow.length > 0 ? { allow: [...networkFloor.effective.allow] } : {}),
         }
+      } else if (user?.network !== undefined && !basePolicy.networkExplicit) {
+        mergedTop.network = userNetwork
       }
-      if (user.env !== undefined) {
+      if (user?.env !== undefined) {
         mergedTop.env = {
           mode: envFloor.effective.mode,
           ...(envFloor.effective.allow.length > 0 ? { allow: [...envFloor.effective.allow] } : {}),
@@ -300,6 +329,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     ...(options.preset !== undefined ? { preset: options.preset } : {}),
     ...(options.command !== undefined ? { command: options.command } : {}),
     ...(options.agent !== undefined ? { agent: options.agent } : {}),
+    ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
   })
   const policy = resolution.policy
   const presetIgnored = resolution.cliPresetIgnored
@@ -538,6 +568,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   // guard has been applied, so a failed setup never looks like a restricted shell.
   if (learning) messages.push('vajra: warning: network learning: every host on port 443 is allowed and recorded; this is not a restricted network\n')
   else if (restricted) messages.push('vajra: denied hosts can be allowed on the control page\n')
+  else if (options.networkMode === 'open') messages.push('vajra: warning: --network open: the network is not restricted for this run\n')
   else messages.push('vajra: network: NOT restricted\n')
   // "Type exit" is advice for an interactive shell; a direct command ends on its own.
   if (!direct) messages.push('vajra: Type exit to leave.\n')

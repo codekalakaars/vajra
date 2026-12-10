@@ -13,6 +13,11 @@ export interface AgentProfile {
   name: AgentName
   /** What a person types to start it. */
   commands: readonly string[]
+  /**
+   * The network presets (see guard/network-policy.ts) holding the hosts this agent needs, so a restricted
+   * network lets its model API through and nothing else. Only measured hosts are in a preset.
+   */
+  networkPresets: readonly string[]
   /** Where it keeps config, login and history, which it must be able to change. */
   write: (env: AgentEnv) => string[]
   /**
@@ -89,6 +94,7 @@ export function relativeOverrideNotes(env: Readonly<Record<string, string | unde
 export const AGENTS: readonly AgentProfile[] = [
   {
     name: 'claude',
+    networkPresets: ['anthropic'],
     commands: ['claude'],
     // CLAUDE_CONFIG_DIR moves everything, including the `.claude.json` that otherwise sits in home.
     write: e => {
@@ -105,6 +111,7 @@ export const AGENTS: readonly AgentProfile[] = [
   },
   {
     name: 'opencode',
+    networkPresets: ['opencode-go'],
     commands: ['opencode'],
     // `opencode debug paths` lists these: data (login, sessions), state, cache, and config.
     write: e => [
@@ -118,6 +125,7 @@ export const AGENTS: readonly AgentProfile[] = [
   },
   {
     name: 'codex',
+    networkPresets: ['openai'],
     commands: ['codex'],
     write: e => [overridden(e, 'CODEX_HOME') ?? join(e.home, '.codex')],
     read: () => [],
@@ -126,6 +134,7 @@ export const AGENTS: readonly AgentProfile[] = [
   },
   {
     name: 'antigravity',
+    networkPresets: ['antigravity'],
     // The binary people run is `agy`; `antigravity` is also listed so a link or wrapper
     // named that way is recognised by its basename the same way.
     commands: ['agy', 'antigravity'],

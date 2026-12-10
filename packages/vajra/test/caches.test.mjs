@@ -208,7 +208,7 @@ test('the launch summary names the project cache', t => {
   process.env.HOME = home
   let launch
   try {
-    launch = prepareLaunch(project, bwrap, null, { verbose: true })
+    launch = prepareLaunch(project, bwrap, null, { networkMode: 'open', verbose: true })
     const expected = `vajra: tool caches for this project: ${projectCacheDir(project, home)}`
     assert.ok(launch.messages.includes(`${expected}\n`), launch.messages.join(''))
   } finally {
