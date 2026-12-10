@@ -3,6 +3,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { Command, Option } from 'commander'
 import { AGENTS, type AgentProfile } from '../guard/agents.js'
 import { POLICY_FILE } from '../guard/project-policy.js'
+import { plantedPolicyAwaitsCheck } from '../guard/policy-trust.js'
 import { NETWORK_PRESETS } from '../guard/network-policy.js'
 import { safe } from '../activity/sanitize.js'
 import { ScrubbedConfigStore } from '../view/scrubbed-git-config.js'
@@ -582,6 +583,12 @@ function runWhy(target: string, options: WhyOptions): number {
       command = [profile.commands[0] as string]
       agentName = profile.name
     }
+  }
+
+  // This command moves nothing, so a policy file a confined command wrote is still in place; say that the answer below
+  // comes from a file the next start here will set aside (see guard/policy-trust.ts).
+  if (plantedPolicyAwaitsCheck(projectRoot)) {
+    process.stderr.write(`vajra: warning: ${POLICY_FILE} appeared while a session ran here without one, so the confined command may have written it. The next vajra here will move it aside and not use it, and this answer is from it\n`)
   }
 
   let resolution: LaunchPolicyResolution

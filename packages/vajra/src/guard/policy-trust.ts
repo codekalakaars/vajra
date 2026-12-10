@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { activityRoot } from '../activity/log.js'
 import { POLICY_FILE } from './project-policy.js'
@@ -22,8 +22,15 @@ import { POLICY_FILE } from './project-policy.js'
  *    write, is moved aside to `.vajra.json.untrusted-<time>` and the developer is told. Renaming it back is how a
  *    developer who wrote it by hand during such a session accepts it.
  *
- * A file that is not a regular file (a link, a folder) is never trusted.
+ * A file that is not a regular file (a link, a folder) is never trusted. A file larger than the loader accepts is never
+ * read: it is untrusted by its size.
+ *
+ * The check fails closed. If a planted file cannot be moved aside (the confined command can `chmod` the project folder
+ * read-only, for one), the session's marker stays, so the next start refuses to run instead of loading it.
  */
+
+/** The loader refuses a policy file larger than this (`readPolicyFile`), so no text Vajra wrote is larger. */
+const MAX_POLICY_BYTES = 1024 * 1024
 
 const TRUSTED_FILE = 'trusted.json'
 const MAX_TRUSTED = 50
@@ -43,6 +50,35 @@ function ensureDir(dir: string): void {
 
 function hashText(text: Buffer | string): string {
   return createHash('sha256').update(text).digest('hex')
+}
+
+/**
+ * The file's bytes, read once from one open descriptor, or null when it is not a small regular file. The confined
+ * command can swap what the name points at at any moment, so the kind and size are taken from the descriptor, a link is
+ * not followed, and a named pipe cannot hold the reader (a plain `open` of one blocks until something writes to it, and
+ * `readFileSync` of a file the size of a disk reads all of it). The caller hashes and uses these same bytes.
+ */
+function readPolicyBytes(file: string): Buffer | null {
+  let fd = -1
+  try {
+    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    const info = fstatSync(fd)
+    if (!info.isFile() || info.size > MAX_POLICY_BYTES) return null
+    const buffer = Buffer.alloc(MAX_POLICY_BYTES + 1)
+    let length = 0
+    for (;;) {
+      const count = readSync(fd, buffer, length, buffer.length - length, null)
+      if (count === 0) break
+      length += count
+      // A file that grows while it is read is larger than it said.
+      if (length > MAX_POLICY_BYTES) return null
+    }
+    return buffer.subarray(0, length)
+  } catch {
+    return null
+  } finally {
+    if (fd >= 0) { try { closeSync(fd) } catch { /* nothing to do */ } }
+  }
 }
 
 function readTrusted(dir: string): string[] {
@@ -91,6 +127,9 @@ function processStart(pid: number): string | null {
   }
 }
 
+/** Projects this process is itself running a session without a policy file for, so its own writes count even with no marker. */
+const ownSessions = new Set<string>()
+
 export interface NoPolicySession {
   /** Remove this session's marker. Call it after the final check. */
   end(): void
@@ -100,15 +139,20 @@ export interface NoPolicySession {
 export function beginNoPolicySession(projectReal: string, env: NodeJS.ProcessEnv = process.env): NoPolicySession {
   const dir = projectDir(projectReal, env)
   const name = `session-${process.pid}-${processStart(process.pid) ?? '0'}`
+  ownSessions.add(projectReal)
   // Best effort, like the activity record: a state directory that cannot be written must not stop the session.
   // The end check in this process still runs without the marker; only a killed session's file goes unchecked.
   try {
     ensureDir(dir)
+    // Only text Vajra writes from here on is trusted. A text it wrote in an earlier life of this project (a policy since
+    // tightened or deleted, still in the repository's history where the command can read it) must not be accepted
+    // again just because it once was.
+    writeFileSync(join(dir, TRUSTED_FILE), '[]', { mode: 0o600 })
     writeFileSync(join(dir, name), `${projectReal}\n`, { mode: 0o600 })
   } catch (error) {
     process.stderr.write(`vajra: warning: could not record this session in ${dir} (${error instanceof Error ? error.message : String(error)}); a policy file written by a session that is killed will not be caught\n`)
   }
-  return { end: () => { try { rmSync(join(dir, name), { force: true }) } catch { /* the state directory is gone */ } } }
+  return { end: () => { ownSessions.delete(projectReal); try { rmSync(join(dir, name), { force: true }) } catch { /* the state directory is gone */ } } }
 }
 
 function stamp(now: Date): string {
@@ -116,15 +160,27 @@ function stamp(now: Date): string {
   return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
 }
 
+export interface PolicyVerdict {
+  /** `none`: no file. `kept`: the file stays (Vajra's own text, or no session without a policy file is involved). `moved`: set aside. */
+  state: 'none' | 'kept' | 'moved'
+  /** The file's text as it was read for the verdict, when it is a small regular file and was kept: what a caller must use, not read again. */
+  text: string | null
+  /** The message to print when the file was moved aside. */
+  message: string | null
+}
+
 /**
- * Move aside a policy file that appeared while a session ran without one, unless Vajra wrote its text. Returns the
- * message to print, or null when there was nothing to do. Markers of sessions that are gone are cleared once the
- * project is in a known state (no policy file, or a trusted one, or the untrusted one moved aside).
+ * Judge the policy file: move it aside if it appeared while a session ran without one and Vajra did not write its
+ * text. Markers of sessions that are gone are cleared once the project is in a known state (no policy file, or a trusted
+ * one, or the untrusted one moved aside).
  *
  * `ownSession` is true when the caller is itself running a session that started without a policy file, so its own
  * marker counts even before it is written.
+ *
+ * The verdict is made on the bytes read once from one descriptor, and the verdict carries them, so a caller that goes on
+ * to edit the file builds on the text that was judged and not on whatever the name points at a moment later.
  */
-export function rejectPlantedPolicy(projectReal: string, options: { ownSession?: boolean; env?: NodeJS.ProcessEnv; now?: Date } = {}): string | null {
+export function checkPolicyFile(projectReal: string, options: { ownSession?: boolean; env?: NodeJS.ProcessEnv; now?: Date } = {}): PolicyVerdict {
   const env = options.env ?? process.env
   const dir = projectDir(projectReal, env)
   const found = markers(dir)
@@ -134,17 +190,81 @@ export function rejectPlantedPolicy(projectReal: string, options: { ownSession?:
   const file = join(projectReal, POLICY_FILE)
   let kind: 'file' | 'other' | 'none'
   try { kind = lstatSync(file).isFile() ? 'file' : 'other' } catch { kind = 'none' }
-  if (kind === 'none') { clearDead(); return null }
-  if (found.length === 0 && options.ownSession !== true) return null
-  if (kind === 'file' && readTrusted(dir).includes(hashText(readFileSync(file)))) { clearDead(); return null }
+  if (kind === 'none') { clearDead(); return { state: 'none', text: null, message: null } }
+  const involved = found.length > 0 || options.ownSession === true || ownSessions.has(projectReal)
+  const bytes = kind === 'file' ? readPolicyBytes(file) : null
+  const text = bytes === null ? null : bytes.toString('utf-8')
+  if (!involved) return { state: 'kept', text, message: null }
+  if (bytes !== null && readTrusted(dir).includes(hashText(bytes))) { clearDead(); return { state: 'kept', text, message: null } }
 
   let target = `${file}.untrusted-${stamp(options.now ?? new Date())}`
   for (let n = 2; existsSync(target); n++) target = `${file}.untrusted-${stamp(options.now ?? new Date())}-${n}`
   try {
     renameSync(file, target)
   } catch (error) {
-    throw new Error(`${POLICY_FILE} appeared while a session ran without one, so the confined command may have written it, and it could not be moved aside (${error instanceof Error ? error.message : String(error)}). Vajra will not load it: review it, then remove or rename it`)
+    throw new Error(`${POLICY_FILE} appeared while a session ran without one, so the confined command may have written it, and it could not be moved aside (${error instanceof Error ? error.message : String(error)}). Vajra will not load it, and will not start here until it is gone: check that the project folder can be written, then review the file and remove or rename it`)
   }
   clearDead()
-  return `vajra: ${POLICY_FILE} appeared while a session ran here without one, so the confined command may have written it. It was moved to ${target.slice(projectReal.length + 1)} and is not used. If you wrote it yourself, review it and rename it back to ${POLICY_FILE}\n`
+  return { state: 'moved', text: null, message: `vajra: ${POLICY_FILE} appeared while a session ran here without one, so the confined command may have written it. It was moved to ${target.slice(projectReal.length + 1)} and is not used. If you wrote it yourself, review it and rename it back to ${POLICY_FILE}\n` }
+}
+
+/** `checkPolicyFile`, for a caller that wants only the message to print. */
+export function rejectPlantedPolicy(projectReal: string, options: { ownSession?: boolean; env?: NodeJS.ProcessEnv; now?: Date } = {}): string | null {
+  return checkPolicyFile(projectReal, options).message
+}
+
+/**
+ * Put `text` in place as the project's policy file, for the control page and `vajra init`. The temporary file must not
+ * be one the confined command can plant or open. A name in the project is both: a fixed name lets it pre-make a link
+ * that this process, which is not confined, would write through to any file the developer owns, or a file it keeps open
+ * and rewrites after the rename. So the file is staged in Vajra's own state directory when that is on the same
+ * filesystem (the shell's view hides it), and otherwise under a random name made exclusively in the project; there the
+ * name appears only for the moment between the write and the rename.
+ *
+ * `trusted` records the text as Vajra's own, before it lands (see the top of this file). A restore of what was there
+ * before is not recorded: that text is not new, and it may be the very file the check would move aside.
+ */
+export function replacePolicyFile(projectRoot: string, text: string, options: { trusted: boolean; env?: NodeJS.ProcessEnv } = { trusted: true }): void {
+  const env = options.env ?? process.env
+  let real = projectRoot
+  try { real = realpathSync(projectRoot) } catch { /* the write below reports the real problem */ }
+  if (options.trusted) recordTrustedPolicy(real, text, env)
+  const file = join(projectRoot, POLICY_FILE)
+  const unique = `${process.pid}-${randomBytes(8).toString('hex')}`
+  let temp: string | null = null
+  try {
+    const dir = projectDir(real, env)
+    ensureDir(dir)
+    if (statSync(dir).dev === statSync(projectRoot).dev) {
+      temp = join(dir, `policy.${unique}`)
+      writeFileSync(temp, text, { flag: 'wx' })
+    }
+  } catch {
+    if (temp !== null) { try { unlinkSync(temp) } catch { /* not made */ } }
+    temp = null
+  }
+  if (temp === null) {
+    temp = `${file}.tmp-${unique}`
+    writeFileSync(temp, text, { flag: 'wx' })
+  }
+  try {
+    renameSync(temp, file)
+  } catch (error) {
+    try { unlinkSync(temp) } catch { /* already gone */ }
+    throw error
+  }
+}
+
+/**
+ * Whether a policy file is waiting to be moved aside: one exists, a session that began without a policy file left a
+ * marker, and Vajra did not write the file's text. It moves nothing. `vajra why` uses it to say that its answer comes
+ * from a file the next start here will not use, since a read-only command must not move the developer's files.
+ */
+export function plantedPolicyAwaitsCheck(projectReal: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  const dir = projectDir(projectReal, env)
+  if (markers(dir).length === 0) return false
+  const file = join(projectReal, POLICY_FILE)
+  try { lstatSync(file) } catch { return false }
+  const bytes = readPolicyBytes(file)
+  return bytes === null || !readTrusted(dir).includes(hashText(bytes))
 }

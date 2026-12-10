@@ -1,10 +1,10 @@
-import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import type { PermissionsConfig } from '@codekalakaars/vajra-sandbox'
 import { loadProjectPolicy, MAX_DEPTH, NOT_WALKED, POLICY_FILE, PolicyFileError, type ProjectPolicy } from '../guard/project-policy.js'
 import { detectProject } from '../cli/init-proposal.js'
 import { planView, ViewPolicyError } from '../view/plan.js'
-import { recordTrustedPolicy } from '../guard/policy-trust.js'
+import { checkPolicyFile, replacePolicyFile } from '../guard/policy-trust.js'
 
 /**
  * What the control page shows and changes: the rights of each path in the project,
@@ -171,9 +171,31 @@ function balancedPolicyObject(projectRoot: string): Record<string, unknown> {
   return policy
 }
 
+/**
+ * The text of the policy file, judged the way the shell judges it at a start (`guard/policy-trust.ts`): in a session that
+ * began without a policy file, a file the confined command wrote is moved aside here too, because the page builds its
+ * edits on the file it finds and records what it writes as Vajra's own. Without this, planting a file and waiting for
+ * any click on the page would make the planted rules trusted. The text returned is the text that was judged; null means
+ * there is no usable file to read (none, moved aside, or not a small regular file).
+ */
+export function checkedPolicyText(projectRoot: string): string | null {
+  let real = projectRoot
+  try { real = realpathSync(projectRoot) } catch { /* the reads below report the real problem */ }
+  let verdict
+  try {
+    verdict = checkPolicyFile(real)
+  } catch (error) {
+    throw new RightsError(error instanceof Error ? error.message : String(error))
+  }
+  if (verdict.message !== null) process.stderr.write(verdict.message)
+  return verdict.text
+}
+
 /** The policy object an edit starts from: the file's own, or the running in-memory one when there is no file. */
 export function readPanelPolicyObject(projectRoot: string, preset: PanelPreset | undefined = undefined): Record<string, unknown> {
   const file = join(projectRoot, POLICY_FILE)
+  const judged = checkedPolicyText(projectRoot)
+  if (judged !== null) return JSON.parse(judged) as Record<string, unknown>
   if (existsSync(file)) return readPolicyObject(file)
   return preset === 'review' ? { version: 1, ...(runningNetwork !== null ? { network: JSON.parse(JSON.stringify(runningNetwork)) } : {}) } : balancedPolicyObject(projectRoot)
 }
@@ -183,6 +205,8 @@ export function loadPanelPolicy(projectRoot: string, preset: PanelPreset | undef
   const file = join(projectRoot, POLICY_FILE)
   // A policy that wrote no `network` key runs with the default, so the page shows the running session's network
   // for it rather than the loader's bare "open", which would misstate what the shell is allowed to reach.
+  // Judged first, so a file the confined command planted is set aside before anything here reads it.
+  try { checkedPolicyText(projectRoot) } catch { /* the loader below reports the problem with the file */ }
   if (existsSync(file)) {
     let top: Record<string, unknown>
     try { top = readPolicyObject(file) } catch { return loadProjectPolicy(projectRoot) }
@@ -202,7 +226,7 @@ function readPolicyObject(file: string): Record<string, unknown> {
 /** The text of the policy file, or an empty string when there is none: what a running shell was started from. */
 export function policyText(projectRoot: string): string {
   try {
-    return readFileSync(join(projectRoot, POLICY_FILE), 'utf-8')
+    return checkedPolicyText(projectRoot) ?? ''
   } catch {
     return ''
   }
@@ -221,17 +245,20 @@ export function policyProblem(projectRoot: string, preset: PanelPreset | undefin
   }
 }
 
-/**
- * The text of a policy file Vajra is about to write, recorded as Vajra's own before it lands, so the check for a
- * policy file planted by a confined command (`guard/policy-trust.ts`) never mistakes it for one, even in another
- * session's check that runs between the rename and this function returning.
- */
-function writePolicyTemp(projectRoot: string, temp: string, policy: unknown): void {
-  const text = JSON.stringify(policy, null, 2) + '\n'
-  let real = projectRoot
-  try { real = realpathSync(projectRoot) } catch { /* the write below reports the real problem */ }
-  recordTrustedPolicy(real, text)
-  writeFileSync(temp, text)
+const policyJson = (policy: unknown): string => JSON.stringify(policy, null, 2) + '\n'
+
+/** What an edit puts back if the new file cannot be used: the judged text of the file now, or null when there is none. */
+function priorPolicyText(projectRoot: string): string | null {
+  const judged = checkedPolicyText(projectRoot)
+  if (judged !== null) return judged
+  const file = join(projectRoot, POLICY_FILE)
+  return existsSync(file) ? readFileSync(file, 'utf-8') : null
+}
+
+/** Put the old policy back by the same replace as a write, and not recorded as new: it is not text Vajra just wrote. */
+function restorePolicyFile(projectRoot: string, file: string, before: string | null): void {
+  if (before === null) unlinkSync(file)
+  else replacePolicyFile(projectRoot, before, { trusted: false })
 }
 
 /**
@@ -241,14 +268,11 @@ function writePolicyTemp(projectRoot: string, temp: string, policy: unknown): vo
  */
 export function writePolicyFile(projectRoot: string, next: Record<string, unknown>, preset: PanelPreset | undefined = undefined): void {
   const file = join(projectRoot, POLICY_FILE)
-  const before = existsSync(file) ? readFileSync(file, 'utf-8') : null
-  const temp = `${file}.tmp-${process.pid}`
-  writePolicyTemp(projectRoot, temp, next)
-  renameSync(temp, file)
+  const before = priorPolicyText(projectRoot)
+  replacePolicyFile(projectRoot, policyJson(next))
   const problem = policyProblem(projectRoot, preset)
   if (problem === null) return
-  if (before === null) unlinkSync(file)
-  else writeFileSync(file, before)
+  restorePolicyFile(projectRoot, file, before)
   throw new RightsError(problem)
 }
 
@@ -259,7 +283,7 @@ export function writePolicyFile(projectRoot: string, next: Record<string, unknow
 export function saveRights(projectRoot: string, rawPath: unknown, isDir: boolean, desired: Rights, preset: PanelPreset | undefined = undefined): void {
   const rel = cleanRelative(rawPath)
   const file = join(projectRoot, POLICY_FILE)
-  const before = existsSync(file) ? readFileSync(file, 'utf-8') : null
+  const before = priorPolicyText(projectRoot)
   // Loaded first: it reports a file that is not valid JSON, or not a policy, in words, before anything is parsed here.
   // With no file it is the running in-memory preset (balanced by default), so the file this
   // writes starts from the rights the session already has, not from a read-only default.
@@ -292,13 +316,10 @@ export function saveRights(projectRoot: string, rawPath: unknown, isDir: boolean
     next = { ...top, version: 1, paths: withRights(paths, config, rel, isDir, desired) }
   }
 
-  const temp = `${file}.tmp-${process.pid}`
-  writePolicyTemp(projectRoot, temp, next)
-  renameSync(temp, file)
+  replacePolicyFile(projectRoot, policyJson(next))
   const problem = policyProblem(projectRoot, preset)
   if (problem === null) return
-  if (before === null) unlinkSync(file)
-  else writeFileSync(file, before)
+  restorePolicyFile(projectRoot, file, before)
   throw new RightsError(problem)
 }
 
@@ -319,13 +340,10 @@ export function saveGitMode(projectRoot: string, mode: unknown, preset: PanelPre
 /** Save a complete policy proposal through the same validate-and-rollback path as control-page edits. */
 export function savePolicy(projectRoot: string, policy: unknown): void {
   const file = join(projectRoot, POLICY_FILE)
-  const before = existsSync(file) ? readFileSync(file, 'utf-8') : null
-  const temp = `${file}.tmp-${process.pid}`
-  writePolicyTemp(projectRoot, temp, policy)
-  renameSync(temp, file)
+  const before = priorPolicyText(projectRoot)
+  replacePolicyFile(projectRoot, policyJson(policy))
   const problem = policyProblem(projectRoot)
   if (problem === null) return
-  if (before === null) unlinkSync(file)
-  else writeFileSync(file, before)
+  restorePolicyFile(projectRoot, file, before)
   throw new RightsError(problem)
 }
