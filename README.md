@@ -88,7 +88,9 @@ vajra wrappers install   # Claude wrapper, ready to point T3 at
 vajra wrappers check     # wrapper --version must match the real claude exactly
 ```
 
-Today this supports T3's Claude provider: T3 starts one `claude` process per thread with its working directory in the thread's worktree, which is the project Vajra confines it to. Codex and OpenCode are not confined by this yet, and `vajra wrappers` refuses to generate wrappers for them: T3 runs one shared Codex `app-server` and one shared OpenCode `serve` process per provider instance in its own working directory and hands threads their directories later, so a wrapper would confine the wrong project. The Antigravity wrapper follows the same route once this build has its `antigravity` profile; until then the command says so and writes nothing. See [docs/t3-integration.md](docs/t3-integration.md) and [docs/cli.md](docs/cli.md).
+Today this supports T3's Claude provider: T3 starts one `claude` process per thread with its working directory in the thread's worktree, which is the project Vajra confines it to. Codex is not confined by this yet, and `vajra wrappers` refuses to generate wrappers for it: T3 runs one shared Codex `app-server` and one shared OpenCode `serve` process per provider instance in its own working directory and hands threads their directories later, so a wrapper would confine the wrong project. The Antigravity wrapper follows the same route once this build has its `antigravity` profile; until then the command says so and writes nothing. See [docs/t3-integration.md](docs/t3-integration.md) and [docs/cli.md](docs/cli.md).
+
+OpenCode is confined per thread by a broker instead of a wrapper: `vajra opencode-broker --root <worktrees dir>` listens on loopback, and T3's existing OpenCode external **Server URL**/**Server password** settings point at it. Each thread's directory then gets its own confined `opencode serve` child, started lazily by the broker and reaped when idle. See [docs/t3-integration.md](docs/t3-integration.md) ("OpenCode per thread: the broker") for the exact steps.
 
 ## Exit codes
 

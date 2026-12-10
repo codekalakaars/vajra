@@ -483,6 +483,57 @@ rather than generating a wrapper that cannot start a session (see
 [t3-antigravity.md](t3-antigravity.md) section 6.1). The generated
 Antigravity wrapper is named exactly `agy`, as T3 requires.
 
+### OpenCode per thread: the broker
+
+OpenCode gets the same per-thread confinement by a different route,
+because T3 runs one shared `opencode serve` for every thread. The
+broker is a loopback HTTP proxy that speaks OpenCode's server API and
+routes each request by its directory to its own confined child server,
+so T3 needs no new setting — only the external server address it
+already has. The feasibility evidence (which endpoints carry the
+directory where, the shared-database concurrency limits, and the
+confined two-child measurement) is in
+[t3-opencode-per-thread.md](t3-opencode-per-thread.md); the exact steps:
+
+```bash
+# 1. Pick a password only the broker and T3 share (it is never typed
+#    into a command line the broker sees):
+export VAJRA_OPENCODE_BROKER_PASSWORD='...'     # any long random value
+
+# 2. Run the broker, naming every parent directory T3 thread worktrees
+#    live under (here the usual T3 worktrees location):
+vajra opencode-broker --listen 127.0.0.1:4096 \
+  --root ~/.t3/worktrees \
+  --password-env VAJRA_OPENCODE_BROKER_PASSWORD
+# vajra: opencode-broker: listening on http://127.0.0.1:4096 (1 root; idle timeout 300s)
+```
+
+3. In T3 Code: Settings → Providers → OpenCode → **Server URL** =
+   `http://127.0.0.1:4096` (the broker's printed address) and
+   **Server password** = the same value as
+   `VAJRA_OPENCODE_BROKER_PASSWORD`. Leave the binary path alone; with
+   a server URL set, T3 connects instead of spawning its own server.
+4. Start a **new** OpenCode thread. Its worktree gets its own confined
+   `opencode serve` child (started lazily by the broker as
+   `vajra run --headless --no-notice --agent opencode --project
+   <worktree> -- opencode serve …`), reaped after 300 s idle
+   (`--idle-timeout`).
+
+What is protected: that thread's OpenCode tools run under the
+worktree's Vajra view — other threads' worktrees and the rest of
+`$HOME` do not exist for them (measured in the feasibility note).
+T3's own host-side git and the existing sessions keep working: children
+share OpenCode's one state database, so sessions survive child restarts
+and even a broker restart. What is not protected: that shared
+OpenCode state itself (login, session transcripts in the database) is
+readable by every child, exactly as it is readable by every thread of
+the one unconfined shared server today — the broker confines projects,
+it does not give threads secret OpenCode state. The loopback network
+stays shared (children run in open network mode, which is how T3 and
+its MCP endpoint reach them). Stop the broker with SIGTERM/SIGINT and
+it stops every child with it; T3 then reports its configured server
+unreachable until the broker runs again.
+
 ### (a) Wrapper-script binary path — feasible today for Claude only, with caveats
 
 Set each instance's `binaryPath` (UI, section 1) to a wrapper:
