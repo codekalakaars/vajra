@@ -3,7 +3,7 @@
 // Must stay the first import: it runs before the native addon is loaded, so an
 // unsupported platform gets the real reason rather than a loader error.
 import '@codekalakaars/vajra-sandbox/platform-guard'
-import { Command } from 'commander'
+import { Command, CommanderError } from 'commander'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readFileSync } from 'node:fs'
@@ -24,7 +24,32 @@ function readPackageVersion(): string {
 
 const known = AGENTS.map(agent => agent.name).join(', ')
 
-const program = new Command()
+const RUN_USAGE = 'Usage: vajra run [options] -- <command> [args...]'
+const ROOT_USAGE = 'Usage: vajra [options] [command]'
+
+/**
+ * Make one command reject what Vajra does not understand instead of printing Commander's own
+ * error and exiting 1. `main` prints the message and the usage line, then exits 125 like the
+ * other setup refusals. `writeErr` is silenced because Commander would otherwise duplicate the
+ * message under its own `error:` label; help and version still go to stdout.
+ */
+function strict(command: Command): Command {
+  return command.exitOverride().configureOutput({ writeErr: () => {} })
+}
+
+/** Print a usage error the way every Vajra setup refusal is printed, and set its exit code. */
+function usageError(message: string, usage: string): void {
+  process.stderr.write(`vajra: ${message}\n${usage}\n`)
+  process.exitCode = 125
+}
+
+/** The usage line that belongs to a Commander failure: `run` if it was named, else the whole command. */
+function usageFor(argv: string[]): string {
+  const firstWord = argv.find(token => !token.startsWith('-'))
+  return firstWord === 'run' ? RUN_USAGE : ROOT_USAGE
+}
+
+const program = strict(new Command())
 
 program
   .name('vajra')
@@ -34,17 +59,16 @@ program
   .enablePositionalOptions()
   .option('--no-browser', 'Do not open the control page in a browser; its address is printed instead')
 
-program.addCommand(doctorCommand())
-program.addCommand(initCommand())
+program.addCommand(strict(doctorCommand()))
+program.addCommand(strict(initCommand()))
 
 program.addCommand(
-  new Command('run')
+  strict(new Command('run')
     .description('Run one command confined to this project, with only its own agent state')
     .argument('<command...>', 'The command and its arguments. Put them after -- so Vajra options stay Vajra\'s')
-    .allowUnknownOption(true)
     .passThroughOptions()
     .option('--no-browser', 'Do not open the control page in a browser; its address is printed instead')
-    .option('--agent <name>', `Which agent's state to grant: ${known}, or none (default: the command's own name, or none)`)
+    .option('--agent <name>', `Which agent's state to grant: ${known}, all, or none (default: the command's own name, or none)`)
     .addHelpText(
       'after',
       `
@@ -52,23 +76,29 @@ The command inherits stdin, stdout and stderr unchanged, so pipes work and a com
 terminal still runs. Vajra writes its own messages to stderr only, so stdout carries exactly
 the command's output. The exit code is the command's own, or:
 
-  125  Vajra could not start (bad option, no such project, cannot confine here)
+  125  Vajra could not start (bad option, missing command, no such project, cannot confine here)
   126  the command could not be executed
   127  the command was not found
+
+An unknown option before -- is a usage error: Vajra does not pass it on.
 
 Examples:
   vajra run -- make test
   vajra run --agent claude -- claude --model opus
+  vajra run --agent all -- sh -c 'claude --version && opencode --version'
   vajra run --no-browser --agent none -- sh -c 'ls'
 
 A named --agent grants only that agent's own directories. The other agents' state directories
 do not exist in the view at all. Without --agent, a command named claude, opencode, codex or pi
-is recognised by name; anything else gets no agent state.
+is recognised by name; anything else, including a shell, gets no agent state. --agent all grants
+every agent's existing state to the command, prints the same cross-agent warning as the plain
+shell, and creates nothing.
 `,
     )
     .action(async (command: string[], options: { browser: boolean; agent?: string }) => {
       process.exitCode = await runCommand({ browser: options.browser, command, ...(options.agent !== undefined ? { agent: options.agent } : {}) })
     }),
+  ),
 )
 
 /**
@@ -77,23 +107,36 @@ is recognised by name; anything else gets no agent state.
  * the agent name (`vajra --no-browser claude`).
  */
 function agentCommand(name: AgentName): Command {
-  return new Command(name)
+  return strict(new Command(name)
     .description(`Run ${name} confined to this project, with only ${name}'s own state`)
     .argument('[args...]', `Arguments for ${name}, passed through unchanged`)
     .allowUnknownOption(true)
     .passThroughOptions()
     .action(async (args: string[]) => {
       process.exitCode = await runCommand({ browser: program.opts().browser, command: [name, ...args], agent: name })
-    })
+    }),
+  )
 }
 
 for (const agent of AGENTS) program.addCommand(agentCommand(agent.name))
 
-program.action(async (options: { browser: boolean }) => {
+program.action(async (options: { browser: boolean }, command: Command) => {
+  // A word that is not a subcommand or a known agent is not a command to run: the plain shell
+  // takes no operands, so silently opening one would hide a typo.
+  if (command.args.length > 0) {
+    usageError(`unknown command '${command.args[0]}'`, ROOT_USAGE)
+    return
+  }
   await runProtectedShell({ browser: options.browser })
 })
 
 program.parseAsync().catch((error: unknown) => {
+  if (error instanceof CommanderError) {
+    // Help and version are successful exits; Commander already printed them to stdout.
+    if (error.code === 'commander.helpDisplayed' || error.code === 'commander.version' || error.code === 'commander.help') return
+    usageError(error.message.replace(/^error: /, ''), usageFor(process.argv.slice(2)))
+    return
+  }
   process.stderr.write(`vajra: ${error instanceof Error ? error.message : String(error)}\n`)
   process.exitCode = 1
 })
