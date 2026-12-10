@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { resolveAgents } from '../guard/agents.js'
 import { loadProjectPolicy } from '../guard/project-policy.js'
 import { ensureProjectCache, projectCacheDir } from '../session/caches.js'
+import { auditGitStateAgainstPrevious, formatGitAudit, readGitAuditSnapshot, snapshotGitState, writeGitAuditSnapshot, type GitAuditSnapshot } from '../session/git-audit.js'
 import { SHIM_DIR, writeNotice } from '../session/notice.js'
 import { bubblewrapArgs } from '../view/launch.js'
 import { planView, type ViewPlan } from '../view/plan.js'
@@ -27,6 +28,8 @@ export interface SessionLaunch {
   messages: string[]
   /** Remove the notice directory. The shell calls it when the confined process has ended. */
   cleanup: () => void
+  /** Host-side baseline used after the bubblewrap process exits. */
+  gitAudit: GitAuditSnapshot | null
 }
 
 export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: string[] | null): SessionLaunch {
@@ -39,6 +42,12 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   // This directory is made on the host, then mounted and granted on its own; never a shared parent.
   const cacheDir = projectCacheDir(projectRoot, home)
   ensureProjectCache(cacheDir)
+  const auditFile = join(cacheDir, 'git-audit.json')
+  const previousAudit = readGitAuditSnapshot(auditFile)
+  const hasGitMetadata = existsSync(join(projectRoot, '.git'))
+  const gitAudit = hasGitMetadata ? snapshotGitState(projectRoot, [...view.protectedGit, ...view.gitConfigProtected]) : null
+  const auditMessages = hasGitMetadata || previousAudit ? formatGitAudit(auditGitStateAgainstPrevious(projectRoot, previousAudit)) : []
+  if (gitAudit) writeGitAuditSnapshot(auditFile, gitAudit)
 
   const inner = [process.execPath, join(dirname(fileURLToPath(import.meta.url)), 'shell-inner.js'), projectRoot, JSON.stringify(view.hidden), JSON.stringify(resume ?? []), cacheDir]
   // A shell gets every agent's profile, so the directories each keeps its login and history in are writable too.
@@ -61,6 +70,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   }
   if (view.creatable.length > 0) messages.push(`vajra: new files allowed in: ${view.creatable.join(', ')}\n`)
   messages.push(`vajra: tool caches for this project: ${cacheDir}\n`)
+  messages.push(...auditMessages)
   if (resume) messages.push(`vajra: resuming ${resume[0]}\n`)
   messages.push('vajra: the network is not restricted. Type exit to leave.\n')
 
@@ -71,9 +81,10 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
 
   return {
     command: bwrapPath,
-    args: bubblewrapArgs({ projectRoot, view, command: inner, binds, readOnlyMounts: [{ source: shims, dest: SHIM_DIR }] }),
+    args: bubblewrapArgs({ projectRoot, view, command: inner, binds, readOnlyMounts: [{ source: shims, dest: SHIM_DIR }, ...(gitAudit ? [{ source: auditFile, dest: auditFile }] : [])] }),
     env: { ...process.env, VAJRA: '1', VAJRA_NOTICE_FILE: `${SHIM_DIR}/notice.md`, PATH: `${SHIM_DIR}:${process.env.PATH ?? ''}` },
     view,
+    gitAudit,
     messages,
     cleanup: () => rmSync(shims, { recursive: true, force: true }),
   }

@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { accessSync, constants, mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs'
+import { accessSync, constants, existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import {
@@ -115,6 +115,14 @@ export async function runGuarded(options: GuardOptions): Promise<number> {
   if (projectPolicy.create.length > 0 && !options.dryRun && policyFileWritable(project.real)) {
     write(`vajra: ${POLICY_FILE} has "create" rules, which need the shell's read-only view of the existing files, and this command is not running in it. Start it with \`vajra\``)
     return GUARD_EXIT_SETUP
+  }
+
+  if (projectPolicy.git === 'commit' && !options.dryRun) {
+    const writable = writableGitExecutionPaths(project.real)
+    if (writable) {
+      write(`vajra: the read-only view of the git metadata is missing at ${writable}; commit mode refuses to run outside it. Start the shell with \`vajra\`.`)
+      return GUARD_EXIT_SETUP
+    }
   }
 
   const capabilities = sandboxCapabilities()
@@ -244,4 +252,57 @@ function policyFileWritable(projectReal: string): boolean {
   } catch {
     return false
   }
+}
+
+// Commit mode's .git grant is safe only when the view has pinned Git's config and hooks first.
+function writableGitExecutionPaths(projectReal: string): string | null {
+  const gitDirs = new Set<string>()
+  const inspect = (path: string): void => {
+    try {
+      const info = statSync(path)
+      if (info.isDirectory() && existsSync(join(path, 'HEAD')) && existsSync(join(path, 'objects'))) gitDirs.add(path)
+    } catch { /* absent */ }
+  }
+  inspect(join(projectReal, '.git'))
+  const scan = (dir: string): void => {
+    try {
+      for (const name of readdirSync(dir)) {
+        const path = join(dir, name)
+        let info
+        try { info = lstatSync(path) } catch { continue }
+        if (info.isSymbolicLink() || !info.isDirectory()) continue
+        inspect(path)
+        scan(path)
+      }
+    } catch { /* absent */ }
+  }
+  scan(join(projectReal, '.git', 'modules'))
+  const walk = (dir: string, depth = 0): void => {
+    if (depth > 16) return
+    try {
+      for (const name of readdirSync(dir)) {
+        if (name === '.git') {
+          const pointer = join(dir, name)
+          try {
+            if (lstatSync(pointer).isFile()) {
+              const match = /^gitdir:\s*(.+)\s*$/m.exec(readFileSync(pointer, 'utf8'))
+              if (match) inspect(resolve(dir, match[1] as string))
+            }
+          } catch { /* malformed pointer */ }
+        } else if (name !== 'node_modules' && name !== 'target') {
+          const path = join(dir, name)
+          try { if (lstatSync(path).isDirectory() && !lstatSync(path).isSymbolicLink()) walk(path, depth + 1) } catch { /* raced */ }
+        }
+      }
+    } catch { /* unreadable */ }
+  }
+  walk(projectReal)
+  for (const gitDir of [...gitDirs]) scan(join(gitDir, 'modules'))
+  for (const gitDir of gitDirs) {
+    for (const name of ['config', 'hooks']) {
+      const path = join(gitDir, name)
+      try { accessSync(path, constants.W_OK); return path } catch { /* view denies writes */ }
+    }
+  }
+  return null
 }

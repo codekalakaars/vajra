@@ -11,6 +11,7 @@ import { pathToFileURL } from 'node:url'
 
 const dist = join(import.meta.dirname, '..', '..', 'dist')
 const { prepareLaunch } = await import(pathToFileURL(join(dist, 'cli', 'session-launch.js')).href)
+const { auditGitState, formatGitAudit } = await import(pathToFileURL(join(dist, 'session', 'git-audit.js')).href)
 
 /**
  * Run `sh -c command` in `projectRoot` through bubblewrap, Landlock and seccomp.
@@ -38,7 +39,9 @@ export function runInView(projectRoot, command, bwrapPath = 'bwrap', options = {
     // the launch environment only, so a test cannot leave it behind for anything else.
     launch.env.VAJRA_TEST_COMMAND = command
     const result = spawnSync(launch.command, launch.args, { encoding: 'utf-8', env: launch.env })
-    return { status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' }
+    const endAudit = launch.gitAudit ? formatGitAudit(auditGitState(projectRoot, launch.gitAudit)).join('') : ''
+    const startup = options.printLaunchMessages ? launch.messages.join('') : ''
+    return { status: result.status, stdout: result.stdout ?? '', stderr: `${startup}${result.stderr ?? ''}${endAudit}` }
   } finally {
     if (previous.HOME === undefined) delete process.env.HOME
     else process.env.HOME = previous.HOME

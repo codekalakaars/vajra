@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { spawn, spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -16,6 +16,7 @@ import { runInView } from './support/run-in-view.mjs'
 const dist = join(import.meta.dirname, '..', 'dist')
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
 const { prepareLaunch } = await import(pathToFileURL(join(dist, 'cli', 'session-launch.js')).href)
+const { auditGitState, formatGitAudit } = await import(pathToFileURL(join(dist, 'session', 'git-audit.js')).href)
 
 const view = probeBubblewrap()
 const skip = view.works ? false : `bubblewrap cannot build the view here: ${view.detail}`
@@ -182,6 +183,85 @@ test('the project .git stays read-only without commit mode', { skip }, t => {
   const result = runInView(root, 'git add src && git commit -m x', bwrap)
   assert.notEqual(result.status, 0, 'adding must fail without git commit mode')
   assert.equal(existsSync(join(root, '.git', 'index')), false, 'the real index stays absent')
+})
+
+test('commit mode audits a new commondir at shell exit and reports it again on the next start', { skip }, t => {
+  const root = project(t)
+  commitMode(root)
+  const home = join(root, 'test-home')
+  const result = runInView(root, `mkdir -p src/attacker/hooks src/attacker/objects src/attacker/refs && printf '#!/bin/sh\\ntouch src/commondir-hook-ran\\n' > src/attacker/hooks/pre-commit && chmod +x src/attacker/hooks/pre-commit && printf 'ref: refs/heads/main\\n' > src/attacker/HEAD && printf '%s\\n' "$PWD/src/attacker" > .git/commondir`, bwrap, { home })
+  assert.match(result.stderr, /GIT AUDIT FINDING: .*\.git\/commondir/)
+  assert.match(result.stderr, /src\/attacker/)
+  assert.match(result.stderr, /Make safe: rm --/)
+
+  const cacheName = readdirSync(join(home, '.cache', 'vajra', 'projects'))[0]
+  rmSync(join(home, '.cache', 'vajra', 'projects', cacheName, 'git-audit.json'))
+  const next = runInView(root, 'true', bwrap, { home, printLaunchMessages: true })
+  assert.match(next.stderr, /GIT AUDIT FINDING: .*\.git\/commondir/)
+})
+
+test('commit mode reports rebase todo exec lines and leaves an ordinary in-progress rebase alone', { skip }, t => {
+  const root = project(t)
+  commitMode(root)
+  mkdirSync(join(root, '.git', 'rebase-merge'))
+  writeFileSync(join(root, '.git', 'rebase-merge', 'git-rebase-todo'), 'pick deadbeef ordinary change\n')
+  const clean = runInView(root, 'true', bwrap)
+  assert.doesNotMatch(clean.stderr, /GIT AUDIT FINDING/)
+
+  writeFileSync(join(root, '.git', 'rebase-merge', 'git-rebase-todo'), 'pick deadbeef ordinary change\nexec touch /tmp/outside\n')
+  const result = runInView(root, 'true', bwrap)
+  assert.match(result.stderr, /GIT AUDIT FINDING: .*git-rebase-todo/)
+  assert.match(result.stderr, /exec touch \/tmp\/outside/)
+  assert.match(result.stderr, /git .*rebase --abort/)
+})
+
+test('commit mode reports a newly planted undeclared module directory without misclassifying it as mount drift', { skip }, t => {
+  const root = project(t)
+  commitMode(root)
+  const result = runInView(root, 'mkdir -p .git/modules/attacker/hooks && printf "[core]\\n\\tfsmonitor = touch\\\\ marker\\n" > .git/modules/attacker/config && printf "#!/bin/sh\\n" > .git/modules/attacker/hooks/post-checkout', bwrap)
+  assert.match(result.stderr, /GIT AUDIT FINDING: .*\.git\/modules\/attacker/)
+  assert.doesNotMatch(result.stderr, /GIT SECURITY FAILURE/)
+})
+
+test('a clean commit-mode session emits no Git audit finding', { skip }, t => {
+  const root = project(t)
+  commitMode(root)
+  const result = runInView(root, 'true', bwrap)
+  assert.doesNotMatch(result.stderr, /GIT AUDIT FINDING|GIT SECURITY FAILURE/)
+})
+
+test('a host-side change to protected Git config during the shell is a security failure', { skip }, async t => {
+  const root = project(t)
+  commitMode(root)
+  const saved = { HOME: process.env.HOME, GLOBAL: process.env.GIT_CONFIG_GLOBAL, SYSTEM: process.env.GIT_CONFIG_SYSTEM }
+  process.env.HOME = join(root, 'test-home')
+  process.env.GIT_CONFIG_GLOBAL = '/dev/null'
+  process.env.GIT_CONFIG_SYSTEM = '/dev/null'
+  let launch
+  try {
+    launch = prepareLaunch(root, bwrap, null)
+  } finally {
+    if (saved.HOME === undefined) delete process.env.HOME; else process.env.HOME = saved.HOME
+    if (saved.GLOBAL === undefined) delete process.env.GIT_CONFIG_GLOBAL; else process.env.GIT_CONFIG_GLOBAL = saved.GLOBAL
+    if (saved.SYSTEM === undefined) delete process.env.GIT_CONFIG_SYSTEM; else process.env.GIT_CONFIG_SYSTEM = saved.SYSTEM
+  }
+  launch.env.VAJRA_TEST_COMMAND = 'touch src/audit-running && sleep 2'
+  let stderr = ''
+  const child = spawn(launch.command, launch.args, { env: launch.env, stdio: ['ignore', 'ignore', 'pipe'] })
+  child.stderr.setEncoding('utf8')
+  child.stderr.on('data', chunk => { stderr += chunk })
+  try {
+    for (let i = 0; i < 100 && !existsSync(join(root, 'src', 'audit-running')); i++) await new Promise(resolve => setTimeout(resolve, 20))
+    assert.ok(existsSync(join(root, 'src', 'audit-running')), 'the full-stack command started')
+    const config = join(root, '.git', 'config')
+    writeFileSync(config, `${readFileSync(config, 'utf8')}\n# host changed config mid-session\n`)
+    const status = await new Promise(resolve => child.once('exit', (code, signal) => resolve(code ?? (signal ? 128 : 1))))
+    assert.equal(status, 0, stderr)
+    const audit = formatGitAudit(auditGitState(root, launch.gitAudit))
+    assert.ok(audit.some(line => line.includes('GIT SECURITY FAILURE') && line.includes('.git/config')))
+  } finally {
+    launch.cleanup()
+  }
 })
 
 test('git commit mode supports measured Git writes and full workflows', { skip }, t => {

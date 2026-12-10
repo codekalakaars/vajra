@@ -4,6 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { policyText } from '../panel/rights.js'
 import { startPanel } from '../panel/server.js'
 import { findAgent, resumeCommand, type RunningAgent } from '../session/resume.js'
+import { auditGitState, formatGitAudit } from '../session/git-audit.js'
 import { probeBubblewrap } from '../view/launch.js'
 import { prepareLaunch } from './session-launch.js'
 
@@ -68,7 +69,10 @@ function startSession(projectRoot: string, bwrap: string, resume: string[] | nul
     shell.once('error', reject)
     shell.once('exit', (code, signal) => {
       launch.cleanup()
-      resolve({ restart: restarting, resume: agent ? resumeCommand(agent.name) : null, code: code ?? (signal ? 128 : 1) })
+      const audit = launch.gitAudit ? auditGitState(projectRoot, launch.gitAudit) : []
+      for (const line of formatGitAudit(audit)) process.stderr.write(line)
+      const securityFailure = audit.some(finding => finding.kind === 'security-failure')
+      resolve({ restart: restarting, resume: agent ? resumeCommand(agent.name) : null, code: securityFailure ? 125 : code ?? (signal ? 128 : 1) })
     })
   })
 

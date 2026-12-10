@@ -46,6 +46,15 @@ test('the TypeScript policy skip list matches the native walker list', () => {
   assert.deepEqual([...NOT_WALKED].sort(), native)
 })
 
+test('commit mode refuses guard-only launches without the read-only Git metadata view', t => {
+  const { project } = world(t)
+  assert.equal(spawnSync('git', ['init', '-q'], { cwd: project }).status, 0)
+  writeFileSync(join(project, '.vajra.json'), JSON.stringify({ version: 1, git: 'commit' }))
+  const result = sh(project, 'true')
+  assert.equal(result.status, 125)
+  assert.match(result.stderr, /read-only view of the git metadata is missing.*commit mode refuses to run outside it/)
+})
+
 test('without a policy file the project is read-only: it can be read, nothing is written', { skip }, t => {
   const { project } = world(t)
   const result = sh(project, 'cat a.txt && echo x > new.txt')
