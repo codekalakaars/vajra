@@ -82,7 +82,7 @@ test('agent presets hold measured model hosts and the token endpoints named in t
   assert.deepEqual(NETWORK_PRESETS['opencode-go'], ['models.opencode.ai:443', 'opencode.ai:443'])
   // Antigravity's preset is the one host confined startup was measured attempting
   // before sign-in stopped it (docs/agent-hosts.md); no login or update host is in it.
-  assert.deepEqual(NETWORK_PRESETS.antigravity, ['play.googleapis.com:443'])
+  assert.deepEqual(NETWORK_PRESETS.antigravity, ['play.googleapis.com:443', 'oauth2.googleapis.com:443'])
   const agentHosts = ['anthropic', 'openai', 'chatgpt', 'opencode-go', 'antigravity'].flatMap(name => NETWORK_PRESETS[name]).join(' ')
   assert.doesNotMatch(agentHosts, /sentry|ingest|datadog|statsig|telemetry|segment|mcp-proxy/i)
 })

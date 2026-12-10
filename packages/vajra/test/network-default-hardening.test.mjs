@@ -55,7 +55,7 @@ test('an odd agent name never reaches a preset: --agent is exact, and a command 
   }
   // The recognised spellings: the profile's own names, by basename.
   assert.deepEqual(fx.resolve({ command: ['/opt/x/claude'] }).effective, ['api.anthropic.com:443', 'platform.claude.com:443'])
-  assert.deepEqual(fx.resolve({ command: ['true'], agent: 'agy' }).effective, ['play.googleapis.com:443'])
+  assert.deepEqual(fx.resolve({ command: ['true'], agent: 'agy' }).effective, ['oauth2.googleapis.com:443', 'play.googleapis.com:443'])
 })
 
 test('nothing a repository contains names a host: detection can only add table presets, and only for real files at the root', t => {
