@@ -57,6 +57,10 @@ export interface NetEvent {
   /** `allowed` is a tunnel that was established; `denied` is policy refusing it; `failed` is an allowed host that did not answer. */
   outcome: 'allowed' | 'denied' | 'failed'
   reason?: string
+  /** On a `tally` event: how many times this target was seen in the whole session. */
+  count?: number
+  /** A tally closes the session's record of one repeated target; the first sighting was its own event. */
+  tally?: boolean
 }
 
 /** A change in the project's files found by comparing the tree before and after the session. */
