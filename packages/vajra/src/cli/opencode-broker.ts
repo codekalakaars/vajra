@@ -2,6 +2,7 @@ import { Command } from 'commander'
 import { realpathSync, statSync } from 'node:fs'
 import { OpencodeBroker, parseBrokerListen, BrokerRefusal } from './opencode-broker-proxy.js'
 import { isSystemDir } from './project-root.js'
+import { parsePort } from '../network/forward.js'
 
 /**
  * `vajra opencode-broker`: a loopback proxy in front of one confined
@@ -19,9 +20,14 @@ interface BrokerCliOptions {
   root?: string[]
   idleTimeout: string
   passwordEnv: string
+  allowLoopback?: string[]
 }
 
 function collectRoot(value: string, previous: string[]): string[] {
+  return [...previous, value]
+}
+
+function collectValue(value: string, previous: string[] = []): string[] {
   return [...previous, value]
 }
 
@@ -69,6 +75,16 @@ export async function runOpencodeBroker(options: BrokerCliOptions): Promise<numb
     return refusal(`environment variable ${options.passwordEnv} is not set or is empty; the broker refuses to run without a password (set it, then set the same value as the server password in T3 Code)`)
   }
 
+  // Each child keeps the restricted network, so it cannot reach T3 Code's own MCP endpoint (a port on the
+  // host loopback) unless the operator names it. `--allow-parent-loopback` cannot find it: T3 is not an
+  // ancestor of the broker's children. Only the exact ports named here become reachable, in every child.
+  const allowLoopback: number[] = []
+  for (const text of options.allowLoopback ?? []) {
+    try { allowLoopback.push(parsePort(text, '--allow-loopback')) } catch (e) { return refusal(e instanceof Error ? e.message : String(e)) }
+    // The broker's own port would hand a child the one door that routes to every other directory.
+    if (allowLoopback[allowLoopback.length - 1] === listen.port) return refusal(`--allow-loopback ${text}: that is the broker's own listen port; a child must not reach the broker`)
+  }
+
   const idleSeconds = Number(options.idleTimeout)
   if (!Number.isFinite(idleSeconds) || idleSeconds < 0) {
     return refusal(`--idle-timeout ${options.idleTimeout}: expected a non-negative number of seconds (0 disables reaping)`)
@@ -79,6 +95,7 @@ export async function runOpencodeBroker(options: BrokerCliOptions): Promise<numb
     password,
     passwordEnvName: options.passwordEnv,
     idleTimeoutMs: Math.round(idleSeconds * 1000),
+    allowLoopbackPorts: allowLoopback,
   })
 
   let signalExit: number | null = null
@@ -119,6 +136,7 @@ export function opencodeBrokerCommand(): Command {
     .option('--listen <host:port>', 'Loopback address to listen on', '127.0.0.1:0')
     .option('--root <dir>', 'A directory every request directory must lie inside; repeatable, at least one required', collectRoot, [])
     .option('--idle-timeout <seconds>', 'Reap a child this long after its last request; 0 disables', '300')
+    .option('--allow-loopback <port>', 'Let every confined child reach this port on the host\'s 127.0.0.1, for example the port of the T3 Code server whose MCP endpoint the thread needs (repeatable)', collectValue)
     .option('--password-env <name>', 'Environment variable holding the broker password (the value T3 Code sends as its server password)', 'OPENCODE_PASSWORD')
     .action(async (options: BrokerCliOptions) => {
       process.exitCode = await runOpencodeBroker(options)

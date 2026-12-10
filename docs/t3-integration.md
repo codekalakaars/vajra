@@ -531,9 +531,13 @@ and even a broker restart. What is not protected: that shared
 OpenCode state itself (login, session transcripts in the database) is
 readable by every child, exactly as it is readable by every thread of
 the one unconfined shared server today — the broker confines projects,
-it does not give threads secret OpenCode state. The loopback network
-stays shared (children run in open network mode, which is how T3 and
-its MCP endpoint reach them). Stop the broker with SIGTERM/SIGINT and
+it does not give threads secret OpenCode state. Children keep the
+restricted network (their `opencode serve` port is published to the host
+with `--publish`), so they reach OpenCode's own hosts and the project's
+registries and nothing else. T3's MCP endpoint is a port on the host
+loopback, so name it: `--allow-loopback <T3's port>` on the broker lets
+every child reach exactly that port; without it a confined OpenCode thread
+has no `t3-code` tools. Stop the broker with SIGTERM/SIGINT and
 it stops every child with it; T3 then reports its configured server
 unreachable until the broker runs again.
 
