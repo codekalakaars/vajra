@@ -7,6 +7,7 @@
 ```json
 {
   "version": 1,
+  "git": "commit",
   "default": { "read": true, "write": false, "delete": false },
   "paths": {
     "src/":        { "write": true },
@@ -20,6 +21,7 @@
 ```
 
 - `version` must be `1`.
+- `git` may be omitted or set to `"read-only"` for today's default, or set to `"commit"` to let Git update the project's own `.git` directory. Other values are refused. Commit mode requires `.git` to be a real directory inside the project; symlinks and linked-worktree pointer files are refused.
 - `default` sets the rights for the whole project. Omitted fields are `read: true`, `write: false`, `delete: false`. Without a file, the default applies.
 - `paths` maps project-relative paths to rights. A key ending in `/` is a folder and covers everything beneath it. A key with no trailing slash is a file. The key must match what is on disk, and must exist when the command starts.
 - `node_modules/` and `target/` folders can each have one rule on the folder itself, at any depth, with the trailing `/`. That rule applies uniformly to the whole folder and can set `read`, `write` and `delete`; `create` is not supported there. A path inside either folder, or a file named `node_modules` or `target`, cannot have a rule.
@@ -50,7 +52,10 @@ The kernel enforces this with Landlock. Landlock grants add up: a right granted 
 Two more are checked for the same reason:
 
 - **Inside `.git`, `node_modules` and `target`.** The native walker does not look inside these folders. `.git` stays read-only and any `.git` rule is refused. For `node_modules/` and `target/`, a rule on the folder itself is allowed because it gives one uniform set of rights to everything beneath it; rules inside and file rules for those names are refused. Without an exact folder rule, the walker gives the folder read and run. A skipped folder already inside another writable folder can still inherit that parent's recursive Landlock grant: with `src/` writable, an existing `src/node_modules/` or `src/.git/` is writable. The nested `.git` case remains a known security gap: a hook planted at `src/.git/hooks/pre-commit` can run outside the sandbox the next time you run git there. Writable `node_modules/` or `target/` folders trigger a startup warning because changes there do not show in `git diff` and can run when you build or test.
+- **Inside `.git`, `node_modules` and `target`.** The native walker skips these folders. User path rules for `.git` and anything under it are refused. In read-only mode, `.git` stays read-only. Commit mode adds a loader-generated `.git/` grant to Landlock and a writable view mount, then overlays read-only binds on Git config, hooks, attributes, alternates and `worktrees/`. It also grants Landlock REFER only on that `.git/` rule for Git's temporary-object moves. Nested repositories inside writable folders are discovered at startup with a no-follow walk capped at 10,000 directories; a cap hit refuses startup. Git control paths in discovered repositories, including `.git` pointer files, are mounted read-only. Repositories created after startup are not protected until a restart rescans. For `node_modules/` and `target/`, a rule on the folder itself is allowed because it gives one uniform set of rights to everything beneath it; rules inside and file rules for those names are refused. Without an exact folder rule, the walker gives the folder read and run. Writable `node_modules/` or `target/` folders trigger a startup warning because changes there do not show in `git diff` and can run when you build or test.
 - **More than eight folders deep.** The walker stops descending at that depth, except that it follows the ancestor path to an explicit `node_modules/` or `target/` folder rule. Other rules below the limit would be ignored, so they are refused.
+
+Git has one additional fixed policy: even if a broad folder is writable, config files and hook directories referenced by the effective Git configuration are pinned read-only when they resolve inside the project. This includes `include.path`, `includeIf.*.path`, and `core.hooksPath` from the repository, nested repositories, submodules, and the developer's global/system config. If a missing reference's nearest existing parent is also needed writable, or an exact policy rule marks the target writable, the shell refuses to start. The full scan, its warnings, and its limits are recorded in [git-access.md](git-access.md).
 
 ## What the policy does not hide
 
@@ -66,7 +71,7 @@ The policy file decides rights inside the project only. Package managers keep ca
 
 When `vajra` starts a shell it prints the parts of the policy that differ from the plain read-only default: the paths hidden with `read: false`, the paths it bound read-write, and the folders where new files are allowed. A path that is only read gets no line, and neither does one that is left read-only. If there is no `.vajra.json`, the shell says so and says the project is read-only.
 
-The control page has the full picture. It shows one row per file and folder, with a Read, Write, Delete and Create box, and a Source column that says whether the rights come from a rule, from the folder above, or from `default`, or `hidden` for a path with `read: false`. The `node_modules/` and `target/` folder rows can be edited for Read, Write and Delete; Create is disabled there. Rows inside them stay locked because the folder's rights apply uniformly. `.git` and everything inside it stay locked. Other locked rows are dimmed, and their tooltip gives the reason: the policy file, a symbolic link, or a path deeper than eight folders. Ancestors of a deep allowed dependency-folder rule stay locked but can be expanded to reach that folder. A box that does not apply, such as Delete or Create on a file, is disabled. A tick saves the change to `.vajra.json`, and the page offers to restart the shell so the new rules apply.
+The control page has the full picture. It shows one row per file and folder, with a Read, Write, Delete and Create box, and a Source column that says whether the rights come from a rule, from the folder above, or from `default`, or `hidden` for a path with `read: false`. The Git access selector switches between read-only and commit mode. The `node_modules/` and `target/` folder rows can be edited for Read, Write and Delete; Create is disabled there. Rows inside them stay locked because the folder's rights apply uniformly. `.git` and everything inside it stay locked as path rules. Other locked rows are dimmed, and their tooltip gives the reason: the policy file, a symbolic link, or a path deeper than eight folders. Ancestors of a deep allowed dependency-folder rule stay locked but can be expanded to reach that folder. A box that does not apply, such as Delete or Create on a file, is disabled. A change saves to `.vajra.json`, and the page offers to restart the shell so the new rules apply.
 
 ## Changing the design
 

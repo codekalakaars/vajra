@@ -81,6 +81,7 @@ Put this file at the project root to say what the command may read, write and de
 ```json
 {
   "version": 1,
+  "git": "commit",
   "default": { "read": true, "write": false, "delete": false },
   "paths": {
     "src/":        { "write": true },
@@ -93,6 +94,8 @@ Put this file at the project root to say what the command may read, write and de
 ```
 
 Rules come from `.vajra.json`, and from the control page while `vajra` runs, which writes a change back to that file. The `vajra` command has no rule options; `--no-browser` is the only one it adds. Without a file the project is read-only, and `vajra` says so when the shell starts; the first rules can be added on the control page.
+
+Git metadata is read-only by default. Set top-level `"git": "commit"` to let Git write the project's index, objects, refs, logs and commit state, so `git add`, commits, branches and ordinary history operations work. Git config, hooks, attributes that Git reads from `.git/info`, alternates and linked-worktree metadata remain read-only. Commands that change Git configuration or register worktrees/submodules (`git remote add`, tracking setup, `git push -u`, `git submodule add`, `git worktree add`) fail inside the shell; ask the developer to run them outside it. The control page has the same Git access switch.
 
 The command cannot write or delete the policy file itself. Some policies cannot be enforced exactly, because the kernel only adds rights below a folder. `vajra` refuses to start for those and says why. The main ones: no `write` or `delete` at the root (use `"default": { "create": true }` to let the shell make new files in the root without changing the ones there, or `"create": true` on a folder; the control page has a Create column), no `delete` on a single file, and no `"hidden": true` (use `"read": false`, which also removes the name from the view). The full format, every refusal and the reasons are in [docs/project-policy.md](docs/project-policy.md). `vajra doctor` says whether this machine can enforce confinement at all; it does not check the policy file.
 
@@ -153,7 +156,8 @@ Only directories that already exist are granted, so log in or run the agent once
 - **The network is not restricted.** A confined agent can still send the project, or anything it can read, over the network. This is the biggest gap.
 - **A hidden name cannot be inside a writable folder.** A writable folder is shared with the real project, so every name in it shows. `vajra` refuses that policy; hide the folder itself or make it read-only.
 - **The environment is passed through unchanged**, including any tokens exported in your shell.
-- **`.git` stays read-only. `node_modules/` and `target/` can be made writable with a rule on the folder itself**, such as `"node_modules/": { "write": true, "delete": true }`. The rule applies to the whole folder; only Read, Write and Delete are supported. Rules inside it and rules for files named `node_modules` or `target` are refused. Without a folder rule, the walker gives these folders read and run and does not look inside. A writable `node_modules/` or `target/` prints a warning at startup because changes there do not show in `git diff` and can run when you build or test. Landlock grants are recursive and add up, so a skipped folder already inside a writable folder is writable too: with `src/` writable, `src/node_modules/` and `src/.git/` can be written. The nested `.git` case is a known security gap: a hook planted at `src/.git/hooks/pre-commit` runs outside the sandbox the next time you run git there. Change history for rollback exists in `packages/sandbox` but is not connected.
+- **Git commit mode has fixed costs.** Git configuration changes and worktree or submodule setup commands fail because config, hooks, and worktree metadata are read-only. Empty protected placeholders may be left in `.git` and nested Git directories. Repositories present in writable folders at shell startup have their Git config, hooks and related execution paths protected, including nested `.git` pointer files. Repositories created after startup are not protected until Vajra restarts and rescans. A writable tracked `.gitattributes` can activate a filter the developer already configured. Developer-side environment variables remain trusted input.
+- **`node_modules/` and `target/` can be made writable with a rule on the folder itself**, such as `"node_modules/": { "write": true, "delete": true }`. The rule applies to the whole folder; only Read, Write and Delete are supported. Rules inside it and rules for files named `node_modules` or `target` are refused. Without a folder rule, the walker gives these folders read and run and does not look inside. A writable `node_modules/` or `target/` prints a warning at startup because changes there do not show in `git diff` and can run when you build or test. Change history for rollback exists in `packages/sandbox` but is not connected.
 - **No audit log** of what the command did.
 
 Platform: **Linux only**, kernel 5.13+ (Landlock) and bubblewrap. `sudo` is needed once on Ubuntu 24.04 and later, for the AppArmor profile above.
