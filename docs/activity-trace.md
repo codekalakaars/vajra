@@ -1,0 +1,138 @@
+# Activity tracing with seccomp user notification: feasibility
+
+**Verdict: GO.** On this machine the mechanism works end to end inside the real
+Vajra stack (bubblewrap view + Landlock + deny seccomp), with tracing as pure
+observation. This note records the measurements behind that verdict; the
+implementation notes (what is recorded, the TOCTOU caveat, failure behaviour)
+are in the second half of this file, written once the code existed to check
+them against.
+
+## Kernel facts on the development machine
+
+- `uname -r`: `6.8.0-136-generic`, x86_64. User notification needs 5.0+;
+  `SECCOMP_USER_NOTIF_FLAG_CONTINUE` and the `SECCOMP_FILTER_FLAG_NEW_LISTENER`
+  install flag need 5.5+. Both are present.
+- `prctl(PR_SET_SECCOMP, …, SECCOMP_FILTER_FLAG_NEW_LISTENER)` returned `0`,
+  no fd: through prctl the listener fd is not handed back. The `seccomp(2)`
+  syscall (`SECCOMP_SET_MODE_FILTER`, `NEW_LISTENER`) returns it. The
+  implementation uses `seccomp(2)`; the fd it returns shows up in
+  `/proc/<pid>/fd` as `anon_inode:seccomp notify`.
+- Filter stacking is by action priority, not installation order:
+  `KILL_PROCESS > TRAP > ERRNO > USER_NOTIF > TRACE > LOG > ALLOW`. The
+  existing deny filter answers `ERRNO`/`KILL_PROCESS`, so it keeps precedence
+  over the new `USER_NOTIF` filter no matter which is installed first, and the
+  observation filter can never allow a call the deny filter blocks. The new
+  filter is installed after Landlock and after the deny filter, inside the
+  guard, before the confined command starts. Seccomp filters are irrevocable,
+  so the confined process cannot detach the observation filter either.
+- Yama `ptrace_scope` is `1` here. The supervisor reads
+  `/proc/<pid>/mem` and `/proc/<pid>/fd` of traced processes; that needs
+  ptrace-mode access, which an ancestor of the target has at scope 1 (outer
+  Vajra → bubblewrap → guard → agent). `pidfd_getfd` was considered for
+  passing the listener fd and rejected: it needs the same ptrace access, the
+  guard's copy is short-lived, and a socketpair the guard itself sends over
+  needs neither a pidfd nor a pid namespace translation (the agent tree lives
+  in bubblewrap's pid namespace, where outer pids do not name it).
+
+## Getting the listener fd to the outer process
+
+Measured, not assumed:
+
+- bubblewrap 0.9.0 preserves an inherited fd at the same number (a socketpair
+  end passed to `bwrap` appeared as fd 4 in the inner shell in a Python
+  `pass_fds` test, and as fd 3 through Node's `spawn` stdio in the real code).
+- Node cannot receive fds, so the outer process creates the socketpair (in the
+  Rust addon), passes the inner end to bubblewrap as stdio fd 3, receives the
+  listener with `SCM_RIGHTS` in the supervisor thread, and delivers events to
+  JavaScript through a bounded `ThreadsafeFunction` (queue 1024; overflow is
+  counted and reported once as a `note`).
+- The guard proves the socket can carry an fd (a dummy `/dev/null` fd) before
+  installing anything, so a broken channel is learned while installing nothing
+  is still free. After a successful install the guard closes both its socket
+  copy and its listener copy before spawning the command, and both fds are
+  close-on-exec, so the confined command never inherits them (asserted in the
+  tests via `/proc/self/fd`).
+
+## Reading a notification safely
+
+The supervisor reads the syscall arguments from the notification, reads path
+strings and argv from `/proc/<pid>/mem` (bounded: 64 argv entries, 512 bytes
+each, 4096-byte paths), checks `SECCOMP_IOCTL_NOTIF_ID_VALID` before and after
+reading, resolves relative paths lexically against the dirfd's
+`/proc/<pid>/fd/<n>` target or the cwd from `/proc/<pid>/cwd`, computes
+`inView` by stat through `/proc/<pid>/root`, and answers
+`SECCOMP_USER_NOTIF_FLAG_CONTINUE`.
+
+**TOCTOU caveat, plainly:** while a process is stopped in a notified syscall
+it can rewrite the pointed-to arguments (argv strings, paths, the openat2
+`how` struct). The record can therefore occasionally name a path or argv the
+syscall did not finally use. That is acceptable only because nothing is
+enforced here — Landlock, the view and the deny filter decide what is allowed,
+before and regardless of anything the supervisor read. Denied attempts *are*
+recorded (the notification fires when the syscall is attempted, and the other
+layers then refuse it), which is exactly what a developer tuning settings
+needs to see.
+
+One measurement pitfall worth recording: dirfd arguments arrive zero-extended
+from 32 bits (`AT_FDCWD` reads as 4294967196), so they must be widened through
+`i32`. With an `i64` cast, every `*at` syscall using `AT_FDCWD` resolved
+against a nonexistent fd and was silently dropped — caught by the functional
+test script, fixed in the implementation.
+
+## Which syscalls, and what it costs
+
+Per architecture via `libc::SYS_*` (x86_64-only names — `open`, `creat`,
+`unlink`, `rename`, `mkdir`, `symlink`, `link` — are `cfg`'d out on aarch64,
+where only the `*at` forms exist):
+
+- exec: `execve`, `execveat` — always.
+- write-ish: `openat`/`open` only when the flags argument shows
+  `O_WRONLY`/`O_RDWR`/`O_CREAT`/`O_TRUNC`/`O_APPEND` (checked in BPF, so plain
+  read opens cost no round trip), `openat2` always (its flags hide behind a
+  pointer; the supervisor reads `how.flags` and drops reads unless asked),
+  `unlink`/`unlinkat`, `rename`/`renameat`/`renameat2`,
+  `mkdir`/`mkdirat`, `rmdir`, `symlink`/`symlinkat`, `link`/`linkat`,
+  `truncate`.
+- reads: every `open`/`openat`/`openat2`, only with `--trace-reads`.
+
+Ops: `create` when `O_CREAT` and the path did not exist in the view at
+notification time, `write` otherwise; `delete`/`rmdir` (by `AT_REMOVEDIR`),
+`rename`, `mkdir`, `symlink`, `truncate`, `read`.
+
+Wall-clock inside Vajra on this machine (best of 3, throwaway HOME):
+
+| Workload | Tracing off | `--trace` | `--trace --trace-reads` |
+|---|---|---|---|
+| Node spawning `/bin/true` 2000 times | 2930 ms | 5898 ms | — |
+| 300 × `cp` + `rm` in a writable folder | 613 ms | 690 ms | — |
+| 300 × readFileSync of one file | 303 ms | 314 ms | 296 ms |
+| `git status --porcelain` in this repo | 375 ms | 369 ms | 366 ms |
+
+So: roughly **+1.5 ms per exec** (the worst case; an exec-heavy synthetic
+loop doubles, real agent work is dominated by long-running processes and
+reads, which are not notified by default), about **+13% on a write-heavy
+shell loop**, and **no measurable cost on read-mostly work** like `git
+status`. A `pnpm -r build` inside the sandbox was attempted and fails for an
+unrelated reason (the throwaway HOME has no pnpm store or cargo home), so it
+is not used as a measurement. Defaults follow the costs: exec + write-ish on
+with `--trace`, reads off unless `--trace-reads`.
+
+Supervisor shutdown has one sharp edge, measured the hard way: at session end
+the listener can poll readable on hangup with an empty queue, and a blocking
+`SECCOMP_IOCTL_NOTIF_RECV` there never returns (setting `O_NONBLOCK` on the
+listener did not prevent it). The loop therefore only receives on `POLLIN`,
+and `stop()` joins with a two-second bound, then aborts delivery and lets go
+rather than hang the session's teardown. Eight consecutive traced runs that
+previously hung 8/8 now exit cleanly in ~200 ms each.
+
+## Failure behaviour
+
+- Tracing cannot start (old kernel, refused install, dead handshake): the
+  session starts untraced, with one stderr line from the guard and one `note`
+  event in the log. Enforcement is untouched — the deny filter is installed
+  before and independently of the observation filter, and a failed
+  observation install leaves no filter behind.
+- The supervisor dies mid-session: closing the listener makes pending
+  notified syscalls fail with `ENOSYS`. The supervisor reports a fatal note
+  first, and the outer process ends the session (SIGTERM to the confined
+  command) rather than letting it limp on with failing execs and opens.
