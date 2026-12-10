@@ -22,7 +22,7 @@ Inside `vajra`, what the command can read, write and delete in the project is se
 
 - the system programs and libraries (`/usr`, `/bin`, `/sbin`, `/lib`, `/lib64`, `/etc` read-only, `/opt`, `/run/systemd/resolve`);
 - the directories on `PATH`, plus the install directory of the command itself, so it can start;
-- a tool manager kept directly under your home (`~/.nvm`, `~/.pyenv`, `~/.rustup` and the like), when a `bin` or `shims` directory in it is on `PATH`, read-only;
+- a tool manager kept directly under your home (`~/.nvm`, `~/.pyenv` and the like), when a `bin` or `shims` directory in it is on `PATH`, read-only; `~/.rustup` is also read-only when it exists, for the Rust toolchain and rustup settings;
 - a private temporary directory for this run (`TMPDIR` points at it), removed when it ends;
 - your git config, read-only;
 - the directories each supported agent keeps its login, settings and history in (see [Coding agents](#coding-agents)).
@@ -115,6 +115,7 @@ The shell cannot write under your home directory, so a package manager that keep
 | uv | `UV_CACHE_DIR` |
 | go | `GOCACHE`, `GOMODCACHE` |
 | bun | `BUN_INSTALL_CACHE_DIR` |
+| Cargo | `CARGO_HOME` |
 
 `HOME` and `XDG_CACHE_HOME` are left alone, so the agent's own state does not move. The rest of `~/.cache` and `~/.cache/vajra` stay denied; a shell on one project cannot read or write another project's cache.
 
@@ -122,7 +123,9 @@ pnpm 11 and later read `pnpm_config_store_dir`; a pnpm version that does not rea
 
 The first install in a project is cold, and later installs in the same project reuse the directory. To free the space, stop the shell and delete that one directory (`rm -rf ~/.cache/vajra/projects/<name>-<hash>`); `vajra` makes a fresh one next time. A cache is deliberately **not** shared between projects: caches hold packages and compiled objects keyed by name and version, so one project could plant a package that another project then trusts. A tool that ignores its variable fails closed; no other path is granted.
 
-**Cargo.** Cargo is not included. Its cache lives in `~/.cargo` and `~/.rustup`, and the rustup proxy refuses to start when `~/.rustup/settings.toml` cannot be read: inside the shell even `cargo --version` fails with `error: could not read settings file: '~/.rustup/settings.toml': Permission denied`. Granting the rustup directory would widen what every shell can read, so it was left as it is.
+**Cargo.** `cargo` and `rustc` can run through the rustup proxy. When `~/.rustup` exists, it is granted read and execute access so rustup can read `settings.toml` and the installed toolchains; it remains read-only. It contains rustup settings, installed toolchain binaries and components, and update metadata. This machine's `.rustup` contains no credential files. A custom toolchain can contain arbitrary user-provided files, so keep private material out of toolchain directories.
+
+Cargo's writable home is the project's `cargo/` cache directory, set with `CARGO_HOME`; registry data, downloaded crates and git checkouts are therefore separate for each project. The shell does not grant `~/.cargo`: its `bin/` directory can be used from `PATH`, while `~/.cargo/credentials.toml`, `config.toml` and registry contents remain denied. Rust build output belongs in a project folder with both `write` and `delete`, usually `"target/": { "write": true, "delete": true }`. Cargo and rustc rename and remove build artifacts there; write alone is not enough.
 
 ### Coding agents
 
