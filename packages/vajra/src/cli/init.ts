@@ -1,0 +1,112 @@
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { createInterface } from 'node:readline/promises'
+import { Command } from 'commander'
+import { loadProjectPolicy, POLICY_FILE, PolicyFileError } from '../guard/project-policy.js'
+import { planView, ViewPolicyError } from '../view/plan.js'
+import { savePolicy } from '../panel/rights.js'
+import { detectProject } from './init-proposal.js'
+
+const gitRisk = 'Commit mode lets Git update its index, objects, refs, logs and commit state, while config, hooks and selected metadata stay read-only. Vajra audits some risky Git state after the shell ends; it cannot prevent a new commondir redirect or executable rebase todo from being used by a developer Git command before the next start. Use this only if you accept those risks.'
+
+export function initCommand(): Command {
+  return new Command('init')
+    .description('Propose and optionally write a project policy')
+    .option('--yes', 'Write without asking (required when there is no terminal)')
+    .option('--print', 'Print the proposal without writing')
+    .option('--force', 'Replace an existing .vajra.json')
+    .option('--git <mode>', 'Git access mode (only supported value: commit)')
+    .option('--create-output-dirs', 'Create missing output folders for detected ecosystems')
+    .addHelpText('after', '\nThe proposal is checked with the same policy and view checks used at shell startup.\n')
+    .action(async (options: { yes?: boolean; print?: boolean; force?: boolean; git?: string; createOutputDirs?: boolean }) => {
+      const root = resolve(process.cwd())
+      if (options.git !== undefined && options.git !== 'commit') throw new Error('--git accepts only commit')
+      const proposal = detectProject(root)
+      if (options.createOutputDirs) {
+        const candidates = new Set<string>()
+        if (proposal.ecosystems.includes('Node.js')) for (const name of ['dist', 'build', 'coverage']) candidates.add(name)
+        if (proposal.ecosystems.includes('Rust')) candidates.add('target')
+        if (proposal.ecosystems.includes('Python')) for (const name of ['build', '__pycache__']) candidates.add(name)
+        if (proposal.ecosystems.includes('Go')) candidates.add('build')
+        const missing = [...candidates].filter(name => !existsSync(join(root, name)))
+        if (options.print) proposal.wouldCreate = missing
+        else for (const name of missing) {
+          mkdirSync(join(root, name))
+          proposal.created.push(name)
+        }
+        if (proposal.created.length) {
+          const refreshed = detectProject(root)
+          proposal.policy.paths = refreshed.policy.paths
+          proposal.rows = refreshed.rows
+          proposal.risks.push(...refreshed.risks.filter(line => !proposal.risks.includes(line)))
+          proposal.risks = proposal.risks.filter(line => !proposal.created.some(name => line.startsWith(`${name}/ does not exist`)))
+        }
+      }
+      if (options.git === 'commit') {
+        proposal.policy.git = 'commit'
+        proposal.risks = proposal.risks.filter(line => !line.startsWith('Git commits are not enabled'))
+        proposal.risks.push(gitRisk)
+      }
+
+      try {
+        // Run the startup parser and view planner against the proposal without changing any project file.
+        const loaded = loadProjectPolicy(root, {}, new Set(), proposal.policy)
+        planView(root, loaded.config, loaded.create, undefined, loaded.git)
+      } catch (error) {
+        if (error instanceof PolicyFileError || error instanceof ViewPolicyError) throw new Error(`proposal refused: ${error.message}`)
+        throw error
+      }
+
+      const file = join(root, POLICY_FILE)
+      if (existsSync(file) && !options.force) {
+        console.log(render(proposal))
+        console.log(`\nChanges relative to existing ${POLICY_FILE}:`)
+        console.log(describeChanges(file, proposal.policy))
+        console.log(`Use --force to write the proposal.`)
+        return
+      }
+      console.log(render(proposal))
+      if (options.print) return
+      if (!options.yes && !process.stdin.isTTY) {
+        console.log('\nNo terminal is available. Nothing was written; pass --yes to write this proposal.')
+        process.exitCode = 1
+        return
+      }
+      if (!options.yes) {
+        const input = createInterface({ input: process.stdin, output: process.stdout })
+        let answer: string
+        try { answer = await input.question(`\nWrite ${POLICY_FILE}? [y/N] `) } finally { input.close() }
+        if (!/^y(es)?$/i.test(answer.trim())) return
+      }
+      try { savePolicy(root, proposal.policy) } catch (error) { throw new Error(`proposal refused: ${error instanceof Error ? error.message : String(error)}`) }
+      console.log(`Wrote ${POLICY_FILE}.`)
+    })
+}
+
+function render(proposal: ReturnType<typeof detectProject>): string {
+  const lines = ['Vajra init proposal', `Detected: ${proposal.ecosystems.length ? proposal.ecosystems.join(', ') : 'no known ecosystem'}`, '', 'Path                 Rights                         Why']
+  for (const row of proposal.rows) lines.push(`${row.path.padEnd(21)} ${row.rights.padEnd(30)} ${row.why}`)
+  if (!proposal.rows.length) lines.push('(no existing paths need a rule)')
+  lines.push('', 'Risks:')
+  lines.push(...proposal.risks.map(risk => `- ${risk}`))
+  if (proposal.created.length) lines.push('', `Created output folders: ${proposal.created.join(', ')}`)
+  if (proposal.wouldCreate?.length) lines.push('', `Would create output folders: ${proposal.wouldCreate.join(', ')} (print mode made no changes)`)
+  return lines.join('\n')
+}
+
+function describeChanges(file: string, next: ReturnType<typeof detectProject>['policy']): string {
+  let current: Record<string, unknown>
+  try { current = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown> } catch { return 'The existing file is not valid JSON; the proposal would replace it.' }
+  const changes: string[] = []
+  for (const key of ['version', 'default', 'git'] as const) {
+    const before = current[key]
+    const after = next[key]
+    if (JSON.stringify(before) !== JSON.stringify(after)) changes.push(`${key}: ${before === undefined ? 'not set' : JSON.stringify(before)} -> ${after === undefined ? 'not set' : JSON.stringify(after)}`)
+  }
+  const beforePaths = current.paths && typeof current.paths === 'object' ? current.paths as Record<string, unknown> : {}
+  for (const path of new Set([...Object.keys(beforePaths), ...Object.keys(next.paths)])) {
+    if (JSON.stringify(beforePaths[path]) === JSON.stringify(next.paths[path])) continue
+    changes.push(`${path}: ${beforePaths[path] === undefined ? 'not set' : JSON.stringify(beforePaths[path])} -> ${next.paths[path] === undefined ? 'not set' : JSON.stringify(next.paths[path])}`)
+  }
+  return changes.length ? changes.map(change => `- ${change}`).join('\n') : 'No changes.'
+}

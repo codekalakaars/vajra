@@ -2,21 +2,24 @@
 
 A CLI that confines a shell, so an AI coding agent running inside it cannot go haywire: read your keys, write outside the project, or delete what it was never meant to touch.
 
-Working today: `vajra`, which opens a shell confined to the current project, and `vajra doctor`, which says whether this machine can enforce it. Everything else in the repository is either a building block or a leftover, listed below.
+Working today: `vajra`, which opens a shell confined to the current project; `vajra doctor`, which says whether this machine can enforce it; and `vajra init`, which proposes a project policy. Everything else in the repository is either a building block or a leftover, listed below.
 
-## Use it
+## Getting started
 
 ```bash
 pnpm install:global        # builds, then installs the `vajra` command to ~/.local/bin (no root)
 
-# in any project: open a confined shell, then start an agent from it
-cd ~/my-project && vajra   # then: claude, opencode, codex or pi
+# in any project: review and write a starter policy, then open a confined shell
+cd ~/my-project && vajra init
+vajra                   # then: claude, opencode, codex or pi
 
 # can this machine enforce it?
 vajra doctor
 ```
 
 `pnpm install:global` (`scripts/install-global.sh`) installs a launcher that runs this checkout's build, so `pnpm build:all` updates it. `--prefix DIR` installs elsewhere, and `pnpm uninstall:global` removes it. It will not overwrite a `vajra` it did not create. It needs Node 22+, pnpm and a Rust toolchain.
+
+`vajra init` looks at existing project folders and manifests, prints the proposed rights and risks, and asks before writing `.vajra.json`. Use `--print` to review without writing, `--yes` for a non-interactive write, and `--create-output-dirs` when you want it to create missing build folders. Existing policies are kept unless `--force` is passed. Git commit access requires the explicit `--git commit` option.
 
 Inside `vajra`, what the command can read, write and delete in the project is set by a `.vajra.json` file, described below. Without one the project is read-only. Outside the project, only these are allowed:
 

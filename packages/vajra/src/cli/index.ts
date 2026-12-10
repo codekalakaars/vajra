@@ -8,6 +8,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readFileSync } from 'node:fs'
 import { doctorCommand } from './doctor.js'
+import { initCommand } from './init.js'
 import { runProtectedShell } from './shell.js'
 
 function readPackageVersion(): string {
@@ -29,6 +30,7 @@ program
   .option('--no-browser', 'Do not open the control page in a browser; its address is printed instead')
 
 program.addCommand(doctorCommand())
+program.addCommand(initCommand())
 
 program.action(async (options: { browser: boolean }) => {
   await runProtectedShell({ browser: options.browser })
