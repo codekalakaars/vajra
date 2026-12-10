@@ -1,6 +1,6 @@
 import { Command, InvalidArgumentError, Option } from 'commander'
 import { parseCount, parseSize } from '../session/guardrails.js'
-import { parsePort } from '../network/forward.js'
+import { parseLoopbackEndpoint, parsePort, type LoopbackEndpoint } from '../network/forward.js'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readFileSync } from 'node:fs'
@@ -72,7 +72,7 @@ interface CliSessionOptions {
   allowUnscrubbedGitConfig?: boolean
   learnNetwork?: boolean
   network?: 'open' | 'restricted'
-  allowLoopback?: number[]
+  allowLoopback?: LoopbackEndpoint[]
   allowParentLoopback?: boolean
   stopWithParent?: boolean
   publish?: number[]
@@ -98,10 +98,10 @@ function addSessionOptions<T extends Command>(command: T): T {
     .addOption(new Option('--preset <name>', 'In-memory policy when the project has no .vajra.json: balanced (the vajra init proposal; the default with no .vajra.json) or review (read-only)').choices(['balanced', 'review']))
     .option('--no-notice', 'Do not install the per-agent launcher shims; the agent argv is exactly what was passed')
     .addOption(new Option('--network <mode>', 'This run only: open (no network restriction) or restricted (the default: only the agent\'s model API and the registries of what the project uses)').choices(['open', 'restricted']))
-    .addOption(new Option('--allow-loopback <port>', 'Restricted network: let the shell reach this port on the host\'s 127.0.0.1 (repeatable)').argParser((value: string, previous: number[] = []) => {
-      try { return [...previous, parsePort(value, '--allow-loopback')] } catch (error) { throw new InvalidArgumentError(error instanceof Error ? error.message : String(error)) }
+    .addOption(new Option('--allow-loopback <port>', 'Restricted network: let the shell reach this port on the host\'s 127.0.0.1, or [::1]:<port> for the host\'s ::1 (repeatable)').argParser((value: string, previous: LoopbackEndpoint[] = []) => {
+      try { return [...previous, parseLoopbackEndpoint(value, '--allow-loopback')] } catch (error) { throw new InvalidArgumentError(error instanceof Error ? error.message : String(error)) }
     }))
-    .option('--allow-parent-loopback', 'Restricted network: also let the shell reach the 127.0.0.1 ports the program that started Vajra listens on (for example T3 Code\'s MCP endpoint)')
+    .option('--allow-parent-loopback', 'Restricted network: also let the shell reach the loopback ports (127.0.0.1 and ::1, in the family each was found on) the program that started Vajra listens on (for example T3 Code\'s MCP endpoint)')
     .option('--stop-with-parent', 'End the session when the program that started Vajra exits, however it exits (implied by --allow-parent-loopback; for a host that owns the session\'s lifetime)')
     .addOption(new Option('--publish <port>', 'Restricted network: let the host reach a server the shell runs on this 127.0.0.1 port, at the same port (repeatable)').argParser((value: string, previous: number[] = []) => {
       try { return [...previous, parsePort(value, '--publish')] } catch (error) { throw new InvalidArgumentError(error instanceof Error ? error.message : String(error)) }

@@ -6,7 +6,7 @@ import { appendJvmOptions, detectEcosystems, gradlePropertiesContent, hasJvmEcos
 import { runGuarded } from '../guard/launch.js'
 import type { GuardPolicy } from '../guard/policy.js'
 import { startRelay, type Relay } from '../network/relay.js'
-import { inboundSocketName, startInwardListener, startOutwardForward, type Forwarder } from '../network/forward.js'
+import { dedupeLoopbackEndpoints, inboundSocketName, startInwardListener, startOutwardForward, type Forwarder, type LoopbackEndpoint, type LoopbackFamily } from '../network/forward.js'
 import { SANDBOX_INBOUND_DIR } from '../view/launch.js'
 import { cacheEnvironment } from '../session/caches.js'
 import { SHIM_DIR } from '../session/notice.js'
@@ -51,7 +51,24 @@ const portList = (raw: string | undefined): number[] => {
     return Array.isArray(parsed) ? parsed.filter((port): port is number => Number.isInteger(port) && port > 0 && port < 65536) : []
   } catch { return [] }
 }
-const loopbackPorts = portList(process.argv[17])
+const loopbackEndpoints: LoopbackEndpoint[] = (() => {
+  try {
+    const parsed: unknown = JSON.parse(process.argv[17] ?? '[]')
+    if (!Array.isArray(parsed)) return []
+    const endpoints: LoopbackEndpoint[] = []
+    for (const entry of parsed) {
+      // A bare number is a family-4 pair, for launches written before endpoints carried their family.
+      if (typeof entry === 'number' && Number.isInteger(entry) && entry > 0 && entry < 65536) endpoints.push({ port: entry, family: 4 })
+      else if (entry !== null && typeof entry === 'object') {
+        const { port, family } = entry as { port?: unknown; family?: unknown }
+        if (typeof port === 'number' && Number.isInteger(port) && port > 0 && port < 65536 && (family === 4 || family === 6)) {
+          endpoints.push({ port, family: family as LoopbackFamily })
+        }
+      }
+    }
+    return dedupeLoopbackEndpoints(endpoints)
+  } catch { return [] }
+})()
 const publishPorts = portList(process.argv[18])
 if (!projectDir) {
   process.stderr.write('vajra: the view was started without a project\n')
@@ -73,7 +90,20 @@ if (networkSocket !== '') {
   }
   // Before Landlock and seccomp, like the relay: the listeners must exist before the guard closes the way to make them.
   try {
-    for (const port of loopbackPorts) forwarders.push(await startOutwardForward(port, networkSocket))
+    // One forwarder per port, carrying every family named for it (both families at one port share the
+    // IPv4 listener; each connection is still CONNECTed in the family of the endpoint it belongs to).
+    let ipv6FallbackWarned = false
+    const byPort = new Map<number, LoopbackFamily[]>()
+    for (const endpoint of loopbackEndpoints) byPort.set(endpoint.port, [...(byPort.get(endpoint.port) ?? []), endpoint.family])
+    for (const [port, families] of byPort) {
+      forwarders.push(await startOutwardForward(port, networkSocket, families, {
+        onWarning: line => {
+          if (ipv6FallbackWarned) return
+          ipv6FallbackWarned = true
+          process.stderr.write(line)
+        },
+      }))
+    }
     for (const port of publishPorts) forwarders.push(await startInwardListener(`${SANDBOX_INBOUND_DIR}/${inboundSocketName(port)}`, port))
   } catch (error) {
     process.stderr.write(`vajra: loopback forwarding could not start: ${error instanceof Error ? error.message : String(error)}\n`)

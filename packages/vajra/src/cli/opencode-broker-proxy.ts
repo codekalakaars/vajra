@@ -9,6 +9,7 @@ import { dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { canonicalHome, isSystemDir, sameFile } from './project-root.js'
 import { displaySafe } from './display.js'
+import { loopbackEndpointText, type LoopbackEndpoint } from '../network/forward.js'
 
 /**
  * The broker core: a loopback HTTP proxy in front of one confined
@@ -252,8 +253,8 @@ export interface OpencodeBrokerOptions {
   idleTimeoutMs: number
   /** Where the vajra entry point is; children are this same build run as `run`. */
   vajraEntry?: string
-  /** Host loopback ports every child may reach (`vajra run --allow-loopback`), e.g. T3 Code's own port. */
-  allowLoopbackPorts?: readonly number[]
+  /** Exact host loopback endpoints every child may reach (`vajra run --allow-loopback`), e.g. T3 Code's own port. */
+  allowLoopbackPorts?: readonly LoopbackEndpoint[]
   /** Log sink for broker lines (never receives a credential). */
   log?: (line: string) => void
 }
@@ -263,7 +264,7 @@ export class OpencodeBroker {
   private readonly password: string
   private readonly passwordEnvName: string
   private readonly idleTimeoutMs: number
-  private readonly allowLoopbackPorts: readonly number[]
+  private readonly allowLoopbackPorts: readonly LoopbackEndpoint[]
   private readonly vajraEntry: string
   private readonly logLine: (line: string) => void
   private readonly children = new Map<string, BrokerChild>()
@@ -462,7 +463,7 @@ export class OpencodeBroker {
       // OpenCode's own hosts and the project's registries like any other OpenCode session.
       // `--stop-with-parent`: a child must not outlive the broker, even when the broker is killed and cannot stop it.
       this.vajraEntry, 'run', '--headless', '--no-notice', '--stop-with-parent', '--publish', String(port),
-      ...this.allowLoopbackPorts.flatMap(allowed => ['--allow-loopback', String(allowed)]),
+      ...this.allowLoopbackPorts.flatMap(allowed => ['--allow-loopback', loopbackEndpointText(allowed)]),
       '--agent', 'opencode',
       '--project', directory, '--', 'opencode', 'serve', '--hostname', '127.0.0.1', '--port', String(port),
     ], { cwd: directory, env, stdio: ['ignore', 'pipe', 'pipe'] })

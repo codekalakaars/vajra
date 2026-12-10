@@ -3,6 +3,9 @@ import { createServer, connect, isIP, type Server, type Socket } from 'node:net'
 import { lookup } from 'node:dns/promises'
 import { dirname } from 'node:path'
 import { blockedAddress, isValidDnsName, looksLikeIpLiteral } from './address.js'
+import type { LoopbackEndpoint } from './forward.js'
+
+export type { LoopbackEndpoint }
 
 /**
  * The host-side egress proxy: a Unix-socket CONNECT server that speaks for the
@@ -87,12 +90,14 @@ export interface EgressProxyOptions {
    */
   learn?: boolean
   /**
-   * Ports on the host's own loopback the shell may reach (`127.0.0.1:<port>` or `localhost:<port>`), for a
-   * program that runs a local service the confined agent must talk to, such as T3 Code's MCP endpoint. Only
-   * these exact ports, only on 127.0.0.1, never resolved through DNS; every other loopback or private target
-   * stays refused.
+   * Exact (family, port) pairs on the host's own loopback the shell may reach, for a program that runs a
+   * local service the confined agent must talk to, such as T3 Code's MCP endpoint. `127.0.0.1:<port>` is
+   * let through only for a family-4 pair and dialled on 127.0.0.1; `[::1]:<port>` only for a family-6
+   * pair, dialled on ::1; `localhost:<port>` resolves to an allowed pair for that port, preferring
+   * family 4. A bare number is a family-4 pair (the original `--allow-loopback <port>`). Nothing is ever
+   * resolved through DNS, and every other loopback or private target stays refused.
    */
-  loopbackPorts?: readonly number[]
+  loopbackPorts?: readonly (number | LoopbackEndpoint)[]
   resolver?: Resolver
   connector?: Connector
   onDecision?: (decision: ProxyDecision) => void
@@ -278,17 +283,51 @@ function parseConnect(data: Buffer, end: number, maxHeaderCount: number): Target
   return parseTarget(match[1] as string)
 }
 
-/** The host loopback port a CONNECT names, when it is one the policy lets through; otherwise null. */
-function loopbackTarget(target: Target, ports: readonly number[] | undefined): number | null {
-  if (ports === undefined || ports.length === 0) return null
-  let port: number | null = null
-  if (target.kind === 'ip') {
-    const match = /^127\.0\.0\.1:([0-9]{1,5})$/.exec(target.display)
-    if (match) port = Number(match[1])
-  } else if (target.kind === 'ok' && target.host === 'localhost') {
-    port = target.port
+/**
+ * The allowlist as exact `${family}:${port}` keys. A bare number is family 4, as `--allow-loopback
+ * <port>` has always meant; entries that are not a real port on a real family can never match, so a
+ * stray 0 or 65536 in the list opens nothing.
+ */
+function loopbackAllowlist(ports: readonly (number | LoopbackEndpoint)[] | undefined): ReadonlySet<string> {
+  const allowed = new Set<string>()
+  for (const entry of ports ?? []) {
+    const endpoint: LoopbackEndpoint | null = typeof entry === 'number'
+      ? { port: entry, family: 4 }
+      : entry !== null && typeof entry === 'object' && (entry.family === 4 || entry.family === 6)
+        ? { port: entry.port, family: entry.family }
+        : null
+    if (endpoint !== null && Number.isInteger(endpoint.port) && endpoint.port >= 1 && endpoint.port <= 65535) {
+      allowed.add(`${endpoint.family}:${endpoint.port}`)
+    }
   }
-  return port !== null && ports.includes(port) ? port : null
+  return allowed
+}
+
+/**
+ * The host loopback endpoint a CONNECT names, when it is an exact allowed (family, port) pair;
+ * otherwise null and the request is refused under the ordinary rules. `127.0.0.1:<port>` matches a
+ * family-4 pair only, `[::1]:<port>` a family-6 pair only (each dialled on its own address, so an
+ * IPv6-only service is never reached through an unrelated IPv4 listener on the same port), and
+ * `localhost:<port>` matches whichever allowed family exists for the port, preferring 4. Every other
+ * spelling of loopback (`127.1`, `[::ffff:127.0.0.1]`, `0x7f.0.0.1`, …) does not match.
+ */
+function loopbackTarget(
+  target: Target,
+  allowed: ReadonlySet<string>,
+): { address: string; family: LoopbackEndpoint['family']; port: number } | null {
+  if (allowed.size === 0) return null
+  if (target.kind === 'ip') {
+    const ipv4 = /^127\.0\.0\.1:([0-9]{1,5})$/.exec(target.display)
+    if (ipv4 !== null && allowed.has(`4:${Number(ipv4[1])}`)) return { address: '127.0.0.1', family: 4, port: Number(ipv4[1]) }
+    const ipv6 = /^\[::1\]:([0-9]{1,5})$/.exec(target.display)
+    if (ipv6 !== null && allowed.has(`6:${Number(ipv6[1])}`)) return { address: '::1', family: 6, port: Number(ipv6[1]) }
+    return null
+  }
+  if (target.kind === 'ok' && target.host === 'localhost') {
+    if (allowed.has(`4:${target.port}`)) return { address: '127.0.0.1', family: 4, port: target.port }
+    if (allowed.has(`6:${target.port}`)) return { address: '::1', family: 6, port: target.port }
+  }
+  return null
 }
 
 function reply(socket: Socket, status: number, message: string): void {
@@ -326,6 +365,7 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
 
   const limits: ProxyLimits = { ...DEFAULT_LIMITS, ...options.limits }
   const allow = new Set(options.allow)
+  const loopbackAllowed = loopbackAllowlist(options.loopbackPorts)
   const resolver = options.resolver ?? defaultResolver
   const connector = options.connector ?? defaultConnector
   const onDecision = options.onDecision ?? (() => {})
@@ -488,13 +528,13 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
         finish(400, target.message, '', 0)
         return
       }
-      const loopback = loopbackTarget(target, options.loopbackPorts)
+      const loopback = loopbackTarget(target, loopbackAllowed)
       if (loopback !== null) {
         let upstream: Socket
         try {
-          upstream = await connectOne('127.0.0.1', 4, loopback)
+          upstream = await connectOne(loopback.address, loopback.family, loopback.port)
         } catch (error) {
-          finish(502, `Could not connect to the host loopback port ${loopback}: ${error instanceof Error ? error.message : String(error)}.\n`, '127.0.0.1', loopback, 'failed')
+          finish(502, `Could not connect to the host loopback port ${loopback.address}:${loopback.port}: ${error instanceof Error ? error.message : String(error)}.\n`, loopback.address, loopback.port, 'failed')
           return
         }
         if (client.destroyed) { upstream.destroy(); return }
@@ -509,7 +549,7 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
           return
         }
         finished = true
-        decide('127.0.0.1', loopback, true, 'allowed', 'allowed')
+        decide(loopback.address, loopback.port, true, 'allowed', 'allowed')
         tunnel(client, upstream)
         return
       }
