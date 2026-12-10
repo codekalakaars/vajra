@@ -23,7 +23,7 @@ vajra doctor
 
 Inside `vajra`, what the command can read, write and delete in the project is set by a `.vajra.json` file, described below. Without one the project is read-only. Outside the project, only these are allowed:
 
-- the system programs and libraries (`/usr`, `/bin`, `/sbin`, `/lib`, `/lib64`, `/etc` read-only, `/opt`, `/run/systemd/resolve`);
+- the system programs and libraries (`/usr`, `/bin`, `/sbin`, `/lib`, `/lib64`, `/etc` read-only, `/opt`), and the DNS configuration files under `/run/systemd/resolve` plus whatever `/etc/resolv.conf` resolves to (only those files: the directory also holds systemd-resolved's sockets);
 - the directories on `PATH`, plus the install directory of the command itself, so it can start;
 - a tool manager kept directly under your home (`~/.nvm`, `~/.pyenv` and the like), when a `bin` or `shims` directory in it is on `PATH`, read-only; `~/.rustup` is also read-only when it exists, for the Rust toolchain and rustup settings;
 - a private temporary directory for this run (`TMPDIR` points at it), removed when it ends;
@@ -36,7 +36,7 @@ Three layers apply, and the shell and everything it starts cannot lift any of th
 
 | Layer | What it does |
 |-------|--------------|
-| **bubblewrap** | Builds the view. The machine is read-only, the shell gets a private `/tmp`, and a path with `read: false` does not exist in the view, so its name is not in a listing either. This is the enforcement for hidden paths in the shell. Paths with `write` or `delete` are mounted read-write. |
+| **bubblewrap** | Builds an allowlisted root: only the system roots, project, tool paths, agent state and caches that Vajra grants are mounted. Other host paths, including home contents and host filesystem sockets, do not exist in the view. The shell gets a private `/tmp`; a project path with `read: false` is removed from the view, and paths with `write` or `delete` are mounted read-write. |
 | **Landlock** | Inside the view, decides what may be read, written, created and removed, and denies everything outside the project and the paths above. For paths hidden by the view it does not narrow read: withholding `READ_FILE` from directory grants would also make files created during the session unreadable. A guard run without the view still narrows read, so new files there may be unreadable. |
 | **seccomp** | Closes the calls that would get around the other two: `ptrace`, `io_uring_setup`, `mount`, `unshare` and `setns`, new namespaces through `clone`, opening a file by handle, loading kernel code, and typing into your terminal (`TIOCSTI`). |
 
@@ -159,6 +159,9 @@ Only directories that already exist are granted, so log in or run the agent once
 ## What it does not do
 
 - **The network is not restricted.** A confined agent can still send the project, or anything it can read, over the network. This is the biggest gap.
+- **Abstract Unix sockets are shared.** The network namespace is shared, so a host service listening on an abstract Unix socket can still be reachable. Pathname sockets outside the allowlisted view do not exist in the shell; sockets inside granted directories remain reachable.
+- **Names and metadata inside granted directories are visible.** The shell can learn names, types and sizes under paths it is allowed to read or run from, including the project, toolchains and agent state. The view hides host paths outside those grants.
+- **A socket inside a granted directory is reachable.** Landlock does not restrict connecting to pathname Unix sockets. Keep sockets with authority over the host out of directories granted to the shell.
 - **A hidden name cannot be inside a writable folder.** A writable folder is shared with the real project, so every name in it shows. `vajra` refuses that policy; hide the folder itself or make it read-only.
 - **The environment is passed through unchanged**, including any tokens exported in your shell.
 - **Git commit mode is opt-in and has fixed costs.** Git configuration changes and worktree or submodule setup commands fail because config, hooks, and worktree metadata are read-only. Empty protected placeholders may be left in `.git` and nested Git directories. Repositories present in writable folders at shell startup have their Git config, hooks and related execution paths protected, including nested `.git` pointer files. Repositories created after startup are not protected until Vajra restarts and rescans. A writable tracked `.gitattributes` can activate a filter the developer already configured. A new `.git/commondir` redirect and `exec`/`x` commands in rebase todos are not prevented; Vajra detects them after the shell ends and reports them at the next start. Until then, a developer's own Git command can execute them. Abort rebases you did not start with `git rebase --abort`. Safe-by-construction would require read-only `.git` plus Git operations mediated outside the sandbox, a future design that is not built. Developer-side environment variables remain trusted input.
@@ -171,7 +174,7 @@ Platform: **Linux only**, kernel 5.13+ (Landlock) and bubblewrap. `sudo` is need
 
 | Piece | Status |
 |-------|--------|
-| `vajra`: a shell confined to a project | Landlock and seccomp are tested against the real kernel. The view (bubblewrap) is tested as a plan, and the end-to-end test through bubblewrap **has not been run**: it needs the AppArmor profile above, and it skips without it |
+| `vajra`: a shell confined to a project | Landlock, seccomp and the allowlisted bubblewrap view are tested end to end when bubblewrap can make its namespaces; those tests skip without the AppArmor profile above |
 | `vajra doctor`: can this machine enforce it? | Built, tested |
 | Landlock confinement in the native addon | Built, tested |
 | Glob rules and `.vajra-sandbox.json` in `packages/sandbox` | Built, tested, a library API. **`vajra` does not read it**; it reads `.vajra.json` |
@@ -186,7 +189,7 @@ Platform: **Linux only**, kernel 5.13+ (Landlock) and bubblewrap. `sudo` is need
 | `packages/sandbox` | TypeScript: the policy (rules, config file), the platform check, change history, process-tree freezing |
 | `packages/vajra` | The `vajra` command: the shell (`src/cli/shell.ts`), the view (`src/view/`, which turns the policy into bubblewrap mounts), the guard engine (`src/guard/`, which applies Landlock and seccomp and starts the shell) and `doctor` |
 
-Working rules are in [AGENTS.md](AGENTS.md), how to build and contribute in [CONTRIBUTING.md](CONTRIBUTING.md), the security policy in [SECURITY.md](SECURITY.md), and design decisions and reference in [docs/](docs/README.md).
+Working rules are in [AGENTS.md](AGENTS.md), how to build and contribute in [CONTRIBUTING.md](CONTRIBUTING.md), the security policy in [SECURITY.md](SECURITY.md), and design decisions and reference in [docs/](docs/README.md). The allowlisted root and its relationship to Landlock are described in [docs/view-design.md](docs/view-design.md).
 
 ## History
 
