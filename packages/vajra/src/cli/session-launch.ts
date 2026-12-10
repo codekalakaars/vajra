@@ -367,7 +367,21 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   // workspace links, so it is granted too: the view must not contain a path Landlock was not given.
   // The Node install is here too, in case it was started by a path that is not on PATH.
   const runtimePackages = [runtimeDir, join(vajraPackage, 'package.json'), sandboxPackage, nativePackage, join(vajraPackage, 'node_modules'), join(sandboxPackage, 'node_modules'), dirname(nodeBinary)]
-  const grantPolicy = buildShellGuardPolicy(projectRoot, cacheDir, tmpDir, rawShellEnv, [SHIM_DIR], runtimePackages, direct ? options.command ?? null : null, options.agent, linkedWorktree?.grants ?? [], { read: resolution.grantRead, write: resolution.grantWrite })
+  // Commit mode in a linked worktree splits the one read-only grant list: the writable pieces
+  // leave the read-only list and are granted write instead, and the common `logs` skeleton is
+  // granted read so its reflog pieces can be reached. Read-only mode passes the list unchanged.
+  const linkedCommit = linkedWorktree !== null && policy.git === 'commit'
+  const linkedReadPaths = linkedWorktree
+    ? linkedCommit
+      // The protected pins are granted read as well: when the common dir is under HOME, the
+      // staged read-only home tree needs a placeholder file for each pin bubblewrap binds at
+      // that path, or creating the bind's destination in the read-only staging tree fails.
+      // The pins stay inside their writable parent grants, so this adds no write access.
+      ? [...linkedWorktree.grants.filter(path => !linkedWorktree.writableBinds.includes(path)), join(linkedWorktree.commonDir, 'logs'), ...linkedWorktree.protectedBinds]
+      : linkedWorktree.grants
+    : []
+  const linkedWritePaths = linkedCommit && linkedWorktree ? linkedWorktree.writableGrants : []
+  const grantPolicy = buildShellGuardPolicy(projectRoot, cacheDir, tmpDir, rawShellEnv, [SHIM_DIR], runtimePackages, direct ? options.command ?? null : null, options.agent, linkedReadPaths, { read: resolution.grantRead, write: resolution.grantWrite }, linkedWritePaths)
   const grants = existingShellGrantPaths(grantPolicy, home, tmpDir)
   const workingDir = options.workingDir ?? projectRoot
   // Trailing arguments are the preset policy (when one applies), the working
@@ -409,7 +423,8 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   if (view.hidden.length > 0) messages.push(`vajra: hidden: ${view.hidden.join(', ')}\n`)
   if (view.writable.length > 0) messages.push(`vajra: writable: ${view.writable.join(', ')}\n`)
   if (policy.git === 'commit') messages.push('vajra: git commit mode is on; git configuration changes and worktree/submodule setup commands are blocked by policy. Ask the developer to run them outside this shell.\n')
-  if (linkedWorktree) messages.push(`vajra: linked worktree: read-only git metadata at ${linkedWorktree.commonDir} (its config is shown scrubbed of credentials); git commands that write under .git will fail. Commit mode is not supported for linked worktrees.\n`)
+  if (linkedWorktree && policy.git === 'commit') messages.push(`vajra: linked worktree commit mode: this worktree's admin directory and the common objects, refs and logs/refs at ${linkedWorktree.commonDir} are writable, so any branch of the main repository can be moved; its config is shown scrubbed of credentials, and config, hooks, packed-refs and the pointer files stay read-only or absent.\n`)
+  else if (linkedWorktree) messages.push(`vajra: linked worktree: read-only git metadata at ${linkedWorktree.commonDir} (its config is shown scrubbed of credentials); git commands that write under .git will fail unless git commit mode is enabled for this project.\n`)
   const scrubLine = scrubStore.summaryLine()
   if (scrubLine) messages.push(scrubLine)
   const scrubWarning = scrubStore.warningLine()
@@ -508,7 +523,11 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     // view.args, after these, because the project binds they overlay are laid there too.
     ...globalScrubMounts,
   ].filter(mount => existsSync(mount.source))
-  const readWriteGrants = [...grants.readWrite.map(path => ({ source: path, dest: path })), { source: tmpSource, dest: tmpDir }]
+  // The linked worktree's pieces are mounted by the view plan (skeletons, binds and pins), never
+  // as generic grants: a generic bind of a writable piece would land before the plan's read-only
+  // pins over it. In read-only mode no linked path is in readWrite, so this filter changes nothing.
+  const linkedGrantPaths = new Set([...(linkedWorktree?.grants ?? []), ...linkedWritePaths, ...(linkedCommit && linkedWorktree ? [join(linkedWorktree.commonDir, 'logs'), ...linkedWorktree.protectedBinds] : [])])
+  const readWriteGrants = [...grants.readWrite.filter(path => !linkedGrantPaths.has(path)).map(path => ({ source: path, dest: path })), { source: tmpSource, dest: tmpDir }]
   // HOME is a private read-only tree. It holds a placeholder for every granted entry under it,
   // and the real entry is bound over the placeholder, so the rest of the host home never appears.
   const homeAliases = grantPolicy.viewAliases.filter(alias => isUnder(home, alias.path))
@@ -526,7 +545,6 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     ...(isUnder(home, projectRoot) ? [{ path: projectRoot, directory: true }] : []),
   ]
   const homeStage = stageHome(home, homeEntries, homeAliases)
-  const linkedGrantPaths = new Set(linkedWorktree?.grants ?? [])
 
   return {
     command: bwrapPath,

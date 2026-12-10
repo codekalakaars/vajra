@@ -21,6 +21,30 @@ export interface GitAuditFinding {
 
 const protectedNames = ['config', 'config.worktree', 'hooks', 'info/attributes', 'objects/info/alternates', 'objects/info/http-alternates']
 
+/** The common directory an admin directory's `commondir` file names, or null. */
+function commonDirOf(gitDir: string): string | null {
+  try { return resolve(gitDir, readFileSync(join(gitDir, 'commondir'), 'utf-8').trim()) } catch { return null }
+}
+
+/**
+ * The linked-worktree pairs among `gitDirs`: an admin directory is a direct child of
+ * `<common>/worktrees/` whose `commondir` names a common directory also in the list. Only the
+ * root worktree's pair is expected in practice, but the rule is the same for any admin found.
+ */
+function linkedPairs(gitDirs: readonly string[]): { admins: string[]; commons: string[] } {
+  const known = new Set(gitDirs)
+  const admins: string[] = []
+  const commons = new Set<string>()
+  for (const gitDir of gitDirs) {
+    const common = commonDirOf(gitDir)
+    if (common !== null && known.has(common) && gitDir.startsWith(`${join(common, 'worktrees')}/`) && !gitDir.slice(join(common, 'worktrees').length + 1).includes('/')) {
+      admins.push(gitDir)
+      commons.add(common)
+    }
+  }
+  return { admins, commons: [...commons] }
+}
+
 /** Record Git execution controls before the shell can change writable metadata. */
 export function snapshotGitState(project: string, extraPaths: readonly string[] = []): GitAuditSnapshot {
   const gitDirs = findGitDirs(project)
@@ -34,6 +58,19 @@ export function snapshotGitState(project: string, extraPaths: readonly string[] 
       const path = join(gitDir, name)
       if (existsSync(path)) hashPath(path, observed)
     }
+  }
+  // Linked worktrees: the admin directory's pointer files and the common directory's read-only
+  // pieces are watched (not merely observed), so rewriting `commondir`/`gitdir` to redirect git
+  // at attacker config and hooks, or changing `packed-refs`, `shallow`, `HEAD`, `info/` or the
+  // main worktree's `logs/HEAD`, is a security failure after the shell — the same class the
+  // read-only pins enforce in the view. The writable pieces (admin index/HEAD/logs, common
+  // objects/refs/logs/refs) are deliberately not watched: a commit changes them by design.
+  const { admins, commons } = linkedPairs(gitDirs)
+  for (const admin of admins) {
+    for (const name of ['commondir', 'gitdir']) hashPath(join(admin, name), watched)
+  }
+  for (const common of commons) {
+    for (const name of ['HEAD', 'packed-refs', 'shallow', 'info', 'logs/HEAD']) hashPath(join(common, name), watched)
   }
   for (const path of extraPaths) hashPath(path, watched)
   return { version: 3, gitDirs, modules, commondirs, watched, observed, extraPaths: [...extraPaths] }
@@ -55,6 +92,30 @@ export function inspectCurrentGitState(project: string, knownModules: ReadonlySe
   const findings: GitAuditFinding[] = []
   const gitDirs = findGitDirs(project)
   const modules = findModuleDirs(gitDirs)
+  // The root linked worktree's own admin directory: its `gitdir` back-pointer must name this
+  // project's `.git`, and its `commondir` must name a real common directory. A rewrite of
+  // either file is how a writable admin directory would redirect the developer's later git at
+  // planted config and hooks; the snapshot comparison reports it as a security failure, and
+  // this standalone check reports it when there is no snapshot to compare against.
+  try {
+    const pointer = join(project, '.git')
+    if (lstatSync(pointer).isFile()) {
+      const match = /^gitdir:\s*(.+)\s*$/m.exec(readFileSync(pointer, 'utf-8'))
+      if (match) {
+        const admin = resolve(project, match[1] as string)
+        if (gitDirs.includes(admin)) {
+          const back = join(admin, 'gitdir')
+          if (existsSync(back) && resolve(admin, content(back)) !== resolve(pointer)) {
+            findings.push({ kind: 'warning', path: back, detail: content(back), remedy: `inspect this linked worktree before running Git commands; its gitdir file must point at ${quote(pointer)}` })
+          }
+          const common = commonDirOf(admin)
+          if (common !== null && !(existsSync(join(common, 'HEAD')) && existsSync(join(common, 'config')) && existsSync(join(common, 'objects')) && existsSync(join(common, 'refs')))) {
+            findings.push({ kind: 'warning', path: join(admin, 'commondir'), detail: content(join(admin, 'commondir')), remedy: `inspect this linked worktree before running Git commands; its commondir must name the main repository's git directory` })
+          }
+        }
+      }
+    }
+  } catch { /* not a linked worktree root */ }
   for (const gitDir of gitDirs) {
     const commondir = join(gitDir, 'commondir')
     if (isMainGitDir(project, gitDir) && existsSync(commondir) && !knownCommondirs.has(commondir)) {

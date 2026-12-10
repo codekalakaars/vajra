@@ -1,6 +1,7 @@
-import { readFileSync, realpathSync, statSync, existsSync } from 'node:fs'
+import { lstatSync, readFileSync, realpathSync, statSync, existsSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import type { FilePermissions, PermissionsConfig } from '@codekalakaars/vajra-sandbox'
+import { detectLinkedWorktree, LinkedWorktreeError } from '../view/linked-worktree.js'
 import { PolicyFileError, describeValue } from './policy-error.js'
 import { parseNetworkPolicy, type NetworkPolicy } from './network-policy.js'
 import { parseEnvPolicy, type EnvPolicy } from './env-policy.js'
@@ -137,12 +138,34 @@ export function loadProjectPolicy(projectDir: string, changes: PolicyChanges = {
   if (git === 'commit') {
     const gitPath = join(projectReal, '.git')
     let info
-    try { info = statSync(gitPath) } catch { throw new PolicyFileError(`${POLICY_FILE}: git commit mode needs the project's .git to be a real directory`) }
-    if (!info.isDirectory() || realpathSync(gitPath) !== gitPath) {
-      throw new PolicyFileError(`${POLICY_FILE}: git commit mode does not support .git as a symlink or pointer file (linked worktree); linked worktrees support only read-only git for now, and the git directory for commit mode must be inside the project`)
+    try { info = lstatSync(gitPath) } catch { throw new PolicyFileError(`${POLICY_FILE}: git commit mode needs the project's .git to be a real directory`) }
+    if (info.isSymbolicLink()) {
+      throw new PolicyFileError(`${POLICY_FILE}: git commit mode does not support .git as a symlink; the git directory for commit mode must be a real directory inside the project or a validated linked worktree pointer file`)
     }
-    kernel.files['.git/'] = { read: true, write: true, edit: true, delete: true }
-    lines.push('.git/: read and write (commit mode; protected settings stay read-only)')
+    if (info.isDirectory()) {
+      if (realpathSync(gitPath) !== gitPath) {
+        throw new PolicyFileError(`${POLICY_FILE}: git commit mode does not support .git as a symlink; the git directory for commit mode must be a real directory inside the project or a validated linked worktree pointer file`)
+      }
+      kernel.files['.git/'] = { read: true, write: true, edit: true, delete: true }
+      lines.push('.git/: read and write (commit mode; protected settings stay read-only)')
+    } else if (info.isFile()) {
+      // A linked worktree: the pointer file itself stays read-only and no `.git/` kernel rule is
+      // added. The writable pieces (this worktree's admin directory and the named common-dir
+      // pieces) are granted by the guard policy instead, exactly as its read-only pieces are.
+      // detectLinkedWorktree is the one validation, so a malicious pointer refuses here with
+      // the same message the read-only path gives, before anything is granted.
+      try {
+        detectLinkedWorktree(projectReal)
+      } catch (error) {
+        if (error instanceof LinkedWorktreeError) {
+          throw new PolicyFileError(`${POLICY_FILE}: git commit mode needs a validated linked worktree when .git is a pointer file: ${error.message}`)
+        }
+        throw error
+      }
+      lines.push('linked worktree git: read and write on this worktree\'s admin directory and the common objects/refs/logs pieces (commit mode; config, hooks and pointers stay read-only)')
+    } else {
+      throw new PolicyFileError(`${POLICY_FILE}: git commit mode needs the project's .git to be a real directory or a validated linked worktree pointer file`)
+    }
   }
   const json = policyJson(top, paths, git)
   return { git, config, create, kernel, lines, fromFile, json, changed, network, env }

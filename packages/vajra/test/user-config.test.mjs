@@ -482,7 +482,9 @@ test('user git commit opt-in applies only where the project file is silent, and 
   result = fx.run(['run', '--headless', '--agent', 'claude', '--', 'sh', '-c', 'touch .git/session-marker && echo commit-wrote || echo commit-refused'])
   assert.match(result.stdout, /commit-refused/)
 
-  // A linked worktree (pointer .git) refuses commit mode exactly as a project file setting it would.
+  // A pointer .git that is not a validated linked worktree of this project refuses commit
+  // mode exactly as a project file setting it would. (A validated linked worktree is allowed:
+  // see linked-worktree.test.mjs.)
   rmSync(join(fx.project, '.git'), { recursive: true, force: true })
   writeFileSync(join(fx.project, '.git'), `gitdir: ${join(fx.root, 'elsewhere-git')}\n`)
   fx.writeProject({ version: 1 })

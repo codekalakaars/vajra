@@ -19,6 +19,27 @@ export class LinkedWorktreeError extends Error {}
  * Exposure, plainly: the common `config` is read by git, so it is bound read-only, and with it any
  * credential embedded in a remote URL (`https://user:token@host/...`). The main repository's working
  * tree is never bound, only its git directory pieces above.
+ *
+ * Commit mode (`"git": "commit"`, opt-in) widens exactly the pieces a commit in this worktree
+ * writes, measured with strace on a normal linked-worktree commit/add/branch/checkout/tag/stash/
+ * merge/rebase: this worktree's whole admin directory (index, HEAD, ORIG_HEAD, logs/HEAD and the
+ * merge/rebase state), the common `objects` (new objects), the common `refs` (branch, tag and
+ * stash refs, with their locks beside them) and the common `logs/refs` reflogs. Nothing else of
+ * the common directory becomes writable: `config`, `HEAD`, `packed-refs`, `info/` and `shallow`
+ * stay read-only or absent, `hooks/` and `modules/` stay out of the view entirely, and the
+ * admin directory's `config.worktree`, `commondir`, `gitdir` and `hooks` are pinned read-only
+ * over the writable admin bind. `writableBinds`/`writableGrants`/`protectedBinds` name that
+ * commit-mode shape; read-only mode never uses them, so its mounts and grants are unchanged.
+ *
+ * Why the whole common `refs`, not only this worktree's branch: git creates NEW ref files whose
+ * names the agent chooses (`checkout -b`, `tag`, stash's `refs/stash`), beside lock files, at any
+ * slash depth, and a commit to a branch whose ref is packed creates a loose file in that same
+ * directory. Pinning one branch's file would break those ordinary commands, and once `refs/heads`
+ * is writable for new branches every branch in it is movable anyway. So the honest exposure of
+ * this opt-in is: the agent can move ANY branch (and tag) of the main repository, not only its
+ * worktree's, and can add objects; it cannot run hooks, change config, or reach another
+ * worktree's index. Read-only `packed-refs` then fails only the operations that must rewrite it:
+ * deleting a branch or tag that git must also remove from `packed-refs`, `pack-refs` and `gc`.
  */
 export interface LinkedWorktree {
   /** The real path of the per-worktree admin directory, `<common>/worktrees/<id>`. */
@@ -31,6 +52,21 @@ export interface LinkedWorktree {
   binds: string[]
   /** Every path Landlock grants read-only: the skeleton directories and the binds, nothing else. */
   grants: string[]
+  /**
+   * Commit mode only: the host paths bound read-write — this worktree's admin directory, the
+   * common `objects`, `refs` and `logs/refs`. Read-only mode ignores this list entirely.
+   */
+  writableBinds: string[]
+  /** Commit mode only: the writableBinds handed to Landlock as write grants, nothing else. */
+  writableGrants: string[]
+  /**
+   * Commit mode only: paths pinned read-only over (or instead of) the writable binds — the
+   * admin directory's `config.worktree`, `commondir`, `gitdir` and `hooks`, the common
+   * `config`, `HEAD`, `info`, `packed-refs` and `shallow` when present, the common `logs/HEAD`,
+   * and `objects/info/alternates` (plus its http variant). Some already appear in `binds`;
+   * the plan layers them after the writable binds so the read-only pin wins.
+   */
+  protectedBinds: string[]
 }
 
 /** Hidden home directories a git directory must never be found in, named one by one. */
@@ -168,5 +204,32 @@ export function detectLinkedWorktree(project: string, home?: string): LinkedWork
   }
   binds.push(gitdir)
 
-  return { gitdir, commonDir, skeletonDirs, binds, grants: [...skeletonDirs, ...binds] }
+  // The commit-mode shape, computed here so the view, Landlock and the audit all read one list.
+  // `logs/refs` is the reflog tree git appends to for refs/stash and every branch and tag update
+  // (the common `logs/HEAD` belongs to the main worktree and stays read-only); `logs/refs` may
+  // not exist yet in a repository whose reflogs were never written, and the plan creates it.
+  const writableBinds = [
+    gitdir,
+    join(commonDir, 'objects'),
+    join(commonDir, 'refs'),
+    join(commonDir, 'logs', 'refs'),
+  ]
+  const protectedBinds = [
+    join(gitdir, 'config.worktree'),
+    join(gitdir, 'commondir'),
+    join(gitdir, 'gitdir'),
+    join(gitdir, 'hooks'),
+    join(commonDir, 'config'),
+    join(commonDir, 'HEAD'),
+    join(commonDir, 'objects', 'info', 'alternates'),
+    join(commonDir, 'objects', 'info', 'http-alternates'),
+  ]
+  if (binds.includes(infoDir)) protectedBinds.push(infoDir)
+  if (binds.includes(packedRefs)) protectedBinds.push(packedRefs)
+  const shallow = join(commonDir, 'shallow')
+  if (existsSync(shallow)) protectedBinds.push(shallow)
+  const commonLogsHead = join(commonDir, 'logs', 'HEAD')
+  if (existsSync(commonLogsHead)) protectedBinds.push(commonLogsHead)
+
+  return { gitdir, commonDir, skeletonDirs, binds, grants: [...skeletonDirs, ...binds], writableBinds, writableGrants: [...writableBinds], protectedBinds }
 }

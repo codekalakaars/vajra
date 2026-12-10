@@ -42,7 +42,7 @@ Each section (`default`, and one per agent) may contain the same keys a `.vajra.
 - `network` — the `.vajra.json` `network` key: `mode` (`open`/`restricted`), `presets`, `allow`, validated exactly the same way (see [project-policy.md](project-policy.md#the-network-key-enforced-when-restricted)).
 - `env` — the `.vajra.json` `env` key: `mode` (`passthrough`/`filtered`), `allow`, `deny`, validated exactly the same way.
 - `grants` — `{ "read": [absolute paths], "write": [absolute paths] }`: extra paths **outside the project** this agent may use. See [Grants](#grants-outside-the-project) below.
-- `git` — `"commit"` to opt in, or `"read-only"`. The same refusals as a project file setting it: a real `.git` directory inside the project is required, and linked worktrees are refused.
+- `git` — `"commit"` to opt in, or `"read-only"`. The same refusals as a project file setting it: a real `.git` directory inside the project is required, or a validated linked-worktree pointer file (in a linked worktree the agent can then move any branch of the main repository; see [git-access.md](git-access.md#commit-mode-in-a-linked-worktree)).
 
 `agy` and `antigravity` name the same agent; write one of them, not both — having both sections is refused. `default` applies to every launch; an agent's own section overrides it field by field (`network.presets` and `allow` lists, `env.allow`/`deny` lists and `grants` are unioned across the two).
 
