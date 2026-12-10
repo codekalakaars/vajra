@@ -84,6 +84,15 @@ Two things these runs do **not** show. First, the "Ubuntu 22.04" runner runs a 6
 
 The continuous-integration workflow in `.github/workflows/ci.yml` runs the suite on Ubuntu 24.04 and on a matrix of other runners that are allowed to fail while their results are being collected. It fails when Vajra cannot confine on the runner, and when a Vajra test is skipped for any reason other than an optional tool being absent, so a green run means the sandbox was exercised. The seccomp raw-syscall tests run on both x86-64 and arm64 runners; they skip only when perl is not installed or the machine cannot confine.
 
+### Nightly end-to-end tests
+
+`.github/workflows/e2e.yml` runs nightly (and on manual dispatch, with `contents: read` and no secrets) on `ubuntu-24.04` and `ubuntu-22.04` runners, with the same bubblewrap, AppArmor, Rust, Node and `pnpm build:all` setup as CI. It turns on `VAJRA_E2E_NETWORK=1`, the one opt-in gate that needs only the public internet, and so covers what the CI `check` job skips:
+
+- `packages/vajra/test/stack-workflows.test.mjs`: a real `npm install`, `pip install`, `go mod download` and `cargo fetch` of one tiny pinned dependency each, through the default restricted network with no `.vajra.json`.
+- `packages/vajra/test/registry-presets.e2e.test.mjs`: one tiny pinned real install per registry preset through `vajra run` with only that preset's hosts allowed, plus a refused request to example.com. A case whose tool is not on the runner (for example Dart, Elixir or Haskell) skips and is listed as skipped in the run summary; Maven, Gradle, Deno and Composer are downloaded best-effort, as in CI.
+
+It cannot cover the other opt-in gate, `VAJRA_E2E_T3=1` in `packages/vajra/test/t3-e2e.test.mjs`: that starts a real T3 Code server and makes real model calls through a signed-in Claude and OpenCode, so it needs a T3 install, signed-in agents and credentials a hosted runner does not and must not have. Anything needing a signed-in agent (Claude, Codex, OpenCode) or a secret stays a local, manual check. On failure the workflow uploads the test log and the per-preset results as a build artifact.
+
 ## Simulating an older kernel
 
 The environment variable `VAJRA_TEST_LANDLOCK_ABI=<n>` makes Vajra behave as if the kernel had Landlock ABI `n`, to try the refusal and opt-in paths on a capable machine. It can only lower the ABI: a value at or above the real one is ignored, so it cannot make a sandbox look stronger. It changes what Vajra decides, not what the kernel enforces. It is for tests and documentation, not for production use.
