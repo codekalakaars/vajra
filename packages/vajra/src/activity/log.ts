@@ -76,6 +76,16 @@ export class ActivityLog {
     return this.meta.sources
   }
 
+  // The session-end summary reuses the meta the log was started with, instead
+  // of re-reading meta.json from disk after the log has been closed.
+  get agent(): string | null {
+    return this.meta.agent
+  }
+
+  get network(): SessionMeta['network'] {
+    return this.meta.network
+  }
+
   /** Record one event. Never throws: observing a session must not be able to stop it. */
   append(event: NewActivityEvent): void {
     if (this.fd === null) return

@@ -1,7 +1,8 @@
 import { join } from 'node:path'
 import { ActivityLog } from './log.js'
 import { diffSnapshots, loadBaseline, saveBaseline, snapshotTree, type SnapshotResult } from './changes.js'
-import type { NetEvent, SessionMeta } from './events.js'
+import type { ActivityEvent, NetEvent, SessionMeta } from './events.js'
+import { summarize, type Summary } from './summary.js'
 
 /**
  * The one recording of this Vajra process. A session is the whole run, across restarts for new rules:
@@ -63,17 +64,40 @@ export function changesSince(base: SnapshotResult, project: string): { op: 'crea
   return diffSnapshots(base.files, snapshotTree(project).files)
 }
 
+/** What finishing already computed, handed to the session-end summary so it does not walk the project or re-read the log. */
+export interface FinishedActivity {
+  summary: Summary
+  agent: string | null
+  network: SessionMeta['network']
+}
+
 /** End the recording: write the project changes and the network tallies, then close the log. */
-export function finishActivity(exitCode: number | null): void {
-  if (current === null || finished) return
+export function finishActivity(exitCode: number | null): FinishedActivity | null {
+  if (current === null || finished) return null
   finished = true
+  // Capture the meta before end() and nulling: the summary needs the agent and
+  // network mode suggest() was given by `vajra activity`, and re-reading the
+  // finished meta.json just to get them would be a second source of truth.
+  const agent = current.agent
+  const network = current.network
   for (const { event, count } of netCounts.values()) if (count > 1) current.append({ ...event, count, tally: true })
+  let changes: { op: 'created' | 'modified' | 'deleted'; path: string }[] = []
   if (baseline !== null && projectRoot !== null) {
-    for (const change of changesSince(baseline, projectRoot)) current.append({ kind: 'change', op: change.op, path: change.path })
+    // This is the one project walk of the session end. Keep its result: the
+    // summary below is built from it rather than walking the tree again.
+    changes = changesSince(baseline, projectRoot)
+    for (const change of changes) current.append({ kind: 'change', op: change.op, path: change.path })
     if (baseline.truncated) current.note('the before/after comparison was partial: the project is large')
   }
   current.end(exitCode)
   current = null
+  // Rebuild only the events this process already holds in memory (the network
+  // tallies and the changes just computed) and run them through the same
+  // summarize() `vajra activity show` uses, so the two cannot drift apart.
+  const events: ActivityEvent[] = []
+  for (const { event, count } of netCounts.values()) events.push(count > 1 ? { ...event, t: 0, count, tally: true } : { ...event, t: 0 })
+  for (const change of changes) events.push({ kind: 'change', t: 0, op: change.op, path: change.path })
+  return { summary: summarize(events), agent, network }
 }
 
 export { loadBaseline }

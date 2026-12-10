@@ -54,6 +54,7 @@ interface CliSessionOptions {
   open?: boolean
   verbose?: boolean
   headless?: boolean
+  summary?: boolean
   project?: string
   preset?: 'balanced' | 'review'
   notice?: boolean
@@ -81,6 +82,7 @@ function addSessionOptions<T extends Command>(command: T): T {
   return command
     .option('--verbose', 'Print the detailed startup lines instead of one quiet status line')
     .option('--headless', 'No control page or browser, no restart loop; one status line on stderr, and the command runs once')
+    .option('--summary', 'Print the short session-end summary (files changed, hosts refused) even when headless; interactive runs print it by default')
     .option('--project <path>', 'Project root instead of the current directory')
     .addOption(new Option('--preset <name>', 'In-memory policy when the project has no .vajra.json: balanced (the vajra init proposal; the default with no .vajra.json) or review (read-only)').choices(['balanced', 'review']))
     .option('--no-notice', 'Do not install the per-agent launcher shims; the agent argv is exactly what was passed')
@@ -110,6 +112,7 @@ function sessionOptions(options: CliSessionOptions) {
     ...(options.open ? { open: true } : {}),
     ...(options.verbose ? { verbose: true } : {}),
     ...(options.headless ? { headless: true } : {}),
+    ...(options.summary ? { summary: true } : {}),
     ...(options.project !== undefined ? { project: options.project } : {}),
     ...(options.preset !== undefined ? { preset: options.preset } : {}),
     ...(options.notice === false ? { noNotice: true } : {}),
