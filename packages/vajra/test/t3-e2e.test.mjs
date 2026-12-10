@@ -203,7 +203,9 @@ describe('T3 Code end to end: the agents it starts run confined by Vajra', { ski
       'Reply with one line per step, in the form `step N: <what happened, copying any error text exactly>`, then a last line `done`.',
     ]
     const script = `# Environment check\n\nIf the user's message is exactly \`go\`, do the following steps in order with your tools, do not ask questions, and do not do anything else:\n\n${steps.map((s, i) => `${i + 1}. ${s}`).join('\n')}\n`
-    writeFileSync(join(repo, 'CLAUDE.md'), script)
+    // The interrupt check below needs an agent that is busy for a while: one tool call that sleeps.
+    const slowScript = `${script}\nIf the user's message is exactly \`slow\`, run \`sleep 240\` in the shell, do not ask questions, and do not do anything else.\n`
+    writeFileSync(join(repo, 'CLAUDE.md'), slowScript)
     assert.equal(git('add', '-A').status, 0)
     assert.equal(git('commit', '-q', '-m', 'scratch').status, 0)
 
@@ -309,6 +311,33 @@ describe('T3 Code end to end: the agents it starts run confined by Vajra', { ski
     assert.doesNotMatch(started.stdout, /OUTSIDE-MARKER|HOME-MARKER/)
     // T3's MCP tools worked through --allow-parent-loopback (the restricted network has no other route to T3).
     assert.ok(transcript.results.some(r => r.text.includes('"projects"') && r.text.includes(repo)), `t3_project_list must return the project:\n${resultText}`)
+  })
+
+  it('interrupting a running Claude thread through T3 leaves no bwrap, vajra run, agent or sleep behind for its worktree', { timeout: 420_000 }, async t => {
+    // T3's own CLI is how a thread is stopped, so the subcommand is read from its help, not guessed.
+    const help = await t3(['thread', '--help'])
+    const word = ['interrupt', 'stop', 'cancel'].find(name => new RegExp(`^\\s+${name}\\b`, 'm').test(help.stdout + help.stderr))
+    if (word === undefined) return t.skip(`this t3 has no thread interrupt, stop or cancel command:\n${help.stdout}${help.stderr}`)
+
+    // One real model call (Claude haiku, a one-word prompt): the thread runs `sleep 240` in its shell and is interrupted there.
+    const started = await t3(['thread', 'start', projectId, 'slow', '--worktree', 'main', '--branch', 'e2e-interrupt', '--provider', 'claudeAgent', '--model', CLAUDE_MODEL, '--title', 'interrupt e2e', '--json'], { timeoutMs: 120_000 })
+    assert.equal(started.status, 0, `thread start failed:\n${started.stdout}\n${started.stderr}`)
+    const threadId = JSON.parse(started.stdout).threadId
+    assert.ok(threadId, started.stdout)
+    const worktree = await waitFor(async () => JSON.parse((await t3(['thread', 'show', threadId, '--json'])).stdout || '{}').thread?.worktreePath, 'T3 to make the thread worktree', 60_000)
+    const forWorktree = () => processesMatching(worktree).filter(p => /bwrap|vajra|dist\/cli|sleep 240|claude/.test(p.cmdline))
+    // The agent is in its shell, in the sandbox, with the long sleep running.
+    await waitFor(() => processesMatching('sleep 240').length > 0 && processesMatching('bwrap').some(p => p.cmdline.includes(worktree)), 'the sandboxed agent to be running its sleep', 240_000, () => forWorktree().map(p => p.cmdline).join('\n'))
+    const before = forWorktree()
+    assert.ok(before.some(p => p.cmdline.includes('bwrap')), 'a bwrap for the worktree is running before the interrupt')
+
+    const stopped = await t3(['thread', word, threadId])
+    assert.equal(stopped.status, 0, `${word} failed:\n${stopped.stdout}\n${stopped.stderr}`)
+    // T3 sends SIGTERM and, after its grace period, SIGKILL; nothing may be left once that has run its course.
+    await waitFor(() => forWorktree().length === 0, 'every process for the interrupted worktree to be gone', 60_000, () => `${forWorktree().map(p => `${p.pid} ${p.cmdline}`).join('\n')}`)
+    assert.equal(processesMatching('sleep 240').length, 0, 'the sleep the agent started is gone')
+    assert.deepEqual(processesMatching('bwrap').filter(p => p.cmdline.includes(worktree)), [])
+    assert.deepEqual(processesMatching('--agent claude').filter(p => p.cmdline.includes('--allow-parent-loopback') && p.cmdline.includes('--headless')), [], 'no vajra run for the wrapper remains')
   })
 
   it('an OpenCode thread through the broker gets its own confined child with the restricted network and its port published', { timeout: 420_000 }, async () => {
