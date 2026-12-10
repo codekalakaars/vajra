@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -44,7 +44,7 @@ ${extra}
   chmodSync(file, 0o755)
 }
 
-function makeFixture(t, { policy = { version: 1, paths: { 'out/': { write: true } } }, agents = AGENTS } = {}) {
+function makeFixture(t, { policy = { version: 1, paths: { 'out/': { write: true } } }, agents = AGENTS, state = true } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-run-')))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const project = join(root, 'project')
@@ -57,6 +57,7 @@ function makeFixture(t, { policy = { version: 1, paths: { 'out/': { write: true 
   mkdirSync(temp)
   for (const name of AGENTS) {
     const dir = join(home, OWN_DIR[name])
+    if (!state) continue
     mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, 'marker'), `${name}-marker\n`)
   }
@@ -83,7 +84,7 @@ function makeFixture(t, { policy = { version: 1, paths: { 'out/': { write: true 
   }
   const run = (args, options = {}) => spawnSync('node', [cli, ...args], {
     cwd: project,
-    env,
+    env: { ...env, ...(options.env ?? {}) },
     encoding: 'utf-8',
     ...(options.input === undefined ? {} : { input: options.input }),
     timeout: 60_000,
@@ -94,6 +95,22 @@ function makeFixture(t, { policy = { version: 1, paths: { 'out/': { write: true 
 function assertNoAgentState(output) {
   for (const name of AGENTS) assert.match(output, new RegExp(`ENOENT ${name}`), `${name}'s state must not exist:\n${output}`)
   assert.doesNotMatch(output, /PRESENT (claude|opencode|codex|pi)/)
+}
+
+/** The profile's own state directories, relative to HOME: exactly what a direct run may create. */
+const STATE_DIRS = {
+  claude: ['.claude', '.cache/claude-cli-nodejs'],
+  opencode: ['.local/share/opencode', '.local/state/opencode', '.cache/opencode'],
+  codex: ['.codex'],
+  pi: ['.pi/agent'],
+}
+
+/** No agent state directory (and no `.claude.json`) was made. The project cache below `.cache` is separate. */
+function assertNoCreatedState(home) {
+  for (const [name, paths] of Object.entries(STATE_DIRS)) {
+    for (const rel of paths) assert.equal(existsSync(join(home, rel)), false, `${name}: ${rel} must not be created`)
+  }
+  assert.equal(existsSync(join(home, '.claude.json')), false, '.claude.json is a file and must not be made')
 }
 
 /** A CLI run that starts one command and keeps it alive, on pipes only (no TTY). */
@@ -191,6 +208,114 @@ test('--agent none and an unknown command see none of the four agents', { skip }
   assert.equal(unknown.status, 0, unknown.stderr)
   assertNoAgentState(unknown.stdout)
   assert.match(unknown.stderr, /agent state granted: none/)
+})
+
+test('a direct agent run creates its missing state directories with 0700 and the agent can write there', { skip }, t => {
+  for (const name of AGENTS) {
+    const fx = makeFixture(t, { state: false })
+    const result = fx.run(['--no-browser', name])
+    assert.equal(result.status, 0, `${name}\n${result.stderr}`)
+    assert.match(result.stdout, /own-wrote/, `${name} could not write its state:\n${result.stdout}`)
+    for (const rel of STATE_DIRS[name]) {
+      const dir = join(fx.home, rel)
+      assert.ok(existsSync(dir), `${name}: ${rel} was created:\n${result.stderr}`)
+      const info = statSync(dir)
+      assert.ok(info.isDirectory(), `${name}: ${rel} is a directory`)
+      assert.equal(info.mode & 0o777, 0o700, `${name}: ${rel} is created with mode 0700`)
+    }
+    assert.equal(existsSync(join(fx.home, '.claude.json')), false, '.claude.json is a file and must not be made')
+    const listed = STATE_DIRS[name].map(rel => `~/${rel}`).join(', ')
+    const expected = `vajra: created ${name} state ${STATE_DIRS[name].length === 1 ? 'directory' : 'directories'} ${listed}`
+    assert.ok(result.stderr.includes(expected), `expected ${JSON.stringify(expected)} in:\n${result.stderr}`)
+  }
+})
+
+test('vajra run --agent creates the named agent state, and an inferred known command does too', { skip }, t => {
+  const named = makeFixture(t, { state: false })
+  const byFlag = named.run(['run', '--no-browser', '--agent', 'codex', '--', 'codex'])
+  assert.equal(byFlag.status, 0, byFlag.stderr)
+  assert.equal(statSync(join(named.home, '.codex')).mode & 0o777, 0o700)
+  assert.match(byFlag.stderr, /vajra: created codex state directory ~\/\.codex/)
+
+  const inferred = makeFixture(t, { state: false })
+  const byName = inferred.run(['run', '--no-browser', '--', 'pi'])
+  assert.equal(byName.status, 0, byName.stderr)
+  assert.equal(statSync(join(inferred.home, '.pi', 'agent')).mode & 0o777, 0o700)
+  assert.match(byName.stderr, /vajra: created pi state directory ~\/\.pi\/agent/)
+})
+
+test('a symlinked state parent is refused, with nothing created', { skip }, t => {
+  const fx = makeFixture(t, { state: false })
+  const outside = join(fx.root, 'outside')
+  mkdirSync(outside)
+  symlinkSync(outside, join(fx.home, '.local'))
+  const result = fx.run(['--no-browser', 'opencode'])
+  assert.equal(result.status, 125, result.stderr)
+  assert.match(result.stderr, /symbolic link/)
+  assert.match(result.stderr, /\.local/)
+  assert.equal(readdirSync(outside).length, 0, 'nothing is written through the link')
+  assert.equal(existsSync(join(fx.home, '.cache')), false, 'a refused run creates nothing, not even the other targets')
+})
+
+test('a state directory override outside HOME is refused, with nothing created', { skip }, t => {
+  const fx = makeFixture(t, { state: false })
+  const outside = join(fx.root, 'xdg-data')
+  const result = fx.run(['--no-browser', 'opencode'], { env: { XDG_DATA_HOME: outside } })
+  assert.equal(result.status, 125, result.stderr)
+  assert.match(result.stderr, /outside HOME/)
+  assert.match(result.stderr, /xdg-data/)
+  assert.equal(existsSync(join(outside, 'opencode')), false)
+  assert.equal(existsSync(join(fx.home, '.local')), false, 'the other opencode targets are not made either')
+  assert.equal(existsSync(join(fx.home, '.cache')), false)
+})
+
+test('--agent none, an unknown command and the plain shell create no agent state', { skip }, t => {
+  const fx = makeFixture(t, { state: false })
+  const none = fx.run(['run', '--no-browser', '--agent', 'none', '--', 'sh', '-c', 'true'])
+  assert.equal(none.status, 0, none.stderr)
+  assertNoCreatedState(fx.home)
+  assert.doesNotMatch(none.stderr, /vajra: created/)
+
+  writeFileSync(join(fx.bin, 'mytool'), '#!/bin/sh\ntrue\n')
+  chmodSync(join(fx.bin, 'mytool'), 0o755)
+  const unknown = fx.run(['run', '--no-browser', '--', 'mytool'])
+  assert.equal(unknown.status, 0, unknown.stderr)
+  assertNoCreatedState(fx.home)
+  assert.doesNotMatch(unknown.stderr, /vajra: created/)
+
+  const plain = fx.run(['--no-browser'], { input: 'exit\n' })
+  assert.equal(plain.status, 0, plain.stderr)
+  assertNoCreatedState(fx.home)
+  assert.doesNotMatch(plain.stderr, /vajra: created/)
+})
+
+test('creating state is idempotent on a second run', { skip }, t => {
+  const fx = makeFixture(t, { state: false })
+  const first = fx.run(['--no-browser', 'codex'])
+  assert.equal(first.status, 0, first.stderr)
+  assert.match(first.stderr, /vajra: created codex state directory ~\/\.codex/)
+  const before = statSync(join(fx.home, '.codex')).mode & 0o777
+
+  const second = fx.run(['--no-browser', 'codex'])
+  assert.equal(second.status, 0, second.stderr)
+  assert.doesNotMatch(second.stderr, /vajra: created/, 'nothing is made the second time')
+  assert.equal(statSync(join(fx.home, '.codex')).mode & 0o777, before)
+  assert.match(second.stdout, /own-wrote/, 'the agent still writes its state on the second run')
+})
+
+test('an existing state directory keeps its permissions and only the missing one is made', { skip }, t => {
+  const fx = makeFixture(t, { state: false })
+  const claude = join(fx.home, '.claude')
+  mkdirSync(claude)
+  chmodSync(claude, 0o755)
+  const result = fx.run(['--no-browser', 'claude'])
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(statSync(claude).mode & 0o777, 0o755, 'the existing directory is not chmodded')
+  const cache = join(fx.home, '.cache', 'claude-cli-nodejs')
+  assert.equal(statSync(cache).mode & 0o777, 0o700, 'the missing directory is made 0700')
+  assert.ok(result.stderr.includes('vajra: created claude state directory ~/.cache/claude-cli-nodejs'), result.stderr)
+  assert.equal(result.stderr.includes('vajra: created claude state directory ~/.claude'), false, 'an existing directory is not reported as created')
+  assert.equal(existsSync(join(fx.home, '.claude.json')), false)
 })
 
 test('a known agent is inferred from the command basename', { skip }, t => {

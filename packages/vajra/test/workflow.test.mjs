@@ -523,13 +523,42 @@ test('npm run build works when its script writes dist/', { skip }, t => {
   assert.equal(readFileSync(join(root, 'dist', 'out.txt'), 'utf-8'), 'built\n')
 })
 
-// Output folders such as `out/` or `coverage/` are made at the project root. Today the root is
-// read-only, so it is a todo until the root can get a create rule in this policy.
-test('a new folder at the project root should work', { skip, todo: 'the project root is read-only, so a build cannot make an output folder there without a create rule' }, t => {
+// Output folders such as `out/` or `coverage/` are made at the project root. The root is
+// read-only by default, so a build may only make one where the policy says so.
+test('the project root stays read-only without a create rule', { skip }, t => {
   const root = project(t)
-  const result = runInView(root, 'mkdir out', bwrap)
+  writeFileSync(join(root, 'existing.txt'), 'existing\n')
+  const policy = readFileSync(join(root, '.vajra.json'), 'utf-8')
+  const result = runInView(root, '! mkdir out && ! touch newfile && ! echo made > redirected.txt && ! echo changed > existing.txt && ! echo tampered > .vajra.json', bwrap)
   assert.equal(result.status, 0, result.stderr)
-  assert.equal(existsSync(join(root, 'out')), true)
+  assert.equal(existsSync(join(root, 'out')), false)
+  assert.equal(existsSync(join(root, 'newfile')), false)
+  assert.equal(existsSync(join(root, 'redirected.txt')), false)
+  assert.equal(readFileSync(join(root, 'existing.txt'), 'utf-8'), 'existing\n')
+  assert.equal(readFileSync(join(root, '.vajra.json'), 'utf-8'), policy, 'the policy file stays read-only')
+})
+
+test('a root create rule allows new names, keeps existing ones read-only, and the created folder is read-only on the next launch', { skip }, t => {
+  const root = project(t)
+  writeFileSync(join(root, 'existing.txt'), 'existing\n')
+  writeFileSync(join(root, '.vajra.json'), JSON.stringify({ version: 1, default: { read: true, create: true }, paths: { 'src/': { write: true }, 'dist/': { write: true } } }))
+  const policy = readFileSync(join(root, '.vajra.json'), 'utf-8')
+
+  const first = runInView(root, 'mkdir out && touch newfile && echo first > newfile && ! echo changed > existing.txt && ! rm existing.txt && ! echo tampered > .vajra.json && ! mkdir .git/hacked', bwrap)
+  assert.equal(first.status, 0, first.stderr)
+  assert.equal(existsSync(join(root, 'out')), true, 'a new folder is made at the root')
+  assert.equal(readFileSync(join(root, 'newfile'), 'utf-8'), 'first\n', 'a file made in this session can be rewritten')
+  assert.equal(readFileSync(join(root, 'existing.txt'), 'utf-8'), 'existing\n', 'an existing root file is pinned read-only')
+  assert.equal(readFileSync(join(root, '.vajra.json'), 'utf-8'), policy, 'the policy file stays read-only')
+  assert.equal(existsSync(join(root, '.git', 'hacked')), false, '.git stays untouched')
+  git(root, 'status', '--short') // the repository is still usable
+
+  // The next launch pins names that exist at startup, so what the first run made is now
+  // read-only: create only ever covers names that are new during the session.
+  const second = runInView(root, '! touch out/second && ! echo changed > out/second && ! echo changed > newfile && ! rm newfile && ! rmdir out', bwrap)
+  assert.equal(second.status, 0, second.stderr)
+  assert.equal(existsSync(join(root, 'out', 'second')), false, 'the created folder is read-only after a restart')
+  assert.equal(readFileSync(join(root, 'newfile'), 'utf-8'), 'first\n', 'the created file is read-only after a restart')
 })
 
 // A nested repository lives under writable src/. Its Git control paths must stay read-only.

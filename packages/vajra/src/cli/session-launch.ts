@@ -4,6 +4,8 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildShellGuardPolicy, existingShellGrantPaths } from '../guard/shell-policy.js'
 import { loadProjectPolicy } from '../guard/project-policy.js'
+import { resolveAgents } from '../guard/agents.js'
+import { createAgentState } from '../session/agent-state.js'
 import { ensureProjectCache, projectCacheDir } from '../session/caches.js'
 import { auditGitStateAgainstPrevious, formatGitAudit, readGitAuditSnapshot, snapshotGitState, writeGitAuditSnapshot, type GitAuditSnapshot } from '../session/git-audit.js'
 import { SHIM_DIR, writeNotice } from '../session/notice.js'
@@ -58,7 +60,6 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   if (!restricted && options.network !== undefined) {
     throw new Error('vajra: an egress session was given for a project whose network mode is open; refusing to mix the two')
   }
-  const view = planView(projectRoot, policy.config, policy.create, undefined, policy.git)
 
   // Resolve HOME once. The view stages a real directory at this path; a symlinked HOME would
   // otherwise make the staged tree and the canonical grants disagree about what path is home.
@@ -66,6 +67,18 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   let home = rawHome
   try { home = realpathSync(rawHome) } catch { /* HOME does not exist yet; the stage still mounts */ }
   if (home === '/') throw new Error('vajra: HOME is the filesystem root; refusing to build a private home directory')
+  // PATH keeps the spellings the person has, so a symlinked tool directory under HOME is recreated
+  // as a symlink in the view (grants themselves are canonical real paths).
+  const shellEnv = { ...process.env, HOME: home, VAJRA: '1', VAJRA_NOTICE_FILE: `${SHIM_DIR}/notice.md`, PATH: `${SHIM_DIR}:${process.env.PATH ?? ''}` }
+  const direct = options.command !== undefined && options.command.length > 0
+  // A direct command names its one agent before the view is built, so its missing state
+  // directories can be made here, in the outer process. A shell grants every agent at once
+  // and cannot know which one starts, so it must not make state for one nobody chose.
+  const chosen = direct ? resolveAgents(options.command ?? [], options.agent, false) : []
+  const madeState = createAgentState(chosen, shellEnv)
+
+  const view = planView(projectRoot, policy.config, policy.create, undefined, policy.git)
+
   // The home directory is denied to the shell, so each project gets its own tool caches below it.
   // This directory is made on the host, then mounted and granted on its own; never a shared parent.
   const cacheDir = projectCacheDir(projectRoot, home)
@@ -82,9 +95,6 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   const tmpSource = mkdtempSync(join(cacheDir, 'view-tmp-'))
   chmodSync(tmpSource, 0o700)
   const tmpDir = `/tmp/${tmpSource.split('/').at(-1)}`
-  // PATH keeps the spellings the person has, so a symlinked tool directory under HOME is recreated
-  // as a symlink in the view (grants themselves are canonical real paths).
-  const shellEnv = { ...process.env, HOME: home, VAJRA: '1', VAJRA_NOTICE_FILE: `${SHIM_DIR}/notice.md`, PATH: `${SHIM_DIR}:${process.env.PATH ?? ''}` }
   const runtimeDir = realpathSync(join(dirname(fileURLToPath(import.meta.url)), '..'))
   const vajraPackage = dirname(runtimeDir)
   const sandboxPackage = realpathSync(join(runtimeDir, '../../sandbox'))
@@ -94,13 +104,14 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   // workspace links, so it is granted too: the view must not contain a path Landlock was not given.
   // The Node install is here too, in case it was started by a path that is not on PATH.
   const runtimePackages = [runtimeDir, join(vajraPackage, 'package.json'), sandboxPackage, nativePackage, join(vajraPackage, 'node_modules'), join(sandboxPackage, 'node_modules'), dirname(nodeBinary)]
-  const direct = options.command !== undefined && options.command.length > 0
   const grantPolicy = buildShellGuardPolicy(projectRoot, cacheDir, tmpDir, shellEnv, [SHIM_DIR], runtimePackages, direct ? options.command ?? null : null, options.agent)
   const grants = existingShellGrantPaths(grantPolicy, home, tmpDir)
   const inner = [nodeBinary, join(dirname(fileURLToPath(import.meta.url)), 'shell-inner.js'), projectRoot, JSON.stringify(view.hidden), JSON.stringify(resume ?? []), cacheDir, tmpDir, JSON.stringify(grantPolicy), restricted ? SANDBOX_EGRESS_SOCKET : '', JSON.stringify(restricted ? [...(options.network?.allow ?? [])] : []), JSON.stringify(direct ? options.command : [])]
   // A shell gets every agent's profile, so the directories each keeps its login and history in are writable too.
   // A direct command gets only its own, so the other agents' state is not even in the view.
-  const messages = [direct ? `vajra: run on ${projectRoot}\n` : `vajra: shell on ${projectRoot}\n`]
+  const createdLine = createdStateMessage(madeState.created, home)
+  const messages: string[] = createdLine === null ? [] : [createdLine]
+  messages.push(direct ? `vajra: run on ${projectRoot}\n` : `vajra: shell on ${projectRoot}\n`)
   messages.push(agentStateMessage(grantPolicy.agentState, home, direct))
   if (!direct && grantPolicy.agentState.length > 0) {
     messages.push("vajra: warning: this shell grants every agent's state, so one agent can read another agent's login; start one agent directly with: vajra claude\n")
@@ -184,6 +195,23 @@ function agentStateMessage(state: { name: string; paths: string[] }[], home: str
     ? `${agent.name} (${agent.paths.map(shown).join(', ')})`
     : `${agent.name} (none of its directories exist yet)`)
   return `vajra: agent state granted: ${parts.join(', ')}${direct ? '' : ' (all known agents)'}\n`
+}
+
+/**
+ * The one line naming the state directories a direct run just made. A direct run names one
+ * agent, so this is normally a single clause; the plural form keeps it honest for each path.
+ */
+function createdStateMessage(created: { agent: string; path: string }[], home: string): string | null {
+  if (created.length === 0) return null
+  const shown = (path: string) => (path.startsWith(`${home}/`) ? `~/${path.slice(home.length + 1)}` : path)
+  const byAgent = new Map<string, string[]>()
+  for (const item of created) {
+    const paths = byAgent.get(item.agent) ?? []
+    paths.push(shown(item.path))
+    byAgent.set(item.agent, paths)
+  }
+  const parts = [...byAgent].map(([agent, paths]) => `${agent} state ${paths.length === 1 ? 'directory' : 'directories'} ${paths.join(', ')}`)
+  return `vajra: created ${parts.join('; ')}\n`
 }
 
 /** True for a path strictly below `root`, which is the only part of HOME the view stages. */

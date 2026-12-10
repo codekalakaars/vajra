@@ -204,7 +204,7 @@ Cargo's writable home is the project's `cargo/` cache directory, set with `CARGO
 
 Each agent gets exactly the directories it keeps its login, settings and history in, and nothing beside them (never `~/.local`, `~/.config` or the home directory). The table below lists them.
 
-`vajra claude`, `vajra opencode`, `vajra codex` and `vajra pi` (or `vajra run --agent <name> -- ...`) start that agent directly and grant **only its** state. The other agents' state directories are absent from the view (`ENOENT`), so one agent cannot read another's login.
+`vajra claude`, `vajra opencode`, `vajra codex` and `vajra pi` (or `vajra run --agent <name> -- ...`) start that agent directly and grant **only its** state. The other agents' state directories are absent from the view (`ENOENT`), so one agent cannot read another's login. A first run also makes the chosen agent's missing state directories, so a fresh home works without starting the agent unguarded first.
 
 The plain `vajra` shell is different: it is opened before the agent is chosen, and a process cannot be given more rights later, so the shell grants every agent at once. **This caveat applies only inside that shell: one agent can read another agent's login.** The shell prints that warning and points at the direct form.
 
@@ -221,7 +221,7 @@ Any session is also where a project gets read-only by default: without a `.vajra
 
 This is advice to the agent, not enforcement: the sandbox is what stops it, and an agent that runs `/usr/bin/sudo` by full path gets the kernel's own refusal.
 
-Only directories that already exist are granted, so log in or run the agent once, unguarded, before guarding it. The agent's install directory is granted read and run, so it starts from inside the shell. A program with no profile cannot write its own state: outside the project, only the agent directories above, the private temporary directory and the usual devices such as `/dev/tty` are writable, and there is no option to add another path. If something fails with "Permission denied", that is the sandbox working; the control page can widen the project rules, but a path outside the project cannot be added yet.
+A direct command makes the chosen agent's missing state directories before the shell is built, so a fresh home works without running the agent unguarded first. It creates only directories below the real home, with mode 0700, refuses a symbolic link or a path outside home, and never makes a file such as `~/.claude.json`; it prints one line naming what it made. The plain `vajra` shell cannot know which agent will start, so it still grants only directories that already exist: log in or run the agent once, unguarded, before using the shell for a new agent. The agent's install directory is granted read and run, so it starts from inside the shell. A program with no profile cannot write its own state: outside the project, only the agent directories above, the private temporary directory and the usual devices such as `/dev/tty` are writable, and there is no option to add another path. If something fails with "Permission denied", that is the sandbox working; the control page can widen the project rules, but a path outside the project cannot be added yet.
 
 ## What it does not do
 

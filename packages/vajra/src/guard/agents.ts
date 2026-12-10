@@ -15,6 +15,12 @@ export interface AgentProfile {
   commands: readonly string[]
   /** Where it keeps config, login and history, which it must be able to change. */
   write: (env: AgentEnv) => string[]
+  /**
+   * The entries in `write` that are files, not directories. A direct run makes the missing
+   * state directories so the agent can start on a fresh home; an entry here must be left
+   * alone, because an empty directory in place of the agent's file would break it.
+   */
+  writeFiles?: (env: AgentEnv) => string[]
   /** Where it reads its configuration but has no reason to change it. */
   read: (env: AgentEnv) => string[]
   /** Said in the policy summary, for what a person should know about this profile. */
@@ -45,6 +51,8 @@ export const AGENTS: readonly AgentProfile[] = [
         ? [dir, join(e.home, '.cache', 'claude-cli-nodejs')]
         : [join(e.home, '.claude'), join(e.home, '.claude.json'), join(e.home, '.cache', 'claude-cli-nodejs')]
     },
+    // With CLAUDE_CONFIG_DIR the file lives inside that directory; otherwise it is a file directly in home.
+    writeFiles: e => (e.env.CLAUDE_CONFIG_DIR ? [] : [join(e.home, '.claude.json')]),
     read: () => [],
     note: 'its install directory stays read-only, so it cannot rewrite itself. ~/.claude.json is updated in place, without the lock and temp file Claude would put in your home directory, which stays closed: run one session at a time',
   },
