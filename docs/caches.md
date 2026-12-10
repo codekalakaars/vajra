@@ -34,6 +34,7 @@ from that table.
 | NuGet (packages) | `NUGET_PACKAGES` | `nuget/packages` |
 | NuGet (http cache) | `NUGET_HTTP_CACHE_PATH` | `nuget/http-cache` |
 | .NET CLI | `DOTNET_CLI_HOME` | `dotnet` |
+| .NET runtime (named mutexes) | `XDG_RUNTIME_DIR` | `dotnet/run` |
 | Composer | `COMPOSER_HOME` | `composer` |
 | Composer (cache) | `COMPOSER_CACHE_DIR` | `composer/cache` |
 | Bundler | `BUNDLE_USER_HOME` | `bundle` |

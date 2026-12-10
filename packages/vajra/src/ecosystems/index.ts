@@ -260,6 +260,10 @@ export const ECOSYSTEMS: readonly Ecosystem[] = [
       { variable: 'NUGET_HTTP_CACHE_PATH', folder: 'nuget/http-cache' },
       // https://learn.microsoft.com/en-us/dotnet/core/tools/dotnet-environment-variables#dotnet_cli_home
       { variable: 'DOTNET_CLI_HOME', folder: 'dotnet' },
+      // The .NET runtime keeps named-mutex files in $XDG_RUNTIME_DIR, or in ~/.dotnet when it is unset.
+      // The host's /run/user/<uid> is not in the view and home is read-only, so the CLI fails on both.
+      // A private writable directory in the project cache gives it somewhere to put them.
+      { variable: 'XDG_RUNTIME_DIR', folder: 'dotnet/run' },
     ],
     outputs: ['bin/', 'obj/'],
     toolchainHomes: ['.dotnet'],

@@ -45,7 +45,7 @@ only names a path. `HOME` and `XDG_CACHE_HOME` never move.
 | Java (Maven) | `pom.xml` | `MAVEN_OPTS=-Dmaven.repo.local=<cache>/m2/repository` | `target/`, `build/` | `.sdkman` | `maven` |
 | Java (Gradle) | `build.gradle`, `build.gradle.kts`, `settings.gradle`, `settings.gradle.kts`, `gradle.properties`, `gradlew` | `GRADLE_USER_HOME`→`gradle` | `build/`, `.gradle/`, `target/` | `.sdkman` | `gradle` |
 | C/C++ | `CMakeLists.txt`, `Makefile`, `meson.build`, `configure` | `CCACHE_DIR`→`ccache` (harmless when ccache is absent) | `build/`, `cmake-build-*/`, `out/` | — | — |
-| .NET | `*.csproj`, `*.fsproj`, `*.vbproj`, `*.sln`, `global.json` | `NUGET_PACKAGES`→`nuget/packages`, `NUGET_HTTP_CACHE_PATH`→`nuget/http-cache`, `DOTNET_CLI_HOME`→`dotnet` | `bin/`, `obj/` | `.dotnet` | `nuget` |
+| .NET | `*.csproj`, `*.fsproj`, `*.vbproj`, `*.sln`, `global.json` | `NUGET_PACKAGES`→`nuget/packages`, `NUGET_HTTP_CACHE_PATH`→`nuget/http-cache`, `DOTNET_CLI_HOME`→`dotnet`, `XDG_RUNTIME_DIR`→`dotnet/run` | `bin/`, `obj/` | `.dotnet` | `nuget` |
 | PHP (Composer) | `composer.json` | `COMPOSER_HOME`→`composer`, `COMPOSER_CACHE_DIR`→`composer/cache` | `vendor/` | — | `packagist` |
 | Ruby | `Gemfile`, `*.gemspec`, `Gemfile.lock` | `BUNDLE_USER_HOME`→`bundle`, `GEM_HOME`→`gem`, `BUNDLE_PATH`→`gem` | `vendor/`, `.bundle/` | `.rbenv`, `.rvm` | `rubygems` |
 | Deno | `deno.json`, `deno.jsonc`, `deno.lock` | `DENO_DIR`→`deno` | `vendor/`, `node_modules/` | `.deno` | `jsr` |

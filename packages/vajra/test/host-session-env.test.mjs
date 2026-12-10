@@ -9,7 +9,8 @@ import { pathToFileURL } from 'node:url'
 /**
  * Pointers to the host login session (runtime directory, session bus, ssh agent) name paths the view
  * does not contain. A tool that trusts them fails: the .NET CLI crashes on a missing /run/user/<uid>.
- * The confined command must not see them, so it falls back to its normal default.
+ * The confined command must not see them: the bus and the agent socket are removed, and the runtime
+ * directory is replaced by a private writable directory in the project cache.
  */
 
 const dist = join(import.meta.dirname, '..', 'dist')
@@ -42,5 +43,8 @@ test('the host session pointers do not reach the confined command, other variabl
     timeout: 60_000,
   })
   assert.equal(result.status, 0, result.stderr)
-  assert.equal(result.stdout, 'xdg=[unset] bus=[unset] ssh=[unset] keep=[kept]')
+  // The runtime directory is replaced by a private writable one in the project cache (tools such as the
+  // .NET CLI need somewhere to put their lock files); the bus and the agent socket are simply absent.
+  assert.match(result.stdout, /^xdg=\[[^\]]*\/\.cache\/vajra\/projects\/[^\]]+\/dotnet\/run\] bus=\[unset\] ssh=\[unset\] keep=\[kept\]$/)
+  assert.ok(!result.stdout.includes('424242'), 'the host runtime directory must not reach the command')
 })
