@@ -2,7 +2,8 @@ import { realpathSync } from 'node:fs'
 import { release } from 'node:os'
 import { createInterface } from 'node:readline/promises'
 import { Command } from 'commander'
-import { sandboxCapabilities, type SandboxCapabilities } from '@codekalakaars/vajra-sandbox'
+import { type SandboxCapabilities } from '@codekalakaars/vajra-sandbox'
+import { currentCapabilities, MINIMUM_KERNEL, MINIMUM_LANDLOCK_ABI } from '../guard/enforcement.js'
 import { probeBubblewrap, probeNetworkNamespace, type BubblewrapStatus, type NetworkNamespaceStatus } from '../view/launch.js'
 import { diagnose, guideFixes, readState, runCommand, type MachineState, type Problem } from './doctor-fix.js'
 
@@ -39,10 +40,11 @@ export function describeCapabilities(caps: SandboxCapabilities, kernel: string):
 
 /** What this machine is like right now: Landlock, bubblewrap and the settings that decide whether it can run. */
 function gatherState(): MachineState {
-  const caps = sandboxCapabilities()
+  const caps = currentCapabilities()
   const view = probeBubblewrap()
   return {
     landlockEnforced: caps.filesystem === 'enforced',
+    landlockPartial: caps.filesystem === 'partial',
     landlockDetail: caps.details,
     bwrapPath: view.path === null ? null : realpathSync(view.path),
     bwrapWorks: view.works,
@@ -79,7 +81,12 @@ export function renderChecklist(
   const landlockOk = caps.filesystem === 'enforced'
   const lines = ['Vajra doctor', '']
   lines.push(...row(true, 'Kernel', `${kernel} (${caps.platform})`, undefined, paint))
-  lines.push(...row(landlockOk, 'Landlock', landlockOk ? `enforced${caps.abi === undefined ? '' : ` (ABI ${caps.abi})`}` : 'not enforced', landlockOk ? undefined : caps.details, paint))
+  const landlockText = landlockOk
+    ? `enforced${caps.abi === undefined ? '' : ` (ABI ${caps.abi})`}`
+    : caps.filesystem === 'partial'
+      ? `only partly enforced (ABI ${caps.abi}; Vajra needs ABI ${MINIMUM_LANDLOCK_ABI}, Linux ${MINIMUM_KERNEL} or later)`
+      : 'not enforced'
+  lines.push(...row(landlockOk, 'Landlock', landlockText, landlockOk ? undefined : caps.details, paint))
   if (view.works) lines.push(...row(true, 'Bubblewrap', `works (${view.path})`, undefined, paint))
   else if (view.path === null) lines.push(...row(false, 'Bubblewrap', 'not installed', undefined, paint))
   else lines.push(...row(false, 'Bubblewrap', `installed at ${view.path}, but it cannot build the view`, view.reason ?? undefined, paint))
@@ -129,7 +136,7 @@ export function doctorCommand(): Command {
         const netns: NetworkNamespaceStatus = view.path === null
           ? { works: false, detail: 'cannot create a network namespace: bubblewrap is not installed', reason: null }
           : probeNetworkNamespace(view.path)
-        const checklist = renderChecklist(sandboxCapabilities(), release(), view, diagnose(gatherState()), netns, color)
+        const checklist = renderChecklist(currentCapabilities(), release(), view, diagnose(gatherState()), netns, color)
         for (const line of checklist.lines) console.log(line)
         return checklist
       }

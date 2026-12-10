@@ -1,6 +1,7 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { existsSync, realpathSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
+import { currentCapabilities, judgeEnforcement } from '../guard/enforcement.js'
 import { loadProjectPolicy } from '../guard/project-policy.js'
 import type { NetworkPolicy } from '../guard/network-policy.js'
 import { NetworkSessionManager } from '../network/session.js'
@@ -167,6 +168,12 @@ async function openBrowser(url: string): Promise<boolean> {
  */
 async function runSession(request: SessionRequest, browser: boolean | undefined): Promise<number> {
   const projectRoot = realpathSync(process.cwd())
+
+  // First of all, before a proxy, a cache or a state directory exists: a kernel that enforces Landlock only
+  // partly is a refusal unless the developer opted in by name, and then the weaker sandbox is announced.
+  const enforcement = judgeEnforcement(currentCapabilities(), process.env)
+  if (!enforcement.allowed) throw new Error(enforcement.message)
+  if (enforcement.degraded) process.stderr.write(`vajra: warning: ${enforcement.message}\n`)
 
   // An unavailable view is a refusal, never a quieter shell: a shell that looks confined and is not is worse than none.
   const bubblewrap = probeBubblewrap()

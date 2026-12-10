@@ -2,6 +2,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, st
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { ALLOW_DEGRADED, currentCapabilities, judgeEnforcement } from '../guard/enforcement.js'
 import { buildShellGuardPolicy, existingShellGrantPaths } from '../guard/shell-policy.js'
 import { loadProjectPolicy } from '../guard/project-policy.js'
 import { AGENTS, resolveAgents, relativeOverrideNotes } from '../guard/agents.js'
@@ -78,7 +79,11 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   // handed to the confined process is `shellEnv` below, built once here so a
   // shell, a direct command and the test harness all see the same result.
   const developerEnv = { ...process.env }
-  const vajraOverrides = { HOME: home, VAJRA: '1', VAJRA_NOTICE_FILE: `${SHIM_DIR}/notice.md`, PATH: `${SHIM_DIR}:${process.env.PATH ?? ''}` }
+  // The inner guard checks the kernel again where the rules are applied, in an environment that the policy's `env` filter may
+  // have trimmed. So when the developer knowingly accepted a partly enforced kernel, the outer process hands that decision down
+  // as one of Vajra's own variables, which `deny` cannot remove, instead of hoping the original variable survives filtering.
+  const enforcement = judgeEnforcement(currentCapabilities(process.env), process.env)
+  const vajraOverrides: Record<string, string> = { HOME: home, VAJRA: '1', VAJRA_NOTICE_FILE: `${SHIM_DIR}/notice.md`, PATH: `${SHIM_DIR}:${process.env.PATH ?? ''}`, ...(enforcement.degraded ? { [ALLOW_DEGRADED]: '1' } : {}) }
   const rawShellEnv = { ...developerEnv, ...vajraOverrides }
   const direct = options.command !== undefined && options.command.length > 0
   // A direct command names the agent it will start, so its missing state directories can be

@@ -6,8 +6,8 @@ import {
   applySandbox,
   applySeccomp,
   createSandboxConfig,
-  sandboxCapabilities,
 } from '@codekalakaars/vajra-sandbox'
+import { currentCapabilities, judgeEnforcement } from './enforcement.js'
 import { AGENTS, relativeOverrideNotes, resolveAgents, UnknownAgentError } from './agents.js'
 import { buildGuardPolicy, type PathProbe } from './policy.js'
 import { loadProjectPolicy, POLICY_FILE, PolicyFileError, type PolicyChanges, type ProjectPolicy } from './project-policy.js'
@@ -134,12 +134,16 @@ export async function runGuarded(options: GuardOptions): Promise<number> {
     }
   }
 
-  const capabilities = sandboxCapabilities()
-  if (capabilities.filesystem === 'unsupported') {
-    write(`vajra: refusing to run unconfined: ${capabilities.details}`)
+  // The outer process already refused a kernel that enforces only part of Landlock; this is the same
+  // check again where the rules are applied, because the guard is also run on its own by the tests and
+  // must never apply a weaker sandbox without saying so.
+  const verdict = judgeEnforcement(currentCapabilities(env), env)
+  if (!verdict.allowed) {
+    write(`vajra: ${verdict.message}`)
     return GUARD_EXIT_SETUP
   }
-  if (capabilities.filesystem === 'partial') write(`vajra: warning: ${capabilities.details}`)
+  // A Vajra session (VAJRA=1, set by the outer process) was already told, before anything started.
+  if (verdict.degraded && env.VAJRA !== '1') write(`vajra: warning: ${verdict.message}`)
 
   const command = options.command.length > 0 ? options.command : [env.SHELL || '/bin/sh']
   const pathValue = env.PATH ?? ''

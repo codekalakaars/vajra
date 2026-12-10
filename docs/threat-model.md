@@ -29,6 +29,7 @@ An AI coding agent, or code the agent runs, that is prompt-injected, buggy or ma
 | Reach files through `io_uring` | seccomp | `packages/vajra/test/guard.test.mjs` |
 | Type into the developer's terminal with `TIOCSTI` | seccomp | `packages/vajra/test/guard.test.mjs` |
 | Open a file by handle (`open_by_handle_at`) | seccomp filter installs the denial | not tested |
+| Run on a kernel that enforces Landlock only partly (for example `truncate` of a read-only file on ABI 2 or lower) | startup check: refused unless `VAJRA_ALLOW_DEGRADED=1`, and then announced | `packages/vajra/test/enforcement.test.mjs` (simulated ABI; the real kernel behaviour below ABI 3 is documented by Landlock, not tested here) |
 | Load kernel code or a BPF program | seccomp filter installs the denial | not tested |
 | Reach the host loopback or LAN from a restricted shell | private network namespace | `packages/vajra/test/network-isolation.test.mjs` |
 | Reach a host that is not in the allowlist | host egress proxy | `packages/vajra/test/network-isolation.test.mjs`, `packages/vajra/test/network-proxy.test.mjs` |

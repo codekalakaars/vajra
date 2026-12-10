@@ -6,7 +6,7 @@ Read [AGENTS.md](AGENTS.md) for the map of the code, [README.md](README.md) for 
 
 - Node.js 22+ and pnpm
 - A stable Rust toolchain ([rustup](https://rustup.rs/)): the sandbox is a Rust addon
-- Linux, kernel 5.13+ (Landlock)
+- Linux, kernel 6.2+ (Landlock ABI 3; older kernels are refused, see [docs/support.md](docs/support.md))
 
 The build needs no `sudo` and no `setcap`. Running the shell may need one `sudo` step on Ubuntu 24.04 and later, where AppArmor blocks unprivileged user namespaces by default; `vajra doctor --fix` explains the narrow profile. See the README.
 

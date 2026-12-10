@@ -43,6 +43,10 @@ The confined environment is built once in the outer Vajra process from the devel
 
 In filtered mode the chosen agent decides which agent variables are kept, exactly as it decides agent state: `vajra <agent>` and an inferred `vajra run -- <agent>` keep only that agent's variables, `--agent all` and the plain `vajra` shell keep the union of all four, and `--agent none` keeps none. Restricted-network proxy variables and the per-project cache variables keep the values Vajra computes in filtered mode.
 
+## Kernel support
+
+Before anything is created, Vajra checks that Landlock can enforce every right: ABI 3, Linux 6.2 or later. A kernel with an older ABI is refused (exit 125 for `vajra run` and the direct agent commands), and a kernel with no Landlock is always refused. `VAJRA_ALLOW_DEGRADED=1` in the environment of the `vajra` command lets a partly enforced kernel run with a `DEGRADED SANDBOX` warning. `VAJRA_TEST_LANDLOCK_ABI=<n>` makes Vajra behave as if the kernel had a lower ABI, for tests; it can only lower it. The details, and which systems have been tested, are in [support.md](support.md).
+
 ## `vajra run`
 
 ```

@@ -62,7 +62,7 @@ These are product needs for the single-system use case. They are not all impleme
 - **A printed preview before launch.** `vajra init` previews a proposed policy, and the control page shows the effective rights after a session starts. There is no separate pre-launch summary of the final effective policy for every session.
 - **Explicit session status and stop.** Ctrl-C and `exit` stop the command, and **Apply and restart shell** replaces it. There is no separate status view naming the policy version, agent, and reason for the last restart.
 - **Output-folder replacement.** A build tool that removes and recreates its output directory is not supported by the current folder rights.
-- **A support matrix.** The documentation describes tested layers and the host tools it used, but it does not pin agent versions or promise that every provider, login method or extension works under restricted networking.
+- **A verified support matrix.** [docs/support.md](docs/support.md) states the kernel floor (Landlock ABI 3, Linux 6.2) and Vajra refuses below it, but only one environment has been tested (Ubuntu 24.04, x86-64). The CI matrix that will fill in other kernels and architectures is defined and its results are not yet recorded. Agent versions are not pinned, and it is not promised that every provider, login method or extension works under restricted networking.
 
 ## Out of scope for this phase
 

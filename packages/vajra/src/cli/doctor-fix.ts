@@ -12,6 +12,8 @@ import { findExecutable } from '../guard/launch.js'
 export interface MachineState {
   landlockEnforced: boolean
   landlockDetail: string
+  /** Landlock exists but is older than the ABI Vajra needs: some rights cannot be enforced (see guard/enforcement.ts). */
+  landlockPartial?: boolean
   /** Where bwrap really is, after following links: an AppArmor profile is attached to that path. */
   bwrapPath: string | null
   bwrapWorks: boolean
@@ -78,11 +80,17 @@ function sysctlFix(title: string, key: string, value: string): Fix {
 export function diagnose(state: MachineState): Problem[] {
   const problems: Problem[] = []
 
-  if (!state.landlockEnforced) {
+  if (!state.landlockEnforced && state.landlockPartial) {
+    problems.push({
+      id: 'landlock',
+      message: `file access is only partly confined: ${state.landlockDetail}`,
+      manual: 'Vajra needs Landlock ABI 3, which first shipped in Linux 6.2; on an older ABI a read-only project can still be truncated, so Vajra refuses to run. Upgrade the kernel (a newer HWE or backports kernel on most distributions). To run anyway, knowing the sandbox is weaker, set VAJRA_ALLOW_DEGRADED=1. Vajra cannot change the kernel for you.',
+    })
+  } else if (!state.landlockEnforced) {
     problems.push({
       id: 'landlock',
       message: `file access cannot be confined: ${state.landlockDetail}`,
-      manual: 'Landlock needs Linux 5.13 or newer with "landlock" in the active security modules. Check `cat /sys/kernel/security/lsm`; if it is missing, add `lsm=landlock,<the others listed>` to the kernel command line and reboot. Vajra cannot change this for you.',
+      manual: 'Landlock needs Linux 5.13 or newer (Vajra needs 6.2 or newer for every right) with "landlock" in the active security modules. Check `cat /sys/kernel/security/lsm`; if it is missing, add `lsm=landlock,<the others listed>` to the kernel command line and reboot. Vajra cannot change this for you.',
     })
   }
 
