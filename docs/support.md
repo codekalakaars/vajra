@@ -55,11 +55,17 @@ What stays unenforced in that mode is whatever the older ABI cannot restrict: on
 
 | Environment | Result | Who ran it |
 |-------------|--------|------------|
-| Ubuntu 24.04, kernel 6.8.0-136, Landlock ABI 4, bubblewrap 0.9.0, Node 24.16, x86-64 | The whole suite passes (771 TypeScript, 43 sandbox, 32 native and 97 Rust tests) | The development machine, by hand |
+| Ubuntu 24.04, kernel 6.8.0-136, Landlock ABI 4, bubblewrap 0.9.0, Node 24.16, x86-64 | The whole suite passes: 836 TypeScript, 43 sandbox, 32 native and 97 Rust tests | The development machine, by hand |
 | The same machine with the Landlock ABI **simulated** at 0, 1 and 2 | Refusal, opt-in and doctor paths verified by `packages/vajra/test/enforcement.test.mjs` | The test suite; the simulation can only lower the ABI |
+| GitHub runner `ubuntu-24.04`, kernel 7.0.0-1020-azure, Landlock ABI 8, Node 24, x86-64 | `vajra doctor` ready. The full suite has not yet run there: the first run stopped at a Clippy error, since fixed | CI, commit 652a3e5 |
+| GitHub runner `ubuntu-24.04`, kernel 7.0.0-1018-aws, Landlock ABI 8, Node 22.23, x86-64 | `vajra doctor` ready. 836 TypeScript tests: 835 pass, 0 fail, 1 skipped (bun is not installed) | CI, commit 652a3e5 |
+| GitHub runner `ubuntu-22.04`, kernel **6.8.0-1073-azure** (not the stock 5.15), Landlock ABI 4, Node 24, x86-64 | `vajra doctor` ready. 836 tests: 834 pass, 1 skipped (bun), **1 failed**: the pip cache test, which depends on the pip version. The other pip, npm, pnpm, yarn, go and cargo cache tests pass | CI, commit 652a3e5 |
+| GitHub runner `ubuntu-24.04-arm`, kernel 7.0.0-1020-azure, Landlock ABI 8, Node 24, **arm64** | `vajra doctor` ready. 836 tests: 832 pass, 0 fail, 4 skipped: bun, and the three seccomp tests, which call syscalls by their x86-64 numbers. **The seccomp filter itself is therefore untested on arm64** | CI, commit 652a3e5 |
 | Any other system | Not tested | |
 
-The continuous-integration workflow in `.github/workflows/ci.yml` runs the suite on Ubuntu 24.04 and on a matrix of other runners that are allowed to fail while their results are being collected. It also fails when Vajra cannot confine on the runner and when any full-stack test is skipped, so a green run means the sandbox was exercised. **Its results have not been recorded here yet**; add each runner's kernel, ABI and outcome to the table above from the first runs instead of assuming them.
+Two things these runs do **not** show. First, the "Ubuntu 22.04" runner runs a 6.8 kernel, so it says nothing about a stock 22.04 machine (kernel 5.15), which Vajra refuses. Second, no run exercised a kernel with Landlock ABI 3 or lower for real; that path is covered only by the simulated tests above.
+
+The continuous-integration workflow in `.github/workflows/ci.yml` runs the suite on Ubuntu 24.04 and on a matrix of other runners that are allowed to fail while their results are being collected. It fails when Vajra cannot confine on the runner, and when a Vajra test is skipped for any reason other than an optional tool being absent or an x86-64-only test on another architecture, so a green run means the sandbox was exercised.
 
 ## Simulating an older kernel
 

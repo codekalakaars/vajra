@@ -88,7 +88,6 @@ pub fn perms_to_bits(perm: &FilePermissions, is_dir: bool, supported: u64, narro
 }
 
 fn skipped_dir_bits(
-    name: &str,
     rel: &str,
     perms: &PermissionsConfig,
     supported: u64,
@@ -98,9 +97,9 @@ fn skipped_dir_bits(
     if perms.files.contains_key(&explicit_key) {
         let perm = effective(perms, rel);
         perms_to_bits(&perm, true, supported, narrowed)
-    } else if name == ".git" {
-        access::EXECUTE | access::READ_FILE | access::READ_DIR
     } else {
+        // No rule of its own: read and run only. This is also all a `.git` gets unless the
+        // loader supplied the exact `.git/` key for commit mode, which a policy file cannot.
         access::EXECUTE | access::READ_FILE | access::READ_DIR
     }
 }
@@ -204,7 +203,7 @@ pub(crate) fn apply_per_file_rules(
             // These folders stay unwalked because their contents can be very large and need one uniform rule.
             if is_dir && crate::permissions::should_skip_dir(&name) {
                 // A rule on this exact folder is uniform for its contents, so Landlock can enforce it without walking dependencies.
-                let bits = skipped_dir_bits(&name, &rel, perms, supported, &narrowed);
+                let bits = skipped_dir_bits(&rel, perms, supported, &narrowed);
                 let _ = add_path_rule(ruleset_fd, &path.to_string_lossy(), bits);
                 // Don't recurse into these directories - they're too deep and we only need top-level access
                 continue;
@@ -262,7 +261,6 @@ mod tests {
         let policy = config(files);
         let bits = skipped_dir_bits(
             "node_modules",
-            "node_modules",
             &policy,
             u64::MAX,
             &Narrowed::default(),
@@ -278,7 +276,7 @@ mod tests {
     #[test]
     fn skipped_folder_without_an_exact_rule_keeps_read_execute() {
         let policy = config(HashMap::new());
-        let bits = skipped_dir_bits("target", "target", &policy, u64::MAX, &Narrowed::default());
+        let bits = skipped_dir_bits("target", &policy, u64::MAX, &Narrowed::default());
         assert_eq!(bits, access::EXECUTE | access::READ_FILE | access::READ_DIR);
     }
 
@@ -287,7 +285,7 @@ mod tests {
         let mut files = HashMap::new();
         files.insert(".git/".into(), perms(true, true, false));
         let policy = config(files);
-        let bits = skipped_dir_bits(".git", ".git", &policy, u64::MAX, &Narrowed::default());
+        let bits = skipped_dir_bits(".git", &policy, u64::MAX, &Narrowed::default());
         assert_ne!(bits & access::WRITE_FILE, 0);
         assert_ne!(bits & access::REFER, 0);
         assert_eq!(bits & access::REMOVE_FILE, 0);
@@ -298,7 +296,7 @@ mod tests {
         let mut files = HashMap::new();
         files.insert("src/".into(), perms(true, true, false));
         let policy = config(files);
-        let bits = skipped_dir_bits(".git", "src/.git", &policy, u64::MAX, &Narrowed::default());
+        let bits = skipped_dir_bits("src/.git", &policy, u64::MAX, &Narrowed::default());
         assert_eq!(bits, access::EXECUTE | access::READ_FILE | access::READ_DIR);
     }
 
@@ -308,7 +306,7 @@ mod tests {
         files.insert("target/".into(), perms(true, true, true));
         let policy = config(files);
         let narrowed = Narrowed { read: true, delete: true };
-        let bits = skipped_dir_bits("target", "target", &policy, u64::MAX, &narrowed);
+        let bits = skipped_dir_bits("target", &policy, u64::MAX, &narrowed);
         assert_ne!(bits & access::READ_DIR, 0);
         assert_eq!(bits & access::READ_FILE, 0);
         assert_eq!(bits & access::REMOVE_FILE, 0);

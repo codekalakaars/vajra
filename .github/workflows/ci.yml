@@ -109,14 +109,24 @@ jobs:
           pnpm --filter @codekalakaars/vajra-native test
           pnpm --filter @codekalakaars/vajra-sandbox test
 
-      # Any skipped test here means part of the sandbox was not exercised, which is not a pass.
-      - name: Vajra tests (no skips allowed)
+      # A skipped test can mean part of the sandbox was not exercised, which is not a pass. Two kinds of skip are
+      # harmless and explained in the test itself, so they are allowed and listed: an optional tool that is not
+      # installed (bun), and the seccomp tests that call syscalls by their x86-64 numbers, on another architecture.
+      # Anything else fails. The spec reporter is requested by name because the default differs between Node
+      # versions (Node 22 prints TAP when not on a terminal), and a gate that reads one format is wrong on the other.
+      - name: Vajra tests (skips must be explained)
         shell: bash
+        working-directory: packages/vajra
         run: |
-          pnpm --filter @codekalakaars/vajra test 2>&1 | tee vajra-tests.log
-          if ! grep -Eq '^ℹ skipped 0$' vajra-tests.log; then
-            echo "::error::some Vajra tests were skipped, so the sandbox was not fully exercised on this runner"
-            grep -E '^ℹ (tests|pass|fail|skipped|todo)' vajra-tests.log
+          node --test --test-reporter=spec "test/**/*.test.mjs" 2>&1 | tee "$RUNNER_TEMP/vajra-tests.log"
+          allowed='is not installed'
+          if [ "$(uname -m)" != "x86_64" ]; then allowed="$allowed|x86_64"; fi
+          skips=$(grep -E '^ *﹣ ' "$RUNNER_TEMP/vajra-tests.log" || true)
+          unexplained=$(printf '%s\n' "$skips" | grep -E '^ *﹣ ' | grep -Ev "# .*($allowed)" || true)
+          if [ -n "$skips" ]; then echo "::notice::skipped tests (allowed reasons only):"; printf '%s\n' "$skips"; fi
+          if [ -n "$unexplained" ]; then
+            echo "::error::some Vajra tests were skipped for a reason that is not allowed, so the sandbox may not have been fully exercised on this runner"
+            printf '%s\n' "$unexplained"
             exit 1
           fi
 
