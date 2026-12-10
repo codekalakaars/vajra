@@ -32,11 +32,11 @@
 | Right | On a folder | On a file |
 |-------|-------------|-----------|
 | `read` | List the folder, and open what is in it | Open the file |
-| `write` | Create files and folders in it, and change the files already there | Change the file |
+| `write` | Create files and folders in it, change the files already there, and rewrite the files it creates during this session | Change the file |
 | `delete` | Remove what is directly in it. The folder itself is not removed | Not allowed on its own (see below) |
 | `create` | Make new files and folders directly in it. What is already there stays read-only, and nothing can be removed or renamed. Not inherited by the folders inside. Write already includes it | Not for files |
 
-`create` is what to give a folder (or the project root, with `"default": { "create": true }`) when the agent should add files and not touch the ones that exist. A new file can be changed for as long as the shell runs; after a restart it is an existing file and read-only, unless a `write` rule covers it.
+`create` is what to give a folder (or the project root, with `"default": { "create": true }`) when the agent should add files and not touch the ones that exist. A new file can be changed and rewritten for as long as the shell runs; after a restart it is an existing file and read-only, unless a `write` rule covers it.
 
 ## Why the policy is limited
 
@@ -55,7 +55,7 @@ Two more are checked for the same reason:
 ## What the policy does not hide
 
 - **Names, only through the view.** `read: false` hides the name in `vajra` because the view rebuilds the folder without it. The kernel rule alone does not: if the guard runs without the view, the name and its size still show, and only the content is protected.
-- **New files.** A new file takes the rights of the folder it is created in, because the folder's grant covers it. A folder with `read: false` therefore also stops its new files being read. A file that exists when the command starts gets exactly the rule written for it.
+- **New files.** A new file takes the rights of the folder it is created in, because the folder's grant covers it. With `write`, that includes emptying and rewriting it: a file made with `echo a > src/n.txt` can be written again with `> src/n.txt` or `>> src/n.txt` in the same session. (`write` carries the internal `edit` right; without it, a folder could create a file but never truncate it again.) In a `create` folder a new file can be rewritten the same way, while the names that existed when the shell started stay pinned read-only in the view. A folder with `read: false` therefore also stops its new files being read. A file that exists when the command starts gets exactly the rule written for it.
 - **Symbolic links.** A rule must name a path that is not a symbolic link. Name the file it points to, inside the project.
 
 ## Tool caches outside the project

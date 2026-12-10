@@ -234,10 +234,40 @@ mod tests {
     fn directory_write_grants_creation_and_child_write() {
         // WRITE_FILE on a directory rule is required for open(O_WRONLY|O_CREAT)
         // of children — MAKE_REG alone is not enough on this kernel/Landlock ABI.
-        let bits = perms_to_bits(&perms(true, true, false, false), true, u64::MAX, &unnarrowed());
+        // TRUNCATE comes with edit so a file created in the folder can be emptied
+        // and rewritten in the same session: it only ever has the folder's rule.
+        let bits = perms_to_bits(&perms(true, true, true, false), true, u64::MAX, &unnarrowed());
         assert_ne!(bits & acc::MAKE_REG, 0);
         assert_ne!(bits & acc::MAKE_DIR, 0);
         assert_ne!(bits & acc::WRITE_FILE, 0);
+        assert_ne!(bits & acc::TRUNCATE, 0);
+    }
+
+    #[test]
+    fn directory_write_without_edit_grants_no_truncate() {
+        // A folder whose rule says write but not edit must not let a new file be
+        // emptied by the folder's rule alone; .vajra.json always sets both with write.
+        let bits = perms_to_bits(&perms(true, true, false, false), true, u64::MAX, &unnarrowed());
+        assert_ne!(bits & acc::WRITE_FILE, 0);
+        assert_eq!(bits & acc::TRUNCATE, 0);
+    }
+
+    #[test]
+    fn directory_edit_without_write_grants_no_truncate() {
+        // Edit is derived from write in the policy, but the rule stays deny-by-default
+        // if a caller ever passes it alone: TRUNCATE is only added under write.
+        let bits = perms_to_bits(&perms(true, false, true, false), true, u64::MAX, &unnarrowed());
+        assert_eq!(bits & acc::WRITE_FILE, 0);
+        assert_eq!(bits & acc::TRUNCATE, 0);
+    }
+
+    #[test]
+    fn directory_truncate_is_masked_when_the_kernel_cannot_enforce_it() {
+        // ABI 2 has no TRUNCATE. The folder grant must be silently reduced to what the
+        // kernel checks rather than refuse a writable folder on an older kernel.
+        let bits = perms_to_bits(&perms(true, true, true, false), true, supported_bits(2), &unnarrowed());
+        assert_ne!(bits & acc::WRITE_FILE, 0);
+        assert_eq!(bits & acc::TRUNCATE, 0);
     }
 
     #[test]
