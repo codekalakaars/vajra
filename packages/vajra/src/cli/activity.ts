@@ -5,6 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { findSession, listSessions, readEvents, type StoredSession } from '../activity/log.js'
 import { diffSnapshots, loadBaseline, snapshotTree } from '../activity/changes.js'
 import { summarize, suggest, type Summary } from '../activity/summary.js'
+import { safe } from '../activity/sanitize.js'
 import type { ActivityEvent } from '../activity/events.js'
 
 /**
@@ -14,8 +15,9 @@ import type { ActivityEvent } from '../activity/events.js'
 
 const USAGE = 'Usage: vajra activity [list | show [id|last] | suggest [id|last] | tail [id|last]]'
 
+/** Every human-readable line passes through here: recorded text is untrusted (see sanitize.ts). */
 function out(line = ''): void {
-  console.log(line)
+  console.log(safe(line))
 }
 
 function ago(ms: number): string {

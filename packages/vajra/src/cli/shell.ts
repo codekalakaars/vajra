@@ -6,6 +6,7 @@ import { currentCapabilities, judgeEnforcement } from '../guard/enforcement.js'
 import type { NetworkPolicy } from '../guard/network-policy.js'
 import { NetworkSessionManager } from '../network/session.js'
 import { finishActivity, getOrStartActivityLog, recordNet } from '../activity/session.js'
+import { safe } from '../activity/sanitize.js'
 import { policyText } from '../panel/rights.js'
 import { startPanel } from '../panel/server.js'
 import { agentOf, findAgent, findCommand, findShellInnerPid, resumeCommand, type RunningAgent } from '../session/resume.js'
@@ -338,9 +339,9 @@ export function learnedReport(hosts: readonly string[]): string[] {
   const sorted = [...hosts].sort()
   return [
     `vajra: network learning: ${sorted.length} host${sorted.length === 1 ? '' : 's'} used (review them; a path this run did not exercise is not listed):`,
-    ...sorted.map(host => `  ${host}`),
+    ...sorted.map(host => `  ${safe(host)}`),
     'vajra: to run restricted to exactly these, put this in the network key of .vajra.json:',
-    `  "network": { "mode": "restricted", "allow": [${sorted.map(host => `"${host}"`).join(', ')}] }`,
+    `  "network": { "mode": "restricted", "allow": [${sorted.map(host => `"${safe(host)}"`).join(', ')}] }`,
   ]
 }
 

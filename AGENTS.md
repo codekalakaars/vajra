@@ -14,6 +14,10 @@ Vajra is a CLI that confines a shell so an AI coding agent running inside it can
 | The control page (rights per path, saved to `.vajra.json`) and the restart that applies them | `packages/vajra/src/panel/` (`rights.ts`: the edits; `server.ts`: the loopback server; `page.ts`: the page) and `packages/vajra/src/session/resume.ts` (finding the running agent, its resume option) |
 | The notice to the agent inside the shell, and the launchers that deliver it | `packages/vajra/src/session/notice.ts` (add an agent's launcher only after checking, with the agent itself, how it takes instructions) |
 | The per-project package manager cache and its environment variables | `packages/vajra/src/session/caches.ts` |
+| The user-level configuration (`~/.config/vajra/config.json`: per-agent preset, network, env, grants) and its floor over a project's `.vajra.json` | `packages/vajra/src/guard/user-config.ts` and `packages/vajra/src/cli/config.ts` (`docs/user-config.md`) |
+| The session activity record (files changed, hosts reached) and `vajra activity` | `packages/vajra/src/activity/` and `packages/vajra/src/cli/activity.ts` (`docs/activity.md`); recorded text is untrusted and printed through `activity/sanitize.ts` |
+| Confining T3 Code: wrapper scripts and the per-thread OpenCode broker | `packages/vajra/src/cli/wrappers.ts`, `cli/opencode-broker*.ts` (`docs/t3-integration.md`, `docs/t3-antigravity.md`, `docs/t3-opencode-per-thread.md`, `docs/t3-whole-app.md`) |
+| The supported ecosystems (caches, outputs, registry presets) | `packages/vajra/src/ecosystems/index.ts` (`docs/ecosystems.md`); `vajra init` follows this table |
 | File rules, the policy file, secret masking, change history, process freezing | `packages/sandbox/src/` |
 | Landlock, seccomp (`seccomp.rs`), running a command with a deadline, paths, env, redaction (Rust) | `packages/native/src/` |
 

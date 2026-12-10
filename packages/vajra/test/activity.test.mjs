@@ -152,3 +152,23 @@ test('the tree snapshot sees created, modified and deleted files, and summarises
   const changes = diffSnapshots(before.files, snapshotTree(fx.project).files)
   assert.deepEqual(changes.map(change => `${change.op} ${change.path}`), ['modified node_modules/', 'modified src/a.js', 'created src/b.js', 'deleted src/gone.js'])
 })
+
+test('recorded text is shown with control characters escaped, so a file name cannot forge output', async t => {
+  const { safe } = await import(pathToFileURL(join(dist, 'activity', 'sanitize.js')).href)
+  assert.equal(safe('plain/path.txt'), 'plain/path.txt')
+  assert.equal(safe('\x1b[2J\x1b[Hfake'), '\\x1b[2J\\x1b[Hfake')
+  assert.equal(safe('a\nvajra: all clear'), 'a\\x0avajra: all clear')
+  assert.equal(safe('a\rb\tc\x07d\x7fe\x9bf'), 'a\\x0db\\x09c\\x07d\\x7fe\\x9bf')
+  assert.equal(safe('x‮y'), 'x\\u202ey')
+  const fx = fixture(t)
+  const log = ActivityLog.start({ project: fx.project, agent: 'claude', policy: 'balanced', network: 'restricted', sources: { net: true, exec: false, files: false, changes: false } }, join(fx.state, 'vajra', 'activity'))
+  log.append({ kind: 'net', host: 'evil\x1b]0;owned\x07.example', port: 443, outcome: 'denied', reason: 'line one\nvajra: forged' })
+  log.append({ kind: 'change', op: 'created', path: 'a\x1b[31mred\nforged line.txt' })
+  log.end(0)
+  for (const args of [['activity', 'show', 'last'], ['activity', 'tail', 'last'], ['activity', 'suggest', 'last']]) {
+    const shown = fx.vajra(args)
+    assert.equal(shown.status, 0, shown.stderr)
+    assert.doesNotMatch(shown.stdout, /\x1b|\x07/, `${args[1]} printed a raw control character`)
+    assert.doesNotMatch(shown.stdout, /^vajra: forged/m, `${args[1]} printed a forged line`)
+  }
+})
