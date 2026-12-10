@@ -2,12 +2,9 @@ name: macOS probe
 
 # Measures how Seatbelt (sandbox-exec) behaves on GitHub's macOS runners. It changes nothing, publishes
 # nothing and needs no secret; its output is the evidence the macOS backend is built from.
+# Paused with the rest of the macOS work: manual runs only.
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - 'scripts/macos/**'
-      - '.github/workflows/macos-probe.yml'
 
 permissions:
   contents: read

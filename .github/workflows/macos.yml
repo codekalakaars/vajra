@@ -3,10 +3,8 @@ name: macOS
 # Vajra's macOS backend (Seatbelt) can only be proved on a Mac. These jobs build the TypeScript packages
 # (the Rust addon is Linux-only and is not built here) and run the tests that exercise the real sandbox.
 # They report rather than gate until the backend has run clean for a while.
+# Paused: macOS development is on hold, so this runs only when started by hand (Actions > macOS > Run workflow).
 on:
-  push:
-    branches: ["**"]
-  pull_request:
   workflow_dispatch:
 
 permissions:
