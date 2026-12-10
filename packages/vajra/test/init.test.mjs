@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -10,6 +10,7 @@ import { runInView } from './support/run-in-view.mjs'
 const rootDir = join(import.meta.dirname, '..')
 const dist = join(rootDir, 'dist')
 const { detectProject } = await import(pathToFileURL(join(dist, 'cli', 'init-proposal.js')).href)
+const { ECOSYSTEMS } = await import(pathToFileURL(join(dist, 'ecosystems', 'index.js')).href)
 const { loadProjectPolicy } = await import(pathToFileURL(join(dist, 'guard', 'project-policy.js')).href)
 const { planView } = await import(pathToFileURL(join(dist, 'view', 'plan.js')).href)
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
@@ -28,7 +29,7 @@ test('detects Node, Rust, Go, Python and informational Makefile fixtures; each p
     ['rust', ['Cargo.toml', 'Cargo.lock'], ['Rust']],
     ['go', ['go.mod', 'go.sum'], ['Go']],
     ['python', ['pyproject.toml', 'requirements-dev.txt', 'setup.py'], ['Python']],
-    ['make', ['Makefile'], ['Makefile (informational)']],
+    ['make', ['Makefile'], ['C/C++']],
   ]
   for (const [name, files, expected] of fixtures) {
     const root = join(project(t), name)
@@ -71,7 +72,7 @@ test('--print and non-TTY without --yes never write; --force replaces and --crea
   assert.equal(existsSync(join(root, '.vajra.json')), false)
   const printDirs = invoke(root, ['--print', '--create-output-dirs'])
   assert.equal(printDirs.status, 0, printDirs.stderr)
-  assert.match(printDirs.stdout, /Would create output folders: dist/)
+  assert.match(printDirs.stdout, /Would create output folders: node_modules, dist, build, out, coverage/)
   assert.equal(existsSync(join(root, 'dist')), false)
   const declined = invoke(root, [])
   assert.notEqual(declined.status, 0)
@@ -113,8 +114,10 @@ test('init policies support Node, Rust and Python edit/build steps through the f
     const init = invoke(root, ['--yes', ...item.args])
     assert.equal(init.status, 0, init.stderr)
     if (item.name === 'python') {
-      assert.equal(existsSync(join(root, '.venv')), false)
-      assert.equal(existsSync(join(root, 'venv')), false)
+      // --create-output-dirs now follows the table, so every literal Python
+      // output folder (including .venv and venv) is created when missing.
+      assert.equal(existsSync(join(root, '.venv')), true)
+      assert.equal(existsSync(join(root, 'venv')), true)
     }
     assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf8')).paths['config/.env'], { read: false })
     if (item.name === 'rust') assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf8')).paths['target/'], { write: true, delete: true })
@@ -122,4 +125,139 @@ test('init policies support Node, Rust and Python edit/build steps through the f
     assert.equal(result.status, 0, result.stderr)
     assert.ok(existsSync(join(root, item.output)))
   }
+})
+
+function literalOutputs(ecosystem) {
+  return ecosystem.outputs.filter(output => !output.includes('*')).map(output => output.replace(/\/$/, ''))
+}
+function detectSample(ecosystem) {
+  const pattern = ecosystem.detect.find(name => !name.includes('*')) ?? ecosystem.detect[0]
+  return pattern.replace('*', 'App')
+}
+function assertPlannable(root, proposal) {
+  writeFileSync(join(root, '.vajra.json'), JSON.stringify(proposal.policy))
+  const loaded = loadProjectPolicy(root)
+  assert.doesNotThrow(() => planView(root, loaded.config, loaded.create, undefined, loaded.git))
+}
+
+test('init follows the ecosystem table for every ecosystem', t => {
+  for (const ecosystem of ECOSYSTEMS) {
+    const root = join(project(t), ecosystem.id)
+    mkdirSync(root)
+    writeFileSync(join(root, detectSample(ecosystem)), '')
+    for (const name of literalOutputs(ecosystem)) mkdirSync(join(root, name))
+    const proposal = detectProject(root)
+    assert.deepEqual(proposal.ecosystems, [ecosystem.label], ecosystem.id)
+    assert.deepEqual(proposal.detectedEcosystems.map(item => item.id), [ecosystem.id], ecosystem.id)
+    for (const name of literalOutputs(ecosystem)) {
+      assert.deepEqual(proposal.policy.paths[`${name}/`], { write: true, delete: true }, `${ecosystem.id}: ${name}/`)
+    }
+    // No policy path may ever contain a glob from the table.
+    assert.ok(Object.keys(proposal.policy.paths).every(path => !path.includes('*')), ecosystem.id)
+    // Naming a restricted preset never turns restricted networking on.
+    assert.equal(proposal.policy.network, undefined, ecosystem.id)
+    if (ecosystem.preset === undefined) {
+      assert.ok(!proposal.risks.some(line => line.includes(`preset for ${ecosystem.label}`)), ecosystem.id)
+    } else {
+      assert.ok(proposal.risks.some(line => line.includes(`preset for ${ecosystem.label}`) && line.includes(`"${ecosystem.preset}"`) && line.includes('does not enable it')), ecosystem.id)
+    }
+    assertPlannable(root, proposal)
+  }
+})
+
+test('init lists every ecosystem in a monorepo root', t => {
+  const root = project(t)
+  writeFileSync(join(root, 'package.json'), '{}')
+  writeFileSync(join(root, 'App.csproj'), '')
+  writeFileSync(join(root, 'go.mod'), '')
+  for (const name of ['dist', 'bin', 'obj', 'build']) mkdirSync(join(root, name))
+  const proposal = detectProject(root)
+  assert.deepEqual(proposal.ecosystems, ['Node.js', 'Go', '.NET'])
+  assert.deepEqual(proposal.policy.paths['bin/'], { write: true, delete: true })
+  assert.deepEqual(proposal.policy.paths['obj/'], { write: true, delete: true })
+  assert.deepEqual(proposal.policy.paths['dist/'], { write: true, delete: true })
+  assertPlannable(root, proposal)
+})
+
+test('table detection does not follow a symlinked detect file', t => {
+  const root = project(t)
+  const outside = join(project(t), 'outside.json')
+  writeFileSync(outside, '{}')
+  symlinkSync(outside, join(root, 'package.json'))
+  const proposal = detectProject(root)
+  assert.deepEqual(proposal.ecosystems, [])
+})
+
+test('a root secret plus a detected ecosystem keeps the secret rules', t => {
+  const root = project(t)
+  writeFileSync(join(root, 'package.json'), '{}')
+  writeFileSync(join(root, '.env'), 'secret')
+  mkdirSync(join(root, 'dist'))
+  mkdirSync(join(root, 'src'))
+  writeFileSync(join(root, 'src', '.env'), 'secret')
+  const proposal = detectProject(root)
+  assert.deepEqual(proposal.ecosystems, ['Node.js'])
+  assert.deepEqual(proposal.policy.paths['.env'], { read: false })
+  assert.deepEqual(proposal.policy.paths['src/.env'], { read: false })
+  assert.equal(proposal.policy.paths['src/'], undefined)
+  assert.deepEqual(proposal.policy.default, {})
+  assert.ok(proposal.risks.some(line => line.includes('Root create is disabled because a hidden secret is at the project root')))
+  assert.deepEqual(proposal.policy.paths['dist/'], { write: true, delete: true })
+  assertPlannable(root, proposal)
+})
+
+test('glob outputs expand to existing folders and otherwise get a clear note', t => {
+  const root = project(t)
+  writeFileSync(join(root, 'CMakeLists.txt'), '')
+  mkdirSync(join(root, 'build'))
+  mkdirSync(join(root, 'cmake-build-debug'))
+  const matched = detectProject(root)
+  assert.deepEqual(matched.policy.paths['cmake-build-debug/'], { write: true, delete: true })
+  assert.ok(Object.keys(matched.policy.paths).every(path => !path.includes('*')))
+  assertPlannable(root, matched)
+
+  const bare = project(t)
+  writeFileSync(join(bare, 'CMakeLists.txt'), '')
+  const unmatched = detectProject(bare)
+  assert.ok(Object.keys(unmatched.policy.paths).every(path => !path.includes('*')))
+  assert.ok(unmatched.risks.some(line => line.includes('cmake-build-*/') && line.includes('glob pattern') && line.includes('will not create')))
+  assert.ok(!unmatched.risks.some(line => line.startsWith('cmake-build-*/ does not exist')))
+  assertPlannable(bare, unmatched)
+})
+
+test('--create-output-dirs creates literal table outputs only, never from a glob', t => {
+  const root = project(t)
+  writeFileSync(join(root, 'CMakeLists.txt'), '')
+  const printed = invoke(root, ['--print', '--create-output-dirs'])
+  assert.equal(printed.status, 0, printed.stderr)
+  const wouldCreateLine = printed.stdout.split('\n').find(line => line.startsWith('Would create output folders:')) ?? ''
+  assert.ok(!wouldCreateLine.includes('cmake-build'))
+  assert.match(printed.stdout, /Would create output folders: build, out \(print mode made no changes\)/)
+  assert.equal(existsSync(join(root, 'build')), false)
+  const created = invoke(root, ['--yes', '--create-output-dirs'])
+  assert.equal(created.status, 0, created.stderr)
+  assert.ok(existsSync(join(root, 'build')))
+  assert.ok(existsSync(join(root, 'out')))
+  assert.ok(readdirSync(root).every(name => !name.includes('*')))
+  const policy = JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf8'))
+  assert.deepEqual(policy.paths['build/'], { write: true, delete: true })
+  assert.deepEqual(policy.paths['out/'], { write: true, delete: true })
+})
+
+test('--create-output-dirs never creates through or onto a symlinked output folder', t => {
+  const root = project(t)
+  writeFileSync(join(root, 'App.csproj'), '')
+  const outside = project(t)
+  // A live symlink at bin/ and a dangling one at obj/: neither may be created
+  // onto, through, or at the path outside the project it points to.
+  symlinkSync(outside, join(root, 'bin'))
+  symlinkSync(join(outside, 'obj-target'), join(root, 'obj'))
+  const result = invoke(root, ['--yes', '--create-output-dirs'])
+  assert.equal(result.status, 0, result.stderr)
+  assert.ok(lstatSync(join(root, 'bin')).isSymbolicLink())
+  assert.ok(lstatSync(join(root, 'obj')).isSymbolicLink())
+  assert.deepEqual(readdirSync(outside), [])
+  const policy = JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf8'))
+  assert.equal(policy.paths['bin/'], undefined)
+  assert.equal(policy.paths['obj/'], undefined)
 })

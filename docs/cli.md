@@ -101,6 +101,10 @@ The top-level `vajra` command uses the same code: an unknown option (`vajra --bo
 
 It writes `.vajra.json` only after a yes. The proposal is checked with the same policy parser and view planner used at shell startup; a proposal that could not start is refused before it is written.
 
+Detection and output folders follow the one ecosystem table in [`packages/vajra/src/ecosystems/index.ts`](../packages/vajra/src/ecosystems/index.ts) — the same table that drives caches, toolchain homes and network presets (see [ecosystems.md](ecosystems.md)). A project is recognised by the table's `detect` file names or simple `*` globs (`*.csproj`, `requirements*.txt`) at the project root, and only when the matching name is a real file: a symbolic link is never followed, so a link to a file outside the project detects nothing. A root declaring several ecosystems (a monorepo) lists every detected label. Each detected ecosystem's existing output folders get the same `write` and `delete` rights the proposal has always given output folders. One table entry is a glob — C/C++ `cmake-build-*/` — and it is expanded only against real folders already at the root: each matching folder gets a rule, and when nothing matches the proposal names the pattern in its risks, gives it no rule, and never creates from a pattern. No policy path ever contains a glob.
+
+When a detected ecosystem has a restricted-network preset in the table (for example `npm` for Node.js or `nuget` for .NET), the proposal prints one informational line naming that `network` preset and showing the `"network": {"mode": "restricted", "presets": [...]}` shape that would enable it. `vajra init` itself never enables restricted networking and never writes a `network` key.
+
 | Option | Effect |
 |--------|--------|
 | `--print` | Print the proposal and do not write |
@@ -113,7 +117,7 @@ Without `--force`, an existing `.vajra.json` is kept; Vajra prints the differenc
 
 The generated policy hides detected `.env` files, `secrets/` folders and root `*.pem`/`*.key` files with `"read": false`. When a hidden name is inside a folder the proposal would otherwise make writable, that folder is left read-only, because a hidden name cannot live inside a writable folder. When a secret is at the project root, the proposal does not give the root `create`.
 
-`--create-output-dirs` creates `dist`, `build` and `coverage` for a Node.js project, `target` for Rust, `build` and `__pycache__` for Python, and `build` for Go, when they are missing. With `--print`, it only says which folders it would create.
+`--create-output-dirs` creates the detected ecosystems' literal output folders from the same table when they are missing — for example `node_modules`, `dist`, `build`, `out` and `coverage` for Node.js, `target` for Rust, `build`, `dist`, `__pycache__`, `.venv` and `venv` for Python, `bin` and `build` for Go, `bin` and `obj` for .NET, and `vendor` for PHP — and then refreshes the proposal so the new folders have rules. Glob entries are skipped: nothing is ever created from a pattern such as `cmake-build-*/`. A name that is already present as a symbolic link (live or dangling) is left alone — it is not created onto or through, and it gets no rule. With `--print`, it only says which folders it would create.
 
 ## `vajra doctor`
 

@@ -1,9 +1,11 @@
 import { lstatSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { ECOSYSTEMS } from '../ecosystems/index.js'
 
 export interface InitProposal {
   policy: { version: 1; default: { create?: true }; paths: Record<string, Record<string, boolean>>; git?: 'commit' }
   ecosystems: string[]
+  detectedEcosystems: { id: string; label: string; outputs: string[]; preset?: string }[]
   rows: { path: string; rights: string; why: string }[]
   risks: string[]
   created: string[]
@@ -11,24 +13,40 @@ export interface InitProposal {
 }
 
 const sourceDirs = ['src', 'lib', 'app', 'apps', 'packages', 'crates', 'cmd', 'internal', 'pkg', 'tests', 'test', 'spec', 'e2e', 'docs', 'scripts']
-const outputDirs = ['dist', 'build', 'out', '.next', '.nuxt', '.turbo', '.cache', 'coverage', 'target', 'node_modules', '__pycache__', '.venv', 'venv']
 const manifests = /^(package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|Cargo\.toml|Cargo\.lock|go\.mod|go\.sum|pyproject\.toml|requirements.*\.txt|setup\.py|tsconfig.*\.json|README\.md)$/
+
+// The ecosystem table uses simple `*` globs over root entry names only, so a
+// `*` here never crosses a path separator.
+function globMatches(pattern: string, name: string): boolean {
+  const source = pattern.split('*').map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*')
+  return new RegExp(`^${source}$`).test(name)
+}
+
+function outputName(output: string): string {
+  return output.endsWith('/') ? output.slice(0, -1) : output
+}
 
 export function detectProject(root: string): InitProposal {
   const info = (path: string) => {
     try { return lstatSync(join(root, path)) } catch { return null }
   }
-  const hasFile = (name: string) => info(name)?.isFile() ?? false
-  const ecosystems: string[] = []
-  if (hasFile('package.json')) ecosystems.push('Node.js')
-  if (hasFile('Cargo.toml')) ecosystems.push('Rust')
-  if (hasFile('go.mod')) ecosystems.push('Go')
-  if (['pyproject.toml', 'requirements.txt', 'setup.py'].some(hasFile)) ecosystems.push('Python')
-  if (hasFile('Makefile')) ecosystems.push('Makefile (informational)')
+  // Detection follows the ecosystem table, at the project root only. A detect
+  // name counts only when it is a real file: lstat (not stat) means a symbolic
+  // link to a file elsewhere in the project or outside it is never followed.
+  const rootNames = readdirSync(root)
+  const detectedEcosystems = ECOSYSTEMS.filter(ecosystem =>
+    ecosystem.detect.some(pattern => rootNames.some(name => globMatches(pattern, name) && (info(name)?.isFile() ?? false))))
+  const ecosystems = detectedEcosystems.map(ecosystem => ecosystem.label)
 
   const paths: Record<string, Record<string, boolean>> = {}
   const reasons = new Map<string, string>()
   const risks: string[] = ['The project root can create new names; existing root files remain read-only unless listed.']
+  // Informational only: restricted networking is opt-in, so naming its preset
+  // here must not turn it on or write a "network" key into the proposal.
+  for (const ecosystem of detectedEcosystems) {
+    if (ecosystem.preset === undefined) continue
+    risks.push(`Restricted mode has a "network" preset for ${ecosystem.label}: "${ecosystem.preset}". This proposal does not enable it; add "network": {"mode": "restricted", "presets": ["${ecosystem.preset}"]} to .vajra.json yourself if you want restricted networking.`)
+  }
   const add = (path: string, isDir: boolean, why: string) => {
     if (path === '.vajra.json') return
     try {
@@ -44,7 +62,26 @@ export function detectProject(root: string): InitProposal {
     try { return lstatSync(join(root, name)).isDirectory() } catch { return false }
   }))
   for (const name of sourceDirs) if (dirs.has(name)) add(name, true, 'Source, test, documentation or project scripts need editing.')
-  for (const name of outputDirs) if (dirs.has(name)) add(name, true, ['node_modules', 'target'].includes(name) ? 'Build or dependency output; this folder is not shown in git diff.' : 'Existing generated output can be replaced by builds.')
+  // Output folders come from the ecosystem table, with the same write+delete
+  // rights the proposal has always given output folders. A glob entry (such
+  // as C/C++ "cmake-build-*/") expands only against real folders already at
+  // the root; with no match it gets no rule, and init never creates from a
+  // pattern, so no policy path ever contains a glob.
+  for (const ecosystem of detectedEcosystems) {
+    for (const output of ecosystem.outputs) {
+      const name = outputName(output)
+      if (name.includes('*')) {
+        const matches = [...dirs].filter(dir => globMatches(name, dir)).sort()
+        if (matches.length) {
+          for (const match of matches) add(match, true, 'Existing generated output can be replaced by builds.')
+        } else {
+          risks.push(`${output} is a glob pattern in the ${ecosystem.label} outputs; no existing matching folder was proposed, and init will not create one from a pattern. Name a real folder in the control page if you use it.`)
+        }
+        continue
+      }
+      if (dirs.has(name)) add(name, true, ['node_modules', 'target'].includes(name) ? 'Build or dependency output; this folder is not shown in git diff.' : 'Existing generated output can be replaced by builds.')
+    }
+  }
   for (const name of readdirSync(root)) if (manifests.test(name) && (info(name)?.isFile() ?? false)) add(name, false, 'Project manifest or lockfile may need updating.')
 
   // One workspace level is enough to cover common package managers without guessing deeper paths.
@@ -98,11 +135,29 @@ export function detectProject(root: string): InitProposal {
   for (const path of Object.keys(paths)) if (/(?:^|\/)(?:node_modules|target|\.venv|venv)\/$/.test(path)) risks.push(`${path} is writable. Changes are not in git diff${/(?:node_modules|target)\/$/.test(path) ? ' and can run when you build or test' : ''}.`)
   try { if (lstatSync(join(root, '.git')).isDirectory()) risks.push('Git commits are not enabled. Use --git commit only if you accept the Git risks described in docs/git-access.md.') } catch { /* no repository directory */ }
   const expectedOutputs = new Set<string>()
-  if (ecosystems.includes('Node.js')) for (const name of ['dist', 'build', 'coverage']) expectedOutputs.add(name)
-  if (ecosystems.includes('Rust')) expectedOutputs.add('target')
-  if (ecosystems.includes('Python')) for (const name of ['build', '__pycache__']) expectedOutputs.add(name)
-  if (ecosystems.includes('Go')) expectedOutputs.add('build')
-  for (const name of expectedOutputs) if (!dirs.has(name)) risks.push(`${name}/ does not exist, so it has no rule. Create it, then add write and delete rights in the control page.`)
+  for (const ecosystem of detectedEcosystems) {
+    for (const output of ecosystem.outputs) {
+      // Glob outputs are handled above; a missing glob is not a missing folder.
+      if (!output.includes('*')) expectedOutputs.add(outputName(output))
+    }
+  }
+  for (const name of expectedOutputs) {
+    if (dirs.has(name)) continue
+    const present = info(name)
+    if (present?.isSymbolicLink()) risks.push(`${name}/ was skipped because it is a symbolic link; rules must name a real path.`)
+    else if (present !== null) risks.push(`${name} exists but is not a folder, so it has no rule.`)
+    else risks.push(`${name}/ does not exist, so it has no rule. Create it, then add write and delete rights in the control page.`)
+  }
   const rows = Object.entries(paths).map(([path, rights]) => ({ path, rights: Object.keys(rights).map(k => `${k}: ${rights[k]}`).join(', '), why: reasons.get(path) ?? '' }))
-  return { policy: { version: 1, default: rootSecret ? {} : { create: true }, paths }, ecosystems, rows, risks, created: [] }
+  return {
+    policy: { version: 1, default: rootSecret ? {} : { create: true }, paths },
+    ecosystems,
+    detectedEcosystems: detectedEcosystems.map(ecosystem => ({
+      id: ecosystem.id,
+      label: ecosystem.label,
+      outputs: [...ecosystem.outputs],
+      ...(ecosystem.preset === undefined ? {} : { preset: ecosystem.preset }),
+    })),
+    rows, risks, created: [],
+  }
 }

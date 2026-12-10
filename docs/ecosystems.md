@@ -8,7 +8,8 @@ says everything Vajra needs to know about a language ecosystem:
 - `caches` — environment variable, folder under the per-project cache
   directory, and an optional value function (Maven only);
 - `outputs` — project folders that should get write+delete rights when they
-  exist (exported for `vajra init`; not wired into `init` yet);
+  exist (`vajra init` proposes them, and `--create-output-dirs` creates the
+  literal ones when they are missing);
 - `toolchainHomes` — dot-names under the real home holding the toolchain,
   granted read-only only when a `bin`/`shims` directory inside one is on
   `PATH` (the long-standing `TOOLCHAIN_HOMES` rule in `guard/policy.ts`);
@@ -17,13 +18,20 @@ says everything Vajra needs to know about a language ecosystem:
 - `preset` — the restricted-network preset name carrying those registries;
 - `proxy` — how the ecosystem's tools find the egress proxy.
 
-Four places read the table instead of keeping their own lists:
+Places that read the table instead of keeping their own lists:
 `session/caches.ts` (cache environment and folder creation),
 `guard/policy.ts` (toolchain homes), `guard/network-policy.ts` (network
-presets), and `cli/shell-inner.ts` (the JVM proxy variables, via
-`detectEcosystems`). `cli/init-proposal.ts` is unchanged; a later task wires
-`detectEcosystems(projectRoot)` — which returns each matched ecosystem with
-its outputs and registries — into `vajra init`.
+presets), `cli/shell-inner.ts` (the JVM proxy variables, via
+`detectEcosystems`), and `cli/init-proposal.ts` / `cli/init.ts` (`vajra init`).
+`vajra init` now follows this table as its single source for ecosystem
+detection (root `detect` names and globs, real files only — a symbolic link
+is never followed), the labels it prints, each ecosystem's output folders
+with their proposal rights, the literal folders `--create-output-dirs` will
+create, and the informational restricted-network preset line. That line only
+names the ecosystem's `preset`; `vajra init` never enables restricted
+networking and never writes a `network` key. The one glob output,
+`cmake-build-*/`, is expanded by `init` only against real folders already at
+the root and is never created from the pattern.
 
 Every cache variable is **paths-only**: it changes where files go, never tool
 behaviour. No telemetry opt-outs or behavioural flags are set. The single
@@ -142,6 +150,10 @@ cache and credentials, default `~/.bundle`), and `GEM_HOME` and
 No package cache is needed. `CCACHE_DIR` is set anyway (harmless when ccache
 is absent — nothing reads it). Meson needs no variable: its caches are
 project-local. Output folders are `build/`, `cmake-build-*/` and `out/`.
+For `vajra init`, the glob is expanded only against real folders already at
+the root (each match gets write+delete); with no match it is named in the
+proposal's risks, gets no rule, and is never created by
+`--create-output-dirs`.
 
 ## What is verified, and how
 
