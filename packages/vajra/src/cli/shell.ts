@@ -6,6 +6,7 @@ import { currentCapabilities, judgeEnforcement } from '../guard/enforcement.js'
 import type { NetworkPolicy } from '../guard/network-policy.js'
 import { NetworkSessionManager } from '../network/session.js'
 import { finishActivity, getOrStartActivityLog, recordNet } from '../activity/session.js'
+import { redactArgv } from '../activity/events.js'
 import { sessionSummaryLines } from '../activity/session-summary.js'
 import { safe } from '../activity/sanitize.js'
 import { displayLine } from './display.js'
@@ -556,6 +557,7 @@ export async function runCommand(options: SessionRunOptions & { command: string[
 function startRecording(projectRoot: string, request: SessionRequest, options: SessionRunOptions): void {
   let policyLine = 'unknown'
   let network: 'open' | 'restricted' | 'learning' = 'open'
+  let allowlistSize: number | null = null
   let named: string | null = null
   // Commands and file operations are real records only when the tracer is on; otherwise the lists are empty because nothing looked.
   const traced = options.trace === true || options.traceReads === true
@@ -569,6 +571,7 @@ function startRecording(projectRoot: string, request: SessionRequest, options: S
     })
     policyLine = loaded.policy.fromFile ? '.vajra.json' : (options.preset ?? 'balanced')
     network = options.learnNetwork ? 'learning' : loaded.policy.network.mode === 'restricted' ? 'restricted' : 'open'
+    allowlistSize = network === 'restricted' ? loaded.policy.network.effective.length : null
     if (loaded.chosen.length === 1) named = loaded.chosen[0]?.name ?? null
   } catch {
     // The launch below reports a real policy problem properly; the record just says unknown.
@@ -579,5 +582,8 @@ function startRecording(projectRoot: string, request: SessionRequest, options: S
     policy: policyLine,
     network,
     sources: { net: network !== 'open', exec: traced, files: traced, changes: true },
+    command: request.kind === 'command' ? redactArgv(request.command) : null,
+    headless: isHeadless(options.headless),
+    allowlistSize,
   })
 }

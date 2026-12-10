@@ -15,7 +15,7 @@ Inside the project, rights come only from .vajra.json; with no policy file a bui
 .TP
 .B vajra [options]
 Confine a shell so an AI coding agent running inside it cannot go haywire
-Subcommands: doctor, why, config, init, wrappers, activity, opencode\-broker, completion, manpage, run, claude, opencode, codex, antigravity, agy.
+Subcommands: doctor, why, config, init, wrappers, activity, status, stop, opencode\-broker, completion, manpage, run, claude, opencode, codex, antigravity, agy.
 .PP
 Options:
 .TP
@@ -403,6 +403,35 @@ Keep the total size of all sessions under this size (for example 500M; default: 
 .TP
 .B \-\-dry\-run
 Print what would be removed and remove nothing
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra status
+.TP
+.B vajra status [options]
+List the confined sessions running now, cross\-checked against /proc
+.PP
+Options:
+.TP
+.B \-\-json
+Print the running sessions as JSON
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra stop
+.TP
+.B vajra stop [options] <session>
+Stop a confined session by signalling its outer vajra process
+.PP
+Arguments:
+.TP
+.I <session>
+a session id (or unique prefix), or "all"
+.PP
+Options:
+.TP
+.B \-\-force
+After SIGTERM and the wait, send SIGKILL to a session that is still running
 .TP
 .B \-h, \-\-help
 Print help for this command and exit.
