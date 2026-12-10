@@ -82,10 +82,10 @@ const START: FilePermissions = { read: true, write: false, edit: false, delete: 
  * Load the project's policy: the file if there is one, else the read-only default,
  * with any command-line rules added on top. Throws PolicyFileError.
  */
-export function loadProjectPolicy(projectDir: string, changes: PolicyChanges = {}, absent: ReadonlySet<string> = new Set()): ProjectPolicy {
+export function loadProjectPolicy(projectDir: string, changes: PolicyChanges = {}, absent: ReadonlySet<string> = new Set(), policyOverride?: unknown): ProjectPolicy {
   const file = join(projectDir, POLICY_FILE)
   const fromFile = existsSync(file)
-  const top = fromFile ? readPolicyFile(file) : { version: 1 }
+  const top = policyOverride === undefined ? (fromFile ? readPolicyFile(file) : { version: 1 }) : object(policyOverride, POLICY_FILE, TOP_KEYS)
   const projectReal = realpathSync(projectDir)
 
   const paths: Record<string, unknown> = {}

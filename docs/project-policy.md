@@ -2,6 +2,8 @@
 
 `vajra` reads `.vajra.json` from the project root and uses it to decide what the confined command may read, write and delete inside the project. This page is the reference, and records why the format is what it is. The short version is in the [README](../README.md).
 
+`vajra init` can propose a starter `.vajra.json` after inspecting the current project. It prints each proposed right and its risks before asking to write; review it with `vajra init --print`. The proposal is a starting point, and absent output folders need to exist before they can have rules (`--create-output-dirs` creates common output folders for detected ecosystems). Git commit mode is included only when explicitly requested with `--git commit`.
+
 ## The format
 
 ```json

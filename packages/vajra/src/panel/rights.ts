@@ -229,3 +229,17 @@ export function saveGitMode(projectRoot: string, mode: unknown): void {
   else writeFileSync(file, before)
   throw new RightsError(problem)
 }
+
+/** Save a complete policy proposal through the same validate-and-rollback path as control-page edits. */
+export function savePolicy(projectRoot: string, policy: unknown): void {
+  const file = join(projectRoot, POLICY_FILE)
+  const before = existsSync(file) ? readFileSync(file, 'utf-8') : null
+  const temp = `${file}.tmp-${process.pid}`
+  writeFileSync(temp, JSON.stringify(policy, null, 2) + '\n')
+  renameSync(temp, file)
+  const problem = policyProblem(projectRoot)
+  if (problem === null) return
+  if (before === null) unlinkSync(file)
+  else writeFileSync(file, before)
+  throw new RightsError(problem)
+}
