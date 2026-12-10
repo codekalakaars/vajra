@@ -206,6 +206,16 @@ export function resolveVajraLauncher(
 ): string[] {
   const thisIndex = canonical(join(dirname(fileURLToPath(import.meta.url)), 'index.js'))
   const startedAs = argv1 === undefined || argv1 === '' ? null : canonical(resolve(cwd, argv1))
+  // An npm-installed `vajra` is a symlink (in .bin, or <prefix>/bin for a
+  // global install) straight to this build's dist/cli/index.js, so the
+  // canonical path above ends in index.js and the check below skips it.
+  // The un-resolved argv[1] still names that symlink, and exec'ing it runs
+  // this build through its shebang — the stable, install-location-relative
+  // handle a generated wrapper wants, wherever the package was installed.
+  const startedRaw = argv1 === undefined || argv1 === '' ? null : resolve(cwd, argv1)
+  if (startedRaw !== null && basename(startedRaw) === 'vajra' && isExecutableFile(startedRaw)) {
+    return [startedRaw]
+  }
   if (startedAs !== null && basename(startedAs) !== 'index.js' && isExecutableFile(startedAs)) {
     return [startedAs]
   }
@@ -214,6 +224,10 @@ export function resolveVajraLauncher(
   for (const dir of pathDirs(pathEnv, cwd)) {
     const candidate = join(dir, 'vajra')
     if (!isExecutableFile(candidate)) continue
+    // Same npm shape reached through PATH instead of argv[1]: a `vajra`
+    // whose real path is this build's entry point is this build, however
+    // its entry text reads (the entry point never names itself).
+    if (canonical(candidate) === thisIndex) return [candidate]
     let text = ''
     try {
       const stat = statSync(candidate)

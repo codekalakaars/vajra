@@ -1,0 +1,165 @@
+name: Package
+
+# Builds the npm tarballs and proves they install without a Rust
+# toolchain — and nothing more. This workflow NEVER publishes, has no
+# secrets and needs none (`permissions` below is read-only): publishing
+# is a manual maintainer step against the artifacts produced here, see
+# docs/releasing.md. The existing ci.yml jobs are unchanged.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/package.yml"
+      - "scripts/package.sh"
+      - "scripts/package.mjs"
+      - "scripts/patch-native-loader.mjs"
+      - "scripts/verify-install.sh"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - "turbo.json"
+      - "packages/*/package.json"
+      - "packages/native/Cargo.lock"
+      - "packages/native/Cargo.toml"
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build tarballs (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux-x64-gnu, os: ubuntu-24.04, artifact: vajra-packages-linux-x64-gnu }
+          - { platform: linux-arm64-gnu, os: ubuntu-24.04-arm, artifact: vajra-packages-linux-arm64-gnu }
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Cache cargo
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            packages/native/target
+          key: cargo-package-${{ matrix.os }}-${{ hashFiles('packages/native/Cargo.lock') }}
+
+      # scripts/package.sh builds everything (with path remapping so no
+      # builder paths leak into the addon), stages the four tarballs for
+      # this platform and runs its privacy grep over them.
+      - name: Build and pack
+        run: bash scripts/package.sh
+
+      - name: List tarballs
+        shell: bash
+        run: ls -lh dist-packages/*.tgz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist-packages/*.tgz
+          if-no-files-found: error
+
+  # Each verify job runs on the same platform its tarballs were built
+  # for, with Rust removed from PATH by scripts/verify-install.sh itself
+  # (it asserts cargo/rustc/pnpm are absent), so an install that secretly
+  # needed a toolchain fails here instead of on a user's machine.
+  verify-x64:
+    name: Verify install without Rust (linux-x86_64)
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: vajra-packages-linux-x64-gnu
+          path: dist-packages
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+
+      - name: Install bubblewrap
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+
+      # The same narrow AppArmor profile ci.yml installs, so bubblewrap
+      # can make user namespaces on Ubuntu 24.04 and the confined run in
+      # verify-install.sh exercises the real sandbox.
+      - name: Allow bubblewrap to make user namespaces
+        shell: bash
+        run: |
+          if [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null)" = "1" ]; then
+            sudo tee /etc/apparmor.d/vajra-bwrap >/dev/null <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          /usr/bin/bwrap flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+            sudo apparmor_parser -r /etc/apparmor.d/vajra-bwrap
+          fi
+
+      # No Rust toolchain is installed in this job at all; the script
+      # additionally runs everything under a PATH without cargo/rustc/pnpm.
+      - name: Verify the tarballs install and run
+        shell: bash
+        run: bash scripts/verify-install.sh dist-packages
+
+  verify-arm64:
+    name: Verify install without Rust (linux-arm64)
+    needs: build
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: vajra-packages-linux-arm64-gnu
+          path: dist-packages
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+
+      - name: Install bubblewrap
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+
+      - name: Allow bubblewrap to make user namespaces
+        shell: bash
+        run: |
+          if [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null)" = "1" ]; then
+            sudo tee /etc/apparmor.d/vajra-bwrap >/dev/null <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          /usr/bin/bwrap flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+            sudo apparmor_parser -r /etc/apparmor.d/vajra-bwrap
+          fi
+
+      - name: Verify the tarballs install and run
+        shell: bash
+        run: bash scripts/verify-install.sh dist-packages

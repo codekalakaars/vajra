@@ -20,6 +20,54 @@ import { planView, type ViewPlan } from '../view/plan.js'
 import { ScrubbedConfigStore, type ScrubbedConfigMount } from '../view/scrubbed-git-config.js'
 
 /**
+ * The installed directory of a package this build loads, found the way
+ * Node will find it again when the inner process starts.
+ *
+ * The entry point's depth differs by package shape — the sandbox library
+ * enters at dist/index.js, the native loader at index.js, a platform
+ * addon at its .node file — so `levelsAboveEntry` says how many
+ * directories above the entry file the package root sits. Resolving
+ * through node_modules (pnpm symlinks in a checkout, real directories
+ * in an npm install) and realpath-ing the result gives the directory
+ * the view and Landlock must grant, in either layout. Deriving sibling
+ * packages from this package's own path (`../../sandbox` from dist/)
+ * only works in the checkout: in an npm install it computes
+ * `@codekalakaars/sandbox`, which does not exist.
+ *
+ * Returns null when the package cannot be resolved or its entry file is
+ * not there (in a checkout the platform addon package exists but its
+ * .node is built into the loader package instead, and is reached
+ * through the loader's own directory then).
+ */
+export function resolvedPackageRoot(specifier: string, levelsAboveEntry: number): string | null {
+  try {
+    let dir = realpathSync(fileURLToPath(import.meta.resolve(specifier)))
+    for (let i = 0; i < levelsAboveEntry; i += 1) dir = dirname(dir)
+    return dir
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The `node_modules` directory containing this package, when it has one
+ * (an npm install, local or global). A checkout's packages are workspace
+ * siblings with no such ancestor — their own node_modules symlinks are
+ * granted separately. The inner process resolves its modules by walking
+ * up to this directory, so the view must contain it and Landlock must
+ * grant it, or the walk dead-ends at this package's own folder.
+ */
+export function containingNodeModules(packageDir: string): string | null {
+  let dir = dirname(packageDir)
+  for (;;) {
+    if (dir.endsWith('/node_modules')) return dir
+    const parent = dirname(dir)
+    if (parent === dir) return null
+    dir = parent
+  }
+}
+
+/**
  * Everything the confined shell needs before it starts: the policy as a view, the command that applies
  * Landlock and seccomp inside it, and the bubblewrap command line that builds it. `shell.ts` uses this,
  * and so does the test harness that runs one command through the same stack as the real shell.
@@ -360,13 +408,43 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   const tmpDir = `/tmp/${tmpSource.split('/').at(-1)}`
   const runtimeDir = realpathSync(join(dirname(fileURLToPath(import.meta.url)), '..'))
   const vajraPackage = dirname(runtimeDir)
-  const sandboxPackage = realpathSync(join(runtimeDir, '../../sandbox'))
-  const nativePackage = realpathSync(join(runtimeDir, '../../native'))
+  // Sibling packages by resolution, not by checkout-relative path: an npm
+  // install lays them out as node_modules/@codekalakaars/vajra-sandbox and
+  // .../vajra-native (plus the per-platform addon carrying the .node),
+  // which `../../sandbox` from dist/ does not compute. The fallbacks keep
+  // the previous paths if resolution ever fails, and the policy probe
+  // drops grants that do not exist.
+  const sandboxPackage = resolvedPackageRoot('@codekalakaars/vajra-sandbox', 2) ?? join(runtimeDir, '../../sandbox')
+  const nativePackage = resolvedPackageRoot('@codekalakaars/vajra-native', 1) ?? join(runtimeDir, '../../native')
+  const platformPackageName = process.arch === 'x64'
+    ? '@codekalakaars/vajra-native-linux-x64-gnu'
+    : process.arch === 'arm64'
+      ? '@codekalakaars/vajra-native-linux-arm64-gnu'
+      : null
+  const platformPackage = platformPackageName === null ? null : resolvedPackageRoot(platformPackageName, 1)
+  const sharedNodeModules = containingNodeModules(vajraPackage)
   const nodeBinary = realpathSync(process.execPath)
   // The launcher and the modules it loads before Landlock is applied. Their node_modules holds the
   // workspace links, so it is granted too: the view must not contain a path Landlock was not given.
   // The Node install is here too, in case it was started by a path that is not on PATH.
-  const runtimePackages = [runtimeDir, join(vajraPackage, 'package.json'), sandboxPackage, nativePackage, join(vajraPackage, 'node_modules'), join(sandboxPackage, 'node_modules'), dirname(nodeBinary)]
+  // In an npm install the siblings sit in one shared node_modules (granted
+  // via containingNodeModules) and the addon binary in its own platform
+  // package; in a checkout the .node lives in the loader package, already
+  // granted, and platformPackage resolves to null there.
+  const runtimePackages = [
+    runtimeDir,
+    join(vajraPackage, 'package.json'),
+    sandboxPackage,
+    nativePackage,
+    ...(platformPackage === null ? [] : [platformPackage]),
+    // A package's own node_modules exists in a checkout (pnpm links) but
+    // not in a flat npm install, where the shared directory below is the
+    // one that exists; --allow-read refuses a path that is not there.
+    ...(existsSync(join(vajraPackage, 'node_modules')) ? [join(vajraPackage, 'node_modules')] : []),
+    ...(existsSync(join(sandboxPackage, 'node_modules')) ? [join(sandboxPackage, 'node_modules')] : []),
+    ...(sharedNodeModules === null ? [] : [sharedNodeModules]),
+    dirname(nodeBinary),
+  ]
   const grantPolicy = buildShellGuardPolicy(projectRoot, cacheDir, tmpDir, rawShellEnv, [SHIM_DIR], runtimePackages, direct ? options.command ?? null : null, options.agent, linkedWorktree?.grants ?? [], { read: resolution.grantRead, write: resolution.grantWrite })
   const grants = existingShellGrantPaths(grantPolicy, home, tmpDir)
   const workingDir = options.workingDir ?? projectRoot

@@ -296,18 +296,37 @@ switch (platform) {
         }
         break
       default:
-        throw new Error(`Unsupported architecture on Linux: ${arch}`)
+        throw new Error(`Vajra supports Linux with glibc on x86_64 and aarch64 only today, and this machine is linux/${arch}; there is no native addon for it, so Vajra cannot confine anything here and refuses to start.`)
     }
     break
   default:
-    throw new Error(`Unsupported OS: ${platform}, architecture: ${arch}`)
+    throw new Error(`Vajra supports Linux with glibc on x86_64 and aarch64 only today, and this machine is ${platform}/${arch}; there is no native addon for it, so Vajra cannot confine anything here and refuses to start.`)
 }
 
 if (!nativeBinding) {
-  if (loadError) {
-    throw loadError
+  // vajra: friendly loader error (patched by scripts/patch-native-loader.mjs): explain the platform, the missing package and the one
+  // supported configuration instead of surfacing a raw MODULE_NOT_FOUND.
+  const expectedPackage =
+    platform === 'linux' && arch === 'x64'
+      ? '@codekalakaars/vajra-native-linux-x64-gnu'
+      : platform === 'linux' && arch === 'arm64'
+        ? '@codekalakaars/vajra-native-linux-arm64-gnu'
+        : null
+  const libc = platform === 'linux' ? (isMusl() ? 'musl' : 'glibc') : null
+  const machine = libc ? `${platform}/${arch} (${libc})` : `${platform}/${arch}`
+  let message = `Vajra could not load its native addon on this machine (${machine}).`
+  if (expectedPackage && libc === 'glibc') {
+    message += ` The package it needs is ${expectedPackage}, and it is not installed. ` +
+      'Reinstall @codekalakaars/vajra (npm install -g @codekalakaars/vajra), or install that package explicitly.'
+  } else {
+    message += ' Vajra supports Linux with glibc on x86_64 and aarch64 only today' +
+      (expectedPackage ? `, via ${expectedPackage}` : '') +
+      '. There is no addon for this platform/libc, so Vajra cannot confine anything here and refuses to start.'
   }
-  throw new Error(`Failed to load native binding`)
+  if (loadError) {
+    message += `\nUnderlying error: ${loadError.message}`
+  }
+  throw new Error(message)
 }
 
 const { getEnv, envExists, getAllEnv, getEnvFiltered, currentDir, setCurrentDir, homeDir, tempDir, parseEnv, loadEnvFile, renderSampleEnv, ensureSampleEnv, readFileAsync, writeFileAsync, copyFileAsync, listFilesAsync, readFile, writeFile, editFile, deleteFile, deleteDir, createDir, listFiles, fileExists, isFile, isDir, copyFile, renameFile, fileSize, resolvePath, normalizePath, realPath, joinPaths, dirname, basename, extension, isAbsolute, pathExists, parentPath, ensureExt, defaultPermissions, loadPermissions, savePermissions, permissionsFor, scanProject, runCommand, runShell, runCommandAsync, runCommandAsyncTimeout, runShellAsync, which, sandboxCapabilities, applySandbox, applySeccomp, redact, minRedactableLength, version } = nativeBinding
