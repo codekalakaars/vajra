@@ -101,8 +101,11 @@ good, in every project, for one agent:
 vajra config set claude network.allow example.com:443
 ```
 
-(replace `example.com` with the host Vajra named). To open the network for
-this run only:
+(replace `example.com` with the host Vajra named). To check before starting
+a session whether a path or a host would be allowed and which rule decides
+it, run `vajra why <path>` or `vajra why <host>:<port>` (add `--agent <name>`
+for that agent's launch): it exits 0 when allowed and 1 when refused or
+hidden. To open the network for this run only:
 
 ```bash
 vajra --network open claude
