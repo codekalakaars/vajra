@@ -22,6 +22,9 @@ Vajra is Linux only. On any other operating system it refuses to start.
 | 2 | 5.19 | `REFER`: moving or hard-linking a file between directories |
 | 3 | 6.2 | `TRUNCATE`: restricting `truncate(2)` and `O_TRUNC` |
 | 4 | 6.7 | TCP port rules (Vajra does not rely on them; the network namespace does the work) |
+| 6 | 6.12 | scoping: no connecting to abstract unix sockets created outside the sandbox (Vajra turns it on; see above) |
+
+**Abstract unix sockets.** Landlock ABI 6 (Linux 6.12) can forbid connecting to an abstract unix socket created outside the sandbox, and Vajra turns that on when the kernel has it. Below ABI 6, with the network open, a confined process shares the host's network namespace and can reach the host's abstract sockets (the X11 server; on many desktops the D-Bus session bus). A restricted network (`network.mode: restricted`) gives the shell its own namespace and closes the gap on every kernel. Until your kernel is 6.12 or later, prefer a restricted network for agents you do not trust. The Ubuntu 24.04 stock kernel (6.8) is below ABI 6.
 
 Vajra needs ABI 3 because of what the earlier ABIs cannot do. Before ABI 3 a process that may read a file can still empty it with `truncate(2)`, so a project the policy says is read-only is not truly read-only. Before ABI 2 a cross-directory move is always refused, which breaks tools such as `cargo` and `git`.
 

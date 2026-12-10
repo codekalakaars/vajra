@@ -10,7 +10,7 @@ use crate::sandbox::SandboxConfig;
 use std::path::Path;
 
 use self::permits::apply_per_file_rules;
-use self::syscall::{access as acc, add_path_rule, create_ruleset, enforce, PR_SET_NO_NEW_PRIVS};
+use self::syscall::{access as acc, add_path_rule, create_ruleset, enforce, PR_SET_NO_NEW_PRIVS, SCOPE_ABSTRACT_UNIX_SOCKET};
 
 pub fn detect_abi() -> Result<i32, String> {
     let ret = unsafe {
@@ -38,6 +38,12 @@ pub fn supported_bits(abi: i32) -> u64 {
         mask &= !acc::TRUNCATE;
     }
     mask
+}
+
+/// The scopes this kernel can enforce: from ABI 6, no connecting to abstract unix sockets made outside
+/// the domain. Older kernels accept only a zero `scoped` field, so it is left at zero there.
+pub fn scope_bits(abi: i32) -> u64 {
+    if abi >= 6 { SCOPE_ABSTRACT_UNIX_SOCKET } else { 0 }
 }
 
 /// The rights for a read-write directory: the private TMPDIR, an agent's state
@@ -113,7 +119,7 @@ pub fn apply(config: &SandboxConfig) -> Result<(Vec<String>, Option<String>), St
     let ro = acc::READ_FILE | acc::READ_DIR;
     let rw = rw_bits(supported);
 
-    let ruleset_fd = create_ruleset(rw_all)?;
+    let ruleset_fd = create_ruleset(rw_all, scope_bits(abi))?;
 
     match &config.permissions {
         Some(perms) => apply_per_file_rules(ruleset_fd, project_dir, perms, supported, &mut notes)?,
@@ -195,6 +201,14 @@ mod tests {
 
     fn unnarrowed() -> Narrowed {
         Narrowed::default()
+    }
+
+    #[test]
+    fn abstract_socket_scope_needs_abi_6() {
+        assert_eq!(scope_bits(3), 0);
+        assert_eq!(scope_bits(5), 0);
+        assert_eq!(scope_bits(6), SCOPE_ABSTRACT_UNIX_SOCKET);
+        assert_eq!(scope_bits(8), SCOPE_ABSTRACT_UNIX_SOCKET);
     }
 
     #[test]

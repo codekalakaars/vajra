@@ -62,11 +62,17 @@ pub(crate) const DIR_ONLY_ACCESS: u64 = access::READ_DIR
     | access::MAKE_SYM
     | access::REFER;
 
-pub(crate) fn create_ruleset(handled: u64) -> Result<i32, String> {
+/// Landlock ABI 6 (Linux 6.12): a confined process may not connect to an abstract unix socket created
+/// outside its Landlock domain. Abstract sockets live in the network namespace, not the filesystem, so
+/// neither the view nor the path rules can hide them; with a shared network namespace (open network
+/// mode) a host's X11 and, on many desktops, D-Bus session sockets are reachable without this.
+pub(crate) const SCOPE_ABSTRACT_UNIX_SOCKET: u64 = 1 << 0;
+
+pub(crate) fn create_ruleset(handled: u64, scoped: u64) -> Result<i32, String> {
     let attr = LandlockRulesetAttr {
         handled_access_fs: handled,
         handled_access_net: 0,
-        scoped: 0,
+        scoped,
     };
 
     let ret = unsafe {
