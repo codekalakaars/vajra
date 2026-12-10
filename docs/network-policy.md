@@ -1,51 +1,154 @@
-# Network policy design
+# Network policy design and prototype results
 
-## Goal
+## Goal and current status
 
-Let a confined coding agent reach an approved model API while preventing it from opening direct connections to other network destinations. Proxy environment variables alone do not enforce this: a process can ignore them.
+A confined coding agent should reach only developer-approved model APIs and, when separately opted in, package registries or other services. Proxy environment variables are advisory: a process can ignore them. Restricted mode needs a kernel-enforced network namespace with no route except to a small egress proxy that enforces host and port policy.
 
-The first provider target is OpenCode Go. OpenCode's current documentation lists `opencode.ai` as the hostname for Go inference and model discovery. Keep the provider hostname in configuration rather than treating the current endpoint paths or model catalog as permanent. See [OpenCode Go](https://docs.opencode.ai/docs/go/).
+The first provider target in the existing design is OpenCode Go at `opencode.ai:443`; its current provider documentation is linked at [OpenCode Go](https://docs.opencode.ai/docs/go/). The provider hostname belongs in policy, not a hard-coded URL path. Other model providers and package registries need explicit opt-in.
 
-## Required traffic path
+**Current Vajra behavior remains unrestricted.** `packages/vajra/src/view/launch.ts` does not pass `--unshare-net`, and no proxy or network rules are integrated. Do not describe a shell as network-restricted until the complete path below, including host Unix-socket checks, is enforced. If setup fails, restricted mode must refuse to start rather than fall back. The prototype needs no `slirp4netns` and adds no runtime package dependency.
+
+## Recommended path
 
 ```text
-agent process tree
-        |
-        | isolated network namespace; only route is to the proxy
-        v
-Vajra egress proxy
-        |
-        | resolves and connects only configured hostnames and ports
-        v
-approved service (initially opencode.ai:443)
+agent and shell
+  |  private network namespace; only namespace-local loopback
+  |  HTTPS_PROXY=http://127.0.0.1:<relay-port>
+  v
+relay started inside namespace before Landlock
+  |  one bind-mounted Unix stream socket
+  v
+host egress proxy (Unix socket only; no host TCP listener)
+  |  host resolves, validates every result, pins one checked address
+  v
+approved hostname:port
 ```
 
-The proxy runs outside the confined process tree. The shell receives `HTTP_PROXY` and `HTTPS_PROXY` pointing to the proxy's namespace-reachable endpoint. A kernel-enforced network rule must deny every other destination, including IPv4, IPv6, direct DNS, UDP/QUIC, and local-network destinations. If proxy startup or network rules fail, Vajra must refuse to start the network-restricted shell.
+The relay's open Unix-socket descriptor survives the later Landlock application. The shell may also connect directly to the mounted proxy socket; that remains safe only because the proxy applies the same policy to every request. Neither path gives the shell a host network route. The proxy must run outside the confined process tree, and its per-shell socket directory must be private to the developer (mode `0700`).
 
-## Why a proxy and a network namespace are both needed
+The proxy accepts CONNECT only. It parses one bounded header block, rejects ambiguous or body-bearing requests, then copies bytes without interpreting the TLS stream. It resolves names itself, rejects any answer in a loopback, private, link-local or special-use range, and connects to a checked address rather than resolving again. It permits exact `hostname:port` entries only; subdomains require a separately explicit rule. IP literals are denied. The initial policy permits TCP 443 only.
 
-- A proxy without an isolated route is advisory. The agent can open a direct socket.
-- A network namespace without a proxy blocks the model API along with all other network traffic.
-- The isolated namespace needs a narrow route to the proxy. For an unprivileged bubblewrap setup this likely needs a rootless networking helper such as `slirp4netns`, followed by firewall rules that allow only the proxy address and port.
+The proxy should return useful refusals, for example: `Denied packages.example:443; add it to Vajra's network allowlist to permit it.` It uses bounded DNS/connect/header timeouts and an 8 KiB CONNECT header limit. It must never bind a host TCP port. DNS requests are made by the host proxy, not the confined agent.
 
-The proxy must validate the requested destination itself. It should allow exact hostnames (with an explicit subdomain rule only when needed), restrict CONNECT to port 443, reject IP-literal destinations, and resolve names itself. It must reject loopback, link-local, private, and other special-use addresses after DNS resolution to prevent proxying into local services or DNS-rebinding targets. It must not trust client-supplied DNS results.
+## Policy shape
 
-HTTPS CONNECT preserves TLS end to end. The proxy can enforce the requested host and port, but cannot inspect encrypted paths or payloads. Do not add TLS interception as part of the first implementation.
+Keep open networking an explicit mode and restricted networking a separate, validated mode:
 
-## Initial OpenCode Go policy
+```json
+{
+  "version": 1,
+  "network": {
+    "mode": "restricted",
+    "presets": ["opencode-go"],
+    "allow": ["api.anthropic.com:443", "registry.npmjs.org:443"]
+  }
+}
+```
 
-Start with the single hostname `opencode.ai` on TCP port 443. This covers the documented Go API hostname; model discovery and inference paths can change while remaining on that host. The user may later add explicit hosts for source control or package registries, but those should be separate opt-ins because they expand what project data can leave the machine.
+`allow` entries are exact ASCII DNS names and ports. IP literals, malformed names, duplicate entries, non-443 ports in the first version, wildcards, and private/special-use resolutions are refused. Presets are versioned, local Vajra data, expanded into visible exact host entries; they are never fetched or silently updated while a shell runs. The developer can inspect and edit the expanded list. `opencode-go` starts with `opencode.ai:443`. Agent-specific presets are conveniences only: the effective list is shown and the agent can still call every host in it. Package registries are absent unless opted in.
 
-The API credential remains in OpenCode's own account store. Vajra should set proxy variables and enforce the network route without reading or copying the credential.
+If `network` is omitted, preserve today's behavior and print `network: NOT restricted`. An explicit `"mode": "open"` also prints `network: NOT restricted`. A successfully launched restricted shell prints `network: restricted to <effective host:port list>`. Never print the restricted banner before the namespace and proxy are running.
 
-## Implementation sequence
+Restarting after a policy edit tears down the old shell, proxy, relay and socket, then creates them from the newly validated list. No live allowlist edits. If bubblewrap cannot create the network namespace, the relay cannot bind loopback, the Unix socket cannot be mounted, or the proxy fails, refuse restricted mode. Never retry without `--unshare-net`.
 
-1. Implement a local CONNECT proxy with a strict hostname and port allowlist, DNS resolution checks, timeouts, and useful denial messages.
-2. Build the rootless namespace-to-proxy route and install default-deny egress rules before starting the agent. Drop any setup capability before user commands run.
-3. Pass proxy variables to the shell and keep localhost bypasses limited to Vajra's own control page needs. The control page itself remains bound to host loopback and its token protections remain unchanged.
-4. Add a versioned network policy format and a clear launch summary. Keep the current shared-network behavior explicit until restricted mode is available; never label proxy-variable-only operation as restricted.
-5. Verify the complete path against real kernel networking: allowed model API works; direct TCP, IPv4/IPv6, UDP, direct DNS, localhost/LAN access, and unapproved CONNECT targets fail. Verify startup refuses when the namespace helper or firewall setup is unavailable.
+## Prototype setup and reproducibility
 
-## Current status and known gap
+`prototypes/network/` contains a plain-Node CONNECT proxy, a namespace-local TCP relay, an inside launcher, a host fixture, and a Landlock ABI 4 probe. No runtime npm dependencies were added. Run the complete local matrix with:
 
-Vajra currently shares the host network. It has no egress proxy or proxy-only network route. `slirp4netns` is not installed in the current development environment. Until the route and its bypass checks are implemented, Vajra must continue to report network access as unrestricted.
+```bash
+prototypes/network/run-tests.sh
+```
+
+It starts and cleans up local TCP, UDP, abstract-Unix and proxy fixtures; runs H4 against local fixtures; then runs the shell matrix through rootless `bwrap --unshare-net`. The only optional Internet request is one `curl` HTTPS GET to `https://example.com/` through the allowlisted proxy, with a five-second timeout. This machine completed it with HTTP 200. All other destinations in this run were local, denied before DNS, or direct probes that failed in the namespace. The loopback DNS-rebinding test uses the proxy's local `TEST_RESOLVE` hook; the hook is absent from normal operation.
+
+Test environment: Ubuntu Linux, kernel `6.8.0-136-generic`, bubblewrap `0.9.0`, Node `v24.16.0`, non-root uid 1000. The host had LAN `192.168.29.62`, Docker bridge addresses `172.17.0.1`, `172.18.0.1`, `172.20.0.1`, and libvirt bridge `192.168.122.1`. The fixtures preflight their host loopback TCP listener and host abstract socket before entering the namespace.
+
+### Exact result from `prototypes/network/run-tests.sh`
+
+```text
+host fixture preflight: PASS listening on 127.0.0.1:60899 (host-service)
+host abstract fixture preflight: PASS listening on @vajra-netns-probe (host-service)
+Landlock ABI: 4
+TCP 127.0.0.1:60899 allowed port: PASS connected
+TCP 127.0.0.1:5432 unallowed port: FAIL EACCES (expected)
+UDP 127.0.0.1:43744: PASS local reply (not covered by Landlock network rules)
+direct IPv4 TCP 1.1.1.1:443: FAIL ENETUNREACH
+direct IPv6 TCP 2606:4700:4700::1111:443: FAIL ENETUNREACH
+direct public-name TCP example.com:443: FAIL ENOTFOUND
+direct DNS UDP to 8.8.8.8:53: FAIL ENETUNREACH
+direct DNS TCP to 8.8.8.8:53: FAIL ENETUNREACH
+getent hosts example.com: FAIL exit 2
+ICMP ping 1.1.1.1: FAIL exit 2
+raw socket creation: FAIL PermissionError: [Errno 1] Operation not permitted
+host loopback TCP 60899: FAIL ECONNREFUSED
+host/LAN/bridge TCP 192.168.29.62:5432: FAIL ENETUNREACH
+host/LAN/bridge TCP 172.17.0.1:5432: FAIL ENETUNREACH
+host/LAN/bridge TCP 172.18.0.1:5432: FAIL ENETUNREACH
+host/LAN/bridge TCP 172.20.0.1:5432: FAIL ENETUNREACH
+host/LAN/bridge TCP 192.168.122.1:5432: FAIL ENETUNREACH
+host abstract Unix socket @vajra-netns-probe: FAIL ConnectionRefusedError: [Errno 111] Connection refused
+host filesystem Docker socket /run/docker.sock: HTTP/1.1 200 OK OK
+namespace-local dev server: PASS 127.0.0.1 works inside namespace
+Unix proxy denied host: HTTP/1.1 403 Forbidden Denied denied.invalid:443; add it to Vajra's network allowlist to permit it.
+CONNECT allowed host on 8443: HTTP/1.1 403 Forbidden Denied port 8443; only TCP 443 is permitted.
+CONNECT IP literal: HTTP/1.1 403 Forbidden IP-literal CONNECT targets are denied: 1.1.1.1:443
+CONNECT loopback-resolving allowed name: HTTP/1.1 403 Forbidden Denied loopback.test:443; DNS resolved to a loopback, private, link-local or special-use address.
+CONNECT smuggling request line: HTTP/1.1 400 Bad Request Expected one unambiguous CONNECT host:port request
+CONNECT smuggling content-length: HTTP/1.1 400 Bad Request Expected one unambiguous CONNECT host:port request
+oversized CONNECT: HTTP/1.1 431 Request Header Fields Too Large CONNECT headers exceed 8192 bytes
+curl HTTPS_PROXY GET https://example.com/: PASS HTTP 200
+Node fetch with HTTPS_PROXY set (default runtime behavior): FAIL closed: ENOTFOUND
+```
+
+The ephemeral ports vary by run. Curl honored `HTTPS_PROXY`; Node 24's built-in `fetch` did not honor the proxy variables by default and failed closed on direct DNS. Direct sockets, `getent`, ping and raw sockets did not bypass the namespace. Agents that ignore proxy variables therefore lose network access rather than gaining a direct route. A runtime with an explicit proxy mode or a tool-specific proxy agent can use the relay.
+
+### Results and what they establish
+
+- **H1 proven on this host.** Rootless `bwrap --unshare-net` starts with namespace-local `127.0.0.1`/`::1` and no external route. IPv4, IPv6, LAN, Docker/libvirt bridge, TCP DNS and UDP DNS probes returned `ENETUNREACH`; a hostname without proxy DNS returned `ENOTFOUND`. Namespace-local loopback works for the agent's own development servers. The host's TCP listener was preflighted before entry; its loopback address in the namespace is a different loopback and returned `ECONNREFUSED`.
+- **H2 proven as a prototype path.** A host-only Unix stream proxy socket was bind-mounted into the namespace; the relay listened on namespace loopback; a proxied `curl` GET completed end-to-end. Proxy denial also worked when a client connected directly to the mounted Unix socket. This demonstrates the path, not lifecycle integration with Vajra.
+- **H3 exercised with passing negative cases.** The test denied an unapproved name, wrong port, IPv4 literal, a test-injected loopback DNS answer, malformed/smuggling request lines, a body-bearing CONNECT, and an oversized header. It checks all returned DNS addresses and connects to a checked address. The proxy does not inspect TLS payloads.
+- **H4 proven on this host (Landlock ABI 4).** `LANDLOCK_ACCESS_NET_CONNECT_TCP` with a port rule allowed TCP to the local fixture on the named port and denied TCP to port 5432 with `EACCES`. A local UDP exchange still succeeded. Landlock network rules are TCP port rules: they cannot distinguish hostnames or addresses, and they do not restrict UDP, DNS or QUIC. H4 is a useful additional TCP restriction, not a substitute for the namespace and proxy.
+
+**One host-service bypass worked and is a release blocker for the prototype as a complete sandbox.** The bwrap-only shell connected to the host's visible `/run/docker.sock` and received `HTTP/1.1 200 OK` from the harmless Docker `/_ping` endpoint. This is a filesystem Unix socket, not a direct IP route; a usable Docker API can create networked containers and cross the intended boundary. The network namespace does not isolate filesystem Unix sockets. This prototype did not apply Vajra's Landlock layer, so it does not establish whether the current full Vajra view blocks this path. Before restricted networking can be claimed, test the complete bubblewrap + Landlock + seccomp shell and hide or deny every host filesystem socket except the proxy socket. In particular test Docker, user D-Bus, system D-Bus, X11/Wayland and systemd sockets. Keep this explicit as a required security test; the network namespace alone is not enough.
+
+Abstract Unix sockets are different: the host fixture was listening at `@vajra-netns-probe` before entry, and the same address returned `ECONNREFUSED` in the isolated namespace. They are isolated per network namespace on this kernel. This confirms the control page's host TCP loopback listener will be unreachable from the shell; that is an added boundary. It must stay bound to host loopback with its existing token, Host and Origin checks.
+
+## Developer and agent impact
+
+- Host services on `127.0.0.1`, including a database at `127.0.0.1:5432`, are no longer the shell's loopback. The developer can run that service inside the confined namespace, or explicitly configure a narrowly scoped local forward. A local forward is a separate capability, not a hostname exception: map a developer-selected Unix socket or host loopback `port` to a synthetic local name and have the host proxy connect only to that exact configured socket/port. Bind no general host loopback route. Show each mapping in the startup summary.
+- The Docker daemon socket is reachable in the bwrap-only prototype described above. Do not assume a read-only root mount removes socket access. Integration must hide/deny host filesystem sockets before advertising restricted networking.
+- Processes using `HTTP_PROXY`/`HTTPS_PROXY` can use approved hosts. Curl did. Tools that ignore those variables fail closed, as Node fetch did in this environment. Node applications need an explicit proxy agent/runtime proxy setting. Package manager proxy variables/configuration must be set, and the registry must be opted in.
+- The control page runs on host loopback and becomes unreachable from the isolated shell; a shell-local server on its own `127.0.0.1` remains available.
+
+### Agent hostname evidence
+
+These are candidates for presets, not a promise that every install contacts every host. Hostnames depend on provider, login method, extensions, telemetry settings and product version. No credentials were read or sent. Each installed command was run with a fresh temporary `HOME` and `--version` under `strace -e connect`; none made a connection during that harmless check. The installed executable strings were inspected locally for endpoint names.
+
+| Agent | Installed here | Hostnames observed / likely needed | Confidence |
+|---|---|---|---|
+| Claude Code | 2.1.341 | `api.anthropic.com` (model API); Claude service hosts under `claude.ai` (login and product services); `ingest.us.sentry.io` (telemetry/error reporting string) | High for the Anthropic API; medium for service and telemetry hosts because `--version` made no requests and static strings do not prove use in this account. |
+| Codex CLI | 0.175.0 | `api.openai.com` (API); `auth.openai.com`, `chatgpt.com`, `api.chatgpt.com` (login/product paths); `o33249.ingest.us.sentry.io` (telemetry string) | High for API/auth candidates; medium for telemetry and account-dependent ChatGPT endpoints. No request occurred during `--version`. |
+| OpenCode | 2.5.1 | `opencode.ai:443` (existing OpenCode Go design target); `models.opencode.ai` (model catalog string); configured provider endpoints including `api.anthropic.com` and `api.openai.com` | High for catalog/provider hosts appearing in the local binary; medium for Go inference because no API startup was attempted. The selected provider controls additional hosts. |
+| Pi | Not installed | No local executable/config evidence. Pi supports provider-specific endpoints, so there is no single hostname to infer here. | None. Determine from the installed version and its selected provider before creating a preset. |
+
+The `--version` runs proved only that these CLI binaries made no connections for that command. Static strings are clues, not an allowlist. Presets need to be checked against each agent's current vendor documentation and a credential-free `strace` of harmless startup before being shipped. The existing first preset remains only `opencode.ai:443` until its exact current use is verified.
+
+## Residual risks
+
+- An approved TLS host is an outbound data channel. The agent can send any readable project data or credentials to every allowed API. Network filtering cannot decide whether an allowed request is appropriate.
+- CONNECT leaves TLS end-to-end. The proxy sees the requested name, resolved address and timing, but not URL paths, headers or payloads.
+- The host proxy performs DNS resolution. DNS names and timing are visible to the configured host resolver. DNS rebinding is addressed by checking every result and connecting to a pinned checked address; resolver compromise remains outside the proxy's control.
+- A bug or compromise in the host proxy can use the host's network. Keep its parser small, its listener Unix-only, and its allowlist exact.
+- Any host filesystem Unix socket visible to the sandbox is a separate local capability. The observed Docker socket result must be fixed and covered by a full-stack test before claiming the network boundary.
+- Local forward entries deliberately expose a host service and should be separately named, shown in the banner, and opt-in per project/session.
+
+## Implementation plan
+
+1. **Finish the proxy.** Add production input validation and unit/fuzz coverage for CONNECT parsing, exact hosts, ports, special-use IPv4/IPv6 answers, multiple DNS answers, pinning, timeouts and clear denials. Files: `packages/vajra/src/network/proxy.ts` (or a small Node helper), `packages/vajra/test/network-proxy.test.mjs`.
+2. **Add network policy parsing.** Validate the `network` key, versioned local presets, exact host entries and optional named local forwards; return the effective list for display. Files: `packages/vajra/src/guard/project-policy.ts`, new `packages/vajra/src/guard/network-policy.ts`, `docs/project-policy.md`, `README.md`, policy tests.
+3. **Build a fail-closed session manager.** Create a private per-shell runtime directory and Unix socket, start/stop the proxy with the shell, clean up on exit/signals/restart, and refuse restricted mode on any setup failure. Files: new `packages/vajra/src/network/session.ts`, `packages/vajra/src/cli/shell.ts`, session tests.
+4. **Extend the bubblewrap view.** Use `--unshare-net`; bind only the proxy socket; start a small relay inside the net namespace before Landlock; set upper/lowercase proxy variables and loopback `NO_PROXY`. Preserve existing mounts needed by the shell. Files: `packages/vajra/src/view/launch.ts`, `packages/vajra/src/cli/shell-inner.ts`, view tests.
+5. **Close host socket paths.** Exercise the complete shell with visible Docker, D-Bus, X11/Wayland and systemd socket fixtures. Hide or deny filesystem sockets by default, while preserving only the explicit proxy socket; prove a Docker `/_ping` cannot connect. Abstract sockets should remain isolated by `--unshare-net`. Files: `packages/vajra/src/view/plan.ts`, `packages/vajra/src/view/launch.ts`, `packages/vajra/test/network-isolation.test.mjs`, doctor checks if needed.
+6. **Add a defense-in-depth Landlock TCP rule.** In restricted mode, permit the namespace relay port (and any explicit local-forward port only if required) and verify failure if rule installation is unavailable. It does not replace the network namespace. Files: `packages/native/src/sandbox/linux/mod.rs`, `packages/native/src/sandbox.rs`, native tests.
+7. **Expose honest status and lifecycle.** Print `network: restricted to ...` only after all layers start, otherwise explicit `network: NOT restricted` for open mode or refuse restricted mode. Restart for rule changes and tear down old helpers. Files: `packages/vajra/src/cli/shell-inner.ts`, `packages/vajra/src/panel/`, `packages/vajra/src/session/resume.ts`, UI/lifecycle tests.
+8. **Verify real agent/tool behavior.** Test curl and each supported agent with a disposable credential-free startup; confirm approved API hosts work, unapproved CONNECTs and direct sockets fail, and project package registries work only after opt-in. Update the per-agent presets from observed vendor documentation. Files: `packages/vajra/test/network-isolation.test.mjs`, `docs/network-policy.md`, `README.md`.
