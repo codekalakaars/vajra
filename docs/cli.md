@@ -11,6 +11,7 @@ This page lists the commands, options and exit codes of the `vajra` CLI. The pol
 | `vajra run -- <command> [args...]` | Run one command confined to the current project |
 | `vajra init` | Propose a project policy, and optionally write `.vajra.json` |
 | `vajra doctor` | Check whether this machine can run Vajra |
+| `vajra why [--agent <id>] [--network open\|restricted] [--json] <path\|host:port>` | Say what a confined agent could do with one path or one host, and which rule decided it, without starting a session |
 | `vajra config path\|show\|validate\|set\|unset` | See and change your user-level per-agent configuration (`$XDG_CONFIG_HOME/vajra/config.json`, else `~/.config/vajra/config.json`); see [user-config.md](user-config.md) |
 | `vajra activity list\|show\|suggest\|tail\|prune` | Show what recorded sessions did: files changed, hosts reached, and (with `--trace`) commands and file operations; and prune old recorded sessions so the record stays bounded; see [activity.md](activity.md) |
 | `vajra wrappers install\|check\|remove\|print` | Generate, check and remove the wrapper scripts T3 Code can use as a provider's binary path |
@@ -205,6 +206,27 @@ Every row is `ok`, a `problem` (✘, with the cause and the exact fix named unde
 ```
 
 `status` is one of `ok`, `problem`, `info`. `ready` is true exactly when no row is a `problem` and the kernel/bubblewrap `problems` list (the `--fix` repairs, each with a `fix` title or a `manual` instruction, the other being `null`) is empty. Row `data` by id: `kernel` `{kernel, platform}`; `landlock` `{abi, filesystem}`; `sockets` `{abi, features}` (each `{abi, feature, used, note}`); `bubblewrap` `{path}`; `network` `{works}`; `config` `{ok}`; `restricted-network` `{probe}`; `agents.<name>` `{agent, binary, installed, path, version, stateDir, stateExists}` (`path`/`version` are `null` when not installed); `wrappers` `{dir, wrappers: []}` when none exist, else `wrappers.<agent>` `{dir, path, agent, realBinary}`; `activity` `{path, exists, mode, symlink, sessions}` (`mode` is the three-digit octal string, or `null` when absent or a link). The exit code is the same as without `--json`.
+
+## `vajra why`
+
+```
+vajra why [--agent <id>] [--network open|restricted] [--json] <path>
+vajra why [--agent <id>] [--network open|restricted] [--json] <host>:<port>
+```
+
+`vajra why` answers, without starting a session, what a confined agent would be allowed to do with one path or one host in the current project, and which rule decided it. The policy is resolved exactly as a real launch resolves it (`loadLaunchPolicy`: `.vajra.json`, your user configuration, the agent profile and the default restricted network). The argument is read as a host when it matches `host:port` and is not an existing path, so a file actually named that way is still answered as a path.
+
+For a path it prints whether the path is visible in the shell, readable and writable — or hidden/masked — and the deciding rule: the `.vajra.json` entry (directly or by inheritance from a folder), a secret mask (`read: false` on a secret-looking name, which removes the name from the view entirely), an agent profile grant for that agent's own directories, a user-config grant, a system default (for example `/usr` read-only), or `not granted (deny by default)`. Project paths are judged with the same view plan and project rights the launcher uses, so the answer matches what a session would start with. `--agent <id>` answers for that agent's launch (`claude`, `opencode`, `codex`, `antigravity`/`agy`, `all`, or `none`) instead of a plain shell, which grants every profile.
+
+For a host it prints `allowed` or `refused` under the resolved network and the preset, project entry or user-configuration entry that allowed it. A refusal also prints the remedy line a session denial already uses — `vajra config set <agent> network.allow <host>:<port>`. `--network open|restricted` answers for that mode for this question only, replacing every other source, exactly as it does for a run.
+
+`--json` prints the same answer as structured data with stable keys: a path answer carries `kind`, `target`, `path`, `project`, `agent`, `visible`, `readable`, `writable`, `creatable`, `hidden`, `masked`, `allowed`, `rule` and `source`; a host answer carries `kind`, `target`, `host`, `port`, `agent`, `networkMode`, `allowed`, `rule`, `source` and `hint` (the remedy line, or `null` when allowed). Every path and host is printed through the terminal sanitizer, so a name containing escape sequences cannot act on your terminal.
+
+| Exit code | Meaning |
+|-----------|---------|
+| 0 | allowed, or the path is visible |
+| 1 | refused, or the path is hidden |
+| 125 | a usage error (missing or extra argument, unknown `--agent`, invalid `--network` or `host:port`), or a policy a launch would refuse |
 
 ## `vajra config`
 

@@ -17,6 +17,7 @@ import { opencodeBrokerCommand } from './opencode-broker.js'
 import { runCommand, runProtectedShell } from './shell.js'
 import { wrappersCommand } from './wrappers.js'
 import { activityCommand } from './activity.js'
+import { whyCommand } from './why.js'
 
 function readPackageVersion(): string {
   try {
@@ -31,6 +32,7 @@ function readPackageVersion(): string {
 const known = AGENTS.map(agent => agent.name).join(', ')
 
 const RUN_USAGE = 'Usage: vajra run [options] -- <command> [args...]'
+const WHY_USAGE = 'Usage: vajra why [--agent <id>] [--network open|restricted] [--json] <path|host:port>'
 const ROOT_USAGE = 'Usage: vajra [options] [command]'
 
 /**
@@ -132,7 +134,7 @@ function sessionOptions(options: CliSessionOptions) {
 /** The usage line that belongs to a Commander failure: `run` if it was named, else the whole command. */
 function usageFor(argv: string[]): string {
   const firstWord = argv.find(token => !token.startsWith('-'))
-  return firstWord === 'run' ? RUN_USAGE : ROOT_USAGE
+  return firstWord === 'run' ? RUN_USAGE : firstWord === 'why' ? WHY_USAGE : ROOT_USAGE
 }
 
 const program = strict(new Command())
@@ -150,6 +152,7 @@ program
 addSessionOptions(program)
 
 program.addCommand(strict(doctorCommand()))
+program.addCommand(strict(whyCommand()))
 program.addCommand(strict(configCommand()))
 program.addCommand(strict(initCommand()))
 program.addCommand(strict(wrappersCommand()))
