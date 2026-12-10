@@ -33,6 +33,8 @@ export interface SessionRunOptions {
   allowHomeProject?: boolean
   /** `--allow-unscrubbed-git-config`: show the real git config files, credentials included, instead of scrubbed copies. */
   allowUnscrubbedGitConfig?: boolean
+  /** `--learn-network`: run behind the egress proxy in learning mode and report the hosts the program used. */
+  learnNetwork?: boolean
 }
 
 /** Headless is the flag, or the caller's `VAJRA_HEADLESS=1`; the flag wins over any other value. */
@@ -112,7 +114,12 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
     try {
       // Fail closed before anything starts: a restricted policy without a working
       // namespace or proxy must refuse, never fall back to the shared network.
-      if (policy.network.mode === 'restricted') {
+      if (options.learnNetwork) {
+        // Learning replaces the policy's own network mode for this run: the proxy lets every host on
+        // port 443 through and records it, still inside a namespace with no other route out.
+        requireNetworkNamespace(bwrap)
+        await network.restart({ allow: [], learn: true, write: line => process.stderr.write(line) })
+      } else if (policy.network.mode === 'restricted') {
         requireNetworkNamespace(bwrap)
         await network.restart({ allow: policy.network.effective, write: line => process.stderr.write(line) })
       } else {
@@ -127,6 +134,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         ...(options.verbose ? { verbose: true } : {}),
         ...(options.preset !== undefined ? { preset: options.preset } : {}),
         ...(options.noNotice ? { noNotice: true } : {}),
+        ...(options.learnNetwork ? { learnNetwork: true } : {}),
         workingDir: options.workingDir,
       })
       for (const line of launch.messages) process.stderr.write(line)
@@ -301,7 +309,24 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
     process.removeListener('SIGHUP', onHangup)
     await network.close()
     if (panel !== null) await panel.close()
+    if (options.learnNetwork) for (const line of learnedReport(network.learned)) process.stderr.write(`${line}\n`)
   }
+}
+
+/**
+ * What a `--learn-network` run saw: the exact hosts to put in a `network` allowlist so the same
+ * program runs restricted next time. The list is a starting point to review, not a verdict: a host
+ * needed only on a path the run did not exercise (an update, a login) is not in it.
+ */
+export function learnedReport(hosts: readonly string[]): string[] {
+  if (hosts.length === 0) return ['vajra: network learning: the program made no connection through the proxy, so there is nothing to allow']
+  const sorted = [...hosts].sort()
+  return [
+    `vajra: network learning: ${sorted.length} host${sorted.length === 1 ? '' : 's'} used (review them; a path this run did not exercise is not listed):`,
+    ...sorted.map(host => `  ${host}`),
+    'vajra: to run restricted to exactly these, put this in the network key of .vajra.json:',
+    `  "network": { "mode": "restricted", "allow": [${sorted.map(host => `"${host}"`).join(', ')}] }`,
+  ]
 }
 
 /** `vajra`: the interactive shell, unchanged, with the same setup refusals (125) as `vajra run`. */

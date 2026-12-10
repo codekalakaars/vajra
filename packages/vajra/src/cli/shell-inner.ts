@@ -121,6 +121,10 @@ const networkBanner = (): void => {
   // A quiet run already said the network mode in its one status line
   // (headless, or interactive without `--verbose`).
   if (headless || quietStatus) return
+  if (networkAllow.includes('*:443')) {
+    process.stderr.write('vajra: network: learning: every host on port 443 is allowed and recorded\n')
+    return
+  }
   process.stderr.write(networkAllow.length === 0
     ? 'vajra: network: restricted: no hosts allowed\n'
     : `vajra: network: restricted to ${networkAllow.join(', ')}\n`)

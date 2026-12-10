@@ -80,6 +80,12 @@ export interface EgressProxyOptions {
   socketPath: string
   /** Exact `host:port` entries, lowercase ASCII. No wildcards or subdomains. */
   allow: readonly string[]
+  /**
+   * Learning mode: any hostname on an allowed port is let through so the caller can record which hosts a
+   * program really needs. Every other check stays: only port 443, no IP literals, and a name that
+   * resolves to a loopback, private or special-use address is still refused.
+   */
+  learn?: boolean
   resolver?: Resolver
   connector?: Connector
   onDecision?: (decision: ProxyDecision) => void
@@ -471,7 +477,7 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
         finish(403, `Denied port ${port}; only TCP ${ALLOWED_PORTS.join(', ')} is permitted.\n`, host, port)
         return
       }
-      if (!allow.has(`${host}:${port}`)) {
+      if (options.learn !== true && !allow.has(`${host}:${port}`)) {
         finish(403, `Denied ${host}:${port}; add it to the network allowlist in .vajra.json to permit it.\n`, host, port)
         return
       }

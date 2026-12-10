@@ -41,6 +41,10 @@ export interface NetworkSession {
   readonly allow: readonly string[]
   /** A bounded, newest-last history of refused and failed decisions. */
   readonly denials: readonly NetworkDenial[]
+  /** True when this session is learning: every `host:443` it let through is in `learned`. */
+  readonly learning: boolean
+  /** The distinct `host:port` targets a learning session let through, in the order first seen. */
+  readonly learned: readonly string[]
   close(): Promise<void>
   /** Synchronous best-effort teardown for an `exit` handler. */
   closeSync(): void
@@ -48,6 +52,10 @@ export interface NetworkSession {
 
 export interface NetworkSessionOptions {
   allow: readonly string[]
+  /** Learning mode (see EgressProxyOptions.learn): allow any host on port 443 and record each one. */
+  learn?: boolean
+  /** Hosts already learned in this run, kept across a restart so the final report covers the whole run. */
+  learned?: Set<string>
   resolver?: Resolver
   connector?: Connector
   /** Where developer-facing denial and proxy-loss lines are written. */
@@ -135,8 +143,12 @@ export async function startNetworkSession(options: NetworkSessionOptions): Promi
   let closed = false
   let proxyLost = false
 
+  const learned = options.learned ?? new Set<string>()
   const reportDenial = (decision: ProxyDecision): void => {
-    if (decision.allowed) return
+    if (decision.allowed) {
+      if (options.learn === true) learned.add(`${decision.host}:${decision.port}`)
+      return
+    }
     // The one place the proxy's structured outcome becomes the log's kind: a decision
     // without it (an injected starter from before the field existed) keeps the old
     // meaning of this log, which only ever held policy refusals.
@@ -158,6 +170,7 @@ export async function startNetworkSession(options: NetworkSessionOptions): Promi
     proxy = await startProxy({
       socketPath,
       allow: options.allow,
+      ...(options.learn === true ? { learn: true } : {}),
       ...(options.resolver ? { resolver: options.resolver } : {}),
       ...(options.connector ? { connector: options.connector } : {}),
       onDecision: reportDenial,
@@ -185,6 +198,8 @@ export async function startNetworkSession(options: NetworkSessionOptions): Promi
     socketPath,
     allow: [...options.allow],
     denials,
+    learning: options.learn === true,
+    get learned(): readonly string[] { return [...learned] },
     async close(): Promise<void> {
       if (closed) return
       closed = true
@@ -202,6 +217,13 @@ export async function startNetworkSession(options: NetworkSessionOptions): Promi
  */
 export class NetworkSessionManager {
   private session: NetworkSession | null = null
+  /** Hosts a learning session let through, kept across restarts so the end-of-run report is complete. */
+  private readonly learnedHosts = new Set<string>()
+
+  /** Everything learned so far in this run, in the order first seen. */
+  get learned(): readonly string[] {
+    return [...this.learnedHosts]
+  }
 
   get current(): NetworkSession | null {
     return this.session
@@ -209,7 +231,7 @@ export class NetworkSessionManager {
 
   async start(options: NetworkSessionOptions): Promise<NetworkSession> {
     if (this.session !== null) await this.close()
-    this.session = await startNetworkSession(options)
+    this.session = await startNetworkSession(options.learn === true ? { ...options, learned: this.learnedHosts } : options)
     return this.session
   }
 

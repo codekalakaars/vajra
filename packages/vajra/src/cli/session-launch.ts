@@ -49,6 +49,12 @@ export interface SessionLaunchOptions {
    */
   network?: NetworkSession
   /**
+   * `--learn-network`: the session runs behind the egress proxy in learning mode, so every host on
+   * port 443 is let through and recorded instead of being checked against an allowlist. It never
+   * comes from a project file, and it replaces the policy's own network mode for this run.
+   */
+  learnNetwork?: boolean
+  /**
    * The argv to start inside the view instead of the person's interactive shell. A direct
    * command resolves only its own agent profile, so the view contains only its state.
    */
@@ -98,7 +104,8 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   const presetPolicy = effectivePreset === 'balanced' && !hasPolicyFile ? detectProject(projectRoot).policy : undefined
   // A policy the view cannot express exactly is refused here, before anything starts.
   const policy = loadProjectPolicy(projectRoot, {}, new Set(), presetPolicy)
-  const restricted = policy.network.mode === 'restricted'
+  const learning = options.learnNetwork === true
+  const restricted = policy.network.mode === 'restricted' || learning
   if (restricted && options.network === undefined) {
     throw new Error('vajra: restricted networking needs a started egress session; refusing to open a shell without one')
   }
@@ -233,7 +240,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   // or an interactive run without `--verbose`), never on its own: the
   // signal behaviour the headless flag carries inside is unchanged.
   const quiet = options.headless === true || options.verbose !== true
-  const inner = [nodeBinary, join(dirname(fileURLToPath(import.meta.url)), 'shell-inner.js'), projectRoot, JSON.stringify(view.hidden), JSON.stringify(resume ?? []), cacheDir, tmpDir, JSON.stringify(grantPolicy), restricted ? SANDBOX_EGRESS_SOCKET : '', JSON.stringify(restricted ? [...(options.network?.allow ?? [])] : []), JSON.stringify(direct ? options.command : []), presetPolicy === undefined ? '' : JSON.stringify(presetPolicy), workingDir, options.headless ? '1' : '', quiet ? '1' : '']
+  const inner = [nodeBinary, join(dirname(fileURLToPath(import.meta.url)), 'shell-inner.js'), projectRoot, JSON.stringify(view.hidden), JSON.stringify(resume ?? []), cacheDir, tmpDir, JSON.stringify(grantPolicy), restricted ? SANDBOX_EGRESS_SOCKET : '', JSON.stringify(learning ? ['*:443'] : restricted ? [...(options.network?.allow ?? [])] : []), JSON.stringify(direct ? options.command : []), presetPolicy === undefined ? '' : JSON.stringify(presetPolicy), workingDir, options.headless ? '1' : '', quiet ? '1' : '']
   // A shell gets every agent's profile, so the directories each keeps its login and history in are writable too.
   // A direct command gets only its own, so the other agents' state is not even in the view. `--agent all`
   // deliberately asks for the shell's cross-agent grant on a direct command.
@@ -279,7 +286,8 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   if (resume) messages.push(`vajra: resuming ${resume[0]}\n`)
   // The restricted banner is printed by shell-inner after the relay is listening and the
   // guard has been applied, so a failed setup never looks like a restricted shell.
-  if (restricted) messages.push('vajra: denied hosts can be allowed on the control page\n')
+  if (learning) messages.push('vajra: warning: network learning: every host on port 443 is allowed and recorded; this is not a restricted network\n')
+  else if (restricted) messages.push('vajra: denied hosts can be allowed on the control page\n')
   else messages.push('vajra: network: NOT restricted\n')
   // "Type exit" is advice for an interactive shell; a direct command ends on its own.
   if (!direct) messages.push('vajra: Type exit to leave.\n')
@@ -301,7 +309,9 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     const writableShown = view.writable.length > 0 ? view.writable.join(', ') : 'none (read-only)'
     const creatableShown = view.creatable.length > 0 ? `; create in ${view.creatable.join(', ')}` : ''
     const hiddenShown = view.hidden.length > 0 ? `${view.hidden.length} hidden (${view.hidden.join(', ')})` : '0 hidden'
-    const networkShown = restricted
+    const networkShown = learning
+      ? 'learning (every host on 443 allowed and logged)'
+      : restricted
       ? policy.network.effective.length > 0 ? `restricted to ${policy.network.effective.join(', ')}` : 'restricted: no hosts allowed'
       : 'open'
     const policyShown = policy.fromFile
@@ -339,7 +349,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
       gitCommit: policy.git === 'commit',
       gitLinkedWorktree: linkedWorktree !== null,
       nestedGitScan: view.gitScanDirectories > 0,
-      ...(restricted ? { network: { mode: 'restricted' as const, allow: [...policy.network.effective] } } : {}),
+      ...(restricted && !learning ? { network: { mode: 'restricted' as const, allow: [...policy.network.effective] } } : {}),
     })
   }
 
