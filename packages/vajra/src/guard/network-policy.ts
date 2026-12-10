@@ -1,5 +1,6 @@
 import { PolicyFileError, describeValue } from './policy-error.js'
 import { isValidDnsName, looksLikeIpLiteral } from '../network/address.js'
+import { ECOSYSTEMS, type RegistryEntry } from '../ecosystems/index.js'
 
 export { PolicyFileError }
 
@@ -20,11 +21,39 @@ export type NetworkMode = 'open' | 'restricted'
  * product-service hosts are not included because their exact use has not been
  * verified; a developer who needs one writes it in `allow` explicitly.
  */
-export const NETWORK_PRESETS: Readonly<Record<string, readonly string[]>> = {
+const AGENT_PRESETS: Readonly<Record<string, readonly string[]>> = {
   'opencode-go': ['models.opencode.ai:443', 'opencode.ai:443'],
   anthropic: ['api.anthropic.com:443'],
   openai: ['api.openai.com:443'],
 }
+
+/**
+ * Every preset with the status of each host. Ecosystem presets are read from
+ * the ecosystem table; the agent presets above are measured (docs/agent-hosts.md).
+ * The control page and docs/ecosystems.md show this status; expansion into
+ * NETWORK_PRESETS below stays exactly the old visible list shape.
+ */
+export const NETWORK_PRESET_DETAILS: Readonly<Record<string, readonly RegistryEntry[]>> = (() => {
+  const details: Record<string, RegistryEntry[]> = {}
+  for (const [name, hosts] of Object.entries(AGENT_PRESETS)) {
+    details[name] = hosts.map(host => ({ host, status: 'measured' as const, source: 'docs/agent-hosts.md (measured in restricted mode with an empty allowlist)' }))
+  }
+  for (const ecosystem of ECOSYSTEMS) {
+    if (ecosystem.preset === undefined) continue
+    details[ecosystem.preset] = [...ecosystem.registries]
+  }
+  return details
+})()
+
+/**
+ * Presets expanded into exact `host:443` entries: the agent presets above and
+ * one preset per ecosystem that declares registries (npm, pypi, go, crates,
+ * maven, gradle, nuget, packagist, rubygems, jsr). Local, visible, sorted by
+ * the parser where it lists valid names; never fetched.
+ */
+export const NETWORK_PRESETS: Readonly<Record<string, readonly string[]>> = Object.fromEntries(
+  Object.entries(NETWORK_PRESET_DETAILS).map(([name, entries]) => [name, entries.map(entry => entry.host)]),
+)
 
 export interface NetworkPolicy {
   mode: NetworkMode

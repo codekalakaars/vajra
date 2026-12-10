@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import '@codekalakaars/vajra-sandbox/platform-guard'
-import { basename } from 'node:path'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { basename, join } from 'node:path'
+import { appendJvmOptions, detectEcosystems, gradlePropertiesContent, hasJvmEcosystem, jvmProxyProperties, mavenSettingsContent } from '../ecosystems/index.js'
 import { runGuarded } from '../guard/launch.js'
 import type { GuardPolicy } from '../guard/policy.js'
 import { startRelay, type Relay } from '../network/relay.js'
@@ -52,6 +54,57 @@ if (networkSocket !== '') {
     NODE_USE_ENV_PROXY: '1',
   }
 }
+// The JVM ignores HTTPS_PROXY, so in restricted mode a Maven or Gradle project
+// needs the proxy as JVM system properties. Tool-specific variables come first
+// (MAVEN_OPTS for Maven; GRADLE_OPTS plus a generated gradle.properties for
+// Gradle, whose daemon does the downloading), and JAVA_TOOL_OPTIONS carries
+// the same properties so an arbitrary JVM program in a JVM project honours the
+// proxy too. JAVA_TOOL_OPTIONS makes every JVM print "Picked up
+// JAVA_TOOL_OPTIONS" on stderr; that noise is accepted only here, where the
+// project is detected as JVM and the shell is restricted. Open mode and
+// non-JVM projects get none of this. cacheEnvironment is spread after
+// networkEnv below, so these values are merged with (not overwritten by) the
+// cache values such as MAVEN_OPTS=-Dmaven.repo.local=....
+const cacheEnvForLaunch: Record<string, string> = cacheDir ? cacheEnvironment(cacheDir) : {}
+let jvmEnv: NodeJS.ProcessEnv = {}
+if (relay !== null) {
+  const detected = detectEcosystems(projectDir)
+  if (hasJvmEcosystem(detected)) {
+    const properties = jvmProxyProperties(relay.port)
+    jvmEnv.JAVA_TOOL_OPTIONS = appendJvmOptions(process.env.JAVA_TOOL_OPTIONS, properties)
+    if (detected.some(entry => entry.id === 'maven')) {
+      jvmEnv.MAVEN_OPTS = appendJvmOptions(cacheEnvForLaunch.MAVEN_OPTS ?? process.env.MAVEN_OPTS, properties)
+      // Maven's resolver transport ignores the system properties above
+      // (measured: it went to direct DNS, so no CONNECT reached the proxy),
+      // so restricted mode also generates a settings.xml in the cache and
+      // passes it with MAVEN_ARGS (Maven 3.9+). See mavenSettingsContent.
+      if (cacheDir) {
+        try {
+          const m2Dir = join(cacheDir, 'm2')
+          mkdirSync(m2Dir, { recursive: true })
+          const settingsPath = join(m2Dir, 'settings.xml')
+          writeFileSync(settingsPath, mavenSettingsContent(relay.port))
+          jvmEnv.MAVEN_ARGS = appendJvmOptions(process.env.MAVEN_ARGS, [`-s ${settingsPath}`])
+        } catch (error) {
+          process.stderr.write(`vajra: could not write the generated Maven settings.xml for the restricted proxy (${error instanceof Error ? error.message : String(error)}); Maven downloads will fail closed\n`)
+        }
+      }
+    }
+    if (detected.some(entry => entry.id === 'gradle')) {
+      jvmEnv.GRADLE_OPTS = appendJvmOptions(process.env.GRADLE_OPTS, properties)
+      if (cacheDir) {
+        try {
+          const gradleHome = join(cacheDir, 'gradle')
+          mkdirSync(gradleHome, { recursive: true })
+          writeFileSync(join(gradleHome, 'gradle.properties'), gradlePropertiesContent(relay.port))
+        } catch (error) {
+          process.stderr.write(`vajra: could not write the generated gradle.properties for the restricted proxy (${error instanceof Error ? error.message : String(error)}); GRADLE_OPTS and JAVA_TOOL_OPTIONS still carry the proxy properties\n`)
+        }
+      }
+    }
+  }
+}
+
 // Printed only once the proxy and relay are up and the guard has been applied, and
 // before the shell command starts. A setup failure exits before this runs.
 const networkBanner = (): void => {
@@ -99,7 +152,7 @@ process.exitCode = await (async (): Promise<number> => {
       tmpDir,
       dryRun: false,
       quiet: true,
-      env: { ...env, ...networkEnv, ...(cacheDir ? cacheEnvironment(cacheDir) : {}), ...(direct ? {} : { PS1: 'vajra:\\w\\$ ' }) },
+      env: { ...env, ...networkEnv, ...cacheEnvForLaunch, ...jvmEnv, ...(direct ? {} : { PS1: 'vajra:\\w\\$ ' }) },
       write: line => process.stderr.write(`${line}\n`),
       ...(relay === null ? {} : { onSandboxApplied: networkBanner }),
     })
