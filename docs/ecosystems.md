@@ -33,6 +33,24 @@ networking and never writes a `network` key. The one glob output,
 `cmake-build-*/`, is expanded by `init` only against real folders already at
 the root and is never created from the pattern.
 
+`vajra init` is also workspace-aware. From the manifests that declare them —
+`pnpm-workspace.yaml` `packages:`, the `package.json` `workspaces` field
+(array or `{packages: [...]}`), Cargo `[workspace] members`, `go.work` `use`
+directives, and uv `[tool.uv.workspace] members` in `pyproject.toml` — it
+reads the workspace members and expands simple globs (`dir/*`, `dir/**` as
+one level, and literal paths) against the real filesystem, without following
+symbolic links and never outside the project. Each member then gets the
+same per-folder logic as the root, reusing this table per member directory:
+its existing source folders and the existing output folders of the
+ecosystems detected in it get write+delete, reasoned as
+`packages/web/src/: write+delete (workspace member "packages/web", pnpm)`.
+The member directory itself and any parent such as `packages/` get no write
+rule, so a member's manifest stays read-only and one package cannot be used
+to rewrite another's. At most 200 members are proposed, and the proposal's
+risks say so when the cap is hit. A manifest that cannot be read in the
+simple form its parser accepts is ignored with a risk line naming it, never
+guessed at and never fatal.
+
 Every cache variable is **paths-only**: it changes where files go, never tool
 behaviour. No telemetry opt-outs or behavioural flags are set. The single
 non-path value is Maven's `MAVEN_OPTS=-Dmaven.repo.local=<cache>/m2/repository`,
