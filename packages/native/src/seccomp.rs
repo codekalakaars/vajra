@@ -15,6 +15,9 @@ use napi::Error;
 
 const BPF_LD_W_ABS: u16 = 0x20;
 const BPF_JEQ_K: u16 = 0x15;
+// Only the x86_64 x32 check below uses this; on other architectures the arch
+// check alone separates the native and compat tables (see build_filter).
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 const BPF_JGE_K: u16 = 0x35;
 const BPF_JSET_K: u16 = 0x45;
 const BPF_RET_K: u16 = 0x06;
@@ -69,6 +72,13 @@ fn errno(code: i32) -> u32 {
     SECCOMP_RET_ERRNO | (code as u32 & 0xffff)
 }
 
+/// Calls that exist only on x86_64: there is no port-privilege or LDT concept
+/// in the generic (aarch64) table, so nothing needs denying there instead.
+#[cfg(target_arch = "x86_64")]
+const X86_ONLY_DENIED: &[libc::c_long] = &[libc::SYS_iopl, libc::SYS_ioperm, libc::SYS_modify_ldt];
+#[cfg(not(target_arch = "x86_64"))]
+const X86_ONLY_DENIED: &[libc::c_long] = &[];
+
 /// System calls that are answered with EPERM.
 fn denied() -> Vec<libc::c_long> {
     let mut calls: Vec<libc::c_long> = vec![
@@ -118,8 +128,7 @@ fn denied() -> Vec<libc::c_long> {
         libc::SYS_sethostname,
         libc::SYS_setdomainname,
     ];
-    #[cfg(target_arch = "x86_64")]
-    calls.extend([libc::SYS_iopl, libc::SYS_ioperm, libc::SYS_modify_ldt]);
+    calls.extend_from_slice(X86_ONLY_DENIED);
     calls
 }
 
@@ -136,6 +145,8 @@ pub fn build_filter() -> Vec<SockFilter> {
     #[cfg(target_arch = "x86_64")]
     {
         // The x32 ABI shares the architecture value and sets this bit in the number.
+        // On aarch64 no such check is needed: a 32-bit ARM compat task reports
+        // AUDIT_ARCH_ARM, not AUDIT_ARCH_AARCH64, so the arch check above stops it.
         program.push(insn(BPF_JGE_K, 0, 1, 0x4000_0000));
         program.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_KILL_PROCESS));
     }
@@ -161,6 +172,8 @@ pub fn build_filter() -> Vec<SockFilter> {
 
     // `clone` for a new namespace is refused; a plain fork or thread passes. This block
     // reloads the accumulator, so nothing that compares the call number may follow it.
+    // The flags are argument 0 on both supported architectures: arm64's
+    // CLONE_BACKWARDS order swaps only the tls and child_tid arguments.
     program.push(insn(BPF_JEQ_K, 0, 3, libc::SYS_clone as u32));
     program.push(insn(BPF_LD_W_ABS, 0, 0, OFFSET_ARG0));
     program.push(insn(BPF_JSET_K, 0, 1, CLONE_NEW_MASK));
@@ -206,5 +219,119 @@ mod tests {
         let program = build_filter();
         assert_eq!(program.last().map(|step| step.k), Some(SECCOMP_RET_ALLOW));
         assert!(program.len() <= 4096);
+    }
+
+    #[test]
+    fn the_architecture_check_matches_the_compiled_architecture() {
+        // AUDIT_ARCH_X86_64 is 0xc000003e and AUDIT_ARCH_AARCH64 is 0xc00000b7
+        // (include/uapi/linux/audit.h: EM_* | __AUDIT_ARCH_64BIT | __AUDIT_ARCH_LE).
+        // A wrong value would kill every native call or let a compat table through.
+        #[cfg(target_arch = "x86_64")]
+        assert_eq!(AUDIT_ARCH, 0xc000_003e);
+        #[cfg(target_arch = "aarch64")]
+        assert_eq!(AUDIT_ARCH, 0xc000_00b7);
+        let program = build_filter();
+        assert_eq!(program[0].code, BPF_LD_W_ABS);
+        assert_eq!(program[0].k, OFFSET_ARCH);
+        assert_eq!(program[1].code, BPF_JEQ_K);
+        assert_eq!(program[1].k, AUDIT_ARCH);
+        assert_eq!(program[2].k, SECCOMP_RET_KILL_PROCESS);
+    }
+
+    #[test]
+    fn every_denied_call_is_checked_in_the_program() {
+        let program = build_filter();
+        let checked = |number: libc::c_long| {
+            program.iter().any(|step| step.code == BPF_JEQ_K && step.k == number as u32)
+        };
+        for call in denied() {
+            assert!(checked(call), "denied call {call} is missing from the program");
+        }
+        // These three are checked separately from denied(): ioctl only for
+        // TIOCSTI, clone3 always, clone only for the namespace flags.
+        for call in [libc::SYS_ioctl, libc::SYS_clone, libc::SYS_clone3] {
+            assert!(checked(call), "special call {call} is missing from the program");
+        }
+        assert!(program.iter().any(|step| step.code == BPF_JEQ_K && step.k == TIOCSTI), "TIOCSTI check is missing");
+        assert!(
+            program.iter().any(|step| step.code == BPF_JSET_K && step.k == CLONE_NEW_MASK),
+            "clone namespace-flag check is missing"
+        );
+        assert!(
+            program.iter().any(|step| step.code == BPF_LD_W_ABS && step.k == OFFSET_ARG1),
+            "the ioctl argument is never loaded"
+        );
+        assert!(
+            program.iter().any(|step| step.code == BPF_LD_W_ABS && step.k == OFFSET_ARG0),
+            "the clone flags argument is never loaded"
+        );
+    }
+
+    #[test]
+    fn denied_calls_are_distinct_and_do_not_include_the_special_ones() {
+        let calls = denied();
+        let mut sorted = calls.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), calls.len(), "a call is denied twice");
+        for call in [libc::SYS_ioctl, libc::SYS_clone, libc::SYS_clone3] {
+            assert!(!calls.contains(&call), "call {call} is partly allowed and must not be denied outright");
+        }
+    }
+
+    #[test]
+    fn syscall_numbers_match_the_kernel_headers_for_this_architecture() {
+        // The calls the JavaScript tests in guard.test.mjs make by number.
+        // x86_64 values are __NR_* in /usr/include/x86_64-linux-gnu/asm/unistd_64.h;
+        // aarch64 values are __NR_* in /usr/include/asm-generic/unistd.h.
+        // The same build of this test runs on the CI arm64 runner, where the
+        // aarch64 literals are the check.
+        #[cfg(target_arch = "x86_64")]
+        {
+            assert_eq!(libc::SYS_ptrace, 101);
+            assert_eq!(libc::SYS_io_uring_setup, 425);
+            assert_eq!(libc::SYS_unshare, 272);
+            assert_eq!(libc::SYS_mount, 165);
+            assert_eq!(libc::SYS_ioctl, 16);
+            assert_eq!(libc::SYS_clone, 56);
+            assert_eq!(libc::SYS_open_by_handle_at, 304);
+            assert_eq!(libc::SYS_init_module, 175);
+            assert_eq!(libc::SYS_finit_module, 313);
+        }
+        #[cfg(target_arch = "aarch64")]
+        {
+            assert_eq!(libc::SYS_ptrace, 117);
+            assert_eq!(libc::SYS_io_uring_setup, 425);
+            assert_eq!(libc::SYS_unshare, 97);
+            assert_eq!(libc::SYS_mount, 40);
+            assert_eq!(libc::SYS_ioctl, 29);
+            assert_eq!(libc::SYS_clone, 220);
+            assert_eq!(libc::SYS_open_by_handle_at, 265);
+            assert_eq!(libc::SYS_init_module, 105);
+            assert_eq!(libc::SYS_finit_module, 273);
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn x86_only_calls_are_denied_and_x32_calls_are_killed() {
+        for call in [libc::SYS_iopl, libc::SYS_ioperm, libc::SYS_modify_ldt] {
+            assert!(denied().contains(&call), "x86-only call {call} is not denied");
+        }
+        let program = build_filter();
+        assert!(
+            program.iter().any(|step| step.code == BPF_JGE_K && step.k == 0x4000_0000),
+            "the x32 check is missing: x32 calls share AUDIT_ARCH_X86_64"
+        );
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn there_is_no_x32_check_on_arm64() {
+        // Compat ARM tasks report AUDIT_ARCH_ARM and are stopped by the arch
+        // check, so the program needs no number-range check of its own.
+        let program = build_filter();
+        assert!(!program.iter().any(|step| step.code == BPF_JGE_K));
+        assert!(X86_ONLY_DENIED.is_empty());
     }
 }

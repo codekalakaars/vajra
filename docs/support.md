@@ -10,7 +10,7 @@ Vajra confines files with Landlock, and Landlock gained the controls Vajra relie
 | bubblewrap | Any version that can build the view here; only 0.9.0 has been tested | Yes, `vajra doctor` builds a test view and a test network namespace |
 | User namespaces | Allowed for `bwrap`. Ubuntu 24.04 and later need an AppArmor profile for it | Yes, `vajra doctor --fix` offers the profile |
 | Node | 22 or later to run; the suite has been run on Node 24 only | No |
-| CPU | x86-64 is the only architecture tested. arm64 should work and is not verified | No |
+| CPU | x86-64 is tested on the development machine. The seccomp filter has per-architecture syscall tables and tests for x86-64 and arm64, and the native code is compile-checked for `aarch64-unknown-linux-gnu`; the first full arm64 run on CI is pending (see below) | No |
 
 Vajra is Linux only. On any other operating system it refuses to start.
 
@@ -60,12 +60,12 @@ What stays unenforced in that mode is whatever the older ABI cannot restrict: on
 | GitHub runner `ubuntu-24.04`, kernel 7.0.0-1020-azure, Landlock ABI 8, Node 24, x86-64 | `vajra doctor` ready. The full suite has not yet run there: the first run stopped at a Clippy error, since fixed | CI, commit 652a3e5 |
 | GitHub runner `ubuntu-24.04`, kernel 7.0.0-1018-aws, Landlock ABI 8, Node 22.23, x86-64 | `vajra doctor` ready. 836 TypeScript tests: 835 pass, 0 fail, 1 skipped (bun is not installed) | CI, commit 652a3e5 |
 | GitHub runner `ubuntu-22.04`, kernel **6.8.0-1073-azure** (not the stock 5.15), Landlock ABI 4, Node 24, x86-64 | `vajra doctor` ready. 836 tests: 834 pass, 1 skipped (bun), **1 failed**: the pip cache test, which depends on the pip version. The other pip, npm, pnpm, yarn, go and cargo cache tests pass | CI, commit 652a3e5 |
-| GitHub runner `ubuntu-24.04-arm`, kernel 7.0.0-1020-azure, Landlock ABI 8, Node 24, **arm64** | `vajra doctor` ready. 836 tests: 832 pass, 0 fail, 4 skipped: bun, and the three seccomp tests, which call syscalls by their x86-64 numbers. **The seccomp filter itself is therefore untested on arm64** | CI, commit 652a3e5 |
+| GitHub runner `ubuntu-24.04-arm`, kernel 7.0.0-1020-azure, Landlock ABI 8, Node 24, **arm64** | `vajra doctor` ready. 836 tests: 832 pass, 0 fail, 4 skipped: bun, and the three seccomp tests, which then called syscalls only by their x86-64 numbers. The seccomp tests now have per-architecture syscall tables for x86-64 and arm64 and run on the CI arm64 runner; the first result is pending | CI, commit 652a3e5 (skips recorded then) |
 | Any other system | Not tested | |
 
 Two things these runs do **not** show. First, the "Ubuntu 22.04" runner runs a 6.8 kernel, so it says nothing about a stock 22.04 machine (kernel 5.15), which Vajra refuses. Second, no run exercised a kernel with Landlock ABI 3 or lower for real; that path is covered only by the simulated tests above.
 
-The continuous-integration workflow in `.github/workflows/ci.yml` runs the suite on Ubuntu 24.04 and on a matrix of other runners that are allowed to fail while their results are being collected. It fails when Vajra cannot confine on the runner, and when a Vajra test is skipped for any reason other than an optional tool being absent or an x86-64-only test on another architecture, so a green run means the sandbox was exercised.
+The continuous-integration workflow in `.github/workflows/ci.yml` runs the suite on Ubuntu 24.04 and on a matrix of other runners that are allowed to fail while their results are being collected. It fails when Vajra cannot confine on the runner, and when a Vajra test is skipped for any reason other than an optional tool being absent, so a green run means the sandbox was exercised. The seccomp raw-syscall tests run on both x86-64 and arm64 runners; they skip only when perl is not installed or the machine cannot confine.
 
 ## Simulating an older kernel
 

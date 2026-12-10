@@ -109,10 +109,11 @@ jobs:
           pnpm --filter @codekalakaars/vajra-native test
           pnpm --filter @codekalakaars/vajra-sandbox test
 
-      # A skipped test can mean part of the sandbox was not exercised, which is not a pass. Two kinds of skip are
-      # harmless and explained in the test itself, so they are allowed and listed: an optional tool that is not
-      # installed (bun), and the seccomp tests that call syscalls by their x86-64 numbers, on another architecture.
-      # Anything else fails. The spec reporter is requested by name because the default differs between Node
+      # A skipped test can mean part of the sandbox was not exercised, which is not a pass. One kind of skip is
+      # harmless and explained in the test itself, so it is allowed and listed: an optional tool that is not
+      # installed (bun, or perl for the raw-syscall seccomp tests, which now carry per-architecture x86-64 and
+      # arm64 syscall tables and run on both). Anything else fails, including a seccomp skip on arm64 for any
+      # other reason. The spec reporter is requested by name because the default differs between Node
       # versions (Node 22 prints TAP when not on a terminal), and a gate that reads one format is wrong on the other.
       - name: Vajra tests (skips must be explained)
         shell: bash
@@ -120,7 +121,6 @@ jobs:
         run: |
           node --test --test-reporter=spec "test/**/*.test.mjs" 2>&1 | tee "$RUNNER_TEMP/vajra-tests.log"
           allowed='is not installed'
-          if [ "$(uname -m)" != "x86_64" ]; then allowed="$allowed|x86_64"; fi
           skips=$(grep -E '^ *﹣ ' "$RUNNER_TEMP/vajra-tests.log" || true)
           unexplained=$(printf '%s\n' "$skips" | grep -E '^ *﹣ ' | grep -Ev "# .*($allowed)" || true)
           if [ -n "$skips" ]; then echo "::notice::skipped tests (allowed reasons only):"; printf '%s\n' "$skips"; fi
