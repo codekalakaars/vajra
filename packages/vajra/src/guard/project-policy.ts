@@ -34,12 +34,14 @@ export const MAX_DEPTH = 8
 /** Keep this list in sync with `should_skip_dir` in packages/native/src/permissions.rs. */
 export const NOT_WALKED = new Set(['.git', 'node_modules', 'target'])
 
-const TOP_KEYS = new Set(['version', 'default', 'paths'])
+const TOP_KEYS = new Set(['version', 'default', 'paths', 'git'])
 const RIGHT_KEYS = new Set(['read', 'write', 'delete', 'create'])
 
 export class PolicyFileError extends Error {}
 
 export interface ProjectPolicy {
+  /** Git metadata is read-only by default; commit mode grants the project's own git directory. */
+  git: 'read-only' | 'commit'
   /**
    * The rights as the file states them. `create` is not in here: it has no Landlock form, so it is the list below.
    */
@@ -102,9 +104,21 @@ export function loadProjectPolicy(projectDir: string, changes: PolicyChanges = {
   add(changes.delete, 'delete', true)
   add(changes.denyRead, 'read', false)
 
+  const git = top.git ?? 'read-only'
+  if (git !== 'read-only' && git !== 'commit') throw new PolicyFileError(`${POLICY_FILE}: "git" must be "read-only" or "commit"`)
   const { config, create, kernel, lines } = resolvePolicy(projectReal, { ...top, paths }, absent)
-  const json = JSON.stringify({ version: 1, ...(top.default !== undefined ? { default: top.default } : {}), paths }, null, 2) + '\n'
-  return { config, create, kernel, lines, fromFile, json, changed }
+  if (git === 'commit') {
+    const gitPath = join(projectReal, '.git')
+    let info
+    try { info = statSync(gitPath) } catch { throw new PolicyFileError(`${POLICY_FILE}: git commit mode needs the project's .git to be a real directory`) }
+    if (!info.isDirectory() || realpathSync(gitPath) !== gitPath) {
+      throw new PolicyFileError(`${POLICY_FILE}: git commit mode does not support .git as a symlink or pointer file (linked worktree); the git directory must be inside the project`)
+    }
+    kernel.files['.git/'] = { read: true, write: true, edit: true, delete: true }
+    lines.push('.git/: read and write (commit mode; protected settings stay read-only)')
+  }
+  const json = JSON.stringify({ version: 1, ...(top.default !== undefined ? { default: top.default } : {}), ...(git !== 'read-only' ? { git } : {}), paths }, null, 2) + '\n'
+  return { git, config, create, kernel, lines, fromFile, json, changed }
 }
 
 function readPolicyFile(file: string): Record<string, unknown> {
@@ -238,7 +252,7 @@ function normalizeKey(raw: string, projectReal: string, absent: ReadonlySet<stri
     const isSkippedFolderRule = wantsDir && skippedIndex === parts.length - 1 && skipped !== '.git'
     if (!isSkippedFolderRule) {
       if (skipped === '.git') {
-        throw new PolicyFileError(`${POLICY_FILE}: rules for ".git" and anything inside it are refused; .git stays read-only`)
+        throw new PolicyFileError(`${POLICY_FILE}: rules for ".git" and anything inside it are refused; use the top-level "git" setting`)
       }
       throw new PolicyFileError(`${POLICY_FILE}: a rule may name the ${skipped}/ folder itself, with a trailing slash, but not a path inside it or a file named ${skipped}`)
     }

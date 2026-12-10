@@ -27,7 +27,7 @@ const config = files => ({ version: 1, default: rights(true), files })
 test('no rules means no mounts: the read-only base view is all there is', (t) => {
   const root = project(t, ['a.txt', 'src/'])
   const plan = planView(root, config({}))
-  assert.deepEqual(plan, { args: [], hidden: [], writable: [], creatable: [] })
+  assert.deepEqual(plan, { args: [], hidden: [], writable: [], creatable: [], protectedGit: [], gitScanDirectories: 0, gitConfigProtected: [], gitWarnings: [] })
 })
 
 test('a hidden file makes its folder an empty read-only filesystem with every other name bound back', (t) => {
@@ -86,7 +86,7 @@ test('a path under a hidden folder cannot also be made writable', (t) => {
 test('a rule for a path that does not exist adds nothing', (t) => {
   const root = project(t, ['a.txt'])
   const plan = planView(root, config({ 'ghost.txt': rights(false), 'gone/': rights(true, true) }))
-  assert.deepEqual(plan, { args: [], hidden: [], writable: [], creatable: [] })
+  assert.deepEqual(plan, { args: [], hidden: [], writable: [], creatable: [], protectedGit: [], gitScanDirectories: 0, gitConfigProtected: [], gitWarnings: [] })
 })
 
 test('a symbolic link next to a hidden name stays a link', (t) => {
@@ -152,4 +152,10 @@ test('a name cannot be hidden directly inside a create folder, but a folder furt
 test('create on the root cannot go with a hidden name in the root', (t) => {
   const root = project(t, ['a.txt', 'secret.txt'])
   assert.throws(() => planView(root, config({ 'secret.txt': rights(false) }), ['']), ViewPolicyError)
+})
+
+test('the nested repository scan refuses rather than skipping writable folders past its cap', (t) => {
+  const root = project(t, ['src/'])
+  for (let index = 0; index < 10_005; index++) mkdirSync(join(root, 'src', `dir-${index}`))
+  assert.throws(() => planView(root, config({ 'src/': rights(true, true) })), /reached its 10000 directory limit; refusing to start/)
 })

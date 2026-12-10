@@ -32,7 +32,7 @@ export interface SessionLaunch {
 export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: string[] | null): SessionLaunch {
   // A policy the view cannot express exactly is refused here, before anything starts.
   const policy = loadProjectPolicy(projectRoot)
-  const view = planView(projectRoot, policy.config, policy.create)
+  const view = planView(projectRoot, policy.config, policy.create, undefined, policy.git)
 
   const home = process.env.HOME ?? homedir()
   // The home directory is denied to the shell, so each project gets its own tool caches below it.
@@ -52,6 +52,10 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   if (!policy.fromFile) messages.push('vajra: no .vajra.json here, so the project is read-only. Add rules on the control page, or see docs/project-policy.md\n')
   if (view.hidden.length > 0) messages.push(`vajra: hidden: ${view.hidden.join(', ')}\n`)
   if (view.writable.length > 0) messages.push(`vajra: writable: ${view.writable.join(', ')}\n`)
+  if (policy.git === 'commit') messages.push('vajra: git commit mode is on; git configuration changes and worktree/submodule setup commands are blocked by policy. Ask the developer to run them outside this shell.\n')
+  if (view.gitScanDirectories > 0) messages.push(`vajra: protected git metadata in repositories found at startup (${view.gitScanDirectories} writable-folder directories scanned). Repositories created later need a shell restart to be protected.\n`)
+  for (const path of view.gitConfigProtected) messages.push(`vajra: git config points at ${JSON.stringify(path)}, kept read-only\n`)
+  messages.push(...view.gitWarnings)
   for (const path of view.writable.filter(path => ['node_modules', 'target'].includes(path.split('/').at(-1) ?? ''))) {
     messages.push(`vajra: warning: ${path}/ is writable. Changes there do not show in git diff, and run when you build or test.\n`)
   }
@@ -63,7 +67,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   // The notice to the agent, and the launchers that hand it over. Made for each session, so it names the rules this shell has.
   const shims = mkdtempSync(join(tmpdir(), 'vajra-shims-'))
   chmodSync(shims, 0o700)
-  writeNotice(shims, { writable: view.writable, creatable: view.creatable, hidden: view.hidden })
+  writeNotice(shims, { writable: view.writable, creatable: view.creatable, hidden: view.hidden, gitCommit: policy.git === 'commit', nestedGitScan: view.gitScanDirectories > 0 })
 
   return {
     command: bwrapPath,

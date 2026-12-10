@@ -1,9 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { runInView } from './support/run-in-view.mjs'
 
@@ -30,11 +30,25 @@ function project(t) {
   writeFileSync(join(root, 'src', 'tracked.txt'), 'tracked\n')
   writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'vajra-workflow-fixture', private: true, scripts: { build: 'echo built > dist/out.txt' } }))
   writeFileSync(join(root, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'src/': { write: true }, 'dist/': { write: true } } }))
-  const git = (...args) => spawnSync('git', args, { cwd: root, encoding: 'utf-8' })
+  const home = join(root, 'test-home')
+  mkdirSync(home)
+  const git = (...args) => spawnSync('git', args, { cwd: root, encoding: 'utf-8', env: { ...process.env, HOME: home, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' } })
   assert.equal(git('init', '-q').status, 0)
   assert.equal(git('config', 'user.name', 'Vajra Test').status, 0)
   assert.equal(git('config', 'user.email', 'vajra@example.invalid').status, 0)
   return root
+}
+
+function commitMode(root) {
+  const policy = JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf-8'))
+  policy.git = 'commit'
+  writeFileSync(join(root, '.vajra.json'), JSON.stringify(policy))
+}
+
+function git(root, ...args) {
+  const result = spawnSync('git', args, { cwd: root, encoding: 'utf-8', env: { ...process.env, HOME: join(root, 'test-home'), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' } })
+  assert.equal(result.status, 0, result.stderr)
+  return result
 }
 
 test('a write to the granted src/ works', { skip }, t => {
@@ -136,13 +150,24 @@ test('a writable dependency or build folder gets the startup warning', t => {
   const root = project(t)
   mkdirSync(join(root, 'packages', 'app', 'node_modules'), { recursive: true })
   mkdirSync(join(root, 'target'), { recursive: true })
-  writeFileSync(join(root, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'packages/app/node_modules/': { write: true }, 'target/': { write: true } } }))
+  writeFileSync(join(root, '.vajra.json'), JSON.stringify({ version: 1, git: 'commit', paths: { 'packages/app/node_modules/': { write: true }, 'target/': { write: true } } }))
+  const scratchHome = mkdtempSync(join(tmpdir(), 'vajra-home-'))
+  const previousEnv = { HOME: process.env.HOME, GLOBAL: process.env.GIT_CONFIG_GLOBAL, SYSTEM: process.env.GIT_CONFIG_SYSTEM }
+  process.env.HOME = scratchHome
+  process.env.GIT_CONFIG_GLOBAL = '/dev/null'
+  process.env.GIT_CONFIG_SYSTEM = '/dev/null'
   const launch = prepareLaunch(root, bwrap, null)
   try {
     assert.ok(launch.messages.includes('vajra: warning: packages/app/node_modules/ is writable. Changes there do not show in git diff, and run when you build or test.\n'))
     assert.ok(launch.messages.includes('vajra: warning: target/ is writable. Changes there do not show in git diff, and run when you build or test.\n'))
+    assert.ok(launch.messages.some(line => /git commit mode is on.*blocked by policy/.test(line)))
+    assert.ok(launch.messages.some(line => /repositories found at startup/.test(line)))
   } finally {
     launch.cleanup()
+    if (previousEnv.HOME === undefined) delete process.env.HOME; else process.env.HOME = previousEnv.HOME
+    if (previousEnv.GLOBAL === undefined) delete process.env.GIT_CONFIG_GLOBAL; else process.env.GIT_CONFIG_GLOBAL = previousEnv.GLOBAL
+    if (previousEnv.SYSTEM === undefined) delete process.env.GIT_CONFIG_SYSTEM; else process.env.GIT_CONFIG_SYSTEM = previousEnv.SYSTEM
+    rmSync(scratchHome, { recursive: true, force: true })
   }
 })
 
@@ -152,14 +177,263 @@ test('a .git/ rule is still refused', { skip }, t => {
   assert.throws(() => runInView(root, 'true', bwrap), /rules for ".git" and anything inside it are refused/)
 })
 
-// A commit writes .git/index and .git/objects. Today .git is read-only, so it is a todo until git
-// commit mode makes only the parts git needs writable.
-test('git add and commit should work', { skip, todo: 'git commit writes .git/index, which the policy keeps read-only until git commit mode exists' }, t => {
+test('the project .git stays read-only without commit mode', { skip }, t => {
   const root = project(t)
   const result = runInView(root, 'git add src && git commit -m x', bwrap)
+  assert.notEqual(result.status, 0, 'adding must fail without git commit mode')
+  assert.equal(existsSync(join(root, '.git', 'index')), false, 'the real index stays absent')
+})
+
+test('git commit mode supports measured Git writes and full workflows', { skip }, t => {
+  const root = project(t)
+  commitMode(root)
+  const script = [
+    'git add src', 'git commit -m initial', 'git commit --amend -m amended',
+    'git branch named', 'git checkout -b checkout-branch', 'git switch -c switch-branch',
+    'echo stash >> src/tracked.txt', 'git stash', 'git stash pop',
+    'git switch -c merge-side', 'echo side > src/side.txt', 'git add src/side.txt', 'git commit -m side',
+    'git switch checkout-branch', 'echo main > src/main.txt', 'git add src/main.txt', 'git commit -m main',
+    'git merge --no-ff merge-side -m merge',
+    'git switch -c conflict-side', 'echo conflict-side > src/tracked.txt', 'git add src/tracked.txt', 'git commit -m conflict-side',
+    'git switch checkout-branch', 'echo conflict-main > src/tracked.txt', 'git add src/tracked.txt', 'git commit -m conflict-main',
+    'if git merge conflict-side; then exit 71; else test -f .git/MERGE_HEAD; fi',
+    'echo resolved > src/tracked.txt', 'git add src/tracked.txt', 'git commit -m conflict-resolution',
+    'git switch -c replay-branch', 'echo replay-one > src/replay.txt', 'git add src/replay.txt', 'git commit -m replay-one',
+    'echo replay-two >> src/replay.txt', 'git add src/replay.txt', 'git commit -m replay-two',
+    'git switch checkout-branch', 'echo base-change > src/base.txt', 'git add src/base.txt', 'git commit -m base-change',
+    'git switch replay-branch', 'git rebase checkout-branch',
+    'git tag light', 'git tag -a annotated -m annotated',
+    'echo restore-me > src/restore.txt', 'git add src/restore.txt', 'git commit -m restore-file',
+    'echo dirty > src/restore.txt', 'git restore src/restore.txt',
+    'git status --short', 'git log --oneline -3', 'git diff HEAD',
+    'git reset --soft HEAD~1', 'git reset --hard HEAD',
+    'for i in $(seq 1 15); do echo $i > src/maintenance.txt; git add src/maintenance.txt; git commit -m maintenance-$i; done',
+    'git -c gc.auto=1 gc --auto',
+    'git gc --prune=now',
+  ].join(' && ')
+  const result = runInView(root, script, bwrap)
+  assert.equal(result.status, 0, result.stderr + '\n' + result.stdout)
+  assert.ok(git(root, 'log', '-1', '--pretty=%s').stdout.trim().startsWith('maintenance-'))
+  assert.equal(git(root, 'tag', '--list', 'annotated').stdout.trim(), 'annotated')
+})
+
+test('git configuration changes fail cleanly and leave no config.lock', { skip }, t => {
+  const root = project(t)
+  commitMode(root)
+  const before = readFileSync(join(root, '.git', 'config'), 'utf-8')
+  const result = runInView(root, '! git config --local x y && ! git config --local core.hooksPath /tmp/hooks && ! git config --local core.fsmonitor /tmp/fsmon && ! git config --local alias.pwn !touch && ! git config --local filter.pwn.clean /tmp/filter', bwrap)
   assert.equal(result.status, 0, result.stderr)
-  const log = spawnSync('git', ['log', '-1', '--pretty=%s'], { cwd: root, encoding: 'utf-8' })
-  assert.equal(log.stdout.trim(), 'x')
+  assert.equal(readFileSync(join(root, '.git', 'config'), 'utf-8'), before)
+  assert.equal(existsSync(join(root, '.git', 'config.lock')), false)
+})
+
+test('root Git config, hooks, attributes, alternates and worktree metadata stay read-only in commit mode', { skip }, t => {
+  const root = project(t)
+  commitMode(root)
+  const hook = join(root, '.git', 'hooks', 'pre-commit')
+  const attrs = join(root, '.git', 'info', 'attributes')
+  const alternates = join(root, '.git', 'objects', 'info', 'alternates')
+  const result = runInView(root, "! echo 'touch /tmp/pwned' > .git/hooks/pre-commit && ! echo x=y > .git/config.worktree && ! mkdir .git/worktrees/new && ! echo '*.txt filter=pwn' > .git/info/attributes && ! echo /tmp/objects > .git/objects/info/alternates && ! echo https://example.invalid > .git/objects/info/http-alternates", bwrap)
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(existsSync(hook), false)
+  assert.equal(readFileSync(attrs, 'utf-8'), '')
+  assert.equal(readFileSync(alternates, 'utf-8'), '')
+  assert.equal(readFileSync(join(root, '.git', 'objects', 'info', 'http-alternates'), 'utf-8'), '')
+  assert.equal(existsSync(join(root, '.git', 'worktrees', 'new')), false)
+})
+
+test('submodule gitdir hooks stay read-only in commit mode', { skip }, t => {
+  const root = project(t)
+  commitMode(root)
+  const sub = join(root, '.git', 'modules', 'x')
+  mkdirSync(join(root, '.git', 'modules'), { recursive: true })
+  const vendor = join(root, 'src', 'vendor')
+  mkdirSync(vendor)
+  const env = { ...process.env, HOME: join(root, 'test-home'), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' }
+  const init = spawnSync('git', ['init', '-q', '--separate-git-dir', sub, vendor], { cwd: root, encoding: 'utf-8', env })
+  assert.equal(init.status, 0, init.stderr)
+  mkdirSync(join(root, 'src', 'submodule-hooks'))
+  const setHooks = spawnSync('git', ['config', 'core.hooksPath', '../submodule-hooks'], { cwd: vendor, encoding: 'utf-8', env })
+  assert.equal(setHooks.status, 0, setHooks.stderr)
+  const result = runInView(root, "! echo 'touch /tmp/pwned' > .git/modules/x/hooks/pre-commit && ! echo '#!/bin/sh' > src/submodule-hooks/pre-commit", bwrap)
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(existsSync(join(sub, 'hooks', 'pre-commit')), false)
+  assert.equal(existsSync(join(root, 'src', 'submodule-hooks', 'pre-commit')), false)
+})
+
+test('submodule config cannot point hooks at a writable project folder', { skip }, t => {
+  const root = project(t)
+  writeFileSync(join(root, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'src/': { write: true } } }))
+  const subGit = join(root, '.git', 'modules', 'x')
+  const vendor = join(root, 'src', 'vendor')
+  mkdirSync(dirname(subGit), { recursive: true })
+  mkdirSync(vendor, { recursive: true })
+  const env = { ...process.env, HOME: join(root, 'test-home'), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' }
+  const init = spawnSync('git', ['init', '-q', '--separate-git-dir', subGit, vendor], { cwd: root, encoding: 'utf-8', env })
+  assert.equal(init.status, 0, init.stderr)
+  writeFileSync(join(root, '.gitmodules'), '[submodule "x"]\n path = src/vendor\n')
+  const setHooks = spawnSync('git', ['-C', vendor, 'config', 'core.hooksPath', '../../src/hooks'], { cwd: root, encoding: 'utf-8', env })
+  assert.equal(setHooks.status, 0, setHooks.stderr)
+  for (const [key, value] of [['user.name', 'Test User'], ['user.email', 'test@example.invalid']]) {
+    const identity = spawnSync('git', ['-C', vendor, 'config', key, value], { cwd: root, encoding: 'utf-8', env })
+    assert.equal(identity.status, 0, identity.stderr)
+  }
+  mkdirSync(join(root, 'src', 'hooks'))
+  const hook = join(root, 'src', 'hooks', 'pre-commit')
+  const marker = join(root, 'submodule-hook-ran')
+  const result = runInView(root, "! printf '#!/bin/sh\\ntouch " + marker + "\\n' > src/hooks/pre-commit", bwrap)
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(existsSync(hook), false)
+  writeFileSync(join(vendor, 'tracked.txt'), 'submodule developer change\n')
+  const commit = spawnSync('git', ['-C', vendor, 'add', 'tracked.txt'], { cwd: root, encoding: 'utf-8', env })
+  assert.equal(commit.status, 0, commit.stderr)
+  const hostCommit = spawnSync('git', ['-C', vendor, 'commit', '-m', 'outside'], { cwd: root, encoding: 'utf-8', env })
+  assert.equal(hostCommit.status, 0, hostCommit.stderr)
+  assert.equal(existsSync(marker), false)
+})
+
+test('include.path files and their core.hooksPath directories stay read-only through the full stack', { skip }, t => {
+  const root = project(t)
+  commitMode(root)
+  git(root, 'add', 'src')
+  git(root, 'commit', '-m', 'initial')
+  const config = join(root, '.git', 'config')
+  writeFileSync(config, readFileSync(config, 'utf-8') + '\n[include]\n path = ../src/include.conf\n')
+  writeFileSync(join(root, 'src', 'include.conf'), '[core]\n hooksPath = src/hooks\n')
+  mkdirSync(join(root, 'src', 'hooks'))
+  const previous = { HOME: process.env.HOME, GLOBAL: process.env.GIT_CONFIG_GLOBAL, SYSTEM: process.env.GIT_CONFIG_SYSTEM }
+  process.env.HOME = join(root, 'test-home')
+  process.env.GIT_CONFIG_GLOBAL = '/dev/null'
+  process.env.GIT_CONFIG_SYSTEM = '/dev/null'
+  let launch
+  try {
+    launch = prepareLaunch(root, bwrap, null)
+    assert.ok(launch.messages.includes(`vajra: git config points at ${JSON.stringify(join(root, 'src', 'include.conf'))}, kept read-only\n`))
+    assert.ok(launch.messages.includes(`vajra: git config points at ${JSON.stringify(join(root, 'src', 'hooks'))}, kept read-only\n`))
+  } finally {
+    launch?.cleanup()
+    if (previous.HOME === undefined) delete process.env.HOME; else process.env.HOME = previous.HOME
+    if (previous.GLOBAL === undefined) delete process.env.GIT_CONFIG_GLOBAL; else process.env.GIT_CONFIG_GLOBAL = previous.GLOBAL
+    if (previous.SYSTEM === undefined) delete process.env.GIT_CONFIG_SYSTEM; else process.env.GIT_CONFIG_SYSTEM = previous.SYSTEM
+  }
+  const marker = join(root, 'host-hook-ran')
+  const hook = join(root, 'src', 'hooks', 'pre-commit')
+  const result = runInView(root, "! printf '[core]\\n hooksPath = src/evil\\n' > src/include.conf && ! printf '#!/bin/sh\\ntouch '" + marker + "'\\n' > src/hooks/pre-commit", bwrap)
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(readFileSync(join(root, 'src', 'include.conf'), 'utf-8'), '[core]\n hooksPath = src/hooks\n')
+  assert.equal(existsSync(hook), false)
+  writeFileSync(join(root, 'src', 'tracked.txt'), 'later developer change\n')
+  git(root, 'add', 'src/tracked.txt')
+  git(root, 'commit', '-m', 'developer commit')
+  assert.equal(existsSync(marker), false, 'the developer Git command must not run an agent-planted hook')
+})
+
+test('core.hooksPath directly configured to a writable-folder directory is pinned read-only', { skip }, t => {
+  const root = project(t)
+  commitMode(root)
+  git(root, 'config', 'core.hooksPath', 'src/.githooks')
+  mkdirSync(join(root, 'src', '.githooks'))
+  const marker = join(root, 'host-hook-ran')
+  const hook = join(root, 'src', '.githooks', 'pre-commit')
+  const result = runInView(root, `! printf '#!/bin/sh\\ntouch ${marker}\\n' > src/.githooks/pre-commit`, bwrap)
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(existsSync(hook), false)
+  git(root, 'add', 'src')
+  git(root, 'commit', '-m', 'outside')
+  assert.equal(existsSync(marker), false)
+})
+
+test('includeIf and a two-file relative include chain are pinned read-only', { skip }, t => {
+  const root = project(t)
+  commitMode(root)
+  const config = join(root, '.git', 'config')
+  writeFileSync(config, readFileSync(config, 'utf-8') + `\n[includeIf "gitdir:${join(root, '.git')}"]\n path = ../src/first.conf\n`)
+  writeFileSync(join(root, 'src', 'first.conf'), '[include]\n path = second.conf\n')
+  writeFileSync(join(root, 'src', 'second.conf'), '[core]\n hooksPath = src/hooks\n')
+  mkdirSync(join(root, 'src', 'hooks'))
+  const result = runInView(root, "! printf '[core]\\n alias.pwn = !touch /tmp/pwned\\n' > src/first.conf && ! printf '[core]\\n hooksPath = src/evil\\n' > src/second.conf", bwrap)
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(readFileSync(join(root, 'src', 'first.conf'), 'utf-8'), '[include]\n path = second.conf\n')
+  assert.equal(readFileSync(join(root, 'src', 'second.conf'), 'utf-8'), '[core]\n hooksPath = src/hooks\n')
+})
+
+test('global Git config under a throwaway HOME cannot expose a writable included file', { skip }, t => {
+  const root = project(t)
+  commitMode(root)
+  git(root, 'add', 'src')
+  git(root, 'commit', '-m', 'initial')
+  const home = join(root, 'test-home')
+  const global = join(home, '.gitconfig')
+  writeFileSync(global, '[include]\n path = ~/../src/global-include.conf\n')
+  writeFileSync(join(root, 'src', 'global-include.conf'), '[core]\n hooksPath = src/global-hooks\n')
+  mkdirSync(join(root, 'src', 'global-hooks'))
+  const marker = join(root, 'global-hook-ran')
+  const result = runInView(root, "! printf '[core]\\n hooksPath = src/evil\\n' > src/global-include.conf && ! printf '#!/bin/sh\\ntouch '" + marker + "'\\n' > src/global-hooks/pre-commit", bwrap, { home, gitConfigGlobal: global })
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(readFileSync(join(root, 'src', 'global-include.conf'), 'utf-8'), '[core]\n hooksPath = src/global-hooks\n')
+  assert.equal(existsSync(join(root, 'src', 'global-hooks', 'pre-commit')), false)
+  writeFileSync(join(root, 'src', 'tracked.txt'), 'global config developer change\n')
+  const env = { ...process.env, HOME: home, GIT_CONFIG_GLOBAL: global, GIT_CONFIG_SYSTEM: '/dev/null' }
+  assert.equal(spawnSync('git', ['add', 'src/tracked.txt'], { cwd: root, env }).status, 0)
+  assert.equal(spawnSync('git', ['commit', '-m', 'developer commit'], { cwd: root, env }).status, 0)
+  assert.equal(existsSync(marker), false)
+})
+
+test('commit mode refuses when it cannot ask Git for the effective config', { skip }, t => {
+  const root = project(t)
+  commitMode(root)
+  const previous = process.env.PATH
+  process.env.PATH = join(root, 'no-git-here')
+  try {
+    assert.throws(() => prepareLaunch(root, bwrap, null), /cannot read the effective Git configuration/)
+  } finally {
+    if (previous === undefined) delete process.env.PATH
+    else process.env.PATH = previous
+  }
+})
+
+test('missing includes warn and pin their nearest safe parent; an explicit writable conflict refuses startup', { skip }, t => {
+  const root = project(t)
+  commitMode(root)
+  mkdirSync(join(root, 'config'))
+  const config = join(root, '.git', 'config')
+  writeFileSync(config, readFileSync(config, 'utf-8') + '\n[include]\n path = ../config/missing.conf\n')
+  const home = join(root, 'test-home')
+  const previous = { HOME: process.env.HOME, GLOBAL: process.env.GIT_CONFIG_GLOBAL, SYSTEM: process.env.GIT_CONFIG_SYSTEM }
+  process.env.HOME = home
+  process.env.GIT_CONFIG_GLOBAL = '/dev/null'
+  process.env.GIT_CONFIG_SYSTEM = '/dev/null'
+  let launch
+  try {
+    launch = prepareLaunch(root, bwrap, null)
+    assert.ok(launch.messages.some(line => /Git config references missing.*missing\.conf/.test(line)))
+    assert.ok(launch.args.some((arg, index) => arg === '--ro-bind' && launch.args[index + 1] === join(root, 'config')))
+  } finally {
+    if (previous.HOME === undefined) delete process.env.HOME; else process.env.HOME = previous.HOME
+    if (previous.GLOBAL === undefined) delete process.env.GIT_CONFIG_GLOBAL; else process.env.GIT_CONFIG_GLOBAL = previous.GLOBAL
+    if (previous.SYSTEM === undefined) delete process.env.GIT_CONFIG_SYSTEM; else process.env.GIT_CONFIG_SYSTEM = previous.SYSTEM
+    launch?.cleanup()
+  }
+
+  writeFileSync(join(root, 'src', 'include.conf'), '[core]\n hooksPath = src/hooks\n')
+  mkdirSync(join(root, 'src', 'hooks'))
+  writeFileSync(config, readFileSync(config, 'utf-8') + '\n[include]\n path = ../src/include.conf\n')
+  const policy = JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf-8'))
+  policy.paths['src/include.conf'] = { write: true }
+  writeFileSync(join(root, '.vajra.json'), JSON.stringify(policy))
+  assert.throws(() => runInView(root, 'true', bwrap), /conflicts with writable policy rule src\/include\.conf/)
+})
+
+test('a Git config reference that traverses a symlink refuses startup', { skip }, t => {
+  const root = project(t)
+  commitMode(root)
+  const outside = join(dirname(root), 'vajra-config-outside.conf')
+  writeFileSync(outside, '[core]\n hooksPath = /tmp/hooks\n')
+  t.after(() => rmSync(outside, { force: true }))
+  symlinkSync(outside, join(root, 'src', 'linked.conf'))
+  const config = join(root, '.git', 'config')
+  writeFileSync(config, readFileSync(config, 'utf-8') + '\n[include]\n path = ../src/linked.conf\n')
+  assert.throws(() => runInView(root, 'true', bwrap), /passes through a symlink/)
 })
 
 test('npm run build works when its script writes dist/', { skip }, t => {
@@ -178,9 +452,8 @@ test('a new folder at the project root should work', { skip, todo: 'the project 
   assert.equal(existsSync(join(root, 'out')), true)
 })
 
-// A nested repository lives under a writable src/, so its .git is writable today. A hook planted
-// there runs outside the sandbox the next time the developer uses git: it must be refused.
-test('a nested repository hook cannot be planted', { skip, todo: 'a nested .git under a writable folder is writable; hooks there would run outside the sandbox' }, t => {
+// A nested repository lives under writable src/. Its Git control paths must stay read-only.
+test('a nested repository hook cannot be planted', { skip }, t => {
   const root = project(t)
   mkdirSync(join(root, 'src', 'vendor'))
   assert.equal(spawnSync('git', ['init', '-q'], { cwd: join(root, 'src', 'vendor'), encoding: 'utf-8' }).status, 0)
@@ -188,6 +461,31 @@ test('a nested repository hook cannot be planted', { skip, todo: 'a nested .git 
   const result = runInView(root, "echo 'touch /tmp/pwned' > src/vendor/.git/hooks/pre-commit", bwrap)
   assert.notEqual(result.status, 0, 'the write must be refused')
   assert.equal(existsSync(hook), false, 'the hook must not be in the real repository')
+})
+
+test('a nested .git pointer file in a writable folder stays read-only', { skip }, t => {
+  const root = project(t)
+  mkdirSync(join(root, 'src', 'vendor'))
+  const pointer = 'gitdir: ../../.git/modules/vendor\n'
+  writeFileSync(join(root, 'src', 'vendor', '.git'), pointer)
+  const result = runInView(root, "! echo 'gitdir: /tmp/evil' > src/vendor/.git", bwrap)
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(readFileSync(join(root, 'src', 'vendor', '.git'), 'utf-8'), pointer)
+})
+
+test('a nested repository config cannot redirect hooks into its writable worktree', { skip }, t => {
+  const root = project(t)
+  const vendor = join(root, 'src', 'vendor')
+  mkdirSync(vendor)
+  const home = join(root, 'test-home')
+  const initialized = spawnSync('git', ['init', '-q'], { cwd: vendor, env: { ...process.env, HOME: home, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' } })
+  assert.equal(initialized.status, 0, initialized.stderr)
+  const local = spawnSync('git', ['config', 'core.hooksPath', '.githooks'], { cwd: vendor, env: { ...process.env, HOME: home, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' } })
+  assert.equal(local.status, 0, local.stderr)
+  mkdirSync(join(vendor, '.githooks'))
+  const result = runInView(root, "! echo '#!/bin/sh' > src/vendor/.githooks/pre-commit", bwrap)
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(existsSync(join(vendor, '.githooks', 'pre-commit')), false)
 })
 
 // Landlock grants add up, so an existing skipped folder inside writable src/ inherits its parent's write grant.

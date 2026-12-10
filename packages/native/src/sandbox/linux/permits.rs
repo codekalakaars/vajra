@@ -45,7 +45,11 @@ pub fn perms_to_bits(perm: &FilePermissions, is_dir: bool, supported: u64, narro
             // WRITE_FILE on a directory is kept by add_path_rule (not DIR_ONLY) and
             // is required alongside MAKE_REG for open(O_WRONLY|O_CREAT) of children.
             // REFER lets tools rename or hard-link outputs between writable subfolders.
-            bits |= access::WRITE_FILE | access::MAKE_DIR | access::MAKE_REG | access::MAKE_SYM | access::REFER;
+            bits |= access::WRITE_FILE
+                | access::MAKE_DIR
+                | access::MAKE_REG
+                | access::MAKE_SYM
+                | access::REFER;
             // A file made inside the folder gets only this folder's rule, never a rule
             // of its own: the walker only sees what exists when the shell starts. Without
             // TRUNCATE here, `> new.txt` works once and then `> new.txt` or `echo >>`
@@ -84,9 +88,11 @@ fn skipped_dir_bits(
     narrowed: &Narrowed,
 ) -> u64 {
     let explicit_key = format!("{}/", rel);
-    if name != ".git" && perms.files.contains_key(&explicit_key) {
+    if perms.files.contains_key(&explicit_key) {
         let perm = effective(perms, rel);
         perms_to_bits(&perm, true, supported, narrowed)
+    } else if name == ".git" {
+        access::EXECUTE | access::READ_FILE | access::READ_DIR
     } else {
         access::EXECUTE | access::READ_FILE | access::READ_DIR
     }
@@ -268,11 +274,22 @@ mod tests {
     }
 
     #[test]
-    fn git_keeps_read_execute_even_if_native_input_contains_a_git_rule() {
+    fn git_rule_grants_write_and_refer_only_when_loader_supplies_the_exact_key() {
         let mut files = HashMap::new();
-        files.insert(".git/".into(), perms(true, true, true));
+        files.insert(".git/".into(), perms(true, true, false));
         let policy = config(files);
         let bits = skipped_dir_bits(".git", ".git", &policy, u64::MAX, &Narrowed::default());
+        assert_ne!(bits & access::WRITE_FILE, 0);
+        assert_ne!(bits & access::REFER, 0);
+        assert_eq!(bits & access::REMOVE_FILE, 0);
+    }
+
+    #[test]
+    fn nested_git_does_not_inherit_a_writable_parent() {
+        let mut files = HashMap::new();
+        files.insert("src/".into(), perms(true, true, false));
+        let policy = config(files);
+        let bits = skipped_dir_bits(".git", "src/.git", &policy, u64::MAX, &Narrowed::default());
         assert_eq!(bits, access::EXECUTE | access::READ_FILE | access::READ_DIR);
     }
 

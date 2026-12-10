@@ -292,3 +292,35 @@ test('create: the guard refuses to run outside the shell\'s view, where the poli
   assert.doesNotMatch(result.stdout, /ran/)
   assert.match(result.stderr, /create/)
 })
+
+test('git commit mode grants the validated project .git rule and rejects user path workarounds', async t => {
+  const { project, root } = world(t)
+  const env = { ...process.env, HOME: root, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' }
+  assert.equal(spawnSync('git', ['init', '-q'], { cwd: project, env }).status, 0)
+  const { loadProjectPolicy, PolicyFileError } = await import('../dist/guard/project-policy.js')
+  writeFileSync(join(project, '.vajra.json'), JSON.stringify({ version: 1, git: 'commit', paths: { 'src/': { write: true } } }))
+  const loaded = loadProjectPolicy(project)
+  assert.equal(loaded.git, 'commit')
+  assert.equal(loaded.kernel.files['.git/'].write, true)
+  assert.equal(loaded.kernel.files['.git/'].delete, true)
+  writeFileSync(join(project, '.vajra.json'), JSON.stringify({ version: 1, paths: { '.git/': { write: true } } }))
+  assert.throws(() => loadProjectPolicy(project), err => err instanceof PolicyFileError && /rules for ".git"/.test(err.message))
+  writeFileSync(join(project, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'src/.git/': { write: true } } }))
+  assert.throws(() => loadProjectPolicy(project), err => err instanceof PolicyFileError && /rules for ".git"/.test(err.message))
+  writeFileSync(join(project, '.vajra.json'), JSON.stringify({ version: 1, git: 'write' }))
+  assert.throws(() => loadProjectPolicy(project), err => err instanceof PolicyFileError && /"git" must be/.test(err.message))
+})
+
+test('git commit mode refuses a project .git symlink or pointer file', async t => {
+  const { project } = world(t)
+  const { loadProjectPolicy, PolicyFileError } = await import('../dist/guard/project-policy.js')
+  writeFileSync(join(project, '.vajra.json'), JSON.stringify({ version: 1, git: 'commit' }))
+  mkdirSync(join(project, 'actual-git'))
+  writeFileSync(join(project, '.git'), 'gitdir: actual-git\n')
+  assert.throws(() => loadProjectPolicy(project), err => err instanceof PolicyFileError && /pointer file/.test(err.message))
+  // Replace the pointer with a symlink, which must also refuse instead of following it.
+  const { unlinkSync, symlinkSync } = await import('node:fs')
+  unlinkSync(join(project, '.git'))
+  symlinkSync('actual-git', join(project, '.git'))
+  assert.throws(() => loadProjectPolicy(project), err => err instanceof PolicyFileError && /symlink/.test(err.message))
+})

@@ -24,6 +24,12 @@ test('the notice tells the agent not to work around the policy, and what to do i
   assert.match(text, /resumed with your conversation/)
 })
 
+test('commit mode notice sends Git configuration changes to the developer outside the shell', () => {
+  const text = buildNotice({ writable: ['.git'], hidden: [], gitCommit: true, nestedGitScan: true })
+  assert.match(text, /Git configuration changes .* blocked by policy; ask the developer to run them outside this shell/)
+  assert.match(text, /Repositories created later need a shell restart/)
+})
+
 test('a project with nothing writable is said to be read-only, and with nothing hidden says nothing about hiding', () => {
   const text = buildNotice({ writable: [], hidden: [] })
   assert.match(text, /cannot write anything in the project: it is all read-only/)
