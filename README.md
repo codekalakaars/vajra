@@ -2,7 +2,7 @@
 
 A CLI that confines a shell, so an AI coding agent running inside it cannot go haywire: read your keys, write outside the project, or delete what it was never meant to touch.
 
-Working today: `vajra`, which opens a shell confined to the current project; `vajra doctor`, which says whether this machine can enforce it; and `vajra init`, which proposes a project policy. Everything else in the repository is either a building block or a leftover, listed below.
+Working today: `vajra`, which opens a shell confined to the current project; `vajra claude` (and `opencode`, `codex` and `pi`), which starts one agent directly under the same confinement with only its own state; `vajra run`, which runs any one command confined; `vajra doctor`, which says whether this machine can enforce it; and `vajra init`, which proposes a project policy. Everything else in the repository is either a building block or a leftover, listed below.
 
 ## Getting started
 
@@ -21,7 +21,38 @@ vajra doctor
 
 `vajra init` looks at existing project folders and manifests, prints the proposed rights and risks, and asks before writing `.vajra.json`. Use `--print` to review without writing, `--yes` for a non-interactive write, and `--create-output-dirs` when you want it to create missing build folders. Existing policies are kept unless `--force` is passed. Git commit access requires the explicit `--git commit` option.
 
-Inside `vajra`, what the command can read, write and delete in the project is set by a `.vajra.json` file, described below. Without one the project is read-only. Outside the project, only these are allowed:
+### Run an agent directly
+
+The safest way to use Vajra is to start the agent itself under confinement, not a shell that will start it later:
+
+```bash
+vajra claude                 # claude, confined, with only ~/.claude and its cache
+vajra opencode --continue    # the agent's own flags pass through unchanged
+vajra codex
+vajra pi
+
+vajra run -- make test       # any one command, confined
+vajra run --agent claude -- claude --model opus
+vajra run --no-browser --agent none -- sh -c 'ls'
+```
+
+`vajra claude`, `vajra opencode`, `vajra codex` and `vajra pi` are shorthand for `vajra run --agent <name> -- <name> [args...]`. Vajra's own flags go **before** the agent name (`vajra --no-browser claude`); everything after the name is the agent's and is passed through unchanged.
+
+`vajra run [--no-browser] [--agent <name|none>] -- <command> [args...]` runs exactly one command in the same allowlisted view, with Landlock, seccomp and restricted networking when the policy says so. A known `--agent` name grants **only that agent's own directories**; `none` grants no agent state. Without `--agent`, a command whose basename is `claude`, `opencode`, `codex` or `pi` is recognised and gets that profile; anything else gets no agent state. The other agents' state directories do not exist in the view at all, so a prompt-injected agent cannot read another agent's login.
+
+The command inherits stdin, stdout and stderr unchanged. It works with pipes and without a terminal, and an interactive agent keeps the terminal when there is one. Vajra's own messages go only to stderr, so stdout carries nothing but the command's output. The exit code is the command's own, except:
+
+| Exit code | Meaning |
+|-----------|---------|
+| 125 | Vajra could not start: a bad option, no such project, a policy it cannot enforce, or a setup refusal |
+| 126 | the command was found but could not be executed |
+| 127 | the command was not found |
+
+The control page works the same way. **Apply and restart shell** stops the running command politely (SIGTERM, then SIGKILL after the grace period), starts a fresh confined session from the new rules, and starts the command again. A known agent is restarted with its own continue option (`claude --continue`, `opencode --continue`, `codex resume --last`, `pi --continue`); an unknown command is restarted with the same command and arguments. The loop ends when the command exits by itself, and its exit code is Vajra's.
+
+The plain `vajra` shell still exists for work that needs an interactive shell with several tools. It cannot know which agent will run, so it must grant every agent's state at once. **Inside that one shell, one agent can read another agent's login.** Prefer `vajra <agent>` when starting an agent.
+
+Inside any session, what the command can read, write and delete in the project is set by a `.vajra.json` file, described below. Without one the project is read-only. Outside the project, only these are allowed:
 
 - the system programs and libraries (`/usr`, `/bin`, `/sbin`, `/lib`, `/lib64`, `/etc` read-only, `/opt`), and the DNS configuration files under `/run/systemd/resolve` plus whatever `/etc/resolv.conf` resolves to (only those files: the directory also holds systemd-resolved's sockets);
 - the directories on `PATH`, plus the install directory of the command itself, so it can start;
@@ -48,7 +79,7 @@ None of the three layers can be loosened or tightened in a running shell, so a c
 
 In restricted network mode the page has a Network section too. It shows the mode, the preset names, the explicit `host:443` entries and the effective list, both for the running shell and for what is on disk, and it lists the running proxy's recent denials (`host:port`, reason, count, last seen). Each denial that is a valid DNS name on port 443 gets one **Allow** button that adds exactly that entry to `allow`; there is also a box for typing another `host:443`. The page can switch between open and restricted mode, but only after showing a confirmation that names what stops working. Every edit goes through the same parser and validate-before-keep writer as the rights, and takes effect after **Apply and restart shell**; the running shell is not changed.
 
-A change does not touch the running shell. The page then offers **Apply and restart shell**: `vajra` asks the agent that is running in the terminal to finish (so it saves its session), stops the shell, starts a new one from the new rules, and starts the agent again with its own continue option:
+A change does not touch the running session. The page then offers **Apply and restart shell**: `vajra` asks the agent that is running in the terminal to finish (so it saves its session), stops the shell, starts a new one from the new rules, and starts the agent again with its own continue option. For `vajra run` / `vajra <agent>`, it stops the running command the same way, starts a fresh confined session, and restarts a known agent with its continue option or an unknown command with the same command and arguments:
 
 | Agent | Started again with |
 |-------|--------------------|
@@ -98,7 +129,7 @@ Put this file at the project root to say what the command may read, write and de
 }
 ```
 
-Rules come from `.vajra.json`, and from the control page while `vajra` runs, which writes a change back to that file. The `vajra` command has no rule options; `--no-browser` is the only one it adds. Without a file the project is read-only, and `vajra` says so when the shell starts; the first rules can be added on the control page.
+Rules come from `.vajra.json`, and from the control page while `vajra` runs, which writes a change back to that file. The `vajra` command has no rule options; `--no-browser` is the only one it adds. `vajra run` adds `--agent`, which chooses the agent profile, not a project right. Without a file the project is read-only, and Vajra says so when the session starts; the first rules can be added on the control page.
 
 Git metadata is read-only by default. Set top-level `"git": "commit"` to opt in to letting Git write the project's index, objects, refs, logs and commit state, so `git add`, commits, branches and ordinary history operations work. Git config, hooks, attributes that Git reads from `.git/info`, alternates and linked-worktree metadata remain read-only. Commands that change Git configuration or register worktrees/submodules (`git remote add`, tracking setup, `git push -u`, `git submodule add`, `git worktree add`) fail inside the shell; ask the developer to run them outside it. The control page has the same Git access switch.
 
@@ -171,11 +202,13 @@ Cargo's writable home is the project's `cargo/` cache directory, set with `CARGO
 
 ### Coding agents
 
-`vajra` opens your shell, confined, and you start `claude`, `opencode`, `codex` or `pi` from it. Each agent gets exactly the directories it keeps its login, settings and history in, and nothing beside them (never `~/.local`, `~/.config` or the home directory). The table below lists them.
+Each agent gets exactly the directories it keeps its login, settings and history in, and nothing beside them (never `~/.local`, `~/.config` or the home directory). The table below lists them.
 
-Those grants are made when the shell starts, and a process cannot be given more rights later, so the shell grants every agent at once. **Inside one shell, one agent can read another agent's login.**
+`vajra claude`, `vajra opencode`, `vajra codex` and `vajra pi` (or `vajra run --agent <name> -- ...`) start that agent directly and grant **only its** state. The other agents' state directories are absent from the view (`ENOENT`), so one agent cannot read another's login.
 
-A shell is also where a project gets read-only by default: without a `.vajra.json`, the agent can read the project but not edit it (see the policy above).
+The plain `vajra` shell is different: it is opened before the agent is chosen, and a process cannot be given more rights later, so the shell grants every agent at once. **This caveat applies only inside that shell: one agent can read another agent's login.** The shell prints that warning and points at the direct form.
+
+Any session is also where a project gets read-only by default: without a `.vajra.json`, the agent can read the project but not edit it (see the policy above).
 
 | Agent | Writable | Notes |
 |-------|----------|-------|
@@ -208,6 +241,7 @@ Platform: **Linux only**, kernel 5.13+ (Landlock) and bubblewrap. `sudo` is need
 | Piece | Status |
 |-------|--------|
 | `vajra`: a shell confined to a project | Landlock, seccomp and the allowlisted bubblewrap view are tested end to end when bubblewrap can make its namespaces; those tests skip without the AppArmor profile above |
+| `vajra run` / `vajra <agent>`: one command confined, with only its own agent state | Landlock, seccomp, the view, per-agent ENOENT isolation, stdout purity, exit codes and restart/resume are tested end to end; skips without bubblewrap |
 | Restricted networking (`"network": { "mode": "restricted" }`) | Built and tested: private network namespace, in-namespace relay, host CONNECT proxy, allowlist, denial report, fail-closed setup, teardown and restart |
 | `vajra doctor`: can this machine enforce it? | Built, tested |
 | Landlock confinement in the native addon | Built, tested |
