@@ -52,9 +52,12 @@ function git(cwd, home, ...args) {
 
 /** A throwaway project repo under a throwaway home, with one commit and a src/ rule. */
 function project(t) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-scrubbed-')))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
-  const home = join(root, 'test-home')
+  // The home is a SIBLING of the project, as on a real machine: a project that contains the home directory is
+  // refused by Vajra (it would be a parent of home), and tests that start the real CLI must not trip that rule.
+  const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-scrubbed-')))
+  t.after(() => rmSync(scratch, { recursive: true, force: true }))
+  const root = join(scratch, 'project')
+  const home = join(scratch, 'test-home')
   mkdirSync(join(root, 'src'), { recursive: true })
   mkdirSync(home)
   writeFileSync(join(root, 'src', 'tracked.txt'), 'tracked\n')
