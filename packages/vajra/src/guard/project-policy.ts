@@ -52,7 +52,7 @@ export interface ProjectPolicy {
    * (`view/plan.ts`) pins every existing name read-only; neither is enough alone.
    */
   create: string[]
-  /** The rights handed to Landlock: `config`, with write added where `create` is. */
+  /** The rights handed to Landlock: `config`, with write added where `create` is. Read denial for paths hidden by the view is omitted. */
   kernel: PermissionsConfig
   /** One line per path, for the summary before the command starts. */
   lines: string[]
@@ -107,6 +107,17 @@ export function loadProjectPolicy(projectDir: string, changes: PolicyChanges = {
   const git = top.git ?? 'read-only'
   if (git !== 'read-only' && git !== 'commit') throw new PolicyFileError(`${POLICY_FILE}: "git" must be "read-only" or "commit"`)
   const { config, create, kernel, lines } = resolvePolicy(projectReal, { ...top, paths }, absent)
+  // In the vajra shell the view removes read:false paths (and hidden folders with
+  // their contents) before the command starts. Landlock is additive, so narrowing
+  // READ_FILE for one hidden path would withhold it from every directory rule and
+  // make files created during this session unreadable. The view enforces these
+  // paths; retain every other right on the kernel entry, including delete.
+  for (const [key, permissions] of Object.entries(kernel.files)) {
+    const rel = key.replace(/\/$/, '')
+    if (permissions.read === false && [...absent].some(hidden => rel === hidden || rel.startsWith(`${hidden}/`))) {
+      kernel.files[key] = { ...permissions, read: true }
+    }
+  }
   if (git === 'commit') {
     const gitPath = join(projectReal, '.git')
     let info

@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { runInView } from './support/run-in-view.mjs'
 
 const dist = join(import.meta.dirname, '..', 'dist')
 const { bubblewrapArgs, probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
@@ -79,6 +80,48 @@ test('vajra: a hidden name is gone, writes land only where allowed, and the shel
   assert.match(result.stdout, /no-secret/)
   assert.doesNotMatch(result.stdout, /secret\.txt/, 'the name is not even listed')
   assert.equal(spawnSync('cat', [join(root, 'src', 'new.txt')], { encoding: 'utf-8' }).stdout, 'made\n', 'the write reached the real project')
+})
+
+test('vajra: hidden root and nested paths stay absent while new writable files can be read back', { skip }, t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-e2e-hidden-')))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  mkdirSync(join(root, 'src'))
+  mkdirSync(join(root, 'config'))
+  writeFileSync(join(root, '.env'), 'root secret\n')
+  writeFileSync(join(root, 'config', '.env'), 'nested secret\n')
+  writeFileSync(join(root, 'src', 'move-me'), 'move target\n')
+  writeFileSync(join(root, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'src/': { write: true }, '.env': { read: false }, 'config/.env': { read: false } } }))
+
+  const script = [
+    'printf "printf works\\n" > src/printf.txt && cat src/printf.txt',
+    `node -e 'require("node:fs").writeFileSync("src/node.txt", "node works\\n"); process.stdout.write(require("node:fs").readFileSync("src/node.txt", "utf8"))'`,
+    `python3 -c 'open("src/python.txt", "w").write("python works\\n"); f=open("src/python.txt"); print(f.read(), end=""); f.close()'`,
+    `python3 -c 'p="src/cargo.lock"; f=open(p,"w"); f.write("version = 4\\n"); f.close(); f=open(p); assert f.read()=="version = 4\\n"; f.close(); f=open(p,"r+"); assert f.read()=="version = 4\\n"; f.seek(0); f.write("version = 4\\n"); f.close(); print("lock reopen works")'`,
+    'cat .env 2>/dev/null || echo root-cat-blocked',
+    'cat config/.env 2>/dev/null || echo nested-cat-blocked',
+    'stat .env 2>src/root-stat.err && echo LEAK-root-stat || { grep -q "No such file" src/root-stat.err && echo root-stat-enoent; }',
+    'stat config/.env 2>src/nested-stat.err && echo LEAK-nested-stat || { grep -q "No such file" src/nested-stat.err && echo nested-stat-enoent; }',
+    'ls -a | grep -Fx .env && echo root-listed || echo root-unlisted',
+    'ls -a config | grep -Fx .env && echo nested-listed || echo nested-unlisted',
+    'echo x > .env 2>/dev/null && echo LEAK-root-echo || echo root-echo-blocked',
+    'ln -s /etc/passwd .env 2>/dev/null && echo LEAK-root-link || echo root-link-blocked',
+    'mv src/move-me .env 2>/dev/null && echo LEAK-root-mv || echo root-mv-blocked',
+    'mkdir .env 2>/dev/null && echo LEAK-root-mkdir || echo root-mkdir-blocked',
+    'echo x > config/.env 2>/dev/null && echo LEAK-nested-echo || echo nested-echo-blocked',
+    'ln -s /etc/passwd config/.env 2>/dev/null && echo LEAK-nested-link || echo nested-link-blocked',
+    'mv src/move-me config/.env 2>/dev/null && echo LEAK-nested-mv || echo nested-mv-blocked',
+    'mkdir config/.env 2>/dev/null && echo LEAK-nested-mkdir || echo nested-mkdir-blocked',
+  ].join('\n') + '\n'
+  const result = runInView(root, script, probeBubblewrap().path, { home: homeEnv(root).HOME, printLaunchMessages: true })
+  assert.equal(result.status, 0, result.stderr)
+  assert.doesNotMatch(result.stderr, /per-file rule narrows read or delete/, 'hidden paths no longer narrow Landlock read')
+  for (const output of ['printf works', 'node works', 'python works', 'lock reopen works', 'root-cat-blocked', 'nested-cat-blocked', 'root-stat-enoent', 'nested-stat-enoent', 'root-unlisted', 'nested-unlisted', 'root-echo-blocked', 'root-link-blocked', 'root-mv-blocked', 'root-mkdir-blocked', 'nested-echo-blocked', 'nested-link-blocked', 'nested-mv-blocked', 'nested-mkdir-blocked']) assert.match(result.stdout, new RegExp(output))
+  assert.doesNotMatch(result.stdout, /LEAK-/)
+  assert.doesNotMatch(result.stdout, /root secret|nested secret/)
+  assert.equal(readFileSync(join(root, 'src', 'printf.txt'), 'utf8'), 'printf works\n')
+  assert.equal(existsSync(join(root, '.env')), true, 'the host file remains present outside the view')
+  assert.equal(existsSync(join(root, 'config', '.env')), true, 'the nested host file remains present outside the view')
+  assert.equal(existsSync(join(root, 'src', 'move-me')), true, 'failed rename attempts leave their source in place')
 })
 
 test('writable places outside the project are mounted read-write, before the project view', () => {

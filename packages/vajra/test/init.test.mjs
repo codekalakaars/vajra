@@ -94,7 +94,7 @@ test('--print and non-TTY without --yes never write; --force replaces and --crea
 test('init policies support Node, Rust and Python edit/build steps through the full stack', { skip: (() => { const view = probeBubblewrap(); return view.works ? false : `bubblewrap cannot build the view here: ${view.detail}` })() }, t => {
   const fixtures = [
     { name: 'node', files: [['package.json', JSON.stringify({ scripts: { build: 'echo built > dist/out.txt' } })], ['config/.env', 'secret']], dirs: ['src', 'config'], args: ['--create-output-dirs'], command: 'npm run build', output: 'dist/out.txt', check: 'test ! -e config/.env && test ! -w .vajra.json && test ! -w .git/config' },
-    { name: 'rust', files: [['Cargo.toml', '[package]\nname="tiny"\nversion="0.1.0"\nedition="2021"\n'], ['Cargo.lock', 'version = 4\n\n[[package]]\nname = "tiny"\nversion = "0.1.0"\n'], ['src/main.rs', 'fn main() {}\n']], dirs: ['src', 'target/debug'], args: ['--create-output-dirs'], command: 'cargo build --locked --offline', output: 'target/debug/tiny', check: 'test ! -w .vajra.json && test ! -w .git/config' },
+    { name: 'rust', files: [['Cargo.toml', '[package]\nname="tiny"\nversion="0.1.0"\nedition="2021"\n'], ['Cargo.lock', 'version = 4\n\n[[package]]\nname = "tiny"\nversion = "0.1.0"\n'], ['src/main.rs', 'fn main() {}\n'], ['config/.env', 'secret']], dirs: ['src', 'config', 'target/debug'], args: ['--create-output-dirs'], command: 'cargo build --locked --offline', output: 'target/debug/tiny', check: 'test ! -e config/.env && test ! -w .vajra.json && test ! -w .git/config' },
     { name: 'python', files: [['main.py', 'open("__pycache__/written", "w").write("ok")\n'], ['pyproject.toml', '[project]\nname="tiny"\nversion="0.1.0"\n'], ['config/.env', 'secret']], dirs: ['__pycache__', 'config'], args: ['--create-output-dirs'], command: 'python3 main.py', output: '__pycache__/written', check: 'test ! -e config/.env && test ! -w .vajra.json && test ! -w .git/config' },
   ]
   for (const item of fixtures) {
@@ -107,10 +107,6 @@ test('init policies support Node, Rust and Python edit/build steps through the f
     }
     mkdirSync(join(root, '.git'))
     writeFileSync(join(root, '.git', 'config'), '')
-    if (item.name !== 'rust') {
-      mkdirSync(join(root, 'config'), { recursive: true })
-      writeFileSync(join(root, 'config/.env'), 'secret')
-    }
     const home = join(root, 'test-home')
     mkdirSync(home)
     if (process.env.HOME && existsSync(join(process.env.HOME, '.rustup'))) symlinkSync(join(process.env.HOME, '.rustup'), join(home, '.rustup'))
@@ -120,7 +116,7 @@ test('init policies support Node, Rust and Python edit/build steps through the f
       assert.equal(existsSync(join(root, '.venv')), false)
       assert.equal(existsSync(join(root, 'venv')), false)
     }
-    if (item.name !== 'rust') assert.ok(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf8')).paths['config/.env'])
+    assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf8')).paths['config/.env'], { read: false })
     if (item.name === 'rust') assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf8')).paths['target/'], { write: true, delete: true })
     const result = runInView(root, `${item.command} && ${item.check}`, probeBubblewrap().path, { home })
     assert.equal(result.status, 0, result.stderr)

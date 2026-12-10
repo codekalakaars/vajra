@@ -106,6 +106,29 @@ test('read: false on a single file keeps its content from the command', { skip }
   assert.equal(sh(project, 'cat a.txt').status, 0)
 })
 
+test('read: false without the shell view still narrows Landlock, so new files are not readable', { skip }, t => {
+  const { project } = world(t)
+  policy(project, { 'src/': { write: true }, 'b.txt': { read: false } })
+  const result = sh(project, 'echo created > src/new.txt && cat src/new.txt')
+  assert.notEqual(result.status, 0, 'the guard-only launch cannot read back a file created after Landlock was applied')
+  assert.match(result.stderr, /per-file rule narrows read or delete/)
+  assert.equal(readFileSync(join(project, 'src', 'new.txt'), 'utf-8'), 'created\n')
+})
+
+test('the shell view removes read narrowing from its kernel config but keeps delete narrowing', async t => {
+  const { project } = world(t)
+  mkdirSync(join(project, 'config'))
+  writeFileSync(join(project, '.env'), 'root secret\n')
+  writeFileSync(join(project, 'config', '.env'), 'nested secret\n')
+  policy(project, { '.env': { read: false }, 'config/': { read: false, delete: true } })
+  const { loadProjectPolicy } = await import('../dist/guard/project-policy.js')
+  const loaded = loadProjectPolicy(project, {}, new Set(['.env', 'config']))
+  assert.equal(loaded.config.files['.env'].read, false, 'the user policy remains unchanged')
+  assert.equal(loaded.kernel.files['.env'].read, true, 'the view enforces the hidden root file')
+  assert.equal(loaded.kernel.files['config/'].read, true, 'the view enforces the hidden folder')
+  assert.equal(loaded.kernel.files['config/'].delete, true, 'delete remains a kernel right')
+})
+
 test('delete on a folder removes what is in it, but not the folder itself', { skip }, t => {
   const { project } = world(t)
   writeFileSync(join(project, 'src', 'old.txt'), 'old\n')

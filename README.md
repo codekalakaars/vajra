@@ -36,8 +36,8 @@ Three layers apply, and the shell and everything it starts cannot lift any of th
 
 | Layer | What it does |
 |-------|--------------|
-| **bubblewrap** | Builds the view. The machine is read-only, the shell gets a private `/tmp`, and a path with `read: false` does not exist in the view, so its name is not in a listing either. Paths with `write` or `delete` are mounted read-write. |
-| **Landlock** | Inside the view, decides what may be read, written, created and removed, and denies everything outside the project and the paths above. |
+| **bubblewrap** | Builds the view. The machine is read-only, the shell gets a private `/tmp`, and a path with `read: false` does not exist in the view, so its name is not in a listing either. This is the enforcement for hidden paths in the shell. Paths with `write` or `delete` are mounted read-write. |
+| **Landlock** | Inside the view, decides what may be read, written, created and removed, and denies everything outside the project and the paths above. For paths hidden by the view it does not narrow read: withholding `READ_FILE` from directory grants would also make files created during the session unreadable. A guard run without the view still narrows read, so new files there may be unreadable. |
 | **seccomp** | Closes the calls that would get around the other two: `ptrace`, `io_uring_setup`, `mount`, `unshare` and `setns`, new namespaces through `clone`, opening a file by handle, loading kernel code, and typing into your terminal (`TIOCSTI`). |
 
 If the machine cannot enforce any of them, `vajra` refuses to run.
