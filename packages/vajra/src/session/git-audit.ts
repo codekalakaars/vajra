@@ -80,7 +80,12 @@ export function inspectCurrentGitState(project: string, knownModules: ReadonlySe
 export function compareGitState(project: string, before: GitAuditSnapshot, after: GitAuditSnapshot, reportPersisted = false): GitAuditFinding[] {
   const findings = inspectCurrentGitState(project, new Set(before.modules), reportPersisted ? new Set() : new Set(before.commondirs))
   for (const [path, hash] of Object.entries(before.watched)) {
-    if (after.watched[path] !== hash) findings.push({ kind: 'security-failure', path, detail: `protected Git metadata changed (startup sha256 ${hash}, current sha256 ${after.watched[path] ?? 'missing'})\n${describeContents(path)}`, remedy: 'stop using this shell and inspect the host mounts; the read-only Git metadata view did not hold' })
+    if (after.watched[path] !== hash) {
+      const change = reportPersisted
+        ? 'protected Git metadata differs from the previous snapshot; the audit cannot tell whether it changed during the prior shell or afterward on the host'
+        : 'protected Git metadata changed during this shell; the read-only view did not hold'
+      findings.push({ kind: 'security-failure', path, detail: `${change} (saved sha256 ${hash}, current sha256 ${after.watched[path] ?? 'missing'})\n${describeContents(path)}`, remedy: 'inspect this Git metadata before running Git commands' })
+    }
   }
   return findings
 }
