@@ -25,3 +25,13 @@ export function displaySafe(value: unknown): string {
   }
   return out
 }
+
+/**
+ * One line of Vajra's own output that may carry names from the project (folder and file names, host names).
+ * The trailing newline is Vajra's; everything before it is shown with controls made visible, an embedded
+ * newline included, so a hostile file name can neither move the cursor nor forge a second `vajra:` line.
+ */
+export function displayLine(line: string): string {
+  const body = line.endsWith('\n') ? line.slice(0, -1) : line
+  return `${displaySafe(body)}\n`
+}

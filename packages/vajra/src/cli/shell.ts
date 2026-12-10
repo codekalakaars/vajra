@@ -7,6 +7,7 @@ import type { NetworkPolicy } from '../guard/network-policy.js'
 import { NetworkSessionManager } from '../network/session.js'
 import { finishActivity, getOrStartActivityLog, recordNet } from '../activity/session.js'
 import { safe } from '../activity/sanitize.js'
+import { displayLine } from './display.js'
 import { startGuardrails, type Limits } from '../session/guardrails.js'
 import { currentActivityLog } from '../activity/session.js'
 import { projectCacheDir } from '../session/caches.js'
@@ -141,10 +142,10 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         // Learning replaces the policy's own network mode for this run: the proxy lets every host on
         // port 443 through and records it, still inside a namespace with no other route out.
         requireNetworkNamespace(bwrap)
-        await network.restart({ allow: [], learn: true, onDecision: recordDecision, write: line => process.stderr.write(line) })
+        await network.restart({ allow: [], learn: true, onDecision: recordDecision, write: line => process.stderr.write(displayLine(line)) })
       } else if (policy.network.mode === 'restricted') {
         requireNetworkNamespace(bwrap)
-        await network.restart({ allow: policy.network.effective, onDecision: recordDecision, write: line => process.stderr.write(line) })
+        await network.restart({ allow: policy.network.effective, onDecision: recordDecision, write: line => process.stderr.write(displayLine(line)) })
       } else {
         await network.close()
       }
@@ -161,7 +162,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         ...(options.trace === true || options.traceReads === true ? { trace: true, ...(options.traceReads === true ? { traceReads: true } : {}) } : {}),
         workingDir: options.workingDir,
       })
-      for (const line of launch.messages) process.stderr.write(line)
+      for (const line of launch.messages) process.stderr.write(displayLine(line))
       // Only now: a launch that was refused above created nothing, so it leaves no record either.
       startRecording(projectRoot, request, options)
 
@@ -201,7 +202,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
           void (async () => {
             await stop()
             const audit = launch.gitAudit ? auditGitState(projectRoot, launch.gitAudit) : []
-            for (const line of formatGitAudit(audit)) process.stderr.write(line)
+            for (const line of formatGitAudit(audit)) process.stderr.write(displayLine(line))
             const securityFailure = audit.some(finding => finding.kind === 'security-failure')
             const known = request.kind === 'command' ? agentOf(request.command) : null
             resolve({
