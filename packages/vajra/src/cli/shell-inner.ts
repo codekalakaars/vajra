@@ -28,13 +28,15 @@ const networkAllow = Array.isArray(rawNetworkAllow) ? rawNetworkAllow.filter((en
 const rawDirectCommand: unknown = JSON.parse(process.argv[10] ?? '[]')
 const directCommand = Array.isArray(rawDirectCommand) ? rawDirectCommand.filter((word): word is string => typeof word === 'string') : []
 // Trailing arguments from prepareLaunch: an in-memory preset policy (if one
-// applies), the command's working directory, and the headless flag. Older
-// launches without them keep the file policy, the project root, and the
-// interactive signal behaviour.
+// applies), the command's working directory, the headless flag, and whether
+// the outer process's one status line already named the network mode.
+// Older launches without them keep the file policy, the project root, and
+// the interactive signal behaviour.
 const rawPresetPolicy = process.argv[11] ?? ''
 const presetPolicy: unknown = rawPresetPolicy === '' ? undefined : JSON.parse(rawPresetPolicy)
 const workingDir = process.argv[12] || undefined
 const headless = process.argv[13] === '1'
+const quietStatus = process.argv[14] === '1'
 if (!projectDir) {
   process.stderr.write('vajra: the view was started without a project\n')
   process.exit(2)
@@ -116,8 +118,9 @@ if (relay !== null) {
 // Printed only once the proxy and relay are up and the guard has been applied, and
 // before the shell command starts. A setup failure exits before this runs.
 const networkBanner = (): void => {
-  // Headless already said the network mode in its one status line.
-  if (headless) return
+  // A quiet run already said the network mode in its one status line
+  // (headless, or interactive without `--verbose`).
+  if (headless || quietStatus) return
   process.stderr.write(networkAllow.length === 0
     ? 'vajra: network: restricted: no hosts allowed\n'
     : `vajra: network: restricted to ${networkAllow.join(', ')}\n`)

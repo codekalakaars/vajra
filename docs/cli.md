@@ -12,7 +12,7 @@ This page lists the commands, options and exit codes of the `vajra` CLI. The pol
 | `vajra init` | Propose a project policy, and optionally write `.vajra.json` |
 | `vajra doctor` | Check whether this machine can run Vajra |
 
-`vajra --version` prints the package version. `vajra --no-browser` opens the shell without trying to open the control page; the address is printed instead. The same option works on `vajra run` and on an agent command, but it must come before the agent name, or before the `--` on `vajra run`: `vajra --no-browser claude`, `vajra run --no-browser -- make test`.
+`vajra --version` prints the package version. No browser is opened automatically: a session prints the control-page address (`vajra: control page: <url>`) instead. `--open` opens the control page in a browser; `--no-browser` is still accepted and does the same as the default now, so existing scripts do not break, and it turns `--open` off if both are given. These options work on `vajra run` and on an agent command too, but they must come before the agent name, or before the `--` on `vajra run`: `vajra --open claude`, `vajra run --no-browser -- make test`. `--verbose` has the same placement rules.
 
 ### Options for running under another program
 
@@ -21,6 +21,9 @@ These options work on `vajra`, on `vajra run` (before the `--`), and before an a
 | Option | Effect |
 |--------|--------|
 | `--headless` | No control page server, no browser attempt, no token URL, and no restart-for-new-rules loop: the command runs once and Vajra exits with its exit code. `VAJRA_HEADLESS=1` in the environment of the `vajra` command means the same; the flag wins over any other value. Network restriction, env policy, Git audit and the kernel floor are unchanged. Vajra's own messages stay on stderr and stdout carries only the command's output. At start it prints at most one status line (`vajra: headless: writable …; N hidden (…); network: …`), plus only warnings that matter: the degraded-sandbox warning, ignored relative overrides, env secret lines, Git audit findings and protected-config notes, an ignored `--preset`, and the cross-agent or writable-package-folder warnings. Suppressed in headless mode: the control-page line and any token URL, the run/shell line, agent-state and tool-cache lines, created-state lines, the separate hidden/writable/creatable lists (folded into the status line), the no-policy note (the balanced default, or read-only under `--preset review`), Git commit-mode and protected-metadata notes (unless they are warnings, above), resume lines, both network banner lines (the status line names the mode), and `Type exit to leave`. SIGINT, SIGTERM and SIGHUP sent to the `vajra` process are forwarded to the confined command, and a command killed by signal *n* makes Vajra exit with 128+*n*; bubblewrap's `--die-with-parent` still kills the command if Vajra itself is killed. |
+| `--verbose` | Print the detailed startup lines instead of the one quiet status line: the run/shell line, agent-state and created-state lines, the separate hidden, writable and creatable lists, the no-policy note, tool-cache path, env counts, git-mode/linked-worktree/protected-metadata notes, resume lines, the network banner lines, and `Type exit to leave` for a shell. Warnings are printed either way. `--verbose` does not change headless output. |
+| `--open` | Open the control page in a browser. By default no browser is opened; the control-page address is printed on one line instead. |
+| `--no-browser` | Do not open the control page in a browser. This is the default now and the flag is a no-op kept for existing scripts, except that it turns `--open` off when both are given. |
 | `--project <path>` | The project root, instead of the current directory. The path must be an existing directory. The command's working directory inside the sandbox is the current directory when it is inside the project, else the project root. |
 | `--preset <balanced\|review>` | In-memory policy used only when the project has no `.vajra.json`; nothing is written. `balanced` is exactly the proposal `vajra init --yes` would write, filtered `env` included, and it is the default: with no `.vajra.json` and no `--preset`, every launch (`vajra`, `vajra run`, `vajra claude`/`opencode`/`codex`, headless included) uses it in memory. `review` is the read-only policy; pass it for the old read-only default. A project's own `.vajra.json` always wins, with one stderr line saying an explicitly named preset was ignored. The preset comes from the command line only, never from a file in the project or an environment variable. The result is checked with the same policy loader and view planner as a real file, and refused with exit 125 if it cannot start. |
 | `--no-notice` | Do not install the per-agent launcher shims, so the agent's argv is exactly what the caller passed. Without it the shims are idempotent: a caller-supplied `--append-system-prompt` (Claude) or `-c developer_instructions=…` (Codex) is left alone and nothing extra is added or printed. |
@@ -35,6 +38,8 @@ These options work on `vajra`, on `vajra run` (before the `--`), and before an a
 `vajra` starts `$SHELL` (or `/bin/sh`) inside the view. Its startup files are skipped because the home directory is closed, and the prompt is set to `vajra:\w\$ `.
 
 `vajra claude`, `vajra opencode` and `vajra codex` are shorthand for `vajra run --agent <name> -- <name> ...`. Everything after the agent name is passed to the agent unchanged, including its own options.
+
+Startup output, interactive runs: by default Vajra prints one status line on stderr naming the project, the policy in use (`.vajra.json`, or for the in-memory default `balanced (not saved; run vajra init to save it)`, or `review (read-only, not saved)`), the writable paths, how many paths are hidden, the env mode and the network mode (`network: open` when open), plus the one control-page line — and then only warnings that matter: a degraded sandbox, the cross-agent warning, secret-passthrough and kept-by-`allow` env lines, Git audit findings and protected-config notes, ignored overrides and an ignored `--preset`. `--verbose` prints the detailed lines listed in its option row instead. Headless mode prints its own one status line either way, as its row describes.
 
 Agent state selection:
 
@@ -55,7 +60,7 @@ An override that is set to a relative path is ignored: the default directory is 
 The confined environment is built once in the outer Vajra process from the developer's environment, the policy's `env` key and the variables Vajra itself sets (see [project-policy.md](project-policy.md) for the key and every refusal; a refused `env` key is a startup refusal, exit 125 for `vajra run`). Vajra's own messages go to stderr only and never contain a variable's value:
 
 - Passthrough mode (the default when a policy file omits the `env` key): if any variable still passed to the shell looks secret, one line such as `vajra: env: passing through 2 secret-looking variables: MY_TOKEN, NPM_TOKEN (values are not shown); see docs/project-policy.md to filter them`. Nothing is printed when none do. `deny` entries are removed in this mode too. The balanced default used when a project has no `.vajra.json`, and the proposal `vajra init --yes` writes, both set `"env": {"mode": "filtered"}`, so a fresh project filters by default and this line does not appear there; it still appears for a project whose own file sets passthrough (or omits `env`).
-- Filtered mode: `vajra: env: filtered; kept K of M variables`, where `M` is the developer's original variable count. If `allow` kept anything secret-looking, a second line follows: `vajra: env: secret-looking variables kept by allow: MY_TOKEN`.
+- Filtered mode: `vajra: env: filtered; kept K of M variables`, where `M` is the developer's original variable count. That counts line is printed in headless mode and with `--verbose`; the quiet interactive status line folds it into `env: filtered` instead. If `allow` kept anything secret-looking, a second line follows: `vajra: env: secret-looking variables kept by allow: MY_TOKEN`, and that one is a warning kept in every mode.
 
 In filtered mode the chosen agent decides which agent variables are kept, exactly as it decides agent state: `vajra <agent>` and an inferred `vajra run -- <agent>` keep only that agent's variables, `--agent all` and the plain `vajra` shell keep the union of all three, and `--agent none` keeps none. Restricted-network proxy variables and the per-project cache variables keep the values Vajra computes in filtered mode.
 
@@ -66,7 +71,7 @@ Before anything is created, Vajra checks that Landlock can enforce every right: 
 ## `vajra run`
 
 ```
-vajra run [--no-browser] [--headless] [--project <path>] [--preset <balanced|review>] [--no-notice] [--allow-home-project] [--allow-unscrubbed-git-config] [--agent <name|all|none>] -- <command> [args...]
+vajra run [--open] [--no-browser] [--verbose] [--headless] [--project <path>] [--preset <balanced|review>] [--no-notice] [--allow-home-project] [--allow-unscrubbed-git-config] [--agent <name|all|none>] -- <command> [args...]
 ```
 
 The command inherits stdin, stdout and stderr, so pipes and a non-interactive run work, and an interactive agent keeps the terminal when there is one. Vajra writes its own messages to stderr only; stdout carries the command's output. The exit code is the command's own, except:
@@ -145,7 +150,7 @@ The Network row is the probe for a private network namespace, which restricted m
 
 ## Restarting after a policy change
 
-The control page is the only place that changes rules while Vajra runs. Edits are written to `.vajra.json` and checked with the startup parser and view planner; an edit that could not start is refused and the old file is restored.
+The control page is the only place that changes rules while Vajra runs. Edits are written to `.vajra.json` and checked with the startup parser and view planner; an edit that could not start is refused and the old file is restored. When the project has no `.vajra.json`, the page starts from the policy actually running (the balanced default, or `--preset review`), and the first edit writes a file that starts from it, filtered `env` included, so the restart keeps those rights plus the edit. A project's own `.vajra.json` is unchanged by this.
 
 **Apply and restart shell** stops the running session and starts a new one from the new file. A known agent is started again with:
 

@@ -157,7 +157,7 @@ test('a writable dependency or build folder gets the startup warning', t => {
   process.env.HOME = scratchHome
   process.env.GIT_CONFIG_GLOBAL = '/dev/null'
   process.env.GIT_CONFIG_SYSTEM = '/dev/null'
-  const launch = prepareLaunch(root, bwrap, null)
+  const launch = prepareLaunch(root, bwrap, null, { verbose: true })
   try {
     assert.ok(launch.messages.includes('vajra: warning: packages/app/node_modules/ is writable. Changes there do not show in git diff, and run when you build or test.\n'))
     assert.ok(launch.messages.includes('vajra: warning: target/ is writable. Changes there do not show in git diff, and run when you build or test.\n'))

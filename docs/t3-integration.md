@@ -468,10 +468,13 @@ Why it is only "today for Claude":
    (`packages/vajra/src/session/resume.ts:20-25`), discarding all T3 argv —
    the SDK process would exit/misbehave. Nobody should click it; headless
    mode (section 6) removes the hazard.
-4. **The project needs a `.vajra.json`**. A fresh T3 worktree has none unless
-   the repo commits one; without it the project is read-only and the agent
-   can change nothing. The developer must commit a policy to each repo (or
-   accept read-only threads). This is a per-repo decision, not a T3 setting.
+4. **A tailored policy needs a `.vajra.json`**. A fresh T3 worktree has none
+   unless the repo commits one; without it the balanced default policy
+   applies in memory and nothing is written (detected source, test and
+   output folders writable, detected secrets hidden, environment filtered;
+   `--preset review` gives the read-only project instead). The developer
+   can commit a policy to each repo to tailor it, or accept the balanced
+   default. This is a per-repo decision, not a T3 setting.
 5. Open network mode is required for the T3 MCP loopback endpoint and (for
    OpenCode) for T3 to reach the server at all (section 3).
 

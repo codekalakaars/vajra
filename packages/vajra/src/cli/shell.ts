@@ -3,10 +3,9 @@ import { existsSync } from 'node:fs'
 import { constants as signalConstants } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
 import { currentCapabilities, judgeEnforcement } from '../guard/enforcement.js'
-import { loadProjectPolicy } from '../guard/project-policy.js'
 import type { NetworkPolicy } from '../guard/network-policy.js'
 import { NetworkSessionManager } from '../network/session.js'
-import { policyText } from '../panel/rights.js'
+import { loadPanelPolicy, policyText } from '../panel/rights.js'
 import { startPanel } from '../panel/server.js'
 import { agentOf, findAgent, findCommand, findShellInnerPid, resumeCommand, type RunningAgent } from '../session/resume.js'
 import { auditGitState, formatGitAudit } from '../session/git-audit.js'
@@ -16,7 +15,12 @@ import { homeProjectWarning, resolveProject } from './project-root.js'
 
 /** The caller-facing choices shared by `vajra`, `vajra run` and `vajra <agent>`. */
 export interface SessionRunOptions {
+  /** `--no-browser`, kept accepted: it is the default now, so it changes nothing. */
   browser?: boolean
+  /** `--open`: open the control page in a browser instead of only printing its address. */
+  open?: boolean
+  /** `--verbose`: the detailed startup lines instead of one quiet status line. No effect when headless. */
+  verbose?: boolean
   /** `--headless`, or `VAJRA_HEADLESS=1` in the caller's environment. The flag wins. */
   headless?: boolean
   /** `--project <path>`: the project root instead of the current directory. */
@@ -100,7 +104,10 @@ function resetTerminal(): void {
 
 function startSession(projectRoot: string, bwrap: string, request: SessionRequest, network: NetworkSessionManager, options: SessionRunOptions & { headless: boolean; workingDir: string }): Promise<Session> {
   const applied = policyText(projectRoot)
-  const policy = loadProjectPolicy(projectRoot)
+  // The network mode this session is started from: the file's when there is
+  // one, else the running in-memory preset, exactly as prepareLaunch below
+  // resolves it, so the panel's applied list names the real session.
+  const policy = loadPanelPolicy(projectRoot, options.preset)
   return (async (): Promise<Session> => {
     try {
       // Fail closed before anything starts: a restricted policy without a working
@@ -117,6 +124,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         ...(request.allowUnscrubbedGitConfig ? { allowUnscrubbedGitConfig: true } : {}),
         ...(network.current === null ? {} : { network: network.current }),
         ...(options.headless ? { headless: true } : {}),
+        ...(options.verbose ? { verbose: true } : {}),
         ...(options.preset !== undefined ? { preset: options.preset } : {}),
         ...(options.noNotice ? { noNotice: true } : {}),
         workingDir: options.workingDir,
@@ -227,6 +235,9 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
   // no token URL, and no restart loop below. The caller owns the lifecycle.
   const panel = headless ? null : await startPanel({
     projectRoot,
+    // The page starts from the policy actually running: with no file, the
+    // named preset, or the balanced default when none was named.
+    ...(options.preset !== undefined ? { preset: options.preset } : {}),
     appliedPolicy: () => current?.applied ?? '',
     agent: () => (current ? findAgent(current.pid)?.name ?? null : null),
     onApply: () => { void current?.requestRestart() },
@@ -260,10 +271,13 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
 
   try {
     if (panel !== null) {
-      const opened = options.browser !== false && await openBrowser(panel.browserUrl)
+      // No browser opens itself: only `--open` asks for one, and
+      // `--no-browser` (the default now) still turns that ask off, so
+      // scripts written against the old default keep working unchanged.
+      const opened = options.open === true && options.browser !== false && await openBrowser(panel.browserUrl)
       process.stderr.write(opened
         ? 'vajra: control page opened in your browser\n'
-        : `vajra: control page (open it in a browser): ${panel.browserUrl}\n`)
+        : `vajra: control page: ${panel.browserUrl}\n`)
     }
 
     let next: SessionRequest = request

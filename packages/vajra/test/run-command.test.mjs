@@ -167,7 +167,7 @@ test('vajra run --agent claude: only claude state is in the view, and the other 
     probeSnippet(),
     'cat "$HOME/.ssh/id" 2>/dev/null || echo host-key-hidden',
   ].join('\n')
-  const result = fx.run(['run', '--no-browser', '--agent', 'claude', '--', 'sh', '-c', script])
+  const result = fx.run(['run', '--verbose', '--no-browser', '--agent', 'claude', '--', 'sh', '-c', script])
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /claude-marker/)
   assert.match(result.stdout, /own-wrote/)
@@ -182,7 +182,7 @@ test('vajra run --agent claude: only claude state is in the view, and the other 
 test('vajra <agent> sugar grants only that agent state, for every known agent', { skip }, t => {
   const fx = makeFixture(t)
   for (const name of AGENTS) {
-    const result = fx.run(['--no-browser', name])
+    const result = fx.run(['--verbose', '--no-browser', name])
     assert.equal(result.status, 0, `${name}\n${result.stderr}`)
     assert.match(result.stdout, new RegExp(`${name}-marker`))
     assert.match(result.stdout, /own-wrote/)
@@ -195,14 +195,14 @@ test('vajra <agent> sugar grants only that agent state, for every known agent', 
 
 test('--agent none and an unknown command see none of the agents', { skip }, t => {
   const fx = makeFixture(t)
-  const none = fx.run(['run', '--no-browser', '--agent', 'none', '--', 'sh', '-c', probeSnippet()])
+  const none = fx.run(['run', '--verbose', '--no-browser', '--agent', 'none', '--', 'sh', '-c', probeSnippet()])
   assert.equal(none.status, 0, none.stderr)
   assertNoAgentState(none.stdout)
   assert.match(none.stderr, /agent state granted: none/)
 
   writeFileSync(join(fx.bin, 'mytool'), `#!/bin/sh\n${probeSnippet()}\n`)
   chmodSync(join(fx.bin, 'mytool'), 0o755)
-  const unknown = fx.run(['run', '--no-browser', '--', 'mytool'])
+  const unknown = fx.run(['run', '--verbose', '--no-browser', '--', 'mytool'])
   assert.equal(unknown.status, 0, unknown.stderr)
   assertNoAgentState(unknown.stdout)
   assert.match(unknown.stderr, /agent state granted: none/)
@@ -211,7 +211,7 @@ test('--agent none and an unknown command see none of the agents', { skip }, t =
 test('a direct agent run creates its missing state directories with 0700 and the agent can write there', { skip }, t => {
   for (const name of AGENTS) {
     const fx = makeFixture(t, { state: false })
-    const result = fx.run(['--no-browser', name])
+    const result = fx.run(['--verbose', '--no-browser', name])
     assert.equal(result.status, 0, `${name}\n${result.stderr}`)
     assert.match(result.stdout, /own-wrote/, `${name} could not write its state:\n${result.stdout}`)
     for (const rel of STATE_DIRS[name]) {
@@ -230,13 +230,13 @@ test('a direct agent run creates its missing state directories with 0700 and the
 
 test('vajra run --agent creates the named agent state, and an inferred known command does too', { skip }, t => {
   const named = makeFixture(t, { state: false })
-  const byFlag = named.run(['run', '--no-browser', '--agent', 'codex', '--', 'codex'])
+  const byFlag = named.run(['run', '--verbose', '--no-browser', '--agent', 'codex', '--', 'codex'])
   assert.equal(byFlag.status, 0, byFlag.stderr)
   assert.equal(statSync(join(named.home, '.codex')).mode & 0o777, 0o700)
   assert.match(byFlag.stderr, /vajra: created codex state directory ~\/\.codex/)
 
   const inferred = makeFixture(t, { state: false })
-  const byName = inferred.run(['run', '--no-browser', '--', 'claude'])
+  const byName = inferred.run(['run', '--verbose', '--no-browser', '--', 'claude'])
   assert.equal(byName.status, 0, byName.stderr)
   assert.equal(statSync(join(inferred.home, '.claude')).mode & 0o777, 0o700)
   assert.match(byName.stderr, /vajra: created claude state director.*~\/\.claude/)
@@ -289,7 +289,7 @@ test('--agent none, an unknown command and the plain shell create no agent state
 
 test('creating state is idempotent on a second run', { skip }, t => {
   const fx = makeFixture(t, { state: false })
-  const first = fx.run(['--no-browser', 'codex'])
+  const first = fx.run(['--verbose', '--no-browser', 'codex'])
   assert.equal(first.status, 0, first.stderr)
   assert.match(first.stderr, /vajra: created codex state directory ~\/\.codex/)
   const before = statSync(join(fx.home, '.codex')).mode & 0o777
@@ -306,7 +306,7 @@ test('an existing state directory keeps its permissions and only the missing one
   const claude = join(fx.home, '.claude')
   mkdirSync(claude)
   chmodSync(claude, 0o755)
-  const result = fx.run(['--no-browser', 'claude'])
+  const result = fx.run(['--verbose', '--no-browser', 'claude'])
   assert.equal(result.status, 0, result.stderr)
   assert.equal(statSync(claude).mode & 0o777, 0o755, 'the existing directory is not chmodded')
   const cache = join(fx.home, '.cache', 'claude-cli-nodejs')
@@ -319,7 +319,7 @@ test('an existing state directory keeps its permissions and only the missing one
 test('a shell started by vajra run gets no agent state and creates none', { skip }, t => {
   for (const shell of ['sh', 'bash']) {
     const fx = makeFixture(t, { state: false })
-    const result = fx.run(['run', '--no-browser', '--', shell, '-c', probeSnippet()])
+    const result = fx.run(['run', '--verbose', '--no-browser', '--', shell, '-c', probeSnippet()])
     assert.equal(result.status, 0, `${shell}\n${result.stderr}`)
     assertNoAgentState(result.stdout)
     assertNoCreatedState(fx.home)
@@ -330,7 +330,7 @@ test('a shell started by vajra run gets no agent state and creates none', { skip
 
 test('--agent all grants every existing agent state, warns, and creates nothing', { skip }, t => {
   const fx = makeFixture(t)
-  const result = fx.run(['run', '--no-browser', '--agent', 'all', '--', 'sh', '-c', probeSnippet()])
+  const result = fx.run(['run', '--verbose', '--no-browser', '--agent', 'all', '--', 'sh', '-c', probeSnippet()])
   assert.equal(result.status, 0, result.stderr)
   assert.deepEqual(AGENTS, ['claude', 'opencode', 'codex'], '--agent all is exactly these three agents')
   for (const name of AGENTS) assert.match(result.stdout, new RegExp(`PRESENT ${name}`))
@@ -349,7 +349,7 @@ test('--agent all grants every existing agent state, warns, and creates nothing'
 test('a known agent is inferred from the command basename, for every known agent', { skip }, t => {
   const fx = makeFixture(t)
   for (const name of AGENTS) {
-    const result = fx.run(['run', '--no-browser', '--', name])
+    const result = fx.run(['run', '--verbose', '--no-browser', '--', name])
     assert.equal(result.status, 0, `${name}\n${result.stderr}`)
     assert.match(result.stdout, new RegExp(`${name}-marker`), `${name} did not read its own state:\n${result.stdout}`)
     for (const other of AGENTS) {
@@ -537,7 +537,7 @@ while :; do sleep 1; done
 
 test('restricted network works through vajra run, and its banner is on stderr', { skip }, async t => {
   const fx = makeFixture(t, { agents: [], policy: { version: 1, network: { mode: 'restricted', allow: [] } } })
-  const child = spawn('node', [cli, 'run', '--no-browser', '--agent', 'none', '--', 'sh', '-c', 'echo restricted-out'], { cwd: fx.project, env: fx.env, stdio: ['ignore', 'pipe', 'pipe'] })
+  const child = spawn('node', [cli, 'run', '--verbose', '--no-browser', '--agent', 'none', '--', 'sh', '-c', 'echo restricted-out'], { cwd: fx.project, env: fx.env, stdio: ['ignore', 'pipe', 'pipe'] })
   reap(t, child)
   let stdout = ''
   let stderr = ''

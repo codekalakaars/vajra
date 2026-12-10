@@ -1,7 +1,8 @@
 import { existsSync, lstatSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { PermissionsConfig } from '@codekalakaars/vajra-sandbox'
-import { loadProjectPolicy, MAX_DEPTH, NOT_WALKED, POLICY_FILE, PolicyFileError } from '../guard/project-policy.js'
+import { loadProjectPolicy, MAX_DEPTH, NOT_WALKED, POLICY_FILE, PolicyFileError, type ProjectPolicy } from '../guard/project-policy.js'
+import { detectProject } from '../cli/init-proposal.js'
 import { planView, ViewPolicyError } from '../view/plan.js'
 
 /**
@@ -136,6 +137,35 @@ export function listFolder(projectRoot: string, rel: string, config: Permissions
   return entries.sort((a, b) => Number(b.isDir) - Number(a.isDir) || a.name.localeCompare(b.name))
 }
 
+/**
+ * The in-memory policy a session is actually running when the project has
+ * no `.vajra.json`: `balanced` (the default, and what `vajra init --yes`
+ * would write) unless the caller named `review`. The panel must start from
+ * that policy, not from the file loader's read-only default, or its first
+ * edit would write a file that silently drops the balanced rights and
+ * env filtering at the restart.
+ */
+export type PanelPreset = 'balanced' | 'review'
+
+function balancedPolicyObject(projectRoot: string): Record<string, unknown> {
+  // A fresh copy each time: callers spread and replace keys in what they
+  // get back, and the proposal object must never be mutated through them.
+  return JSON.parse(JSON.stringify(detectProject(projectRoot).policy)) as Record<string, unknown>
+}
+
+/** The policy object an edit starts from: the file's own, or the running in-memory one when there is no file. */
+export function readPanelPolicyObject(projectRoot: string, preset: PanelPreset | undefined = undefined): Record<string, unknown> {
+  const file = join(projectRoot, POLICY_FILE)
+  if (existsSync(file)) return readPolicyObject(file)
+  return preset === 'review' ? { version: 1 } : balancedPolicyObject(projectRoot)
+}
+
+/** Load the policy the panel should show: the file's, or the running in-memory preset when there is no file. */
+export function loadPanelPolicy(projectRoot: string, preset: PanelPreset | undefined = undefined): ProjectPolicy {
+  if (existsSync(join(projectRoot, POLICY_FILE)) || preset === 'review') return loadProjectPolicy(projectRoot)
+  return loadProjectPolicy(projectRoot, {}, new Set(), balancedPolicyObject(projectRoot))
+}
+
 function readPolicyObject(file: string): Record<string, unknown> {
   if (!existsSync(file)) return { version: 1 }
   return JSON.parse(readFileSync(file, 'utf-8')) as Record<string, unknown>
@@ -151,9 +181,9 @@ export function policyText(projectRoot: string): string {
 }
 
 /** Why the policy on disk cannot be used, or null when the shell could start from it. */
-export function policyProblem(projectRoot: string): string | null {
+export function policyProblem(projectRoot: string, preset: PanelPreset | undefined = undefined): string | null {
   try {
-    const loaded = loadProjectPolicy(projectRoot)
+    const loaded = loadPanelPolicy(projectRoot, preset)
     const checked = planView(projectRoot, loaded.config, loaded.create)
     checked.cleanup?.()
     return null
@@ -168,13 +198,13 @@ export function policyProblem(projectRoot: string): string | null {
  * edit goes through this: the temporary file, the atomic rename, the start check, and the restore
  * of the old text are one path, so no edit can leave a file that refuses to start.
  */
-export function writePolicyFile(projectRoot: string, next: Record<string, unknown>): void {
+export function writePolicyFile(projectRoot: string, next: Record<string, unknown>, preset: PanelPreset | undefined = undefined): void {
   const file = join(projectRoot, POLICY_FILE)
   const before = existsSync(file) ? readFileSync(file, 'utf-8') : null
   const temp = `${file}.tmp-${process.pid}`
   writeFileSync(temp, JSON.stringify(next, null, 2) + '\n')
   renameSync(temp, file)
-  const problem = policyProblem(projectRoot)
+  const problem = policyProblem(projectRoot, preset)
   if (problem === null) return
   if (before === null) unlinkSync(file)
   else writeFileSync(file, before)
@@ -185,22 +215,24 @@ export function writePolicyFile(projectRoot: string, next: Record<string, unknow
  * Set one path's rights in `.vajra.json`. The new file is checked the way the shell would check it, and if it
  * cannot be used the old file is put back and the reason is returned, so the file is never left unusable.
  */
-export function saveRights(projectRoot: string, rawPath: unknown, isDir: boolean, desired: Rights): void {
+export function saveRights(projectRoot: string, rawPath: unknown, isDir: boolean, desired: Rights, preset: PanelPreset | undefined = undefined): void {
   const rel = cleanRelative(rawPath)
   const file = join(projectRoot, POLICY_FILE)
   const before = existsSync(file) ? readFileSync(file, 'utf-8') : null
   // Loaded first: it reports a file that is not valid JSON, or not a policy, in words, before anything is parsed here.
+  // With no file it is the running in-memory preset (balanced by default), so the file this
+  // writes starts from the rights the session already has, not from a read-only default.
   let config: PermissionsConfig
   let create: CreateSet
   try {
-    const loaded = loadProjectPolicy(projectRoot)
+    const loaded = loadPanelPolicy(projectRoot, preset)
     config = loaded.config
     create = new Set(loaded.create)
   } catch (error) {
     if (error instanceof PolicyFileError) throw new RightsError(`the current policy is not usable, so it cannot be edited here: ${error.message}`)
     throw error
   }
-  const top = readPolicyObject(file)
+  const top = readPanelPolicyObject(projectRoot, preset)
   const paths = top.paths === undefined ? {} : (top.paths as Record<string, unknown>)
   let next: Record<string, unknown>
   if (rel === '') {
@@ -222,7 +254,7 @@ export function saveRights(projectRoot: string, rawPath: unknown, isDir: boolean
   const temp = `${file}.tmp-${process.pid}`
   writeFileSync(temp, JSON.stringify(next, null, 2) + '\n')
   renameSync(temp, file)
-  const problem = policyProblem(projectRoot)
+  const problem = policyProblem(projectRoot, preset)
   if (problem === null) return
   if (before === null) unlinkSync(file)
   else writeFileSync(file, before)
@@ -230,15 +262,17 @@ export function saveRights(projectRoot: string, rawPath: unknown, isDir: boolean
 }
 
 /** Save git access through the same validate-before-keep path used by rights changes. */
-export function saveGitMode(projectRoot: string, mode: unknown): void {
+export function saveGitMode(projectRoot: string, mode: unknown, preset: PanelPreset | undefined = undefined): void {
   if (mode !== 'read-only' && mode !== 'commit') throw new RightsError('"git" must be "read-only" or "commit"')
   const file = join(projectRoot, POLICY_FILE)
   let top: Record<string, unknown>
-  try { top = readPolicyObject(file) } catch (error) { throw new RightsError(`the current policy is not valid JSON: ${error instanceof Error ? error.message : String(error)}`) }
+  // With no file the edit starts from the running in-memory preset, as a
+  // rights edit does, instead of from an empty read-only policy.
+  try { top = readPanelPolicyObject(projectRoot, preset) } catch (error) { throw new RightsError(`the current policy is not valid JSON: ${error instanceof Error ? error.message : String(error)}`) }
   const next: Record<string, unknown> = { ...top, version: 1 }
   if (mode === 'commit') next.git = 'commit'
   else delete next.git
-  writePolicyFile(projectRoot, next)
+  writePolicyFile(projectRoot, next, preset)
 }
 
 /** Save a complete policy proposal through the same validate-and-rollback path as control-page edits. */

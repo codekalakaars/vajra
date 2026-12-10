@@ -188,7 +188,7 @@ test('vajra: changing a rule and applying it restarts the shell and resumes the 
   chmodSync(join(root, 'bin', 'claude'), 0o755)
 
   const env = homeEnv(root, { PATH: `${join(root, 'bin')}:${process.env.PATH}` })
-  const vajra = spawn('script', ['-qec', `node ${join(dist, 'cli', 'index.js')} --no-browser`, '/dev/null'], { cwd: root, env, stdio: ['pipe', 'pipe', 'pipe'] })
+  const vajra = spawn('script', ['-qec', `node ${join(dist, 'cli', 'index.js')} --verbose --no-browser`, '/dev/null'], { cwd: root, env, stdio: ['pipe', 'pipe', 'pipe'] })
   t.after(() => vajra.kill('SIGKILL'))
   let output = ''
   vajra.stdout.on('data', chunk => { output += chunk })

@@ -42,6 +42,7 @@ function launchOptions(options, networkSession) {
     if (options.agent !== undefined) out.agent = options.agent
   }
   if (options.preset !== undefined) out.preset = options.preset
+  if (options.verbose !== undefined) out.verbose = options.verbose
   if (options.headless !== undefined) out.headless = options.headless
   if (options.noNotice !== undefined) out.noNotice = options.noNotice
   if (options.workingDir !== undefined) out.workingDir = options.workingDir
