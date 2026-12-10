@@ -49,17 +49,36 @@ function fixture(t) {
     policyFile: '.vajra.json',
     ...overrides,
   })
-  const run = (script, overrides = {}, env = {}) => {
+  const options = env => ({
+    cwd: project,
+    encoding: 'utf-8',
+    timeout: 60_000,
+    env: { PATH: `${nodeDir}:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin`, HOME: join(root, 'home'), TMPDIR: tmp, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', ...env },
+  })
+  const writeProfile = overrides => {
     const profile = join(root, 'profile.sb')
-    writeFileSync(profile, buildSeatbeltProfile(input(overrides)))
-    return spawnSync('/usr/bin/sandbox-exec', ['-f', profile, '/bin/sh', '-c', script], {
-      cwd: project,
-      encoding: 'utf-8',
-      timeout: 60_000,
-      env: { PATH: `${nodeDir}:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin`, HOME: join(root, 'home'), TMPDIR: tmp, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', ...env },
-    })
+    const text = buildSeatbeltProfile(input(overrides))
+    writeFileSync(profile, text)
+    return { profile, text }
   }
-  return { root, project, tmp, outside, run }
+  // The profile text rides along on the result so a failure shows exactly what the kernel was given.
+  const run = (script, overrides = {}, env = {}) => {
+    const { profile, text } = writeProfile(overrides)
+    const result = spawnSync('/usr/bin/sandbox-exec', ['-f', profile, '/bin/sh', '-c', script], options(env))
+    return Object.assign(result, { profile: text })
+  }
+  // Asynchronous, for tests whose servers live in this process: a blocking spawn would starve them.
+  const runAsync = (script, overrides = {}, env = {}) => new Promise(resolve => {
+    const { profile, text } = writeProfile(overrides)
+    const child = spawn('/usr/bin/sandbox-exec', ['-f', profile, '/bin/sh', '-c', script], options(env))
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', chunk => { stdout += chunk })
+    child.stderr.on('data', chunk => { stderr += chunk })
+    const timer = setTimeout(() => child.kill('SIGKILL'), 60_000)
+    child.on('close', status => { clearTimeout(timer); resolve({ status, stdout, stderr, profile: text }) })
+  })
+  return { root, project, tmp, outside, run, runAsync }
 }
 
 test('the project reads, writes only where the policy says, and new names appear only in a create folder', { skip }, t => {
@@ -79,7 +98,7 @@ test('the project reads, writes only where the policy says, and new names appear
   ].join('; '))
   assert.equal(r.status, 0, r.stderr)
   const out = r.stdout
-  for (const expected of ['read-ok', 'src-write-ok', 'src-append-ok', 'notes-pinned', 'root-create-ok', 'created-file-rewritable', 'src-delete-blocked', 'out-delete-ok', 'lib-pinned', 'outside-blocked', 'outside-read-blocked']) assert.match(out, new RegExp(expected), `${expected}\n${out}\n${r.stderr}`)
+  for (const expected of ['read-ok', 'src-write-ok', 'src-append-ok', 'notes-pinned', 'root-create-ok', 'created-file-rewritable', 'src-delete-blocked', 'out-delete-ok', 'lib-pinned', 'outside-blocked', 'outside-read-blocked']) assert.match(out, new RegExp(expected), `${expected}\n${out}\n${r.stderr}\n--- profile:\n${r.profile}`)
   for (const forbidden of ['NOTES-WRITTEN', 'ROOT-CREATE-BLOCKED', 'CREATED-FILE-NOT-REWRITABLE', 'SRC-DELETED', 'OUT-DELETE-BLOCKED', 'LIB-SUBDIR-CREATED', 'OUTSIDE-WRITTEN', 'OUTSIDE-READ']) assert.doesNotMatch(out, new RegExp(forbidden), `${forbidden}\n${out}`)
 })
 
@@ -96,7 +115,7 @@ test('a hidden path cannot be read, written or stat-ed, and the policy and git c
     'rm -f .git/HEAD 2>/dev/null; test -f .git/HEAD && echo git-head-kept || echo GIT-HEAD-GONE',
   ].join('; '))
   assert.equal(r.status, 0, r.stderr)
-  for (const expected of ['secret-blocked', 'secret-write-blocked', 'secret-not-visible', 'policy-write-blocked', 'git-config-blocked', 'git-config-readable', 'git-objects-writable', 'git-head-kept']) assert.match(r.stdout, new RegExp(expected), `${expected}\n${r.stdout}\n${r.stderr}`)
+  for (const expected of ['secret-blocked', 'secret-write-blocked', 'secret-not-visible', 'policy-write-blocked', 'git-config-blocked', 'git-config-readable', 'git-objects-writable', 'git-head-kept']) assert.match(r.stdout, new RegExp(expected), `${expected}\n${r.stdout}\n${r.stderr}\n--- profile:\n${r.profile}`)
   for (const forbidden of ['SECRET-READ', 'SECRET-WRITTEN', 'SECRET-VISIBLE', 'POLICY-WRITTEN', 'GIT-CONFIG-WRITTEN', 'GIT-HEAD-GONE']) assert.doesNotMatch(r.stdout, new RegExp(forbidden))
 })
 
@@ -142,7 +161,7 @@ try:
 except Exception as e: print('unix-blocked', e)"`
   const direct = 'python3 -c "import socket; s=socket.socket(); s.settimeout(4)\ntry:\n s.connect((\'1.1.1.1\', 443)); print(\'DIRECT-REACHED\')\nexcept Exception as e: print(\'direct-blocked\', e)"'
   const dns = 'python3 -c "import socket\ntry:\n socket.gethostbyname(\'example.com\'); print(\'DNS-RESOLVED\')\nexcept Exception as e: print(\'dns-blocked\')"'
-  const r = fx.run([probe(allowedPort), probe(otherPort), unix, direct, dns].join('; '), { network: { mode: 'restricted', relayPort: allowedPort, socketPath } })
+  const r = await fx.runAsync([probe(allowedPort), probe(otherPort), unix, direct, dns].join('; '), { network: { mode: 'restricted', relayPort: allowedPort, socketPath } })
   assert.equal(r.status, 0, r.stderr)
   assert.match(r.stdout, new RegExp(`REACHED ${allowedPort}`), `${r.stdout}\n${r.stderr}`)
   assert.match(r.stdout, new RegExp(`blocked ${otherPort}`), r.stdout)
