@@ -376,3 +376,15 @@ test('the policy vajra init proposes lets output folders be replaced and keeps t
     rmSync(join(root, output, 'new.txt'), { force: true })
   }
 })
+
+// Beneath a create folder that grants removal, Landlock gives that removal to every rule below anyway, so the kernel
+// rules say so too; otherwise each rule looked narrower than its folder and the sandbox warned on every default run.
+test('a create root that grants removal gives no false narrowing warning for the rules beneath it', async t => {
+  const { loadProjectPolicy } = await import(pathToFileURL(join(dist, 'guard', 'project-policy.js')).href)
+  const root = fixture(t, { default: { create: true }, paths: { 'package.json': { write: true }, 'src/': { write: true, delete: true }, 'docs/': { read: true } } }, ['src', 'docs'], { 'package.json': '{}\n' })
+  const policy = loadProjectPolicy(root)
+  assert.equal(policy.kernel.default.delete, true)
+  for (const [key, perms] of Object.entries(policy.kernel.files)) assert.equal(perms.delete, true, `${key} must not look narrower than the create root`)
+  // The file itself still says what it says: package.json has no delete of its own.
+  assert.equal(policy.config.files['package.json'].delete, false)
+})

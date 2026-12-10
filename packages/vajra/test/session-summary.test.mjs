@@ -135,3 +135,14 @@ test('the formatter prints nothing for an empty session and stays within four sa
   assert.equal(lines.filter(line => line.startsWith('vajra: suggestion:')).length, 1)
   assert.match(lines[1], /vajra config set claude network\.allow one\.example:443/)
 })
+
+test('after a run that succeeded, a refused host is not suggested for opening', () => {
+  const events = [{ kind: 'net', t: 1, host: 'telemetry.example', port: 443, outcome: 'denied' }]
+  const ok = sessionSummaryLines({ summary: summarize(events), agent: 'claude', network: 'restricted', exitCode: 0 })
+  assert.match(ok[0], /1 host refused \(telemetry\.example:443\)/)
+  assert.equal(ok.filter(line => line.startsWith('vajra: suggestion:')).length, 0, ok.join('\n'))
+  assert.match(ok.join('\n'), /the run succeeded without them, so nothing needs allowing/)
+  // A failed run still gets the exact command, since the refusal may be why it failed.
+  const failed = sessionSummaryLines({ summary: summarize(events), agent: 'claude', network: 'restricted', exitCode: 1 })
+  assert.match(failed.join('\n'), /vajra: suggestion: vajra config set claude network\.allow telemetry\.example:443/)
+})

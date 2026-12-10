@@ -67,6 +67,8 @@ export interface NetworkSessionOptions {
   connector?: Connector
   /** Where developer-facing denial and proxy-loss lines are written. */
   write?: (line: string) => void
+  /** The one agent this session runs, so the first-denial hint is a command that can be pasted as it is. */
+  agent?: string
   /**
    * Use this directory instead of choosing one. It must already be private and owned
    * by this user; this exists so a refusal test can prove a shared directory is not reused.
@@ -186,7 +188,7 @@ export async function startNetworkSession(options: NetworkSessionOptions): Promi
     // is where a developer needs to learn how to let a host through, or how to turn the restriction off.
     if (!hinted && kind === 'denied' && decision.host !== '') {
       hinted = true
-      write(`vajra: to allow ${decision.host}:${decision.port} for good: vajra config set <agent> network.allow ${decision.host}:${decision.port}; for this run only: --network open\n`)
+      write(`vajra: to allow ${decision.host}:${decision.port} for good: vajra config set ${options.agent ?? '<agent>'} network.allow ${decision.host}:${decision.port}; for this run only: --network open\n`)
     }
   }
 

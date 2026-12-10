@@ -44,7 +44,11 @@ export function sessionSummaryLines(finished: FinishedActivity): string[] {
   parts.push('see vajra activity show last')
   const lines = [`vajra: session: ${parts.join('; ')}`]
 
-  if (refused.length > 0) {
+  // After a run that succeeded, the refusals did not stop it: an agent's telemetry or an optional service is the
+  // usual case, and suggesting to open one would only widen the allowlist for nothing. Say that instead.
+  if (refused.length > 0 && finished.exitCode === 0) {
+    lines.push('vajra: the run succeeded without them, so nothing needs allowing; allow one only if the agent lacked something')
+  } else if (refused.length > 0) {
     // The first refusal's own suggestion is the useful one: it is the exact
     // `vajra config set … network.allow …` command for that host, taken from
     // suggest() rather than reworded here, so the two cannot disagree.

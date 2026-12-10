@@ -306,6 +306,15 @@ function resolvePolicy(projectReal: string, top: Record<string, unknown>, absent
     kernelFiles[key] = { ...perms, write: true, edit: true, delete: perms.delete || createMayRemove(projectReal, key, resolved, create) }
   }
   const kernelRoot = createRoot === true ? { ...root, write: true, edit: true, delete: createMayRemove(projectReal, '', resolved, create) } : root
+  // Beneath a create folder whose grant includes removal, Landlock gives that removal to everything below it anyway
+  // (its rights add up), and what keeps the names that existed at launch is the view's read-only mounts. Saying so in
+  // each rule beneath changes nothing that is enforced; leaving it out made every such rule look narrower than the
+  // folder above, and the sandbox warned about a narrowing that cannot happen.
+  const removable = [...(kernelRoot.delete && createRoot === true ? [''] : []), ...create.filter(key => key !== '' && kernelFiles[key]?.delete === true && files[key]?.delete !== true)]
+  for (const [key, perms] of Object.entries(kernelFiles)) {
+    if (perms.delete || !removable.some(folder => key !== folder && key.startsWith(folder))) continue
+    kernelFiles[key] = { ...perms, delete: true }
+  }
   const kernel: PermissionsConfig = { version: 1, default: kernelRoot, files: kernelFiles }
   return { config, create, kernel, lines }
 }

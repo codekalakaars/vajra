@@ -69,6 +69,8 @@ export interface FinishedActivity {
   summary: Summary
   agent: string | null
   network: SessionMeta['network']
+  /** The command's exit code, when there was one; the summary suggests opening a host only after a failure. */
+  exitCode?: number | null
 }
 
 /** End the recording: write the project changes and the network tallies, then close the log. */
@@ -97,7 +99,7 @@ export function finishActivity(exitCode: number | null): FinishedActivity | null
   const events: ActivityEvent[] = []
   for (const { event, count } of netCounts.values()) events.push(count > 1 ? { ...event, t: 0, count, tally: true } : { ...event, t: 0 })
   for (const change of changes) events.push({ kind: 'change', t: 0, op: change.op, path: change.path })
-  return { summary: summarize(events), agent, network }
+  return { summary: summarize(events), agent, network, exitCode }
 }
 
 export { loadBaseline }

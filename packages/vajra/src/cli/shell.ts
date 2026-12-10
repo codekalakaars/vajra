@@ -173,7 +173,8 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         await timingMeasureAsync('network-start', () => network.restart({ allow: [], learn: true, loopbackPorts, onDecision: recordDecision, write: line => process.stderr.write(displayLine(line)) }))
       } else if (policy.network.mode === 'restricted') {
         timingMeasure('netns-probe', () => requireNetworkNamespace(bwrap))
-        await timingMeasureAsync('network-start', () => network.restart({ allow: policy.network.effective, loopbackPorts, onDecision: recordDecision, write: line => process.stderr.write(displayLine(line)) }))
+        const named = resolution.chosen.length === 1 ? resolution.chosen[0]?.name : undefined
+        await timingMeasureAsync('network-start', () => network.restart({ allow: policy.network.effective, loopbackPorts, onDecision: recordDecision, write: line => process.stderr.write(displayLine(line)), ...(named !== undefined ? { agent: named } : {}) }))
       } else {
         await network.close()
       }
