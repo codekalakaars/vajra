@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const dist = join(import.meta.dirname, '..', 'dist', 'guard')
-const { AGENTS, resolveAgents, UnknownAgentError } = await import(pathToFileURL(join(dist, 'agents.js')).href)
+const { AGENTS, resolveAgents, relativeOverrideNotes, UnknownAgentError } = await import(pathToFileURL(join(dist, 'agents.js')).href)
 const { buildGuardPolicy } = await import(pathToFileURL(join(dist, 'policy.js')).href)
 
 const home = '/home/ada'
@@ -55,6 +55,13 @@ test('claude: CLAUDE_CONFIG_DIR moves the config, and the home .claude is then n
   assert.ok(!write.includes('/home/ada/.claude.json'))
 })
 
+test('claude: a relative CLAUDE_CONFIG_DIR is ignored like the other overrides, and the home default is granted', () => {
+  const { write } = at('claude', { CLAUDE_CONFIG_DIR: 'relative/claude' })
+  assert.deepEqual(write.sort(), ['/home/ada/.cache/claude-cli-nodejs', '/home/ada/.claude', '/home/ada/.claude.json'])
+  const notes = relativeOverrideNotes({ CLAUDE_CONFIG_DIR: 'relative/claude' })
+  assert.deepEqual(notes.map(note => note.message), ['vajra: ignoring relative CLAUDE_CONFIG_DIR; using ~/.claude'])
+})
+
 test('opencode: data, state and cache are writable, config is read-only, and XDG variables are followed', () => {
   const plain = at('opencode')
   assert.deepEqual(plain.write.sort(), ['/home/ada/.cache/opencode', '/home/ada/.local/share/opencode', '/home/ada/.local/state/opencode'])
@@ -69,6 +76,34 @@ test('codex: ~/.codex, or CODEX_HOME when it is an absolute path', () => {
   assert.deepEqual(at('codex', { CODEX_HOME: '/data/codex' }).write, ['/data/codex'])
   assert.deepEqual(at('codex', { CODEX_HOME: 'codex' }).write, ['/home/ada/.codex'])
 })
+
+test('every agent override is honoured when absolute and ignored with a one-line note when relative', () => {
+  const overrides = [
+    { agent: 'claude', variable: 'CLAUDE_CONFIG_DIR', absolute: '/data/claude', absolutePath: '/data/claude', relative: 'relative/claude', defaultPath: '/home/ada/.claude', fallback: '~/.claude' },
+    { agent: 'opencode', variable: 'XDG_DATA_HOME', absolute: '/data/share', absolutePath: '/data/share/opencode', relative: 'relative/share', defaultPath: '/home/ada/.local/share/opencode', fallback: '~/.local/share/opencode' },
+    { agent: 'opencode', variable: 'XDG_STATE_HOME', absolute: '/data/state', absolutePath: '/data/state/opencode', relative: 'relative/state', defaultPath: '/home/ada/.local/state/opencode', fallback: '~/.local/state/opencode' },
+    { agent: 'opencode', variable: 'XDG_CACHE_HOME', absolute: '/data/cache', absolutePath: '/data/cache/opencode', relative: 'relative/cache', defaultPath: '/home/ada/.cache/opencode', fallback: '~/.cache/opencode' },
+    { agent: 'opencode', variable: 'XDG_CONFIG_HOME', absolute: '/data/config', absolutePath: '/data/config/opencode', relative: 'relative/config', defaultPath: '/home/ada/.config/opencode', fallback: '~/.config/opencode' },
+    { agent: 'codex', variable: 'CODEX_HOME', absolute: '/data/codex', absolutePath: '/data/codex', relative: 'relative/codex', defaultPath: '/home/ada/.codex', fallback: '~/.codex' },
+    { agent: 'pi', variable: 'PI_CODING_AGENT_DIR', absolute: '/data/pi', absolutePath: '/data/pi', relative: 'relative/pi', defaultPath: '/home/ada/.pi/agent', fallback: '~/.pi/agent' },
+    { agent: 'pi', variable: 'PI_CODING_AGENT_SESSION_DIR', absolute: '/data/sessions', absolutePath: '/data/sessions', relative: 'relative/sessions', defaultPath: '/home/ada/.pi/agent', fallback: 'the default session directory' },
+  ]
+  for (const item of overrides) {
+    const absolute = at(item.agent, { [item.variable]: item.absolute })
+    assert.ok([...absolute.write, ...absolute.read].includes(item.absolutePath), `${item.variable}: the absolute value is used`)
+    assert.deepEqual(relativeOverrideNotes({ [item.variable]: item.absolute }), [], `${item.variable}: an absolute value needs no note`)
+
+    const relative = at(item.agent, { [item.variable]: item.relative })
+    const paths = [...relative.write, ...relative.read]
+    assert.ok(paths.includes(item.defaultPath), `${item.variable}: a relative value falls back to the default`)
+    assert.ok(paths.every(path => path.startsWith('/')), `${item.variable}: no relative path is ever granted`)
+    assert.ok(!paths.includes(item.relative), `${item.variable}: the relative value is not used`)
+    assert.deepEqual(relativeOverrideNotes({ [item.variable]: item.relative }).map(note => [note.agent, note.message]), [
+      [item.agent, `vajra: ignoring relative ${item.variable}; using ${item.fallback}`],
+    ])
+  }
+})
+
 
 test('no profile grants a shared parent: ~/.local, ~/.config, ~/.cache or the home directory', () => {
   const shared = new Set(['/home/ada', '/home/ada/.local', '/home/ada/.config', '/home/ada/.cache', '/home/ada/.local/share', '/home/ada/.local/state'])

@@ -87,13 +87,13 @@ export const AGENTS: readonly AgentProfile[] = [
     commands: ['claude'],
     // CLAUDE_CONFIG_DIR moves everything, including the `.claude.json` that otherwise sits in home.
     write: e => {
-      const dir = e.env.CLAUDE_CONFIG_DIR
+      const dir = overridden(e, 'CLAUDE_CONFIG_DIR')
       return dir
         ? [dir, join(e.home, '.cache', 'claude-cli-nodejs')]
         : [join(e.home, '.claude'), join(e.home, '.claude.json'), join(e.home, '.cache', 'claude-cli-nodejs')]
     },
     // With CLAUDE_CONFIG_DIR the file lives inside that directory; otherwise it is a file directly in home.
-    writeFiles: e => (e.env.CLAUDE_CONFIG_DIR ? [] : [join(e.home, '.claude.json')]),
+    writeFiles: e => (overridden(e, 'CLAUDE_CONFIG_DIR') ? [] : [join(e.home, '.claude.json')]),
     read: () => [],
     note: 'its install directory stays read-only, so it cannot rewrite itself. ~/.claude.json is updated in place, without the lock and temp file Claude would put in your home directory, which stays closed: run one session at a time',
   },
@@ -112,7 +112,7 @@ export const AGENTS: readonly AgentProfile[] = [
   {
     name: 'codex',
     commands: ['codex'],
-    write: e => [e.env.CODEX_HOME && e.env.CODEX_HOME.startsWith('/') ? e.env.CODEX_HOME : join(e.home, '.codex')],
+    write: e => [overridden(e, 'CODEX_HOME') ?? join(e.home, '.codex')],
     read: () => [],
     note: 'it also applies a sandbox of its own, which stacks inside this one',
   },
@@ -122,8 +122,8 @@ export const AGENTS: readonly AgentProfile[] = [
     // Run with an empty home: pi writes only under its agent directory (sessions, auth.json, models-store.json).
     // PI_CODING_AGENT_DIR moves all of it, and PI_CODING_AGENT_SESSION_DIR moves just the sessions.
     write: e => {
-      const absolute = (value: string | undefined) => (value && value.startsWith('/') ? [value] : [])
-      return [...(absolute(e.env.PI_CODING_AGENT_DIR).length > 0 ? absolute(e.env.PI_CODING_AGENT_DIR) : [join(e.home, '.pi', 'agent')]), ...absolute(e.env.PI_CODING_AGENT_SESSION_DIR)]
+      const session = overridden(e, 'PI_CODING_AGENT_SESSION_DIR')
+      return [overridden(e, 'PI_CODING_AGENT_DIR') ?? join(e.home, '.pi', 'agent'), ...(session ? [session] : [])]
     },
     read: () => [],
   },
