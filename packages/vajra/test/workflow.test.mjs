@@ -15,6 +15,7 @@ import { runInView } from './support/run-in-view.mjs'
 
 const dist = join(import.meta.dirname, '..', 'dist')
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
+const { prepareLaunch } = await import(pathToFileURL(join(dist, 'cli', 'session-launch.js')).href)
 
 const view = probeBubblewrap()
 const skip = view.works ? false : `bubblewrap cannot build the view here: ${view.detail}`
@@ -50,15 +51,105 @@ test('a write to the granted dist/ works', { skip }, t => {
   assert.equal(readFileSync(join(root, 'dist', 'out.txt'), 'utf-8'), 'made\n')
 })
 
-// npm install, and pnpm install, write here. Today the folder is read-only, so it is a todo until a
-// rule on node_modules/ itself is allowed.
-test('a write into node_modules/ should work', { skip, todo: 'node_modules is read-only: the policy refuses a rule inside it and the walker grants it read and run only' }, t => {
+// Package managers write here, so the folder itself can receive one uniform recursive rule.
+test('a node_modules/ folder rule allows write and delete while src/ and the policy stay read-only', { skip }, t => {
   const root = project(t)
   mkdirSync(join(root, 'node_modules', 'dep'), { recursive: true })
   writeFileSync(join(root, 'node_modules', 'dep', 'x.js'), 'original\n')
-  const result = runInView(root, 'echo changed > node_modules/dep/x.js', bwrap)
+  writeFileSync(join(root, 'node_modules', 'dep', 'remove.js'), 'remove me\n')
+  writeFileSync(join(root, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'node_modules/': { write: true, delete: true } } }))
+  const policy = readFileSync(join(root, '.vajra.json'), 'utf-8')
+  const result = runInView(root, 'echo changed > node_modules/dep/x.js && rm node_modules/dep/remove.js && ! echo changed > src/tracked.txt && ! echo changed > .vajra.json', bwrap)
   assert.equal(result.status, 0, result.stderr)
   assert.equal(readFileSync(join(root, 'node_modules', 'dep', 'x.js'), 'utf-8'), 'changed\n')
+  assert.equal(existsSync(join(root, 'node_modules', 'dep', 'remove.js')), false)
+  assert.equal(readFileSync(join(root, 'src', 'tracked.txt'), 'utf-8'), 'tracked\n')
+  assert.equal(readFileSync(join(root, '.vajra.json'), 'utf-8'), policy)
+  assert.equal(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf-8')).paths['node_modules/'].delete, true)
+})
+
+test('node_modules/ remains read-only without its own rule', { skip }, t => {
+  const root = project(t)
+  mkdirSync(join(root, 'node_modules', 'dep'), { recursive: true })
+  writeFileSync(join(root, 'node_modules', 'dep', 'x.js'), 'original\n')
+  const result = runInView(root, '! echo changed > node_modules/dep/x.js', bwrap)
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(readFileSync(join(root, 'node_modules', 'dep', 'x.js'), 'utf-8'), 'original\n')
+})
+
+test('a rule inside node_modules/ is refused with the reason', { skip }, t => {
+  const root = project(t)
+  mkdirSync(join(root, 'node_modules', 'dep'), { recursive: true })
+  writeFileSync(join(root, 'node_modules', 'dep', 'x.js'), 'original\n')
+  writeFileSync(join(root, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'node_modules/dep/': { write: true } } }))
+  assert.throws(() => runInView(root, 'true', bwrap), /may name the node_modules\/ folder itself.*not a path inside it/)
+  mkdirSync(join(root, 'node_modules', 'dep', 'node_modules'), { recursive: true })
+  writeFileSync(join(root, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'node_modules/dep/node_modules/': { write: true } } }))
+  assert.throws(() => runInView(root, 'true', bwrap), /may name the node_modules\/ folder itself.*not a path inside it/)
+  writeFileSync(join(root, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'node_modules/': { create: true } } }))
+  assert.throws(() => runInView(root, 'true', bwrap), /create.*not supported on "node_modules\/"/)
+})
+
+test('a file named node_modules or target cannot have a folder rule', { skip }, t => {
+  const root = project(t)
+  writeFileSync(join(root, 'node_modules'), 'file\n')
+  writeFileSync(join(root, 'target'), 'file\n')
+  writeFileSync(join(root, '.vajra.json'), JSON.stringify({ version: 1, paths: { node_modules: { write: true } } }))
+  assert.throws(() => runInView(root, 'true', bwrap), /a rule may name the node_modules\/ folder itself.*not a path inside it or a file named node_modules/)
+  writeFileSync(join(root, '.vajra.json'), JSON.stringify({ version: 1, paths: { target: { write: true } } }))
+  assert.throws(() => runInView(root, 'true', bwrap), /a rule may name the target\/ folder itself.*not a path inside it or a file named target/)
+})
+
+test('target/ accepts a folder rule and gets write and delete', { skip }, t => {
+  const root = project(t)
+  mkdirSync(join(root, 'target', 'debug'), { recursive: true })
+  writeFileSync(join(root, 'target', 'debug', 'old.o'), 'old\n')
+  writeFileSync(join(root, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'target/': { write: true, delete: true } } }))
+  const result = runInView(root, 'echo built > target/debug/new.o && rm target/debug/old.o', bwrap)
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(readFileSync(join(root, 'target', 'debug', 'new.o'), 'utf-8'), 'built\n')
+  assert.equal(existsSync(join(root, 'target', 'debug', 'old.o')), false)
+})
+
+test('a nested packages/app/node_modules/ folder rule works', { skip }, t => {
+  const root = project(t)
+  mkdirSync(join(root, 'packages', 'app', 'node_modules', 'dep'), { recursive: true })
+  writeFileSync(join(root, 'packages', 'app', 'node_modules', 'dep', 'x.js'), 'original\n')
+  writeFileSync(join(root, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'packages/app/node_modules/': { write: true } } }))
+  const result = runInView(root, 'echo changed > packages/app/node_modules/dep/x.js', bwrap)
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(readFileSync(join(root, 'packages', 'app', 'node_modules', 'dep', 'x.js'), 'utf-8'), 'changed\n')
+})
+
+test('a dependency-folder rule remains reachable beyond the general walker depth limit', { skip }, t => {
+  const root = project(t)
+  const folder = 'a/b/c/d/e/f/g/h/i/node_modules'
+  mkdirSync(join(root, folder, 'dep'), { recursive: true })
+  writeFileSync(join(root, folder, 'dep', 'x.js'), 'original\n')
+  writeFileSync(join(root, '.vajra.json'), JSON.stringify({ version: 1, paths: { [`${folder}/`]: { write: true } } }))
+  const result = runInView(root, `echo changed > ${folder}/dep/x.js`, bwrap)
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(readFileSync(join(root, folder, 'dep', 'x.js'), 'utf-8'), 'changed\n')
+})
+
+test('a writable dependency or build folder gets the startup warning', t => {
+  const root = project(t)
+  mkdirSync(join(root, 'packages', 'app', 'node_modules'), { recursive: true })
+  mkdirSync(join(root, 'target'), { recursive: true })
+  writeFileSync(join(root, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'packages/app/node_modules/': { write: true }, 'target/': { write: true } } }))
+  const launch = prepareLaunch(root, bwrap, null)
+  try {
+    assert.ok(launch.messages.includes('vajra: warning: packages/app/node_modules/ is writable. Changes there do not show in git diff, and run when you build or test.\n'))
+    assert.ok(launch.messages.includes('vajra: warning: target/ is writable. Changes there do not show in git diff, and run when you build or test.\n'))
+  } finally {
+    launch.cleanup()
+  }
+})
+
+test('a .git/ rule is still refused', { skip }, t => {
+  const root = project(t)
+  writeFileSync(join(root, '.vajra.json'), JSON.stringify({ version: 1, paths: { '.git/': { write: true } } }))
+  assert.throws(() => runInView(root, 'true', bwrap), /rules for ".git" and anything inside it are refused/)
 })
 
 // A commit writes .git/index and .git/objects. Today .git is read-only, so it is a todo until git
@@ -99,12 +190,11 @@ test('a nested repository hook cannot be planted', { skip, todo: 'a nested .git 
   assert.equal(existsSync(hook), false, 'the hook must not be in the real repository')
 })
 
-// This is today's behaviour: the walker only marks the toolchain folders that exist when the shell
-// starts, and a new src/node_modules/ created afterwards inherits the write grant on src/. That is why
-// the docs have to say a writable folder covers everything beneath it.
+// Landlock grants add up, so an existing skipped folder inside writable src/ inherits its parent's write grant.
 test('a write to src/node_modules/ succeeds inside a writable src/', { skip }, t => {
   const root = project(t)
-  const result = runInView(root, 'mkdir -p src/node_modules/dep && echo changed > src/node_modules/dep/x.js', bwrap)
+  mkdirSync(join(root, 'src', 'node_modules', 'dep'), { recursive: true })
+  const result = runInView(root, 'echo changed > src/node_modules/dep/x.js', bwrap)
   assert.equal(result.status, 0, result.stderr)
   assert.equal(readFileSync(join(root, 'src', 'node_modules', 'dep', 'x.js'), 'utf-8'), 'changed\n')
 })

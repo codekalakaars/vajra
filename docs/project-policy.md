@@ -13,7 +13,8 @@
     "migrations/": { "write": true, "delete": true },
     "secrets/":    { "read": false },
     "README.md":   { "write": true },
-    "docs/":       { "create": true }
+    "docs/":       { "create": true },
+    "node_modules/": { "write": true, "delete": true }
   }
 }
 ```
@@ -21,6 +22,7 @@
 - `version` must be `1`.
 - `default` sets the rights for the whole project. Omitted fields are `read: true`, `write: false`, `delete: false`. Without a file, the default applies.
 - `paths` maps project-relative paths to rights. A key ending in `/` is a folder and covers everything beneath it. A key with no trailing slash is a file. The key must match what is on disk, and must exist when the command starts.
+- `node_modules/` and `target/` folders can each have one rule on the folder itself, at any depth, with the trailing `/`. That rule applies uniformly to the whole folder and can set `read`, `write` and `delete`; `create` is not supported there. A path inside either folder, or a file named `node_modules` or `target`, cannot have a rule.
 - Each entry can set `read`, `write`, `delete` and `create`. `create` is for folders, and `default` can have it too, for the project root. For `read`, `write` and `delete`, a field it leaves out takes the value from the folder around it, or from `default`. `create` is not inherited.
 - The longest matching key wins: a file rule beats the folder around it, and a deeper folder beats a shallower one.
 - Unknown keys are an error. So is any value that is not `true` or `false`.
@@ -47,8 +49,8 @@ The kernel enforces this with Landlock. Landlock grants add up: a right granted 
 
 Two more are checked for the same reason:
 
-- **Inside `.git`, `node_modules` and `target`.** The native walker grants these folders read and run only, and does not look inside them. A rule there would be ignored, so it is refused. This covers the folder the walker meets; it does not cover one nested inside a writable folder. Landlock grants are recursive and add up, so with `src/` writable, `src/node_modules/` and `src/.git/` are writable as well. That is a known security gap for `.git`: a hook written to `src/.git/hooks/pre-commit` runs outside the sandbox the next time you run git there. `npm install` can write a `node_modules` inside a writable folder for the same reason, but not the top-level one.
-- **More than eight folders deep.** The walker stops descending at that depth. A rule below it would be ignored, so it is refused.
+- **Inside `.git`, `node_modules` and `target`.** The native walker does not look inside these folders. `.git` stays read-only and any `.git` rule is refused. For `node_modules/` and `target/`, a rule on the folder itself is allowed because it gives one uniform set of rights to everything beneath it; rules inside and file rules for those names are refused. Without an exact folder rule, the walker gives the folder read and run. A skipped folder already inside another writable folder can still inherit that parent's recursive Landlock grant: with `src/` writable, an existing `src/node_modules/` or `src/.git/` is writable. The nested `.git` case remains a known security gap: a hook planted at `src/.git/hooks/pre-commit` can run outside the sandbox the next time you run git there. Writable `node_modules/` or `target/` folders trigger a startup warning because changes there do not show in `git diff` and can run when you build or test.
+- **More than eight folders deep.** The walker stops descending at that depth, except that it follows the ancestor path to an explicit `node_modules/` or `target/` folder rule. Other rules below the limit would be ignored, so they are refused.
 
 ## What the policy does not hide
 
@@ -64,7 +66,7 @@ The policy file decides rights inside the project only. Package managers keep ca
 
 When `vajra` starts a shell it prints the parts of the policy that differ from the plain read-only default: the paths hidden with `read: false`, the paths it bound read-write, and the folders where new files are allowed. A path that is only read gets no line, and neither does one that is left read-only. If there is no `.vajra.json`, the shell says so and says the project is read-only.
 
-The control page has the full picture. It shows one row per file and folder, with a Read, Write, Delete and Create box, and a Source column that says whether the rights come from a rule, from the folder above, or from `default`, or `hidden` for a path with `read: false`. A row that is locked is dimmed, and its tooltip gives the reason: the policy file, a symbolic link, a path inside `.git`, `node_modules` or `target`, or one deeper than eight folders. A box that does not apply, such as Delete or Create on a file, is disabled. A tick saves the change to `.vajra.json`, and the page offers to restart the shell so the new rules apply.
+The control page has the full picture. It shows one row per file and folder, with a Read, Write, Delete and Create box, and a Source column that says whether the rights come from a rule, from the folder above, or from `default`, or `hidden` for a path with `read: false`. The `node_modules/` and `target/` folder rows can be edited for Read, Write and Delete; Create is disabled there. Rows inside them stay locked because the folder's rights apply uniformly. `.git` and everything inside it stay locked. Other locked rows are dimmed, and their tooltip gives the reason: the policy file, a symbolic link, or a path deeper than eight folders. Ancestors of a deep allowed dependency-folder rule stay locked but can be expanded to reach that folder. A box that does not apply, such as Delete or Create on a file, is disabled. A tick saves the change to `.vajra.json`, and the page offers to restart the shell so the new rules apply.
 
 ## Changing the design
 

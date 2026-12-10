@@ -32,6 +32,10 @@ export interface Entry {
   source: Source
   /** Why the rights cannot be changed here, or null when they can. */
   locked: string | null
+  /** Why Create alone cannot be changed here, or null when it can. */
+  createLocked: string | null
+  /** A locked deep folder can still be expanded to reach an allowed deep dependency-folder rule. */
+  expandable: boolean
 }
 
 export class RightsError extends Error {}
@@ -98,11 +102,36 @@ export function listFolder(projectRoot: string, rel: string, config: Permissions
     const isDir = info.isDirectory()
     const { rights, source } = rightsFor(config, path, isDir, create)
     let locked: string | null = null
+    let createLocked: string | null = null
+    const isSkippedFolder = isDir && ['node_modules', 'target'].includes(name) && !path.split('/').slice(0, -1).some(part => NOT_WALKED.has(part))
+    const hasSkippedDescendantRule = Object.keys(config.files ?? {}).some(key =>
+      key.endsWith('/') && ['node_modules', 'target'].includes(key.slice(0, -1).split('/').at(-1) ?? '') && key.startsWith(`${path}/`),
+    )
     if (name === POLICY_FILE && rel === '') locked = 'the policy file is always read-only for the shell'
     else if (info.isSymbolicLink()) locked = 'a symbolic link cannot have a rule; change the file it points to'
-    else if (path.split('/').some(part => NOT_WALKED.has(part))) locked = 'read and run only; per-path rules do not reach inside'
-    else if (depth(path) > MAX_DEPTH) locked = `deeper than ${MAX_DEPTH} folders, which the sandbox does not reach`
-    entries.push({ name, path, isDir, rights, source, locked })
+    else if (path.split('/').includes('.git')) locked = '.git and everything inside it stay read-only'
+    else if (path.split('/').some(part => NOT_WALKED.has(part)) && !(isDir && NOT_WALKED.has(name) && !path.split('/').slice(0, -1).some(part => NOT_WALKED.has(part)))) {
+      const skipped = path.split('/').find(part => NOT_WALKED.has(part)) as string
+      locked = `inside ${skipped}/; only the folder itself can have a rule, so its contents inherit the same rights`
+    }
+    else if (depth(path) > MAX_DEPTH && !isSkippedFolder) {
+      locked = hasSkippedDescendantRule
+        ? `deeper than ${MAX_DEPTH} folders; rights are locked, but this folder can be expanded to reach its dependency-folder rule`
+        : `deeper than ${MAX_DEPTH} folders, which the sandbox does not reach`
+    }
+    if (isSkippedFolder) {
+      createLocked = 'create is not supported here; use write to allow changes throughout the folder'
+    }
+    entries.push({
+      name,
+      path,
+      isDir,
+      rights,
+      source,
+      locked,
+      createLocked,
+      expandable: isDir && !path.split('/').includes('.git') && (depth(path) <= MAX_DEPTH || isSkippedFolder || hasSkippedDescendantRule),
+    })
   }
   return entries.sort((a, b) => Number(b.isDir) - Number(a.isDir) || a.name.localeCompare(b.name))
 }

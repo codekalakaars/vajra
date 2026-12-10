@@ -44,7 +44,7 @@ pub fn default_config() -> PermissionsConfig {
     }
 }
 
-fn should_skip_dir(name: &str) -> bool {
+pub(crate) fn should_skip_dir(name: &str) -> bool {
     matches!(name, ".git" | "node_modules" | "target")
 }
 
