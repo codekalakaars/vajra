@@ -21,23 +21,9 @@
 - `version` must be `1`.
 - `default` sets the rights for the whole project. Omitted fields are `read: true`, `write: false`, `delete: false`. Without a file, the default applies.
 - `paths` maps project-relative paths to rights. A key ending in `/` is a folder and covers everything beneath it. A key with no trailing slash is a file. The key must match what is on disk, and must exist when the command starts.
-- Each entry can set `read`, `write`, `delete` and `create`. `create` is for folders, and `default` can have it too, for the project root. A field it leaves out takes the value from the folder around it, or from `default`.
+- Each entry can set `read`, `write`, `delete` and `create`. `create` is for folders, and `default` can have it too, for the project root. For `read`, `write` and `delete`, a field it leaves out takes the value from the folder around it, or from `default`. `create` is not inherited.
 - The longest matching key wins: a file rule beats the folder around it, and a deeper folder beats a shallower one.
 - Unknown keys are an error. So is any value that is not `true` or `false`.
-
-## Equivalent rules
-
-Rules are set only in `.vajra.json`. These options used to set the same rights for one run, and were removed with the `guard` command:
-
-| Option | Rule |
-|--------|------|
-| `--write <path>` | `"write": true` |
-| `--delete <path>` | `"delete": true` |
-| `--deny-read <path>` | `"read": false` |
-
-A path is relative to the project root, or an absolute path inside it. A path outside the project is an error. Each option is added to the file's rules for that path, and the same checks apply, so an option that the kernel cannot enforce refuses to start, the same as a line in the file would.
-
-Options are for one run. When they are not already in `.vajra.json` (or there is no file), the guard prints the whole file that would hold them, between the line that starts `save this as` and the end of the indented block. Saving that output as `.vajra.json` gives the same rights, and the guard then has nothing left to print. The test `the JSON the guard prints, saved as the policy file, gives the same rights as the flags did` checks this.
 
 ## What each right means
 
@@ -61,28 +47,20 @@ The kernel enforces this with Landlock. Landlock grants add up: a right granted 
 
 Two more are checked for the same reason:
 
-- **Inside `.git`, `node_modules` and `target`.** The native walker grants these folders read and run only, and does not look inside them. A rule there would be ignored, so it is refused. Under the guard, `npm install` cannot write to `node_modules`.
+- **Inside `.git`, `node_modules` and `target`.** The native walker grants these folders read and run only, and does not look inside them. A rule there would be ignored, so it is refused. This covers the folder the walker meets; it does not cover one nested inside a writable folder. Landlock grants are recursive and add up, so with `src/` writable, `src/node_modules/` and `src/.git/` are writable as well. That is a known security gap for `.git`: a hook written to `src/.git/hooks/pre-commit` runs outside the sandbox the next time you run git there. `npm install` can write a `node_modules` inside a writable folder for the same reason, but not the top-level one.
 - **More than eight folders deep.** The walker stops descending at that depth. A rule below it would be ignored, so it is refused.
 
 ## What the policy does not hide
 
-- **Names.** A file with `read: false` still shows in its folder's listing, and `stat` reports its size. Only the content is protected.
+- **Names, only through the view.** `read: false` hides the name in `vajra` because the view rebuilds the folder without it. The kernel rule alone does not: if the guard runs without the view, the name and its size still show, and only the content is protected.
 - **New files.** A new file takes the rights of the folder it is created in, because the folder's grant covers it. A folder with `read: false` therefore also stops its new files being read. A file that exists when the command starts gets exactly the rule written for it.
 - **Symbolic links.** A rule must name a path that is not a symbolic link. Name the file it points to, inside the project.
 
 ## Reading the rights
 
-`vajra doctor` reports whether the rights can be enforced on this machine. The listing below is the older dry-run output, kept as an example of the form.
+When `vajra` starts a shell it prints the parts of the policy that differ from the plain read-only default: the paths hidden with `read: false`, the paths it bound read-write, and the folders where new files are allowed. A path that is only read gets no line, and neither does one that is left read-only. If there is no `.vajra.json`, the shell says so and says the project is read-only.
 
-```
-  rights    default: read
-  rights    src/: read, write
-  rights    migrations/: read, write, delete
-  rights    secrets/: none
-  rights    README.md: read, write
-```
-
-`none` means no right at all, which for a folder with `read: false` is still visible by name. A `--allow-write` path inside the project is reported as ignored, because the policy file decides for everything inside the project.
+The control page has the full picture. It shows one row per file and folder, with a Read, Write, Delete and Create box, and a Source column that says whether the rights come from a rule, from the folder above, or from `default`, or `hidden` for a path with `read: false`. A row that is locked is dimmed, and its tooltip gives the reason: the policy file, a symbolic link, a path inside `.git`, `node_modules` or `target`, or one deeper than eight folders. A box that does not apply, such as Delete or Create on a file, is disabled. A tick saves the change to `.vajra.json`, and the page offers to restart the shell so the new rules apply.
 
 ## Changing the design
 

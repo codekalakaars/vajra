@@ -31,7 +31,7 @@ The current CLI implements the core local confinement workflow:
 - `vajra` opens a shell confined to the current project; `vajra doctor` checks whether the machine can enforce confinement.
 - A project's `.vajra.json` defines project read, write, create, and delete rights. Without a policy file, the project is read-only by default.
 - A bubblewrap filesystem view, Landlock file restrictions, and seccomp syscall restrictions provide separate layers of enforcement. Startup fails when required enforcement cannot be set up.
-- Home-directory paths are denied by default. Users can explicitly allow selected external paths. Agent-specific state directories are granted so supported agents can launch and retain their own sessions.
+- Home-directory paths are denied by default, apart from the read-only git config and toolchain directories, and the agent state directories that let supported agents launch and keep their sessions.
 - A local control page shows effective path rights and their source. It can save policy changes and restart the shell and supported agent so the new policy takes effect.
 - A notice explains the active boundary to the agent and asks it to report denied access instead of trying to work around it. This notice is guidance; the kernel enforcement is the security boundary.
 - Supported agent launchers currently cover Claude Code, OpenCode, Codex, and pi.
