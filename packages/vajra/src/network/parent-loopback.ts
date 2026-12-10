@@ -53,15 +53,25 @@ function socketInodes(procRoot: string, pid: number): Set<string> {
   return inodes
 }
 
+/**
+ * Service managers and container inits. Orphans are adopted by them (a `systemd --user` is a subreaper, not pid 1), so a
+ * wrapper whose real parent has gone, and every program started from a desktop terminal, has one above it. They hold the
+ * listening sockets of the socket-activated services they manage, which are not services of the program that asked for
+ * the agent. The walk stops at one: nothing from there up is an ancestor in the sense of the flag.
+ */
+const SERVICE_MANAGERS = new Set(['systemd', 'init', 'launchd', 'upstart', 'tini', 'dumb-init', 'catatonit'])
+
 export function parentLoopbackPorts(pid: number = process.pid, options: ParentLoopbackOptions = {}): number[] {
   const procRoot = options.procRoot ?? '/proc'
   const listening = listeningLoopback(procRoot)
   if (listening.size === 0) return []
   const processes = listProcesses(procRoot)
   const parent = new Map(processes.map(entry => [entry.pid, entry.ppid]))
+  const names = new Map(processes.map(entry => [entry.pid, entry.name]))
   const ports = new Set<number>()
   let current = parent.get(pid)
   for (let depth = 0; depth < (options.maxDepth ?? 8) && current !== undefined && current > 1; depth++) {
+    if (SERVICE_MANAGERS.has(names.get(current) ?? '')) break
     for (const inode of socketInodes(procRoot, current)) {
       const port = listening.get(inode)
       if (port !== undefined) ports.add(port)
