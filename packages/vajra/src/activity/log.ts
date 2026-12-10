@@ -44,6 +44,17 @@ export function newSessionId(now = new Date()): string {
   return `${stamp}-${randomBytes(2).toString('hex')}`
 }
 
+/** Field 22 of /proc/<pid>/stat (the start time in clock ticks since boot), or null where there is no /proc to read. */
+function procStartTimeFor(pid: number): string | null {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf-8')
+    // Field 22, counted after the command name, which may itself hold spaces and parentheses.
+    return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19] ?? null
+  } catch {
+    return null
+  }
+}
+
 /** Append-only recorder for one session. Synchronous writes: an event must be on disk before a crash. */
 export class ActivityLog {
   readonly id: string
@@ -73,7 +84,9 @@ export class ActivityLog {
     const dir = join(root, id)
     mkdirSync(dir, { mode: 0o700 })
     chmodSync(dir, 0o700)
-    const full: SessionMeta = { version: 1, id, pid: process.pid, startedAt: nextStart(), ...meta }
+    // The start time is taken here, where pid is set, so every recorder path stamps it the same way.
+    const procStartTime = procStartTimeFor(process.pid)
+    const full: SessionMeta = { version: 1, id, pid: process.pid, startedAt: nextStart(), ...meta, ...(procStartTime !== null ? { procStartTime } : {}) }
     writeAtomic(join(dir, 'meta.json'), JSON.stringify(full))
     const fd = openSync(join(dir, 'events.jsonl'), 'a', 0o600)
     return new ActivityLog(dir, full, fd)

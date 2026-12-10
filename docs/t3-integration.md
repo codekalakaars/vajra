@@ -480,6 +480,8 @@ the project is the thread's worktree, and a project with no
 `.vajra.json` gets the balanced default in memory with the status line
 on stderr.
 
+Thread sessions started through the wrappers (or any other headless run) can be seen in one place with `vajra status` — session id, project, agent, command, age, network mode and headless flag, with a crashed session shown as `stale` — and ended with `vajra stop <session>` (or `vajra stop all`), which SIGTERMs the outer `vajra` process after verifying from `/proc` that the pid is still that session's own process.
+
 Antigravity follows the same route: this build has its `antigravity`
 profile (`--agent antigravity` is feature-detected against the profiles
 in `guard/agents.ts`; see [t3-antigravity.md](t3-antigravity.md) section

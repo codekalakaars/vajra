@@ -14,6 +14,8 @@ This page lists the commands, options and exit codes of the `vajra` CLI. The pol
 | `vajra why [--agent <id>] [--network open\|restricted] [--json] <path\|host:port>` | Say what a confined agent could do with one path or one host, and which rule decided it, without starting a session |
 | `vajra config path\|show\|validate\|set\|unset` | See and change your user-level per-agent configuration (`$XDG_CONFIG_HOME/vajra/config.json`, else `~/.config/vajra/config.json`); see [user-config.md](user-config.md) |
 | `vajra activity list\|show\|suggest\|tail\|prune` | Show what recorded sessions did: files changed, hosts reached, and (with `--trace`) commands and file operations; and prune old recorded sessions so the record stays bounded; see [activity.md](activity.md) |
+| `vajra status [--json]` | List the confined sessions running now (one row per session, cross-checked against `/proc`), or nothing if there are none |
+| `vajra stop <session\|all> [--force]` | Stop a running confined session by signalling its outer `vajra` process, or every running session with `all` |
 | `vajra wrappers install\|check\|remove\|print` | Generate, check and remove the wrapper scripts T3 Code can use as a provider's binary path |
 | `vajra opencode-broker` | Broker loopback OpenCode requests to one confined `opencode serve` child per directory, for per-thread confinement behind T3 Code's external server setting |
 
@@ -265,6 +267,29 @@ vajra activity [list | show [id|last] [--json] | suggest [id|last] | tail [id|la
 What each agent session did: the project files it changed, the hosts it reached (when the network is restricted or learning), and settings to consider. The list also shows the total size of the whole record. Sessions are recorded automatically under `$XDG_STATE_HOME/vajra/activity`, private to you and invisible to the confined shell. See [activity.md](activity.md).
 
 `prune` removes recorded sessions, oldest first, printing each one and the reason it was selected: `--keep <n>` keeps at most *n* sessions (default 200), `--older-than <days>d` removes sessions ended more than that long ago (default `30d`), and `--max-size <size>` keeps the total under a size such as `500M` (default 500 MiB); a limit not named still applies at its default. The same defaults are applied automatically when a session starts. `--dry-run` prints what would be removed and removes nothing. A session still running is never removed, and nothing that is not a recognisable session directory is touched. See the Retention section of [activity.md](activity.md).
+
+## `vajra status` and `vajra stop`
+
+```
+vajra status [--json]
+vajra stop <session|all> [--force]
+```
+
+`vajra status` lists the confined sessions running now, one row per session, built from the activity record cross-checked against `/proc`. Each row shows the session id (the same id `vajra activity` prints, and the one `stop` takes), whether it is `running` or `stale`, the outer `vajra` process's pid, its age and start time, the agent (or `-`), the project, the network mode with the allowlist size when restricted (`restricted allowlist=3`), whether it is headless, and the directly started command with secret-looking values redacted. A session whose record says running but whose outer process is gone — crashed, or killed with SIGKILL so no end mark was written — is shown as `stale`, not running. Sessions that already ended are history and are not listed. With no such sessions it prints one line, `No confined sessions are running.`, and exits 0.
+
+Fields recorded before they were kept (the command, headless, the allowlist size) show as `-` in text and `null` in JSON. Recorded text is untrusted, so every printed string passes through the terminal sanitizer the activity record uses.
+
+`--json` prints `{"sessions": [...]}` where each entry carries `id`, `state`, `project`, `agent`, `command` (the redacted argv array, or `null` for a plain shell), `startedAt` (ISO time), `ageMs`, `age`, `network`, `allowlistSize` (a number when restricted, else `null`), `pid` and `headless`.
+
+`vajra stop <session>` sends SIGTERM to the session's outer `vajra` process — the same path a parent's SIGTERM takes, so the agent's own cleanup runs — waits up to 10 s, and reports whether it stopped. With `--force`, a session still running after that wait gets SIGKILL. `vajra stop all` stops every running session (stale ones are reported and skipped). The session may be a full id or a unique prefix, as in `vajra activity`.
+
+Before signalling anything, `stop` verifies from `/proc` that the recorded pid is still the same process: same owner as you, still a `vajra` process (its command line), and the same start time (`/proc/<pid>/stat` field 22) recorded when the session started — so a pid the kernel has since reused for something else is never signalled. A record written before start times were kept cannot be verified that way and is refused rather than guessed.
+
+| Exit code | Meaning |
+|-----------|---------|
+| 0 | the session stopped (or, with `all`, every running session it attempted stopped) |
+| 1 | unknown or stale session, a refusal (not your process, not a vajra process, a reused pid), or the session was still running after the wait; nothing is signalled on a refusal |
+| 125 | a usage error (missing or extra argument, unknown option) |
 
 ## `vajra wrappers`
 

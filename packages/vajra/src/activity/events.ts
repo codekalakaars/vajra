@@ -100,6 +100,14 @@ export interface SessionMeta {
   network: 'open' | 'restricted' | 'learning'
   /** Which sources were recording, so a reader knows what an empty list means. */
   sources: { net: boolean; exec: boolean; files: boolean; changes: boolean }
+  /** The directly started command's argv, secret-looking values redacted at write time; null for a shell, absent in older records. */
+  command?: string[] | null
+  /** Whether the session ran headless (no control page, no restart loop); absent in older records. */
+  headless?: boolean
+  /** How many hosts a restricted network allowed; null when not restricted, absent in older records. */
+  allowlistSize?: number | null
+  /** Field 22 of /proc/<pid>/stat for `pid` at start, so `vajra stop` can tell a reused pid from the session's own process; absent in older records. */
+  procStartTime?: string
 }
 
 const MAX_ARGS = 64
