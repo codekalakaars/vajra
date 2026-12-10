@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -11,6 +11,8 @@ import { defaultNetwork } from '../guard/default-network.js'
 import { AGENTS, resolveAgents, relativeOverrideNotes } from '../guard/agents.js'
 import { buildConfinedEnv } from '../guard/env-policy.js'
 import { createAgentState } from '../session/agent-state.js'
+import { removeTree } from '../session/remove-tree.js'
+import { displaySafe } from './display.js'
 import { ensureProjectCache, projectCacheDir } from '../session/caches.js'
 import { auditGitStateAgainstPrevious, formatGitAudit, readGitAuditSnapshot, snapshotGitState, writeGitAuditSnapshot, type GitAuditSnapshot } from '../session/git-audit.js'
 import { SHIM_DIR, writeNotice } from '../session/notice.js'
@@ -708,7 +710,9 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     }),
     ...(inbound === undefined ? {} : { inbound }),
     messages,
-    cleanup: () => { scrubStore.cleanup(); rmSync(shims, { recursive: true, force: true }); rmSync(tmpSource, { recursive: true, force: true }); rmSync(homeStage, { recursive: true, force: true }) },
+    // removeTree, not rmSync: the program can chmod 0 a directory in its private TMPDIR, and a plain rmSync then threw out
+    // of the exit handler, so the Git audit and the summary after the shell never ran.
+    cleanup: () => { scrubStore.cleanup(); for (const path of [shims, tmpSource, homeStage]) if (!removeTree(path)) process.stderr.write(`vajra: warning: could not remove ${displaySafe(path)}\n`) },
   }
 }
 

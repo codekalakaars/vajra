@@ -222,11 +222,16 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
       let rebuilt: ReturnType<typeof rebuildResumeCommand> | null = null
 
       const finished = new Promise<Ended>((resolve, reject) => {
+        // Each step on its own: a step that throws must not skip the next ones, and above all not the Git audit and
+        // the summary that follow `stop()`, which are how a hook or pointer planted in the session gets noticed.
         const stop = async (): Promise<void> => {
-          for (const forwarder of published) await forwarder.close()
-          if (traceHandle !== null) await traceHandle.stop()
-          launch.cleanup()
-          await network.close()
+          const attempt = async (what: string, step: () => void | Promise<void>): Promise<void> => {
+            try { await step() } catch (error) { process.stderr.write(displayLine(`vajra: warning: ${what} failed during teardown: ${error instanceof Error ? error.message : String(error)}\n`)) }
+          }
+          for (const forwarder of published) await attempt('closing a published port', () => forwarder.close())
+          if (traceHandle !== null) await attempt('stopping the trace', () => (traceHandle as { stop: () => Promise<void> }).stop())
+          await attempt('removing the session directories', () => launch.cleanup())
+          await attempt('closing the egress proxy', () => network.close())
         }
         child.once('error', error => { void stop().then(() => reject(error)) })
         child.once('exit', (code, signal) => {
