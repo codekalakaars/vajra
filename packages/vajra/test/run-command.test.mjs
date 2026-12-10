@@ -1,0 +1,380 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawn, spawnSync } from 'node:child_process'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { setTimeout as delay } from 'node:timers/promises'
+
+/**
+ * `vajra run` and `vajra claude` start one command directly under the same three layers as the
+ * shell, but grant only that agent's own state. These tests use fake agents in a temporary bin
+ * directory and a throwaway HOME with all four agents' state, so a leak into another agent's
+ * login is a real kernel result, not a policy summary.
+ */
+
+const dist = join(import.meta.dirname, '..', 'dist')
+const cli = join(dist, 'cli', 'index.js')
+const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
+const view = probeBubblewrap()
+const skip = view.works ? false : `bubblewrap cannot build the view here: ${view.detail}`
+
+const AGENTS = ['claude', 'opencode', 'codex', 'pi']
+const OWN_DIR = {
+  claude: '.claude',
+  opencode: '.local/share/opencode',
+  codex: '.codex',
+  pi: '.pi/agent',
+}
+
+const probeSnippet = () => AGENTS.map(name => `if stat "$HOME/${OWN_DIR[name]}" >/dev/null 2>&1; then echo "PRESENT ${name}"; else echo "ENOENT ${name}"; fi`).join('\n')
+
+function fakeAgent(dir, name, extra = '') {
+  const own = OWN_DIR[name]
+  const script = `#!/bin/sh
+echo "fake ${name}"
+cat "$HOME/${own}/marker" 2>/dev/null || echo own-marker-missing
+echo wrote > "$HOME/${own}/written" && echo own-wrote
+${probeSnippet()}
+${extra}
+`
+  const file = join(dir, name)
+  writeFileSync(file, script)
+  chmodSync(file, 0o755)
+}
+
+function makeFixture(t, { policy = { version: 1, paths: { 'out/': { write: true } } }, agents = AGENTS } = {}) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-run-')))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const project = join(root, 'project')
+  const home = join(root, 'home')
+  const bin = join(root, 'bin')
+  const temp = join(root, 'tmp')
+  mkdirSync(join(project, 'out'), { recursive: true })
+  mkdirSync(home, { recursive: true })
+  mkdirSync(bin)
+  mkdirSync(temp)
+  for (const name of AGENTS) {
+    const dir = join(home, OWN_DIR[name])
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'marker'), `${name}-marker\n`)
+  }
+  mkdirSync(join(home, '.ssh'), { recursive: true })
+  writeFileSync(join(home, '.ssh', 'id'), 'host-key\n')
+  writeFileSync(join(project, 'a.txt'), 'inside\n')
+  writeFileSync(join(project, '.vajra.json'), JSON.stringify(policy))
+  for (const name of agents) fakeAgent(bin, name)
+  const env = {
+    ...process.env,
+    HOME: home,
+    TMPDIR: temp,
+    SHELL: '/bin/bash',
+    PATH: `${bin}:${process.env.PATH ?? ''}`,
+    XDG_DATA_HOME: '',
+    XDG_STATE_HOME: '',
+    XDG_CACHE_HOME: '',
+    XDG_CONFIG_HOME: '',
+    XDG_RUNTIME_DIR: '',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_SYSTEM: '/dev/null',
+    DISPLAY: '',
+    WAYLAND_DISPLAY: '',
+  }
+  const run = (args, options = {}) => spawnSync('node', [cli, ...args], {
+    cwd: project,
+    env,
+    encoding: 'utf-8',
+    ...(options.input === undefined ? {} : { input: options.input }),
+    timeout: 60_000,
+  })
+  return { root, project, home, bin, temp, env, run }
+}
+
+function assertNoAgentState(output) {
+  for (const name of AGENTS) assert.match(output, new RegExp(`ENOENT ${name}`), `${name}'s state must not exist:\n${output}`)
+  assert.doesNotMatch(output, /PRESENT (claude|opencode|codex|pi)/)
+}
+
+/** A CLI run that starts one command and keeps it alive, on pipes only (no TTY). */
+function startDirect(fixture, args) {
+  const child = spawn('node', [cli, ...args], { cwd: fixture.project, env: fixture.env, stdio: ['ignore', 'pipe', 'pipe'] })
+  let output = ''
+  child.stdout.on('data', chunk => { output += chunk })
+  child.stderr.on('data', chunk => { output += chunk })
+  const until = async (pattern, ms = 20_000) => {
+    for (let waited = 0; waited < ms; waited += 100) {
+      if (pattern.test(output)) return
+      await delay(100)
+    }
+    assert.fail(`never saw ${pattern} in:\n${output}`)
+  }
+  return { child, until, output: () => output }
+}
+
+const exited = (child) => new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal })))
+
+/** Stop the CLI if a test failed before it ended by itself. */
+function reap(t, child) {
+  t.after(() => { try { child.kill('SIGKILL') } catch { /* already gone */ } })
+}
+
+/**
+ * Processes whose command line names `marker`. A pid read inside the bubblewrap view is a
+ * namespace pid, not a host one, so this scans the host process list after the CLI exits.
+ */
+function processesWith(marker) {
+  const found = []
+  for (const entry of readdirSync('/proc')) {
+    if (!/^\d+$/.test(entry)) continue
+    try {
+      const words = readFileSync(`/proc/${entry}/cmdline`, 'utf-8').split('\0')
+      const command = words.join(' ')
+      if (command.includes(marker)) found.push(`${entry} ${command}`)
+    } catch { /* gone or not ours */ }
+  }
+  return found
+}
+
+async function waitFor(predicate, ms = 10_000) {
+  for (let waited = 0; waited < ms; waited += 100) {
+    if (predicate()) return true
+    await delay(100)
+  }
+  return predicate()
+}
+
+test('vajra run --agent claude: only claude state is in the view, and the other three are ENOENT', { skip }, t => {
+  const fx = makeFixture(t)
+  const script = [
+    'cat "$HOME/.claude/marker"',
+    'echo wrote > "$HOME/.claude/written" && echo own-wrote',
+    probeSnippet(),
+    'cat "$HOME/.ssh/id" 2>/dev/null || echo host-key-hidden',
+  ].join('\n')
+  const result = fx.run(['run', '--no-browser', '--agent', 'claude', '--', 'sh', '-c', script])
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /claude-marker/)
+  assert.match(result.stdout, /own-wrote/)
+  assert.match(result.stdout, /host-key-hidden/)
+  assert.match(result.stdout, /PRESENT claude/)
+  for (const other of ['opencode', 'codex', 'pi']) assert.match(result.stdout, new RegExp(`ENOENT ${other}`))
+  assert.doesNotMatch(result.stdout, /PRESENT (opencode|codex|pi)/)
+  assert.match(result.stderr, /agent state granted: claude/)
+  assert.equal(readFileSync(join(fx.home, '.claude', 'written'), 'utf-8'), 'wrote\n', 'the write reached the real directory')
+})
+
+test('vajra <agent> sugar grants only that agent state, for every known agent', { skip }, t => {
+  const fx = makeFixture(t)
+  for (const name of AGENTS) {
+    const result = fx.run(['--no-browser', name])
+    assert.equal(result.status, 0, `${name}\n${result.stderr}`)
+    assert.match(result.stdout, new RegExp(`${name}-marker`))
+    assert.match(result.stdout, /own-wrote/)
+    for (const other of AGENTS) {
+      assert.match(result.stdout, new RegExp(other === name ? `PRESENT ${other}` : `ENOENT ${other}`), `${name} sees ${other}:\n${result.stdout}`)
+    }
+    assert.match(result.stderr, new RegExp(`agent state granted: ${name}`))
+  }
+})
+
+test('--agent none and an unknown command see none of the four agents', { skip }, t => {
+  const fx = makeFixture(t)
+  const none = fx.run(['run', '--no-browser', '--agent', 'none', '--', 'sh', '-c', probeSnippet()])
+  assert.equal(none.status, 0, none.stderr)
+  assertNoAgentState(none.stdout)
+  assert.match(none.stderr, /agent state granted: none/)
+
+  writeFileSync(join(fx.bin, 'mytool'), `#!/bin/sh\n${probeSnippet()}\n`)
+  chmodSync(join(fx.bin, 'mytool'), 0o755)
+  const unknown = fx.run(['run', '--no-browser', '--', 'mytool'])
+  assert.equal(unknown.status, 0, unknown.stderr)
+  assertNoAgentState(unknown.stdout)
+  assert.match(unknown.stderr, /agent state granted: none/)
+})
+
+test('a known agent is inferred from the command basename', { skip }, t => {
+  const fx = makeFixture(t)
+  const result = fx.run(['run', '--no-browser', '--', 'codex'])
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /codex-marker/)
+  assert.match(result.stdout, /PRESENT codex/)
+  for (const other of ['claude', 'opencode', 'pi']) assert.match(result.stdout, new RegExp(`ENOENT ${other}`))
+  assert.match(result.stderr, /agent state granted: codex/)
+})
+
+test('plain vajra still grants every agent and prints the direct-start hint', { skip }, t => {
+  const fx = makeFixture(t)
+  const script = `${probeSnippet()}\nexit\n`
+  const result = fx.run(['--no-browser'], { input: script })
+  assert.equal(result.status, 0, result.stderr)
+  for (const name of AGENTS) assert.match(result.stdout, new RegExp(`PRESENT ${name}`))
+  assert.match(result.stderr, /one agent can read another agent's login/)
+  assert.match(result.stderr, /start one agent directly with: vajra claude/)
+})
+
+test('stdout carries only the command output, and its exit code is the process exit code', { skip }, t => {
+  const fx = makeFixture(t)
+  const result = fx.run(['run', '--no-browser', '--agent', 'none', '--', 'sh', '-c', 'printf "known-line\\n"; exit 7'])
+  assert.equal(result.status, 7)
+  assert.equal(result.stdout, 'known-line\n')
+  assert.match(result.stderr, /vajra:/)
+  assert.doesNotMatch(result.stdout, /vajra:/)
+})
+
+test('not found is 127, an unusable executable is 126, and a refusal is 125', { skip }, t => {
+  const fx = makeFixture(t)
+  const notFound = fx.run(['run', '--no-browser', '--agent', 'none', '--', 'no-such-command-for-vajra'])
+  assert.equal(notFound.status, 127, notFound.stderr)
+  assert.match(notFound.stderr, /command not found/)
+
+  // A file with the execute bit whose interpreter is missing is found, then cannot be run.
+  writeFileSync(join(fx.bin, 'badexec'), '#!/nonexistent/interpreter\n')
+  chmodSync(join(fx.bin, 'badexec'), 0o755)
+  const badExec = fx.run(['run', '--no-browser', '--agent', 'none', '--', 'badexec'])
+  assert.equal(badExec.status, 126, badExec.stderr)
+  assert.match(badExec.stderr, /could not start badexec/)
+
+  const badAgent = fx.run(['run', '--no-browser', '--agent', 'gemini', '--', 'sh', '-c', 'true'])
+  assert.equal(badAgent.status, 125, badAgent.stderr)
+  assert.match(badAgent.stderr, /--agent gemini: expected claude, opencode, codex, pi or none/)
+
+  writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'a.txt': { delete: true } } }))
+  const badPolicy = fx.run(['run', '--no-browser', '--agent', 'none', '--', 'sh', '-c', 'true'])
+  assert.equal(badPolicy.status, 125, badPolicy.stderr)
+  assert.match(badPolicy.stderr, /vajra:/)
+})
+
+test('a directly started known agent is stopped, restarted and resumed after Apply', { skip }, async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-run-restart-')))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const project = join(root, 'project')
+  const home = join(root, 'home')
+  const bin = join(root, 'bin')
+  const temp = join(root, 'tmp')
+  for (const dir of [project, home, bin, temp]) mkdirSync(dir, { recursive: true })
+  mkdirSync(join(project, 'out'))
+  mkdirSync(join(home, '.claude'))
+  writeFileSync(join(home, '.claude', 'marker'), 'claude-marker\n')
+  writeFileSync(join(project, 'a.txt'), 'inside\n')
+  writeFileSync(join(project, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'out/': { write: true } } }))
+  writeFileSync(join(bin, 'claude'), `#!/bin/bash
+printf '%s\\n' "$@" > out/args-$PPID.txt
+for a in "$@"; do
+  if [ "$a" = "--continue" ]; then
+    echo resumed > out/resumed.txt
+    exit 0
+  fi
+done
+touch out/first-started
+while :; do sleep 1; done
+`)
+  chmodSync(join(bin, 'claude'), 0o755)
+  const env = {
+    ...process.env, HOME: home, TMPDIR: temp, SHELL: '/bin/bash',
+    PATH: `${bin}:${process.env.PATH ?? ''}`, XDG_DATA_HOME: '', XDG_STATE_HOME: '', XDG_CACHE_HOME: '', XDG_CONFIG_HOME: '', XDG_RUNTIME_DIR: '',
+    GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', DISPLAY: '', WAYLAND_DISPLAY: '',
+  }
+  const child = spawn('node', [cli, '--no-browser', 'claude'], { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] })
+  reap(t, child)
+  let output = ''
+  child.stdout.on('data', chunk => { output += chunk })
+  child.stderr.on('data', chunk => { output += chunk })
+  const until = async (pattern, ms = 25_000) => {
+    for (let waited = 0; waited < ms; waited += 100) {
+      if (pattern.test(output)) return
+      await delay(100)
+    }
+    assert.fail(`never saw ${pattern} in:\n${output}`)
+  }
+
+  await until(/#token=[\w-]+/)
+  const [, port, token] = output.match(/127\.0\.0\.1:(\d+)\/#token=([\w-]+)/)
+  const api = (path, body) => fetch(`http://127.0.0.1:${port}${path}`, {
+    method: body ? 'POST' : 'GET',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: body ? JSON.stringify(body) : undefined,
+  })
+  assert.ok(await waitFor(() => existsSync(join(project, 'out', 'first-started'))), output)
+
+  assert.equal((await api('/api/rights', { path: 'a.txt', isDir: false, read: true, write: true, delete: false })).status, 200)
+  assert.equal((await api('/api/apply', {})).status, 202)
+  await until(/rules changed, restarting agent claude/)
+  const ended = await exited(child)
+  assert.equal(ended.code, 0, output)
+  assert.ok(existsSync(join(project, 'out', 'resumed.txt')), output)
+  assert.ok(await waitFor(() => processesWith(join(bin, 'claude')).length === 0), `agent process left behind: ${processesWith(join(bin, 'claude')).join('; ')}`)
+  assert.ok(await waitFor(() => readdirSync(temp).length === 0), `temporary directories left behind: ${readdirSync(temp).join(', ')}`)
+})
+
+test('an unknown command is stopped and restarted with the same argv after Apply', { skip }, async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-run-restart-')))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const project = join(root, 'project')
+  const home = join(root, 'home')
+  const bin = join(root, 'bin')
+  const temp = join(root, 'tmp')
+  for (const dir of [project, home, bin, temp]) mkdirSync(dir, { recursive: true })
+  mkdirSync(join(project, 'out'))
+  writeFileSync(join(project, 'a.txt'), 'inside\n')
+  writeFileSync(join(project, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'out/': { write: true } } }))
+  writeFileSync(join(bin, 'mytool'), `#!/bin/sh
+if [ -e out/first-started ]; then
+  printf '%s\\n' "$@" > out/second-args.txt
+  exit 0
+fi
+printf '%s\\n' "$@" > out/first-args.txt
+touch out/first-started
+while :; do sleep 1; done
+`)
+  chmodSync(join(bin, 'mytool'), 0o755)
+  const env = {
+    ...process.env, HOME: home, TMPDIR: temp, SHELL: '/bin/bash',
+    PATH: `${bin}:${process.env.PATH ?? ''}`, XDG_DATA_HOME: '', XDG_STATE_HOME: '', XDG_CACHE_HOME: '', XDG_CONFIG_HOME: '', XDG_RUNTIME_DIR: '',
+    GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', DISPLAY: '', WAYLAND_DISPLAY: '',
+  }
+  const child = spawn('node', [cli, '--no-browser', 'run', '--agent', 'none', '--', 'mytool', '--tag=abc'], { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] })
+  reap(t, child)
+  let output = ''
+  child.stdout.on('data', chunk => { output += chunk })
+  child.stderr.on('data', chunk => { output += chunk })
+  const until = async (pattern, ms = 25_000) => {
+    for (let waited = 0; waited < ms; waited += 100) {
+      if (pattern.test(output)) return
+      await delay(100)
+    }
+    assert.fail(`never saw ${pattern} in:\n${output}`)
+  }
+  await until(/#token=[\w-]+/)
+  const [, port, token] = output.match(/127\.0\.0\.1:(\d+)\/#token=([\w-]+)/)
+  const api = (path, body) => fetch(`http://127.0.0.1:${port}${path}`, {
+    method: body ? 'POST' : 'GET',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: body ? JSON.stringify(body) : undefined,
+  })
+  assert.ok(await waitFor(() => existsSync(join(project, 'out', 'first-started'))), output)
+
+  assert.equal((await api('/api/rights', { path: 'a.txt', isDir: false, read: true, write: true, delete: false })).status, 200)
+  assert.equal((await api('/api/apply', {})).status, 202)
+  await until(/rules changed, restarting the command/)
+  const ended = await exited(child)
+  assert.equal(ended.code, 0, output)
+  assert.equal(readFileSync(join(project, 'out', 'second-args.txt'), 'utf-8'), '--tag=abc\n', 'the same command and arguments were started again')
+  assert.ok(await waitFor(() => processesWith(join(bin, 'mytool')).length === 0), `command process left behind: ${processesWith(join(bin, 'mytool')).join('; ')}`)
+  assert.ok(await waitFor(() => readdirSync(temp).length === 0), `temporary directories left behind: ${readdirSync(temp).join(', ')}`)
+})
+
+test('restricted network works through vajra run, and its banner is on stderr', { skip }, async t => {
+  const fx = makeFixture(t, { agents: [], policy: { version: 1, network: { mode: 'restricted', allow: [] } } })
+  const child = spawn('node', [cli, 'run', '--no-browser', '--agent', 'none', '--', 'sh', '-c', 'echo restricted-out'], { cwd: fx.project, env: fx.env, stdio: ['ignore', 'pipe', 'pipe'] })
+  reap(t, child)
+  let stdout = ''
+  let stderr = ''
+  child.stdout.on('data', chunk => { stdout += chunk })
+  child.stderr.on('data', chunk => { stderr += chunk })
+  const ended = await exited(child)
+  assert.equal(ended.code, 0, stderr)
+  assert.equal(stdout, 'restricted-out\n')
+  assert.match(stderr, /vajra: network: restricted: no hosts allowed/)
+  assert.ok(await waitFor(() => readdirSync(fx.temp).length === 0), `temporary directories left behind: ${readdirSync(fx.temp).join(', ')}`)
+})

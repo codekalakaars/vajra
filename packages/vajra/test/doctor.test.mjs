@@ -31,10 +31,11 @@ test('a kernel that cannot is reported as not ok, and says why a guarded shell w
   assert.match(report.lines.at(-1), /^not ok:.*would not be guarded/)
 })
 
-test('`vajra --help` lists doctor, and nothing from the old harness', () => {
+test('`vajra --help` lists doctor, run and the direct agents, and nothing from the old harness', () => {
   const out = spawnSync('node', [cli, '--help'], { encoding: 'utf-8' }).stdout
   assert.match(out, /doctor/)
-  for (const gone of ['run', 'bench', 'auth']) assert.doesNotMatch(out, new RegExp(`^\\s+${gone}\\b`, 'm'), `${gone} is gone`)
+  for (const present of ['run', 'claude', 'opencode', 'codex', 'pi']) assert.match(out, new RegExp(`^\\s+${present}\\b`, 'm'), `${present} is listed`)
+  for (const gone of ['bench', 'auth']) assert.doesNotMatch(out, new RegExp(`^\\s+${gone}\\b`, 'm'), `${gone} is gone`)
 })
 
 test('`vajra doctor` exits 0 exactly when it says ok', () => {
