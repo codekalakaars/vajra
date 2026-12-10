@@ -13,7 +13,7 @@ This page lists the commands, options and exit codes of the `vajra` CLI. The pol
 | `vajra doctor` | Check whether this machine can run Vajra |
 | `vajra why [--agent <id>] [--network open\|restricted] [--json] <path\|host:port>` | Say what a confined agent could do with one path or one host, and which rule decided it, without starting a session |
 | `vajra config path\|show\|validate\|set\|unset` | See and change your user-level per-agent configuration (`$XDG_CONFIG_HOME/vajra/config.json`, else `~/.config/vajra/config.json`); see [user-config.md](user-config.md) |
-| `vajra activity list\|show\|suggest\|tail\|prune` | Show what recorded sessions did: files changed, hosts reached, and (with `--trace`) commands and file operations; and prune old recorded sessions so the record stays bounded; see [activity.md](activity.md) |
+| `vajra activity list\|show\|suggest\|tail\|export\|prune` | Show what recorded sessions did: files changed, hosts reached, and (with `--trace`) commands and file operations; export one session as a shareable Markdown or JSON report; and prune old recorded sessions so the record stays bounded; see [activity.md](activity.md) |
 | `vajra wrappers install\|check\|remove\|print` | Generate, check and remove the wrapper scripts T3 Code can use as a provider's binary path |
 | `vajra opencode-broker` | Broker loopback OpenCode requests to one confined `opencode serve` child per directory, for per-thread confinement behind T3 Code's external server setting |
 
@@ -257,10 +257,12 @@ This is the only command that writes your user-level configuration (`$XDG_CONFIG
 ## `vajra activity`
 
 ```
-vajra activity [list | show [id|last] [--json] | suggest [id|last] | tail [id|last] | prune [--keep <n>] [--older-than <days>d] [--max-size <size>] [--dry-run]]
+vajra activity [list | show [id|last] [--json] | suggest [id|last] | tail [id|last] | export <id|last> [--format md|json] [--output <file>] [--force] | prune [--keep <n>] [--older-than <days>d] [--max-size <size>] [--dry-run]]
 ```
 
 What each agent session did: the project files it changed, the hosts it reached (when the network is restricted or learning), and settings to consider. The list also shows the total size of the whole record. Sessions are recorded automatically under `$XDG_STATE_HOME/vajra/activity`, private to you and invisible to the confined shell. See [activity.md](activity.md).
+
+`export` writes one session (by id, unique prefix, or `last`) as a shareable report: Markdown by default — header (agent, command, start/end/duration, exit code, policy source, network mode), files changed as a table, hosts reached and refused with counts, traced commands and file operations only for a `--trace` session, and notes — or, with `--format json`, one stable object whose keys are documented in [activity.md](activity.md). Command lines are redacted again on the way out, and Markdown escapes every recorded string so a hostile name cannot break a table or inject markup. `--output <file>` writes mode `0600` and refuses to overwrite an existing file without `--force`; without `--output` the report goes to stdout. An unknown or ambiguous session exits 1, a usage error exits 125, and an overwrite refusal exits 1 with the existing file untouched.
 
 `prune` removes recorded sessions, oldest first, printing each one and the reason it was selected: `--keep <n>` keeps at most *n* sessions (default 200), `--older-than <days>d` removes sessions ended more than that long ago (default `30d`), and `--max-size <size>` keeps the total under a size such as `500M` (default 500 MiB); a limit not named still applies at its default. The same defaults are applied automatically when a session starts. `--dry-run` prints what would be removed and removes nothing. A session still running is never removed, and nothing that is not a recognisable session directory is touched. See the Retention section of [activity.md](activity.md).
 

@@ -12,9 +12,54 @@ Every session Vajra runs is recorded automatically. The record is private to you
 | `vajra activity show [id\|last] [--json]` | One session: files changed, hosts reached, and — for a `--trace` session — commands run and file operations attempted; notes about what was and was not recorded, and settings to consider. An id can be a unique prefix. For a session still running, the project changes are computed now against the stored baseline. |
 | `vajra activity suggest [id\|last]` | Only the suggestions. |
 | `vajra activity tail [id\|last]` | Follow the events as they are appended, until the session ends. |
+| `vajra activity export <id\|last> [--format md\|json] [--output <file>] [--force]` | Write a shareable report of one session — Markdown by default, or one JSON object — to stdout, or to a private file with `--output`. See Exporting a session, below. |
 | `vajra activity prune [--keep <n>] [--older-than <days>d] [--max-size <size>] [--dry-run]` | Remove recorded sessions so the record stays bounded (see Retention, below), printing each removal and why. `--dry-run` prints the same list and removes nothing. |
 
 Text output (`show`, `suggest`, `tail`, the list) is made terminal-safe: file names, command lines, host names and reasons are agent-controlled strings, so control characters (including ESC and newlines) are shown as a visible `\xNN` marker rather than printed raw, where they could act on your terminal or forge a line of output. `--json` is unchanged: it carries the exact stored values, escaped by JSON itself.
+
+## Exporting a session
+
+`vajra activity export <id|last>` writes one recorded session as a report meant to be shared — attached to a pull request, or sent to a security reviewer — rather than read on this terminal. The session is resolved exactly as in `show` (a full id, a unique prefix, or `last`), and for a session still running the project changes are computed now against its stored baseline, as in `show`. An unknown or ambiguous session exits 1; a usage error (a missing or extra argument, a bad `--format`, an unknown option, `--force` without `--output`) exits 125.
+
+```
+vajra activity export last                                    # Markdown to stdout
+vajra activity export last --format json                      # JSON to stdout
+vajra activity export 20260115-100000-ab12 --output report.md # private file, mode 0600
+```
+
+The Markdown report (the default) has a header table — agent, the command (see below), project, start, end and duration, exit code, the policy source (`.vajra.json`, a file, or `balanced`/`review`, a preset), the network mode, and which sources were recording — then files changed as a table, hosts reached and hosts refused (each with its per-host counts, plus any hosts that failed to answer), commands run and file operations attempted only when the session was recorded with `--trace`, and notes (limits reached, a planted policy moved aside, and the like) when the log has them. With no `--trace`, those two sections are absent rather than empty, so "not looked" is never confused with "did nothing"; the header's Recorded row says which sources were on.
+
+The record stores no launch command — its metadata holds the agent, project, policy, network, times and exit code — so the header says "not recorded" for the command instead of guessing one from the trace. (For a `--trace` session, the commands section shows what actually ran.)
+
+Treat an export as leaving the record's protection: it is 0600 when written to a file, but a copy you attach or send is no longer private to you. Two safeguards are built in for that journey:
+
+- **Redaction.** Command lines are run through the same redaction the trace recorder applies before storing them (`--token=…`, `Authorization: Bearer …`, `user:password@…` values and known token shapes become `<redacted>`). It is best effort, as it is in the record: review an export before sharing it widely.
+- **Escaping.** In Markdown every recorded string is untrusted text. Control characters (newlines and ESC among them) become visible `\xNN` markers via the same sanitizer as the terminal output, and pipes, backticks, brackets and HTML metacharacters are escaped, so a hostile file or host name cannot break out of a table cell, close the fenced command block early (the fence is made longer than any backtick run in it), or inject markup into the rendered report. JSON is not Markdown-escaped: it carries the exact stored strings, escaped by JSON itself, so a consumer must treat them as untrusted text, never as markup.
+
+`--output <file>` writes with mode `0600` and refuses to replace an existing file unless `--force` is given (a symbolic link or a non-regular file at the path is refused either way, exiting 1 with the existing file untouched). Without `--output` the report goes to stdout. `--force` without `--output` is a usage error.
+
+### The JSON shape
+
+One object, with these keys (this shape is stable: keys may be added, but existing ones are not removed, renamed or retyped):
+
+| Key | Value |
+|-----|-------|
+| `version` | `1` |
+| `session.id`, `session.agent`, `session.project` | The session id; the agent name or `null`; the project path |
+| `session.command` | Always `null`: the record stores no launch command |
+| `session.startedAt`, `session.endedAt` | ISO-8601 timestamps; `endedAt` is `null` while the session has not ended |
+| `session.durationMs` | `endedAt − startedAt`, or, for a session that has not ended, the time to the export |
+| `session.exitCode` | The exit code, or `null` when none was recorded |
+| `session.running` | True while the owning process exists and recorded no end |
+| `session.policy`, `session.policySource` | The stored policy line, and `file`, `preset` or `unknown` for where it came from |
+| `session.network` | `open`, `restricted` or `learning` |
+| `session.sources` | `{net, exec, files, changes}`, which sources were recording |
+| `session.liveChanges` | True when the changes were computed now against the stored baseline |
+| `filesChanged` | `{created, modified, deleted}`, each a list of project-relative paths |
+| `hosts.reached`, `hosts.refused`, `hosts.failed` | Lists of `{host, port, allowed, denied, failed}` for the hosts in each set; a host can appear in more than one list |
+| `commands` | `{total, programs: [{name, count}], lines}` with distinct, redacted command lines — or `null` when the session was not traced |
+| `fileOperations` | The session's attempts, as in `show --json`: a list of `{zone, byOp: {<op>: [paths]}, notInView}` — or `null` when the session was not traced |
+| `notes` | The record's notes, in order |
 
 ## At the end of a session
 
