@@ -133,20 +133,30 @@ const secretLike = (rel: string): boolean =>
     || /secret|credential|id_rsa|\.ssh/i.test(part))
 
 /**
+ * Where a rule came from, in words: the project's file, or the default policy that runs in memory when there is
+ * none. Saying ".vajra.json" for a rule no file holds would send the developer looking for a file that is not there.
+ */
+function entryWhere(fromFile: boolean, preset: string): (entry: string) => string {
+  return entry => fromFile
+    ? `.vajra.json entry "${safe(entry)}"`
+    : `the ${safe(preset)} default's entry "${safe(entry)}" (no .vajra.json here; in memory, nothing written)`
+}
+
+/**
  * The rule that decided a secret-looking name inside the project is a mask,
  * not a plain read denial: `read: false` in `.vajra.json` removes the name
  * from the view entirely, which is what `vajra init` does with the secrets
  * it detects. Other hidden names get the plain wording.
  */
-function hiddenRule(entry: string, rel: string): { rule: string; source: string } {
+function hiddenRule(entry: string, rel: string, where: (entry: string) => string): { rule: string; source: string } {
   if (secretLike(entry) || secretLike(rel)) {
     return {
-      rule: `.vajra.json entry "${safe(entry)}" (read: false) — secret mask: the path does not exist in the shell`,
+      rule: `${where(entry)} (read: false) — secret mask: the path does not exist in the shell`,
       source: 'secret-mask',
     }
   }
   return {
-    rule: `.vajra.json entry "${safe(entry)}" (read: false) hides the path: it does not exist in the shell`,
+    rule: `${where(entry)} (read: false) hides the path: it does not exist in the shell`,
     source: 'project-policy',
   }
 }
@@ -238,7 +248,7 @@ function judgePath(givenTarget: string, absolute: string, shown: string, ctx: Ju
         .filter(entry => rel === entry || rel.startsWith(`${entry}/`))
         .sort((a, b) => b.length - a.length)[0]
       if (hiddenEntry !== undefined) {
-        const { rule, source } = hiddenRule(hiddenEntry, rel)
+        const { rule, source } = hiddenRule(hiddenEntry, rel, entryWhere(policy.fromFile, resolution.effectivePreset))
         return { ...base, visible: false, readable: false, writable: false, creatable: false, hidden: true, masked: true, allowed: false, rule, source }
       }
     }
@@ -262,7 +272,7 @@ function judgePath(givenTarget: string, absolute: string, shown: string, ctx: Ju
       rule = `${POLICY_FILE} sets "git": "commit", so the project's own .git is writable (protected settings stay read-only)`
       source = 'project-policy'
     } else if (rights.ruleKey !== null) {
-      rule = `.vajra.json entry "${safe(rights.ruleKey)}" gives ${rightWords(read, write)}${creatable && !write ? ', and new names can be created in its folder' : ''}`
+      rule = `${entryWhere(policy.fromFile, resolution.effectivePreset)(rights.ruleKey)} gives ${rightWords(read, write)}${creatable && !write ? ', and new names can be created in its folder' : ''}`
     } else if (policy.fromFile) {
       rule = `no entry in .vajra.json names "${safe(rel)}", so the file's default gives ${rightWords(read, write)}`
     } else {
@@ -435,7 +445,8 @@ function judgeHost(givenTarget: string, host: string, port: number, ctx: JudgeCo
   }
 
   if (!network.effective.includes(target)) {
-    const hint = `vajra: to allow ${target} for good: vajra config set <agent> network.allow ${target}; for this run only: --network open`
+    // The same advice the proxy prints at the first refusal, with the agent named when one was chosen.
+    const hint = `to allow ${target} for good: vajra config set ${ctx.agentName !== null && ctx.agentName !== 'all' && ctx.agentName !== 'none' ? ctx.agentName : '<agent>'} network.allow ${target}; for this run only: --network open`
     return {
       ...base, networkMode: 'restricted', allowed: false,
       rule: 'not in the restricted allowlist (deny by default)', source: 'not-granted', hint,

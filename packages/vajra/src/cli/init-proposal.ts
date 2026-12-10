@@ -579,7 +579,8 @@ export function detectProject(root: string, options: { agentPresets?: readonly s
   }
   const rootSecret = [...new Set(secrets)].some(secret => !secret.replace(/\/$/, '').includes('/'))
   if (rootSecret) {
-    risks.push('Root create is disabled because a hidden secret is at the project root; create files in a writable project folder instead.')
+    // The opening line said the root can take new names; with a secret there it cannot, so say only this.
+    risks[0] = 'Root create is disabled because a hidden secret is at the project root; create files in a writable project folder instead. Existing root files remain read-only unless listed.'
   }
   for (const path of Object.keys(paths)) if (/(?:^|\/)(?:node_modules|target|\.venv|venv)\/$/.test(path)) risks.push(`${path} is writable. Changes are not in git diff${/(?:node_modules|target)\/$/.test(path) ? ' and can run when you build or test' : ''}.`)
   try { if (lstatSync(join(root, '.git')).isDirectory()) risks.push('Git commits are not enabled. Use --git commit only if you accept the Git risks described in docs/git-access.md.') } catch { /* no repository directory */ }
@@ -590,13 +591,17 @@ export function detectProject(root: string, options: { agentPresets?: readonly s
       if (!output.includes('*') && !isOptionalOutput(outputName(output))) expectedOutputs.add(outputName(output))
     }
   }
+  const missing: string[] = []
   for (const name of expectedOutputs) {
     if (dirs.has(name)) continue
     const present = info(name)
     if (present?.isSymbolicLink()) risks.push(`${name}/ was skipped because it is a symbolic link; rules must name a real path.`)
     else if (present !== null) risks.push(`${name} exists but is not a folder, so it has no rule.`)
-    else risks.push(`${name}/ does not exist, so it has no rule. Create it, then add write and delete rights in the control page.`)
+    else missing.push(`${name}/`)
   }
+  // One line for every output folder a build has not made yet, rather than one each.
+  if (missing.length === 1) risks.push(`${missing[0]} does not exist, so it has no rule. Create it, then add write and delete rights in the control page.`)
+  else if (missing.length > 1) risks.push(`${missing.join(', ')} do not exist, so they have no rule. Create the ones your build uses (or run vajra init --create-output-dirs), then add write and delete rights in the control page.`)
   const rows = Object.entries(paths).map(([path, rights]) => ({ path, rights: Object.keys(rights).map(k => `${k}: ${rights[k]}`).join(', '), why: reasons.get(path) ?? '' }))
   return {
     // Filtered env is part of every proposal, so `vajra init --yes` and the in-memory balanced preset

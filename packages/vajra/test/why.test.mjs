@@ -116,7 +116,7 @@ test('a refused host prints the exact config-set hint and exits 1', t => {
   const result = fx.why('--agent', 'claude', 'refused.example.com:443')
   assert.equal(result.status, 1)
   assert.match(result.stdout, /refused\.example\.com:443: refused/)
-  assert.match(result.stdout, /vajra config set <agent> network\.allow refused\.example\.com:443/)
+  assert.match(result.stdout, /vajra config set claude network\.allow refused\.example\.com:443/)
   assert.match(result.stdout, /to allow refused\.example\.com:443 for good:/)
 })
 
@@ -156,7 +156,18 @@ test('--json for a refused host carries the hint and exits 1', t => {
   assert.equal(result.status, 1)
   const host = JSON.parse(result.stdout)
   assert.equal(host.allowed, false)
-  assert.equal(host.hint, 'vajra: to allow refused.example.com:443 for good: vajra config set <agent> network.allow refused.example.com:443; for this run only: --network open')
+  assert.equal(host.hint, 'to allow refused.example.com:443 for good: vajra config set <agent> network.allow refused.example.com:443; for this run only: --network open')
+  // With an agent chosen, the command is ready to paste.
+  const named = JSON.parse(fx.why('--json', '--agent', 'claude', 'refused.example.com:443').stdout)
+  assert.equal(named.hint, 'to allow refused.example.com:443 for good: vajra config set claude network.allow refused.example.com:443; for this run only: --network open')
+})
+
+test('with no .vajra.json the rule is named as the in-memory default, not as a file entry', t => {
+  const fx = fixture({ files: { 'src/a.js': 'x\n', 'package.json': '{}\n' } })
+  t.after(fx.cleanup)
+  const result = fx.why('--json', 'src/a.js')
+  const answer = JSON.parse(result.stdout)
+  assert.match(answer.rule, /^the balanced default's entry "src\/" \(no \.vajra\.json here; in memory, nothing written\)/)
 })
 
 test('usage errors exit 125', t => {
