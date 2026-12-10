@@ -232,6 +232,27 @@ test('the codex launcher passes the notice as a config override, before the subc
   assert.equal(JSON.parse(value), readFileSync(join(shims, 'notice.md'), 'utf-8'))
 })
 
+test('the claude launcher adds no second --append-system-prompt when the caller already gave one', (t) => {
+  const { run } = launchers(t, 'claude')
+  for (const args of [['--append-system-prompt', 'mine'], ['--append-system-prompt=mine']]) {
+    const result = run('claude', args)
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(result.stderr, '', 'nothing is printed')
+    assert.deepEqual(result.stdout.trim().split('\n').filter(line => line.startsWith('ARG:')), args.map(a => `ARG:${a}`))
+  }
+})
+
+test('the codex launcher adds no second developer_instructions when the caller already gave one', (t) => {
+  const { run } = launchers(t, 'codex')
+  const result = run('codex', ['-c', 'developer_instructions="mine"', 'app-server'])
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(result.stderr, '')
+  assert.deepEqual(result.stdout.trim().split('\n').filter(line => line.startsWith('ARG:')), ['ARG:-c', 'ARG:developer_instructions="mine"', 'ARG:app-server'])
+  // A different -c override is not the notice flag: the notice is still added.
+  const other = run('codex', ['-c', 'model="x"', 'app-server'])
+  assert.match(other.stdout, /ARG:developer_instructions="VAJRA SANDBOX NOTICE/)
+})
+
 test('the notice is escaped for TOML: quotes, backslashes, newlines and DEL', () => {
   assert.equal(tomlString('a"b\\c\nd'), '"a\\"b\\\\c\\nd"')
   assert.equal(tomlString('x\x7fy'), '"x\\u007fy"', 'TOML wants DEL escaped; JSON does not')

@@ -74,8 +74,11 @@ export function requireNetworkNamespace(bwrapPath: string, probe: (path: string)
  * network is shared unless `network` is given, in which case the shell gets a private namespace
  * whose only way out is the one bind-mounted egress proxy socket.
  */
-export function bubblewrapArgs(options: { projectRoot: string; view: ViewPlan; command: string[]; binds?: readonly string[]; readOnlyMounts?: readonly { source: string; dest: string }[]; readOnlyGrants?: readonly string[]; readWriteGrants?: readonly { source: string; dest: string }[]; viewAliases?: readonly { path: string; target: string }[]; home?: { source: string; dest: string }; network?: { socketPath: string; sandboxSocketPath: string } }): string[] {
+export function bubblewrapArgs(options: { projectRoot: string; view: ViewPlan; command: string[]; binds?: readonly string[]; readOnlyMounts?: readonly { source: string; dest: string }[]; readOnlyGrants?: readonly string[]; readWriteGrants?: readonly { source: string; dest: string }[]; viewAliases?: readonly { path: string; target: string }[]; home?: { source: string; dest: string }; network?: { socketPath: string; sandboxSocketPath: string }; workingDir?: string }): string[] {
   const { projectRoot, view, command, binds = [], readOnlyMounts = [], readOnlyGrants = [], readWriteGrants = [], viewAliases = [], home, network } = options
+  // The command starts in the caller's directory when that is inside the
+  // project (`--project` from elsewhere lands on the project root).
+  const workingDir = options.workingDir ?? projectRoot
   if (network && (network.socketPath.split('/').at(-1) !== network.sandboxSocketPath.split('/').at(-1))) {
     throw new Error('the egress proxy socket must keep its file name inside the view')
   }
@@ -131,7 +134,7 @@ export function bubblewrapArgs(options: { projectRoot: string; view: ViewPlan; c
     // The project is granted by Landlock and therefore needs to exist in the view before its more specific view plan.
     '--ro-bind', projectRoot, projectRoot,
     ...view.args,
-    '--chdir', projectRoot,
+    '--chdir', workingDir,
     '--',
     ...command,
   ]

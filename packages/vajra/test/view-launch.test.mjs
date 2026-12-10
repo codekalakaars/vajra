@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { runInView } from './support/run-in-view.mjs'
 
@@ -51,9 +51,14 @@ const view = probeBubblewrap()
 const skip = view.works ? false : `bubblewrap cannot build the view here: ${view.detail}`
 
 // The CLI makes its per-project tool cache under HOME before the shell starts. Point HOME at a
-// throwaway directory so a test never writes into the developer's own home.
+// throwaway directory so a test never writes into the developer's own home. It sits beside the
+// project root, never inside it: a project that is a parent of HOME is refused now, so a home
+// under the root would refuse every one of these shells before it started.
+const strayHomes = []
+process.on('exit', () => { for (const home of strayHomes) rmSync(home, { recursive: true, force: true }) })
 function homeEnv(root, extra = {}) {
-  const home = join(root, 'home')
+  const home = join(dirname(root), `${basename(root)}-home`)
+  strayHomes.push(home)
   mkdirSync(home, { recursive: true })
   return { ...process.env, HOME: home, SHELL: '/bin/bash', ...extra }
 }

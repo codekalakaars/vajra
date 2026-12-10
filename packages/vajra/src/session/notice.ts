@@ -117,8 +117,16 @@ const HEADER = '#!/bin/sh\n# Written by vajra for this session. It starts the re
  * checked against the agent itself are here, and each line says how.
  */
 const LAUNCHERS: Record<string, string> = {
-  // Claude Code appends text to its system prompt.
-  claude: `${HEADER}${finder('claude')}exec "$real" --append-system-prompt "$(cat "$here/notice.md")" "$@"\n`,
+  // Claude Code appends text to its system prompt. If the caller already gave
+  // that flag (either spelling), add nothing and print nothing: a second
+  // --append-system-prompt would change the agent's argv for no gain, and a
+  // machine-launched agent's argv is its protocol.
+  claude: `${HEADER}${finder('claude')}for a in "$@"; do
+  case "$a" in
+    --append-system-prompt|--append-system-prompt=*) exec "$real" "$@" ;;
+  esac
+done
+exec "$real" --append-system-prompt "$(cat "$here/notice.md")" "$@"\n`,
   // opencode reads a list of instruction files from its config, and its config can be given in the environment.
   // A person's own setting is left as it is.
   opencode: `${HEADER}${finder('opencode')}if [ -z "\${OPENCODE_CONFIG_CONTENT:-}" ]; then
@@ -130,7 +138,16 @@ exec "$real" "$@"\n`,
 
 // Codex takes a config override on the command line, and `developer_instructions` is placed in the prompt the model sees
 // (checked with `codex debug prompt-input`). The value is a TOML string, written when the notice is, so the launcher only reads it.
-LAUNCHERS.codex = `${HEADER}${finder('codex')}exec "$real" -c "developer_instructions=$(cat "$here/codex-instructions")" "$@"\n`
+LAUNCHERS.codex = `${HEADER}${finder('codex')}prev=
+for a in "$@"; do
+  if [ "$prev" = "-c" ]; then
+    case "$a" in
+      developer_instructions=*) exec "$real" "$@" ;;
+    esac
+  fi
+  prev="$a"
+done
+exec "$real" -c "developer_instructions=$(cat "$here/codex-instructions")" "$@"\n`
 
 export const LAUNCHED_AGENTS = Object.keys(LAUNCHERS)
 

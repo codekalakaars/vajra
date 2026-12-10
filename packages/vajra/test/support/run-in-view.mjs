@@ -40,6 +40,11 @@ function launchOptions(options, networkSession) {
     out.command = options.directCommand ?? ['env']
     if (options.agent !== undefined) out.agent = options.agent
   }
+  if (options.preset !== undefined) out.preset = options.preset
+  if (options.headless !== undefined) out.headless = options.headless
+  if (options.noNotice !== undefined) out.noNotice = options.noNotice
+  if (options.workingDir !== undefined) out.workingDir = options.workingDir
+  if (options.cwd !== undefined) out.workingDir = options.cwd
   return out
 }
 
