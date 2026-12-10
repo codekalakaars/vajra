@@ -17,7 +17,7 @@ import { currentActivityLog } from '../activity/session.js'
 import { projectCacheDir } from '../session/caches.js'
 import { policyText } from '../panel/rights.js'
 import { startPanel } from '../panel/server.js'
-import { agentOf, findAgent, findCommand, findShellInnerPid, rebuildResumeCommand, resumeCommand, type RunningAgent } from '../session/resume.js'
+import { agentOf, findAgent, findCommand, findShellInnerPid, planRestart, resumeCommand, type RunningAgent } from '../session/resume.js'
 import { waitGone } from '../platform/processes.js'
 import { auditGitState, formatGitAudit } from '../session/git-audit.js'
 import { probeBubblewrap, requireNetworkNamespace } from '../view/launch.js'
@@ -139,13 +139,15 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
   // prepareLaunch resolves it — project file, preset, and the user config's
   // floor included — so the egress session and the panel's applied list
   // always name the session that actually runs.
-  const policy = loadLaunchPolicy(projectRoot, {
+  const resolution = loadLaunchPolicy(projectRoot, {
     ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
     ...(options.preset !== undefined ? { preset: options.preset } : {}),
     ...(request.kind === 'command' ? { command: request.command, ...(request.agent !== undefined ? { agent: request.agent } : {}) } : {}),
-  }).policy
-  // The control page's first edit must start from the network this session really has.
-  setPanelBaseNetwork(policy.network)
+  })
+  const policy = resolution.policy
+  // The control page's first edit must start from the network this session really has, except for a one-run `--network`:
+  // that is not a setting, and writing it into `.vajra.json` would keep the network open (or closed) after the run.
+  setPanelBaseNetwork(resolution.standingNetwork)
   // Host loopback ports the shell may reach: the ones named, plus (asked for by a wrapper) the ports the
   // programs that started Vajra listen on, found now because a caller such as T3 picks its port at start.
   const loopbackPorts = [...new Set([...(options.loopbackPorts ?? []), ...(options.parentLoopback ? parentLoopbackPorts() : [])])]
@@ -222,14 +224,19 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
       let agent: RunningAgent | null = null
       // The restart argv rebuilt from the running agent's real argv (see resume.ts), filled in
       // by requestRestart while that process is still there to be read.
-      let rebuilt: ReturnType<typeof rebuildResumeCommand> | null = null
+      let rebuilt: ReturnType<typeof planRestart>['rebuilt'] = null
 
       const finished = new Promise<Ended>((resolve, reject) => {
+        // Each step on its own: a step that throws must not skip the next ones, and above all not the Git audit and
+        // the summary that follow `stop()`, which are how a hook or pointer planted in the session gets noticed.
         const stop = async (): Promise<void> => {
-          for (const forwarder of published) await forwarder.close()
-          if (traceHandle !== null) await traceHandle.stop()
-          launch.cleanup()
-          await network.close()
+          const attempt = async (what: string, step: () => void | Promise<void>): Promise<void> => {
+            try { await step() } catch (error) { process.stderr.write(displayLine(`vajra: warning: ${what} failed during teardown: ${error instanceof Error ? error.message : String(error)}\n`)) }
+          }
+          for (const forwarder of published) await attempt('closing a published port', () => forwarder.close())
+          if (traceHandle !== null) await attempt('stopping the trace', () => (traceHandle as { stop: () => Promise<void> }).stop())
+          await attempt('removing the session directories', () => launch.cleanup())
+          await attempt('closing the egress proxy', () => network.close())
         }
         child.once('error', error => { void stop().then(() => reject(error)) })
         child.once('exit', (code, signal) => {
@@ -256,16 +263,11 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
       const requestRestart = async (): Promise<void> => {
         if (restarting || child.pid === undefined) return
         restarting = true
-        agent = findAgent(child.pid)
-        // Read the agent's argv now, while it is still running: rebuild the restart from it so
-        // the model, permission mode and other kept options survive the rule change. A direct
-        // run whose agent was not found falls back to the argv it was started with.
-        if (agent) {
-          rebuilt = rebuildResumeCommand(agent.name, agent.argv, { exact: agent.argvExact })
-        } else if (request.kind === 'command') {
-          const knownDirect = agentOf(request.command)
-          if (knownDirect) rebuilt = rebuildResumeCommand(knownDirect, request.command)
-        }
+        // What a restart is rebuilt from is decided in planRestart: a process that only calls itself an agent must not
+        // change which program is restarted or with which options (see there).
+        const plan = planRestart(request, findAgent(child.pid))
+        agent = plan.agent
+        rebuilt = plan.rebuilt
         // The directly started command is the confined main process, not a descendant of a shell,
         // so when it is not a known agent its own argv is how it is found for a polite stop.
         const direct = request.kind === 'command' && agent === null ? findCommand(child.pid, request.command) : null

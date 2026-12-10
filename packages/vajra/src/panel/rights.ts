@@ -158,6 +158,11 @@ export function setPanelBaseNetwork(network: { mode: string; presets: readonly s
   runningNetwork = network === null ? null : { mode: network.mode, ...(network.presets.length > 0 ? { presets: [...network.presets] } : {}), ...(network.allow.length > 0 ? { allow: [...network.allow] } : {}) }
 }
 
+/** The network of the running session as a plain `network` object, or undefined before one has started: what an edit starts from when the file wrote no `network` key. */
+export function panelBaseNetwork(): Record<string, unknown> | undefined {
+  return runningNetwork === null ? undefined : JSON.parse(JSON.stringify(runningNetwork)) as Record<string, unknown>
+}
+
 function balancedPolicyObject(projectRoot: string): Record<string, unknown> {
   // A fresh copy each time: callers spread and replace keys in what they
   // get back, and the proposal object must never be mutated through them.

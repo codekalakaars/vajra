@@ -1,4 +1,5 @@
 import { chmodSync, mkdtempSync, rmSync, statSync, unlinkSync } from 'node:fs'
+import { removeTree } from '../session/remove-tree.js'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -212,7 +213,9 @@ export async function startNetworkSession(options: NetworkSessionOptions): Promi
     if (closed) return
     closed = true
     try { unlinkSync(socketPath) } catch { /* already gone */ }
-    rmSync(directory, { recursive: true, force: true })
+    // The inbound directory is writable by the confined program, which can chmod it to 0 (Landlock does not
+    // mediate chmod); removeTree gives the modes back so a hostile mode cannot crash the teardown.
+    if (!removeTree(directory)) write(`vajra: warning: could not remove the proxy runtime directory ${directory}\n`)
   }
 
   return {
@@ -225,7 +228,7 @@ export async function startNetworkSession(options: NetworkSessionOptions): Promi
       if (closed) return
       closed = true
       try { await proxy.close() } catch { /* teardown is best effort */ }
-      rmSync(directory, { recursive: true, force: true })
+      if (!removeTree(directory)) write(`vajra: warning: could not remove the proxy runtime directory ${directory}\n`)
     },
     closeSync,
   }

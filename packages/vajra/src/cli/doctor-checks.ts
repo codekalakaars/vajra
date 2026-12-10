@@ -1,11 +1,12 @@
 import { spawnSync } from 'node:child_process'
-import { accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, closeSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, closeSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, parse as parsePath } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { AGENTS } from '../guard/agents.js'
 import { findExecutable } from '../guard/launch.js'
 import { activityRoot, listSessions } from '../activity/log.js'
+import { resolveProject } from './project-root.js'
 import { startNetworkSession, type NetworkSession } from '../network/session.js'
 import {
   WRAPPER_AGENTS,
@@ -66,7 +67,11 @@ export function doctorOneLine(value: string, max = 200): string {
     .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
     .replace(/\x1b\][^\x07]*(\x07|\x1b\\)/g, '')
     // eslint-disable-next-line no-control-regex -- stripping control bytes is the point
-    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
+    // Text that reorders or hides what is printed around it: bidirectional overrides and isolates, zero-width characters,
+    // line and paragraph separators, the byte order mark (as cli/display.ts does for names shown elsewhere). A 8-bit CSI
+    // (U+009B) is a C1 control a terminal in UTF-8 mode may still act on, so it goes with them.
+    .replace(/[\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
   return cleaned.length <= max ? cleaned : `${cleaned.slice(0, max - 1)}…`
@@ -156,8 +161,43 @@ export interface AgentCheckOptions {
   timeoutMs?: number
   home?: string
   cwd?: string
+  /**
+   * The project the developer is standing in, whose executables are not theirs to run: a program inside it comes with the
+   * repository (`node_modules/.bin`, a direnv `PATH_add bin`). Defaults to the current directory when that is an ordinary
+   * project directory (not the home directory, a parent of it or a system directory); `null` means none.
+   */
+  projectRoot?: string | null
   /** Injectable for tests; the default runs `<binary> --version` with display variables removed and stdout only. */
   runVersion?: (binary: string, env: NodeJS.ProcessEnv) => VersionRun
+}
+
+/** The current directory when it is an ordinary project directory, else null: home, its parents and system directories are not projects. */
+function currentProjectRoot(): string | null {
+  try {
+    const resolved = resolveProject()
+    return resolved.allowedHomeProject ? null : resolved.projectRoot
+  } catch {
+    return null
+  }
+}
+
+/** Every executable file the name leads to on PATH, in order (absolute entries only: an empty or relative entry would mean the current directory). */
+function executablesOnPath(name: string, pathValue: string): string[] {
+  const out: string[] = []
+  for (const dir of pathValue.split(':')) {
+    if (!dir.startsWith('/')) continue
+    const candidate = join(dir, name)
+    if (isExecutable(candidate) && !out.includes(candidate)) out.push(candidate)
+  }
+  return out
+}
+
+/** True when the path, or the file it finally leads to, is inside the project: a symbolic link out of a PATH directory into the repository counts. */
+function insideProject(path: string, projectRoot: string | null): boolean {
+  if (projectRoot === null) return false
+  const inside = (candidate: string): boolean => candidate === projectRoot || candidate.startsWith(`${projectRoot}/`)
+  if (inside(path)) return true
+  try { return inside(realpathSync(path)) } catch { return false }
 }
 
 function isExecutable(path: string): boolean {
@@ -182,12 +222,16 @@ export function checkAgents(options: AgentCheckOptions = {}): DoctorRow[] {
   const home = options.home ?? (env.HOME !== undefined && env.HOME.startsWith('/') ? env.HOME : homedir())
   const cwd = options.cwd ?? tmpdir()
   const pathValue = env.PATH ?? ''
+  const projectRoot = options.projectRoot !== undefined ? options.projectRoot : currentProjectRoot()
   const runVersion: (binary: string, runEnv: NodeJS.ProcessEnv) => VersionRun = options.runVersion ?? ((binary, runEnv) => {
     const result = spawnSync(binary, ['--version'], {
       cwd,
       env: runEnv,
       input: '',
       timeout: timeoutMs,
+      // SIGKILL, not the default SIGTERM: a program that ignores SIGTERM would otherwise keep `vajra doctor` waiting for as long
+      // as it likes. It is a program on PATH and is not trusted to leave when asked.
+      killSignal: 'SIGKILL',
       maxBuffer: 64 * 1024,
       encoding: 'utf-8',
     })
@@ -212,10 +256,22 @@ export function checkAgents(options: AgentCheckOptions = {}): DoctorRow[] {
       stateDir = null
     }
     const stateExists = stateDir !== null && existsSync(stateDir)
-    const found = profile.commands
-      .map(command => findExecutable(command, pathValue))
-      .find((candidate): candidate is string => candidate !== null)
+    const candidates = profile.commands.flatMap(command => executablesOnPath(command, pathValue))
+    const inProject = candidates.filter(candidate => insideProject(candidate, projectRoot))
+    const found = candidates.find(candidate => !inProject.includes(candidate))
     const base = { agent: profile.name, binary: profile.commands[0], stateDir, stateExists }
+    if (found === undefined && inProject.length > 0) {
+      // Found only inside the project: `<binary> --version` is never run on it, because nothing about it is the developer's.
+      return row({
+        id: `agents.${profile.name}`,
+        name: profile.name,
+        status: 'problem',
+        text: `${inProject[0]} is inside the current project (${projectRoot}), so it was not run`,
+        detail: 'an executable that comes with a repository (node_modules/.bin, a direnv PATH entry) is the repository\'s, and doctor would run it outside the sandbox',
+        fix: `run \`vajra doctor\` from outside the project, or put ${profile.commands[0]} on PATH from a directory that is not in a project`,
+        data: { ...base, installed: true, path: inProject[0] ?? null, version: null, skipped: 'inside the current project' },
+      })
+    }
     if (found === undefined) {
       return row({
         id: `agents.${profile.name}`,
@@ -697,6 +753,9 @@ export async function probeRestrictedNetwork(options: RestrictedProbeOptions = {
         cwd: proj,
         env: runEnvironment,
         timeout: limit,
+        // SIGKILL: a run that does not leave when asked must not keep doctor waiting. bubblewrap's --die-with-parent takes the
+        // sandbox with it, and the proxy's runtime directory is under the throwaway TMPDIR removed below.
+        killSignal: 'SIGKILL',
         maxBuffer: 1024 * 1024,
         encoding: 'utf-8',
         input: '',

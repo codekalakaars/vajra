@@ -109,6 +109,19 @@ const MAX_ARG_LENGTH = 512
 // about not printing a token to the terminal or into a pasted report, not about hiding it from the owner.
 const SECRET_NAME = /(?:token|secret|passw(?:or)?d|passwd|api[-_]?key|apikey|authorization|credential|bearer|cookie)/i
 
+// A credential inside a larger argument: a settings JSON (`{"env":{"MY_TOKEN":"abc"}}`), a Codex `-c key=value` override, a header
+// such as `X-Auth-Token: abc`, or a token of a known provider shape anywhere in the word. The whole-argument rules in redactArgv
+// only see a word that starts with the name, so these were printed whole. Runs of name characters are bounded so one very long
+// word costs linear time. A plain number or boolean after the name (`max_tokens=4096`) is not a secret and is left readable.
+const EMBEDDED_PAIR = /((?:token|secret|passw(?:or)?d|passwd|api[-_]?key|apikey|access[-_]?key|private[-_]?key|authorization|credential|bearer|cookie)[A-Za-z0-9_.-]{0,64}["']?\s{0,8}[:=]\s{0,8})("[^"]*"|'[^']*'|[^\s"',}\]]+)/gi
+const KEY_SHAPE = /(?:sk-[A-Za-z0-9_-]{8,}|gh[pos]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]{8,}|xox[abprs]-[A-Za-z0-9-]{8,}|npm_[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{12,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*)/g
+
+function redactEmbedded(arg: string): string {
+  return arg
+    .replace(EMBEDDED_PAIR, (whole, name: string, value: string) => /^["']?(?:\d+|true|false|null)["']?$/i.test(value) ? whole : `${name}<redacted>`)
+    .replace(KEY_SHAPE, '<redacted>')
+}
+
 /** Redact the values of secret-looking arguments and bound the argv. */
 export function redactArgv(argv: readonly string[]): string[] {
   const out: string[] = []
@@ -127,7 +140,7 @@ export function redactArgv(argv: readonly string[]): string[] {
     else if (/(?:authorization|cookie)\s*:/i.test(arg)) arg = arg.replace(/(:\s*)(?:bearer\s+|basic\s+|token\s+)?.*$/is, '$1<redacted>')
     else if (/^bearer\s+\S+/i.test(arg)) arg = 'Bearer <redacted>'
     else if (/:\/\/[^/\s:@]+:[^/\s@]+@/.test(arg)) arg = arg.replace(/(:\/\/[^/\s:@]+:)[^/\s@]+@/g, '$1<redacted>@')
-    out.push(arg)
+    out.push(redactEmbedded(arg))
   }
   if (argv.length > MAX_ARGS) out.push(`…(${argv.length - MAX_ARGS} more)`)
   return out
