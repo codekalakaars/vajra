@@ -165,12 +165,18 @@ test('toolchain homes keep every pre-table name and add the new ecosystems\' hom
   for (const name of ['.pyenv', '.nvm', '.rbenv', '.nodenv', '.goenv', '.asdf', '.volta', '.fnm', '.rustup', '.sdkman']) {
     assert.ok(TOOLCHAIN_HOME_NAMES.includes(name), `${name} was granted before the table and must stay`)
   }
-  for (const name of ['.dotnet', '.rvm', '.deno']) {
+  for (const name of ['.dotnet', '.rvm', '.deno', '.ghcup']) {
     assert.ok(TOOLCHAIN_HOME_NAMES.includes(name), `${name} should be granted for its ecosystem`)
   }
   assert.ok(!TOOLCHAIN_HOME_NAMES.includes('.m2'), '~/.m2 must never be granted: it can hold credentials and settings')
   assert.ok(!TOOLCHAIN_HOME_NAMES.includes('.gradle'), '~/.gradle must never be granted: the per-project GRADLE_USER_HOME replaces it')
   assert.ok(!TOOLCHAIN_HOME_NAMES.includes('.nuget'), '~/.nuget must never be granted: NUGET_* under the project cache replaces it')
+  assert.ok(!TOOLCHAIN_HOME_NAMES.includes('.pub-cache'), '~/.pub-cache must never be granted: it is the cache PUB_CACHE replaces, not a toolchain home')
+  assert.ok(!TOOLCHAIN_HOME_NAMES.includes('.mix'), '~/.mix must never be granted: MIX_HOME under the project cache replaces it')
+  assert.ok(!TOOLCHAIN_HOME_NAMES.includes('.hex'), '~/.hex must never be granted: its config can hold a Hex API key and HEX_HOME replaces it')
+  assert.ok(!TOOLCHAIN_HOME_NAMES.includes('.cabal'), '~/.cabal must never be granted: CABAL_DIR under the project cache replaces it')
+  assert.ok(!TOOLCHAIN_HOME_NAMES.includes('.stack'), '~/.stack must never be granted: STACK_ROOT under the project cache replaces it')
+  assert.ok(!TOOLCHAIN_HOME_NAMES.includes('.swiftpm'), '~/.swiftpm must never be granted: it can hold SwiftPM security/registry configuration')
 })
 
 test('detectEcosystems matches root files and simple globs, and nothing for a missing directory', (t) => {
@@ -185,6 +191,11 @@ test('detectEcosystems matches root files and simple globs, and nothing for a mi
   write('Gemfile')
   write('build.gradle.kts')
   write('package.json')
+  write('pubspec.yaml')
+  write('mix.exs')
+  write('probe.cabal')
+  write('Package.swift')
+  write('build.zig')
   const detected = detectEcosystems(root)
   const byId = Object.fromEntries(detected.map(entry => [entry.id, entry]))
   assert.ok(byId.maven, 'pom.xml must detect Maven')
@@ -195,9 +206,27 @@ test('detectEcosystems matches root files and simple globs, and nothing for a mi
   assert.ok(byId.ruby, 'Gemfile must detect Ruby')
   assert.ok(byId.gradle, 'build.gradle.kts must detect Gradle')
   assert.ok(byId.node, 'package.json must detect Node')
+  assert.ok(byId.dart, 'pubspec.yaml must detect Dart/Flutter')
+  assert.ok(byId.elixir, 'mix.exs must detect Elixir')
+  assert.ok(byId.haskell, '*.cabal glob must detect Haskell')
+  assert.ok(byId.swift, 'Package.swift must detect SwiftPM')
+  assert.ok(byId.zig, 'build.zig must detect Zig')
   assert.ok(byId.maven.outputs.includes('target/'))
   assert.ok(byId.dotnet.outputs.includes('bin/') && byId.dotnet.outputs.includes('obj/'))
   assert.ok(byId.php.outputs.includes('vendor/'))
+  assert.ok(byId.dart.outputs.includes('build/') && byId.dart.outputs.includes('.dart_tool/'))
+  assert.ok(byId.elixir.outputs.includes('_build/') && byId.elixir.outputs.includes('deps/'))
+  assert.ok(byId.haskell.outputs.includes('dist-newstyle/') && byId.haskell.outputs.includes('.stack-work/'))
+  assert.ok(byId.swift.outputs.includes('.build/'))
+  assert.ok(byId.zig.outputs.includes('zig-out/') && byId.zig.outputs.includes('.zig-cache/'))
+  assert.ok(byId.dart.registries.some(registry => registry.host === 'pub.dev:443'))
+  assert.ok(byId.elixir.registries.some(registry => registry.host === 'repo.hex.pm:443'))
+  assert.ok(byId.haskell.registries.some(registry => registry.host === 'hackage.haskell.org:443'))
+  assert.equal(byId.dart.preset, 'pub')
+  assert.equal(byId.elixir.preset, 'hex')
+  assert.equal(byId.haskell.preset, 'hackage')
+  assert.equal(byId.swift.preset, undefined, 'SwiftPM has no central registry preset')
+  assert.equal(byId.zig.preset, undefined, 'Zig has no central registry preset')
   assert.ok(byId.maven.registries.some(registry => registry.host === 'repo.maven.apache.org:443'))
   assert.equal(byId.maven.preset, 'maven')
   assert.deepEqual(detectEcosystems(join(root, 'does-not-exist')), [])
@@ -307,6 +336,74 @@ test('maven can read a pom with the cache-backed local repository', { skip: skip
   const result = runInView(project, 'mvn -v | head -1 && printf %s "$MAVEN_OPTS"', bwrap, { home })
   assert.equal(result.status, 0, result.stderr || result.stdout)
   assert.match(result.stdout, new RegExp(`maven.repo.local=${join(projectCacheDir(project, home), 'm2', 'repository').replaceAll('/', '/')}`))
+})
+
+// ---- Dart/Elixir/Haskell/Zig cache environments (offline) -------------------
+// These print the environment the confined shell sets; the tool itself is
+// only asked for its version, so the probe needs no network and proves the
+// cache variables reach the shell (the tool-specific redirect above the
+// shell is the documented variable in ecosystems/index.ts). The generic
+// first test needs no tool at all, so the new variables are covered even
+// on a machine with none of these toolchains installed.
+
+test('dart/elixir/haskell/zig cache variables are set under the project cache in the confined shell', { skip: skipView }, t => {
+  const { home, project } = fixture(t)
+  writeFileSync(join(project, 'pubspec.yaml'), 'name: probe\n')
+  const result = runInView(project, 'printf "%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n" "$PUB_CACHE" "$MIX_HOME" "$HEX_HOME" "$CABAL_DIR" "$STACK_ROOT" "$ZIG_GLOBAL_CACHE_DIR"; printf "%s\\n" "$ZIG_LOCAL_CACHE_DIR"', bwrap, { home })
+  assert.equal(result.status, 0, result.stderr || result.stdout)
+  const cache = projectCacheDir(project, home)
+  const lines = result.stdout.trim().split('\n')
+  assert.deepEqual(lines, [
+    join(cache, 'pub-cache'),
+    join(cache, 'mix'),
+    join(cache, 'hex'),
+    join(cache, 'cabal'),
+    join(cache, 'stack'),
+    join(cache, 'zig-global'),
+    join(cache, 'zig-local'),
+  ])
+})
+
+const dart = toolPath('dart')
+const mix = toolPath('mix')
+const cabalTool = toolPath('cabal')
+const zigTool = toolPath('zig')
+
+test('dart reports PUB_CACHE under the project cache', { skip: skipView || (dart ? false : 'dart is not installed') }, t => {
+  const { home, project } = fixture(t)
+  writeFileSync(join(project, 'pubspec.yaml'), 'name: probe\n')
+  const result = runInView(project, 'dart --version >/dev/null && printf %s "$PUB_CACHE"', bwrap, { home })
+  assert.equal(result.status, 0, result.stderr || result.stdout)
+  assert.equal(result.stdout.trim(), join(projectCacheDir(project, home), 'pub-cache'))
+})
+
+test('mix reports MIX_HOME/HEX_HOME under the project cache', { skip: skipView || (mix ? false : 'mix is not installed') }, t => {
+  const { home, project } = fixture(t)
+  writeFileSync(join(project, 'mix.exs'), 'defmodule Probe.MixProject do\n  use Mix.Project\n  def project, do: [app: :probe, version: "0.1.0"]\nend\n')
+  const result = runInView(project, 'mix --version >/dev/null && printf "%s\\n%s" "$MIX_HOME" "$HEX_HOME"', bwrap, { home })
+  assert.equal(result.status, 0, result.stderr || result.stdout)
+  const cache = projectCacheDir(project, home)
+  assert.deepEqual(result.stdout.trim().split('\n'), [join(cache, 'mix'), join(cache, 'hex')])
+})
+
+test('cabal reports CABAL_DIR under the project cache', { skip: skipView || (cabalTool ? false : 'cabal is not installed') }, t => {
+  const { home, project } = fixture(t)
+  writeFileSync(join(project, 'probe.cabal'), 'cabal-version: 2.4\nname: probe\nversion: 0.1.0\nbuild-type: Simple\nlibrary\n  build-depends: base\n  hs-source-dirs: .\n')
+  const result = runInView(project, 'cabal --version >/dev/null && printf "%s\\n%s" "$CABAL_DIR" "$STACK_ROOT"', bwrap, { home })
+  assert.equal(result.status, 0, result.stderr || result.stdout)
+  const cache = projectCacheDir(project, home)
+  assert.deepEqual(result.stdout.trim().split('\n'), [join(cache, 'cabal'), join(cache, 'stack')])
+})
+
+test('zig env reports its caches under the project cache', { skip: skipView || (zigTool ? false : 'zig is not installed') }, t => {
+  const { home, project } = fixture(t)
+  writeFileSync(join(project, 'build.zig'), 'const std = @import("std");\npub fn build(b: *std.Build) void {}\n')
+  const result = runInView(project, 'zig env', bwrap, { home })
+  assert.equal(result.status, 0, result.stderr || result.stdout)
+  const env = JSON.parse(result.stdout)
+  const cache = projectCacheDir(project, home)
+  assert.equal(env.global_cache_dir, join(cache, 'zig-global'))
+  assert.equal(env.local_cache_dir, join(cache, 'zig-local'))
 })
 
 // ---- C/C++ build (real make + cmake, offline) -------------------------------

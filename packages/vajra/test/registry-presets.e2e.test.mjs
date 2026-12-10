@@ -295,6 +295,51 @@ const CASE_BUILDERS = {
     verify: () => true, // deno-ok on stdout is the evidence
     checkOutput: stdout => stdout.includes('deno-ok'),
   }),
+  // SwiftPM and Zig deliberately have no builder here: neither ecosystem
+  // declares a preset (their dependencies live on whatever hosts the
+  // project names), so there is no preset host set for this harness to
+  // prove sufficient. The loop below only requires a builder per preset.
+  pub: () => ({
+    toolLabel: 'dart',
+    tool: () => toolPath('dart'),
+    setup(project) {
+      // characters is a tiny, dependency-free Dart SDK package; the exact
+      // constraint pins the one version this case needs from pub.dev (and
+      // storage.googleapis.com if pub.dev redirects the archive there).
+      write(project, 'pubspec.yaml', "name: probe\nenvironment:\n  sdk: '>=3.0.0 <4.0.0'\ndependencies:\n  characters: '>=1.4.0 <1.4.1'\n")
+    },
+    writableDirs: ['.dart_tool'],
+    command: 'dart pub get',
+    verify: project => existsSync(join(project, '.dart_tool', 'package_config.json')),
+  }),
+  hex: () => ({
+    toolLabel: 'mix',
+    tool: () => toolPath('mix'),
+    setup(project) {
+      // jason is pure Elixir with no dependencies, so this case needs no
+      // rebar/C compiler inside the shell. `mix local.hex --force` runs
+      // first because the per-project MIX_HOME starts empty: fetching the
+      // Hex archive from repo.hex.pm is part of what the preset must allow.
+      write(project, 'mix.exs', 'defmodule Probe.MixProject do\n  use Mix.Project\n  def project, do: [app: :probe, version: "0.1.0", elixir: "~> 1.14", deps: deps()]\n  def application, do: [extra_applications: [:logger]]\n  defp deps, do: [{:jason, "1.4.4"}]\nend\n')
+    },
+    writableDirs: ['deps', '_build'],
+    command: 'mix local.hex --force && mix deps.get',
+    verify: project => existsSync(join(project, 'deps', 'jason', 'mix.exs')),
+  }),
+  hackage: () => ({
+    toolLabel: 'cabal',
+    tool: () => toolPath('cabal'),
+    setup(project) {
+      // split is pure Haskell depending only on base; cabal.project pins
+      // the exact version so the fetch is reproducible. `cabal build`
+      // needs a GHC on PATH (a ghcup install provides both).
+      write(project, 'probe.cabal', 'cabal-version: 2.4\nname: probe\nversion: 0.1.0\nbuild-type: Simple\nlibrary\n  exposed-modules: Probe\n  build-depends: base, split == 0.2.4\n  hs-source-dirs: .\n')
+      write(project, 'Probe.hs', 'module Probe where\nimport Data.List.Split (splitOn)\nparts :: [String]\nparts = splitOn "," "a,b"\n')
+    },
+    writableDirs: ['dist-newstyle'],
+    command: 'cabal build',
+    verify: project => existsSync(join(project, 'dist-newstyle')),
+  }),
 }
 
 // One case per ecosystem row that carries a preset, in table order.
