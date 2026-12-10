@@ -2,7 +2,7 @@
 
 A CLI that confines a shell, so an AI coding agent running inside it cannot go haywire: read your keys, write outside the project, or delete what it was never meant to touch.
 
-Working today: `vajra`, which opens a shell confined to the current project, and `vajra doctor`, which says whether this machine can enforce it. Everything else in the repository is either a building block or a leftover, listed below.
+Working today: `vajra`, which opens a shell confined to the current project; `vajra doctor`, which says whether this machine can enforce it; and `vajra init`, which proposes a project policy. Everything else in the repository is either a building block or a leftover, listed below.
 
 ## Getting started
 
