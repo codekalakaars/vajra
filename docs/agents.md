@@ -10,7 +10,7 @@ The profiles are in [`packages/vajra/src/guard/agents.ts`](../packages/vajra/src
 
 `vajra run --agent <name> -- ...` and `vajra run -- <name> ...` do the same. See [cli.md](cli.md) for how a command is matched to a profile.
 
-The plain `vajra` shell is different. It is opened before the agent is chosen, and a process cannot be given more rights later, so the shell grants every agent profile at once. Inside that shell, one agent can read another agent's login. The shell prints that warning and points at the direct form. A command started with `vajra run` that is itself a shell (`sh`, `bash`, `zsh`, `dash`, `fish`, `ksh`) has the same property, because an agent may be started from it.
+The plain `vajra` shell is different. It is opened before the agent is chosen, and a process cannot be given more rights later, so the shell grants every agent profile at once. Inside that shell, one agent can read another agent's login. The shell prints that warning and points at the direct form. A command started with `vajra run` gets no agent state unless its own basename is one of the four agents; a shell command is a plain command there. Use `vajra run --agent all -- ...` when a directly started command really needs every agent's existing state: it grants them, prints the same warning, and creates nothing.
 
 ## What each profile grants
 
@@ -21,7 +21,7 @@ The plain `vajra` shell is different. It is opened before the agent is chosen, a
 | `codex` | `~/.codex` | its install directory | `CODEX_HOME` |
 | `pi` | `~/.pi/agent` | its install directory | `PI_CODING_AGENT_DIR`, `PI_CODING_AGENT_SESSION_DIR` |
 
-Only paths that exist are granted; a missing directory is skipped. Set an override to an absolute path. The XDG, `CODEX_HOME` and pi profiles fall back to the default when the value is relative; `CLAUDE_CONFIG_DIR` is used as written.
+Only paths that exist are granted; a missing directory is skipped. Set an override to an absolute path. A relative value is ignored for every override, so the default is used, and Vajra prints one line saying which variable it ignored and what it used instead (`vajra: ignoring relative CLAUDE_CONFIG_DIR; using ~/.claude`).
 
 The OpenCode config directory is read-only, so the agent cannot edit its own settings or add plugins. A Claude install directory is read-only, so it cannot rewrite itself. Codex applies a sandbox of its own, which stacks inside this one.
 
@@ -29,7 +29,7 @@ The profile notes in the source record one operational detail: Claude would put 
 
 ## First run on a fresh home
 
-A direct run creates the missing state directories for the profiles it resolved: one for a named agent, all four for a direct shell command. The rules are:
+A direct run creates the missing state directories only when it resolves exactly one agent: `vajra <agent>`, `--agent <name>`, or a command whose basename is one of the four. `--agent all`, `--agent none`, a shell command and any other command create nothing. The rules are:
 
 - create only directories below the real `HOME`;
 - mode 0700;

@@ -30,12 +30,10 @@ then loaded with `sudo apparmor_parser -r /etc/apparmor.d/vajra-bwrap`. Setting 
 From a checkout of this repository:
 
 ```bash
-bash scripts/install-global.sh
+pnpm install:global
 ```
 
-That builds the native addon and every package, then installs a launcher at `~/.local/bin/vajra` that runs this checkout. It needs Node 22+, pnpm and a Rust toolchain. It does not need root, and it will not replace a `vajra` it did not create. `pnpm build:all` updates the installed command. Use `bash scripts/install-global.sh --prefix <dir>` to install elsewhere, and `bash scripts/install-global.sh --uninstall` to remove it.
-
-The script is also wired as `pnpm install:global` and `pnpm uninstall:global`, but this checkout stores it without the executable bit, so those aliases currently fail with `Permission denied`. Run it with `bash`, or set the bit once with `chmod +x scripts/install-global.sh`.
+That builds the native addon and every package, then installs a launcher at `~/.local/bin/vajra` that runs this checkout. It needs Node 22+, pnpm and a Rust toolchain. It does not need root, and it will not replace a `vajra` it did not create. `pnpm build:all` updates the installed command. The script is run through bash, so the executable bit is not needed; `bash scripts/install-global.sh` works the same way. Use `pnpm install:global --prefix <dir>` to install elsewhere, and `pnpm uninstall:global` to remove it.
 
 ## Quick start
 
@@ -57,6 +55,21 @@ vajra run -- make test      # one command, confined
 `vajra claude`, `vajra opencode`, `vajra codex` and `vajra pi` are shorthand for `vajra run --agent <name> -- <name> ...`. Vajra's own flags go before the agent name (`vajra --no-browser claude`); everything after the name belongs to the agent and passes through unchanged.
 
 The full command reference, including `vajra run`, exit codes and restart behaviour, is in [docs/cli.md](docs/cli.md).
+
+`vajra run` infers an agent only from a known agent's basename (`claude`, `opencode`, `codex`, `pi`); a shell or any other command gets no agent state. `vajra run --agent all -- ...` grants every agent's existing state to a directly started command, prints the cross-agent warning, and creates nothing.
+
+## Exit codes
+
+A command started by `vajra run` or `vajra <agent>` keeps its own exit code. Vajra's own codes are:
+
+| Exit code | Meaning |
+|-----------|---------|
+| 0 | success, or help and version were printed |
+| 125 | a usage error or setup refusal: unknown option or command, missing command, unknown `--agent`, unenforceable policy, no such project |
+| 126 | a directly started command was found but could not be executed |
+| 127 | a directly started command was not found |
+
+The same 125 applies to `vajra --bogus`, `vajra nonsense`, `vajra run` without a command, and `vajra run --bogus -- ...`; nothing starts in those cases. `vajra doctor` exits 1 when the machine cannot run Vajra, and `vajra init` exits 1 when it does not write a policy, because those are outcomes rather than usage errors.
 
 ## How the policy works
 
@@ -165,7 +178,7 @@ A cache is deliberately not shared between projects. A tool that ignores its var
 
 ## Known gaps
 
-- **The plain `vajra` shell grants every supported agent's existing state at once**, so one agent can read another agent's login. A `vajra run` command that is itself a shell has the same property. Use `vajra claude`, `vajra opencode`, `vajra codex` or `vajra pi`, or `--agent none`, when the command will not start another agent.
+- **The plain `vajra` shell grants every supported agent's existing state at once**, so one agent can read another agent's login. `vajra run --agent all -- ...` does the same for a directly started command. Use `vajra claude`, `vajra opencode`, `vajra codex` or `vajra pi`, or `--agent none` when the command will not start another agent. A `vajra run` command that is not itself one of those agents gets no agent state.
 - **The environment is passed through unchanged**, including any tokens exported in your shell. There is no filtering option yet.
 - **Open mode is the default and shares the host network.** A confined agent can send the project, or anything it can read, to any reachable host. Restricted mode closes the direct route, but every allowed TLS host remains an outbound data channel, and the proxy cannot judge whether a request is appropriate.
 - **Open mode does not isolate abstract Unix sockets.** A host service listening on one can be reachable. Restricted mode isolates them, but a pathname socket inside a granted directory (the project, `TMPDIR`, or agent state) remains reachable in either mode. Keep sockets with authority over the host out of granted directories.

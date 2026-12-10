@@ -16,6 +16,7 @@ The build needs no `sudo` and no `setcap`. Running the shell may need one `sudo`
 pnpm install
 pnpm build:all          # the Rust addon and every TypeScript package
 pnpm test:all           # every package
+pnpm install:global     # optional: install a vajra launcher for this checkout (no root)
 
 pnpm test:rust          # cargo test for the addon
 pnpm lint               # cargo clippy, warnings are errors

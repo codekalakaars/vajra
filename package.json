@@ -22,8 +22,8 @@
     "dev:all": "pnpm -r --parallel dev",
     "build:all": "turbo run build",
     "test:all": "turbo run test",
-    "install:global": "scripts/install-global.sh",
-    "uninstall:global": "scripts/install-global.sh --uninstall"
+    "install:global": "bash scripts/install-global.sh",
+    "uninstall:global": "bash scripts/install-global.sh --uninstall"
   },
   "devDependencies": {
     "@codekalakaars/vajra-native": "workspace:*",

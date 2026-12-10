@@ -23,30 +23,43 @@ This page lists the commands, options and exit codes of the `vajra` CLI. The pol
 Agent state selection:
 
 - `--agent <name>` grants only that agent's state.
+- `--agent all` grants every agent's existing state. It prints the same cross-agent warning as the plain `vajra` shell and creates nothing.
 - `--agent none` grants no agent state.
 - Without `--agent`, a command whose basename is `claude`, `opencode`, `codex` or `pi` gets that agent's profile.
-- A command whose basename is a shell (`sh`, `bash`, `zsh`, `dash`, `fish`, `ksh`) gets every agent's profile, because an agent may be started from it. Use `--agent none` when the command will not start an agent.
-- Any other command gets no agent state.
+- A command whose basename is a shell (`sh`, `bash`, `zsh`, `dash`, `fish`, `ksh`), or any other command, gets no agent state.
 
-The first three cases are what makes the direct form narrower than the plain shell. The shell case is deliberately like the plain shell, and the other agents' state is then present if it exists. The paths each profile grants are in [agents.md](agents.md).
+The plain `vajra` shell is the exception: it is opened before an agent is chosen, so it grants every agent's existing state at once and prints the warning that one agent can read another's login. It creates nothing. The paths each profile grants are in [agents.md](agents.md).
 
-A direct run also creates the missing state directories for the profiles it resolved: one agent for `vajra <agent>` or `--agent <name>`, all four for a shell command, none for `--agent none` or an unrecognised command. It uses mode 0700, below the real home. It never creates a file such as `~/.claude.json`, refuses a symbolic link or a path outside home, and prints one line naming what it made. The plain shell does not do this, because it does not know which agent will start.
+A direct run creates the missing state directories only when it resolves exactly one agent: `vajra <agent>`, `--agent <name>`, or a command recognised by its basename. `--agent all`, `--agent none`, a shell command and any other command create nothing. It uses mode 0700, below the real home. It never creates a file such as `~/.claude.json`, refuses a symbolic link or a path outside home, and prints one line naming what it made. The plain shell does not do this, because it does not know which agent will start.
+
+An override that is set to a relative path is ignored: the default directory is used, and Vajra prints one line naming the variable and the default (`vajra: ignoring relative CLAUDE_CONFIG_DIR; using ~/.claude`). An override must be an absolute path.
 
 ## `vajra run`
 
 ```
-vajra run [--no-browser] [--agent <name|none>] -- <command> [args...]
+vajra run [--no-browser] [--agent <name|all|none>] -- <command> [args...]
 ```
 
 The command inherits stdin, stdout and stderr, so pipes and a non-interactive run work, and an interactive agent keeps the terminal when there is one. Vajra writes its own messages to stderr only; stdout carries the command's output. The exit code is the command's own, except:
 
 | Exit code | Meaning |
 |-----------|---------|
-| 125 | Vajra refused to start: an unknown `--agent`, no such project, a policy it cannot enforce, or another setup refusal |
+| 125 | Vajra refused to start or did not understand the command line: an unknown option before `--`, a missing command, an unknown `--agent`, no such project, a policy it cannot enforce, or another setup refusal |
 | 126 | the command was found but could not be executed |
 | 127 | the command was not found |
 
-A missing command and an unknown top-level option are Commander usage errors and exit 1. An unknown option written after `run` is treated as the command name, so it exits 127 unless a program with that name exists.
+An option before `--` must be one Vajra knows. An unknown one is a usage error: Vajra prints `vajra: unknown option '--bogus'` and the usage line to stderr, exits 125, and starts nothing. `vajra run` with no command, and `vajra run --` with nothing after it, are the same kind of usage error. An option after `--` belongs to the command and is passed through, even if it starts with `-`. `vajra <agent> [agent args]` also passes unknown flags through: Vajra's own flags must come before the agent name.
+
+The top-level `vajra` command uses the same code: an unknown option (`vajra --bogus`) or an unknown word (`vajra nonsense`) is a usage error and exits 125. These are the vajra command's own codes:
+
+| Exit code | Meaning |
+|-----------|---------|
+| 0 | the command succeeded, or help and version were printed |
+| 125 | a usage error or a setup refusal (unknown option or command, missing command, unenforceable policy) |
+| 126 | a directly started command was found but could not be executed |
+| 127 | a directly started command was not found |
+
+`vajra doctor` still exits 1 when the machine cannot run Vajra, and `vajra init` exits 1 when it does not write a policy; those are outcomes of the command, not usage errors.
 
 ## `vajra init`
 
