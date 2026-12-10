@@ -310,6 +310,11 @@ test('bun pm cache names the project cache', { skip: skipView || (bun ? false : 
  * A wheel of a tiny package, made here so the test needs no index and no network. pip's HTTP cache is
  * only written for an HTTPS index, so the test serves this wheel from a localhost HTTPS server with a
  * self-signed certificate; that is still offline, and it is the only way pip writes under its cache.
+ *
+ * The folder inside the cache differs by version: pip before 23.3 writes under `http/`, and pip 23.3
+ * and later write under `http-v2/`. Both honour `PIP_CACHE_DIR` (verified with pip 22.0.2, which writes
+ * under `http/`, and with current pip, which writes under `http-v2/`), so only the subfolder name is
+ * version-dependent, not whether the cache is used.
  */
 function writeWheel(dir) {
   const script = `
@@ -392,15 +397,47 @@ test('pip install writes its HTTP cache under the project cache and not under ho
   t.after(server.close)
   const port = await server.port
 
+  const cache = join(projectCacheDir(project, home), 'pip')
+
+  // The version-independent claim is that pip honours PIP_CACHE_DIR. These two checks prove that inside
+  // the shell without depending on where any pip version keeps its files.
+  const envResult = runInView(project, 'printf %s "$PIP_CACHE_DIR"', bwrap, { home })
+  assert.equal(envResult.status, 0, envResult.stderr)
+  assert.equal(envResult.stdout.trim(), cache, 'PIP_CACHE_DIR inside the shell should name the project pip cache')
+
+  const reportedResult = runInView(project, `${quote(python)} -m pip cache dir`, bwrap, { home })
+  assert.equal(reportedResult.status, 0, reportedResult.stderr || reportedResult.stdout)
+  const reported = reportedResult.stdout.trim()
+  assert.ok(reported === cache || reported.startsWith(`${cache}/`), `pip cache dir reported ${reported}, which should be under ${cache}`)
+
   const result = runInView(project, `${quote(python)} -m pip install --target src/libs --index-url https://127.0.0.1:${port}/simple --trusted-host 127.0.0.1 --no-deps --disable-pip-version-check localpkg`, bwrap, { home })
   assert.equal(result.status, 0, result.stderr)
   assert.ok(existsSync(join(project, 'src', 'libs', 'localpkg', '__init__.py')))
 
   assert.equal(existsSync(join(home, '.cache', 'pip')), false, 'pip must not write its default cache into home')
   assert.equal(existsSync(join(home, '.pip')), false)
-  const cache = join(projectCacheDir(project, home), 'pip')
-  assert.ok(existsSync(join(cache, 'http-v2')), `pip should cache under ${cache}`)
+
+  // pip 22.0.2 was verified to write its HTTP cache too, only under `http/` instead of `http-v2/`, so
+  // files being written is asserted for every version and only the subfolder name follows the version.
+  const versionResult = spawnSync(python, ['-m', 'pip', '--version'], { encoding: 'utf-8' })
+  const versionMatch = /pip (\d+)\.(\d+)(?:\.(\d+))?/.exec(versionResult.stdout ?? '')
+  const pipVersion = versionMatch ? [Number(versionMatch[1]), Number(versionMatch[2]), Number(versionMatch[3] ?? 0)] : null
+  const atLeastHttpV2 = pipVersion !== null && (pipVersion[0] > 23 || (pipVersion[0] === 23 && pipVersion[1] >= 3))
+  if (pipVersion === null) {
+    t.diagnostic(`could not parse the pip version from "${(versionResult.stdout ?? '').trim()}"; asserting the HTTP cache is under either http/ or http-v2/`)
+  } else if (atLeastHttpV2) {
+    t.diagnostic(`pip ${pipVersion.join('.')} writes its HTTP cache under http-v2/`)
+  } else {
+    t.diagnostic(`pip ${pipVersion.join('.')} predates http-v2 (introduced in pip 23.3) and writes its HTTP cache under http/ instead; the http-v2 assertion is replaced by the http assertion`)
+  }
   assert.ok(countFiles(cache) > 0, 'the project pip cache should contain the downloaded index and wheel')
+  if (pipVersion === null) {
+    assert.ok(existsSync(join(cache, 'http-v2')) || existsSync(join(cache, 'http')), `pip should cache under ${cache}`)
+  } else if (atLeastHttpV2) {
+    assert.ok(existsSync(join(cache, 'http-v2')), `pip ${pipVersion.join('.')} should cache under ${join(cache, 'http-v2')}`)
+  } else {
+    assert.ok(existsSync(join(cache, 'http')), `pip ${pipVersion.join('.')} should cache under ${join(cache, 'http')}`)
+  }
 })
 
 // ---- go ------------------------------------------------------------------------------------------
