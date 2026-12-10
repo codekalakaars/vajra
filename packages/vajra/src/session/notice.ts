@@ -27,6 +27,12 @@ export interface NoticeInput {
   hidden: readonly string[]
   gitCommit?: boolean
   nestedGitScan?: boolean
+  /**
+   * The network the shell was started with. `restricted` is described plainly, because
+   * an agent that reads a failed connection as an outage goes looking for another route.
+   * Open mode (or no key) adds nothing: the notice must not claim a restriction that is not there.
+   */
+  network?: { mode: 'open' | 'restricted'; allow: readonly string[] }
 }
 
 /** A path as a quoted word, so a name with a newline or an instruction in it cannot pass for part of the notice. */
@@ -38,6 +44,26 @@ function word(path: string): string {
 function list(paths: readonly string[]): string {
   const shown = paths.slice(0, LIST_LIMIT).map(word).join(', ')
   return paths.length > LIST_LIMIT ? `${shown}, and ${paths.length - LIST_LIMIT} more` : shown
+}
+
+/**
+ * What a restricted network means, in the agent's own terms. Only the facts the shell
+ * enforces are claimed: the allowlist, that there is no other route, and that a failed
+ * connection is policy. The "stop and ask" line names the exact entry the page needs.
+ */
+function networkNotice(network: NoticeInput['network']): string[] {
+  if (network?.mode !== 'restricted') return []
+  return [
+    '',
+    'Network:',
+    network.allow.length === 0
+      ? '- The network is restricted. You can reach no hosts.'
+      : `- The network is restricted. You can reach only: ${list(network.allow)}.`,
+    '- There is no other route out. A connection to any other host fails because of this policy, not because of an outage.',
+    '- Do not try to get around it: no tunnelling, no other proxy, and no alternative DNS or network settings.',
+    '- A tool that ignores the proxy environment variables has no route and fails closed. `HTTPS_PROXY` is already set for the tools that read it.',
+    '- If you need another host, stop. Say the exact host:443 you needed and what you wanted it for, and ask the user to allow it on the Vajra control page. They can apply it, and this session will be resumed with your conversation.',
+  ]
 }
 
 export function buildNotice(input: NoticeInput): string {
@@ -53,6 +79,7 @@ export function buildNotice(input: NoticeInput): string {
     ...(input.gitCommit ? ['- Git commit mode is opt-in. Git configuration changes and worktree or submodule setup commands are blocked by policy; ask the developer to run them outside this shell. Hidden Git state such as a new .git/commondir or exec commands in a rebase todo is detected after this shell ends, not prevented, so do not plant or leave either behind.'] : []),
     ...(input.nestedGitScan ? ['- Git metadata in repositories found in writable folders was protected at shell startup. Repositories created later need a shell restart to be protected.'] : []),
     '- Everything else is read-only.',
+    ...networkNotice(input.network),
     '',
     'If a command fails with "Read-only file system" or "Permission denied" on a path in the project, or a path you expected is missing, that is this policy working. It is not a broken disk, mount or permission. `mount` showing a read-only drive is part of the same policy.',
     '',

@@ -109,11 +109,19 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   if (resume) messages.push(`vajra: resuming ${resume[0]}\n`)
   // The restricted banner is printed by shell-inner after the relay is listening and the
   // guard has been applied, so a failed setup never looks like a restricted shell.
-  if (restricted) messages.push('vajra: Type exit to leave.\n')
+  if (restricted) messages.push('vajra: denied hosts can be allowed on the control page\n', 'vajra: Type exit to leave.\n')
   else messages.push('vajra: network: NOT restricted\n', 'vajra: Type exit to leave.\n')
 
   // The notice to the agent, and the launchers that hand it over. Made for each session, so it names the rules this shell has.
-  writeNotice(shims, { writable: view.writable, creatable: view.creatable, hidden: view.hidden, gitCommit: policy.git === 'commit', nestedGitScan: view.gitScanDirectories > 0 })
+  // Open mode passes no network block, so the notice keeps exactly its old text and claims no restriction.
+  writeNotice(shims, {
+    writable: view.writable,
+    creatable: view.creatable,
+    hidden: view.hidden,
+    gitCommit: policy.git === 'commit',
+    nestedGitScan: view.gitScanDirectories > 0,
+    ...(restricted ? { network: { mode: 'restricted' as const, allow: [...policy.network.effective] } } : {}),
+  })
 
   const readOnlyMounts = [
     { source: shims, dest: SHIM_DIR },

@@ -24,6 +24,34 @@ test('the notice tells the agent not to work around the policy, and what to do i
   assert.match(text, /resumed with your conversation/)
 })
 
+test('a restricted network notice states the exact list, that there is no other route, and how to ask for more', () => {
+  const text = buildNotice({ writable: ['src'], hidden: [], network: { mode: 'restricted', allow: ['api.example.com:443', 'registry.npmjs.org:443'] } })
+  assert.match(text, /The network is restricted\. You can reach only: "api\.example\.com:443", "registry\.npmjs\.org:443"\./)
+  assert.match(text, /There is no other route out\./)
+  assert.match(text, /not because of an outage/)
+  assert.match(text, /no tunnelling, no other proxy, and no alternative DNS/)
+  assert.match(text, /ignores the proxy environment variables has no route and fails closed/)
+  assert.match(text, /`HTTPS_PROXY` is already set/)
+  assert.match(text, /Say the exact host:443 you needed/)
+  assert.match(text, /allow it on the Vajra control page/)
+  assert.match(text, /resumed with your conversation/)
+})
+
+test('a restricted network with nothing allowed says so, and never claims a route', () => {
+  const text = buildNotice({ writable: [], hidden: [], network: { mode: 'restricted', allow: [] } })
+  assert.match(text, /The network is restricted\. You can reach no hosts\./)
+  assert.doesNotMatch(text, /You can reach only:/)
+})
+
+test('an open network notice does not claim a restriction', () => {
+  for (const network of [undefined, { mode: 'open', allow: [] }]) {
+    const text = buildNotice({ writable: ['src'], hidden: [], ...(network ? { network } : {}) })
+    assert.doesNotMatch(text, /network is restricted/i)
+    assert.doesNotMatch(text, /no other route out/i)
+    assert.doesNotMatch(text, /HTTPS_PROXY/)
+  }
+})
+
 test('commit mode notice sends Git configuration changes to the developer outside the shell', () => {
   const text = buildNotice({ writable: ['.git'], hidden: [], gitCommit: true, nestedGitScan: true })
   assert.match(text, /Git configuration changes .* blocked by policy; ask the developer to run them outside this shell/)
@@ -46,14 +74,14 @@ test('a path cannot pass for part of the notice: it is quoted, and a long list i
   assert.match(buildNotice({ writable: ['x'.repeat(500)], hidden: [] }), /x{117}\.\.\./)
 })
 
-function launchers(t, realProgram) {
+function launchers(t, realProgram, noticeInput = { writable: ['src'], hidden: [] }) {
   const root = mkdtempSync(join(tmpdir(), 'vajra-notice-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const shims = join(root, 'shims')
   const real = join(root, 'real')
   mkdirSync(shims)
   mkdirSync(real)
-  writeNotice(shims, { writable: ['src'], hidden: [] })
+  writeNotice(shims, noticeInput)
   if (realProgram) {
     // The "real" program prints what it was given, so the test sees exactly what the launcher passed on.
     writeFileSync(join(real, realProgram), '#!/bin/sh\nfor a in "$@"; do printf "ARG:%s\\n" "$a"; done\nprintf "CONFIG:%s\\n" "${OPENCODE_CONFIG_CONTENT:-}"\n')
@@ -61,6 +89,47 @@ function launchers(t, realProgram) {
   }
   const run = (name, args = [], env = {}) => spawnSync(join(shims, name), args, { encoding: 'utf-8', env: { PATH: `${shims}:${real}:/usr/bin:/bin`, ...env } })
   return { shims, real, run }
+}
+
+/** The notice an agent's launcher actually hands over, read back from what the fake agent received. */
+function deliveredNotice(t, agent, noticeInput) {
+  const { run } = launchers(t, agent, noticeInput)
+  if (agent === 'claude' || agent === 'pi') {
+    const out = run(agent).stdout
+    const at = out.indexOf('ARG:VAJRA SANDBOX NOTICE')
+    assert.ok(at >= 0, `${agent} received the notice`)
+    return out.slice(at + 'ARG:'.length)
+  }
+  if (agent === 'opencode') {
+    const config = JSON.parse(run(agent).stdout.match(/CONFIG:(.*)/)[1])
+    return readFileSync(config.instructions[0], 'utf-8')
+  }
+  const out = run('codex').stdout.split('\n')
+  // Codex takes the notice as a TOML basic string; its escapes parse as JSON here.
+  return JSON.parse(out[1].slice('ARG:developer_instructions='.length))
+}
+
+const restrictedNotice = {
+  writable: ['src'],
+  hidden: [],
+  network: { mode: 'restricted', allow: ['api.example.com:443', 'registry.npmjs.org:443'] },
+}
+
+for (const agent of LAUNCHED_AGENTS) {
+  test(`the ${agent} launcher hands over the restricted network notice`, (t) => {
+    const text = deliveredNotice(t, agent, restrictedNotice)
+    assert.match(text, /The network is restricted\. You can reach only:/)
+    assert.match(text, /"api\.example\.com:443"/)
+    assert.match(text, /"registry\.npmjs\.org:443"/)
+    assert.match(text, /There is no other route out/)
+    assert.match(text, /HTTPS_PROXY` is already set/)
+  })
+
+  test(`the ${agent} launcher claims no network restriction in open mode`, (t) => {
+    const text = deliveredNotice(t, agent, { writable: ['src'], hidden: [] })
+    assert.doesNotMatch(text, /network is restricted/i)
+    assert.doesNotMatch(text, /There is no other route out/)
+  })
 }
 
 test('the files are written read-only, with a launcher for each agent that was checked', (t) => {
