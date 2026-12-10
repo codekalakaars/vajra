@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync, readdirSync } from 'node:fs'
+import { lstatSync, readFileSync, readdirSync, type Dirent } from 'node:fs'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { ECOSYSTEMS } from '../ecosystems/index.js'
 import { AGENTS } from '../guard/agents.js'
@@ -54,12 +54,41 @@ function realDirNames(absDir: string): Set<string> {
   return names
 }
 
+/**
+ * Whether a directory entry is a real directory, from the type the listing
+ * itself reported. A filesystem that does not report entry types leaves every
+ * predicate false; then the entry is asked about directly, exactly as a plain
+ * name listing was. A symbolic link is never a directory here, as before.
+ */
+function entryIsDirectory(entry: Dirent, absPath: string): boolean {
+  if (entry.isDirectory()) return true
+  if (entry.isSymbolicLink() || entry.isFile()) return false
+  try { return lstatSync(absPath).isDirectory() } catch { return false }
+}
+
+/** Whether a directory entry is a real file (never a link), as {@link isRealFile} decides. */
+function entryIsRealFile(entry: Dirent, absPath: string): boolean {
+  if (entry.isFile()) return true
+  if (entry.isSymbolicLink() || entry.isDirectory()) return false
+  return isRealFile(absPath)
+}
+
 /** Ecosystems a directory declares, by the same table and real-file rule the root uses. */
 function ecosystemsDetectedAt(absDir: string) {
-  let names: string[]
-  try { names = readdirSync(absDir) } catch { return [] }
+  let entries: Dirent[]
+  try { entries = readdirSync(absDir, { withFileTypes: true }) } catch { return [] }
   return ECOSYSTEMS.filter(ecosystem =>
-    ecosystem.detect.some(pattern => names.some(name => globMatches(pattern, name) && isRealFile(join(absDir, name)))))
+    ecosystem.detect.some(pattern => entries.some(entry => globMatches(pattern, entry.name) && entryIsRealFile(entry, join(absDir, entry.name)))))
+}
+
+/**
+ * The registry presets of the ecosystems detected at `root`, and nothing else:
+ * one root listing. A launch whose project has its own policy file (or that
+ * runs the read-only preset) needs only these for the default network, not the
+ * full proposal, so it does not walk the tree to learn them.
+ */
+export function detectEcosystemPresets(root: string): (string | undefined)[] {
+  return ecosystemsDetectedAt(root).map(ecosystem => ecosystem.preset)
 }
 
 function decodeEscapes(inner: string): string {
@@ -373,9 +402,10 @@ export function detectProject(root: string, options: { agentPresets?: readonly s
     paths[isDir ? `${path}/` : path] = isDir ? { write: true, delete: true } : { write: true }
     reasons.set(isDir ? `${path}/` : path, why)
   }
-  const dirs = new Set(readdirSync(root).filter(name => {
-    try { return lstatSync(join(root, name)).isDirectory() } catch { return false }
-  }))
+  // One listing of the root serves the folder set and the manifest rules below;
+  // the types it reports save a stat per entry, with the same fallback.
+  const rootEntries: Dirent[] = readdirSync(root, { withFileTypes: true })
+  const dirs = new Set(rootEntries.filter(entry => entryIsDirectory(entry, join(root, entry.name))).map(entry => entry.name))
 
   // Workspace members, from the manifests that declare them. A manifest that
   // cannot be read in the simple form each parser accepts is ignored with a
@@ -507,7 +537,7 @@ export function detectProject(root: string, options: { agentPresets?: readonly s
       if (dirs.has(name)) add(name, true, ['node_modules', 'target'].includes(name) ? 'Build or dependency output; this folder is not shown in git diff.' : 'Existing generated output can be replaced by builds.')
     }
   }
-  for (const name of readdirSync(root)) if (manifests.test(name) && (info(name)?.isFile() ?? false)) add(name, false, 'Project manifest or lockfile may need updating.')
+  for (const entry of rootEntries) if (manifests.test(entry.name) && (info(entry.name)?.isFile() ?? false)) add(entry.name, false, 'Project manifest or lockfile may need updating.')
 
   // Each workspace member gets the same per-folder logic the root gets —
   // the source folder names above, and the output folders of the ecosystems
@@ -552,12 +582,23 @@ export function detectProject(root: string, options: { agentPresets?: readonly s
 
   const secrets: string[] = []
   const findSecrets = (folder: string, rel: string): void => {
-    for (const name of readdirSync(folder)) {
+    // The listing's own entry types replace two stats per entry; an entry whose
+    // type the filesystem does not report is asked about directly, as before.
+    // A symbolic link is never followed or descended into, exactly as before.
+    for (const entry of readdirSync(folder, { withFileTypes: true })) {
+      const name = entry.name
       const path = rel ? `${rel}/${name}` : name
       if (name === '.git' || name === 'node_modules' || name === 'target') continue
-      try { if (lstatSync(join(folder, name)).isSymbolicLink()) continue } catch { continue }
-      let isDir = false
-      try { isDir = lstatSync(join(folder, name)).isDirectory() } catch { continue }
+      let isDir: boolean
+      if (entry.isSymbolicLink()) continue
+      else if (entry.isDirectory()) isDir = true
+      else if (entry.isFile()) isDir = false
+      else {
+        let info
+        try { info = lstatSync(join(folder, name)) } catch { continue }
+        if (info.isSymbolicLink()) continue
+        isDir = info.isDirectory()
+      }
       if (isDir && ['secrets', '.secrets'].includes(name)) { secrets.push(`${path}/`); continue }
       if (isDir) findSecrets(join(folder, name), path)
       else if (/^\.env(?:\..+)?$/.test(name) && !/^\.env\.(?:example|sample|template)$/.test(name)) secrets.push(path)

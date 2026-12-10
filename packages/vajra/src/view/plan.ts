@@ -1,6 +1,7 @@
-import { lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, writeFileSync, type Dirent } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import type { PermissionsConfig } from '@codekalakaars/vajra-sandbox'
+import { timingMeasure } from '../timing.js'
 import { discoverGitConfigProtection, discoverSubmoduleGitRepos, GitConfigProtectionError, type GitConfigRepo } from './git-config.js'
 import { detectLinkedWorktree, LinkedWorktreeError, type LinkedWorktree } from './linked-worktree.js'
 import { ScrubbedConfigError, ScrubbedConfigStore, type ScrubbedConfigMount } from './scrubbed-git-config.js'
@@ -95,9 +96,12 @@ const nodeFs: ViewFs = {
   },
   isSymlink: path => lstatSync(path).isSymbolicLink(),
   real: path => realpathSync(path),
-  list: path => readdirSync(path).map(name => {
-    const full = join(path, name)
-    return lstatSync(full).isSymbolicLink() ? { name, symlinkTo: readlinkSync(full) } : { name }
+  list: path => readdirSync(path, { withFileTypes: true }).map(entry => {
+    const full = join(path, entry.name)
+    // The listing's own types say whether the entry is a link; where a
+    // filesystem does not report them, the entry is asked directly, as before.
+    if (entry.isSymbolicLink() || (!entry.isDirectory() && !entry.isFile() && lstatSync(full).isSymbolicLink())) return { name: entry.name, symlinkTo: readlinkSync(full) }
+    return { name: entry.name }
   }),
 }
 
@@ -207,7 +211,7 @@ export function planView(projectReal: string, config: PermissionsConfig, create:
   // A writable folder can contain a repository whose hooks or configuration will run later,
   // outside this shell. Find those repositories without following links and pin their control
   // files after the writable bind mounts. Commit mode does the same for the project's own gitdir.
-  const scanned = protectGitPaths(projectReal, writable, hidden, gitMode, linked)
+  const scanned = timingMeasure('git-path-scan', () => protectGitPaths(projectReal, writable, hidden, gitMode, linked))
   const gitScanDirectories = scanned.directories
   const repos = scanned.repos
   // Commit mode in a linked worktree: the protected list also names the read-only pins the
@@ -225,7 +229,7 @@ export function planView(projectReal: string, config: PermissionsConfig, create:
   }
   let configProtection = { paths: [] as string[], warnings: [] as string[], configFiles: [] as string[] }
   try {
-    configProtection = discoverGitConfigProtection(projectReal, repos, config, writable, hidden, gitMode === 'commit')
+    configProtection = timingMeasure('git-config-protection', () => discoverGitConfigProtection(projectReal, repos, config, writable, hidden, gitMode === 'commit'))
   } catch (error) {
     if (error instanceof GitConfigProtectionError) throw new ViewPolicyError(error.message)
     throw error
@@ -264,7 +268,7 @@ export function planView(projectReal: string, config: PermissionsConfig, create:
   const scrubStore = options.scrubStore ?? new ScrubbedConfigStore({ allowUnscrubbed: options.allowUnscrubbedGitConfig })
   const ownsScrubStore = options.scrubStore === undefined
   const scrubMountsBefore = scrubStore.mounts.length
-  const scrubDests = collectScrubbableConfigFiles(projectReal, protectedGit, repos, configProtection, linked, hidden, options)
+  const scrubDests = collectScrubbableConfigFiles(projectReal, protectedGit, repos, configProtection, linked, hidden, options, scanned.roots)
   try {
     for (const dest of scrubDests) scrubStore.register(dest)
   } catch (error) {
@@ -389,7 +393,7 @@ function isGitDirectory(path: string): boolean {
   return isRealDirectory(join(path, 'objects')) && !!tryLstat(join(path, 'HEAD'))
 }
 
-function protectGitPaths(projectReal: string, writable: readonly string[], hidden: ReadonlySet<string>, gitMode: 'read-only' | 'commit', linked: LinkedWorktree | null = null): { paths: string[]; directories: number; repos: GitConfigRepo[] } {
+function protectGitPaths(projectReal: string, writable: readonly string[], hidden: ReadonlySet<string>, gitMode: 'read-only' | 'commit', linked: LinkedWorktree | null = null): { paths: string[]; directories: number; repos: GitConfigRepo[]; roots: string[] } {
   const paths = new Set<string>()
   const repos: GitConfigRepo[] = []
   const rootGit = join(projectReal, '.git')
@@ -422,6 +426,9 @@ function protectGitPaths(projectReal: string, writable: readonly string[], hidde
     const abs = join(projectReal, rel)
     if (isRealDirectory(abs)) stack.push(abs)
   }
+  // The writable roots this scan covers in full: the caller must not walk them
+  // again looking for the same repositories (see collectNestedRepoConfigFiles).
+  const roots = [...stack]
   const seen = new Set<string>()
   while (stack.length) {
     const dir = stack.pop() as string
@@ -431,16 +438,28 @@ function protectGitPaths(projectReal: string, writable: readonly string[], hidde
     if ([...hidden].some(path => relDir === path || relDir.startsWith(`${path}/`))) continue
     directories++
     if (directories > GIT_SCAN_LIMIT) throw new ViewPolicyError(`nested git scan reached its ${GIT_SCAN_LIMIT} directory limit; refusing to start without scanning every writable folder`)
-    for (const name of readdirSync(dir)) {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const name = entry.name
       const child = join(dir, name)
-      const info = tryLstat(child)
-      if (!info || info.isSymbolicLink()) continue
+      // The listing's types replace a stat per entry; where the filesystem does
+      // not report them the entry is asked directly, as before. A link is never
+      // followed into, as before.
+      let isDirectory: boolean
+      let isFile: boolean
+      if (entry.isSymbolicLink()) continue
+      else if (entry.isDirectory()) { isDirectory = true; isFile = false }
+      else if (entry.isFile()) { isDirectory = false; isFile = true }
+      else {
+        const info = tryLstat(child)
+        if (!info || info.isSymbolicLink()) continue
+        isDirectory = info.isDirectory(); isFile = info.isFile()
+      }
       if (name === '.git') {
-        if (info.isDirectory()) {
+        if (isDirectory) {
           repos.push({ cwd: dir, worktree: dir })
           if (isGitDirectory(child)) repos.push(...discoverSubmoduleGitRepos(projectReal, child))
           for (const path of protectedGitPaths(child, repos, dir, projectReal, hidden)) paths.add(path)
-        } else if (info.isFile()) {
+        } else if (isFile) {
           paths.add(child)
           const gitDir = pointerGitDir(child)
           const module = gitDir ? repos.find(repo => repo.gitDir === gitDir) : undefined
@@ -458,10 +477,10 @@ function protectGitPaths(projectReal: string, writable: readonly string[], hidde
         }
         continue
       }
-      if (info.isDirectory()) stack.push(child)
+      if (isDirectory) stack.push(child)
     }
   }
-  return { paths: [...paths].sort(), directories, repos }
+  return { paths: [...paths].sort(), directories, repos, roots }
 }
 
 /**
@@ -480,6 +499,7 @@ function collectScrubbableConfigFiles(
   linked: LinkedWorktree | null,
   hidden: ReadonlySet<string>,
   options: PlanViewOptions,
+  scannedRoots: readonly string[] = [],
 ): string[] {
   const dests = new Set<string>()
   const relToProject = (path: string): string => relative(projectReal, path).split(sep).join('/')
@@ -526,7 +546,10 @@ function collectScrubbableConfigFiles(
   }
   // Repositories in folders the tamper scan does not walk (read-only parts of the project) are
   // still readable through the project bind, so their configs are scrub candidates too.
-  for (const path of collectNestedRepoConfigFiles(projectReal, hidden)) add(path)
+  // The writable roots that scan covered in full are not walked again: every repository
+  // found there is already in `repos` (and its config added above), so re-walking them
+  // would only rediscover the same configs.
+  for (const path of timingMeasure('nested-git-config-scan', () => collectNestedRepoConfigFiles(projectReal, hidden, scannedRoots))) add(path)
   return [...dests].sort()
 }
 
@@ -537,7 +560,10 @@ function collectScrubbableConfigFiles(
  * into, and the walk refuses past the same directory limit as the nested-repository scan rather
  * than silently omitting the rest.
  */
-function collectNestedRepoConfigFiles(projectReal: string, hidden: ReadonlySet<string>): string[] {
+function collectNestedRepoConfigFiles(projectReal: string, hidden: ReadonlySet<string>, scannedRoots: readonly string[] = []): string[] {
+  // Folders the git-protection scan already walked in full (the writable roots):
+  // their repositories are known there, so this walk does not descend into them.
+  const alreadyScanned = (dir: string): boolean => scannedRoots.some(root => dir === root || dir.startsWith(`${root}${sep}`))
   const found: string[] = []
   const addGitDir = (gitDir: string): void => {
     found.push(join(gitDir, 'config'), join(gitDir, 'config.worktree'))
@@ -575,20 +601,32 @@ function collectNestedRepoConfigFiles(projectReal: string, hidden: ReadonlySet<s
     seen.add(dir)
     const relDir = relative(projectReal, dir).split(sep).join('/')
     if (relDir !== '' && [...hidden].some(path => relDir === path || relDir.startsWith(`${path}/`))) continue
+    if (alreadyScanned(dir)) continue
     if (++visited > GIT_SCAN_LIMIT) throw new ViewPolicyError(`git config scan reached its ${GIT_SCAN_LIMIT} directory limit; refusing to start without scrubbing every repository config`)
-    let names: string[]
+    let entries: Dirent[]
     try {
-      names = readdirSync(dir)
+      entries = readdirSync(dir, { withFileTypes: true })
     } catch {
       continue
     }
-    for (const name of names) {
+    for (const entry of entries) {
+      const name = entry.name
       const child = join(dir, name)
-      const info = tryLstat(child)
-      if (!info || info.isSymbolicLink()) continue
+      // The listing's types replace a stat per entry; where the filesystem does
+      // not report them the entry is asked directly, as before.
+      let isDirectory: boolean
+      let isFile: boolean
+      if (entry.isSymbolicLink()) continue
+      else if (entry.isDirectory()) { isDirectory = true; isFile = false }
+      else if (entry.isFile()) { isDirectory = false; isFile = true }
+      else {
+        const info = tryLstat(child)
+        if (!info || info.isSymbolicLink()) continue
+        isDirectory = info.isDirectory(); isFile = info.isFile()
+      }
       if (name === '.git') {
-        if (info.isDirectory()) addGitDir(child)
-        else if (info.isFile()) {
+        if (isDirectory) addGitDir(child)
+        else if (isFile) {
           const gitDir = pointerGitDir(child)
           if (gitDir) {
             const rel = relative(projectReal, gitDir)
@@ -597,8 +635,9 @@ function collectNestedRepoConfigFiles(projectReal: string, hidden: ReadonlySet<s
         }
         continue
       }
-      if (!info.isDirectory()) continue
+      if (!isDirectory) continue
       if (name.startsWith('.')) continue
+      if (alreadyScanned(child)) continue
       stack.push(child)
     }
   }

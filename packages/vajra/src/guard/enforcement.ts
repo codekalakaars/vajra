@@ -31,20 +31,33 @@ const SIMULATED_DETAILS: Readonly<Record<number, string>> = {
   2: 'kernel supports Landlock ABI 2 only: truncate restrictions are not enforced',
 }
 
-/** What the kernel can enforce, optionally lowered by {@link SIMULATE_ABI} for tests. */
+/**
+ * What the kernel can enforce, optionally lowered by {@link SIMULATE_ABI} for tests.
+ *
+ * The native probe is memoized for the life of the process, keyed by the one env
+ * value that can change the answer: the kernel's Landlock ABI cannot change while
+ * a process runs, and the simulation knob is read from the given env each time, so
+ * a different `VAJRA_TEST_LANDLOCK_ABI` still probes again. A session probes in the
+ * outer process, again at launch, and again in the inner guard; one probe is enough.
+ */
+let probed: { asked: string | undefined; caps: SandboxCapabilities } | null = null
+
 export function currentCapabilities(env: NodeJS.ProcessEnv = process.env): SandboxCapabilities {
+  const askedNow = env[SIMULATE_ABI]
+  if (probed !== null && probed.asked === askedNow) return probed.caps
   const real = sandboxCapabilities()
-  const asked = env[SIMULATE_ABI]
-  if (asked === undefined || !/^[0-9]+$/.test(asked)) return real
-  const abi = Number(asked)
-  if (real.abi !== undefined && abi >= real.abi) return real
-  if (abi < 1) {
-    return { ...real, filesystem: 'unsupported', mechanism: 'none', details: 'simulated: Landlock is not available on this kernel', abi: undefined }
+  const asked = askedNow
+  let result: SandboxCapabilities
+  if (asked === undefined || !/^[0-9]+$/.test(asked)) result = real
+  else {
+    const abi = Number(asked)
+    if (real.abi !== undefined && abi >= real.abi) result = real
+    else if (abi < 1) result = { ...real, filesystem: 'unsupported', mechanism: 'none', details: 'simulated: Landlock is not available on this kernel', abi: undefined }
+    else if (abi >= MINIMUM_LANDLOCK_ABI) result = { ...real, filesystem: 'enforced', abi, details: `simulated: Landlock ABI ${abi}: all filesystem restrictions enforced` }
+    else result = { ...real, filesystem: 'partial', abi, details: `simulated: ${SIMULATED_DETAILS[abi] ?? `Landlock ABI ${abi} only`}` }
   }
-  if (abi >= MINIMUM_LANDLOCK_ABI) {
-    return { ...real, filesystem: 'enforced', abi, details: `simulated: Landlock ABI ${abi}: all filesystem restrictions enforced` }
-  }
-  return { ...real, filesystem: 'partial', abi, details: `simulated: ${SIMULATED_DETAILS[abi] ?? `Landlock ABI ${abi} only`}` }
+  probed = { asked: askedNow, caps: result }
+  return result
 }
 
 export interface EnforcementVerdict {
