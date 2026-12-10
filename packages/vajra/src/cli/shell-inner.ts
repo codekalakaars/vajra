@@ -28,9 +28,13 @@ const resume = Array.isArray(resumeWith) ? resumeWith.filter((word): word is str
 const resumed = resume.length > 0 ? startWith(shell, flags, resume) : null
 if (resume.length > 0 && resumed === null) process.stderr.write(`vajra: ${basename(shell)} cannot be told to resume ${resume[0]}; start it yourself with: ${resume.join(' ')}\n`)
 
+// The tests need to run one command through the whole stack, not an interactive shell. Only the test harness
+// sets VAJRA_TEST_COMMAND, and it is removed from the environment below so the command cannot see it.
+const { VAJRA_TEST_COMMAND: testCommand, ...env } = process.env
+
 process.exitCode = await runGuarded({
   projectDir,
-  command: [shell, ...(resumed ?? flags)],
+  command: testCommand === undefined ? [shell, ...(resumed ?? flags)] : ['sh', '-c', testCommand],
   allowRead: [],
   allowWrite: [],
   hiddenByView: Array.isArray(hiddenByView) ? hiddenByView.filter((path): path is string => typeof path === 'string') : [],
@@ -38,6 +42,6 @@ process.exitCode = await runGuarded({
   launcherDirs: [SHIM_DIR],
   dryRun: false,
   quiet: true,
-  env: { ...process.env, PS1: 'vajra:\\w\\$ ' },
+  env: { ...env, PS1: 'vajra:\\w\\$ ' },
   write: line => process.stderr.write(`${line}\n`),
 })

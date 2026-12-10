@@ -1,17 +1,11 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
-import { chmodSync, existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { existsSync, realpathSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
-import { fileURLToPath } from 'node:url'
-import { resolveAgents } from '../guard/agents.js'
-import { loadProjectPolicy } from '../guard/project-policy.js'
 import { policyText } from '../panel/rights.js'
 import { startPanel } from '../panel/server.js'
-import { SHIM_DIR, writeNotice } from '../session/notice.js'
 import { findAgent, resumeCommand, type RunningAgent } from '../session/resume.js'
-import { bubblewrapArgs, probeBubblewrap } from '../view/launch.js'
-import { planView } from '../view/plan.js'
+import { probeBubblewrap } from '../view/launch.js'
+import { prepareLaunch } from './session-launch.js'
 
 /**
  * Open a shell on the current project, confined three ways:
@@ -63,43 +57,17 @@ function resetTerminal(): void {
 
 function startSession(projectRoot: string, bwrap: string, resume: string[] | null): Session {
   const applied = policyText(projectRoot)
-  // A policy the view cannot express exactly is refused here, before anything starts.
-  const policy = loadProjectPolicy(projectRoot)
-  const view = planView(projectRoot, policy.config, policy.create)
+  const launch = prepareLaunch(projectRoot, bwrap, resume)
+  for (const line of launch.messages) process.stderr.write(line)
 
-  const inner = [process.execPath, join(dirname(fileURLToPath(import.meta.url)), 'shell-inner.js'), projectRoot, JSON.stringify(view.hidden), JSON.stringify(resume ?? [])]
-  // A shell gets every agent's profile, so the directories each keeps its login and history in are writable too.
-  // Only those that exist, as in the guard: a path that is not there cannot be mounted.
-  const home = process.env.HOME ?? homedir()
-  const binds = resolveAgents([], undefined, true)
-    .flatMap(profile => profile.write({ home, env: process.env }))
-    .filter(path => existsSync(path))
-    .map(path => realpathSync(path))
-
-  process.stderr.write(`vajra: shell on ${projectRoot}\n`)
-  if (!policy.fromFile) process.stderr.write('vajra: no .vajra.json here, so the project is read-only. Add rules on the control page, or see docs/project-policy.md\n')
-  if (view.hidden.length > 0) process.stderr.write(`vajra: hidden: ${view.hidden.join(', ')}\n`)
-  if (view.writable.length > 0) process.stderr.write(`vajra: writable: ${view.writable.join(', ')}\n`)
-  if (view.creatable.length > 0) process.stderr.write(`vajra: new files allowed in: ${view.creatable.join(', ')}\n`)
-  if (resume) process.stderr.write(`vajra: resuming ${resume[0]}\n`)
-  process.stderr.write('vajra: the network is not restricted. Type exit to leave.\n')
-
-  // The notice to the agent, and the launchers that hand it over. Made for each session, so it names the rules this shell has.
-  const shims = mkdtempSync(join(tmpdir(), 'vajra-shims-'))
-  chmodSync(shims, 0o700)
-  writeNotice(shims, { writable: view.writable, creatable: view.creatable, hidden: view.hidden })
-
-  const shell: ChildProcess = spawn(bwrap, bubblewrapArgs({ projectRoot, view, command: inner, binds, readOnlyMounts: [{ source: shims, dest: SHIM_DIR }] }), {
-    stdio: 'inherit',
-    env: { ...process.env, VAJRA: '1', VAJRA_NOTICE_FILE: `${SHIM_DIR}/notice.md`, PATH: `${SHIM_DIR}:${process.env.PATH ?? ''}` },
-  })
+  const shell: ChildProcess = spawn(launch.command, launch.args, { stdio: 'inherit', env: launch.env })
   let restarting = false
   let agent: RunningAgent | null = null
 
   const finished = new Promise<Ended>((resolve, reject) => {
     shell.once('error', reject)
     shell.once('exit', (code, signal) => {
-      rmSync(shims, { recursive: true, force: true })
+      launch.cleanup()
       resolve({ restart: restarting, resume: agent ? resumeCommand(agent.name) : null, code: code ?? (signal ? 128 : 1) })
     })
   })
