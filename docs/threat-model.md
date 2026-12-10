@@ -52,10 +52,9 @@ The seccomp rows above have per-architecture tests for x86-64 and arm64: `seccom
 `libc` crate's `SYS_*` constants and the matching `AUDIT_ARCH_*` value for the architecture it is
 compiled for, and the tests in `guard.test.mjs` call the raw syscalls by per-architecture number
 (x86_64 and aarch64 tables, verified against the kernel headers). The x86-only calls `iopl`,
-`ioperm` and `modify_ldt` have no arm64 equivalent and are denied on x86-64 only. The first CI
-arm64 run of the updated tests is pending; until it passes, the arm64 evidence is the Rust unit
-tests in `seccomp.rs` (which run on the CI arm64 runner and pin the arch constant and syscall
-numbers for the compiled architecture) and an `aarch64-unknown-linux-gnu` compile check.
+`ioperm` and `modify_ldt` have no arm64 equivalent and are denied on x86-64 only. The seccomp tests run on a real
+arm64 kernel in CI (Ubuntu 24.04 arm64, kernel 7.0, commit 7dac518) and pass; see [support.md](support.md). The
+Rust unit tests in `seccomp.rs` pin the arch constant and syscall numbers for the compiled architecture.
 
 ## Non-goals
 
