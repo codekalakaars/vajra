@@ -114,17 +114,14 @@ function ancestors(rel: string): string[] {
 /** `create` is as `ProjectPolicy.create` has it: a key ending in `/`, and `''` for the project root. */
 export function planView(projectReal: string, config: PermissionsConfig, create: readonly string[] = [], fs: ViewFs = nodeFs, gitMode: 'read-only' | 'commit' = 'read-only', linkedWorktree?: LinkedWorktree | null, options: PlanViewOptions = {}): ViewPlan {
   // A linked worktree's git metadata lives outside the project, so it is detected and validated
-  // here, in the outer process, before any mount is planned. Commit mode keeps refusing the shape:
-  // writable metadata outside the project is not granted, only read-only git is supported there.
+  // here, in the outer process, before any mount is planned. Commit mode widens only the named
+  // writable pieces (see `view/linked-worktree.ts`); every other piece keeps the read-only shape.
   let linked: LinkedWorktree | null
   try {
     linked = linkedWorktree === undefined ? detectLinkedWorktree(projectReal) : linkedWorktree
   } catch (error) {
     if (error instanceof LinkedWorktreeError) throw new ViewPolicyError(error.message)
     throw error
-  }
-  if (linked && gitMode === 'commit') {
-    throw new ViewPolicyError('git commit mode does not support .git as a pointer file (linked worktree); linked worktrees support only read-only git for now, and the git directory for commit mode must be inside the project')
   }
   const files = config.files ?? {}
   const hidden = new Set<string>()
@@ -137,7 +134,9 @@ export function planView(projectReal: string, config: PermissionsConfig, create:
     if (rights.read === false) hidden.add(rel)
     else if (rights.write || rights.delete) writable.push(rel)
   }
-  if (gitMode === 'commit') writable.push('.git')
+  // In a linked worktree the project's `.git` is the pointer file, which stays read-only: the
+  // writable metadata is outside the project and is bound by the linked block below instead.
+  if (gitMode === 'commit' && !linked) writable.push('.git')
 
   const folderRights = (rel: string) => files[`${rel}/`]
   const creatable = create.map(key => (key === '' ? '.' : withoutSlash(key)))
@@ -208,8 +207,22 @@ export function planView(projectReal: string, config: PermissionsConfig, create:
   // A writable folder can contain a repository whose hooks or configuration will run later,
   // outside this shell. Find those repositories without following links and pin their control
   // files after the writable bind mounts. Commit mode does the same for the project's own gitdir.
-  const { paths: protectedGit, directories: gitScanDirectories, repos } = protectGitPaths(projectReal, writable, hidden, gitMode)
-  for (const path of protectedGit) args.push('--ro-bind', path, path)
+  const scanned = protectGitPaths(projectReal, writable, hidden, gitMode, linked)
+  const gitScanDirectories = scanned.directories
+  const repos = scanned.repos
+  // Commit mode in a linked worktree: the protected list also names the read-only pins the
+  // linked block lays over its writable binds (so the audit snapshots them like every other
+  // protected path), but those pins are mounted there, after the writable binds — mounting
+  // them here would be covered again by the writable bind laid on top.
+  const linkedCommit = linked !== null && gitMode === 'commit'
+  const protectedGit = linkedCommit
+    ? [...new Set([...scanned.paths, ...(linked as LinkedWorktree).protectedBinds])].sort()
+    : scanned.paths
+  if (linkedCommit) ensureLinkedCommitPieces(linked as LinkedWorktree)
+  for (const path of protectedGit) {
+    if (linkedCommit && (linked as LinkedWorktree).protectedBinds.includes(path)) continue
+    args.push('--ro-bind', path, path)
+  }
   let configProtection = { paths: [] as string[], warnings: [] as string[], configFiles: [] as string[] }
   try {
     configProtection = discoverGitConfigProtection(projectReal, repos, config, writable, hidden, gitMode === 'commit')
@@ -223,7 +236,23 @@ export function planView(projectReal: string, config: PermissionsConfig, create:
   // the common dir and its `worktrees/` folder (so no other worktree's admin directory is in the
   // view), then the pieces git reads and this worktree's own admin directory. Landlock grants the
   // same list (see `linked.grants` in the guard policy), so view and kernel agree exactly.
-  if (linked) {
+  // In commit mode the writable pieces are bound read-write first and the protected pins laid
+  // over them read-only after, so a pin inside the writable admin directory (config.worktree,
+  // commondir, gitdir, hooks) or inside the writable objects directory (the alternates files)
+  // still cannot be written. The common `logs` skeleton exists only so `logs/refs` (writable)
+  // and `logs/HEAD` (the main worktree's reflog, read-only) have somewhere to land; `hooks/`
+  // and `modules/` get no skeleton at all, so neither can be created in the view.
+  if (linked && gitMode === 'commit') {
+    for (const dir of [...linked.skeletonDirs, join(linked.commonDir, 'logs')]) args.push('--dir', dir)
+    for (const path of linked.writableBinds) args.push('--bind', path, path)
+    for (const path of linked.binds) {
+      if (!linked.writableBinds.includes(path)) args.push('--ro-bind', path, path)
+    }
+    // The pins not already bound read-only above (config/HEAD/info/packed-refs are in `binds`).
+    for (const path of linked.protectedBinds) {
+      if (!linked.binds.includes(path)) args.push('--ro-bind', path, path)
+    }
+  } else if (linked) {
     for (const dir of linked.skeletonDirs) args.push('--dir', dir)
     for (const path of linked.binds) args.push('--ro-bind', path, path)
   }
@@ -306,6 +335,34 @@ function protectedGitPaths(
   return paths
 }
 
+/**
+ * Prepare the commit-mode pieces of a linked worktree that read-only mode never touches: the
+ * writable reflog tree (`logs/refs`, created when the repository has written no reflog yet),
+ * and the read-only placeholders bubblewrap needs a source object for — the admin directory's
+ * `config.worktree` (protected even when absent, as in a main gitdir) and `hooks`, and the
+ * alternates files inside the writable objects directory. Every existing piece must be a real
+ * file or directory: a symlinked `logs` or `shallow` would bind the writable grant at a
+ * spelling git follows somewhere else, so it refuses startup instead.
+ */
+function ensureLinkedCommitPieces(linked: LinkedWorktree): void {
+  const requireRealIfPresent = (path: string, directory: boolean, what: string): void => {
+    const info = tryLstat(path)
+    if (!info) return
+    if (info.isSymbolicLink() || (directory ? !info.isDirectory() : !info.isFile())) {
+      throw new ViewPolicyError(`linked worktree ${what} "${path}" is not a real ${directory ? 'directory' : 'file'}; refusing to follow it in commit mode`)
+    }
+  }
+  requireRealIfPresent(join(linked.commonDir, 'logs'), true, 'logs directory')
+  requireRealIfPresent(join(linked.commonDir, 'logs', 'refs'), true, 'logs/refs directory')
+  requireRealIfPresent(join(linked.commonDir, 'logs', 'HEAD'), false, 'logs/HEAD file')
+  requireRealIfPresent(join(linked.commonDir, 'shallow'), false, 'shallow file')
+  mkdirSync(join(linked.commonDir, 'logs', 'refs'), { recursive: true })
+  ensurePlaceholder(join(linked.gitdir, 'config.worktree'), false)
+  ensurePlaceholder(join(linked.gitdir, 'hooks'), true)
+  ensurePlaceholder(join(linked.commonDir, 'objects', 'info', 'alternates'), false)
+  ensurePlaceholder(join(linked.commonDir, 'objects', 'info', 'http-alternates'), false)
+}
+
 function ensurePlaceholder(path: string, directory: boolean): void {
   const info = tryLstat(path)
   if (info) {
@@ -332,7 +389,7 @@ function isGitDirectory(path: string): boolean {
   return isRealDirectory(join(path, 'objects')) && !!tryLstat(join(path, 'HEAD'))
 }
 
-function protectGitPaths(projectReal: string, writable: readonly string[], hidden: ReadonlySet<string>, gitMode: 'read-only' | 'commit'): { paths: string[]; directories: number; repos: GitConfigRepo[] } {
+function protectGitPaths(projectReal: string, writable: readonly string[], hidden: ReadonlySet<string>, gitMode: 'read-only' | 'commit', linked: LinkedWorktree | null = null): { paths: string[]; directories: number; repos: GitConfigRepo[] } {
   const paths = new Set<string>()
   const repos: GitConfigRepo[] = []
   const rootGit = join(projectReal, '.git')
@@ -345,10 +402,17 @@ function protectGitPaths(projectReal: string, writable: readonly string[], hidde
     if (rootInfo.isDirectory() && isGitDirectory(rootGit)) repos.push(...discoverSubmoduleGitRepos(projectReal, rootGit))
   }
   if (gitMode === 'commit') {
-    if (!rootInfo || rootInfo.isSymbolicLink() || !rootInfo.isDirectory() || realpathSync(rootGit) !== rootGit) {
-      throw new ViewPolicyError('git commit mode does not support .git as a symlink or pointer file (linked worktree); linked worktrees support only read-only git for now, and the git directory for commit mode must be inside the project')
+    if (linked) {
+      // A validated linked worktree: the pointer file was pinned above, and the commit-mode
+      // pins for its admin/common pieces are added by the caller from `linked.protectedBinds`.
+      // protectedGitPaths must not run on the admin directory as if it were a main gitdir: it
+      // would invent placeholders (an admin `config`, an admin `info/attributes`) git never
+      // reads there, and pin the whole `worktrees/` tree this shape keeps hidden.
+    } else if (!rootInfo || rootInfo.isSymbolicLink() || !rootInfo.isDirectory() || realpathSync(rootGit) !== rootGit) {
+      throw new ViewPolicyError('git commit mode does not support .git as a symlink or pointer file (linked worktree); a pointer file is accepted only when it is a validated linked worktree of this project, and the git directory for commit mode must otherwise be a real directory inside the project')
+    } else {
+      for (const path of protectedGitPaths(rootGit, repos, projectReal, projectReal, hidden)) paths.add(path)
     }
-    for (const path of protectedGitPaths(rootGit, repos, projectReal, projectReal, hidden)) paths.add(path)
   }
 
   let directories = 0

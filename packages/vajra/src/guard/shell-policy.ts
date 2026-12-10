@@ -29,7 +29,7 @@ export interface ShellGuardPolicy extends GuardPolicy {
  * not in the view at all. A command that is not a known agent gets none; `--agent all` is the
  * explicit way to ask for every existing profile.
  */
-export function buildShellGuardPolicy(projectDir: string, cacheDir: string, tmpDir: string, env: NodeJS.ProcessEnv, launcherDirs: readonly string[] = [], runtimeDirs: readonly string[] = [], command: readonly string[] | null = null, agent?: string, linkedGitPaths: readonly string[] = [], extraGrants: { read?: readonly string[]; write?: readonly string[] } = {}): ShellGuardPolicy {
+export function buildShellGuardPolicy(projectDir: string, cacheDir: string, tmpDir: string, env: NodeJS.ProcessEnv, launcherDirs: readonly string[] = [], runtimeDirs: readonly string[] = [], command: readonly string[] | null = null, agent?: string, linkedGitPaths: readonly string[] = [], extraGrants: { read?: readonly string[]; write?: readonly string[] } = {}, linkedWritableGitPaths: readonly string[] = []): ShellGuardPolicy {
   const home = env.HOME ?? homedir()
   const pathValue = env.PATH ?? ''
   const launchers = new Set(launcherDirs)
@@ -73,6 +73,15 @@ export function buildShellGuardPolicy(projectDir: string, cacheDir: string, tmpD
     if (found && found.real !== '/' && !policy.readExecute.includes(found.real)) policy.readExecute.push(found.real)
   }
   if (linkedGitPaths.length > 0) policy.summary.push(`linked git ${linkedGitPaths.join(', ')} (read-only)`)
+  // Commit mode in a linked worktree: the same validated pieces, writable — this worktree's
+  // admin directory and the common objects/refs/logs pieces the view binds read-write. They are
+  // named separately from the read-only list above (and the caller drops them from it), so the
+  // kernel grants write to exactly the paths the view binds writable, no more.
+  for (const path of linkedWritableGitPaths) {
+    const found = probe(path)
+    if (found && found.real !== '/' && !policy.readWrite.includes(found.real)) policy.readWrite.push(found.real)
+  }
+  if (linkedWritableGitPaths.length > 0) policy.summary.push(`linked git writable ${linkedWritableGitPaths.join(', ')} (commit mode)`)
   const candidates = [
     ...pathValue.split(delimiter).filter(entry => entry.startsWith('/')),
     ...profiles.flatMap(profile => [...profile.read({ home, env }), ...profile.write({ home, env })]),
