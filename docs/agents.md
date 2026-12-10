@@ -70,3 +70,16 @@ In restricted network mode the notice also states the exact allowed `host:443` l
 The same directory holds blockers for commands an agent reaches for when a write is refused: `sudo`, `su`, `doas`, `mount` (except a read-only listing), `umount`, `fusermount`, `fusermount3`, `unshare`, `nsenter` and `chroot` answer with the notice and exit 1. A command run by its full path, such as `/usr/bin/sudo`, gets the kernel's own refusal instead.
 
 This is advice to the agent, not enforcement. The view, Landlock and seccomp are the enforcement.
+
+## Signing in to `agy` inside Vajra
+
+`agy` keeps its sign-in in the desktop keyring when it can, and reaches the keyring over the session bus, which the sandbox hides on purpose. So Vajra runs `agy` with `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` (a setting found in the installed binary): the token is kept in `agy`'s own granted state directory instead, and `agy` signs in by printing a URL and taking the code you paste back. A login you made outside Vajra (in the keyring) is therefore not seen inside it: sign in once inside.
+
+The first time, run it with network learning, so the hosts the sign-in and the first model call use are recorded and can be allowed for good:
+
+```bash
+vajra --learn-network agy          # sign in: open the URL, paste the code, then ask something small
+vajra activity show last           # the hosts it used, and the vajra config commands to allow them
+```
+
+Measured so far (2026-12-11, `agy` 1.5.28, not signed in): only `play.googleapis.com:443` before the sign-in prompt, which is the `antigravity` preset. The hosts after sign-in have not been measured yet; the run above is how to measure them.

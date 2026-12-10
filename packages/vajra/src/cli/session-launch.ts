@@ -375,6 +375,9 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   // as one of Vajra's own variables, which `deny` cannot remove, instead of hoping the original variable survives filtering.
   const enforcement = judgeEnforcement(currentCapabilities(process.env), process.env)
   const vajraOverrides: Record<string, string> = { HOME: home, VAJRA: '1', VAJRA_NOTICE_FILE: `${SHIM_DIR}/notice.md`, PATH: `${SHIM_DIR}:${process.env.PATH ?? ''}`, ...(enforcement.degraded ? { [ALLOW_DEGRADED]: '1' } : {}), ...(linkedWorktree ? { GIT_OPTIONAL_LOCKS: '0' } : {}) }
+  // Variables an agent profile needs set because of the sandbox (setEnv): the chosen agent's for a direct run,
+  // every agent's for a shell that grants every agent's state. They are Vajra's values, so nothing removes them.
+  for (const profile of resolution.direct ? resolution.chosen : AGENTS) Object.assign(vajraOverrides, profile.setEnv ?? {})
   const rawShellEnv = { ...developerEnv, ...vajraOverrides }
   const direct = resolution.direct
   // A direct command names the agent it will start, so its missing state directories can be

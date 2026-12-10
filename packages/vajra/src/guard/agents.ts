@@ -36,6 +36,11 @@ export interface AgentProfile {
   env: readonly string[]
   /** Said in the policy summary, for what a person should know about this profile. */
   note?: string
+  /**
+   * Variables Vajra sets for this agent because the sandbox changes what the agent can rely on. Vajra's own
+   * values: the developer's environment and the env filter cannot remove or replace them.
+   */
+  setEnv?: Readonly<Record<string, string>>
 }
 
 export type AgentName = 'claude' | 'opencode' | 'codex' | 'antigravity'
@@ -136,6 +141,12 @@ export const AGENTS: readonly AgentProfile[] = [
   {
     name: 'antigravity',
     networkPresets: ['antigravity'],
+    // agy keeps its sign-in in the desktop keyring when it can, which it reaches over the session bus, and the
+    // sandbox hides the bus on purpose (it would expose every service on the desktop). Forced file storage keeps
+    // the token in agy's own granted state directory instead, so a sign-in made inside Vajra (agy prints a URL
+    // and takes the code pasted back) lasts. Found in the installed binary (1.5.28) and checked: with it set,
+    // agy asks for a fresh sign-in by URL and pasted code instead of reading the keyring.
+    setEnv: { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' },
     // The binary people run is `agy`; `antigravity` is also listed so a link or wrapper
     // named that way is recognised by its basename the same way.
     commands: ['agy', 'antigravity'],
