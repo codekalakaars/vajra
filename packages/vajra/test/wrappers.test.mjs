@@ -100,6 +100,39 @@ test('install writes the expected script, mode and marker, and prints what it re
   assert.match(result.stdout, new RegExp(wrapper.replaceAll('/', '\\/')))
 })
 
+test('an npm-style symlink launcher is preferred when resolving the wrapper launcher', async t => {
+  // npm installs `vajra` as a symlink to dist/cli/index.js (a .bin entry for
+  // a local install, <prefix>/bin/vajra for a global one), never as the
+  // shell launcher install-global.sh writes. Resolving wrappers from such
+  // an install must embed that symlink path — exec'ing it runs this build
+  // through its shebang — not fall back to a node + entry-point pair and
+  // not miss the launcher entirely.
+  const fx = fixture(t)
+  const npmBin = join(fx.root, 'prefix', 'bin')
+  mkdirSync(npmBin, { recursive: true })
+  const link = join(npmBin, 'vajra')
+  symlinkSync(cli, link)
+  // npm makes the bin target executable when it links it (a fresh tsc
+  // build leaves dist/cli/index.js at 0644); match that here, since a
+  // launcher that cannot be exec'd must not be embedded in a wrapper.
+  chmodSync(cli, 0o755)
+
+  const { resolveVajraLauncher } = await import(pathToFileURL(join(dist, 'cli', 'wrappers.js')).href)
+  // Reached through argv[1], as when the installed bin itself is run.
+  assert.deepEqual(resolveVajraLauncher('', fx.project, link, process.execPath), [link])
+  // Reached through PATH, as when vajra was started another way.
+  assert.deepEqual(resolveVajraLauncher(npmBin, fx.project, cli, process.execPath), [link])
+
+  // End to end: wrappers install embeds the symlink, and the wrapper runs.
+  fx.fakeClaude()
+  const result = fx.run(['wrappers', 'install', '--dir', fx.wrappersDir, '--agent', 'claude'], {
+    env: { PATH: `${npmBin}:${fx.bin}:/usr/bin:/bin` },
+  })
+  assert.equal(result.status, 0, result.stderr)
+  const content = readFileSync(join(fx.wrappersDir, 'claude', 'claude'), 'utf-8')
+  assert.ok(content.includes(`exec "${link}" run --headless`), content)
+})
+
 test('install defaults to $XDG_DATA_HOME/vajra/wrappers', t => {
   const fx = fixture(t)
   fx.fakeClaude()

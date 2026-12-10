@@ -51,6 +51,20 @@ For a kernel that enforces Landlock partly, set `VAJRA_ALLOW_DEGRADED=1` in the 
 
 What stays unenforced in that mode is whatever the older ABI cannot restrict: on ABI 2 and below, truncating files (so a read-only project can be emptied by a command that can read it), and on ABI 1 also moving files between directories. The view and the seccomp filter still apply.
 
+## Installing without a build toolchain
+
+`npm install -g @codekalakaars/vajra` (or `npx`) needs only Node 22 or later on Linux/glibc x86-64 or arm64: the CLI package carries the compiled TypeScript and lists the per-platform native addons (`@codekalakaars/vajra-native-linux-x64-gnu`, `@codekalakaars/vajra-native-linux-arm64-gnu`) as optional dependencies, so npm installs exactly the addon for the machine and skips the other. No Rust, no pnpm and no checkout are involved at install time. On a machine with no matching addon — another architecture, a musl libc, macOS or Windows — the loader stops with a message naming the platform and the missing package instead of a bare module error, and the CLI's platform check refuses non-Linux systems before the addon is even loaded. The packages are not published from automation; how they are built and released by hand is in [releasing.md](releasing.md).
+
+Verified so far:
+
+| What | Result | Who ran it |
+|------|--------|------------|
+| `scripts/package.sh` + `scripts/verify-install.sh`: tarballs installed into a fresh HOME/prefix under a PATH with no cargo, rustc or pnpm; `vajra --version`, `vajra doctor`, a confined `vajra run --agent none -- sh -c 'echo ok'`, and generated T3 wrappers embedding the installed launcher — for both a local and a global (`-g --prefix`) install — on Ubuntu 24.04, kernel 6.8, Node 24, x86-64 | Pass | The development machine, by hand, against tarballs built from this tree |
+| The same tarballs' contents grepped for the build machine's home path, user name and checkout path (including the `.node` binary and source maps; the Rust build remaps paths with `--remap-path-prefix`) | Clean | `scripts/package.sh`, same run as above |
+| `.github/workflows/package.yml`: builds both platform tarballs (ubuntu-24.04 and ubuntu-24.04-arm), uploads them as artifacts, and re-runs `scripts/verify-install.sh` per platform on matching runners with the Rust toolchain absent | Defined in this repository; the GitHub run itself is recorded here once it has happened | CI definition, not yet a recorded result |
+
+The arm64 *suite* passing on a real arm64 runner is recorded in the table below; the arm64 *tarball* install proof is the packaging workflow's verify job on `ubuntu-24.04-arm`.
+
 ## What has been tested
 
 | Environment | Result | Who ran it |

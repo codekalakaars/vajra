@@ -3,6 +3,9 @@
   "version": "0.0.1",
   "description": "File policy, secret masking and process guards for confining a shell",
   "license": "Apache-2.0",
+  "publishConfig": {
+    "access": "public"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/codekalakaars/vajra.git"
@@ -34,5 +37,11 @@
   "devDependencies": {
     "@types/node": "^22.5.4",
     "typescript": "^5.5.4"
+  },
+  "os": [
+    "linux"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
   }
 }

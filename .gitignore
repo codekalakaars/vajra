@@ -22,6 +22,9 @@ vendor/
 # napi build artifacts
 *.node
 
+# Packaged npm tarballs and their staging area (scripts/package.sh)
+dist-packages/
+
 # Env
 .env
 .env.local

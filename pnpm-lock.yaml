@@ -20,6 +20,17 @@ importers:
       '@napi-rs/cli':
         specifier: ^2.14.0
         version: 2.18.4
+    optionalDependencies:
+      '@codekalakaars/vajra-native-linux-arm64-gnu':
+        specifier: workspace:*
+        version: link:../native-linux-arm64-gnu
+      '@codekalakaars/vajra-native-linux-x64-gnu':
+        specifier: workspace:*
+        version: link:../native-linux-x64-gnu
+
+  packages/native-linux-arm64-gnu: {}
+
+  packages/native-linux-x64-gnu: {}
 
   packages/sandbox:
     dependencies:
@@ -49,6 +60,13 @@ importers:
       typescript:
         specifier: ^5.3.0
         version: 5.9.3
+    optionalDependencies:
+      '@codekalakaars/vajra-native-linux-arm64-gnu':
+        specifier: workspace:*
+        version: link:../native-linux-arm64-gnu
+      '@codekalakaars/vajra-native-linux-x64-gnu':
+        specifier: workspace:*
+        version: link:../native-linux-x64-gnu
 
 packages:
 

@@ -18,24 +18,26 @@
       "defaults": false,
       "additional": [
         "aarch64-unknown-linux-gnu",
-        "aarch64-unknown-linux-musl",
-        "x86_64-unknown-linux-gnu",
-        "x86_64-unknown-linux-musl"
+        "x86_64-unknown-linux-gnu"
       ]
     }
   },
   "scripts": {
-    "build": "napi build --platform --release --cargo-cwd .",
-    "build:debug": "napi build --platform --cargo-cwd .",
-    "prepublishOnly": "napi prepublish -t npm",
-    "universal": "napi universal",
+    "build": "napi build --platform --release --cargo-cwd . && node ../../scripts/patch-native-loader.mjs",
+    "build:debug": "napi build --platform --cargo-cwd . && node ../../scripts/patch-native-loader.mjs",
     "test": "node --test \"test/*.test.mjs\""
   },
   "files": [
     "index.js",
-    "index.d.ts",
-    "*.node"
+    "index.d.ts"
   ],
+  "optionalDependencies": {
+    "@codekalakaars/vajra-native-linux-arm64-gnu": "workspace:*",
+    "@codekalakaars/vajra-native-linux-x64-gnu": "workspace:*"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "devDependencies": {
     "@napi-rs/cli": "^2.14.0"
   },

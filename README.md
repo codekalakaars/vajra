@@ -8,8 +8,8 @@ Vajra starts the shell (or one command) inside three layers: a bubblewrap view t
 
 - Linux kernel 6.2 or later with Landlock enabled (Landlock ABI 3). Older kernels are refused, not run in a weaker mode; see [docs/support.md](docs/support.md).
 - `bubblewrap` (`apt install bubblewrap`), able to create the user and network namespaces it needs.
-- Node 22 or later and pnpm to build; a Rust toolchain for the native addon.
-- No root for the build. On Ubuntu 24.04 and later, allowing `bwrap` to make user namespaces may need one `sudo` step; see below.
+- Node 22 or later to run the installed command. Building from source additionally needs pnpm and a Rust toolchain for the native addon.
+- No root to install or build. On Ubuntu 24.04 and later, allowing `bwrap` to make user namespaces may need one `sudo` step; see below.
 
 `vajra doctor` reports each requirement. `vajra doctor --fix` shows the exact commands for a missing piece, asks before running anything (some use `sudo`), and checks again afterwards. It never changes the machine without a yes.
 
@@ -25,7 +25,20 @@ include <tunables/global>
 
 then loaded with `sudo apparmor_parser -r /etc/apparmor.d/vajra-bwrap`. Setting `kernel.apparmor_restrict_unprivileged_userns=0` also works, but it is broader than Vajra needs.
 
-## Install from source
+## Install
+
+On a Linux x86-64 or arm64 machine with glibc, with Node 22 or later and no other build tools:
+
+```bash
+npm install -g @codekalakaars/vajra
+vajra doctor
+```
+
+That installs the compiled command and, as an optional dependency, the prebuilt native addon for your machine — no Rust toolchain, no pnpm and no source checkout are needed. `vajra doctor` reports whether the machine can confine (kernel, Landlock, bubblewrap) and exits 1 when it cannot; `vajra doctor --fix` offers the exact commands for a missing piece. Remove it later with `npm uninstall -g @codekalakaars/vajra`. Vajra supports Linux with glibc on x86-64 and aarch64 only today: on macOS, Windows or a musl system there is no addon to install and the command refuses to start rather than run unconfined.
+
+The npm packages are built and checked by [.github/workflows/package.yml](.github/workflows/package.yml) and can be reproduced without publishing anything with `scripts/package.sh` (see [docs/releasing.md](docs/releasing.md) for how a release is cut). `scripts/verify-install.sh` proves the packaged install in isolation, with no cargo, rustc or pnpm on PATH.
+
+### Install from source (contributors)
 
 From a checkout of this repository:
 
