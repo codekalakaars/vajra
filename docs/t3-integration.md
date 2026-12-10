@@ -128,7 +128,7 @@ and if resolution fails it still returns the command unchanged rather than
 refusing (`apps/server/src/process/agentScope.ts:498-501`); resolution itself
 only checks "is an executable file" (`packages/shared/src/shell.ts:892-909`).
 Nothing checks the basename. A script such as
-`/home/mrugesh/.local/bin/vajra-claude` with a shebang and the executable bit,
+`$HOME/.local/bin/vajra-claude` with a shebang and the executable bit,
 exec'ing `vajra run --no-browser --agent claude -- claude "$@"`, satisfies
 every check in the launch path. The probes are the only other consumers:
 
@@ -440,7 +440,7 @@ Set each instance's `binaryPath` (UI, section 1) to a wrapper:
 
 ```sh
 #!/bin/sh
-exec /home/mrugesh/.local/bin/vajra run --no-browser --agent claude -- claude "$@"
+exec "$HOME/.local/bin/vajra" run --no-browser --agent claude -- claude "$@"
 ```
 
 No T3 change is needed: section 1 shows the path is accepted as-is, the
