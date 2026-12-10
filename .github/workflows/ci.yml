@@ -10,15 +10,31 @@ env:
 
 jobs:
   check:
-    name: ${{ matrix.os }}
+    name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
+    # The primary runner gates a merge. The others exist to find out where Vajra runs: a failure there is
+    # information to record in docs/support.md, not a broken build.
+    continue-on-error: ${{ matrix.experimental }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest]
+        include:
+          - { name: "Ubuntu 24.04, Node 24", os: ubuntu-24.04, node: 24, primary: true, experimental: false }
+          - { name: "Ubuntu 24.04, Node 22", os: ubuntu-24.04, node: 22, primary: false, experimental: true }
+          - { name: "Ubuntu 22.04, Node 24", os: ubuntu-22.04, node: 24, primary: false, experimental: true }
+          - { name: "Ubuntu 24.04 arm64, Node 24", os: ubuntu-24.04-arm, node: 24, primary: false, experimental: true }
 
     steps:
       - uses: actions/checkout@v5
+
+      # Recorded first so a failed run still says what kernel it had. Vajra needs Landlock ABI 3 (Linux 6.2).
+      - name: Show the machine
+        shell: bash
+        run: |
+          echo "kernel: $(uname -r) ($(uname -m))"
+          echo "os: $(. /etc/os-release && echo "$PRETTY_NAME")"
+          echo "active security modules: $(cat /sys/kernel/security/lsm 2>/dev/null || echo unknown)"
+          echo "apparmor_restrict_unprivileged_userns: $(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo 'not set')"
 
       - name: Install Rust toolchain
         run: rustup toolchain install stable --profile minimal --component clippy
@@ -27,7 +43,7 @@ jobs:
 
       - uses: actions/setup-node@v5
         with:
-          node-version: 22
+          node-version: ${{ matrix.node }}
           cache: pnpm
 
       - name: Cache cargo
@@ -37,9 +53,34 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             packages/native/target
-          key: cargo-${{ runner.os }}-${{ hashFiles('packages/native/Cargo.lock') }}
+          key: cargo-${{ matrix.os }}-${{ hashFiles('packages/native/Cargo.lock') }}
+
+      # The full-stack tests build real bubblewrap views and skip themselves when bubblewrap cannot. Without
+      # this step they would all skip, and the run would be green having never exercised the sandbox.
+      - name: Install bubblewrap
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+
+      # Ubuntu 24.04 and later stop unprivileged programs from making user namespaces unless AppArmor allows
+      # it. This is the same narrow profile that `vajra doctor --fix` offers: it allows only bwrap.
+      - name: Allow bubblewrap to make user namespaces
+        shell: bash
+        run: |
+          if [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null)" = "1" ]; then
+            sudo tee /etc/apparmor.d/vajra-bwrap >/dev/null <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          /usr/bin/bwrap flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+            sudo apparmor_parser -r /etc/apparmor.d/vajra-bwrap
+          fi
 
       - name: Clippy (deny warnings)
+        if: matrix.primary
         run: cargo clippy --manifest-path packages/native/Cargo.toml --all-targets -- -D warnings
 
       - name: Rust unit tests
@@ -51,14 +92,43 @@ jobs:
       - name: Build native addon
         run: pnpm run build
 
-      # Everything above this line is the Rust/napi gate; the TypeScript
-      # packages have their own suites.
-      #
-      # build:all must precede test:all: turbo does not make a package's own
-      # `build` a prerequisite of its own `test`, and every test in this repo
-      # imports dist/ rather than src/, so a stale dist/ is a false green.
+      # build:all must precede the tests: turbo does not make a package's own `build` a prerequisite of
+      # its own `test`, and every test in this repo imports dist/ rather than src/, so a stale dist/ is a
+      # false green.
       - name: Build TypeScript packages
         run: pnpm build:all
 
-      - name: TypeScript tests
-        run: pnpm test:all
+      # The gate that makes the rest meaningful: if Vajra cannot confine on this runner (old kernel, no
+      # Landlock, bubblewrap blocked) this fails here, with the reason, instead of passing by skipping.
+      - name: Vajra can confine on this runner
+        shell: bash
+        run: node packages/vajra/dist/cli/index.js doctor
+
+      - name: Native and sandbox tests
+        run: |
+          pnpm --filter @codekalakaars/vajra-native test
+          pnpm --filter @codekalakaars/vajra-sandbox test
+
+      # Any skipped test here means part of the sandbox was not exercised, which is not a pass.
+      - name: Vajra tests (no skips allowed)
+        shell: bash
+        run: |
+          pnpm --filter @codekalakaars/vajra test 2>&1 | tee vajra-tests.log
+          if ! grep -Eq '^ℹ skipped 0$' vajra-tests.log; then
+            echo "::error::some Vajra tests were skipped, so the sandbox was not fully exercised on this runner"
+            grep -E '^ℹ (tests|pass|fail|skipped|todo)' vajra-tests.log
+            exit 1
+          fi
+
+      # What each runner can do, in one place, to copy into docs/support.md.
+      - name: Record the result
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "### ${{ matrix.name }}"
+            echo '```'
+            echo "kernel: $(uname -r) ($(uname -m))"
+            node packages/vajra/dist/cli/index.js doctor 2>&1 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
