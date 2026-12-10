@@ -11,6 +11,27 @@ Bubblewrap builds an **allowlisted root**. There is no `--ro-bind / /` base: a h
 - a private `/dev`, a private `/proc`, and a private `/tmp`.
 - a private, read-only `HOME`.
 
+### What a session can reach
+
+Outside the project, the view contains only the paths the session was granted. Everything else on the host is absent.
+
+| Path | Access |
+|------|--------|
+| `/usr`, `/bin`, `/sbin`, `/lib`, `/lib64`, `/etc` | read and run |
+| `/opt` when it exists | read and run |
+| the configuration files under `/run/systemd/resolve`, and the real target of `/etc/resolv.conf` when it is outside `/etc` | read; the systemd-resolved varlink sockets are not mounted |
+| the directories on `PATH` | read and run |
+| the command's install directory | read and run |
+| a tool manager directly under home when a `bin` or `shims` directory in it is on `PATH` (`~/.nvm`, `~/.pyenv`, `~/.rbenv`, `~/.nodenv`, `~/.goenv`, `~/.asdf`, `~/.volta`, `~/.fnm`, `~/.sdkman`) | read and run |
+| `~/.rustup` when it exists | read and run |
+| `~/.gitconfig` and `~/.config/git` | read |
+| the agent state named by the chosen profile (see [agents.md](agents.md)) | read, or read and write for that agent's own state |
+| the project's cache at `<home>/.cache/vajra/projects/<name>-<hash>/` | read and write |
+| a private temporary directory, exposed as `TMPDIR` | read and write |
+| the devices a terminal needs: `/dev/tty`, `/dev/zero`, `/dev/full`, `/dev/ptmx`, `/dev/pts` | read and write |
+
+`HOME` itself is a private, read-only staging tree in the view, not the host home. The real granted entry is bound over its placeholder, so a name such as `~/.ssh` or `~/.aws` does not exist. The rest of the host, including `/run`, `/var`, `/mnt`, other projects and every home directory, is absent.
+
 ## HOME
 
 The shell's `HOME` is a staging directory made for the session, mounted read-only in place of the host home. It holds an empty placeholder for each granted entry (`~/.cache`, `~/.claude.json`, a toolchain home, and the parent directories leading to them) and nothing else. The real entry is then bound over its placeholder. So `ls ~` names only what Vajra granted, `stat ~/.ssh` and the rest of the host home return `ENOENT` (the name does not exist, so its existence and size do not leak), and `touch ~/x` fails with `Read-only file system` before Landlock is even asked. Writable grants such as the per-project cache are bound read-write over their placeholders.
@@ -23,7 +44,7 @@ A symlinked spelling that appears on `PATH` or in a profile is recreated as a sy
 
 `prepareLaunch` computes the guard policy once, in the outer process, by calling `buildGuardPolicy` through `buildShellGuardPolicy`. It mounts the same existing paths read-only or read-write and then passes that policy, as JSON, to `shell-inner`; the inner guard does not recompute it. That matters because `PATH` inside the view can differ from the host's: a policy computed in two places could give the shell a mount Landlock does not grant.
 
-The profiles in that policy depend on what is started. A plain `vajra` shell gets every agent's profile, because the agent is chosen only after the sandbox is applied. `vajra run` / `vajra <agent>` resolve the profile of the command (or its `--agent` choice) in the outer process, so only that agent's directories are in the policy, in the HOME staging tree and in the Landlock grants. Every other agent's state is absent from the view (`ENOENT`) rather than merely unreadable.
+The profiles in that policy depend on what is started. A plain `vajra` shell gets every agent's profile, because the agent is chosen only after the sandbox is applied. `vajra run` / `vajra <agent>` resolve the profile of the command (or its `--agent` choice) in the outer process, so only that agent's directories are in the policy, in the HOME staging tree and in the Landlock grants. Every other agent's state is absent from the view (`ENOENT`) rather than merely unreadable. A direct command that is itself a shell (`sh`, `bash`, `zsh`, `dash`, `fish`, `ksh`) is the exception: it gets every profile, because an agent may be started from it.
 
 The system roots the native addon grants itself (`/usr`, `/bin`, `/sbin`, `/lib`, `/lib64`, `/etc`) are mounted for the same reason. `/opt` and the DNS files are part of the policy, not extra view grants. The view may add finer mounts *inside* a grant (a project's hidden/writable view, the Git audit file inside the cache), but it never adds a path outside the policy.
 
