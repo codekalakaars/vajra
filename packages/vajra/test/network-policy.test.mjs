@@ -132,6 +132,63 @@ for (const [name, input, expected] of refusals) {
   })
 }
 
+function policyErrorMessage(run) {
+  try {
+    run()
+  } catch (error) {
+    assert.ok(error instanceof PolicyFileError)
+    return error.message
+  }
+  assert.fail('expected a PolicyFileError')
+}
+
+const quoted40 = 'x'.repeat(40)
+
+// The exact tail names what was written in "network.mode": a string as written
+// (controls replaced, over 40 characters cut off), anything else by type only.
+// A null mode is not here: `?? 'open'` treats it as absent, as before.
+const networkModeValues = [
+  ['bogus', 'not "bogus"'],
+  [1, 'not a number'],
+  [true, 'not a boolean'],
+  [[], 'not an array'],
+  [{}, 'not an object'],
+  ['a\nb', 'not "a?b"'],
+  ['a\rb\tc', 'not "a?b?c"'],
+  ['\u001b[31mRED\u001b[0m', 'not "?[31mRED?[0m"'],
+  [quoted40, `not "${quoted40}"`],
+  ['x'.repeat(41), `not "${quoted40}..."`],
+  ['x'.repeat(100), `not "${quoted40}..."`],
+]
+
+for (const [value, tail] of networkModeValues) {
+  test(`network.mode error ends with ${tail}`, () => {
+    const message = policyErrorMessage(() => parseNetworkPolicy({ mode: value }))
+    assert.equal(message, `.vajra.json: "network.mode" must be "open" or "restricted", ${tail}`)
+    assert.doesNotMatch(message, /[\u0000-\u001f\u007f-\u009f]/)
+    assert.equal(message.includes('x'.repeat(41)), false)
+  })
+}
+
+// Entry type errors: the entry is never a string here, so it is named by type.
+const networkEntryValues = [
+  [1, 'not a number'],
+  [null, 'not null'],
+  [true, 'not a boolean'],
+  [[], 'not an array'],
+  [{}, 'not an object'],
+  [undefined, 'not undefined'],
+]
+
+for (const field of ['presets', 'allow']) {
+  for (const [value, tail] of networkEntryValues) {
+    test(`network.${field} entry error ends with ${tail}`, () => {
+      const message = policyErrorMessage(() => parseNetworkPolicy({ mode: 'restricted', [field]: [value] }))
+      assert.equal(message, `.vajra.json: "network.${field}[0]" must be a string, ${tail}`)
+    })
+  }
+}
+
 test('the loader refuses a bad network key with PolicyFileError', (t) => {
   const root = project(t, { version: 1, network: { mode: 'open', allow: ['example.com:443'] } })
   assert.throws(() => loadProjectPolicy(root), error => error instanceof PolicyFileError && /"network\.mode" is "open"/.test(error.message))

@@ -1,4 +1,4 @@
-import { PolicyFileError } from './policy-error.js'
+import { PolicyFileError, describeValue } from './policy-error.js'
 import { isValidDnsName, looksLikeIpLiteral } from '../network/address.js'
 
 export { PolicyFileError }
@@ -58,7 +58,7 @@ export function parseNetworkPolicy(value: unknown): NetworkPolicy {
 
   const rawMode = record.mode ?? 'open'
   if (rawMode !== 'open' && rawMode !== 'restricted') {
-    throw new PolicyFileError('.vajra.json: "network.mode" must be "open" or "restricted"')
+    throw new PolicyFileError(`.vajra.json: "network.mode" must be "open" or "restricted", not ${describeValue(rawMode)}`)
   }
   const mode: NetworkMode = rawMode
 
@@ -81,7 +81,7 @@ function parsePresets(value: unknown): string[] {
   const out: string[] = []
   for (const [index, entry] of value.entries()) {
     if (typeof entry !== 'string') {
-      throw new PolicyFileError(`.vajra.json: "network.presets[${index}]" must be a string`)
+      throw new PolicyFileError(`.vajra.json: "network.presets[${index}]" must be a string, not ${describeValue(entry)}`)
     }
     if (!(entry in NETWORK_PRESETS)) {
       throw new PolicyFileError(`.vajra.json: unknown network preset "${entry}"; valid presets are ${valid.join(', ')}`)
@@ -99,7 +99,7 @@ function parseAllow(value: unknown): string[] {
   const out: string[] = []
   for (const [index, entry] of value.entries()) {
     if (typeof entry !== 'string') {
-      throw new PolicyFileError(`.vajra.json: "network.allow[${index}]" must be a string`)
+      throw new PolicyFileError(`.vajra.json: "network.allow[${index}]" must be a string, not ${describeValue(entry)}`)
     }
     validateEntry(entry, `network.allow[${index}]`)
     if (out.includes(entry)) {

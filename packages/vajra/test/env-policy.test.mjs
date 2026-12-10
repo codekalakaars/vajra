@@ -82,6 +82,63 @@ for (const [name, input, expected] of refusals) {
   })
 }
 
+function policyErrorMessage(run) {
+  try {
+    run()
+  } catch (error) {
+    assert.ok(error instanceof PolicyFileError)
+    return error.message
+  }
+  assert.fail('expected a PolicyFileError')
+}
+
+const quoted40 = 'x'.repeat(40)
+
+// The exact tail names what was written in "env.mode": a string as written
+// (controls replaced, over 40 characters cut off), anything else by type only.
+// A null mode is not here: `?? 'passthrough'` treats it as absent, as before.
+const envModeValues = [
+  ['bogus', 'not "bogus"'],
+  [1, 'not a number'],
+  [true, 'not a boolean'],
+  [[], 'not an array'],
+  [{}, 'not an object'],
+  ['a\nb', 'not "a?b"'],
+  ['a\rb\tc', 'not "a?b?c"'],
+  ['\u001b[31mRED\u001b[0m', 'not "?[31mRED?[0m"'],
+  [quoted40, `not "${quoted40}"`],
+  ['x'.repeat(41), `not "${quoted40}..."`],
+  ['x'.repeat(100), `not "${quoted40}..."`],
+]
+
+for (const [value, tail] of envModeValues) {
+  test(`env.mode error ends with ${tail}`, () => {
+    const message = policyErrorMessage(() => parseEnvPolicy({ mode: value }))
+    assert.equal(message, `.vajra.json: "env.mode" must be "passthrough" or "filtered", ${tail}`)
+    assert.doesNotMatch(message, /[\u0000-\u001f\u007f-\u009f]/)
+    assert.equal(message.includes('x'.repeat(41)), false)
+  })
+}
+
+// Entry type errors: the entry is never a string here, so it is named by type.
+const envEntryValues = [
+  [1, 'not a number'],
+  [null, 'not null'],
+  [true, 'not a boolean'],
+  [[], 'not an array'],
+  [{}, 'not an object'],
+  [undefined, 'not undefined'],
+]
+
+for (const field of ['allow', 'deny']) {
+  for (const [value, tail] of envEntryValues) {
+    test(`env.${field} entry error ends with ${tail}`, () => {
+      const message = policyErrorMessage(() => parseEnvPolicy({ mode: 'filtered', [field]: [value] }))
+      assert.equal(message, `.vajra.json: "env.${field}[0]" must be a string, ${tail}`)
+    })
+  }
+}
+
 test('deny is allowed in passthrough mode', () => {
   assert.deepEqual(parseEnvPolicy({ mode: 'passthrough', deny: ['MY_TOKEN'] }), { mode: 'passthrough', allow: [], deny: ['MY_TOKEN'] })
 })
