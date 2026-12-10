@@ -13,6 +13,7 @@ const { probeBubblewrap, probeNetworkNamespace, requireNetworkNamespace } = awai
 const { prepareLaunch } = await import(pathToFileURL(join(dist, 'cli', 'session-launch.js')).href)
 const { loadProjectPolicy } = await import(pathToFileURL(join(dist, 'guard', 'project-policy.js')).href)
 const { prepareRuntimeDirectory, startNetworkSession, NetworkSessionManager } = await import(pathToFileURL(join(dist, 'network', 'session.js')).href)
+const { startPanel } = await import(pathToFileURL(join(dist, 'panel', 'server.js')).href)
 
 const view = probeBubblewrap()
 const netns = view.path === null ? { works: false, detail: 'bubblewrap is not installed' } : probeNetworkNamespace(view.path)
@@ -156,6 +157,53 @@ console.log(await attempt())
   assert.equal((result.stdout.match(/HTTP\/1\.1 403 Forbidden/g) ?? []).length, 2)
   assert.equal(result.denials.filter(denial => denial.host === 'denied.test').length, 2, 'both attempts are in the bounded log')
   assert.equal(result.networkLog.filter(line => /network denied denied\.test:443 \(not in the allowlist\)/.test(line)).length, 1, 'the terminal sees the distinct denial once')
+  assert.match(result.stderr, /vajra: denied hosts can be allowed on the control page/)
+})
+
+test('restricted: a denied CONNECT reaches the panel denial list and one click allows it', { skip }, async t => {
+  const root = project(t, { mode: 'restricted', allow: ['allowed.test:443'] })
+  const echo = await hostEcho(t)
+  const command = writeScript(root, 'panel-denied-probe.mjs', `
+import net from 'node:net'
+const proxy = new URL(process.env.HTTPS_PROXY)
+await new Promise(resolve => {
+  const socket = net.connect(Number(proxy.port), proxy.hostname)
+  socket.setTimeout(3000, () => { socket.destroy(); resolve() })
+  socket.on('connect', () => socket.write('CONNECT denied.test:443 HTTP/1.1\\r\\nHost: denied.test:443\\r\\n\\r\\n'))
+  socket.on('data', chunk => {
+    if (!chunk.toString('latin1').includes('\\r\\n\\r\\n')) return
+    socket.destroy(); resolve()
+  })
+  socket.on('error', () => resolve())
+})
+`)
+  const result = await runInViewAsync(root, command, bwrap, { ...injected(echo.port), printLaunchMessages: true })
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stderr, /vajra: denied hosts can be allowed on the control page/)
+  assert.ok(result.denials.some(denial => denial.host === 'denied.test' && denial.port === 443), JSON.stringify(result.denials))
+
+  // The page reads only this snapshot: the applied policy and the denials the proxy reported.
+  const server = await startPanel({
+    projectRoot: root,
+    appliedPolicy: () => '',
+    agent: () => null,
+    onApply: () => {},
+    network: () => ({ applied: loadProjectPolicy(root).network, denials: result.denials }),
+  })
+  t.after(async () => { await server.close() })
+  const call = (path, body) => fetch(`http://127.0.0.1:${server.port}${path}`, {
+    method: body ? 'POST' : 'GET',
+    headers: { Authorization: `Bearer ${server.token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  })
+  const state = await (await call('/api/network')).json()
+  const denied = state.denials.find(denial => denial.target === 'denied.test:443')
+  assert.ok(denied, JSON.stringify(state.denials))
+  assert.equal(denied.offerable, true)
+  assert.equal((await call('/api/network/allow-denied', { host: 'denied.test:443' })).status, 200)
+  // A restart re-reads the file; the running shell and its proxy were never touched.
+  assert.ok(loadProjectPolicy(root).network.effective.includes('denied.test:443'))
+  assert.equal(loadProjectPolicy(root).network.mode, 'restricted')
 })
 
 test('restricted: curl honours the proxy and reaches CONNECT for an allowlisted name', { skip: skip || (hasCurl ? false : 'curl is not installed') }, async t => {
@@ -204,6 +252,7 @@ test('open mode is unchanged: the host loopback is reachable and the banner says
   assert.match(result.stdout, /open-connected/, result.stdout)
   assert.match(result.stderr, /vajra: network: NOT restricted/)
   assert.doesNotMatch(result.stderr, /vajra: network: restricted/)
+  assert.doesNotMatch(result.stderr, /denied hosts can be allowed on the control page/)
 })
 
 test('a setup failure refuses before a shell exists', { skip }, async t => {

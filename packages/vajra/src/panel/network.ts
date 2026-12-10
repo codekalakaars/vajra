@@ -1,0 +1,159 @@
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { isValidDnsName, looksLikeIpLiteral } from '../network/address.js'
+import type { NetworkDenial } from '../network/session.js'
+import { parseNetworkPolicy, type NetworkMode, type NetworkPolicy } from '../guard/network-policy.js'
+import { POLICY_FILE } from '../guard/project-policy.js'
+import { RightsError, writePolicyFile } from './rights.js'
+
+/**
+ * The control page's network section: adding an allowed `host:443`, switching between
+ * open and restricted networking, and summarising the running proxy's denials.
+ *
+ * Every save goes through the same validate-before-keep path as a rights change: the
+ * new file is written to a temporary name, renamed into place, then checked the way a
+ * shell start would check it. If it cannot start, the old text is put back and the
+ * reason is returned. The running shell is never touched; a restart applies the change.
+ */
+
+/**
+ * The text a person must approve before the mode changes. It names what stops working,
+ * because the mode switch is the one edit here that can break a running workflow.
+ */
+export function modeConfirmation(mode: NetworkMode): string {
+  return mode === 'restricted'
+    ? "Switch to restricted networking: the shell will reach only the allowlist, tools that ignore the proxy variables will fail closed, and services on the host's 127.0.0.1 will stop working."
+    : 'Switch to open networking: the network restriction is removed, the shell shares the host network again, and the allowlist is cleared.'
+}
+
+/** The `network` object as the file writes it: only the keys that have content, in a stable order. */
+function networkObject(mode: NetworkMode, presets: readonly string[], allow: readonly string[]): Record<string, unknown> {
+  const out: Record<string, unknown> = { mode }
+  if (presets.length > 0) out.presets = [...presets]
+  if (allow.length > 0) out.allow = [...allow]
+  return out
+}
+
+/** The current file as a JSON object, or a fresh one when there is no file yet. A file that is not one cannot be edited. */
+function readTop(file: string): Record<string, unknown> {
+  if (!existsSync(file)) return { version: 1 }
+  let raw: unknown
+  try {
+    raw = JSON.parse(readFileSync(file, 'utf-8'))
+  } catch (error) {
+    throw new RightsError(`the current policy is not valid JSON: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    throw new RightsError('the current policy is not a JSON object')
+  }
+  return raw as Record<string, unknown>
+}
+
+/**
+ * Add one exact `host:443` to `network.allow`. The entry is validated by the same parser
+ * the shell uses before anything is written, so an IP literal, another port, a wildcard,
+ * uppercase or a duplicate is refused with its own reason and the file is untouched.
+ */
+export function saveNetworkAllow(projectRoot: string, rawEntry: unknown): NetworkPolicy {
+  if (typeof rawEntry !== 'string') throw new RightsError('"host" must be a string')
+  const entry = rawEntry
+  const file = join(projectRoot, POLICY_FILE)
+  const top = readTop(file)
+  // The on-disk policy decides: adding an allow entry while the file says open would make
+  // the file unusable, so the mode has to be restricted first.
+  const current = parseNetworkPolicy(top.network)
+  if (current.mode !== 'restricted') {
+    throw new RightsError('the network is open, so there is no allowlist to add to. Switch the mode to restricted first')
+  }
+  if (current.allow.includes(entry)) throw new RightsError(`${JSON.stringify(entry)} is already in the allowlist`)
+  // Parsed on its own first, so a refusal names the entry rather than an index in the list.
+  parseNetworkPolicy({ mode: 'restricted', allow: [entry] })
+  const nextNetwork = networkObject('restricted', current.presets, [...current.allow, entry])
+  writePolicyFile(projectRoot, { ...top, version: 1, network: nextNetwork })
+  return parseNetworkPolicy(nextNetwork)
+}
+
+/**
+ * Switch `network.mode`. The exact confirmation text has to be sent back: a button that
+ * silently changes the mode would break a running workflow with no stated consequence.
+ * Open mode cannot carry presets or allow entries (the parser refuses it), so switching
+ * to open clears them; switching to restricted keeps what is already listed.
+ */
+export function saveNetworkMode(projectRoot: string, rawMode: unknown, confirmation: unknown): NetworkPolicy {
+  if (rawMode !== 'open' && rawMode !== 'restricted') throw new RightsError('"mode" must be "open" or "restricted"')
+  const mode: NetworkMode = rawMode
+  const expected = modeConfirmation(mode)
+  if (confirmation !== expected) throw new RightsError(`the mode change was not confirmed. The confirmation text is: ${expected}`)
+
+  const file = join(projectRoot, POLICY_FILE)
+  const top = readTop(file)
+  let presets: string[] = []
+  let allow: string[] = []
+  try {
+    const current = parseNetworkPolicy(top.network)
+    presets = [...current.presets]
+    allow = [...current.allow]
+  } catch {
+    // The existing network key cannot start a shell. Replacing it is how the page fixes
+    // that, so it does not block the mode change; the lists are rebuilt from empty.
+  }
+  const nextNetwork = mode === 'restricted' ? networkObject(mode, presets, allow) : { mode: 'open' }
+  writePolicyFile(projectRoot, { ...top, version: 1, network: nextNetwork })
+  return parseNetworkPolicy(nextNetwork)
+}
+
+/** The `host:443` targets from a denial log that can be offered an Allow button. */
+export function offerableTargets(denials: readonly NetworkDenial[]): Set<string> {
+  const targets = new Set<string>()
+  for (const denial of denials) {
+    if (typeof denial?.host !== 'string' || denial.port !== 443) continue
+    // The proxy reports valid names already lowercased; a log entry that is not a DNS
+    // name (an IP literal, or something forged) has nothing the policy could accept.
+    // `isValidDnsName` alone accepts 127.0.0.1, because that is a legal DNS spelling;
+    // the policy refuses it as an IP literal, so the offer must too.
+    if (!isValidDnsName(denial.host) || looksLikeIpLiteral(denial.host)) continue
+    targets.add(`${denial.host}:443`)
+  }
+  return targets
+}
+
+/** One denial target, grouped so a retry is a count rather than another row. */
+export interface DenialSummary {
+  host: string
+  port: number
+  /** `host:port`, or `request:reason` when the proxy had no usable target (a malformed CONNECT or an IP literal). */
+  target: string
+  reason: string
+  count: number
+  /** Milliseconds since the epoch of the most recent occurrence, or 0 when older data had none. */
+  lastSeen: number
+  /** True only for a valid lowercase DNS name on port 443: the only entry an Allow button may send. */
+  offerable: boolean
+}
+
+/**
+ * Group the running proxy's bounded denial log for the page. Everything here is data,
+ * never markup: a host name comes from a CONNECT request and may look like HTML, so the
+ * page writes each field with `textContent`, and a name the policy cannot accept is not
+ * offered for one click.
+ */
+export function summariseDenials(denials: readonly NetworkDenial[]): DenialSummary[] {
+  const byTarget = new Map<string, DenialSummary>()
+  for (const denial of denials) {
+    if (typeof denial !== 'object' || denial === null) continue
+    const host = typeof denial.host === 'string' ? denial.host : ''
+    const port = typeof denial.port === 'number' ? denial.port : 0
+    const reason = typeof denial.reason === 'string' ? denial.reason : ''
+    const at = typeof denial.at === 'number' && Number.isFinite(denial.at) ? denial.at : 0
+    const target = host === '' ? `request:${reason}` : `${host}:${port}`
+    const existing = byTarget.get(target)
+    if (existing !== undefined) {
+      existing.count++
+      existing.reason = reason
+      existing.lastSeen = Math.max(existing.lastSeen, at)
+      continue
+    }
+    byTarget.set(target, { host, port, target, reason, count: 1, lastSeen: at, offerable: port === 443 && isValidDnsName(host) && !looksLikeIpLiteral(host) })
+  }
+  return [...byTarget.values()].sort((a, b) => b.lastSeen - a.lastSeen)
+}

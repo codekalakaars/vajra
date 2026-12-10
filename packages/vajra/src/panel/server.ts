@@ -1,7 +1,10 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { loadProjectPolicy, PolicyFileError } from '../guard/project-policy.js'
+import type { NetworkPolicy } from '../guard/network-policy.js'
+import type { NetworkDenial } from '../network/session.js'
 import { renderPage } from './page.js'
+import { modeConfirmation, offerableTargets, saveNetworkAllow, saveNetworkMode, summariseDenials } from './network.js'
 import { cleanRelative, listFolder, policyProblem, policyText, RightsError, saveGitMode, saveRights, type Rights } from './rights.js'
 
 /**
@@ -9,6 +12,18 @@ import { cleanRelative, listFolder, policyProblem, policyText, RightsError, save
  * only the browser Vajra opened is given. The shell shares the machine's network, so it can reach this
  * port; the token, the Host check and the Origin check are what stop it from changing its own rules.
  */
+
+/**
+ * What the network section may read from the running shell. It is a plain snapshot
+ * callback on purpose: the panel never gets the proxy or the session object, so it
+ * cannot close the socket, start a proxy or read anything the proxy did not report.
+ */
+export interface PanelNetwork {
+  /** The policy the running shell was started from, or null before the first shell starts. */
+  applied: NetworkPolicy | null
+  /** The running proxy's bounded denial log, newest last. */
+  denials: readonly NetworkDenial[]
+}
 
 export interface PanelOptions {
   projectRoot: string
@@ -18,6 +33,8 @@ export interface PanelOptions {
   agent: () => string | null
   /** Called when the person asks to apply the rules. */
   onApply: () => void
+  /** Read-only view of the running shell's network state and denials, or null when unavailable. */
+  network?: () => PanelNetwork | null
 }
 
 export interface Panel {
@@ -124,6 +141,47 @@ export async function startPanel(options: PanelOptions): Promise<Panel> {
         const body = await readJson(req)
         saveGitMode(options.projectRoot, body.git)
         return send(res, 200, { ok: true })
+      }
+      if (req.method === 'GET' && url.pathname === '/api/network') {
+        // Read once: the callback is a snapshot, and calling it twice could mix two moments.
+        const state = options.network?.() ?? null
+        let pending: NetworkPolicy | null = null
+        let problem: string | null = null
+        try {
+          pending = loadProjectPolicy(options.projectRoot).network
+        } catch (error) {
+          problem = error instanceof Error ? error.message : String(error)
+        }
+        return send(res, 200, {
+          applied: state?.applied ?? null,
+          pending,
+          problem,
+          denials: summariseDenials(state?.denials ?? []),
+          confirm: { open: modeConfirmation('open'), restricted: modeConfirmation('restricted') },
+        })
+      }
+      if (req.method === 'POST' && url.pathname === '/api/network/allow') {
+        // The typed "add a host" box. The parser is the only authority; the shell start check follows the write.
+        const body = await readJson(req)
+        const network = saveNetworkAllow(options.projectRoot, body.host)
+        return send(res, 200, { ok: true, network })
+      }
+      if (req.method === 'POST' && url.pathname === '/api/network/allow-denied') {
+        // One-click allow: the entry must be in the running proxy's denial log and be a
+        // valid DNS name on port 443. Re-checked here, not trusted from the page.
+        const body = await readJson(req)
+        const entry = body.host
+        const denials = options.network?.()?.denials ?? []
+        if (typeof entry !== 'string' || !offerableTargets(denials).has(entry)) {
+          throw new RightsError(`this host was not denied to the running shell, so it cannot be allowed from the denial list: ${typeof entry === 'string' ? JSON.stringify(entry) : 'no host'}. Use "add a host" for a host that was not denied`)
+        }
+        const network = saveNetworkAllow(options.projectRoot, entry)
+        return send(res, 200, { ok: true, network })
+      }
+      if (req.method === 'POST' && url.pathname === '/api/network/mode') {
+        const body = await readJson(req)
+        const network = saveNetworkMode(options.projectRoot, body.mode, body.confirm)
+        return send(res, 200, { ok: true, network })
       }
       if (req.method === 'POST' && url.pathname === '/api/apply') {
         await readJson(req)

@@ -2,6 +2,7 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { existsSync, realpathSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
 import { loadProjectPolicy } from '../guard/project-policy.js'
+import type { NetworkPolicy } from '../guard/network-policy.js'
 import { NetworkSessionManager } from '../network/session.js'
 import { policyText } from '../panel/rights.js'
 import { startPanel } from '../panel/server.js'
@@ -34,6 +35,8 @@ interface Session {
   pid: number
   /** The policy text this shell was started from. */
   applied: string
+  /** The validated network policy this shell was started from, for the control page's applied list. */
+  network: NetworkPolicy
   finished: Promise<Ended>
   requestRestart: () => Promise<void>
 }
@@ -108,7 +111,7 @@ function startSession(projectRoot: string, bwrap: string, resume: string[] | nul
         if (!(await waitGone(shell.pid, 3000))) shell.kill('SIGKILL')
       }
 
-      return { pid: shell.pid ?? 0, applied, finished, requestRestart }
+      return { pid: shell.pid ?? 0, applied, network: policy.network, finished, requestRestart }
     } catch (error) {
       // A setup refusal leaves no helper behind, even when the failure was after the
       // proxy started but before the shell did.
@@ -148,6 +151,11 @@ export async function runProtectedShell(options: { browser?: boolean } = {}): Pr
     appliedPolicy: () => current?.applied ?? '',
     agent: () => (current ? findAgent(current.pid)?.name ?? null : null),
     onApply: () => { void current?.requestRestart() },
+    // A snapshot: the page gets the running shell's policy and denial log, never the
+    // proxy or the session, so it has no way to control the socket or the allowlist.
+    network: () => current === undefined
+      ? null
+      : { applied: current.network, denials: network.current?.denials ?? [] },
   })
 
   // The terminal sends Ctrl-C to the whole foreground group, so the shell gets it itself.

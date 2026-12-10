@@ -163,6 +163,24 @@ export function policyProblem(projectRoot: string): string | null {
 }
 
 /**
+ * Write a proposed policy and keep it only if a shell start would accept it. Every control-page
+ * edit goes through this: the temporary file, the atomic rename, the start check, and the restore
+ * of the old text are one path, so no edit can leave a file that refuses to start.
+ */
+export function writePolicyFile(projectRoot: string, next: Record<string, unknown>): void {
+  const file = join(projectRoot, POLICY_FILE)
+  const before = existsSync(file) ? readFileSync(file, 'utf-8') : null
+  const temp = `${file}.tmp-${process.pid}`
+  writeFileSync(temp, JSON.stringify(next, null, 2) + '\n')
+  renameSync(temp, file)
+  const problem = policyProblem(projectRoot)
+  if (problem === null) return
+  if (before === null) unlinkSync(file)
+  else writeFileSync(file, before)
+  throw new RightsError(problem)
+}
+
+/**
  * Set one path's rights in `.vajra.json`. The new file is checked the way the shell would check it, and if it
  * cannot be used the old file is put back and the reason is returned, so the file is never left unusable.
  */
@@ -214,20 +232,12 @@ export function saveRights(projectRoot: string, rawPath: unknown, isDir: boolean
 export function saveGitMode(projectRoot: string, mode: unknown): void {
   if (mode !== 'read-only' && mode !== 'commit') throw new RightsError('"git" must be "read-only" or "commit"')
   const file = join(projectRoot, POLICY_FILE)
-  const before = existsSync(file) ? readFileSync(file, 'utf-8') : null
   let top: Record<string, unknown>
   try { top = readPolicyObject(file) } catch (error) { throw new RightsError(`the current policy is not valid JSON: ${error instanceof Error ? error.message : String(error)}`) }
   const next: Record<string, unknown> = { ...top, version: 1 }
   if (mode === 'commit') next.git = 'commit'
   else delete next.git
-  const temp = `${file}.tmp-${process.pid}`
-  writeFileSync(temp, JSON.stringify(next, null, 2) + '\n')
-  renameSync(temp, file)
-  const problem = policyProblem(projectRoot)
-  if (problem === null) return
-  if (before === null) unlinkSync(file)
-  else writeFileSync(file, before)
-  throw new RightsError(problem)
+  writePolicyFile(projectRoot, next)
 }
 
 /** Save a complete policy proposal through the same validate-and-rollback path as control-page edits. */

@@ -24,6 +24,8 @@ export interface NetworkDenial {
   host: string
   port: number
   reason: string
+  /** When this denial was recorded, in milliseconds since the epoch; the panel shows the most recent. */
+  at: number
 }
 
 export interface NetworkSession {
@@ -129,7 +131,7 @@ export async function startNetworkSession(options: NetworkSessionOptions): Promi
 
   const reportDenial = (decision: ProxyDecision): void => {
     if (decision.allowed) return
-    denials.push({ host: decision.host, port: decision.port, reason: decision.reason })
+    denials.push({ host: decision.host, port: decision.port, reason: decision.reason, at: Date.now() })
     if (denials.length > MAX_DENIALS) denials.shift()
     // One line per target, however often the agent retries it. The in-memory log
     // keeps the detail for a test or a future status view.
