@@ -721,3 +721,10 @@ below that line is unchanged.
   wrapper, open one thread in a scratch repo with a committed `.vajra.json`,
   and observe boot, a tool call, an MCP `t3-code` call, a `git status`, and
   thread stop.
+
+- **Antigravity.** The fourth provider (`driverKind: antigravity`, the
+  `agy` ACP server, one process per session in the thread worktree) is
+  covered separately in [t3-antigravity.md](t3-antigravity.md): the
+  wrapper route fits in principle, but needs a Vajra `antigravity`
+  profile (granting T3's per-instance `GEMINI_HOME` profile and its
+  launch environment) before a session can start in the sandbox.
