@@ -89,6 +89,13 @@ export function renderChecklist(
       ? `only partly enforced (ABI ${caps.abi}; Vajra needs ABI ${MINIMUM_LANDLOCK_ABI}, Linux ${MINIMUM_KERNEL} or later)`
       : 'not enforced'
   lines.push(...row(landlockOk, 'Landlock', landlockText, landlockOk ? undefined : caps.details, paint))
+  // Not a failure either way, but a developer choosing between an open and a restricted network needs to
+  // know whether the host's abstract unix sockets (X11, a D-Bus session bus) can be reached from the shell.
+  if (landlockOk && caps.abi !== undefined) {
+    lines.push(...row(true, 'Sockets', caps.abi >= 6
+      ? 'host abstract unix sockets: blocked (Landlock ABI 6)'
+      : 'host abstract unix sockets: reachable while the network is open (needs Linux 6.12); a restricted network closes this', undefined, paint))
+  }
   if (view.works) lines.push(...row(true, 'Bubblewrap', `works (${view.path})`, undefined, paint))
   else if (view.path === null) lines.push(...row(false, 'Bubblewrap', 'not installed', undefined, paint))
   else lines.push(...row(false, 'Bubblewrap', `installed at ${view.path}, but it cannot build the view`, view.reason ?? undefined, paint))

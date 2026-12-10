@@ -55,10 +55,11 @@ test('checklist: when everything is there it says ok, with a tick for each item 
   const out = renderChecklist(caps(), '6.8.0', working, [], netnsWorking)
   assert.equal(out.ready, true)
   const text = out.lines.join('\n')
-  assert.equal([...text.matchAll(/✔/g)].length, 4)
+  assert.equal([...text.matchAll(/✔/g)].length, 5)
   assert.doesNotMatch(text, /✘/)
   assert.match(out.lines.at(-1), /^ok: /)
   assert.match(text, /Network +isolation: works/)
+  assert.match(text, /Sockets +host abstract unix sockets/)
 })
 
 test('checklist: a failing item is crossed, shows what bwrap said, and the cause and fix are named', () => {

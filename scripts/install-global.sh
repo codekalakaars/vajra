@@ -41,6 +41,9 @@ fi
 command -v node >/dev/null || { echo "node is required (22 or newer)" >&2; exit 1; }
 [ "$(node -p 'process.versions.node.split(".")[0]')" -ge 22 ] || { echo "node 22 or newer is required" >&2; exit 1; }
 command -v pnpm >/dev/null || { echo "pnpm is required: https://pnpm.io/installation" >&2; exit 1; }
+# rustup puts cargo in ~/.cargo/bin and only a login or interactive shell adds it to PATH, so a shell started by
+# a desktop app or an IDE can have Rust installed and still not find it. Load rustup's own env file when it exists.
+[ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
 command -v cargo >/dev/null || { echo "a Rust toolchain is required to build the native addon: https://rustup.rs" >&2; exit 1; }
 
 # Refuse to replace a file that is not ours, so a real program of the same name is never lost.
