@@ -241,6 +241,7 @@ mod tests {
         assert_ne!(bits & acc::MAKE_DIR, 0);
         assert_ne!(bits & acc::WRITE_FILE, 0);
         assert_ne!(bits & acc::TRUNCATE, 0);
+        assert_ne!(bits & acc::REFER, 0);
     }
 
     #[test]
@@ -259,6 +260,13 @@ mod tests {
         let bits = perms_to_bits(&perms(true, false, true, false), true, u64::MAX, &unnarrowed());
         assert_eq!(bits & acc::WRITE_FILE, 0);
         assert_eq!(bits & acc::TRUNCATE, 0);
+        assert_eq!(bits & acc::REFER, 0);
+    }
+
+    #[test]
+    fn directory_refer_is_masked_when_the_kernel_has_abi1() {
+        let bits = perms_to_bits(&perms(true, true, true, true), true, supported_bits(1), &unnarrowed());
+        assert_eq!(bits & acc::REFER, 0);
     }
 
     #[test]

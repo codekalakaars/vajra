@@ -44,7 +44,8 @@ pub fn perms_to_bits(perm: &FilePermissions, is_dir: bool, supported: u64, narro
         if perm.write {
             // WRITE_FILE on a directory is kept by add_path_rule (not DIR_ONLY) and
             // is required alongside MAKE_REG for open(O_WRONLY|O_CREAT) of children.
-            bits |= access::WRITE_FILE | access::MAKE_DIR | access::MAKE_REG | access::MAKE_SYM;
+            // REFER lets tools rename or hard-link outputs between writable subfolders.
+            bits |= access::WRITE_FILE | access::MAKE_DIR | access::MAKE_REG | access::MAKE_SYM | access::REFER;
             // A file made inside the folder gets only this folder's rule, never a rule
             // of its own: the walker only sees what exists when the shell starts. Without
             // TRUNCATE here, `> new.txt` works once and then `> new.txt` or `echo >>`
