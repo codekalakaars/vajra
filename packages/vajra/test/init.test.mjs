@@ -72,7 +72,7 @@ test('--print and non-TTY without --yes never write; --force replaces and --crea
   assert.equal(existsSync(join(root, '.vajra.json')), false)
   const printDirs = invoke(root, ['--print', '--create-output-dirs'])
   assert.equal(printDirs.status, 0, printDirs.stderr)
-  assert.match(printDirs.stdout, /Would create output folders: node_modules, dist, build, out, coverage/)
+  assert.match(printDirs.stdout, /Would create output folders: dist, build, coverage/)
   assert.equal(existsSync(join(root, 'dist')), false)
   const declined = invoke(root, [])
   assert.notEqual(declined.status, 0)
@@ -114,10 +114,9 @@ test('init policies support Node, Rust and Python edit/build steps through the f
     const init = invoke(root, ['--yes', ...item.args])
     assert.equal(init.status, 0, init.stderr)
     if (item.name === 'python') {
-      // --create-output-dirs now follows the table, so every literal Python
-      // output folder (including .venv and venv) is created when missing.
-      assert.equal(existsSync(join(root, '.venv')), true)
-      assert.equal(existsSync(join(root, 'venv')), true)
+      // --create-output-dirs follows the table but skips dependency folders such as .venv and venv.
+      assert.equal(existsSync(join(root, '.venv')), false)
+      assert.equal(existsSync(join(root, 'venv')), false)
     }
     assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf8')).paths['config/.env'], { read: false })
     if (item.name === 'rust') assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf8')).paths['target/'], { write: true, delete: true })
@@ -232,16 +231,16 @@ test('--create-output-dirs creates literal table outputs only, never from a glob
   assert.equal(printed.status, 0, printed.stderr)
   const wouldCreateLine = printed.stdout.split('\n').find(line => line.startsWith('Would create output folders:')) ?? ''
   assert.ok(!wouldCreateLine.includes('cmake-build'))
-  assert.match(printed.stdout, /Would create output folders: build, out \(print mode made no changes\)/)
+  assert.match(printed.stdout, /Would create output folders: build \(print mode made no changes\)/)
   assert.equal(existsSync(join(root, 'build')), false)
   const created = invoke(root, ['--yes', '--create-output-dirs'])
   assert.equal(created.status, 0, created.stderr)
   assert.ok(existsSync(join(root, 'build')))
-  assert.ok(existsSync(join(root, 'out')))
+  assert.equal(existsSync(join(root, 'out')), false, 'out/ is optional and is not created when missing')
   assert.ok(readdirSync(root).every(name => !name.includes('*')))
   const policy = JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf8'))
   assert.deepEqual(policy.paths['build/'], { write: true, delete: true })
-  assert.deepEqual(policy.paths['out/'], { write: true, delete: true })
+  assert.equal(policy.paths['out/'], undefined)
 })
 
 test('--create-output-dirs never creates through or onto a symlinked output folder', t => {

@@ -113,7 +113,7 @@ export const ECOSYSTEMS: readonly Ecosystem[] = [
       // https://bun.sh/docs/install/cache (BUN_INSTALL_CACHE_DIR)
       { variable: 'BUN_INSTALL_CACHE_DIR', folder: 'bun' },
     ],
-    outputs: ['node_modules/', 'dist/', 'build/', 'out/', 'coverage/'],
+    outputs: ['node_modules/', 'dist/', 'build/', 'out/', 'coverage/', '.next/', '.nuxt/', '.turbo/', '.cache/'],
     toolchainHomes: ['.nvm', '.nodenv', '.volta', '.fnm'],
     registries: [
       { host: 'registry.npmjs.org:443', status: 'measured', source: 'measured in a restricted vajra run (npm and pnpm installs of abab@2.0.6; docs/ecosystems.md)' },

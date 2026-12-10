@@ -138,7 +138,7 @@ export function detectProject(root: string): InitProposal {
   for (const ecosystem of detectedEcosystems) {
     for (const output of ecosystem.outputs) {
       // Glob outputs are handled above; a missing glob is not a missing folder.
-      if (!output.includes('*')) expectedOutputs.add(outputName(output))
+      if (!output.includes('*') && !isOptionalOutput(outputName(output))) expectedOutputs.add(outputName(output))
     }
   }
   for (const name of expectedOutputs) {
@@ -160,4 +160,15 @@ export function detectProject(root: string): InitProposal {
     })),
     rows, risks, created: [],
   }
+}
+
+/**
+ * Folders that get a rule when they already exist but are neither warned about nor created when missing:
+ * dependency folders and framework caches (`node_modules`, `.next`, `.venv`, `vendor`, ...). A project
+ * that has never built or installed has none of them, and asking the developer to create an empty one
+ * would be noise; the build or install makes it, and the next `vajra init` or the control page names it.
+ */
+const OPTIONAL_OUTPUTS = new Set(['node_modules', 'out', 'venv', 'vendor'])
+export function isOptionalOutput(name: string): boolean {
+  return name.startsWith('.') || OPTIONAL_OUTPUTS.has(name)
 }

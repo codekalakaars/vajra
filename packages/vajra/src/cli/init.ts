@@ -5,7 +5,7 @@ import { Command } from 'commander'
 import { loadProjectPolicy, POLICY_FILE, PolicyFileError } from '../guard/project-policy.js'
 import { planView, ViewPolicyError } from '../view/plan.js'
 import { savePolicy } from '../panel/rights.js'
-import { detectProject } from './init-proposal.js'
+import { detectProject, isOptionalOutput } from './init-proposal.js'
 
 const gitRisk = 'Commit mode lets Git update its index, objects, refs, logs and commit state, while config, hooks and selected metadata stay read-only. Vajra audits some risky Git state after the shell ends; it cannot prevent a new commondir redirect or executable rebase todo from being used by a developer Git command before the next start. Use this only if you accept those risks.'
 
@@ -29,6 +29,7 @@ export function initCommand(): Command {
         for (const detected of proposal.detectedEcosystems) {
           for (const output of detected.outputs) {
             if (output.includes('*')) continue
+            if (isOptionalOutput(output.endsWith('/') ? output.slice(0, -1) : output)) continue
             candidates.add(output.endsWith('/') ? output.slice(0, -1) : output)
           }
         }
