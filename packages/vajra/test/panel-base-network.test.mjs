@@ -78,3 +78,17 @@ test('--network open replaces the user\'s restricted setting for this run, with 
   // Without the flag the user's setting still floors the project.
   assert.equal(loadLaunchPolicy(fx.project, { command: ['claude'], agent: 'claude' }).policy.network.mode, 'restricted')
 })
+
+test('on a project file with no network key, the page adds a host to the network the shell is really running, not to an empty list', async t => {
+  const { saveNetworkAllow, saveNetworkMode, modeConfirmation } = await import(pathToFileURL(join(dist, 'panel', 'network.js')).href)
+  const fx = fixture(t)
+  writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1 }))
+  setPanelBaseNetwork(loadLaunchPolicy(fx.project, { command: ['claude'], agent: 'claude' }).standingNetwork)
+  saveNetworkAllow(fx.project, 'extra.example:443')
+  const written = JSON.parse(readFileSync(join(fx.project, '.vajra.json'), 'utf-8')).network
+  assert.deepEqual(written, { mode: 'restricted', presets: ['anthropic', 'npm'], allow: ['extra.example:443'] }, 'the default presets are kept, so the agent keeps its model API')
+  // Switching to restricted on a keyless file keeps the running list too, rather than writing an empty allowlist.
+  writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1 }))
+  saveNetworkMode(fx.project, 'restricted', modeConfirmation('restricted'))
+  assert.deepEqual(JSON.parse(readFileSync(join(fx.project, '.vajra.json'), 'utf-8')).network, { mode: 'restricted', presets: ['anthropic', 'npm'] })
+})

@@ -4,7 +4,7 @@ import { isValidDnsName, looksLikeIpLiteral } from '../network/address.js'
 import type { NetworkDenial } from '../network/session.js'
 import { parseNetworkPolicy, type NetworkMode, type NetworkPolicy } from '../guard/network-policy.js'
 import { POLICY_FILE } from '../guard/project-policy.js'
-import { readPanelPolicyObject, RightsError, writePolicyFile, type PanelPreset } from './rights.js'
+import { panelBaseNetwork, readPanelPolicyObject, RightsError, writePolicyFile, type PanelPreset } from './rights.js'
 
 /**
  * The control page's network section: adding an allowed `host:443`, switching between
@@ -56,6 +56,16 @@ function readTop(projectRoot: string, preset: PanelPreset | undefined): Record<s
 }
 
 /**
+ * The network an edit starts from. A file that wrote no `network` key runs with the default (docs/network-policy.md), and the
+ * page shows that list as the applied one, so an edit adds to it: reading the missing key as the format's own "open" refused the
+ * edit with a message that contradicted the page, and a switch to restricted wrote an empty allowlist, cutting the agent off
+ * from its model API.
+ */
+function networkOf(top: Record<string, unknown>): unknown {
+  return top.network === undefined ? panelBaseNetwork() : top.network
+}
+
+/**
  * Add one exact `host:443` to `network.allow`. The entry is validated by the same parser
  * the shell uses before anything is written, so an IP literal, another port, a wildcard,
  * uppercase or a duplicate is refused with its own reason and the file is untouched.
@@ -66,7 +76,7 @@ export function saveNetworkAllow(projectRoot: string, rawEntry: unknown, preset:
   const top = readTop(projectRoot, preset)
   // The on-disk policy decides: adding an allow entry while the file says open would make
   // the file unusable, so the mode has to be restricted first.
-  const current = parseNetworkPolicy(top.network)
+  const current = parseNetworkPolicy(networkOf(top))
   if (current.mode !== 'restricted') {
     throw new RightsError('the network is open, so there is no allowlist to add to. Switch the mode to restricted first')
   }
@@ -94,7 +104,7 @@ export function saveNetworkMode(projectRoot: string, rawMode: unknown, confirmat
   let presets: string[] = []
   let allow: string[] = []
   try {
-    const current = parseNetworkPolicy(top.network)
+    const current = parseNetworkPolicy(networkOf(top))
     presets = [...current.presets]
     allow = [...current.allow]
   } catch {
