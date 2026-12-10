@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url'
  */
 
 const dist = join(import.meta.dirname, '..', 'dist')
-const { buildSeatbeltProfile } = await import(pathToFileURL(join(dist, 'darwin', 'profile.js')).href)
+const { buildSeatbeltProfile, NO_WRITE, NO_ACCESS } = await import(pathToFileURL(join(dist, 'darwin', 'profile.js')).href)
 const { quote, subpath, literal, SbplError } = await import(pathToFileURL(join(dist, 'darwin', 'sbpl.js')).href)
 
 const P = '/Users/dev/code/app'
@@ -68,8 +68,8 @@ test('a create folder allows new names, and every existing name is pinned read-o
   const fs = fakeFs({ dirs: [`${P}/lib`], files: [`${P}/a.txt`], listing: { [P]: [{ name: 'a.txt', symlink: false }, { name: 'lib', symlink: false }, { name: 'link', symlink: true }] } })
   const profile = buildSeatbeltProfile(base({ fs, plan: { hidden: [], writable: [], creatable: ['.'], protectedGit: [], gitConfigProtected: [] } }))
   const grant = indexOf(profile, `file-write-create file-write-data`)
-  const pinA = indexOf(profile, `(deny file-write* (literal "${P}/a.txt"))`)
-  const pinLib = indexOf(profile, `(deny file-write* (subpath "${P}/lib"))`)
+  const pinA = indexOf(profile, `(deny ${NO_WRITE} (literal "${P}/a.txt"))`)
+  const pinLib = indexOf(profile, `(deny ${NO_WRITE} (subpath "${P}/lib"))`)
   assert.ok(grant >= 0 && pinA > grant && pinLib > grant, 'the pins come after the grant, so they win')
   assert.doesNotMatch(profile, /link"\)\)/, 'a symbolic link is left alone, as in the Linux view')
 })
@@ -84,14 +84,14 @@ test('restrictions come after every grant: hidden paths, protected git files and
     hiddenHome: ['/Users/dev/.ssh'],
   }))
   const lastGrant = Math.max(...lines(profile).map((line, index) => (line.startsWith('(allow') ? index : -1)))
-  const firstDeny = lines(profile).findIndex(line => line.startsWith('(deny file-read* file-write*'))
+  const firstDeny = lines(profile).findIndex(line => line.startsWith(`(deny ${NO_ACCESS}`))
   assert.ok(firstDeny > lastGrant, 'every deny after every allow')
-  assert.ok(profile.includes('(deny file-read* file-write* (subpath "/Users/dev/.ssh"))'))
-  assert.ok(profile.includes(`(deny file-read* file-write* (subpath "${P}/secrets"))`))
-  assert.ok(profile.includes(`(deny file-read* file-write* (literal "${P}/.env"))`), 'a hidden path that does not exist is still denied by name')
-  assert.ok(profile.includes(`(deny file-write* (literal "${P}/.git/config"))`))
-  assert.ok(profile.includes(`(deny file-write* (literal "${P}/.git/hooks"))`) || profile.includes(`(deny file-write* (subpath "${P}/.git/hooks"))`))
-  assert.ok(profile.trim().endsWith(`(deny file-write* (literal "${P}/.vajra.json"))`), 'the policy file is the last word')
+  assert.ok(profile.includes(`(deny ${NO_ACCESS} (subpath "/Users/dev/.ssh"))`))
+  assert.ok(profile.includes(`(deny ${NO_ACCESS} (subpath "${P}/secrets"))`))
+  assert.ok(profile.includes(`(deny ${NO_ACCESS} (literal "${P}/.env"))`), 'a hidden path that does not exist is still denied by name')
+  assert.ok(profile.includes(`(deny ${NO_WRITE} (literal "${P}/.git/config"))`))
+  assert.ok(profile.includes(`(deny ${NO_WRITE} (literal "${P}/.git/hooks"))`) || profile.includes(`(deny ${NO_WRITE} (subpath "${P}/.git/hooks"))`))
+  assert.ok(profile.trim().endsWith(`(deny ${NO_WRITE} (literal "${P}/.vajra.json"))`), 'the policy file is the last word')
 })
 
 test('network: open allows it, restricted allows the relay port, the proxy socket and loopback servers only', () => {

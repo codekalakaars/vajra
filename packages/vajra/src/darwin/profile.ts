@@ -80,6 +80,20 @@ export interface SeatbeltInput {
 /** Places every macOS program needs to read and run. Missing ones are skipped by the caller's existence check. */
 export const SYSTEM_READ_PATHS = ['/usr', '/bin', '/sbin', '/System', '/Library', '/private/etc', '/private/var/select', '/opt', '/Applications']
 
+/**
+ * Measured on macOS 26 (docs/macos.md): among rules for the SAME operation the last one wins, but a rule that
+ * names a specific operation (`file-write-data`) beats a rule for its wildcard (`file-write*`) whatever the
+ * order. The grants below name specific operations, so a restriction written as `file-write*` would lose to
+ * them: the first run of the macOS tests had hidden paths writable and the policy file overwritten for exactly
+ * this reason. Every restriction therefore names every specific operation as well as the wildcard.
+ */
+const WRITE_OPS = 'file-write-data file-write-create file-write-unlink file-write-mode file-write-times file-write-xattr file-write-flags file-write-owner file-write-setugid'
+const READ_OPS = 'file-read-data file-read-metadata file-read-xattr'
+/** Nothing may change here. */
+export const NO_WRITE = `file-write* ${WRITE_OPS}`
+/** Nothing may be read, seen or changed here. */
+export const NO_ACCESS = `file-read* ${READ_OPS} ${NO_WRITE}`
+
 const WRITE_DATA = 'file-write-data file-write-mode file-write-times file-write-xattr file-write-flags'
 const CREATE = 'file-write-create'
 const UNLINK = 'file-write-unlink'
@@ -118,6 +132,10 @@ export function buildSeatbeltProfile(input: SeatbeltInput): string {
   for (const path of [...SYSTEM_READ_PATHS, ...input.readExecute]) if (fs.exists(path)) add(`(allow file-read* ${pattern(path, fs)})`)
 
   add('')
+  add(';; Apple\'s command-line shims (git, python3, make) cache their lookups in the user temp directory; that one file name only')
+  add('(allow file-read* file-write* (regex #"^/private/var/folders/[^/]+/[^/]+/T/xcrun_db-[A-Za-z0-9]+$"))')
+
+  add('')
   add(';; read and write: the private temp directory, tool caches, agent state')
   for (const path of input.readWrite) if (fs.exists(path)) add(`(allow file-read* file-write* ${pattern(path, fs)})`)
 
@@ -149,7 +167,7 @@ export function buildSeatbeltProfile(input: SeatbeltInput): string {
       if (!entry.symlink) pinned.push(join(folder, entry.name))
     }
   }
-  for (const path of pinned) add(`(deny file-write* ${pattern(path, fs)})`)
+  for (const path of pinned) add(`(deny ${NO_WRITE} ${pattern(path, fs)})`)
 
   add('')
   add(';; network')
@@ -168,17 +186,17 @@ export function buildSeatbeltProfile(input: SeatbeltInput): string {
 
   add('')
   add(';; restrictions come last: the last matching rule wins')
-  for (const path of input.hiddenHome) add(`(deny file-read* file-write* ${subpath(path)})`)
+  for (const path of input.hiddenHome) add(`(deny ${NO_ACCESS} ${subpath(path)})`)
   for (const rel of input.plan.hidden) {
     const absolute = join(root, rel)
-    add(`(deny file-read* file-write* ${pattern(absolute, fs)})`)
+    add(`(deny ${NO_ACCESS} ${pattern(absolute, fs)})`)
   }
   for (const path of [...input.plan.protectedGit, ...input.plan.gitConfigProtected]) {
     // Git's control files and any config a hook or alias could redirect: readable, never writable.
-    add(`(deny file-write* ${pattern(path.startsWith('/') ? path : join(root, path), fs)})`)
+    add(`(deny ${NO_WRITE} ${pattern(path.startsWith('/') ? path : join(root, path), fs)})`)
   }
   // The policy file decides the next session; the command must not be able to write its own rules.
-  add(`(deny file-write* ${literal(join(root, input.policyFile))})`)
+  add(`(deny ${NO_WRITE} ${literal(join(root, input.policyFile))})`)
   return `${out.join('\n')}\n`
 }
 
