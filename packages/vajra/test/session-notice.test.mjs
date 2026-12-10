@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -138,6 +138,13 @@ test('the files are written read-only, with a launcher for each agent that was c
   assert.equal(statSync(join(shims, 'notice.md')).mode & 0o222, 0, 'the notice cannot be written')
   for (const name of LAUNCHED_AGENTS) assert.equal(statSync(join(shims, name)).mode & 0o111, 0o111, `${name} is executable`)
   assert.equal(SHIM_DIR, '/tmp/vajra-shims')
+})
+
+test('antigravity has no launcher, deliberately: no shim file is written for agy, so its argv is the caller\'s', (t) => {
+  const { shims } = launchers(t)
+  assert.equal(LAUNCHED_AGENTS.includes('antigravity'), false)
+  assert.equal(existsSync(join(shims, 'agy')), false, 'no agy launcher is installed')
+  assert.equal(existsSync(join(shims, 'antigravity')), false, 'no antigravity launcher is installed')
 })
 
 test('the claude launcher starts the real claude with the notice, and keeps the arguments it was given', (t) => {

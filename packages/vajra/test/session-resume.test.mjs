@@ -13,6 +13,7 @@ test('each agent resumes with its own option', () => {
   assert.deepEqual(resumeCommand('claude'), ['claude', '--continue'])
   assert.deepEqual(resumeCommand('opencode'), ['opencode', '--continue'])
   assert.deepEqual(resumeCommand('codex'), ['codex', 'resume', '--last'])
+  assert.deepEqual(resumeCommand('antigravity'), ['agy', '--continue'])
 })
 
 test('an agent is recognised by its program name, or by the script a runtime was given', () => {
@@ -23,6 +24,8 @@ test('an agent is recognised by its program name, or by the script a runtime was
   assert.equal(agentOf(['bun', '/x/opencode.mjs']), 'opencode')
   // A wrapper installed as a shell script has the agent's name as the interpreter's argument.
   assert.equal(agentOf(['/bin/bash', '/home/a/.local/bin/claude', '--continue']), 'claude')
+  assert.equal(agentOf(['/home/a/.local/bin/agy', 'acp', '--gemini-dir', '/profile']), 'antigravity', 'the agy binary itself is the running agent')
+  assert.equal(agentOf(['antigravity']), 'antigravity')
   assert.equal(agentOf(['bash']), null)
   assert.equal(agentOf(['node', 'build.js']), null)
   assert.equal(agentOf([]), null)

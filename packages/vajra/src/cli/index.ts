@@ -138,8 +138,8 @@ Examples:
   vajra run --no-browser --agent none -- sh -c 'ls'
 
 A named --agent grants only that agent's own directories. The other agents' state directories
-do not exist in the view at all. Without --agent, a command named claude, opencode or codex
-is recognised by name; anything else, including a shell, gets no agent state. --agent all grants
+do not exist in the view at all. Without --agent, a command named claude, opencode, codex or
+agy is recognised by name; anything else, including a shell, gets no agent state. --agent all grants
 every agent's existing state to the command, prints the same cross-agent warning as the plain
 shell, and creates nothing.
 `,
@@ -151,23 +151,29 @@ shell, and creates nothing.
 )
 
 /**
- * `vajra claude` and the other known agents: the same as `vajra run --agent <name> -- <name> ...`.
+ * `vajra claude` and the other known agents: the same as `vajra run --agent <name> -- <binary> ...`.
  * The agent's own flags pass through unchanged; Vajra's flags, such as `--no-browser`, go before
- * the agent name (`vajra --no-browser claude`).
+ * the agent name (`vajra --no-browser claude`). Antigravity's binary is `agy`, so both
+ * `vajra antigravity` and `vajra agy` start `agy` with the antigravity profile.
  */
-function agentCommand(name: AgentName): Command {
-  return strict(new Command(name)
-    .description(`Run ${name} confined to this project, with only ${name}'s own state`)
-    .argument('[args...]', `Arguments for ${name}, passed through unchanged`)
+function agentCommand(name: AgentName, commandName: string = name): Command {
+  const binary = name === 'antigravity' ? 'agy' : name
+  return strict(new Command(commandName)
+    .description(`Run ${binary} confined to this project, with only ${name}'s own state`)
+    .argument('[args...]', `Arguments for ${binary}, passed through unchanged`)
     .allowUnknownOption(true)
     .passThroughOptions()
     .action(async (args: string[]) => {
-      process.exitCode = await runCommand({ ...sessionOptions(program.opts() as CliSessionOptions), command: [name, ...args], agent: name })
+      process.exitCode = await runCommand({ ...sessionOptions(program.opts() as CliSessionOptions), command: [binary, ...args], agent: name })
     }),
   )
 }
 
-for (const agent of AGENTS) program.addCommand(agentCommand(agent.name))
+for (const agent of AGENTS) {
+  program.addCommand(agentCommand(agent.name))
+  // The binary's name is a second spelling of the same direct command.
+  if (agent.name === 'antigravity') program.addCommand(agentCommand(agent.name, 'agy'))
+}
 
 program.action(async (options: CliSessionOptions, command: Command) => {
   // A word that is not a subcommand or a known agent is not a command to run: the plain shell

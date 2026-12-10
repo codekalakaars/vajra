@@ -20,6 +20,9 @@ const RESUME: Record<AgentName, string[]> = {
   claude: ['claude', '--continue'],
   opencode: ['opencode', '--continue'],
   codex: ['codex', 'resume', '--last'],
+  // `agy --continue` continues the most recent conversation (its --help says so), and
+  // the process is the `agy` binary itself, so agentOf finds it by that basename.
+  antigravity: ['agy', '--continue'],
 }
 
 export function resumeCommand(agent: AgentName): string[] {

@@ -20,12 +20,15 @@ const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launc
 const view = probeBubblewrap()
 const skip = view.works ? false : `bubblewrap cannot build the view here: ${view.detail}`
 
-const AGENTS = ['claude', 'opencode', 'codex']
+const AGENTS = ['claude', 'opencode', 'codex', 'antigravity']
 const OWN_DIR = {
   claude: '.claude',
   opencode: '.local/share/opencode',
   codex: '.codex',
+  antigravity: '.gemini/antigravity-cli',
 }
+// The antigravity profile's binary is `agy`, so its fake is written under that name.
+const BINARY = { antigravity: 'agy' }
 
 const probeSnippet = () => AGENTS.map(name => `if stat "$HOME/${OWN_DIR[name]}" >/dev/null 2>&1; then echo "PRESENT ${name}"; else echo "ENOENT ${name}"; fi`).join('\n')
 
@@ -38,7 +41,7 @@ echo wrote > "$HOME/${own}/written" && echo own-wrote
 ${probeSnippet()}
 ${extra}
 `
-  const file = join(dir, name)
+  const file = join(dir, BINARY[name] ?? name)
   writeFileSync(file, script)
   chmodSync(file, 0o755)
 }
@@ -93,7 +96,7 @@ function makeFixture(t, { policy = { version: 1, paths: { 'out/': { write: true 
 
 function assertNoAgentState(output) {
   for (const name of AGENTS) assert.match(output, new RegExp(`ENOENT ${name}`), `${name}'s state must not exist:\n${output}`)
-  assert.doesNotMatch(output, /PRESENT (claude|opencode|codex)/)
+  assert.doesNotMatch(output, /PRESENT (claude|opencode|codex|antigravity)/)
 }
 
 /** The profile's own state directories, relative to HOME: exactly what a direct run may create. */
@@ -101,6 +104,7 @@ const STATE_DIRS = {
   claude: ['.claude', '.cache/claude-cli-nodejs'],
   opencode: ['.local/share/opencode', '.local/state/opencode', '.cache/opencode'],
   codex: ['.codex'],
+  antigravity: ['.gemini/antigravity-cli', '.gemini/config/projects'],
 }
 
 /** No agent state directory (and no `.claude.json`) was made. The project cache below `.cache` is separate. */
@@ -173,8 +177,8 @@ test('vajra run --agent claude: only claude state is in the view, and the other 
   assert.match(result.stdout, /own-wrote/)
   assert.match(result.stdout, /host-key-hidden/)
   assert.match(result.stdout, /PRESENT claude/)
-  for (const other of ['opencode', 'codex']) assert.match(result.stdout, new RegExp(`ENOENT ${other}`))
-  assert.doesNotMatch(result.stdout, /PRESENT (opencode|codex)/)
+  for (const other of ['opencode', 'codex', 'antigravity']) assert.match(result.stdout, new RegExp(`ENOENT ${other}`))
+  assert.doesNotMatch(result.stdout, /PRESENT (opencode|codex|antigravity)/)
   assert.match(result.stderr, /agent state granted: claude/)
   assert.equal(readFileSync(join(fx.home, '.claude', 'written'), 'utf-8'), 'wrote\n', 'the write reached the real directory')
 })
@@ -226,6 +230,67 @@ test('a direct agent run creates its missing state directories with 0700 and the
     const expected = `vajra: created ${name} state ${STATE_DIRS[name].length === 1 ? 'directory' : 'directories'} ${listed}`
     assert.ok(result.stderr.includes(expected), `expected ${JSON.stringify(expected)} in:\n${result.stderr}`)
   }
+})
+
+test('antigravity: GEMINI_HOME survives filtered env and is writable in the view, while decoys in ~/.gemini and a sibling are not', { skip }, t => {
+  // A filtered-env project, as the balanced default writes: only the chosen agent's
+  // variables are kept, so GEMINI_HOME and the T3 variables must be in antigravity's
+  // keep list or the launch loses its profile before agy starts.
+  const fx = makeFixture(t, { policy: { version: 1, env: { mode: 'filtered' }, paths: { 'out/': { write: true } } } })
+  // The T3-style profile: a directory the launcher created, holding its marker. It is
+  // a fake path in this throwaway HOME; no real user data is ever named here.
+  const profile = join(fx.home, 't3-profile')
+  mkdirSync(join(profile, 'antigravity-acp'), { recursive: true })
+  writeFileSync(join(profile, 'antigravity-acp', 'marker'), 'profile-marker\n')
+  // Decoys that must stay unreadable: a token-shaped file in the shared ~/.gemini
+  // parent (never granted) and a sibling directory next to the profile.
+  mkdirSync(join(fx.home, '.gemini'), { recursive: true })
+  writeFileSync(join(fx.home, '.gemini', 'other-tool-token.json'), 'decoy-secret\n')
+  writeFileSync(join(fx.home, '.gemini', 'AGENTS.md'), 'user instructions\n')
+  const sibling = join(fx.home, 't3-sibling')
+  mkdirSync(sibling)
+  writeFileSync(join(sibling, 'secret.txt'), 'sibling-secret\n')
+  const fake = join(fx.bin, 'agy')
+  writeFileSync(fake, `#!/bin/sh
+echo "ARGV:$*"
+echo "GEMINI_HOME=\${GEMINI_HOME:-unset}"
+echo "T3CODE_THREAD_ID=\${T3CODE_THREAD_ID:-unset}"
+echo "OPENAI_API_KEY=\${OPENAI_API_KEY:-unset}"
+cat "$GEMINI_HOME/antigravity-acp/marker" 2>/dev/null || echo profile-marker-missing
+echo wrote > "$GEMINI_HOME/antigravity-acp/written" && echo profile-wrote
+cat "$HOME/.gemini/AGENTS.md" 2>/dev/null || echo user-instructions-missing
+cat "$HOME/.gemini/other-tool-token.json" 2>/dev/null || echo decoy-hidden
+cat "${sibling}/secret.txt" 2>/dev/null || echo sibling-hidden
+`)
+  chmodSync(fake, 0o755)
+  const acpArgs = ['acp', '--gemini-dir', profile, '--app-data-dir', 'antigravity-acp']
+  const result = fx.run(['run', '--headless', '--no-browser', '--no-notice', '--agent', 'antigravity', '--', fake, ...acpArgs], {
+    env: { GEMINI_HOME: profile, T3CODE_THREAD_ID: 'thread-1', OPENAI_API_KEY: 'not-antigravitys' },
+  })
+  assert.equal(result.status, 0, result.stderr)
+  assert.ok(result.stdout.startsWith(`ARGV:${acpArgs.join(' ')}\n`), `argv reaches agy byte-for-byte, stdout carries only the agent's output; got:\n${result.stdout}\n${result.stderr}`)
+  assert.ok(result.stdout.includes(`GEMINI_HOME=${profile}`), 'GEMINI_HOME is kept by filtered env')
+  assert.match(result.stdout, /T3CODE_THREAD_ID=thread-1/)
+  assert.match(result.stdout, /OPENAI_API_KEY=unset/, "another agent's variable is not kept for antigravity")
+  assert.match(result.stdout, /profile-marker/)
+  assert.match(result.stdout, /profile-wrote/)
+  assert.match(result.stdout, /user instructions/, 'the named user-config file is readable')
+  assert.match(result.stdout, /decoy-hidden/)
+  assert.match(result.stdout, /sibling-hidden/)
+  assert.doesNotMatch(result.stdout, /decoy-secret|sibling-secret/)
+  assert.equal(readFileSync(join(profile, 'antigravity-acp', 'written'), 'utf-8'), 'wrote\n', 'the profile write reached the real directory')
+})
+
+test('vajra agy and --agent agy start the antigravity binary with the antigravity profile', { skip }, t => {
+  const fx = makeFixture(t)
+  const byShortName = fx.run(['--verbose', '--no-browser', 'agy', '-p', 'hi'])
+  assert.equal(byShortName.status, 0, byShortName.stderr)
+  assert.match(byShortName.stdout, /antigravity-marker/)
+  assert.match(byShortName.stdout, /PRESENT antigravity/)
+  assert.match(byShortName.stderr, /agent state granted: antigravity/)
+  const byAlias = fx.run(['run', '--verbose', '--no-browser', '--agent', 'agy', '--', 'sh', '-c', 'cat "$HOME/.gemini/antigravity-cli/marker"'])
+  assert.equal(byAlias.status, 0, byAlias.stderr)
+  assert.match(byAlias.stdout, /antigravity-marker/)
 })
 
 test('vajra run --agent creates the named agent state, and an inferred known command does too', { skip }, t => {
@@ -332,7 +397,7 @@ test('--agent all grants every existing agent state, warns, and creates nothing'
   const fx = makeFixture(t)
   const result = fx.run(['run', '--verbose', '--no-browser', '--agent', 'all', '--', 'sh', '-c', probeSnippet()])
   assert.equal(result.status, 0, result.stderr)
-  assert.deepEqual(AGENTS, ['claude', 'opencode', 'codex'], '--agent all is exactly these three agents')
+  assert.deepEqual(AGENTS, ['claude', 'opencode', 'codex', 'antigravity'], '--agent all is exactly these four agents')
   for (const name of AGENTS) assert.match(result.stdout, new RegExp(`PRESENT ${name}`))
   assert.match(result.stderr, /agent state granted: .*\(all known agents\)/)
   assert.match(result.stderr, /one agent can read another agent's login/)
@@ -349,7 +414,8 @@ test('--agent all grants every existing agent state, warns, and creates nothing'
 test('a known agent is inferred from the command basename, for every known agent', { skip }, t => {
   const fx = makeFixture(t)
   for (const name of AGENTS) {
-    const result = fx.run(['run', '--verbose', '--no-browser', '--', name])
+    // Antigravity is inferred from its binary's basename, `agy`.
+    const result = fx.run(['run', '--verbose', '--no-browser', '--', BINARY[name] ?? name])
     assert.equal(result.status, 0, `${name}\n${result.stderr}`)
     assert.match(result.stdout, new RegExp(`${name}-marker`), `${name} did not read its own state:\n${result.stdout}`)
     for (const other of AGENTS) {
@@ -393,7 +459,7 @@ test('not found is 127, an unusable executable is 126, and a refusal is 125', { 
 
   const badAgent = fx.run(['run', '--no-browser', '--agent', 'gemini', '--', 'sh', '-c', 'true'])
   assert.equal(badAgent.status, 125, badAgent.stderr)
-  assert.match(badAgent.stderr, /--agent gemini: expected claude, opencode, codex, all or none/)
+  assert.match(badAgent.stderr, /--agent gemini: expected claude, opencode, codex, antigravity, all or none/)
 
   writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'a.txt': { delete: true } } }))
   const badPolicy = fx.run(['run', '--no-browser', '--agent', 'none', '--', 'sh', '-c', 'true'])
@@ -413,7 +479,7 @@ test('vajra pi is an unknown command and --agent pi is refused, both 125', { ski
 
   const badAgent = fx.run(['run', '--no-browser', '--agent', 'pi', '--', 'sh', '-c', 'true'])
   assert.equal(badAgent.status, 125, badAgent.stderr)
-  assert.match(badAgent.stderr, /--agent pi: expected claude, opencode, codex, all or none/)
+  assert.match(badAgent.stderr, /--agent pi: expected claude, opencode, codex, antigravity, all or none/)
 })
 
 test('a directly started known agent is stopped, restarted and resumed after Apply', { skip }, async t => {

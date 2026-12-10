@@ -34,7 +34,7 @@ test('a kernel that cannot is reported as not ok, and says why a guarded shell w
 test('`vajra --help` lists doctor, run and the direct agents, and nothing from the old harness', () => {
   const out = spawnSync('node', [cli, '--help'], { encoding: 'utf-8' }).stdout
   assert.match(out, /doctor/)
-  for (const present of ['run', 'claude', 'opencode', 'codex']) assert.match(out, new RegExp(`^\\s+${present}\\b`, 'm'), `${present} is listed`)
+  for (const present of ['run', 'claude', 'opencode', 'codex', 'antigravity', 'agy']) assert.match(out, new RegExp(`^\\s+${present}\\b`, 'm'), `${present} is listed`)
   for (const gone of ['bench', 'auth']) assert.doesNotMatch(out, new RegExp(`^\\s+${gone}\\b`, 'm'), `${gone} is gone`)
 })
 

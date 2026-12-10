@@ -84,7 +84,7 @@ exported as `NETWORK_PRESET_DETAILS` for the control page.
 | `rubygems` | `rubygems.org:443`, `index.rubygems.org:443` — documented, **not verified locally** (ruby/bundle are not installed here) |
 | `jsr` | `jsr.io:443` — **measured**; `deno.land:443` — documented; `registry.npmjs.org:443` — documented (Deno npm packages use the npm registry) |
 
-Agent presets (`opencode-go`, `anthropic`, `openai`) are unchanged and
+Agent presets (`opencode-go`, `anthropic`, `openai`, `antigravity`) are unchanged and
 measured; see [agent-hosts.md](agent-hosts.md).
 
 **uv** is not measured separately: it uses the same PyPI hosts as pip, and

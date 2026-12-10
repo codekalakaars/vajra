@@ -115,6 +115,13 @@ const HEADER = '#!/bin/sh\n# Written by vajra for this session. It starts the re
 /**
  * What each launcher does to hand the notice to its agent. Only agents whose way of taking instructions was
  * checked against the agent itself are here, and each line says how.
+ *
+ * Antigravity (`agy`) is deliberately absent, and that absence is the delivery: no
+ * launcher is written for it, so its argv is exactly what the caller passed. Its
+ * --help has no append-to-system-prompt flag, and strace shows it taking extra
+ * instructions from AGENTS.md/GEMINI.md files in the project and in ~/.gemini;
+ * writing either per session would modify the project or the person's home state,
+ * so no notice is delivered to it. docs/agents.md says the same.
  */
 const LAUNCHERS: Record<string, string> = {
   // Claude Code appends text to its system prompt. If the caller already gave
