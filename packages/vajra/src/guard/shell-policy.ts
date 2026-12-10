@@ -29,7 +29,7 @@ export interface ShellGuardPolicy extends GuardPolicy {
  * not in the view at all. A command that is not a known agent gets none; `--agent all` is the
  * explicit way to ask for every existing profile.
  */
-export function buildShellGuardPolicy(projectDir: string, cacheDir: string, tmpDir: string, env: NodeJS.ProcessEnv, launcherDirs: readonly string[] = [], runtimeDirs: readonly string[] = [], command: readonly string[] | null = null, agent?: string): ShellGuardPolicy {
+export function buildShellGuardPolicy(projectDir: string, cacheDir: string, tmpDir: string, env: NodeJS.ProcessEnv, launcherDirs: readonly string[] = [], runtimeDirs: readonly string[] = [], command: readonly string[] | null = null, agent?: string, linkedGitPaths: readonly string[] = []): ShellGuardPolicy {
   const home = env.HOME ?? homedir()
   const pathValue = env.PATH ?? ''
   const launchers = new Set(launcherDirs)
@@ -62,6 +62,14 @@ export function buildShellGuardPolicy(projectDir: string, cacheDir: string, tmpD
   // without mounting the host's HOME or granting any host-home contents. The view stages a
   // placeholder for each granted entry and binds the real entry over it.
   if (!policy.readExecute.includes(home)) policy.readExecute.push(home)
+  // A linked worktree's git metadata outside the project, validated in `view/linked-worktree.ts`:
+  // the view binds exactly these paths read-only, so Landlock grants exactly these, no more. They
+  // are named by resolution (the pointer file's target and its commondir), never by a home prefix.
+  for (const path of linkedGitPaths) {
+    const found = probe(path)
+    if (found && found.real !== '/' && !policy.readExecute.includes(found.real)) policy.readExecute.push(found.real)
+  }
+  if (linkedGitPaths.length > 0) policy.summary.push(`linked git ${linkedGitPaths.join(', ')} (read-only)`)
   const candidates = [
     ...pathValue.split(delimiter).filter(entry => entry.startsWith('/')),
     ...profiles.flatMap(profile => [...profile.read({ home, env }), ...profile.write({ home, env })]),

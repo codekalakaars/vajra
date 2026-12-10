@@ -139,7 +139,7 @@ export function loadProjectPolicy(projectDir: string, changes: PolicyChanges = {
     let info
     try { info = statSync(gitPath) } catch { throw new PolicyFileError(`${POLICY_FILE}: git commit mode needs the project's .git to be a real directory`) }
     if (!info.isDirectory() || realpathSync(gitPath) !== gitPath) {
-      throw new PolicyFileError(`${POLICY_FILE}: git commit mode does not support .git as a symlink or pointer file (linked worktree); the git directory must be inside the project`)
+      throw new PolicyFileError(`${POLICY_FILE}: git commit mode does not support .git as a symlink or pointer file (linked worktree); linked worktrees support only read-only git for now, and the git directory for commit mode must be inside the project`)
     }
     kernel.files['.git/'] = { read: true, write: true, edit: true, delete: true }
     lines.push('.git/: read and write (commit mode; protected settings stay read-only)')

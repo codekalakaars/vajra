@@ -13,6 +13,7 @@ import { auditGitStateAgainstPrevious, formatGitAudit, readGitAuditSnapshot, sna
 import { SHIM_DIR, writeNotice } from '../session/notice.js'
 import type { NetworkSession } from '../network/session.js'
 import { bubblewrapArgs, SANDBOX_EGRESS_SOCKET } from '../view/launch.js'
+import { detectLinkedWorktree, LinkedWorktreeError } from '../view/linked-worktree.js'
 import { planView, type ViewPlan } from '../view/plan.js'
 
 /**
@@ -69,6 +70,16 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   let home = rawHome
   try { home = realpathSync(rawHome) } catch { /* HOME does not exist yet; the stage still mounts */ }
   if (home === '/') throw new Error('vajra: HOME is the filesystem root; refusing to build a private home directory')
+  // A linked worktree at the project root is validated here, before the confined environment is
+  // built, because it changes both: its git metadata outside the project is granted read-only, and
+  // git must not take optional locks it cannot take on a read-only index.
+  let linkedWorktree: ReturnType<typeof detectLinkedWorktree>
+  try {
+    linkedWorktree = detectLinkedWorktree(projectRoot, home)
+  } catch (error) {
+    if (error instanceof LinkedWorktreeError) throw new Error(error.message)
+    throw error
+  }
   // PATH keeps the spellings the person has, so a symlinked tool directory under HOME is recreated
   // as a symlink in the view (grants themselves are canonical real paths).
   // The developer's environment, before Vajra adds anything: this is the input the
@@ -83,7 +94,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   // have trimmed. So when the developer knowingly accepted a partly enforced kernel, the outer process hands that decision down
   // as one of Vajra's own variables, which `deny` cannot remove, instead of hoping the original variable survives filtering.
   const enforcement = judgeEnforcement(currentCapabilities(process.env), process.env)
-  const vajraOverrides: Record<string, string> = { HOME: home, VAJRA: '1', VAJRA_NOTICE_FILE: `${SHIM_DIR}/notice.md`, PATH: `${SHIM_DIR}:${process.env.PATH ?? ''}`, ...(enforcement.degraded ? { [ALLOW_DEGRADED]: '1' } : {}) }
+  const vajraOverrides: Record<string, string> = { HOME: home, VAJRA: '1', VAJRA_NOTICE_FILE: `${SHIM_DIR}/notice.md`, PATH: `${SHIM_DIR}:${process.env.PATH ?? ''}`, ...(enforcement.degraded ? { [ALLOW_DEGRADED]: '1' } : {}), ...(linkedWorktree ? { GIT_OPTIONAL_LOCKS: '0' } : {}) }
   const rawShellEnv = { ...developerEnv, ...vajraOverrides }
   const direct = options.command !== undefined && options.command.length > 0
   // A direct command names the agent it will start, so its missing state directories can be
@@ -105,7 +116,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   })
   const shellEnv = confinedEnv.env
 
-  const view = planView(projectRoot, policy.config, policy.create, undefined, policy.git)
+  const view = planView(projectRoot, policy.config, policy.create, undefined, policy.git, linkedWorktree)
 
   // The home directory is denied to the shell, so each project gets its own tool caches below it.
   // This directory is made on the host, then mounted and granted on its own; never a shared parent.
@@ -132,7 +143,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   // workspace links, so it is granted too: the view must not contain a path Landlock was not given.
   // The Node install is here too, in case it was started by a path that is not on PATH.
   const runtimePackages = [runtimeDir, join(vajraPackage, 'package.json'), sandboxPackage, nativePackage, join(vajraPackage, 'node_modules'), join(sandboxPackage, 'node_modules'), dirname(nodeBinary)]
-  const grantPolicy = buildShellGuardPolicy(projectRoot, cacheDir, tmpDir, rawShellEnv, [SHIM_DIR], runtimePackages, direct ? options.command ?? null : null, options.agent)
+  const grantPolicy = buildShellGuardPolicy(projectRoot, cacheDir, tmpDir, rawShellEnv, [SHIM_DIR], runtimePackages, direct ? options.command ?? null : null, options.agent, linkedWorktree?.grants ?? [])
   const grants = existingShellGrantPaths(grantPolicy, home, tmpDir)
   const inner = [nodeBinary, join(dirname(fileURLToPath(import.meta.url)), 'shell-inner.js'), projectRoot, JSON.stringify(view.hidden), JSON.stringify(resume ?? []), cacheDir, tmpDir, JSON.stringify(grantPolicy), restricted ? SANDBOX_EGRESS_SOCKET : '', JSON.stringify(restricted ? [...(options.network?.allow ?? [])] : []), JSON.stringify(direct ? options.command : [])]
   // A shell gets every agent's profile, so the directories each keeps its login and history in are writable too.
@@ -156,6 +167,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   if (view.hidden.length > 0) messages.push(`vajra: hidden: ${view.hidden.join(', ')}\n`)
   if (view.writable.length > 0) messages.push(`vajra: writable: ${view.writable.join(', ')}\n`)
   if (policy.git === 'commit') messages.push('vajra: git commit mode is on; git configuration changes and worktree/submodule setup commands are blocked by policy. Ask the developer to run them outside this shell.\n')
+  if (linkedWorktree) messages.push(`vajra: linked worktree: read-only git metadata at ${linkedWorktree.commonDir} (including its config, which may name remote credentials in URLs); git commands that write under .git will fail. Commit mode is not supported for linked worktrees.\n`)
   if (view.gitScanDirectories > 0) messages.push(`vajra: protected git metadata in repositories found at startup (${view.gitScanDirectories} writable-folder directories scanned). Repositories created later need a shell restart to be protected.\n`)
   for (const path of view.gitConfigProtected) messages.push(`vajra: git config points at ${JSON.stringify(path)}, kept read-only\n`)
   messages.push(...view.gitWarnings)
@@ -183,6 +195,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     creatable: view.creatable,
     hidden: view.hidden,
     gitCommit: policy.git === 'commit',
+    gitLinkedWorktree: linkedWorktree !== null,
     nestedGitScan: view.gitScanDirectories > 0,
     ...(restricted ? { network: { mode: 'restricted' as const, allow: [...policy.network.effective] } } : {}),
   })
@@ -209,10 +222,14 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     ...(isUnder(home, projectRoot) ? [{ path: projectRoot, directory: true }] : []),
   ]
   const homeStage = stageHome(home, homeEntries, homeAliases)
+  const linkedGrantPaths = new Set(linkedWorktree?.grants ?? [])
 
   return {
     command: bwrapPath,
-    args: bubblewrapArgs({ projectRoot, view, command: inner, readOnlyGrants: grants.readOnly.filter(path => path !== SHIM_DIR), readWriteGrants, viewAliases: symlinkAliases, home: { source: homeStage, dest: home }, readOnlyMounts, ...(restricted ? { network: { socketPath: (options.network as NetworkSession).socketPath, sandboxSocketPath: SANDBOX_EGRESS_SOCKET } } : {}) }),
+    // The linked worktree's paths are granted to Landlock above, but bound by the view plan's own
+    // skeleton-and-pieces mounts: as generic grants they would bind the whole common directory,
+    // other worktrees included. The home staging above still reserves their placeholders.
+    args: bubblewrapArgs({ projectRoot, view, command: inner, readOnlyGrants: grants.readOnly.filter(path => path !== SHIM_DIR && !linkedGrantPaths.has(path)), readWriteGrants, viewAliases: symlinkAliases, home: { source: homeStage, dest: home }, readOnlyMounts, ...(restricted ? { network: { socketPath: (options.network as NetworkSession).socketPath, sandboxSocketPath: SANDBOX_EGRESS_SOCKET } } : {}) }),
     env: shellEnv,
     view,
     gitAudit,

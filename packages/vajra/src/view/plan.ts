@@ -2,6 +2,9 @@ import { lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpath
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import type { PermissionsConfig } from '@codekalakaars/vajra-sandbox'
 import { discoverGitConfigProtection, discoverSubmoduleGitRepos, GitConfigProtectionError, type GitConfigRepo } from './git-config.js'
+import { detectLinkedWorktree, LinkedWorktreeError, type LinkedWorktree } from './linked-worktree.js'
+
+export { LinkedWorktreeError, type LinkedWorktree }
 
 /**
  * The project as the confined shell sees it, as bubblewrap mounts.
@@ -47,6 +50,8 @@ export interface ViewPlan {
   gitConfigProtected: string[]
   /** Missing Git config references that were safely pinned at their nearest existing parent. */
   gitWarnings: string[]
+  /** The linked worktree at the project root, when `.git` is a pointer file: the read-only git metadata outside the project. */
+  linkedWorktree: LinkedWorktree | null
 }
 
 interface Entry {
@@ -91,7 +96,20 @@ function ancestors(rel: string): string[] {
 }
 
 /** `create` is as `ProjectPolicy.create` has it: a key ending in `/`, and `''` for the project root. */
-export function planView(projectReal: string, config: PermissionsConfig, create: readonly string[] = [], fs: ViewFs = nodeFs, gitMode: 'read-only' | 'commit' = 'read-only'): ViewPlan {
+export function planView(projectReal: string, config: PermissionsConfig, create: readonly string[] = [], fs: ViewFs = nodeFs, gitMode: 'read-only' | 'commit' = 'read-only', linkedWorktree?: LinkedWorktree | null): ViewPlan {
+  // A linked worktree's git metadata lives outside the project, so it is detected and validated
+  // here, in the outer process, before any mount is planned. Commit mode keeps refusing the shape:
+  // writable metadata outside the project is not granted, only read-only git is supported there.
+  let linked: LinkedWorktree | null
+  try {
+    linked = linkedWorktree === undefined ? detectLinkedWorktree(projectReal) : linkedWorktree
+  } catch (error) {
+    if (error instanceof LinkedWorktreeError) throw new ViewPolicyError(error.message)
+    throw error
+  }
+  if (linked && gitMode === 'commit') {
+    throw new ViewPolicyError('git commit mode does not support .git as a pointer file (linked worktree); linked worktrees support only read-only git for now, and the git directory for commit mode must be inside the project')
+  }
   const files = config.files ?? {}
   const hidden = new Set<string>()
   const writable: string[] = []
@@ -185,7 +203,16 @@ export function planView(projectReal: string, config: PermissionsConfig, create:
   }
   for (const path of configProtection.paths) if (!protectedGit.includes(path)) args.push('--ro-bind', path, path)
 
-  return { args, hidden: [...hidden].sort(), writable: [...writable].sort(), creatable: creatable.filter(folder => fs.exists(folder === '.' ? projectReal : join(projectReal, folder))).sort(), protectedGit, gitScanDirectories, gitConfigProtected: configProtection.paths, gitWarnings: configProtection.warnings }
+  // A linked worktree's metadata at its real host paths, read-only: empty skeleton directories for
+  // the common dir and its `worktrees/` folder (so no other worktree's admin directory is in the
+  // view), then the pieces git reads and this worktree's own admin directory. Landlock grants the
+  // same list (see `linked.grants` in the guard policy), so view and kernel agree exactly.
+  if (linked) {
+    for (const dir of linked.skeletonDirs) args.push('--dir', dir)
+    for (const path of linked.binds) args.push('--ro-bind', path, path)
+  }
+
+  return { args, hidden: [...hidden].sort(), writable: [...writable].sort(), creatable: creatable.filter(folder => fs.exists(folder === '.' ? projectReal : join(projectReal, folder))).sort(), protectedGit, gitScanDirectories, gitConfigProtected: configProtection.paths, gitWarnings: configProtection.warnings, linkedWorktree: linked }
 }
 
 const GIT_SCAN_LIMIT = 10_000
@@ -278,11 +305,14 @@ function protectGitPaths(projectReal: string, writable: readonly string[], hidde
   const rootInfo = tryLstat(rootGit)
   if (rootInfo && !rootInfo.isSymbolicLink() && (rootInfo.isDirectory() || rootInfo.isFile())) {
     repos.push({ cwd: projectReal, worktree: projectReal })
+    // A pointer file naming a git directory elsewhere stays read-only, like a nested repo's: the
+    // writable binds above must not let the shell retarget git at other metadata.
+    if (rootInfo.isFile()) paths.add(rootGit)
     if (rootInfo.isDirectory() && isGitDirectory(rootGit)) repos.push(...discoverSubmoduleGitRepos(projectReal, rootGit))
   }
   if (gitMode === 'commit') {
     if (!rootInfo || rootInfo.isSymbolicLink() || !rootInfo.isDirectory() || realpathSync(rootGit) !== rootGit) {
-      throw new ViewPolicyError('git commit mode does not support .git as a symlink or pointer file; the git directory must be inside the project')
+      throw new ViewPolicyError('git commit mode does not support .git as a symlink or pointer file (linked worktree); linked worktrees support only read-only git for now, and the git directory for commit mode must be inside the project')
     }
     for (const path of protectedGitPaths(rootGit, repos, projectReal, projectReal, hidden)) paths.add(path)
   }

@@ -27,7 +27,7 @@ const config = files => ({ version: 1, default: rights(true), files })
 test('no rules means no mounts: the read-only base view is all there is', (t) => {
   const root = project(t, ['a.txt', 'src/'])
   const plan = planView(root, config({}))
-  assert.deepEqual(plan, { args: [], hidden: [], writable: [], creatable: [], protectedGit: [], gitScanDirectories: 0, gitConfigProtected: [], gitWarnings: [] })
+  assert.deepEqual(plan, { args: [], hidden: [], writable: [], creatable: [], protectedGit: [], gitScanDirectories: 0, gitConfigProtected: [], gitWarnings: [], linkedWorktree: null })
 })
 
 test('a hidden file makes its folder an empty read-only filesystem with every other name bound back', (t) => {
@@ -86,7 +86,7 @@ test('a path under a hidden folder cannot also be made writable', (t) => {
 test('a rule for a path that does not exist adds nothing', (t) => {
   const root = project(t, ['a.txt'])
   const plan = planView(root, config({ 'ghost.txt': rights(false), 'gone/': rights(true, true) }))
-  assert.deepEqual(plan, { args: [], hidden: [], writable: [], creatable: [], protectedGit: [], gitScanDirectories: 0, gitConfigProtected: [], gitWarnings: [] })
+  assert.deepEqual(plan, { args: [], hidden: [], writable: [], creatable: [], protectedGit: [], gitScanDirectories: 0, gitConfigProtected: [], gitWarnings: [], linkedWorktree: null })
 })
 
 test('a symbolic link next to a hidden name stays a link', (t) => {
