@@ -4,7 +4,8 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ALLOW_DEGRADED, currentCapabilities, judgeEnforcement } from '../guard/enforcement.js'
 import { buildShellGuardPolicy, existingShellGrantPaths } from '../guard/shell-policy.js'
-import { loadProjectPolicy } from '../guard/project-policy.js'
+import { loadProjectPolicy, POLICY_FILE } from '../guard/project-policy.js'
+import { detectProject } from './init-proposal.js'
 import { AGENTS, resolveAgents, relativeOverrideNotes } from '../guard/agents.js'
 import { buildConfinedEnv } from '../guard/env-policy.js'
 import { createAgentState } from '../session/agent-state.js'
@@ -50,11 +51,35 @@ export interface SessionLaunchOptions {
   command?: readonly string[]
   /** The `--agent` choice for a direct command: a known name, `none`, or undefined to infer it. */
   agent?: string
+  /**
+   * `--preset`: in-memory policy used only when the project has no
+   * `.vajra.json`. `balanced` is exactly the proposal `vajra init --yes`
+   * would write; `review` is today's read-only default. A policy file
+   * always wins (and is named). Never read from the project or the
+   * environment: only the caller supplies it.
+   */
+  preset?: 'balanced' | 'review'
+  /**
+   * Headless: `messages` holds one status line plus the warnings that
+   * matter, instead of the interactive startup chatter.
+   */
+  headless?: boolean
+  /** `--no-notice`: install no per-agent launcher shims; argv is the caller's exactly. */
+  noNotice?: boolean
+  /** Where the confined command starts; defaults to the project root. */
+  workingDir?: string
 }
 
 export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: string[] | null, options: SessionLaunchOptions = {}): SessionLaunch {
+  // The preset, resolved before the loader: it applies only with no policy
+  // file, and `balanced` reuses `vajra init`'s own detection so the two can
+  // never disagree. The loader and the view planner below check it exactly
+  // like a real file, so a proposal that could not start is refused here.
+  const hasPolicyFile = existsSync(join(projectRoot, POLICY_FILE))
+  const presetIgnored = options.preset !== undefined && hasPolicyFile
+  const presetPolicy = options.preset === 'balanced' && !hasPolicyFile ? detectProject(projectRoot).policy : undefined
   // A policy the view cannot express exactly is refused here, before anything starts.
-  const policy = loadProjectPolicy(projectRoot)
+  const policy = loadProjectPolicy(projectRoot, {}, new Set(), presetPolicy)
   const restricted = policy.network.mode === 'restricted'
   if (restricted && options.network === undefined) {
     throw new Error('vajra: restricted networking needs a started egress session; refusing to open a shell without one')
@@ -134,7 +159,10 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   const runtimePackages = [runtimeDir, join(vajraPackage, 'package.json'), sandboxPackage, nativePackage, join(vajraPackage, 'node_modules'), join(sandboxPackage, 'node_modules'), dirname(nodeBinary)]
   const grantPolicy = buildShellGuardPolicy(projectRoot, cacheDir, tmpDir, rawShellEnv, [SHIM_DIR], runtimePackages, direct ? options.command ?? null : null, options.agent)
   const grants = existingShellGrantPaths(grantPolicy, home, tmpDir)
-  const inner = [nodeBinary, join(dirname(fileURLToPath(import.meta.url)), 'shell-inner.js'), projectRoot, JSON.stringify(view.hidden), JSON.stringify(resume ?? []), cacheDir, tmpDir, JSON.stringify(grantPolicy), restricted ? SANDBOX_EGRESS_SOCKET : '', JSON.stringify(restricted ? [...(options.network?.allow ?? [])] : []), JSON.stringify(direct ? options.command : [])]
+  const workingDir = options.workingDir ?? projectRoot
+  // Trailing arguments are the preset policy (when one applies), the working
+  // directory and the headless flag, read by shell-inner as argv 11..13.
+  const inner = [nodeBinary, join(dirname(fileURLToPath(import.meta.url)), 'shell-inner.js'), projectRoot, JSON.stringify(view.hidden), JSON.stringify(resume ?? []), cacheDir, tmpDir, JSON.stringify(grantPolicy), restricted ? SANDBOX_EGRESS_SOCKET : '', JSON.stringify(restricted ? [...(options.network?.allow ?? [])] : []), JSON.stringify(direct ? options.command : []), presetPolicy === undefined ? '' : JSON.stringify(presetPolicy), workingDir, options.headless ? '1' : '']
   // A shell gets every agent's profile, so the directories each keeps its login and history in are writable too.
   // A direct command gets only its own, so the other agents' state is not even in the view. `--agent all`
   // deliberately asks for the shell's cross-agent grant on a direct command.
@@ -152,7 +180,9 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   if (everyAgent && grantPolicy.agentState.length > 0) {
     messages.push(`vajra: warning: this ${direct ? 'command' : 'shell'} grants every agent's state, so one agent can read another agent's login; start one agent directly with: vajra claude\n`)
   }
-  if (!policy.fromFile) messages.push('vajra: no .vajra.json here, so the project is read-only. Add rules on the control page, or see docs/project-policy.md\n')
+  if (presetIgnored) messages.push(`vajra: --preset ${options.preset} ignored because this project has a ${POLICY_FILE}; the project's own policy wins\n`)
+  if (!policy.fromFile && presetPolicy !== undefined) messages.push('vajra: no .vajra.json here, so the --preset balanced policy applies in memory and nothing was written\n')
+  else if (!policy.fromFile) messages.push('vajra: no .vajra.json here, so the project is read-only. Add rules on the control page, or see docs/project-policy.md\n')
   if (view.hidden.length > 0) messages.push(`vajra: hidden: ${view.hidden.join(', ')}\n`)
   if (view.writable.length > 0) messages.push(`vajra: writable: ${view.writable.join(', ')}\n`)
   if (policy.git === 'commit') messages.push('vajra: git commit mode is on; git configuration changes and worktree/submodule setup commands are blocked by policy. Ask the developer to run them outside this shell.\n')
@@ -176,16 +206,49 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   // "Type exit" is advice for an interactive shell; a direct command ends on its own.
   if (!direct) messages.push('vajra: Type exit to leave.\n')
 
+  if (options.headless) {
+    // One status line, plus only the warnings that matter: ignored overrides,
+    // env secret lines, git warnings and audit findings, anything marked
+    // warning, and an ignored preset. Suppressed: the run/shell line, agent
+    // state and cache lines, created-state, hidden/writable/creatable lists
+    // (folded into the status line), git-mode and resume notes, the network
+    // lines, and "Type exit". The degraded-sandbox warning is shell.ts's.
+    const writableShown = view.writable.length > 0 ? view.writable.join(', ') : 'none (read-only)'
+    const creatableShown = view.creatable.length > 0 ? `; create in ${view.creatable.join(', ')}` : ''
+    const hiddenShown = view.hidden.length > 0 ? `${view.hidden.length} hidden (${view.hidden.join(', ')})` : '0 hidden'
+    const networkShown = restricted
+      ? policy.network.effective.length > 0 ? `restricted to ${policy.network.effective.join(', ')}` : 'restricted: no hosts allowed'
+      : 'open'
+    const status = `vajra: headless: writable ${writableShown}${creatableShown}; ${hiddenShown}; network: ${networkShown}\n`
+    const envLines = new Set(confinedEnv.lines.map(line => `${line}\n`))
+    const kept = messages.filter(line =>
+      line.includes('warning:')
+      || line.includes('ignoring relative')
+      || line.includes('ignored because this project has a')
+      || envLines.has(line)
+      || auditMessages.includes(line)
+      || view.gitWarnings.includes(line)
+      || line.startsWith('vajra: git config points at'),
+    )
+    messages.length = 0
+    messages.push(status, ...kept)
+  }
+
   // The notice to the agent, and the launchers that hand it over. Made for each session, so it names the rules this shell has.
   // Open mode passes no network block, so the notice keeps exactly its old text and claims no restriction.
-  writeNotice(shims, {
-    writable: view.writable,
-    creatable: view.creatable,
-    hidden: view.hidden,
-    gitCommit: policy.git === 'commit',
-    nestedGitScan: view.gitScanDirectories > 0,
-    ...(restricted ? { network: { mode: 'restricted' as const, allow: [...policy.network.effective] } } : {}),
-  })
+  // `--no-notice` installs nothing: the shim directory stays empty, so the
+  // agent's argv is exactly what the caller passed, with no launcher in front
+  // of it and no blocked-command message either.
+  if (!options.noNotice) {
+    writeNotice(shims, {
+      writable: view.writable,
+      creatable: view.creatable,
+      hidden: view.hidden,
+      gitCommit: policy.git === 'commit',
+      nestedGitScan: view.gitScanDirectories > 0,
+      ...(restricted ? { network: { mode: 'restricted' as const, allow: [...policy.network.effective] } } : {}),
+    })
+  }
 
   const readOnlyMounts = [
     { source: shims, dest: SHIM_DIR },
@@ -212,7 +275,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
 
   return {
     command: bwrapPath,
-    args: bubblewrapArgs({ projectRoot, view, command: inner, readOnlyGrants: grants.readOnly.filter(path => path !== SHIM_DIR), readWriteGrants, viewAliases: symlinkAliases, home: { source: homeStage, dest: home }, readOnlyMounts, ...(restricted ? { network: { socketPath: (options.network as NetworkSession).socketPath, sandboxSocketPath: SANDBOX_EGRESS_SOCKET } } : {}) }),
+    args: bubblewrapArgs({ projectRoot, view, command: inner, readOnlyGrants: grants.readOnly.filter(path => path !== SHIM_DIR), readWriteGrants, viewAliases: symlinkAliases, home: { source: homeStage, dest: home }, readOnlyMounts, workingDir, ...(restricted ? { network: { socketPath: (options.network as NetworkSession).socketPath, sandboxSocketPath: SANDBOX_EGRESS_SOCKET } } : {}) }),
     env: shellEnv,
     view,
     gitAudit,

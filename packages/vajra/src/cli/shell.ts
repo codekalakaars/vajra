@@ -1,5 +1,6 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
-import { existsSync, realpathSync } from 'node:fs'
+import { existsSync } from 'node:fs'
+import { constants as signalConstants } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
 import { currentCapabilities, judgeEnforcement } from '../guard/enforcement.js'
 import { loadProjectPolicy } from '../guard/project-policy.js'
@@ -7,10 +8,31 @@ import type { NetworkPolicy } from '../guard/network-policy.js'
 import { NetworkSessionManager } from '../network/session.js'
 import { policyText } from '../panel/rights.js'
 import { startPanel } from '../panel/server.js'
-import { agentOf, findAgent, findCommand, resumeCommand, type RunningAgent } from '../session/resume.js'
+import { agentOf, findAgent, findCommand, findShellInnerPid, resumeCommand, type RunningAgent } from '../session/resume.js'
 import { auditGitState, formatGitAudit } from '../session/git-audit.js'
 import { probeBubblewrap, requireNetworkNamespace } from '../view/launch.js'
 import { prepareLaunch } from './session-launch.js'
+import { homeProjectWarning, resolveProject } from './project-root.js'
+
+/** The caller-facing choices shared by `vajra`, `vajra run` and `vajra <agent>`. */
+export interface SessionRunOptions {
+  browser?: boolean
+  /** `--headless`, or `VAJRA_HEADLESS=1` in the caller's environment. The flag wins. */
+  headless?: boolean
+  /** `--project <path>`: the project root instead of the current directory. */
+  project?: string
+  /** `--preset <balanced|review>`: an in-memory policy when the project has no `.vajra.json`. */
+  preset?: 'balanced' | 'review'
+  /** `--no-notice`: no per-agent launcher shims. */
+  noNotice?: boolean
+  /** `--allow-home-project`: accept a project that is exactly `$HOME`. */
+  allowHomeProject?: boolean
+}
+
+/** Headless is the flag, or the caller's `VAJRA_HEADLESS=1`; the flag wins over any other value. */
+export function isHeadless(flag: boolean | undefined): boolean {
+  return flag === true || process.env.VAJRA_HEADLESS === '1'
+}
 
 /**
  * Open a shell, or run one command, on the current project, confined three ways:
@@ -74,7 +96,7 @@ function resetTerminal(): void {
   spawnSync('sh', ['-c', "trap '' TTOU TTIN; exec stty sane"], { stdio: 'inherit' })
 }
 
-function startSession(projectRoot: string, bwrap: string, request: SessionRequest, network: NetworkSessionManager): Promise<Session> {
+function startSession(projectRoot: string, bwrap: string, request: SessionRequest, network: NetworkSessionManager, options: SessionRunOptions & { headless: boolean; workingDir: string }): Promise<Session> {
   const applied = policyText(projectRoot)
   const policy = loadProjectPolicy(projectRoot)
   return (async (): Promise<Session> => {
@@ -91,6 +113,10 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         ...(request.kind === 'command' ? { command: request.command } : {}),
         ...(request.kind === 'command' && request.agent !== undefined ? { agent: request.agent } : {}),
         ...(network.current === null ? {} : { network: network.current }),
+        ...(options.headless ? { headless: true } : {}),
+        ...(options.preset !== undefined ? { preset: options.preset } : {}),
+        ...(options.noNotice ? { noNotice: true } : {}),
+        workingDir: options.workingDir,
       })
       for (const line of launch.messages) process.stderr.write(line)
 
@@ -113,7 +139,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
             const known = request.kind === 'command' ? agentOf(request.command) : null
             resolve({
               restart: restarting,
-              code: securityFailure ? 125 : code ?? (signal ? 128 : 1),
+              code: securityFailure ? 125 : code ?? (signal ? 128 + (signalConstants.signals[signal] ?? 0) : 1),
               resume: request.kind === 'shell' && agent ? resumeCommand(agent.name) : null,
               command: request.kind === 'command' ? (known ? resumeCommand(known) : [...request.command]) : null,
               ...(request.kind === 'command' && known ? { agent: known } : request.kind === 'command' ? { agent: request.agent } : {}),
@@ -166,8 +192,17 @@ async function openBrowser(url: string): Promise<boolean> {
  * the confined process's exit code, which the caller propagates: a command that exits by itself ends
  * the loop, and a setup refusal is the caller's to map to its documented code.
  */
-async function runSession(request: SessionRequest, browser: boolean | undefined): Promise<number> {
-  const projectRoot = realpathSync(process.cwd())
+async function runSession(request: SessionRequest, options: SessionRunOptions): Promise<number> {
+  const headless = isHeadless(options.headless)
+  // The project refusal comes before anything is created, in every mode:
+  // `--project` names it, else the current directory is the project, and
+  // home itself (or a parent, `/`, a system directory) is refused either way.
+  const resolved = resolveProject({
+    ...(options.project !== undefined ? { project: options.project } : {}),
+    ...(options.allowHomeProject ? { allowHomeProject: true } : {}),
+  })
+  const projectRoot = resolved.projectRoot
+  if (resolved.allowedHomeProject) process.stderr.write(homeProjectWarning(projectRoot))
 
   // First of all, before a proxy, a cache or a state directory exists: a kernel that enforces Landlock only
   // partly is a refusal unless the developer opted in by name, and then the weaker sandbox is announced.
@@ -185,7 +220,9 @@ async function runSession(request: SessionRequest, browser: boolean | undefined)
   const network = new NetworkSessionManager()
   // Whatever ends this process, the socket and private directory do not survive it.
   process.once('exit', () => network.closeSync())
-  const panel = await startPanel({
+  // Headless starts no control page at all: no listener, no browser attempt,
+  // no token URL, and no restart loop below. The caller owns the lifecycle.
+  const panel = headless ? null : await startPanel({
     projectRoot,
     appliedPolicy: () => current?.applied ?? '',
     agent: () => (current ? findAgent(current.pid)?.name ?? null : null),
@@ -198,26 +235,39 @@ async function runSession(request: SessionRequest, browser: boolean | undefined)
   })
 
   // The terminal sends Ctrl-C to the whole foreground group, so the confined process gets it itself.
+  // Headless has no terminal: a parent signalling this process must reach the
+  // confined one, so SIGINT is forwarded there too, like SIGTERM and SIGHUP.
   const ignoreInterrupt = () => {}
   // Never signal pid 0: that is this whole process group.
-  const stop = (signal: NodeJS.Signals) => () => { if (current && current.pid > 0) process.kill(current.pid, signal) }
+  const stop = (signal: NodeJS.Signals) => () => {
+    if (!current || current.pid <= 0) return
+    // Headless: signal the inner guard on this host, not the bubblewrap
+    // monitor, which dies on a signal without forwarding it and would take
+    // the confined command down with SIGKILL before its trap could run.
+    // The inner guard forwards to the command (SIGINT included, headless).
+    const target = headless ? findShellInnerPid(current.pid) ?? current.pid : current.pid
+    try { process.kill(target, signal) } catch { /* already gone */ }
+  }
   const onTerminate = stop('SIGTERM')
   const onHangup = stop('SIGHUP')
-  process.on('SIGINT', ignoreInterrupt)
+  const onInterrupt = headless ? stop('SIGINT') : ignoreInterrupt
+  process.on('SIGINT', onInterrupt)
   process.on('SIGTERM', onTerminate)
   process.on('SIGHUP', onHangup)
 
   try {
-    const opened = browser !== false && await openBrowser(panel.browserUrl)
-    process.stderr.write(opened
-      ? 'vajra: control page opened in your browser\n'
-      : `vajra: control page (open it in a browser): ${panel.browserUrl}\n`)
+    if (panel !== null) {
+      const opened = options.browser !== false && await openBrowser(panel.browserUrl)
+      process.stderr.write(opened
+        ? 'vajra: control page opened in your browser\n'
+        : `vajra: control page (open it in a browser): ${panel.browserUrl}\n`)
+    }
 
     let next: SessionRequest = request
     for (;;) {
-      current = await startSession(projectRoot, bubblewrap.path, next, network)
+      current = await startSession(projectRoot, bubblewrap.path, next, network, { ...options, headless, workingDir: resolved.workingDir })
       const ended = await current.finished
-      if (!ended.restart) return ended.code
+      if (headless || !ended.restart) return ended.code
       resetTerminal()
       if (next.kind === 'shell') {
         process.stderr.write('vajra: rules changed, restarting the shell\n')
@@ -229,17 +279,22 @@ async function runSession(request: SessionRequest, browser: boolean | undefined)
       }
     }
   } finally {
-    process.removeListener('SIGINT', ignoreInterrupt)
+    process.removeListener('SIGINT', onInterrupt)
     process.removeListener('SIGTERM', onTerminate)
     process.removeListener('SIGHUP', onHangup)
     await network.close()
-    await panel.close()
+    if (panel !== null) await panel.close()
   }
 }
 
-/** `vajra`: the interactive shell, unchanged. */
-export async function runProtectedShell(options: { browser?: boolean } = {}): Promise<void> {
-  process.exitCode = await runSession({ kind: 'shell', resume: null }, options.browser)
+/** `vajra`: the interactive shell, unchanged, with the same setup refusals (125) as `vajra run`. */
+export async function runProtectedShell(options: SessionRunOptions = {}): Promise<void> {
+  try {
+    process.exitCode = await runSession({ kind: 'shell', resume: null }, options)
+  } catch (error) {
+    process.stderr.write(`vajra: ${error instanceof Error ? error.message : String(error)}\n`)
+    process.exitCode = 125
+  }
 }
 
 /**
@@ -247,9 +302,9 @@ export async function runProtectedShell(options: { browser?: boolean } = {}): Pr
  * state its own profile needs. The command's stdin, stdout, stderr and exit code are its own;
  * Vajra's messages go to stderr, and a setup refusal is 125 like the guard's.
  */
-export async function runCommand(options: { browser?: boolean; command: string[]; agent?: string }): Promise<number> {
+export async function runCommand(options: SessionRunOptions & { command: string[]; agent?: string }): Promise<number> {
   try {
-    return await runSession({ kind: 'command', command: options.command, ...(options.agent !== undefined ? { agent: options.agent } : {}) }, options.browser)
+    return await runSession({ kind: 'command', command: options.command, ...(options.agent !== undefined ? { agent: options.agent } : {}) }, options)
   } catch (error) {
     process.stderr.write(`vajra: ${error instanceof Error ? error.message : String(error)}\n`)
     return 125

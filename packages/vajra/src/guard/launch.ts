@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { constants as signalConstants } from 'node:os'
 import { accessSync, constants, existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
@@ -42,6 +43,20 @@ export interface GuardOptions {
   env?: NodeJS.ProcessEnv
   /** A policy computed by Vajra before bubblewrap built the view. */
   grantPolicy?: import('./policy.js').GuardPolicy
+  /**
+   * An in-memory project policy (a `--preset`), handed down from the outer
+   * process instead of read from `.vajra.json` inside the view. Validated by
+   * the same loader as a real file; never written anywhere.
+   */
+  policyOverride?: unknown
+  /** Where the command starts: inside the project. Defaults to the project root. */
+  cwd?: string
+  /**
+   * Headless runs have no terminal to deliver Ctrl-C to the foreground group,
+   * so SIGINT is forwarded to the command like SIGTERM and SIGHUP instead of
+   * being ignored. The outer process already printed any override notes.
+   */
+  headless?: boolean
   /** The private temporary directory mounted by the outer view. */
   tmpDir?: string
   /**
@@ -111,7 +126,7 @@ export async function runGuarded(options: GuardOptions): Promise<number> {
 
   let projectPolicy: ProjectPolicy
   try {
-    projectPolicy = loadProjectPolicy(project.real, options.policy, new Set(options.hiddenByView ?? []))
+    projectPolicy = loadProjectPolicy(project.real, options.policy, new Set(options.hiddenByView ?? []), options.policyOverride)
   } catch (err) {
     if (!(err instanceof PolicyFileError)) throw err
     write(`vajra: ${err.message}`)
@@ -169,7 +184,9 @@ export async function runGuarded(options: GuardOptions): Promise<number> {
   // Name an override that was ignored before the command starts, but only for a profile this
   // run resolved: a relative path quietly becoming a different directory is a surprise.
   const resolvedAgents = new Set(profiles.map(profile => profile.name))
-  for (const note of relativeOverrideNotes(env)) {
+  // In headless mode the outer process already printed these as the warnings
+  // it keeps; printing them again here would double every line.
+  for (const note of options.headless ? [] : relativeOverrideNotes(env)) {
     if (resolvedAgents.has(note.agent)) write(note.message)
   }
 
@@ -239,21 +256,23 @@ export async function runGuarded(options: GuardOptions): Promise<number> {
 
     return await new Promise<number>(done => {
       const child = spawn(executable, command.slice(1), {
-        cwd: project.real,
+        cwd: options.cwd ?? project.real,
         stdio: 'inherit',
         env: { ...env, TMPDIR: tmpDir, TMP: tmpDir, TEMP: tmpDir, VAJRA_GUARD: project.real },
       })
       // The terminal sends Ctrl-C to the whole foreground group, so the command gets
       // it itself; the guard must outlive it to report how it ended and clean up.
-      const ignored = ['SIGINT', 'SIGQUIT'] as const
+      // Headless has no terminal group, so SIGINT is forwarded instead of ignored.
+      const ignored: readonly NodeJS.Signals[] = options.headless ? ['SIGQUIT'] : ['SIGINT', 'SIGQUIT']
       for (const signal of ignored) process.on(signal, () => {})
-      for (const signal of ['SIGTERM', 'SIGHUP'] as const) process.on(signal, () => child.kill(signal))
+      const forwarded: readonly NodeJS.Signals[] = options.headless ? ['SIGTERM', 'SIGHUP', 'SIGINT'] : ['SIGTERM', 'SIGHUP']
+      for (const signal of forwarded) process.on(signal, () => child.kill(signal))
       child.on('error', err => {
         write(`vajra: could not start ${command[0]}: ${err.message}`)
         done(GUARD_EXIT_NOT_EXECUTABLE)
       })
       child.on('exit', (code, signal) => {
-        const number = signal ? (({ SIGHUP: 1, SIGINT: 2, SIGQUIT: 3, SIGKILL: 9, SIGTERM: 15 } as Record<string, number>)[signal] ?? 0) : 0
+        const number = signal ? (signalConstants.signals[signal] ?? 0) : 0
         done(code ?? 128 + number)
       })
     })

@@ -25,6 +25,14 @@ const networkAllow = Array.isArray(rawNetworkAllow) ? rawNetworkAllow.filter((en
 // so the existing path below is unchanged.
 const rawDirectCommand: unknown = JSON.parse(process.argv[10] ?? '[]')
 const directCommand = Array.isArray(rawDirectCommand) ? rawDirectCommand.filter((word): word is string => typeof word === 'string') : []
+// Trailing arguments from prepareLaunch: an in-memory preset policy (if one
+// applies), the command's working directory, and the headless flag. Older
+// launches without them keep the file policy, the project root, and the
+// interactive signal behaviour.
+const rawPresetPolicy = process.argv[11] ?? ''
+const presetPolicy: unknown = rawPresetPolicy === '' ? undefined : JSON.parse(rawPresetPolicy)
+const workingDir = process.argv[12] || undefined
+const headless = process.argv[13] === '1'
 if (!projectDir) {
   process.stderr.write('vajra: the view was started without a project\n')
   process.exit(2)
@@ -55,6 +63,8 @@ if (networkSocket !== '') {
 // Printed only once the proxy and relay are up and the guard has been applied, and
 // before the shell command starts. A setup failure exits before this runs.
 const networkBanner = (): void => {
+  // Headless already said the network mode in its one status line.
+  if (headless) return
   process.stderr.write(networkAllow.length === 0
     ? 'vajra: network: restricted: no hosts allowed\n'
     : `vajra: network: restricted to ${networkAllow.join(', ')}\n`)
@@ -99,6 +109,9 @@ process.exitCode = await (async (): Promise<number> => {
       tmpDir,
       dryRun: false,
       quiet: true,
+      ...(presetPolicy === undefined ? {} : { policyOverride: presetPolicy }),
+      ...(workingDir === undefined ? {} : { cwd: workingDir }),
+      ...(headless ? { headless: true } : {}),
       env: { ...env, ...networkEnv, ...(cacheDir ? cacheEnvironment(cacheDir) : {}), ...(direct ? {} : { PS1: 'vajra:\\w\\$ ' }) },
       write: line => process.stderr.write(`${line}\n`),
       ...(relay === null ? {} : { onSandboxApplied: networkBanner }),

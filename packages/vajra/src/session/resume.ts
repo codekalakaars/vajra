@@ -132,6 +132,25 @@ export function findCommand(rootPid: number, command: readonly string[], procRoo
   return found[0]?.pid ?? null
 }
 
+/**
+ * The host pid of the inner guard process (`shell-inner`) below a bubblewrap
+ * monitor, or null. Bubblewrap's monitor dies on the signal itself without
+ * forwarding it (and its pid-1 reaper takes no signal it has no handler for),
+ * so a headless parent that wants its signal to reach the confined command
+ * must send it to this process, which forwards it to the command. Its
+ * command line is the one descendant whose argv names `shell-inner.js`.
+ */
+export function findShellInnerPid(rootPid: number, procRoot = '/proc'): number | null {
+  const all = processes(procRoot)
+  const below = treeOf(all, rootPid)
+  const found = all
+    // argv[1], not any word: bubblewrap's own argv (and its clone's) also
+    // names shell-inner.js, as the command it runs inside the view.
+    .filter(proc => below.has(proc.pid) && proc.pid !== rootPid && proc.argv[1]?.endsWith('shell-inner.js'))
+    .sort((a, b) => a.pid - b.pid)
+  return found[0]?.pid ?? null
+}
+
 /** One word of a command, quoted for a POSIX shell. */
 export function quote(word: string): string {
   return `'${word.replace(/'/g, `'\\''`)}'`

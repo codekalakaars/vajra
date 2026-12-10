@@ -3,7 +3,7 @@
 // Must stay the first import: it runs before the native addon is loaded, so an
 // unsupported platform gets the real reason rather than a loader error.
 import '@codekalakaars/vajra-sandbox/platform-guard'
-import { Command, CommanderError } from 'commander'
+import { Command, CommanderError, Option } from 'commander'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readFileSync } from 'node:fs'
@@ -43,6 +43,42 @@ function usageError(message: string, usage: string): void {
   process.exitCode = 125
 }
 
+interface CliSessionOptions {
+  browser: boolean
+  headless?: boolean
+  project?: string
+  preset?: 'balanced' | 'review'
+  notice?: boolean
+  allowHomeProject?: boolean
+}
+
+/**
+ * The session options every entry point shares. They go before the agent name
+ * on `vajra <agent>` and before `--` on `vajra run`, exactly like `--no-browser`.
+ * `--preset` is validated to its two values here, so anything else is a usage
+ * error (125) before anything starts; it is never read from the project or
+ * the environment. `--headless` also comes from `VAJRA_HEADLESS=1` (shell.ts).
+ */
+function addSessionOptions<T extends Command>(command: T): T {
+  return command
+    .option('--headless', 'No control page or browser, no restart loop; one status line on stderr, and the command runs once')
+    .option('--project <path>', 'Project root instead of the current directory')
+    .addOption(new Option('--preset <name>', 'In-memory policy when the project has no .vajra.json: balanced (the vajra init proposal) or review (read-only)').choices(['balanced', 'review']))
+    .option('--no-notice', 'Do not install the per-agent launcher shims; the agent argv is exactly what was passed')
+    .option('--allow-home-project', 'Allow the project to be the home directory itself (prints a warning)') as T
+}
+
+function sessionOptions(options: CliSessionOptions) {
+  return {
+    browser: options.browser,
+    ...(options.headless ? { headless: true } : {}),
+    ...(options.project !== undefined ? { project: options.project } : {}),
+    ...(options.preset !== undefined ? { preset: options.preset } : {}),
+    ...(options.notice === false ? { noNotice: true } : {}),
+    ...(options.allowHomeProject ? { allowHomeProject: true } : {}),
+  }
+}
+
 /** The usage line that belongs to a Commander failure: `run` if it was named, else the whole command. */
 function usageFor(argv: string[]): string {
   const firstWord = argv.find(token => !token.startsWith('-'))
@@ -59,11 +95,13 @@ program
   .enablePositionalOptions()
   .option('--no-browser', 'Do not open the control page in a browser; its address is printed instead')
 
+addSessionOptions(program)
+
 program.addCommand(strict(doctorCommand()))
 program.addCommand(strict(initCommand()))
 
 program.addCommand(
-  strict(new Command('run')
+  strict(addSessionOptions(new Command('run')
     .description('Run one command confined to this project, with only its own agent state')
     .argument('<command...>', 'The command and its arguments. Put them after -- so Vajra options stay Vajra\'s')
     .passThroughOptions()
@@ -95,10 +133,10 @@ every agent's existing state to the command, prints the same cross-agent warning
 shell, and creates nothing.
 `,
     )
-    .action(async (command: string[], options: { browser: boolean; agent?: string }) => {
-      process.exitCode = await runCommand({ browser: options.browser, command, ...(options.agent !== undefined ? { agent: options.agent } : {}) })
+    .action(async (command: string[], options: CliSessionOptions & { agent?: string }) => {
+      process.exitCode = await runCommand({ ...sessionOptions(options), command, ...(options.agent !== undefined ? { agent: options.agent } : {}) })
     }),
-  ),
+  )),
 )
 
 /**
@@ -113,21 +151,21 @@ function agentCommand(name: AgentName): Command {
     .allowUnknownOption(true)
     .passThroughOptions()
     .action(async (args: string[]) => {
-      process.exitCode = await runCommand({ browser: program.opts().browser, command: [name, ...args], agent: name })
+      process.exitCode = await runCommand({ ...sessionOptions(program.opts() as CliSessionOptions), command: [name, ...args], agent: name })
     }),
   )
 }
 
 for (const agent of AGENTS) program.addCommand(agentCommand(agent.name))
 
-program.action(async (options: { browser: boolean }, command: Command) => {
+program.action(async (options: CliSessionOptions, command: Command) => {
   // A word that is not a subcommand or a known agent is not a command to run: the plain shell
   // takes no operands, so silently opening one would hide a typo.
   if (command.args.length > 0) {
     usageError(`unknown command '${command.args[0]}'`, ROOT_USAGE)
     return
   }
-  await runProtectedShell({ browser: options.browser })
+  await runProtectedShell(sessionOptions(options))
 })
 
 program.parseAsync().catch((error: unknown) => {
