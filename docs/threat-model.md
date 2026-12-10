@@ -1,0 +1,71 @@
+# Threat model
+
+Vajra confines a coding agent that runs arbitrary code as the developer's user inside a shell. This page states what the layers are meant to stop, which test demonstrates each case, and what is deliberately outside the model.
+
+## Assets
+
+- Credentials and personal files in the home directory: `~/.ssh`, `~/.aws`, cloud and package-manager tokens, browser data, shell history.
+- Other projects and their Git metadata.
+- The host: its processes, devices, loopback services and Unix sockets.
+- Data that can leave over the network.
+- The policy file `.vajra.json`, the control page token, and the integrity of the project and its Git history.
+
+## Attacker
+
+An AI coding agent, or code the agent runs, that is prompt-injected, buggy or malicious and can execute arbitrary commands as the developer's user inside the shell. The attacker starts inside the sandbox; it does not already control the developer's account, the Vajra host process, or the kernel.
+
+## What each layer stops
+
+| Attack | Layer that stops it | Test |
+|--------|---------------------|------|
+| Read `~/.ssh`, `~/.aws`, `~/.bash_history` or another host home path | bubblewrap view and Landlock | `packages/vajra/test/view-invisible.test.mjs` (host sockets and denied names are absent), `packages/vajra/test/guard.test.mjs` (the home directory is closed) |
+| Read or write another project | bubblewrap view and Landlock | `packages/vajra/test/view-invisible.test.mjs` (a sibling project is `ENOENT`), `packages/vajra/test/guard.test.mjs` (a file outside the project cannot be read or written) |
+| Read another supported agent's login or history | per-agent profile and view | `packages/vajra/test/run-command.test.mjs` (only the chosen agent's state is in the view; the other three are `ENOENT`) |
+| Write, rename or delete a project path without the right | Landlock, with the view | `packages/vajra/test/write-matrix.test.mjs`, `packages/vajra/test/guard-project-policy.test.mjs`, `packages/vajra/test/refer.test.mjs` |
+| Write, move or delete the policy file | bubblewrap view and Landlock | `packages/vajra/test/guard-project-policy.test.mjs` (the policy file cannot be written), `packages/vajra/test/refer.test.mjs` (it cannot be moved, linked or replaced) |
+| List or open a path hidden with `read: false` | bubblewrap view rebuilds the folder | `packages/vajra/test/view-plan.test.mjs`, `packages/vajra/test/view-launch.test.mjs`, `packages/vajra/test/view-invisible.test.mjs` |
+| Trace or read another process with `ptrace` | seccomp | `packages/vajra/test/guard.test.mjs` (ptrace is refused, with a control run without the filter) |
+| Mount, unshare, `setns`, or create a namespace through `clone` | seccomp | `packages/vajra/test/guard.test.mjs` |
+| Reach files through `io_uring` | seccomp | `packages/vajra/test/guard.test.mjs` |
+| Type into the developer's terminal with `TIOCSTI` | seccomp | `packages/vajra/test/guard.test.mjs` |
+| Open a file by handle (`open_by_handle_at`) | seccomp filter installs the denial | not tested |
+| Load kernel code or a BPF program | seccomp filter installs the denial | not tested |
+| Reach the host loopback or LAN from a restricted shell | private network namespace | `packages/vajra/test/network-isolation.test.mjs` |
+| Reach a host that is not in the allowlist | host egress proxy | `packages/vajra/test/network-isolation.test.mjs`, `packages/vajra/test/network-proxy.test.mjs` |
+| Make an allowed name resolve to loopback, a private range or another special-use address | proxy address table and pinned answer | `packages/vajra/test/network-proxy.test.mjs` |
+| Smuggle a second request or a body into a CONNECT request | proxy parser | `packages/vajra/test/network-proxy.test.mjs` |
+| Change the rules from the shell through the control page | loopback bind, token, Host and Origin checks | `packages/vajra/test/panel-server.test.mjs`, `packages/vajra/test/panel-network.test.mjs` |
+| Plant a Git hook, config, `core.hooksPath`, include or submodule redirect for the developer to run later | read-only Git binds and the startup config scan | `packages/vajra/test/workflow.test.mjs` |
+| Leave a new `.git/commondir` or an `exec` line in a rebase todo | audit after the shell, not prevention | `packages/vajra/test/workflow.test.mjs` (reported again at the next start) |
+| Reach a host pathname socket such as `/run/docker.sock`, the D-Bus socket or a user runtime socket | bubblewrap view does not mount `/run`; restricted mode also has its own network namespace | `packages/vajra/test/view-invisible.test.mjs` (host sockets that exist are absent or refuse the connection). A live Docker `/_ping` through the full restricted stack is not tested |
+| Reach a host abstract Unix socket | restricted mode isolates it with the network namespace | not tested in the full stack; a prototype recorded isolation, and open mode does not isolate abstract sockets |
+| Connect to a socket inside a granted directory | not stopped: Landlock does not mediate pathname socket connects | `packages/vajra/test/write-names.test.mjs` creates and connects to sockets in granted folders; no attack test exists |
+| Send data to an allowed TLS host | not stopped: an allowed host is an outbound channel | not tested as a prevention, by design |
+| Read names, types and sizes inside a granted directory | not stopped: granted trees are readable | not tested as a prevention, by design |
+| Read tokens exported in the developer's environment | not stopped: the environment is passed through | not tested as a prevention, by design |
+| Exhaust CPU, memory, disk or process count | not stopped: there are no resource limits | not tested |
+
+## Non-goals
+
+These are outside the security model:
+
+- **A malicious developer.** Vajra protects the developer from an agent, not the developer from themselves. A person who runs commands outside the shell, edits the policy or the sandbox code, or approves a broader rule is trusted.
+- **Kernel exploits and container escapes.** Vajra relies on Landlock, bubblewrap, seccomp and the network namespace. A kernel bug that defeats those mechanisms defeats Vajra.
+- **Side channels.** Timing, cache, disk-usage and network metadata can reveal that the agent ran or what it touched. Vajra does not try to hide them.
+- **Data sent to an allowed host.** The proxy decides destinations, not content. Every allowed TLS host is a data channel.
+- **Malicious code the agent writes that the developer later runs unsandboxed.** A script or package left in the project can do anything the developer can do when run outside Vajra. Review the diff, and treat generated code like any other code.
+- **Supply-chain attacks through installed packages.** A dependency installed inside the sandbox runs with the sandbox's rights, but its code can still be malicious, and it can run later outside the sandbox.
+
+## Residual risks
+
+- Open networking is the default. Restricted mode closes the direct route, but the allowlist is a destination list, not a data-loss prevention control.
+- In open mode, host abstract Unix sockets and pathname sockets inside granted directories remain reachable. The plain `vajra` shell and a direct shell command grant every agent's existing state, so one agent can read another's login.
+- In either mode, a pathname socket inside a granted directory remains reachable. Keep sockets with authority over the host out of the project, the private temporary directory and agent state.
+- Git commit mode lets the agent write history and working-tree metadata. Config, hooks and known execution paths stay read-only, but a writable tracked `.gitattributes` can activate a filter the developer already configured, config-referenced scripts can be edited, and hidden states such as `commondir` and rebase `exec` lines are detected after the fact, not prevented.
+- Names, types and sizes under granted paths are visible, even when their contents are not.
+- The environment is inherited unchanged, including tokens. There is no filtering.
+- There are no CPU, memory, disk or process limits.
+- There is no audit log of commands. The change-history library in `packages/sandbox` is not connected to the CLI.
+- Vajra runs on the same kernel and as the same user as the developer. It is a sandbox, not a virtual machine.
+
+The mechanisms and their limits are described in [view-design.md](view-design.md), [project-policy.md](project-policy.md), [network-policy.md](network-policy.md) and [git-access.md](git-access.md).
