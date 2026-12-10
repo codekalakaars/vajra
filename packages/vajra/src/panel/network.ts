@@ -4,7 +4,7 @@ import { isValidDnsName, looksLikeIpLiteral } from '../network/address.js'
 import type { NetworkDenial } from '../network/session.js'
 import { parseNetworkPolicy, type NetworkMode, type NetworkPolicy } from '../guard/network-policy.js'
 import { POLICY_FILE } from '../guard/project-policy.js'
-import { RightsError, writePolicyFile } from './rights.js'
+import { readPanelPolicyObject, RightsError, writePolicyFile, type PanelPreset } from './rights.js'
 
 /**
  * The control page's network section: adding an allowed `host:443`, switching between
@@ -34,9 +34,15 @@ function networkObject(mode: NetworkMode, presets: readonly string[], allow: rea
   return out
 }
 
-/** The current file as a JSON object, or a fresh one when there is no file yet. A file that is not one cannot be edited. */
-function readTop(file: string): Record<string, unknown> {
-  if (!existsSync(file)) return { version: 1 }
+/**
+ * The object an edit starts from: the current file, or the running
+ * in-memory preset when there is no file yet, so the file written keeps
+ * the balanced rights and filtered env the session already has. A file
+ * that is not a JSON object cannot be edited.
+ */
+function readTop(projectRoot: string, preset: PanelPreset | undefined): Record<string, unknown> {
+  const file = join(projectRoot, POLICY_FILE)
+  if (!existsSync(file)) return readPanelPolicyObject(projectRoot, preset)
   let raw: unknown
   try {
     raw = JSON.parse(readFileSync(file, 'utf-8'))
@@ -54,11 +60,10 @@ function readTop(file: string): Record<string, unknown> {
  * the shell uses before anything is written, so an IP literal, another port, a wildcard,
  * uppercase or a duplicate is refused with its own reason and the file is untouched.
  */
-export function saveNetworkAllow(projectRoot: string, rawEntry: unknown): NetworkPolicy {
+export function saveNetworkAllow(projectRoot: string, rawEntry: unknown, preset: PanelPreset | undefined = undefined): NetworkPolicy {
   if (typeof rawEntry !== 'string') throw new RightsError('"host" must be a string')
   const entry = rawEntry
-  const file = join(projectRoot, POLICY_FILE)
-  const top = readTop(file)
+  const top = readTop(projectRoot, preset)
   // The on-disk policy decides: adding an allow entry while the file says open would make
   // the file unusable, so the mode has to be restricted first.
   const current = parseNetworkPolicy(top.network)
@@ -69,7 +74,7 @@ export function saveNetworkAllow(projectRoot: string, rawEntry: unknown): Networ
   // Parsed on its own first, so a refusal names the entry rather than an index in the list.
   parseNetworkPolicy({ mode: 'restricted', allow: [entry] })
   const nextNetwork = networkObject('restricted', current.presets, [...current.allow, entry])
-  writePolicyFile(projectRoot, { ...top, version: 1, network: nextNetwork })
+  writePolicyFile(projectRoot, { ...top, version: 1, network: nextNetwork }, preset)
   return parseNetworkPolicy(nextNetwork)
 }
 
@@ -79,14 +84,13 @@ export function saveNetworkAllow(projectRoot: string, rawEntry: unknown): Networ
  * Open mode cannot carry presets or allow entries (the parser refuses it), so switching
  * to open clears them; switching to restricted keeps what is already listed.
  */
-export function saveNetworkMode(projectRoot: string, rawMode: unknown, confirmation: unknown): NetworkPolicy {
+export function saveNetworkMode(projectRoot: string, rawMode: unknown, confirmation: unknown, preset: PanelPreset | undefined = undefined): NetworkPolicy {
   if (rawMode !== 'open' && rawMode !== 'restricted') throw new RightsError('"mode" must be "open" or "restricted"')
   const mode: NetworkMode = rawMode
   const expected = modeConfirmation(mode)
   if (confirmation !== expected) throw new RightsError(`the mode change was not confirmed. The confirmation text is: ${expected}`)
 
-  const file = join(projectRoot, POLICY_FILE)
-  const top = readTop(file)
+  const top = readTop(projectRoot, preset)
   let presets: string[] = []
   let allow: string[] = []
   try {
@@ -98,7 +102,7 @@ export function saveNetworkMode(projectRoot: string, rawMode: unknown, confirmat
     // that, so it does not block the mode change; the lists are rebuilt from empty.
   }
   const nextNetwork = mode === 'restricted' ? networkObject(mode, presets, allow) : { mode: 'open' }
-  writePolicyFile(projectRoot, { ...top, version: 1, network: nextNetwork })
+  writePolicyFile(projectRoot, { ...top, version: 1, network: nextNetwork }, preset)
   return parseNetworkPolicy(nextNetwork)
 }
 

@@ -280,12 +280,22 @@ test('the mode switch needs the exact confirmation text and changes only the net
   assert.deepEqual(loadProjectPolicy(root).network.effective, [])
 })
 
-test('a mode change creates .vajra.json when the project has none', async (t) => {
+test('a mode change creates .vajra.json when the project has none, starting from the balanced policy actually running', async (t) => {
   const { call, root } = await panel(t)
   const res = await call('/api/network/mode', { method: 'POST', body: { mode: 'restricted', confirm: modeConfirmation('restricted') } })
   assert.equal(res.status, 200)
-  assert.deepEqual(JSON.parse(readFile(join(root, '.vajra.json'))), { version: 1, network: { mode: 'restricted' } })
+  // No file existed, so the page started from the balanced default the
+  // session is running: its rights and filtered env are in the new file,
+  // with the network edit on top, not a bare read-only policy.
+  assert.deepEqual(JSON.parse(readFile(join(root, '.vajra.json'))), {
+    version: 1,
+    default: { create: true },
+    env: { mode: 'filtered' },
+    paths: { 'src/': { write: true, delete: true } },
+    network: { mode: 'restricted' },
+  })
   assert.deepEqual(loadProjectPolicy(root).network, { mode: 'restricted', presets: [], allow: [], effective: [] })
+  assert.deepEqual(loadProjectPolicy(root).env, { mode: 'filtered', allow: [], deny: [] })
 })
 
 test('a mode change that would leave an unusable policy is rolled back', async (t) => {

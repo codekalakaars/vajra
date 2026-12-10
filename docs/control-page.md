@@ -1,6 +1,8 @@
 # The control page
 
-When a session starts, Vajra opens a local control page in the browser and prints `vajra: control page opened in your browser`. With `--no-browser` it prints the address instead. The page is served on `127.0.0.1` on a port chosen for the session.
+When a session starts, Vajra serves a local control page and prints its address on one line, `vajra: control page: <url>`; it does not open a browser by itself. With `--open` it tries to open the page in a browser and prints `vajra: control page opened in your browser` when that works (the address is printed instead when it does not). `--no-browser` is still accepted and is the default now, so existing scripts keep working. The page is served on `127.0.0.1` on a port chosen for the session.
+
+With no `.vajra.json`, the page shows the policy the session is actually running — the balanced default, or `--preset review` when that was named — and the first edit writes a `.vajra.json` that starts from it, filtered `env` included, so **Apply and restart shell** keeps those rights plus the edit. A project's own `.vajra.json` is shown and edited as it stands.
 
 ## What it shows
 

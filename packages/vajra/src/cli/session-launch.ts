@@ -70,6 +70,12 @@ export interface SessionLaunchOptions {
    * matter, instead of the interactive startup chatter.
    */
   headless?: boolean
+  /**
+   * `--verbose`: an interactive run prints today's detailed startup lines
+   * instead of the one quiet status line. It has no effect when headless,
+   * whose caller was promised at most one status line.
+   */
+  verbose?: boolean
   /** `--no-notice`: install no per-agent launcher shims; argv is the caller's exactly. */
   noNotice?: boolean
   /** Where the confined command starts; defaults to the project root. */
@@ -221,8 +227,13 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   const grants = existingShellGrantPaths(grantPolicy, home, tmpDir)
   const workingDir = options.workingDir ?? projectRoot
   // Trailing arguments are the preset policy (when one applies), the working
-  // directory and the headless flag, read by shell-inner as argv 11..13.
-  const inner = [nodeBinary, join(dirname(fileURLToPath(import.meta.url)), 'shell-inner.js'), projectRoot, JSON.stringify(view.hidden), JSON.stringify(resume ?? []), cacheDir, tmpDir, JSON.stringify(grantPolicy), restricted ? SANDBOX_EGRESS_SOCKET : '', JSON.stringify(restricted ? [...(options.network?.allow ?? [])] : []), JSON.stringify(direct ? options.command : []), presetPolicy === undefined ? '' : JSON.stringify(presetPolicy), workingDir, options.headless ? '1' : '']
+  // directory, the headless flag and whether the restricted-network banner
+  // is already covered by the one status line, read by shell-inner as argv
+  // 11..14. The banner is suppressed in exactly the quiet cases (headless,
+  // or an interactive run without `--verbose`), never on its own: the
+  // signal behaviour the headless flag carries inside is unchanged.
+  const quiet = options.headless === true || options.verbose !== true
+  const inner = [nodeBinary, join(dirname(fileURLToPath(import.meta.url)), 'shell-inner.js'), projectRoot, JSON.stringify(view.hidden), JSON.stringify(resume ?? []), cacheDir, tmpDir, JSON.stringify(grantPolicy), restricted ? SANDBOX_EGRESS_SOCKET : '', JSON.stringify(restricted ? [...(options.network?.allow ?? [])] : []), JSON.stringify(direct ? options.command : []), presetPolicy === undefined ? '' : JSON.stringify(presetPolicy), workingDir, options.headless ? '1' : '', quiet ? '1' : '']
   // A shell gets every agent's profile, so the directories each keeps its login and history in are writable too.
   // A direct command gets only its own, so the other agents' state is not even in the view. `--agent all`
   // deliberately asks for the shell's cross-agent grant on a direct command.
@@ -273,26 +284,40 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   // "Type exit" is advice for an interactive shell; a direct command ends on its own.
   if (!direct) messages.push('vajra: Type exit to leave.\n')
 
-  if (options.headless) {
+  if (quiet) {
     // One status line, plus only the warnings that matter: ignored overrides,
     // env secret lines, git warnings and audit findings, anything marked
     // warning, and an ignored preset. Suppressed: the run/shell line, agent
     // state and cache lines, created-state, hidden/writable/creatable lists
-    // (folded into the status line), git-mode and resume notes, the network
-    // lines, and "Type exit". The degraded-sandbox warning is shell.ts's.
+    // (folded into the status line), the no-policy note, git-mode, scrub,
+    // protected-metadata and resume notes, the network lines (the status
+    // line names the mode), and "Type exit". The degraded-sandbox warning
+    // is shell.ts's, and it is printed before these messages either way.
+    // Headless keeps its own `headless:` status wording and its env counts
+    // line, because a caller driving Vajra with pipes was promised exactly
+    // that shape; an interactive quiet run instead names the project and
+    // the policy in use, and its env counts are folded into `env: filtered`
+    // while the secret-naming env lines stay as warnings.
     const writableShown = view.writable.length > 0 ? view.writable.join(', ') : 'none (read-only)'
     const creatableShown = view.creatable.length > 0 ? `; create in ${view.creatable.join(', ')}` : ''
     const hiddenShown = view.hidden.length > 0 ? `${view.hidden.length} hidden (${view.hidden.join(', ')})` : '0 hidden'
     const networkShown = restricted
       ? policy.network.effective.length > 0 ? `restricted to ${policy.network.effective.join(', ')}` : 'restricted: no hosts allowed'
       : 'open'
-    const status = `vajra: headless: writable ${writableShown}${creatableShown}; ${hiddenShown}; network: ${networkShown}\n`
+    const policyShown = policy.fromFile
+      ? POLICY_FILE
+      : effectivePreset === 'balanced'
+        ? 'balanced (not saved; run vajra init to save it)'
+        : 'review (read-only, not saved)'
+    const status = options.headless
+      ? `vajra: headless: writable ${writableShown}${creatableShown}; ${hiddenShown}; network: ${networkShown}\n`
+      : `vajra: ${projectRoot}: ${policyShown}; writable ${writableShown}${creatableShown}; ${hiddenShown}; env: ${policy.env.mode}; network: ${networkShown}\n`
     const envLines = new Set(confinedEnv.lines.map(line => `${line}\n`))
     const kept = messages.filter(line =>
       line.includes('warning:')
       || line.includes('ignoring relative')
       || line.includes('ignored because this project has a')
-      || envLines.has(line)
+      || (envLines.has(line) && (options.headless === true || line.includes('secret-looking')))
       || auditMessages.includes(line)
       || view.gitWarnings.includes(line)
       || line.startsWith('vajra: git config points at'),

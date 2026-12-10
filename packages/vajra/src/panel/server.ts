@@ -1,15 +1,16 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
-import { loadProjectPolicy, PolicyFileError } from '../guard/project-policy.js'
+import { PolicyFileError } from '../guard/project-policy.js'
 import type { NetworkPolicy } from '../guard/network-policy.js'
 import type { NetworkDenial } from '../network/session.js'
 import { renderPage } from './page.js'
 import { modeConfirmation, offerableTargets, saveNetworkAllow, saveNetworkMode, summariseDenials } from './network.js'
-import { cleanRelative, listFolder, policyProblem, policyText, RightsError, saveGitMode, saveRights, type Rights } from './rights.js'
+import { cleanRelative, listFolder, loadPanelPolicy, policyProblem, policyText, RightsError, saveGitMode, saveRights, type PanelPreset, type Rights } from './rights.js'
 
 /**
  * The control page's server. It listens on loopback only, and every API call needs a random token that
- * only the browser Vajra opened is given. The shell shares the machine's network, so it can reach this
+ * only the person at the terminal is given (in the printed address, or the browser `--open` opens).
+ * The shell shares the machine's network, so it can reach this
  * port; the token, the Host check and the Origin check are what stop it from changing its own rules.
  */
 
@@ -27,6 +28,13 @@ export interface PanelNetwork {
 
 export interface PanelOptions {
   projectRoot: string
+  /**
+   * The in-memory policy the running session uses when the project has no
+   * `.vajra.json`. Omitted means `balanced`, the session default; a
+   * project's own file always wins over either. The page shows and edits
+   * from this policy, so a first edit keeps the rights already running.
+   */
+  preset?: PanelPreset
   /** The policy text the running shell was started from, to tell whether the file has changed since. */
   appliedPolicy: () => string
   /** The agent that would be resumed by a restart, or null. */
@@ -121,25 +129,25 @@ export async function startPanel(options: PanelOptions): Promise<Panel> {
 
     try {
       if (req.method === 'GET' && url.pathname === '/api/status') {
-        const problem = policyProblem(options.projectRoot)
+        const problem = policyProblem(options.projectRoot, options.preset)
         let git: 'read-only' | 'commit' = 'read-only'
-        try { git = loadProjectPolicy(options.projectRoot).git } catch { /* problem carries the policy error */ }
+        try { git = loadPanelPolicy(options.projectRoot, options.preset).git } catch { /* problem carries the policy error */ }
         return send(res, 200, { project: options.projectRoot, git, pending: policyText(options.projectRoot) !== options.appliedPolicy(), agent: options.agent(), problem })
       }
       if (req.method === 'GET' && url.pathname === '/api/list') {
         const rel = cleanRelative(url.searchParams.get('path') ?? '')
-        const loaded = loadProjectPolicy(options.projectRoot)
+        const loaded = loadPanelPolicy(options.projectRoot, options.preset)
         return send(res, 200, { entries: listFolder(options.projectRoot, rel, loaded.config, new Set(loaded.create)), create: rel === '' ? loaded.create.includes('') : undefined, read: rel === '' ? loaded.config.default.read : undefined })
       }
       if (req.method === 'POST' && url.pathname === '/api/rights') {
         const body = await readJson(req)
         const rights: Rights = { read: flag(body, 'read'), write: flag(body, 'write'), delete: flag(body, 'delete'), create: body.create === undefined ? false : flag(body, 'create') }
-        saveRights(options.projectRoot, body.path, flag(body, 'isDir'), rights)
+        saveRights(options.projectRoot, body.path, flag(body, 'isDir'), rights, options.preset)
         return send(res, 200, { ok: true })
       }
       if (req.method === 'POST' && url.pathname === '/api/git') {
         const body = await readJson(req)
-        saveGitMode(options.projectRoot, body.git)
+        saveGitMode(options.projectRoot, body.git, options.preset)
         return send(res, 200, { ok: true })
       }
       if (req.method === 'GET' && url.pathname === '/api/network') {
@@ -148,7 +156,7 @@ export async function startPanel(options: PanelOptions): Promise<Panel> {
         let pending: NetworkPolicy | null = null
         let problem: string | null = null
         try {
-          pending = loadProjectPolicy(options.projectRoot).network
+          pending = loadPanelPolicy(options.projectRoot, options.preset).network
         } catch (error) {
           problem = error instanceof Error ? error.message : String(error)
         }
@@ -163,7 +171,7 @@ export async function startPanel(options: PanelOptions): Promise<Panel> {
       if (req.method === 'POST' && url.pathname === '/api/network/allow') {
         // The typed "add a host" box. The parser is the only authority; the shell start check follows the write.
         const body = await readJson(req)
-        const network = saveNetworkAllow(options.projectRoot, body.host)
+        const network = saveNetworkAllow(options.projectRoot, body.host, options.preset)
         return send(res, 200, { ok: true, network })
       }
       if (req.method === 'POST' && url.pathname === '/api/network/allow-denied') {
@@ -176,17 +184,17 @@ export async function startPanel(options: PanelOptions): Promise<Panel> {
         if (typeof entry !== 'string' || !offerableTargets(denials).has(entry)) {
           throw new RightsError(`this host was not denied to the running shell, so it cannot be allowed from the denial list: ${typeof entry === 'string' ? JSON.stringify(entry) : 'no host'}. Use "add a host" for a host that was not denied`)
         }
-        const network = saveNetworkAllow(options.projectRoot, entry)
+        const network = saveNetworkAllow(options.projectRoot, entry, options.preset)
         return send(res, 200, { ok: true, network })
       }
       if (req.method === 'POST' && url.pathname === '/api/network/mode') {
         const body = await readJson(req)
-        const network = saveNetworkMode(options.projectRoot, body.mode, body.confirm)
+        const network = saveNetworkMode(options.projectRoot, body.mode, body.confirm, options.preset)
         return send(res, 200, { ok: true, network })
       }
       if (req.method === 'POST' && url.pathname === '/api/apply') {
         await readJson(req)
-        const problem = policyProblem(options.projectRoot)
+        const problem = policyProblem(options.projectRoot, options.preset)
         if (problem !== null) return send(res, 409, { error: `the rules cannot be used, so the shell was not restarted: ${problem}` })
         send(res, 202, { ok: true })
         options.onApply()

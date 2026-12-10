@@ -399,7 +399,9 @@ test('full stack: filtered keeps only the chosen agent variables', { skip }, (t)
   const base = { ANTHROPIC_API_KEY: 'anthropic-value', OPENAI_API_KEY: 'openai-value', CLAUDE_THING: 'claude-value', CODEX_THING: 'codex-value', CUSTOM_DROP: 'drop-value' }
   const run = (options) => {
     const root = project(t, filtered)
-    return runInView(root, 'env', view.path ?? 'bwrap', { printLaunchMessages: true, env: base, ...options })
+    // The detailed env counts line is a `--verbose` line now; the quiet
+    // status line folds it into `env: filtered`.
+    return runInView(root, 'env', view.path ?? 'bwrap', { printLaunchMessages: true, verbose: true, env: base, ...options })
   }
   let result = run({ agent: 'claude' })
   assert.equal(result.status, 0, result.stderr)

@@ -267,7 +267,7 @@ test('the CLI runs git in a linked worktree, and refuses a bad pointer with exit
   const cli = join(dist, 'cli', 'index.js')
   const env = { ...gitEnv(home), TMPDIR: join(home, '..', 'tmp') }
   mkdirSync(env.TMPDIR, { recursive: true })
-  const ok = spawnSync(process.execPath, [cli, 'run', '--no-browser', '--agent', 'none', '--', 'git', 'status', '--short'], { cwd: worktree, encoding: 'utf-8', env })
+  const ok = spawnSync(process.execPath, [cli, 'run', '--verbose', '--no-browser', '--agent', 'none', '--', 'git', 'status', '--short'], { cwd: worktree, encoding: 'utf-8', env })
   assert.equal(ok.status, 0, ok.stderr)
   assert.match(ok.stdout + ok.stderr, /linked worktree/)
   writeFileSync(join(worktree, '.git'), `gitdir: ${join(common, 'worktrees', 'wt2')}\n`)

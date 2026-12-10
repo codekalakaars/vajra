@@ -93,7 +93,7 @@ test('project repo: credentials in .git/config are not readable in the shell, an
     `! grep -R -a ${GH_TOKEN} .git`,
     '! echo hacked >> .git/config',
     'echo shell-done',
-  ].join('\n'), bwrap, { home, printLaunchMessages: true })
+  ].join('\n'), bwrap, { home, printLaunchMessages: true, verbose: true })
 
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /https:\/\/example\.invalid\/org\/repo\.git/)

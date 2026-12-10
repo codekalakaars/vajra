@@ -86,9 +86,15 @@ test('a path outside the project is refused', async (t) => {
 test('changing a right writes the file, and it shows as waiting to be applied', async (t) => {
   const { call, root } = await panel(t, { applied: '' })
   assert.equal((await (await call('/api/status')).json()).pending, false, 'no file and nothing applied: nothing waiting')
-  const res = await call('/api/rights', { method: 'POST', body: { path: 'secret.txt', isDir: false, read: false, write: false, delete: false } })
+  // The page starts from the balanced policy actually running with no
+  // file, so the written file carries its rights and filtered env plus
+  // this edit. (Hiding a root file would be refused under its root
+  // create, so this edit gives the file write instead.)
+  const res = await call('/api/rights', { method: 'POST', body: { path: 'secret.txt', isDir: false, read: true, write: true, delete: false } })
   assert.equal(res.status, 200)
-  assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf-8')).paths, { 'secret.txt': { read: false } })
+  const saved = JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf-8'))
+  assert.deepEqual(saved.env, { mode: 'filtered' })
+  assert.deepEqual(saved.paths, { 'src/': { write: true, delete: true }, 'secret.txt': { write: true } })
   const status = await (await call('/api/status')).json()
   assert.equal(status.pending, true)
   assert.equal(status.agent, 'claude')

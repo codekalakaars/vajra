@@ -105,7 +105,10 @@ test('saving writes the rule to .vajra.json and keeps the rest of the file', (t)
 
 test('hiding a file writes read: false', (t) => {
   const root = project(t, ['secret.txt'])
-  saveRights(root, 'secret.txt', false, all(false))
+  // Under the balanced base the root allows create, and a name cannot be
+  // hidden inside a create folder; the review base is the read-only one
+  // this hiding rule was written against.
+  saveRights(root, 'secret.txt', false, all(false), 'review')
   assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf-8')).paths, { 'secret.txt': { read: false } })
 })
 
@@ -142,10 +145,11 @@ test('the root can be given create and nothing else', (t) => {
   assert.throws(() => saveRights(project(t, []), '', true, all(true, false, true)), RightsError)
   const root = project(t, ['a.txt'])
   saveRights(root, '', true, all(true, false, false, true))
-  assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf-8')), { version: 1, paths: {}, default: { create: true } })
+  // With no file, the edit starts from the balanced base, filtered env included.
+  assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf-8')), { version: 1, default: { create: true }, env: { mode: 'filtered' }, paths: {} })
   assert.deepEqual(loadProjectPolicy(root).create, [''])
   saveRights(root, '', true, all(true))
-  assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf-8')), { version: 1, paths: {} })
+  assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf-8')), { version: 1, env: { mode: 'filtered' }, paths: {} })
 })
 
 test('create on a folder is written, shows in the listing, and is not inherited by what is inside', (t) => {
@@ -153,7 +157,8 @@ test('create on a folder is written, shows in the listing, and is not inherited 
   saveRights(root, 'src', true, all(true, false, false, true))
   assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf-8')).paths, { 'src/': { create: true } })
   const loaded = loadProjectPolicy(root)
-  assert.deepEqual(loaded.create, ['src/'])
+  // The balanced base also carries root create, so both folders allow it.
+  assert.deepEqual(loaded.create, ['', 'src/'])
   const entries = listFolder(root, '', loaded.config, new Set(loaded.create))
   assert.deepEqual(entries.find(e => e.name === 'src').rights, all(true, false, false, true))
   const inside = listFolder(root, 'src', loaded.config, new Set(loaded.create))

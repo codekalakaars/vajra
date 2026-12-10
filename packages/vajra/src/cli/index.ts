@@ -45,6 +45,8 @@ function usageError(message: string, usage: string): void {
 
 interface CliSessionOptions {
   browser: boolean
+  open?: boolean
+  verbose?: boolean
   headless?: boolean
   project?: string
   preset?: 'balanced' | 'review'
@@ -62,6 +64,7 @@ interface CliSessionOptions {
  */
 function addSessionOptions<T extends Command>(command: T): T {
   return command
+    .option('--verbose', 'Print the detailed startup lines instead of one quiet status line')
     .option('--headless', 'No control page or browser, no restart loop; one status line on stderr, and the command runs once')
     .option('--project <path>', 'Project root instead of the current directory')
     .addOption(new Option('--preset <name>', 'In-memory policy when the project has no .vajra.json: balanced (the vajra init proposal; the default with no .vajra.json) or review (read-only)').choices(['balanced', 'review']))
@@ -72,6 +75,8 @@ function addSessionOptions<T extends Command>(command: T): T {
 function sessionOptions(options: CliSessionOptions) {
   return {
     browser: options.browser,
+    ...(options.open ? { open: true } : {}),
+    ...(options.verbose ? { verbose: true } : {}),
     ...(options.headless ? { headless: true } : {}),
     ...(options.project !== undefined ? { project: options.project } : {}),
     ...(options.preset !== undefined ? { preset: options.preset } : {}),
@@ -95,7 +100,8 @@ program
   .version(readPackageVersion())
   // The run and agent subcommands pass the command's own flags through untouched.
   .enablePositionalOptions()
-  .option('--no-browser', 'Do not open the control page in a browser; its address is printed instead')
+  .option('--open', 'Open the control page in a browser (it is not opened automatically)')
+  .option('--no-browser', 'Do not open the control page in a browser; the default now, kept for existing scripts')
   .option('--allow-unscrubbed-git-config', 'Show git config unscrubbed (credentials readable inside)')
 
 addSessionOptions(program)
@@ -108,7 +114,8 @@ program.addCommand(
     .description('Run one command confined to this project, with only its own agent state')
     .argument('<command...>', 'The command and its arguments. Put them after -- so Vajra options stay Vajra\'s')
     .passThroughOptions()
-    .option('--no-browser', 'Do not open the control page in a browser; its address is printed instead')
+    .option('--open', 'Open the control page in a browser (it is not opened automatically)')
+    .option('--no-browser', 'Do not open the control page in a browser; the default now, kept for existing scripts')
     .option('--allow-unscrubbed-git-config', 'Show git config files to the shell unscrubbed; credentials in them become readable in the shell')
     .option('--agent <name>', `Which agent's state to grant: ${known}, all, or none (default: the command's own name, or none)`)
     .addHelpText(

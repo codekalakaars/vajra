@@ -52,7 +52,9 @@ vajra run -- make test      # one command, confined
 
 `vajra init` looks at the folders and manifests in the project, prints the proposed rights and risks, and writes `.vajra.json` only after you agree. `--print` shows the proposal without writing; `--yes` writes without asking (required when there is no terminal); `--force` replaces an existing policy; `--create-output-dirs` creates common missing build folders for the detected ecosystem; `--git commit` enables the opt-in Git commit mode.
 
-`vajra claude`, `vajra opencode` and `vajra codex` are shorthand for `vajra run --agent <name> -- <name> ...`. Vajra's own flags go before the agent name (`vajra --no-browser claude`); everything after the name belongs to the agent and passes through unchanged.
+`vajra claude`, `vajra opencode` and `vajra codex` are shorthand for `vajra run --agent <name> -- <name> ...`. Vajra's own flags go before the agent name (`vajra --open claude`); everything after the name belongs to the agent and passes through unchanged.
+
+A run starts quietly: one status line on stderr naming the project, the policy in use, what is writable and hidden, the env mode and the network mode, plus warnings that matter and the control-page address on its own line. No browser is opened for you — add `--open` for that (`--no-browser` is still accepted and is the default now) — and `--verbose` prints the detailed startup lines instead.
 
 The full command reference, including `vajra run`, exit codes and restart behaviour, is in [docs/cli.md](docs/cli.md).
 
@@ -135,7 +137,7 @@ The view, its private `HOME`, and the guarantee that it contains only paths Land
 
 ## Network
 
-The network is **open by default**. Vajra then shares the host network and prints `vajra: network: NOT restricted`.
+The network is **open by default**. Vajra then shares the host network, and the quiet status line says `network: open` (with `--verbose` it prints `vajra: network: NOT restricted`).
 
 To restrict it, opt in in the policy file:
 
