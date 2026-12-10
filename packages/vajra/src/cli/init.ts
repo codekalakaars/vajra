@@ -26,7 +26,7 @@ export function initCommand(): Command {
         const candidates = new Set<string>()
         if (proposal.ecosystems.includes('Node.js')) for (const name of ['dist', 'build', 'coverage']) candidates.add(name)
         if (proposal.ecosystems.includes('Rust')) candidates.add('target')
-        if (proposal.ecosystems.includes('Python')) for (const name of ['build', '__pycache__', '.venv', 'venv']) candidates.add(name)
+        if (proposal.ecosystems.includes('Python')) for (const name of ['build', '__pycache__']) candidates.add(name)
         if (proposal.ecosystems.includes('Go')) candidates.add('build')
         const missing = [...candidates].filter(name => !existsSync(join(root, name)))
         if (options.print) proposal.wouldCreate = missing

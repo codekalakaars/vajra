@@ -116,6 +116,10 @@ test('init policies support Node, Rust and Python edit/build steps through the f
     if (process.env.HOME && existsSync(join(process.env.HOME, '.rustup'))) symlinkSync(join(process.env.HOME, '.rustup'), join(home, '.rustup'))
     const init = invoke(root, ['--yes', ...item.args])
     assert.equal(init.status, 0, init.stderr)
+    if (item.name === 'python') {
+      assert.equal(existsSync(join(root, '.venv')), false)
+      assert.equal(existsSync(join(root, 'venv')), false)
+    }
     if (item.name !== 'rust') assert.ok(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf8')).paths['config/.env'])
     if (item.name === 'rust') assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf8')).paths['target/'], { write: true, delete: true })
     const result = runInView(root, `${item.command} && ${item.check}`, probeBubblewrap().path, { home })
