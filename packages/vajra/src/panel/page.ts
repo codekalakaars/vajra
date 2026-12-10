@@ -25,6 +25,7 @@ export function renderPage(nonce: string): string {
   #network-control button { margin-top: 6px; }
   #network-add-host { font: inherit; margin-top: 8px; padding: 5px 8px; width: 260px; }
   .denial { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 3px 0; }
+  .denial.failed { color: var(--muted); }
   .denial .name { font-family: ui-monospace, monospace; }
   main { padding: 6px 20px 40px; }
   .head, .row { display: grid; grid-template-columns: 1fr 64px 64px 64px 64px 110px; align-items: center; gap: 6px; padding: 3px 0; }
@@ -105,16 +106,25 @@ export function renderPage(nonce: string): string {
     line(into, 'Effective list: ' + (network.effective && network.effective.length ? network.effective.join(', ') : 'no hosts'));
   }
 
+  function denialRow(denial) {
+    var row = document.createElement('div'); row.className = denial.kind === 'failed' ? 'denial failed' : 'denial';
+    var target = document.createElement('span'); target.className = 'name'; target.textContent = denial.target; row.appendChild(target);
+    var reason = document.createElement('span'); reason.className = 'tag'; reason.textContent = denial.reason; row.appendChild(reason);
+    var count = document.createElement('span'); count.className = 'tag'; count.textContent = denial.count + ' times'; row.appendChild(count);
+    var seen = document.createElement('span'); seen.className = 'tag'; seen.textContent = denial.lastSeen ? new Date(denial.lastSeen).toLocaleTimeString() : 'unknown time'; row.appendChild(seen);
+    return row;
+  }
+
   function renderDenials(denials) {
     networkDenials.replaceChildren();
+    // A failure is an already-allowed host that could not be reached, so it gets its own
+    // muted group with no Allow button: allowlisting it again would change nothing.
+    var denied = denials.filter(function (denial) { return denial.kind !== 'failed'; });
+    var failed = denials.filter(function (denial) { return denial.kind === 'failed'; });
     line(networkDenials, 'Recent denials from the running shell');
-    if (!denials.length) { line(networkDenials, 'None.'); return; }
-    denials.forEach(function (denial) {
-      var row = document.createElement('div'); row.className = 'denial';
-      var target = document.createElement('span'); target.className = 'name'; target.textContent = denial.target; row.appendChild(target);
-      var reason = document.createElement('span'); reason.className = 'tag'; reason.textContent = denial.reason; row.appendChild(reason);
-      var count = document.createElement('span'); count.className = 'tag'; count.textContent = denial.count + ' times'; row.appendChild(count);
-      var seen = document.createElement('span'); seen.className = 'tag'; seen.textContent = denial.lastSeen ? new Date(denial.lastSeen).toLocaleTimeString() : 'unknown time'; row.appendChild(seen);
+    if (!denied.length) line(networkDenials, 'None.');
+    denied.forEach(function (denial) {
+      var row = denialRow(denial);
       if (denial.offerable) {
         var allow = document.createElement('button'); allow.type = 'button'; allow.textContent = 'Allow ' + denial.target;
         allow.onclick = function () {
@@ -129,6 +139,12 @@ export function renderPage(nonce: string): string {
       }
       networkDenials.appendChild(row);
     });
+    if (failed.length) {
+      line(networkDenials, 'Allowed hosts that failed to connect');
+      failed.forEach(function (denial) {
+        networkDenials.appendChild(denialRow(denial));
+      });
+    }
   }
 
   function renderNetwork(data) {

@@ -23,6 +23,12 @@ import {
 export interface NetworkDenial {
   host: string
   port: number
+  /**
+   * Whether policy refused this target (`denied`) or the target was already allowed and
+   * failed upstream (`failed`). Only a denial can be cured by adding the host to the
+   * allowlist, so the panel offers an Allow button only for that kind.
+   */
+  kind: 'denied' | 'failed'
   reason: string
   /** When this denial was recorded, in milliseconds since the epoch; the panel shows the most recent. */
   at: number
@@ -33,7 +39,7 @@ export interface NetworkSession {
   readonly socketPath: string
   /** The effective exact `host:port` entries the proxy applies. */
   readonly allow: readonly string[]
-  /** A bounded, newest-last history of denied decisions. */
+  /** A bounded, newest-last history of refused and failed decisions. */
   readonly denials: readonly NetworkDenial[]
   close(): Promise<void>
   /** Synchronous best-effort teardown for an `exit` handler. */
@@ -131,11 +137,15 @@ export async function startNetworkSession(options: NetworkSessionOptions): Promi
 
   const reportDenial = (decision: ProxyDecision): void => {
     if (decision.allowed) return
-    denials.push({ host: decision.host, port: decision.port, reason: decision.reason, at: Date.now() })
+    // The one place the proxy's structured outcome becomes the log's kind: a decision
+    // without it (an injected starter from before the field existed) keeps the old
+    // meaning of this log, which only ever held policy refusals.
+    const kind = decision.kind === 'failed' ? 'failed' : 'denied'
+    denials.push({ host: decision.host, port: decision.port, kind, reason: decision.reason, at: Date.now() })
     if (denials.length > MAX_DENIALS) denials.shift()
-    // One line per target, however often the agent retries it. The in-memory log
+    // One line per target and kind, however often the agent retries it. The in-memory log
     // keeps the detail for a test or a future status view.
-    const key = decision.host === '' ? `request:${decision.reason}` : `${decision.host}:${decision.port}`
+    const key = decision.host === '' ? `request:${decision.reason}` : `${kind}:${decision.host}:${decision.port}`
     if (reported.has(key)) return
     reported.add(key)
     const target = decision.host === '' ? 'request' : `${decision.host}:${decision.port}`

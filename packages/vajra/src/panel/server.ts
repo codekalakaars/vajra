@@ -167,8 +167,9 @@ export async function startPanel(options: PanelOptions): Promise<Panel> {
         return send(res, 200, { ok: true, network })
       }
       if (req.method === 'POST' && url.pathname === '/api/network/allow-denied') {
-        // One-click allow: the entry must be in the running proxy's denial log and be a
-        // valid DNS name on port 443. Re-checked here, not trusted from the page.
+        // One-click allow: the entry must be in the running proxy's denial log as a policy
+        // denial (a host whose only records are upstream failures is already allowed) and be
+        // a valid DNS name on port 443. Re-checked here, not trusted from the page.
         const body = await readJson(req)
         const entry = body.host
         const denials = options.network?.()?.denials ?? []

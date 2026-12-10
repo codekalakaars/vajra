@@ -38,6 +38,13 @@ export interface ProxyDecision {
   host: string
   port: number
   allowed: boolean
+  /**
+   * The structured outcome, so a caller never has to guess the kind of refusal from the
+   * reason text: `denied` is policy refusing the request, `failed` is an allowed host that
+   * could not be resolved or reached, and `allowed` is a tunnel that was established.
+   * The distinction matters because only a policy denial can be fixed by allowlisting the host.
+   */
+  kind: 'allowed' | 'denied' | 'failed'
   reason: string
 }
 
@@ -307,12 +314,12 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
     return socket
   }
 
-  const decide = (host: string, port: number, allowed: boolean, reason: string): void => {
+  const decide = (host: string, port: number, allowed: boolean, kind: ProxyDecision['kind'], reason: string): void => {
     if (allowed) stats.allowed++
-    else if (reason.startsWith('failed:')) stats.failed++
+    else if (kind === 'failed') stats.failed++
     else stats.denied++
     try {
-      onDecision({ host, port, allowed, reason: reason.replace(/^failed:/, '') })
+      onDecision({ host, port, allowed, kind, reason })
     } catch {
       // A logging callback must never take the proxy down.
     }
@@ -408,11 +415,11 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
       client.removeListener('data', onData)
       client.removeListener('end', onEnd)
     }
-    const finish = (status: number, message: string, host: string, port: number, denied = true): void => {
+    const finish = (status: number, message: string, host: string, port: number, kind: 'denied' | 'failed' = 'denied'): void => {
       if (finished) return
       finished = true
       detachHeader()
-      decide(host, port, false, denied ? message.trim() : `failed:${message.trim()}`)
+      decide(host, port, false, kind, message.trim())
       reply(client, status, message)
     }
     const onData = (chunk: Buffer): void => {
@@ -456,7 +463,7 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
         return
       }
       if (target.kind === 'ip') {
-        finish(403, `IP-literal CONNECT targets are denied: ${target.display}\n`, '', 0, true)
+        finish(403, `IP-literal CONNECT targets are denied: ${target.display}\n`, '', 0)
         return
       }
       const { host, port } = target
@@ -483,12 +490,12 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
           `Could not resolve allowed host ${host}${timedOut ? ': DNS lookup timed out' : ''}.\n`,
           host,
           port,
-          false,
+          'failed',
         )
         return
       }
       if (!Array.isArray(records) || records.length === 0) {
-        finish(502, `Could not resolve allowed host ${host}.\n`, host, port, false)
+        finish(502, `Could not resolve allowed host ${host}.\n`, host, port, 'failed')
         return
       }
       const checked: ResolvedAddress[] = []
@@ -521,7 +528,7 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
           `Could not connect to ${host}:${port}${lastError ? `: ${lastError.message}` : ''}.\n`,
           host,
           port,
-          false,
+          'failed',
         )
         return
       }
@@ -541,7 +548,7 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
         return
       }
       finished = true
-      decide(host, port, true, 'allowed')
+      decide(host, port, true, 'allowed', 'allowed')
       tunnel(client, upstream)
     }
   }
@@ -555,7 +562,7 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
       track(client)
       client.on('error', () => client.destroy())
       stats.connections++
-      decide('', 0, false, 'The egress proxy is at its connection limit; try again later.')
+      decide('', 0, false, 'denied', 'The egress proxy is at its connection limit; try again later.')
       reply(client, 503, 'The egress proxy is at its connection limit; try again later.\n')
       return
     }

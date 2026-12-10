@@ -44,6 +44,37 @@ test('a hostile denial host is JSON data and never appears as markup on the page
   assert.match(script, /reason\.textContent = denial\.reason/)
 })
 
+test('failed connections get their own muted group with the reason and no Allow button', async (t) => {
+  const hostile = '<img src=x onerror=alert(1)>.example'
+  const denials = [
+    { host: 'denied.example', port: 443, kind: 'denied', reason: 'Denied denied.example:443; add it to the network allowlist in .vajra.json to permit it.', at: 1 },
+    { host: 'failed.example', port: 443, kind: 'failed', reason: 'Could not resolve allowed host failed.example.', at: 2 },
+    { host: hostile, port: 443, kind: 'failed', reason: 'Could not resolve allowed host <img src=x onerror=alert(1)>.example.', at: 3 },
+  ]
+  const { server, base } = await panel(t, denials)
+  const state = await (await fetch(base + '/api/network', { headers: { Authorization: `Bearer ${server.token}` } })).json()
+  const byTarget = Object.fromEntries(state.denials.map(denial => [`${denial.target}:${denial.kind}`, denial]))
+  assert.equal(byTarget['denied.example:443:denied'].offerable, true)
+  assert.equal(byTarget['failed.example:443:failed'].offerable, false)
+  assert.equal(byTarget[`${hostile}:443:failed`].offerable, false)
+
+  const html = await (await fetch(base + '/')).text()
+  assert.ok(!html.includes(hostile), 'the page never embeds a failed host as markup either')
+  const script = html.match(/<script nonce="([^"]+)">([\s\S]*)<\/script>/)[2]
+  for (const unsafe of ['innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write', 'eval(', 'new Function']) assert.ok(!script.includes(unsafe), `uses ${unsafe}`)
+  // The failed group is titled exactly, is split out by kind, and rows are muted text.
+  assert.match(script, /Allowed hosts that failed to connect/)
+  assert.match(script, /denial\.kind === 'failed'/)
+  assert.match(script, /'denial failed'/)
+  assert.match(html, /\.denial\.failed \{ color: var\(--muted\); \}/)
+  // Both groups write the target and reason as text, never as HTML.
+  assert.match(script, /target\.textContent = denial\.target/)
+  assert.match(script, /reason\.textContent = denial\.reason/)
+  // The only Allow button is built in the denied branch: the failed group appends a bare row.
+  assert.match(script, /failed\.forEach\(function \(denial\) \{\s*networkDenials\.appendChild\(denialRow\(denial\)\);\s*\}\)/)
+  assert.doesNotMatch(script.slice(script.indexOf('Allowed hosts that failed to connect')), /createElement\('button'\)/)
+})
+
 test('the page script is valid and has the network controls', () => {
   const html = renderPage('abc')
   const script = html.match(/<script nonce="abc">([\s\S]*)<\/script>/)[1]
