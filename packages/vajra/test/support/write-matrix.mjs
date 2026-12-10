@@ -125,6 +125,7 @@ export function expectedFor(kindId, operationId) {
   const canChangeNew = ['B', 'C', 'D', 'E', 'F', 'H'].includes(kindId)
   const canDelete = ['C', 'E', 'F'].includes(kindId)
   const canRename = ['C', 'E', 'F'].includes(kindId)
+  const canCreateOnly = ['D', 'H'].includes(kindId)
 
   switch (operationId) {
     case 'create-redirect':
@@ -149,12 +150,16 @@ export function expectedFor(kindId, operationId) {
     case 'utimes-existing':
       return canChangeExisting ? 'ok' : 'denied'
     case 'delete-existing':
+      return canDelete ? 'ok' : 'denied'
+    // A create folder also removes and renames the names made in this session (that is how a new file is saved by
+    // rename); what existed at launch is pinned by the view, which `write-forms.test.mjs` attacks.
     case 'delete-new':
     case 'rmdir':
     case 'rm-rf-subtree':
-      return canDelete ? 'ok' : 'denied'
-    case 'rename-existing-within':
+      return canDelete || canCreateOnly ? 'ok' : 'denied'
     case 'rename-new-within':
+      return canRename || canCreateOnly ? 'ok' : 'denied'
+    case 'rename-existing-within':
     case 'rename-into-sub':
     case 'rename-out-of-sub':
     case 'rename-new-into-sub':

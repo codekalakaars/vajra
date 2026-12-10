@@ -303,9 +303,9 @@ function resolvePolicy(projectReal: string, top: Record<string, unknown>, absent
   for (const key of create) {
     if (key === '') continue
     const perms = files[key] as FilePermissions
-    kernelFiles[key] = { ...perms, write: true, edit: true, delete: perms.delete || createMayRemove(projectReal, key, resolved) }
+    kernelFiles[key] = { ...perms, write: true, edit: true, delete: perms.delete || createMayRemove(projectReal, key, resolved, create) }
   }
-  const kernelRoot = createRoot === true ? { ...root, write: true, edit: true, delete: createMayRemove(projectReal, '', resolved) } : root
+  const kernelRoot = createRoot === true ? { ...root, write: true, edit: true, delete: createMayRemove(projectReal, '', resolved, create) } : root
   const kernel: PermissionsConfig = { version: 1, default: kernelRoot, files: kernelFiles }
   return { config, create, kernel, lines }
 }
@@ -320,16 +320,25 @@ function resolvePolicy(projectReal: string, top: Record<string, unknown>, absent
  * a writable folder rule beneath that was given no delete would lose its protection. And a link that existed at launch
  * is not a mount (a link cannot be bind-mounted over), so it would become removable.
  */
-function createMayRemove(projectReal: string, key: string, resolved: ReadonlyMap<string, FilePermissions>): boolean {
+function createMayRemove(projectReal: string, key: string, resolved: ReadonlyMap<string, FilePermissions>, create: readonly string[]): boolean {
   for (const [other, perms] of resolved) {
     if (other === key || !other.endsWith('/') || !other.startsWith(key)) continue
     if (perms.write && !perms.delete) return false
   }
-  try {
-    return !readdirSync(join(projectReal, key), { withFileTypes: true }).some(entry => entry.isSymbolicLink())
-  } catch {
-    return false
+  // The right reaches every create folder beneath this one too (it is a writable mount of its own), so a link held by
+  // any of them counts, not only one directly in this folder. A nested create folder that is absent has nothing in it.
+  for (const folder of create) {
+    if (!folder.startsWith(key)) continue
+    let entries
+    try {
+      entries = readdirSync(join(projectReal, folder), { withFileTypes: true })
+    } catch {
+      if (folder === key) return false
+      continue
+    }
+    if (entries.some(entry => entry.isSymbolicLink())) return false
   }
+  return true
 }
 
 /** The rights of the nearest folder rule above `key`, if there is one. */
