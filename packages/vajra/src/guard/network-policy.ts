@@ -124,7 +124,8 @@ function parsePresets(value: unknown, label: string): string[] {
     if (typeof entry !== 'string') {
       throw new PolicyFileError(`${label}: "network.presets[${index}]" must be a string, not ${describeValue(entry)}`)
     }
-    if (!(entry in NETWORK_PRESETS)) {
+    // `in` would accept inherited names such as "toString"; only own keys are presets.
+    if (!Object.hasOwn(NETWORK_PRESETS, entry)) {
       throw new PolicyFileError(`${label}: unknown network preset "${entry}"; valid presets are ${valid.join(', ')}`)
     }
     // A repeated preset is the same permission twice; keep it out of the

@@ -19,6 +19,7 @@ import { loadLaunchPolicy, prepareLaunch } from './session-launch.js'
 import { closeFd } from '@codekalakaars/vajra-sandbox'
 import { startTracing } from '../activity/trace.js'
 import { homeProjectWarning, resolveProject } from './project-root.js'
+import { displaySafe } from './display.js'
 
 /** The caller-facing choices shared by `vajra`, `vajra run` and `vajra <agent>`. */
 export interface SessionRunOptions {
@@ -390,7 +391,10 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
  */
 export function learnedReport(hosts: readonly string[]): string[] {
   if (hosts.length === 0) return ['vajra: network learning: the program made no connection through the proxy, so there is nothing to allow']
-  const sorted = [...hosts].sort()
+  // The proxy only ever records normalised DNS names, but the report is
+  // printed verbatim, so each host is still made terminal-safe here: a
+  // name that reached this list by any other route must not forge a line.
+  const sorted = [...hosts].map(host => displaySafe(host)).sort()
   return [
     `vajra: network learning: ${sorted.length} host${sorted.length === 1 ? '' : 's'} used (review them; a path this run did not exercise is not listed):`,
     ...sorted.map(host => `  ${safe(host)}`),

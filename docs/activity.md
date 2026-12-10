@@ -13,6 +13,8 @@ Every session Vajra runs is recorded automatically. The record is private to you
 | `vajra activity suggest [id\|last]` | Only the suggestions. |
 | `vajra activity tail [id\|last]` | Follow the events as they are appended, until the session ends. |
 
+Text output (`show`, `suggest`, `tail`, the list) is made terminal-safe: file names, command lines, host names and reasons are agent-controlled strings, so control characters (including ESC and newlines) are shown as a visible `\xNN` marker rather than printed raw, where they could act on your terminal or forge a line of output. `--json` is unchanged: it carries the exact stored values, escaped by JSON itself.
+
 ## What is recorded, and from where
 
 Each source is exact about what it sees, and the session header says which sources were on, so an empty list is never mistaken for "nothing happened".

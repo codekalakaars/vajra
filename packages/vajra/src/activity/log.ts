@@ -1,5 +1,6 @@
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, writeFileSync, writeSync, chmodSync } from 'node:fs'
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, writeFileSync, writeSync, chmodSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
+import { StringDecoder } from 'node:string_decoder'
 import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import type { ActivityEvent, NewActivityEvent, SessionMeta } from './events.js'
@@ -145,7 +146,15 @@ export function listSessions(root = activityRoot()): StoredSession[] {
     if (!/^\d{8}-\d{6}-[0-9a-f]{4}$/.test(name)) continue
     const dir = join(root, name)
     try {
-      const meta = JSON.parse(readFileSync(join(dir, 'meta.json'), 'utf-8')) as SessionMeta
+      // A symlink planted under the activity directory would otherwise let
+      // a foreign meta.json (and, through it, a foreign project path) be
+      // listed and acted on; only real directories and files are read.
+      const dirInfo = lstatSync(dir)
+      if (dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) continue
+      const metaFile = join(dir, 'meta.json')
+      const metaInfo = lstatSync(metaFile)
+      if (metaInfo.isSymbolicLink() || !metaInfo.isFile()) continue
+      const meta = JSON.parse(readFileSync(metaFile, 'utf-8')) as SessionMeta
       if (meta.version !== 1 || meta.id !== name) continue
       sessions.push({ meta, dir, running: isRunning(meta) })
     } catch {
@@ -166,19 +175,53 @@ export function findSession(selector: string, root = activityRoot()): StoredSess
   throw new Error(`"${selector}" matches ${matches.length} sessions; give more of the id`)
 }
 
-/** Read a session's events. A torn last line (a crash mid-write) is skipped. */
+/** Most of an events log the reader will consume; past it, later lines are simply not reached. */
+const MAX_EVENT_BYTES = 64 * 1024 * 1024
+const MAX_EVENT_LINE = 4 * 1024 * 1024
+
+/**
+ * Read a session's events, streamed under a byte cap. A torn last line (a
+ * crash mid-write) is skipped, a symlinked events file is never followed,
+ * and an oversized log stops at the cap instead of being read whole into
+ * memory: the writer already caps the count at MAX_EVENTS, so anything
+ * vastly larger was not written by Vajra.
+ */
 export function readEvents(dir: string): ActivityEvent[] {
-  let text: string
-  try { text = readFileSync(join(dir, 'events.jsonl'), 'utf-8') } catch { return [] }
+  const file = join(dir, 'events.jsonl')
+  let fd: number
+  try {
+    const info = lstatSync(file)
+    if (info.isSymbolicLink() || !info.isFile()) return []
+    fd = openSync(file, 'r')
+  } catch { return [] }
   const events: ActivityEvent[] = []
-  for (const line of text.split('\n')) {
-    if (line === '') continue
-    try {
-      const event = JSON.parse(line) as ActivityEvent
-      if (typeof event === 'object' && event !== null && typeof event.kind === 'string') events.push(event)
-    } catch {
-      // skip a torn line
+  let pending = ''
+  let total = 0
+  const buffer = Buffer.alloc(1024 * 1024)
+  // A multi-byte character split across chunks decodes whole, not as replacement characters.
+  const decoder = new StringDecoder('utf-8')
+  try {
+    while (total < MAX_EVENT_BYTES) {
+      const wanted = Math.min(buffer.length, MAX_EVENT_BYTES - total)
+      const read = readSync(fd, buffer, 0, wanted, total)
+      if (read === 0) break
+      total += read
+      pending += decoder.write(buffer.subarray(0, read))
+      const lines = pending.split('\n')
+      pending = lines.pop() ?? ''
+      if (pending.length > MAX_EVENT_LINE) pending = ''
+      for (const line of lines) {
+        if (line === '' || line.length > MAX_EVENT_LINE) continue
+        try {
+          const event = JSON.parse(line) as ActivityEvent
+          if (typeof event === 'object' && event !== null && typeof event.kind === 'string') events.push(event)
+        } catch {
+          // skip a torn line
+        }
+      }
     }
+  } catch { /* a read failure returns what was parsed so far */ } finally {
+    try { closeSync(fd) } catch { /* already closed */ }
   }
   return events
 }

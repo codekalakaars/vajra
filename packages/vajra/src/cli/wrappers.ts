@@ -262,6 +262,8 @@ export interface ParsedWrapper {
   launcherTokens: string[]
   agent: string | null
   realBinary: string
+  /** Every token after `run`, so check can require the exact confined form install writes. */
+  rest: string[]
 }
 
 /** Tokenize the exec line of a generated wrapper, honouring sh quoting. */
@@ -336,7 +338,7 @@ export function parseWrapper(content: string): ParsedWrapper | null {
   const agent = agentIndex >= 0 && rest[agentIndex + 1] !== undefined ? rest[agentIndex + 1] : null
   const separator = rest.indexOf('--')
   if (separator < 0 || rest[separator + 1] === undefined) return null
-  return { launcherTokens: tokens.slice(0, runIndex), agent, realBinary: rest[separator + 1] }
+  return { launcherTokens: tokens.slice(0, runIndex), agent, realBinary: rest[separator + 1], rest }
 }
 
 /** Whether a path exists at all (dangling symlinks count as not existing for check's purposes is wrong: they exist as links). */
@@ -612,6 +614,11 @@ function runCheck(options: DirOptions): void {
   // the project, and the scratch project gets the balanced default.
   const scratch = join(tmpdir(), `vajra-wrappers-check-${process.pid}-${randomSuffix()}`)
   mkdirSync(scratch, { recursive: true })
+  // The launcher this build resolves right now. A wrapper whose embedded
+  // launcher is anything else was not written by this build (or Vajra has
+  // moved since install), and comparing --version output against the
+  // wrapper's own embedded binary would happily agree with a spoof.
+  const expectedLauncher = resolveVajraLauncher()
   let failures = 0
   try {
     for (const wrapper of wrappers) {
@@ -648,8 +655,28 @@ function runCheck(options: DirOptions): void {
         // at some other program, whose version output proves nothing about
         // the agent T3 would actually start.
         const def = WRAPPER_AGENTS.find(candidate => candidate.id === wrapper.hint)
-        if (def !== undefined && basename(parsed.realBinary) !== def.binaryName) {
-          reasons.push(`embedded real binary is named '${basename(parsed.realBinary)}', not '${def.binaryName}' as a generated ${def.id} wrapper embeds`)
+        const namedAgent = WRAPPER_AGENTS.find(candidate => candidate.id === parsed.agent)
+        const checkDef = def ?? namedAgent
+        if (checkDef !== undefined && basename(parsed.realBinary) !== checkDef.binaryName) {
+          reasons.push(`embedded real binary is named '${basename(parsed.realBinary)}', not '${checkDef.binaryName}' as a generated ${checkDef.id} wrapper embeds`)
+        }
+        // The whole exec form is pinned, not just the binary's basename: a
+        // wrapper edited to exec a look-alike launcher that ignores the
+        // `run` arguments (or to drop --headless/--no-notice and confine
+        // nothing) must fail here even when its --version output matches
+        // the binary it embedded, because that comparison is self-made.
+        if (def !== undefined && parsed.agent !== def.id) {
+          reasons.push(`embedded --agent is '${parsed.agent ?? 'missing'}', not '${def.id}' as a generated ${def.id} wrapper embeds`)
+        }
+        if (checkDef === undefined) {
+          reasons.push(`embedded --agent '${parsed.agent ?? 'missing'}' is not a wrapper agent`)
+        }
+        const expectedRest = ['--headless', '--no-notice', '--agent', parsed.agent ?? '', '--', parsed.realBinary, '$@']
+        if (JSON.stringify(parsed.rest) !== JSON.stringify(expectedRest)) {
+          reasons.push('the embedded command is not the confined form a generated wrapper writes (vajra run --headless --no-notice --agent <agent> -- <binary> "$@")')
+        }
+        if (JSON.stringify(parsed.launcherTokens) !== JSON.stringify(expectedLauncher)) {
+          reasons.push(`embedded vajra launcher '${parsed.launcherTokens.join(' ')}' is not this build's launcher; reinstall the wrapper`)
         }
       }
       let wrapperProbe: VersionProbe | null = null

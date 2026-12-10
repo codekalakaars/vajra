@@ -1,10 +1,12 @@
-import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import { AGENTS, type AgentName } from './agents.js'
 import { describeValue, PolicyFileError } from './policy-error.js'
 import { parseNetworkPolicy, type NetworkPolicy } from './network-policy.js'
 import { parseEnvPolicy, type EnvMode, type EnvPolicy } from './env-policy.js'
+import { activityRoot } from '../activity/log.js'
+import { sameFile } from '../cli/project-root.js'
 
 export { PolicyFileError }
 
@@ -133,13 +135,16 @@ export function validateGrantPath(raw: unknown, path: string, where: string, hom
     fail(path, `${where} "${given}" does not exist; Vajra creates nothing for a grant, so create the path first`)
   }
   if (real === '/') fail(path, `${where} "${given}" must not be "/"; that would grant the whole filesystem`)
-  if (real === home) fail(path, `${where} "${given}" is the home directory itself; name the one folder or file inside it instead`)
+  // By inode as well as spelling: a bind mount of home (or of a system
+  // directory, checked below) onto an innocent path resolves to that
+  // path, not to its source, so string comparison alone would miss it.
+  if (real === home || sameFile(real, home)) fail(path, `${where} "${given}" is the home directory itself; name the one folder or file inside it instead`)
   if (home.startsWith(`${real}/`)) fail(path, `${where} "${given}" is a parent of the home directory (${home}); name a path inside home instead`)
   // `/tmp` itself is refused, but a named folder below it is a normal grant
   // target (tests and build trees live there); below a real system directory
   // a grant would expose that tree, so descendants are refused too.
   const systemTree = SYSTEM_DIRS.filter(dir => dir !== '/tmp')
-  if (SYSTEM_DIRS.includes(real) || systemTree.some(dir => real.startsWith(`${dir}/`)) || /^\/lib[^/]*$/.test(real) || /^\/lib[^/]*\//.test(real)) {
+  if (SYSTEM_DIRS.includes(real) || systemTree.some(dir => real.startsWith(`${dir}/`)) || SYSTEM_DIRS.some(dir => sameFile(real, dir)) || /^\/lib[^/]*$/.test(real) || /^\/lib[^/]*\//.test(real)) {
     fail(path, `${where} "${given}" is a system directory; a grant there would expose the system`)
   }
   return real
@@ -305,7 +310,9 @@ export function parseUserConfig(value: unknown, path: string, env: Readonly<Reco
 
 /** Refuse a config file or its directory when group or other can write it: anyone who can write it can change the developer's protections. */
 function refuseWorldWritable(path: string, file: string, isDirectory = false): void {
-  const mode = statSync(file).mode & 0o777
+  // lstat, not stat: the mode that matters is the entry itself, and callers
+  // have already refused a symbolic link here, so nothing is followed.
+  const mode = lstatSync(file).mode & 0o777
   if ((mode & 0o022) !== 0) {
     const named = isDirectory ? `the configuration directory ${file}` : file
     fail(path, `${named} is writable by group or other (mode ${mode.toString(8).padStart(3, '0')}); refusing to trust a configuration anyone can change`)
@@ -327,14 +334,23 @@ export function loadUserConfig(path: string = userConfigPath(), env: Readonly<Re
   }
   const dir = resolve(path, '..')
   try {
-    if (!statSync(dir).isDirectory()) fail(path, `the configuration directory ${dir} is not a directory`)
+    // A symlinked config file or directory is refused outright, as
+    // `vajra config set` already refuses it: following it would let a
+    // planted link silently substitute another file for the developer's
+    // protections, and a link the developer placed for dotfiles is exactly
+    // the habit this refusal is meant to break.
+    const dirInfo = lstatSync(dir)
+    if (dirInfo.isSymbolicLink()) fail(path, `the configuration directory ${dir} is a symbolic link; refusing to follow it`)
+    if (!dirInfo.isDirectory()) fail(path, `the configuration directory ${dir} is not a directory`)
     refuseWorldWritable(path, dir, true)
   } catch (error) {
     if (error instanceof PolicyFileError) throw error
     fail(path, `the configuration directory ${dir} cannot be read: ${error instanceof Error ? error.message : String(error)}`)
   }
   try {
-    if (!info.isFile() && !info.isSymbolicLink()) fail(path, `the configuration is not a file`)
+    if (info.isSymbolicLink()) fail(path, `the configuration ${path} is a symbolic link; refusing to follow it`)
+    if (!info.isFile()) fail(path, `the configuration is not a file`)
+    if (info.size > 1024 * 1024) fail(path, `the configuration is larger than 1 MiB; refusing to read a configuration that size`)
     refuseWorldWritable(path, path)
   } catch (error) {
     if (error instanceof PolicyFileError) throw error
@@ -408,6 +424,28 @@ export function effectiveUserSettings(config: UserConfig, agent: AgentName | nul
 
 const overlaps = (a: string, b: string): boolean => a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`)
 
+/**
+ * Overlap by spelling or by inode: a bind mount of `b` onto an unrelated
+ * path has `b`'s inode under a different name, and a grant naming that
+ * path (or a path under it, or a path with `b` under it) covers the same
+ * directory the spelling check is guarding. Ancestors of both sides are
+ * compared by device+inode, the same test the project guard uses for home.
+ */
+function overlapsByInode(a: string, b: string): boolean {
+  if (overlaps(a, b)) return true
+  const ancestors = (path: string): string[] => {
+    const out: string[] = []
+    let current = path
+    for (;;) {
+      out.push(current)
+      const parent = resolve(current, '..')
+      if (parent === current) return out
+      current = parent
+    }
+  }
+  return ancestors(a).some(path => sameFile(path, b)) || ancestors(b).some(path => sameFile(path, a))
+}
+
 /** A resolved path under `root`, for comparing a grant against directories that may not exist yet. */
 function resolvedOrGiven(path: string): string {
   try { return realpathSync(path) } catch { return resolve(path) }
@@ -437,8 +475,15 @@ export interface GrantSessionContext {
 export function validateGrantsForSession(effective: EffectiveUserSettings, context: GrantSessionContext): void {
   const path = context.configPath
   const project = resolvedOrGiven(context.projectRoot)
-  const cacheRoot = join(context.home, '.cache', 'vajra')
-  const configDir = resolve(path, '..')
+  const cacheRoot = resolvedOrGiven(join(context.home, '.cache', 'vajra'))
+  // Resolved, not spelled: a config path that reaches its directory through
+  // a symlink must still match the real directory a stored grant names, or
+  // the comparison quietly passes over the very directory it guards.
+  const configDir = resolvedOrGiven(resolve(path, '..'))
+  // The activity records are the developer's private evidence of what an
+  // agent did; a grant covering them would let the confined process read
+  // or rewrite its own record, so they are refused like the config itself.
+  const activityDir = resolvedOrGiven(activityRoot(context.env))
   const resolved = new Set(context.resolvedAgents)
   const otherState: { name: AgentName; path: string }[] = []
   const ownReadOnly = new Set<string>()
@@ -453,21 +498,27 @@ export function validateGrantsForSession(effective: EffectiveUserSettings, conte
   }
   const check = (grant: { path: string; source: string }, kind: 'read' | 'write'): void => {
     const where = `${grant.source === 'default' ? '"default"' : `"${grant.source}"`}.grants.${kind} "${grant.path}"`
-    if (overlaps(grant.path, project)) {
+    // Re-resolved at session time: a component swapped for a symlink since
+    // the grant was parsed must be judged by where it points now.
+    const grantPath = resolvedOrGiven(grant.path)
+    if (overlapsByInode(grantPath, project)) {
       fail(path, `${where} overlaps the project ${project}; rights inside the project come only from .vajra.json`)
     }
-    if (overlaps(grant.path, configDir)) {
+    if (overlapsByInode(grantPath, configDir)) {
       fail(path, `${where} covers the configuration directory; the configuration file itself is never visible inside a session`)
     }
-    if (overlaps(grant.path, cacheRoot)) {
+    if (overlapsByInode(grantPath, activityDir)) {
+      fail(path, `${where} covers the activity records under ${activityDir}; an agent must not read or rewrite its own record`)
+    }
+    if (overlapsByInode(grantPath, cacheRoot)) {
       fail(path, `${where} covers Vajra's per-project caches under ${cacheRoot}; another project's cache must stay unreachable`)
     }
-    const other = otherState.find(entry => overlaps(grant.path, entry.path) || overlaps(entry.path, grant.path) && grant.path.startsWith(`${entry.path}/`))
-    if (other !== undefined && (grant.path === other.path || grant.path.startsWith(`${other.path}/`) || other.path.startsWith(`${grant.path}/`))) {
+    const other = otherState.find(entry => overlapsByInode(grantPath, entry.path))
+    if (other !== undefined) {
       fail(path, `${where} is inside ${other.name}'s state directory (${other.path}); one agent's session must not reach another agent's login`)
     }
     if (kind === 'write') {
-      const readOnly = [...ownReadOnly].find(statePath => overlaps(grant.path, statePath))
+      const readOnly = [...ownReadOnly].find(statePath => overlapsByInode(grantPath, statePath))
       if (readOnly !== undefined) {
         fail(path, `${where} is inside ${readOnly}, which the agent's profile deliberately keeps read-only; a write grant there would undo that`)
       }

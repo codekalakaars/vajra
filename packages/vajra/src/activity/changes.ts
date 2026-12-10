@@ -1,5 +1,5 @@
-import { lstatSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { lstatSync, opendirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { join, sep } from 'node:path'
 
 /**
  * Which files in the project changed during a session, found by comparing the tree before and after.
@@ -51,54 +51,98 @@ function stamp(path: string): FileStamp | null {
 function summariseDir(path: string): FileStamp | null {
   const own = stamp(path)
   if (own === null) return null
-  let names: string[]
-  try { names = readdirSync(path) } catch { return own }
-  let fold = names.length
+  // Streamed, not read whole: a dependency folder an agent filled with a
+  // million entries must not become a million-entry array in memory. The
+  // fold only has to agree between the before and after snapshots.
+  let dir
+  try { dir = opendirSync(path) } catch { return own }
+  let fold = 0
+  let count = 0
   let newest = own.mtimeMs
-  for (const name of names) {
-    const child = stamp(join(path, name))
-    if (child === null) continue
-    if (child.mtimeMs > newest) newest = child.mtimeMs
-    for (let i = 0; i < name.length; i++) fold = (fold * 31 + name.charCodeAt(i)) % 2_147_483_647
+  try {
+    for (;;) {
+      const entry = dir.readSync()
+      if (entry === null) break
+      count++
+      const child = stamp(join(path, entry.name))
+      if (child !== null && child.mtimeMs > newest) newest = child.mtimeMs
+      for (let i = 0; i < entry.name.length; i++) fold = (fold * 31 + entry.name.charCodeAt(i)) % 2_147_483_647
+    }
+  } catch { /* a folder changing mid-read folds what was seen */ } finally {
+    try { dir.closeSync() } catch { /* already closed */ }
   }
-  return { size: fold, mtimeMs: newest }
+  return { size: (fold + count * 31) % 2_147_483_647, mtimeMs: newest }
 }
 
-/** Walk the project and stamp every file. Symbolic links are stamped, never followed. */
+/**
+ * Walk the project and stamp every file. Symbolic links are stamped, never
+ * followed: a directory is only descended when it still resolves inside the
+ * project root at the moment it is opened, so a tree changing during the
+ * walk (a folder replaced by a symlink to elsewhere) stops that branch
+ * instead of stamping files outside the project. Entries are streamed one
+ * at a time so an enormous directory cannot exhaust memory either.
+ */
 export function snapshotTree(root: string, limits: SnapshotLimits = DEFAULT_LIMITS): SnapshotResult {
-  const files: Snapshot = {}
+  // Null prototype: a project file literally named `__proto__` must be an
+  // ordinary entry, not an assignment to the snapshot's prototype.
+  const files: Snapshot = Object.create(null) as Snapshot
+  let rootReal = root
+  try { rootReal = realpathSync(root) } catch { /* the lstat checks below skip everything */ }
+  const insideRoot = (path: string): boolean => path === rootReal || path.startsWith(`${rootReal}${sep}`)
   const started = Date.now()
   let truncated = false
   let count = 0
+  const overLimit = (): boolean => count >= limits.maxEntries || Date.now() - started > limits.maxMs
   const stack: string[] = ['']
   while (stack.length > 0) {
-    if (count >= limits.maxEntries || Date.now() - started > limits.maxMs) { truncated = true; break }
+    if (overLimit()) { truncated = true; break }
     const rel = stack.pop() as string
     const abs = rel === '' ? root : join(root, rel)
-    let entries
-    try { entries = readdirSync(abs, { withFileTypes: true }) } catch { continue }
-    for (const entry of entries) {
-      const childRel = rel === '' ? entry.name : `${rel}/${entry.name}`
-      if (entry.name === '.git' && rel === '') {
-        for (const marker of GIT_MARKERS) {
-          const stamped = stamp(join(root, '.git', marker))
-          if (stamped !== null) files[`.git/${marker}`] = stamped
-        }
-        continue
-      }
-      if (entry.isDirectory()) {
-        if (SUMMARISED.has(entry.name)) {
-          const summary = summariseDir(join(root, childRel))
-          if (summary !== null) files[`${childRel}/`] = summary
-          count++
-        } else {
-          stack.push(childRel)
-        }
-        continue
-      }
-      const stamped = stamp(join(root, childRel))
-      if (stamped !== null) { files[childRel] = stamped; count++ }
+    if (rel !== '') {
+      try {
+        const info = lstatSync(abs)
+        if (info.isSymbolicLink() || !info.isDirectory()) continue
+      } catch { continue }
     }
+    let dir
+    try { dir = opendirSync(abs) } catch { continue }
+    try {
+      // Checked again after opening: if the path was swapped for a symlink
+      // to outside the root before the open, the handle names the outside
+      // directory while the path again resolves inside -- but if it still
+      // resolves outside now, nothing from the handle is stamped.
+      let openedReal: string
+      try { openedReal = realpathSync(abs) } catch { continue }
+      if (!insideRoot(openedReal)) continue
+      for (;;) {
+        if (overLimit()) { truncated = true; break }
+        const entry = dir.readSync()
+        if (entry === null) break
+        const childRel = rel === '' ? entry.name : `${rel}/${entry.name}`
+        if (entry.name === '.git' && rel === '') {
+          for (const marker of GIT_MARKERS) {
+            const stamped = stamp(join(root, '.git', marker))
+            if (stamped !== null) files[`.git/${marker}`] = stamped
+          }
+          continue
+        }
+        if (entry.isDirectory()) {
+          if (SUMMARISED.has(entry.name)) {
+            const summary = summariseDir(join(root, childRel))
+            if (summary !== null) files[`${childRel}/`] = summary
+            count++
+          } else {
+            stack.push(childRel)
+          }
+          continue
+        }
+        const stamped = stamp(join(root, childRel))
+        if (stamped !== null) { files[childRel] = stamped; count++ }
+      }
+    } catch { /* a directory removed mid-walk ends only this branch */ } finally {
+      try { dir.closeSync() } catch { /* already closed */ }
+    }
+    if (truncated) break
   }
   return { files, truncated }
 }
@@ -112,7 +156,9 @@ export interface TreeChange {
 export function diffSnapshots(before: Snapshot, after: Snapshot): TreeChange[] {
   const changes: TreeChange[] = []
   for (const [path, now] of Object.entries(after)) {
-    const was = before[path]
+    // Own entries only: a plain-object baseline inherits `constructor` and
+    // friends from Object.prototype, which must not read as a prior stamp.
+    const was = Object.hasOwn(before, path) ? before[path] : undefined
     if (was === undefined) changes.push({ op: 'created', path })
     else if (was.size !== now.size || was.mtimeMs !== now.mtimeMs) changes.push({ op: 'modified', path })
   }
@@ -125,5 +171,11 @@ export function saveBaseline(file: string, result: SnapshotResult): void {
 }
 
 export function loadBaseline(file: string): SnapshotResult | null {
-  try { return JSON.parse(readFileSync(file, 'utf-8')) as SnapshotResult } catch { return null }
+  try {
+    // A baseline is at most a few tens of MiB for the largest walked tree;
+    // anything bigger (or a symlink planted at the path) is not read whole.
+    const info = lstatSync(file)
+    if (info.isSymbolicLink() || !info.isFile() || info.size > 64 * 1024 * 1024) return null
+    return JSON.parse(readFileSync(file, 'utf-8')) as SnapshotResult
+  } catch { return null }
 }

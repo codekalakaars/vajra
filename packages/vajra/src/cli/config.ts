@@ -1,5 +1,5 @@
 import { Command } from 'commander'
-import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeSync } from 'node:fs'
+import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { NETWORK_PRESETS } from '../guard/network-policy.js'
 import { PolicyFileError } from '../guard/policy-error.js'
@@ -47,7 +47,11 @@ function readExistingRaw(path: string): Record<string, unknown> | null {
   if ((mode & 0o022) !== 0) {
     throw new PolicyFileError(`${path}: the configuration is writable by group or other (mode ${mode.toString(8).padStart(3, '0')}); fix its permissions first`)
   }
-  const dirMode = statSync(dirname(path)).mode & 0o777
+  const dirInfo = lstatSync(dirname(path))
+  if (dirInfo.isSymbolicLink()) {
+    throw new PolicyFileError(`${path}: the configuration directory ${dirname(path)} is a symbolic link; refusing to follow it`)
+  }
+  const dirMode = dirInfo.mode & 0o777
   if ((dirMode & 0o022) !== 0) {
     throw new PolicyFileError(`${path}: the configuration directory ${dirname(path)} is writable by group or other (mode ${dirMode.toString(8).padStart(3, '0')}); fix its permissions first`)
   }
@@ -129,7 +133,7 @@ function applySet(top: Record<string, unknown>, section: SectionName, key: strin
       return
     }
     case 'network.preset': {
-      if (!(value in NETWORK_PRESETS)) throw new PolicyFileError(`${path}: unknown network preset "${value}"; valid presets are ${Object.keys(NETWORK_PRESETS).sort().join(', ')}`)
+      if (!Object.hasOwn(NETWORK_PRESETS, value)) throw new PolicyFileError(`${path}: unknown network preset "${value}"; valid presets are ${Object.keys(NETWORK_PRESETS).sort().join(', ')}`)
       const network = nested(target, 'network')
       if (network.mode === undefined) network.mode = 'restricted'
       addToList(network, 'presets', value)
@@ -247,6 +251,11 @@ function prune(top: Record<string, unknown>): void {
 
 function writeCandidate(path: string, top: Record<string, unknown>): void {
   const dir = dirname(path)
+  // A symlinked parent would redirect the atomic write into another
+  // directory, so it is refused before anything is created through it.
+  if (existsSync(dir) && lstatSync(dir).isSymbolicLink()) {
+    throw new PolicyFileError(`${path}: the configuration directory ${dir} is a symbolic link; refusing to follow it`)
+  }
   // The directory is created private: the file names the developer's
   // protections, so group or other must never be able to write it.
   mkdirSync(dir, { recursive: true, mode: 0o700 })

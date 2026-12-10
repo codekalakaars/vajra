@@ -1,11 +1,11 @@
 import { Command } from 'commander'
-import { closeSync, fstatSync, openSync, readSync } from 'node:fs'
+import { closeSync, fstatSync, lstatSync, openSync, readSync } from 'node:fs'
+import { displaySafe } from './display.js'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { findSession, listSessions, readEvents, type StoredSession } from '../activity/log.js'
 import { diffSnapshots, loadBaseline, snapshotTree } from '../activity/changes.js'
 import { summarize, suggest, type Summary } from '../activity/summary.js'
-import { safe } from '../activity/sanitize.js'
 import type { ActivityEvent } from '../activity/events.js'
 
 /**
@@ -17,7 +17,10 @@ const USAGE = 'Usage: vajra activity [list | show [id|last] | suggest [id|last] 
 
 /** Every human-readable line passes through here: recorded text is untrusted (see sanitize.ts). */
 function out(line = ''): void {
-  console.log(safe(line))
+  // Every line here carries agent-controlled strings (file names, command
+  // lines, hosts, reasons); displaySafe makes controls and escapes inert
+  // and visible instead of letting them act on the developer's terminal.
+  console.log(displaySafe(line))
 }
 
 function ago(ms: number): string {
@@ -165,16 +168,25 @@ async function tail(selector: string): Promise<void> {
   let pending = ''
   for (;;) {
     let fd: number
-    try { fd = openSync(file, 'r') } catch { break }
+    try {
+      // A planted symlink at the events path is never followed, and each
+      // poll reads at most 1 MiB so a suddenly huge log cannot force one
+      // huge allocation; the pending partial line is bounded the same way.
+      if (lstatSync(file).isSymbolicLink()) break
+      fd = openSync(file, 'r')
+    } catch { break }
     try {
       const size = fstatSync(fd).size
       if (size > offset) {
-        const buffer = Buffer.alloc(size - offset)
-        readSync(fd, buffer, 0, buffer.length, offset)
-        offset = size
-        pending += buffer.toString('utf-8')
+        const wanted = Math.min(size - offset, 1024 * 1024)
+        const buffer = Buffer.alloc(wanted)
+        const read = readSync(fd, buffer, 0, wanted, offset)
+        offset += read
+        pending += buffer.subarray(0, read).toString('utf-8')
+        if (pending.length > 4 * 1024 * 1024 && !pending.includes('\n')) pending = ''
         const lines = pending.split('\n')
         pending = lines.pop() ?? ''
+        if (pending.length > 4 * 1024 * 1024) pending = ''
         for (const line of lines) {
           if (line === '') continue
           try { out(describe(JSON.parse(line) as ActivityEvent)) } catch { /* torn line */ }
@@ -190,7 +202,7 @@ async function tail(selector: string): Promise<void> {
 }
 
 function fail(message: string): void {
-  process.stderr.write(`vajra: activity: ${message}\n`)
+  process.stderr.write(`vajra: activity: ${displaySafe(message)}\n`)
   process.exitCode = 1
 }
 
