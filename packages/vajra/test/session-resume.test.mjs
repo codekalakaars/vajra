@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -58,19 +58,45 @@ function quoteArg(word) {
   return `'${word.replace(/'/g, `'\\''`)}'`
 }
 
+/**
+ * Poll findAgent until the named agent is the one it reports. The old fixed
+ * sleeps (400-900 ms) assumed a freshly spawned node would appear in the
+ * process tree within that window; under load it can take longer, which
+ * failed the test against a tree that simply was not populated yet.
+ */
+async function waitForAgent(rootPid, name, timeoutMs = 10000) {
+  const deadline = Date.now() + timeoutMs
+  let found = null
+  while (Date.now() < deadline) {
+    found = findAgent(rootPid)
+    if (found?.name === name) return found
+    await delay(50)
+  }
+  assert.fail(`timed out after ${timeoutMs}ms waiting for agent ${name} under pid ${rootPid}; findAgent reports ${JSON.stringify(found)}`)
+}
+
 test('the agent running under a process is found in the real process tree, and nothing else', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'vajra-resume-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const parent = spawn('sh', ['-c', `${agentScript(dir, 'claude')} & wait`], { stdio: 'ignore' })
   t.after(() => parent.kill('SIGKILL'))
-  await delay(400)
-  const found = findAgent(parent.pid)
-  assert.equal(found?.name, 'claude')
+  const found = await waitForAgent(parent.pid, 'claude')
   assert.notEqual(found.pid, parent.pid)
   process.kill(found.pid, 'SIGKILL')
-  const idle = spawn('sh', ['-c', 'sleep 30'], { stdio: 'ignore' })
+  const idle = spawn('sh', ['-c', 'exec sleep 30'], { stdio: 'ignore' })
   t.after(() => idle.kill('SIGKILL'))
-  await delay(300)
+  // findAgent must not report the shell itself before it execs sleep, so wait
+  // until the sleep really is the process, then assert it has no agent below.
+  {
+    const deadline = Date.now() + 10000
+    let cmdline = ''
+    while (Date.now() < deadline) {
+      try { cmdline = readFileSync(`/proc/${idle.pid}/cmdline`, 'utf-8') } catch { cmdline = '' }
+      if (cmdline.includes('sleep')) break
+      await delay(50)
+    }
+    assert.ok(cmdline.includes('sleep'), `the idle process never became sleep; cmdline: ${JSON.stringify(cmdline)}`)
+  }
   assert.equal(findAgent(idle.pid), null, 'a shell with no agent below it has none to resume')
 })
 
@@ -81,9 +107,7 @@ test('the agent can be the confined main process itself, as vajra run starts it'
   writeFileSync(file, 'setTimeout(() => {}, 30000)\n')
   const direct = spawn(process.execPath, [file], { stdio: 'ignore' })
   t.after(() => direct.kill('SIGKILL'))
-  await delay(400)
-  const found = findAgent(direct.pid)
-  assert.equal(found?.name, 'claude')
+  const found = await waitForAgent(direct.pid, 'claude')
   assert.equal(found.pid, direct.pid, 'the root process is the agent, not only a descendant of a shell')
   process.kill(direct.pid, 'SIGKILL')
 })
@@ -91,10 +115,11 @@ test('the agent can be the confined main process itself, as vajra run starts it'
 test('with two agents below, the newest is chosen when none is in the terminal foreground', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'vajra-resume-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
+  // The stagger inside the shell is part of the scenario (the second agent
+  // starts after the first); synchronization on the result is the poll.
   const parent = spawn('sh', ['-c', `${agentScript(dir, 'claude')} & sleep 0.3; ${agentScript(dir, 'opencode')} & wait`], { stdio: 'ignore' })
   t.after(() => parent.kill('SIGKILL'))
-  await delay(900)
-  const found = findAgent(parent.pid)
-  assert.equal(found?.name, 'opencode')
+  const found = await waitForAgent(parent.pid, 'opencode')
+  assert.equal(found.name, 'opencode')
   spawn('pkill', ['-KILL', '-P', String(parent.pid)])
 })

@@ -36,7 +36,7 @@ function fixture(t, files = { 'package.json': '{}\n' }) {
       Object.assign(process.env, saved)
     }
   }
-  const run = (args, extra = {}) => spawnSync('node', [cli, 'run', '--no-browser', '--headless', ...args], { cwd: project, env: { ...env, ...extra }, encoding: 'utf-8', timeout: 60_000 })
+  const run = (args, extra = {}) => spawnSync(process.execPath, [cli, 'run', '--no-browser', '--headless', ...args], { cwd: project, env: { ...env, ...extra }, encoding: 'utf-8', timeout: 60_000 })
   const writeConfig = object => { mkdirSync(join(config, 'vajra'), { recursive: true, mode: 0o700 }); writeFileSync(join(config, 'vajra', 'config.json'), JSON.stringify(object), { mode: 0o600 }) }
   return { root, project, home, config, env, resolve, run, writeConfig }
 }
@@ -144,7 +144,7 @@ test('a bad --network value is a usage error', t => {
 
 test('vajra init writes the restricted network it proposes', t => {
   const fx = fixture(t)
-  const result = spawnSync('node', [cli, 'init', '--yes'], { cwd: fx.project, env: fx.env, encoding: 'utf-8', timeout: 60_000 })
+  const result = spawnSync(process.execPath, [cli, 'init', '--yes'], { cwd: fx.project, env: fx.env, encoding: 'utf-8', timeout: 60_000 })
   assert.equal(result.status, 0, result.stderr)
   const written = JSON.parse(readFileSync(join(fx.project, '.vajra.json'), 'utf-8'))
   assert.equal(written.network.mode, 'restricted')

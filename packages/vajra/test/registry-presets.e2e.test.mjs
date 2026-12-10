@@ -393,7 +393,7 @@ for (const case_ of cases) {
     ].join('\n')
     let result
     try {
-      result = spawnSync('node', [cli, 'run', '--no-browser', '--headless', '--agent', 'none', '--', 'sh', '-c', script], {
+      result = spawnSync(process.execPath, [cli, 'run', '--no-browser', '--headless', '--agent', 'none', '--', 'sh', '-c', script], {
         cwd: project,
         env: vajraEnv(home, tmp, pathPrefix),
         encoding: 'utf-8',

@@ -84,7 +84,7 @@ function makeFixture(t, { policy = { version: 1, paths: { 'out/': { write: true 
     DISPLAY: '',
     WAYLAND_DISPLAY: '',
   }
-  const run = (args, options = {}) => spawnSync('node', [cli, ...args], {
+  const run = (args, options = {}) => spawnSync(process.execPath, [cli, ...args], {
     cwd: project,
     env: { ...env, ...(options.env ?? {}) },
     encoding: 'utf-8',
@@ -117,7 +117,7 @@ function assertNoCreatedState(home) {
 
 /** A CLI run that starts one command and keeps it alive, on pipes only (no TTY). */
 function startDirect(fixture, args) {
-  const child = spawn('node', [cli, ...args], { cwd: fixture.project, env: fixture.env, stdio: ['ignore', 'pipe', 'pipe'] })
+  const child = spawn(process.execPath, [cli, ...args], { cwd: fixture.project, env: fixture.env, stdio: ['ignore', 'pipe', 'pipe'] })
   let output = ''
   child.stdout.on('data', chunk => { output += chunk })
   child.stderr.on('data', chunk => { output += chunk })
@@ -512,7 +512,7 @@ while :; do sleep 1; done
     PATH: `${bin}:${process.env.PATH ?? ''}`, XDG_DATA_HOME: '', XDG_STATE_HOME: '', XDG_CACHE_HOME: '', XDG_CONFIG_HOME: '', XDG_RUNTIME_DIR: '',
     GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', DISPLAY: '', WAYLAND_DISPLAY: '',
   }
-  const child = spawn('node', [cli, '--no-browser', 'claude'], { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] })
+  const child = spawn(process.execPath, [cli, '--no-browser', 'claude'], { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] })
   reap(t, child)
   let output = ''
   child.stdout.on('data', chunk => { output += chunk })
@@ -570,7 +570,7 @@ while :; do sleep 1; done
     PATH: `${bin}:${process.env.PATH ?? ''}`, XDG_DATA_HOME: '', XDG_STATE_HOME: '', XDG_CACHE_HOME: '', XDG_CONFIG_HOME: '', XDG_RUNTIME_DIR: '',
     GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', DISPLAY: '', WAYLAND_DISPLAY: '',
   }
-  const child = spawn('node', [cli, '--no-browser', 'run', '--agent', 'none', '--', 'mytool', '--tag=abc'], { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] })
+  const child = spawn(process.execPath, [cli, '--no-browser', 'run', '--agent', 'none', '--', 'mytool', '--tag=abc'], { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] })
   reap(t, child)
   let output = ''
   child.stdout.on('data', chunk => { output += chunk })
@@ -603,7 +603,7 @@ while :; do sleep 1; done
 
 test('restricted network works through vajra run, and its banner is on stderr', { skip }, async t => {
   const fx = makeFixture(t, { agents: [], policy: { version: 1, network: { mode: 'restricted', allow: [] } } })
-  const child = spawn('node', [cli, 'run', '--verbose', '--no-browser', '--agent', 'none', '--', 'sh', '-c', 'echo restricted-out'], { cwd: fx.project, env: fx.env, stdio: ['ignore', 'pipe', 'pipe'] })
+  const child = spawn(process.execPath, [cli, 'run', '--verbose', '--no-browser', '--agent', 'none', '--', 'sh', '-c', 'echo restricted-out'], { cwd: fx.project, env: fx.env, stdio: ['ignore', 'pipe', 'pipe'] })
   reap(t, child)
   let stdout = ''
   let stderr = ''

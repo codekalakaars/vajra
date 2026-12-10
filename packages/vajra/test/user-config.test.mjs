@@ -113,7 +113,7 @@ function fixture(t) {
   }
   delete env.VAJRA_HEADLESS
   delete env.VAJRA_PRESET
-  const run = (args, options = {}) => spawnSync('node', [cli, ...args], {
+  const run = (args, options = {}) => spawnSync(process.execPath, [cli, ...args], {
     cwd: options.cwd ?? project,
     env: { ...env, ...(options.env ?? {}) },
     encoding: 'utf-8',

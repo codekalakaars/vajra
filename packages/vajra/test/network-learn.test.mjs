@@ -108,7 +108,7 @@ test('a learning run says so, has no direct route out, and reports an unused pro
   mkdirSync(project)
   mkdirSync(home)
   writeFileSync(join(project, 'a.txt'), 'x\n')
-  const run = (...command) => spawnSync('node', [join(dist, 'cli', 'index.js'), 'run', '--no-browser', '--headless', '--learn-network', '--agent', 'none', '--', ...command], {
+  const run = (...command) => spawnSync(process.execPath, [join(dist, 'cli', 'index.js'), 'run', '--no-browser', '--headless', '--learn-network', '--agent', 'none', '--', ...command], {
     cwd: project,
     env: { ...process.env, HOME: home, XDG_RUNTIME_DIR: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', DISPLAY: '', WAYLAND_DISPLAY: '' },
     encoding: 'utf-8',

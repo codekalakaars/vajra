@@ -54,7 +54,7 @@ function fixture(t) {
     BROWSER: '',
   }
   delete env.VAJRA_HEADLESS
-  const run = (args, options = {}) => spawnSync('node', [cli, ...args], {
+  const run = (args, options = {}) => spawnSync(process.execPath, [cli, ...args], {
     cwd: options.cwd ?? project,
     env: { ...env, ...(options.env ?? {}) },
     encoding: 'utf-8',
@@ -183,7 +183,7 @@ fi
 echo first > src/first-started
 while :; do sleep 1; done
 `)
-  const child = spawn('node', [cli, 'run', '--agent', 'none', '--', 'looper'], { cwd: fx.project, env: fx.env, stdio: ['ignore', 'pipe', 'pipe'] })
+  const child = spawn(process.execPath, [cli, 'run', '--agent', 'none', '--', 'looper'], { cwd: fx.project, env: fx.env, stdio: ['ignore', 'pipe', 'pipe'] })
   t.after(() => { try { child.kill('SIGKILL') } catch { /* already gone */ } })
   let output = ''
   child.stdout.on('data', chunk => { output += chunk })

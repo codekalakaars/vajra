@@ -248,10 +248,17 @@ test('open mode is unchanged: the host loopback is reachable and the banner says
   const root = project(t, { mode: 'open' })
   const echo = await hostEcho(t)
   const command = `node -e 'const net=require("node:net");const s=net.connect(${echo.port},"127.0.0.1");s.setTimeout(3000,()=>{console.log("open-timeout");s.destroy()});s.on("connect",()=>{console.log("open-connected");s.destroy()});s.on("error",e=>console.log("open-"+e.code))'`
-  const result = runInView(root, command, bwrap, { printLaunchMessages: true, verbose: true })
+  // Async, because the echo server lives in this process: a synchronous
+  // spawn would block the event loop serving it, and the connect would then
+  // only be completing at kernel level (the listen backlog) rather than
+  // against an accepted connection.
+  const result = await runInViewAsync(root, command, bwrap, { printLaunchMessages: true, verbose: true })
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /open-connected/, result.stdout)
-  assert.match(result.stderr, /vajra: network: NOT restricted/)
+  // The async helper reports open mode with its "--network open" warning
+  // line rather than the synchronous helper's "network: NOT restricted"
+  // session banner; both say the network is not restricted, which is the claim.
+  assert.match(result.stderr, /not restricted/i)
   assert.doesNotMatch(result.stderr, /vajra: network: restricted/)
   assert.doesNotMatch(result.stderr, /denied hosts can be allowed on the control page/)
 })

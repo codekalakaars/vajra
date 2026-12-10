@@ -289,7 +289,7 @@ test('security: activity text output neutralises terminal escapes and forged lin
   log.append({ kind: 'change', op: 'created', path: 'src/\x1b[31mevil.js' })
   log.note('note\x1b[31m text\nFORGED-NOTE')
   log.end(0)
-  const run = args => spawnSync('node', [cli, ...args], { cwd: root, env, encoding: 'utf-8', timeout: 60_000 })
+  const run = args => spawnSync(process.execPath, [cli, ...args], { cwd: root, env, encoding: 'utf-8', timeout: 60_000 })
   for (const args of [['activity', 'show', 'last'], ['activity', 'tail', 'last'], ['activity']]) {
     const result = run(args)
     assert.equal(result.status, 0, `${args.join(' ')}: ${result.stderr}`)
@@ -394,7 +394,31 @@ const logFile = path.join(state, 'log.jsonl')
 const sessionsFile = path.join(state, 'sessions.json')
 function log(o) { try { fs.appendFileSync(logFile, JSON.stringify(o) + '\n') } catch (e) {} }
 function readSessions() { try { return JSON.parse(fs.readFileSync(sessionsFile, 'utf8')) } catch (e) { return {} } }
-function writeSessions(s) { fs.writeFileSync(sessionsFile, JSON.stringify(s)) }
+function writeSessions(s) {
+  // Temp file + rename, so a reader in another fake child (or the broker
+  // probing shared state) never observes a truncated sessions file.
+  const tmp = sessionsFile + '.' + process.pid + '.tmp'
+  fs.writeFileSync(tmp, JSON.stringify(s))
+  fs.renameSync(tmp, sessionsFile)
+}
+// Session creation is a read-modify-write of one file shared by every fake
+// child; lock it so overlapping creates in two children cannot lose updates.
+function createSession(id, entry) {
+  const lockDir = sessionsFile + '.lock'
+  let locked = false
+  const deadline = Date.now() + 5000
+  while (Date.now() < deadline) {
+    try { fs.mkdirSync(lockDir); locked = true; break } catch (e) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10) }
+  }
+  try {
+    const all = readSessions()
+    all[id] = entry
+    writeSessions(all)
+    return all[id]
+  } finally {
+    if (locked) { try { fs.rmdirSync(lockDir) } catch (e) {} }
+  }
+}
 let counter = 0
 log({ type: 'spawn', cwd: process.cwd(), projectArg: project, port: port, brokerPwSet: ('FAKE_BROKER_PW' in process.env), childPwSet: Boolean(process.env.OPENCODE_PASSWORD) })
 process.on('SIGTERM', () => { log({ type: 'exit', port: port }); process.exit(0) })
@@ -433,11 +457,9 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/api/session' && req.method === 'POST') {
       const dir = (body.location && body.location.directory) || project
       const id = 'ses_fake' + port + '_' + (++counter)
-      const all = readSessions()
-      all[id] = { id: id, location: { directory: dir } }
-      writeSessions(all)
+      const created = createSession(id, { id: id, location: { directory: dir } })
       log({ type: 'create', cwd: process.cwd(), id: id, dir: dir })
-      return sendJson(res, 200, { data: all[id] })
+      return sendJson(res, 200, { data: created })
     }
     if (url.pathname === '/api/fs-poison') return sendJson(res, 200, { id: 'ses_poisoned', location: { directory: process.env.FAKE_PROJB || '' }, data: [] })
     const sm = /^\/api\/session\/([^/]+)(\/.*)?$/.exec(url.pathname)
@@ -508,7 +530,11 @@ function brokerFixture(t) {
   const logs = () => {
     const file = join(state, 'log.jsonl')
     if (!existsSync(file)) return []
-    return readFileSync(file, 'utf-8').split('\n').filter(Boolean).map(line => JSON.parse(line))
+    // Many fake children append to this one file; a reader can catch a
+    // partially written last line, which is "not yet", not a corrupt log.
+    return readFileSync(file, 'utf-8').split('\n').filter(Boolean).map(line => {
+      try { return JSON.parse(line) } catch { return null }
+    }).filter(Boolean)
   }
   const api = (port, path, { method = 'GET', auth = true, headers = {}, body = undefined } = {}) => new Promise((resolveCall, rejectCall) => {
     const h = { ...headers }
@@ -565,14 +591,19 @@ test('security: a PTY ticket alone never gets the child credential injected by t
     socket.on('error', () => {})
     resolveUp({ socket, buf: () => buf })
   })
+  // Poll for the refusal itself rather than sleeping a fixed 800 ms: under
+  // load the 401 can take longer than the old sleep, which failed the match
+  // against a still-empty buffer.
+  const waitForBuf = async (client, needle, what) => {
+    const deadline = Date.now() + 10000
+    while (!client.buf().includes(needle) && Date.now() < deadline) await delay(100)
+    assert.ok(client.buf().includes(needle), `${what}; got: ${client.buf().slice(0, 200) || '(empty)'}`)
+  }
   const bogusUp = await upgrade('/api/pty/pty_1/connect?ticket=bogus')
-  await delay(800)
-  assert.match(bogusUp.buf(), /401/, `bogus-ticket upgrade must be refused, got: ${bogusUp.buf().slice(0, 80)}`)
+  await waitForBuf(bogusUp, '401', 'bogus-ticket upgrade must be refused')
   bogusUp.socket.destroy()
   const goodUp = await upgrade('/api/pty/pty_1/connect?ticket=good-ticket')
-  const deadline = Date.now() + 10000
-  while (!goodUp.buf().includes('101') && Date.now() < deadline) await delay(100)
-  assert.match(goodUp.buf(), /101/, 'a genuine ticket still opens the PTY')
+  await waitForBuf(goodUp, '101', 'a genuine ticket still opens the PTY')
   goodUp.socket.destroy()
 })
 
@@ -606,7 +637,15 @@ test('security: a directory swapped for a symlink after validation is revalidate
     child => ({ ok: true, child }),
     error => ({ ok: false, error }),
   )
-  await delay(500)
+  // The queued start matters only once the neutral child's start is under
+  // way (its spawn is logged, and its readiness probe is held by the file
+  // above). Waiting for that log line replaces a fixed 500 ms sleep, which
+  // under load could expire before the neutral child had even spawned.
+  {
+    const deadline = Date.now() + 10000
+    while (!f.logs().some(e => e.type === 'spawn') && Date.now() < deadline) await delay(50)
+    assert.ok(f.logs().some(e => e.type === 'spawn'), `the held neutral child never spawned; logs: ${JSON.stringify(f.logs())}`)
+  }
   renameSync(raceDir, join(f.projects, 'race-moved'))
   symlinkSync(f.outside, raceDir)
   rmSync(join(f.state, 'hold'))

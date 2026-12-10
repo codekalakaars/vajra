@@ -20,7 +20,7 @@ function fixture(t) {
   const home = join(root, 'home')
   const temp = join(root, 'tmp')
   for (const dir of [project, home, temp]) mkdirSync(dir, { recursive: true })
-  const run = args => spawnSync('node', [cli, ...args], {
+  const run = args => spawnSync(process.execPath, [cli, ...args], {
     cwd: project,
     env: { ...process.env, HOME: home, TMPDIR: temp, DISPLAY: '', WAYLAND_DISPLAY: '' },
     encoding: 'utf-8',

@@ -49,7 +49,7 @@ function fixture(t) {
   }
   delete env.VAJRA_HEADLESS
   delete env.VAJRA_PRESET
-  const run = (args, options = {}) => spawnSync('node', [cli, ...args], {
+  const run = (args, options = {}) => spawnSync(process.execPath, [cli, ...args], {
     cwd: options.cwd ?? project,
     env: { ...env, ...(options.env ?? {}) },
     encoding: 'utf-8',
@@ -132,7 +132,7 @@ test('headless starts no control-page listener, and a policy edit restarts nothi
   const fx = fixture(t)
   writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'out/': { write: true } } }))
   fx.fake('looper', '#!/bin/sh\necho started > out/started.txt\nexec sleep 1000\n')
-  const child = spawn('node', [cli, 'run', '--headless', '--agent', 'none', '--', 'looper'], { cwd: fx.project, env: fx.env, stdio: ['ignore', 'pipe', 'pipe'] })
+  const child = spawn(process.execPath, [cli, 'run', '--headless', '--agent', 'none', '--', 'looper'], { cwd: fx.project, env: fx.env, stdio: ['ignore', 'pipe', 'pipe'] })
   t.after(() => { try { child.kill('SIGKILL') } catch { /* already gone */ } })
   let stderr = ''
   child.stderr.on('data', chunk => { stderr += chunk })
@@ -143,7 +143,16 @@ test('headless starts no control-page listener, and a policy edit restarts nothi
   // A restart-requiring edit does nothing: no panel exists to apply it, and
   // the loop that would relaunch the command as a resume is disabled.
   writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'out/': { write: true }, 'a.txt': { write: true } } }))
-  await delay(1500)
+  // Proving a negative needs a window, but poll inside it: if a restart ever
+  // did happen, fail at once with the output instead of after a blind sleep.
+  {
+    const deadline = Date.now() + 1500
+    while (Date.now() < deadline) {
+      assert.equal(child.exitCode, null, `the command restarted or exited after a policy edit:\n${stderr}`)
+      assert.doesNotMatch(stderr, /restarting/, `a policy edit restarted the headless command:\n${stderr}`)
+      await delay(50)
+    }
+  }
   assert.equal(child.exitCode, null, 'the command is still the first (only) run')
   assert.doesNotMatch(stderr, /restarting/)
   child.kill('SIGTERM')
@@ -413,7 +422,7 @@ for (const name of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
 fs.writeFileSync('out/started.txt', 'yes')
 setInterval(() => {}, 1000)
 `)
-    const child = spawn('node', [cli, 'run', '--headless', '--agent', 'none', '--', 'trapagent'], { cwd: fx.project, env: fx.env, stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn(process.execPath, [cli, 'run', '--headless', '--agent', 'none', '--', 'trapagent'], { cwd: fx.project, env: fx.env, stdio: ['ignore', 'pipe', 'pipe'] })
     t.after(() => { try { child.kill('SIGKILL') } catch { /* already gone */ } })
     child.stdout.on('data', () => {})
     let stderr = ''
@@ -440,7 +449,7 @@ test('SIGKILL of Vajra still kills the confined command (--die-with-parent)', { 
   // A shell loop, not `exec sleep`: its cmdline keeps the marker path, and
   // SIGKILL needs no graceful handling from it.
   fx.fake('looper', '#!/bin/sh\necho started > out/started.txt\nwhile :; do sleep 1; done\n')
-  const child = spawn('node', [cli, 'run', '--headless', '--agent', 'none', '--', 'looper'], { cwd: fx.project, env: fx.env, stdio: ['ignore', 'pipe', 'pipe'] })
+  const child = spawn(process.execPath, [cli, 'run', '--headless', '--agent', 'none', '--', 'looper'], { cwd: fx.project, env: fx.env, stdio: ['ignore', 'pipe', 'pipe'] })
   t.after(() => { try { child.kill('SIGKILL') } catch { /* already gone */ } })
   child.stdout.on('data', () => {})
   child.stderr.on('data', () => {})

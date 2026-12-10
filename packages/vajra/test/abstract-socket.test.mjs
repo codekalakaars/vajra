@@ -54,7 +54,7 @@ function fixture(t) {
   const home = join(root, 'home')
   mkdirSync(project)
   mkdirSync(home)
-  const run = (...args) => spawnSync('node', [cli, 'run', '--no-browser', '--headless', ...args], {
+  const run = (...args) => spawnSync(process.execPath, [cli, 'run', '--no-browser', '--headless', ...args], {
     cwd: project,
     env: { ...process.env, HOME: home, XDG_STATE_HOME: join(root, 'state'), XDG_RUNTIME_DIR: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', DISPLAY: '', WAYLAND_DISPLAY: '' },
     encoding: 'utf-8',

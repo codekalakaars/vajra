@@ -213,7 +213,7 @@ test('an agent behind a launcher can still be run, because its install directory
   symlinkSync(join(install, 'claude-2.1'), join(tools, 'claude'))
   writeNotice(launchersDir, { writable: [], hidden: [] })
 
-  const run = (extra) => spawnSync('node', [join(import.meta.dirname, 'support', 'run-guarded.mjs'), JSON.stringify({
+  const run = (extra) => spawnSync(process.execPath, [join(import.meta.dirname, 'support', 'run-guarded.mjs'), JSON.stringify({
     projectDir: project,
     command: ['sh', '-c', 'claude'],
     env: { PATH: `${launchersDir}:${tools}:/usr/bin:/bin`, HOME: home },

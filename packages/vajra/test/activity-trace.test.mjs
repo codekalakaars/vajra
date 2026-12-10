@@ -61,7 +61,7 @@ function runTraced({ home, project }, script, extra = []) {
   delete env.WAYLAND_DISPLAY
   delete env.XAUTHORITY
   delete env.VAJRA_TEST_COMMAND
-  return spawnSync('node', [cli, 'run', '--headless', '--trace', ...extra, '--agent', 'none', '--', 'sh', '-c', script], {
+  return spawnSync(process.execPath, [cli, 'run', '--headless', '--trace', ...extra, '--agent', 'none', '--', 'sh', '-c', script], {
     cwd: project,
     encoding: 'utf-8',
     env,
