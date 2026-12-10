@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { loadProjectPolicy, PolicyFileError } from '../guard/project-policy.js'
 import { renderPage } from './page.js'
-import { cleanRelative, listFolder, policyProblem, policyText, RightsError, saveRights, type Rights } from './rights.js'
+import { cleanRelative, listFolder, policyProblem, policyText, RightsError, saveGitMode, saveRights, type Rights } from './rights.js'
 
 /**
  * The control page's server. It listens on loopback only, and every API call needs a random token that
@@ -105,7 +105,9 @@ export async function startPanel(options: PanelOptions): Promise<Panel> {
     try {
       if (req.method === 'GET' && url.pathname === '/api/status') {
         const problem = policyProblem(options.projectRoot)
-        return send(res, 200, { project: options.projectRoot, pending: policyText(options.projectRoot) !== options.appliedPolicy(), agent: options.agent(), problem })
+        let git: 'read-only' | 'commit' = 'read-only'
+        try { git = loadProjectPolicy(options.projectRoot).git } catch { /* problem carries the policy error */ }
+        return send(res, 200, { project: options.projectRoot, git, pending: policyText(options.projectRoot) !== options.appliedPolicy(), agent: options.agent(), problem })
       }
       if (req.method === 'GET' && url.pathname === '/api/list') {
         const rel = cleanRelative(url.searchParams.get('path') ?? '')
@@ -116,6 +118,11 @@ export async function startPanel(options: PanelOptions): Promise<Panel> {
         const body = await readJson(req)
         const rights: Rights = { read: flag(body, 'read'), write: flag(body, 'write'), delete: flag(body, 'delete'), create: body.create === undefined ? false : flag(body, 'create') }
         saveRights(options.projectRoot, body.path, flag(body, 'isDir'), rights)
+        return send(res, 200, { ok: true })
+      }
+      if (req.method === 'POST' && url.pathname === '/api/git') {
+        const body = await readJson(req)
+        saveGitMode(options.projectRoot, body.git)
         return send(res, 200, { ok: true })
       }
       if (req.method === 'POST' && url.pathname === '/api/apply') {

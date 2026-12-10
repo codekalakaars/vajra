@@ -95,6 +95,21 @@ test('changing a right writes the file, and it shows as waiting to be applied', 
   assert.equal(status.problem, null)
 })
 
+test('the Git access control saves only validated modes and uses the token protected API', async t => {
+  const { call, root } = await panel(t)
+  mkdirSync(join(root, '.git'))
+  assert.equal((await (await call('/api/status')).json()).git, 'read-only')
+  assert.equal((await call('/api/git', { method: 'POST', body: { git: 'commit' }, token: null })).status, 401)
+  assert.equal((await call('/api/git', { method: 'POST', body: { git: 'commit' } })).status, 200)
+  assert.equal(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf-8')).git, 'commit')
+  assert.equal((await (await call('/api/status')).json()).git, 'commit')
+  const before = readFileSync(join(root, '.vajra.json'), 'utf-8')
+  assert.equal((await call('/api/git', { method: 'POST', body: { git: 'writable' } })).status, 400)
+  assert.equal(readFileSync(join(root, '.vajra.json'), 'utf-8'), before)
+  assert.match(renderPage('abc'), /Allow commits/)
+  assert.match(renderPage('abc'), /api\/git/)
+})
+
 test('a change the shell could not start from is a 400 with the reason, and the file is unchanged', async (t) => {
   const policy = { version: 1, paths: { 'src/': { write: true } } }
   const { call, root } = await panel(t, { policy })

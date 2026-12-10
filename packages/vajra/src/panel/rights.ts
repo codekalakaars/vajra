@@ -109,7 +109,7 @@ export function listFolder(projectRoot: string, rel: string, config: Permissions
     )
     if (name === POLICY_FILE && rel === '') locked = 'the policy file is always read-only for the shell'
     else if (info.isSymbolicLink()) locked = 'a symbolic link cannot have a rule; change the file it points to'
-    else if (path.split('/').includes('.git')) locked = '.git and everything inside it stay read-only'
+    else if (path.split('/').includes('.git')) locked = 'Git paths stay read-only in path rules; use the Git access setting'
     else if (path.split('/').some(part => NOT_WALKED.has(part)) && !(isDir && NOT_WALKED.has(name) && !path.split('/').slice(0, -1).some(part => NOT_WALKED.has(part)))) {
       const skipped = path.split('/').find(part => NOT_WALKED.has(part)) as string
       locked = `inside ${skipped}/; only the folder itself can have a rule, so its contents inherit the same rights`
@@ -200,6 +200,26 @@ export function saveRights(projectRoot: string, rawPath: unknown, isDir: boolean
     next = { ...top, version: 1, paths: withRights(paths, config, rel, isDir, desired) }
   }
 
+  const temp = `${file}.tmp-${process.pid}`
+  writeFileSync(temp, JSON.stringify(next, null, 2) + '\n')
+  renameSync(temp, file)
+  const problem = policyProblem(projectRoot)
+  if (problem === null) return
+  if (before === null) unlinkSync(file)
+  else writeFileSync(file, before)
+  throw new RightsError(problem)
+}
+
+/** Save git access through the same validate-before-keep path used by rights changes. */
+export function saveGitMode(projectRoot: string, mode: unknown): void {
+  if (mode !== 'read-only' && mode !== 'commit') throw new RightsError('"git" must be "read-only" or "commit"')
+  const file = join(projectRoot, POLICY_FILE)
+  const before = existsSync(file) ? readFileSync(file, 'utf-8') : null
+  let top: Record<string, unknown>
+  try { top = readPolicyObject(file) } catch (error) { throw new RightsError(`the current policy is not valid JSON: ${error instanceof Error ? error.message : String(error)}`) }
+  const next: Record<string, unknown> = { ...top, version: 1 }
+  if (mode === 'commit') next.git = 'commit'
+  else delete next.git
   const temp = `${file}.tmp-${process.pid}`
   writeFileSync(temp, JSON.stringify(next, null, 2) + '\n')
   renameSync(temp, file)

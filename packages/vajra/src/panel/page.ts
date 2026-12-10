@@ -18,6 +18,8 @@ export function renderPage(nonce: string): string {
   #banner[hidden] { display: none; }
   button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid var(--accent); background: var(--accent); color: #fff; cursor: pointer; }
   button:disabled { opacity: .5; cursor: default; }
+  #git-control { margin: 14px 0; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
+  #git-mode { font: inherit; margin-left: 8px; }
   main { padding: 6px 20px 40px; }
   .head, .row { display: grid; grid-template-columns: 1fr 64px 64px 64px 64px 110px; align-items: center; gap: 6px; padding: 3px 0; }
   .head { color: var(--muted); font-size: 12px; border-bottom: 1px solid var(--line); padding-bottom: 6px; }
@@ -34,6 +36,10 @@ export function renderPage(nonce: string): string {
 <header><h1>Vajra</h1><span id="project"></span></header>
 <div id="banner" hidden><span id="message"></span><button id="apply" hidden>Apply and restart shell</button></div>
 <main>
+  <section id="git-control"><label for="git-mode"><strong>Git access</strong></label>
+    <select id="git-mode"><option value="read-only">Read only</option><option value="commit">Allow commits</option></select>
+    <div class="tag">Commit mode keeps Git configuration, hooks and external-worktree metadata read-only. Configuration-changing Git commands must be run outside the shell.</div>
+  </section>
   <div class="head"><span>Path</span><span>Read</span><span>Write</span><span>Delete</span><span>Create</span><span>Source</span></div>
   <div id="tree"></div>
 </main>
@@ -45,6 +51,7 @@ export function renderPage(nonce: string): string {
   var banner = document.getElementById('banner');
   var message = document.getElementById('message');
   var apply = document.getElementById('apply');
+  var gitMode = document.getElementById('git-mode');
 
   function api(path, body) {
     return fetch(path, {
@@ -122,6 +129,7 @@ export function renderPage(nonce: string): string {
   function poll() {
     return api('/api/status').then(function (status) {
       document.getElementById('project').textContent = status.project;
+      gitMode.value = status.git;
       if (status.problem) { show('The rules cannot be used: ' + status.problem, true); return; }
       if (!status.pending) { banner.hidden = true; return; }
       banner.hidden = false; banner.className = '';
@@ -129,6 +137,11 @@ export function renderPage(nonce: string): string {
       apply.hidden = false; apply.disabled = false;
     }, function () { show('Vajra has ended, or this page lost its session. Close it and use the new address vajra prints.', true); });
   }
+
+  gitMode.onchange = function () {
+    gitMode.disabled = true;
+    api('/api/git', { git: gitMode.value }).then(poll, function (error) { show(error.message, true); }).then(function () { gitMode.disabled = false; });
+  };
 
   apply.onclick = function () {
     apply.disabled = true; message.textContent = 'Restarting the shell...';
