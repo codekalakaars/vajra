@@ -47,11 +47,11 @@ The test that keeps this honest is [write-matrix.test.mjs](../packages/vajra/tes
 | sed -i existing (temp + rename) | denied | denied | ok | denied | ok | ok | denied | denied | denied | unspecified |
 | atomic save (write tmp, rename over) | denied | denied | ok | denied | ok | ok | denied | denied | denied | unspecified |
 | delete an existing file | denied | denied | ok | denied | ok | ok | denied | denied | denied | unspecified |
-| delete a file created in this run | denied | denied | ok | denied | ok | ok | denied | denied | denied | unspecified |
-| rmdir a created folder | denied | denied | ok | denied | ok | ok | denied | denied | denied | unspecified |
-| rm -rf a created subtree | denied | denied | ok | denied | ok | ok | denied | denied | denied | unspecified |
+| delete a file created in this run | denied | denied | ok | ok | ok | ok | denied | ok | denied | unspecified |
+| rmdir a created folder | denied | denied | ok | ok | ok | ok | denied | ok | denied | unspecified |
+| rm -rf a created subtree | denied | denied | ok | ok | ok | ok | denied | ok | denied | unspecified |
 | rename existing within folder | denied | denied | ok | denied | ok | ok | denied | denied | denied | unspecified |
-| rename new within folder | denied | denied | ok | denied | ok | ok | denied | denied | denied | unspecified |
+| rename new within folder | denied | denied | ok | ok | ok | ok | denied | ok | denied | unspecified |
 | rename into sub/ (cross-directory) | denied | denied | ok | denied | ok | ok | denied | denied | denied | unspecified |
 | rename out of sub/ (cross-directory) | denied | denied | ok | denied | ok | ok | denied | denied | denied | unspecified |
 | rename new file into sub/ | denied | denied | ok | denied | ok | ok | denied | denied | denied | unspecified |

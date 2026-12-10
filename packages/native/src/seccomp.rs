@@ -32,6 +32,7 @@ pub(crate) const OFFSET_ARCH: u32 = 4;
 pub(crate) const OFFSET_ARG0: u32 = 16;
 pub(crate) const OFFSET_ARG1: u32 = 24;
 pub(crate) const OFFSET_ARG2: u32 = 32;
+pub(crate) const OFFSET_ARG4: u32 = 48;
 
 /// The ioctl that pushes a character into a terminal's input queue.
 const TIOCSTI: u32 = 0x5412;
@@ -40,6 +41,9 @@ const TIOCSTI: u32 = 0x5412;
 pub(crate) const AUDIT_ARCH: u32 = 0xc000_003e;
 #[cfg(target_arch = "aarch64")]
 pub(crate) const AUDIT_ARCH: u32 = 0xc000_00b7;
+
+/// `renameat2` flag that leaves a character device (0, 0) at the old name.
+const RENAME_WHITEOUT: u32 = 0x4;
 
 /// The calls that create a namespace, as `clone` flags.
 const CLONE_NEW_MASK: u32 = 0x0002_0000 // NEWNS
@@ -166,6 +170,16 @@ pub fn build_filter() -> Vec<SockFilter> {
     program.push(insn(BPF_RET_K, 0, 0, errno(libc::EPERM)));
     program.push(insn(BPF_LD_W_ABS, 0, 0, OFFSET_NR));
 
+    // `renameat2` with RENAME_WHITEOUT leaves a character device node at the old name, made by a rename, so the
+    // path rules that refuse `mknod` never see it. A node like that hides a lower layer's file on an overlay
+    // filesystem, and no policy gives a command device nodes. Plain renames and the other flags pass. This block
+    // reloads the accumulator, so it ends by loading the call number again.
+    program.push(insn(BPF_JEQ_K, 0, 3, libc::SYS_renameat2 as u32));
+    program.push(insn(BPF_LD_W_ABS, 0, 0, OFFSET_ARG4));
+    program.push(insn(BPF_JSET_K, 0, 1, RENAME_WHITEOUT));
+    program.push(insn(BPF_RET_K, 0, 0, errno(libc::EPERM)));
+    program.push(insn(BPF_LD_W_ABS, 0, 0, OFFSET_NR));
+
     // `clone3` takes its flags from a struct in memory, which the filter cannot read.
     // ENOSYS makes libc fall back to `clone`, whose flags it can.
     program.push(insn(BPF_JEQ_K, 0, 1, libc::SYS_clone3 as u32));
@@ -250,7 +264,7 @@ mod tests {
         }
         // These three are checked separately from denied(): ioctl only for
         // TIOCSTI, clone3 always, clone only for the namespace flags.
-        for call in [libc::SYS_ioctl, libc::SYS_clone, libc::SYS_clone3] {
+        for call in [libc::SYS_ioctl, libc::SYS_clone, libc::SYS_clone3, libc::SYS_renameat2] {
             assert!(checked(call), "special call {call} is missing from the program");
         }
         assert!(program.iter().any(|step| step.code == BPF_JEQ_K && step.k == TIOCSTI), "TIOCSTI check is missing");
@@ -266,6 +280,14 @@ mod tests {
             program.iter().any(|step| step.code == BPF_LD_W_ABS && step.k == OFFSET_ARG0),
             "the clone flags argument is never loaded"
         );
+        assert!(
+            program.iter().any(|step| step.code == BPF_JSET_K && step.k == RENAME_WHITEOUT),
+            "the renameat2 whiteout check is missing"
+        );
+        assert!(
+            program.iter().any(|step| step.code == BPF_LD_W_ABS && step.k == OFFSET_ARG4),
+            "the renameat2 flags argument is never loaded"
+        );
     }
 
     #[test]
@@ -275,7 +297,7 @@ mod tests {
         sorted.sort_unstable();
         sorted.dedup();
         assert_eq!(sorted.len(), calls.len(), "a call is denied twice");
-        for call in [libc::SYS_ioctl, libc::SYS_clone, libc::SYS_clone3] {
+        for call in [libc::SYS_ioctl, libc::SYS_clone, libc::SYS_clone3, libc::SYS_renameat2] {
             assert!(!calls.contains(&call), "call {call} is partly allowed and must not be denied outright");
         }
     }
@@ -298,6 +320,7 @@ mod tests {
             assert_eq!(libc::SYS_open_by_handle_at, 304);
             assert_eq!(libc::SYS_init_module, 175);
             assert_eq!(libc::SYS_finit_module, 313);
+            assert_eq!(libc::SYS_renameat2, 316);
         }
         #[cfg(target_arch = "aarch64")]
         {
@@ -310,6 +333,7 @@ mod tests {
             assert_eq!(libc::SYS_open_by_handle_at, 265);
             assert_eq!(libc::SYS_init_module, 105);
             assert_eq!(libc::SYS_finit_module, 273);
+            assert_eq!(libc::SYS_renameat2, 276);
         }
     }
 

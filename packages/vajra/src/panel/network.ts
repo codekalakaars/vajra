@@ -4,7 +4,7 @@ import { isValidDnsName, looksLikeIpLiteral } from '../network/address.js'
 import type { NetworkDenial } from '../network/session.js'
 import { parseNetworkPolicy, type NetworkMode, type NetworkPolicy } from '../guard/network-policy.js'
 import { POLICY_FILE } from '../guard/project-policy.js'
-import { panelBaseNetwork, readPanelPolicyObject, RightsError, writePolicyFile, type PanelPreset } from './rights.js'
+import { checkedPolicyText, panelBaseNetwork, readPanelPolicyObject, RightsError, writePolicyFile, type PanelPreset } from './rights.js'
 
 /**
  * The control page's network section: adding an allowed `host:443`, switching between
@@ -42,10 +42,12 @@ function networkObject(mode: NetworkMode, presets: readonly string[], allow: rea
  */
 function readTop(projectRoot: string, preset: PanelPreset | undefined): Record<string, unknown> {
   const file = join(projectRoot, POLICY_FILE)
-  if (!existsSync(file)) return readPanelPolicyObject(projectRoot, preset)
+  // Judged first, like every other read of the file on the page (see `checkedPolicyText`).
+  const judged = checkedPolicyText(projectRoot)
+  if (judged === null && !existsSync(file)) return readPanelPolicyObject(projectRoot, preset)
   let raw: unknown
   try {
-    raw = JSON.parse(readFileSync(file, 'utf-8'))
+    raw = JSON.parse(judged ?? readFileSync(file, 'utf-8'))
   } catch (error) {
     throw new RightsError(`the current policy is not valid JSON: ${error instanceof Error ? error.message : String(error)}`)
   }

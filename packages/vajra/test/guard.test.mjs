@@ -285,7 +285,7 @@ const SYS = {
     settimeofday: 164, clock_settime: 227, clock_adjtime: 305, adjtimex: 159,
     sethostname: 170, setdomainname: 171,
     iopl: 172, ioperm: 173, modify_ldt: 154,
-    ioctl: 16, clone: 56, clone3: 435,
+    ioctl: 16, clone: 56, clone3: 435, renameat2: 316,
   },
   arm64: {
     ptrace: 117, process_vm_readv: 270, process_vm_writev: 271,
@@ -299,7 +299,7 @@ const SYS = {
     reboot: 142, swapon: 224, swapoff: 225, acct: 89,
     settimeofday: 170, clock_settime: 112, clock_adjtime: 266, adjtimex: 171,
     sethostname: 161, setdomainname: 162,
-    ioctl: 29, clone: 220, clone3: 435,
+    ioctl: 29, clone: 220, clone3: 435, renameat2: 276,
   },
 }
 // x64 names with no arm64 entry, and why. The generic table has no iopl, ioperm or
@@ -372,6 +372,28 @@ test('seccomp: ordinary work still runs under the filter', { skip: enforced ? fa
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /2/)
   assert.match(result.stdout, /true/)
+})
+
+// A rename can leave a character device (0, 0) at the old name, which is a device node made without `mknod`, so the
+// path rules never refuse it. Folders that allow rename (write with delete, and create folders) would otherwise let a
+// command put one into the project, where on an overlay filesystem it hides the file beneath it.
+test('seccomp: a rename cannot leave a whiteout device node behind, and other renames still work', { skip: rawCalls }, (t) => {
+  const { project } = world(t)
+  policy(project, { 'src/': { write: true, delete: true } })
+  // Perl refuses to hand a literal string to syscall (it may write to it), so the names go in as variables.
+  const rename = (flag, from, to) => `perl -e 'my ($a, $b) = ("${from}", "${to}"); my $r = syscall(${syscalls.renameat2}, -100, $a, -100, $b, ${flag}); print $r < 0 ? $!+0 : "ok"'`
+  const refused = sh(project, `echo x > src/t; ${rename(4, 'src/t', 'src/tt')}`)
+  assert.equal(refused.stdout, '1', 'RENAME_WHITEOUT is refused with EPERM')
+  assert.equal(existsSync(join(project, 'src', 'tt')), false, 'the rename did not happen')
+  assert.equal(readFileSync(join(project, 'src', 't'), 'utf-8'), 'x\n', 'and no device node took the old name')
+  const plain = sh(project, `echo y > src/u; ${rename(0, 'src/u', 'src/uu')}; ${rename(1, 'src/uu', 'src/u')}`)
+  assert.equal(plain.stdout, 'okok', 'a plain rename and a no-replace rename still pass')
+  // The control: the same call with no filter leaves a device behind, so the filter is what stopped it.
+  const dir = mkdtempSync(join(tmpdir(), 'vajra-whiteout-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  writeFileSync(join(dir, 't'), 'x\n')
+  const plainRun = spawnSync('sh', ['-c', `cd ${dir} && ${rename(4, 't', 'tt')}`], { encoding: 'utf-8' })
+  if (plainRun.stdout === 'ok') assert.equal(existsSync(join(dir, 'tt')), true, 'control: without the filter the whiteout rename works')
 })
 
 test('seccomp: a command cannot type into the terminal it shares with the person', { skip: rawCalls }, (t) => {

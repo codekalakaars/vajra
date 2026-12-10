@@ -487,10 +487,12 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
       try {
         const moved = rejectPlantedPolicy(projectRoot, { ownSession: true })
         if (moved !== null) process.stderr.write(moved)
+        // Only a check that finished clears the marker. If the file could not be moved aside, or could not be judged,
+        // the marker stays, so the next start here runs the check again and refuses, instead of loading a file the
+        // confined command may have written.
+        noPolicy.end()
       } catch (error) {
         process.stderr.write(`vajra: ${error instanceof Error ? error.message : String(error)}\n`)
-      } finally {
-        noPolicy.end()
       }
     }
     const finished = finishActivity(lastCode)
