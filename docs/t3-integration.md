@@ -895,7 +895,7 @@ Findings from running it, all on the Vajra side fixed with a test first:
 Limits it showed, not changed:
 
 - T3 does not surface the wrapper's stderr: it drains an agent's stderr into a short tail used only for known refusals and failure excerpts (`apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts:1926-1934`, drain at 479-480), so the status line is not in T3's logs or UI. The wrapper's own `--version` run prints it (the first test).
-- The balanced default makes a project root with no source folder create-only. Claude's Write tool writes a temporary file and renames it, which a create-only folder refused at the time, leaving a `*.tmp.*` stub next to the target. A `create` folder now lets the command rename and remove the files it made, with one bug: in a project whose only rule is a manifest such as `package.json`, the rename is still refused ([project-policy.md](project-policy.md#what-each-right-means)). A source folder such as `src/` works either way.
+- The balanced default makes a project root with no source folder create-only. Claude's Write tool writes a temporary file and renames it, which a create-only folder refused at the time, leaving a `*.tmp.*` stub next to the target. A `create` folder now lets the command rename and remove the files it made, so the save works at the root too ([project-policy.md](project-policy.md#what-each-right-means)); checked with a real confined `claude -p`.
 - `--add-dir=<base>/userdata/attachments` names a directory that does not exist in the view, and Claude started and finished the thread without complaint.
 - OpenCode threads through the broker keep the restricted network, so T3's MCP endpoint is reachable only when the broker is started with `--allow-loopback <T3's port>`.
 

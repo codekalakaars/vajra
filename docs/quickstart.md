@@ -87,10 +87,6 @@ Read it as:
   browser is opened for you; add `--open` if you want one, and `--verbose`
   for the detailed startup lines instead of the one status line.
 
-A line `vajra: warning: a per-file rule narrows read or delete …` means the agent
-cannot remove folders in this project. That is a known bug; see "Known gaps" in
-the [README](../README.md#known-gaps).
-
 What is hidden overall: the rest of your home directory, including `~/.ssh`,
 other projects, and the other agents' state (a direct `vajra claude` grants
 only Claude's own directories). What is writable outside the project is only

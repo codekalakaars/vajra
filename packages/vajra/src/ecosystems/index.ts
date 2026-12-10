@@ -445,7 +445,7 @@ export const ECOSYSTEMS: readonly Ecosystem[] = [
     // own HTTP transport. Neither was measured here (cabal/stack are not
     // installed on this machine), so a restricted fetch fails closed if a
     // transport ignores the proxy variables rather than reaching out.
-    proxy: 'Stack honours http_proxy/https_proxy for downloads (documented); Cabal's default config fetches Hackage over plain HTTP, which the proxy refuses (seen in CI), so a restricted session writes a config naming https://hackage.haskell.org/ in its CABAL_DIR (cabalConfigContent). Not measured here (no cabal/stack installed).',
+    proxy: 'Stack honours http_proxy/https_proxy for downloads (documented); Cabal\'s default config fetches Hackage over plain HTTP, which the proxy refuses (seen in CI), so a restricted session writes a config naming https://hackage.haskell.org/ in its CABAL_DIR (cabalConfigContent). Not measured here (no cabal/stack installed).',
   },
   {
     id: 'swift',
