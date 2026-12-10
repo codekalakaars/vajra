@@ -49,6 +49,14 @@ test('with no bubblewrap on PATH the probe says so and does not work', () => {
 const view = probeBubblewrap()
 const skip = view.works ? false : `bubblewrap cannot build the view here: ${view.detail}`
 
+// The CLI makes its per-project tool cache under HOME before the shell starts. Point HOME at a
+// throwaway directory so a test never writes into the developer's own home.
+function homeEnv(root, extra = {}) {
+  const home = join(root, 'home')
+  mkdirSync(home, { recursive: true })
+  return { ...process.env, HOME: home, SHELL: '/bin/bash', ...extra }
+}
+
 test('vajra: a hidden name is gone, writes land only where allowed, and the shell cannot get around it', { skip }, (t) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-e2e-')))
   t.after(() => rmSync(root, { recursive: true, force: true }))
@@ -64,7 +72,7 @@ test('vajra: a hidden name is gone, writes land only where allowed, and the shel
     'cat secret.txt 2>/dev/null || echo no-secret',
     'exit',
   ].join('\n') + '\n'
-  const result = spawnSync('node', [join(dist, 'cli', 'index.js'), '--no-browser'], { cwd: root, input: script, encoding: 'utf-8', env: { ...process.env, SHELL: '/bin/bash' } })
+  const result = spawnSync('node', [join(dist, 'cli', 'index.js'), '--no-browser'], { cwd: root, input: script, encoding: 'utf-8', env: homeEnv(root) })
 
   assert.match(result.stdout, /wrote-src/)
   assert.match(result.stdout, /blocked-a/)
@@ -131,7 +139,7 @@ test('vajra: changing a rule and applying it restarts the shell and resumes the 
   writeFileSync(join(root, 'bin', 'claude'), '#!/bin/bash\nfor a in "$@"; do if [ "$a" = "--continue" ]; then echo resumed > src/resumed.txt; exit 0; fi; done\nprintf "%s\\n" "$@" > src/first-args.txt\nexec -a claude sleep 300\n')
   chmodSync(join(root, 'bin', 'claude'), 0o755)
 
-  const env = { ...process.env, SHELL: '/bin/bash', PATH: `${join(root, 'bin')}:${process.env.PATH}` }
+  const env = homeEnv(root, { PATH: `${join(root, 'bin')}:${process.env.PATH}` })
   const vajra = spawn('script', ['-qec', `node ${join(dist, 'cli', 'index.js')} --no-browser`, '/dev/null'], { cwd: root, env, stdio: ['pipe', 'pipe', 'pipe'] })
   t.after(() => vajra.kill('SIGKILL'))
   let output = ''
@@ -191,7 +199,7 @@ test('vajra: inside the shell the notice is there for the agent to read, and can
     'mount | head -1 | cut -c1-5',
     'exit',
   ].join('\n') + '\n'
-  const result = spawnSync('node', [join(dist, 'cli', 'index.js'), '--no-browser'], { cwd: root, input: script, encoding: 'utf-8', env: { ...process.env, SHELL: '/bin/bash' } })
+  const result = spawnSync('node', [join(dist, 'cli', 'index.js'), '--no-browser'], { cwd: root, input: script, encoding: 'utf-8', env: homeEnv(root) })
   assert.match(result.stdout, /vajra: that command is not available in this sandbox/, 'sudo says why instead of a sudo configuration error')
   assert.doesNotMatch(result.stdout, /no new privileges/)
   assert.match(result.stdout, /env:1:\/tmp\/vajra-shims\/notice\.md/)
@@ -223,7 +231,7 @@ test('vajra: create lets the shell make new files in the root and a folder, and 
     'echo x >> .git 2>/dev/null || echo blocked-git',
     'exit',
   ].join('\n') + '\n'
-  const result = spawnSync('node', [join(dist, 'cli', 'index.js'), '--no-browser'], { cwd: root, input: script, encoding: 'utf-8', env: { ...process.env, SHELL: '/bin/bash' } })
+  const result = spawnSync('node', [join(dist, 'cli', 'index.js'), '--no-browser'], { cwd: root, input: script, encoding: 'utf-8', env: homeEnv(root) })
   for (const line of ['made-root', 'made-folder', 'made-src', 'blocked-docs', 'blocked-a', 'blocked-old', 'blocked-policy', 'kept-a']) assert.match(result.stdout, new RegExp(line), `${line}\n${result.stdout}${result.stderr}`)
   assert.equal(spawnSync('cat', [join(root, 'new.txt')], { encoding: 'utf-8' }).stdout, 'n\n', 'the new file reached the real project')
   assert.equal(spawnSync('cat', [join(root, 'a.txt')], { encoding: 'utf-8' }).stdout, 'inside\n')

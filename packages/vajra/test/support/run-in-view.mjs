@@ -4,6 +4,8 @@
 // all three. The guard-only helper (`run-guarded.mjs`) is not enough for a workflow test, because the
 // view is what makes a path read-only before Landlock is asked.
 import { spawnSync } from 'node:child_process'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -14,16 +16,27 @@ const { prepareLaunch } = await import(pathToFileURL(join(dist, 'cli', 'session-
  * Run `sh -c command` in `projectRoot` through bubblewrap, Landlock and seccomp.
  * `bwrapPath` is the one `probeBubblewrap()` found, so a caller can skip first on a machine
  * where the view cannot be built.
+ *
+ * `options.home` is the home directory the shell sees, and where its per-project tool cache is made.
+ * The launch reads `HOME` from the environment, so it is set only for the launch and put back after.
+ * Without it a throwaway home is used and removed, so a test never writes into the developer's home.
  */
-export function runInView(projectRoot, command, bwrapPath = 'bwrap') {
-  const launch = prepareLaunch(projectRoot, bwrapPath, null)
-  // shell-inner reads this and runs the command instead of the person's interactive shell. It is set on
-  // the launch environment only, so a test cannot leave it behind for anything else.
-  launch.env.VAJRA_TEST_COMMAND = command
+export function runInView(projectRoot, command, bwrapPath = 'bwrap', options = {}) {
+  const temporary = options.home === undefined
+  const home = options.home ?? mkdtempSync(join(tmpdir(), 'vajra-home-'))
+  const previousHome = process.env.HOME
+  let launch
+  process.env.HOME = home
   try {
+    launch = prepareLaunch(projectRoot, bwrapPath, null)
+    // shell-inner reads this and runs the command instead of the person's interactive shell. It is set on
+    // the launch environment only, so a test cannot leave it behind for anything else.
+    launch.env.VAJRA_TEST_COMMAND = command
     const result = spawnSync(launch.command, launch.args, { encoding: 'utf-8', env: launch.env })
     return { status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' }
   } finally {
-    launch.cleanup()
+    process.env.HOME = previousHome
+    launch?.cleanup()
+    if (temporary) rmSync(home, { recursive: true, force: true })
   }
 }
