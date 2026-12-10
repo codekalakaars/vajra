@@ -40,6 +40,31 @@ pub fn supported_bits(abi: i32) -> u64 {
     mask
 }
 
+/// The rights for a read-write directory: the private TMPDIR, an agent's state
+/// directories and the per-project tool caches. A socket or a FIFO in a folder the
+/// shell may already write is not new power, and tools create them there (language
+/// servers and watchers in TMPDIR, gpg-agent and ssh control sockets). Device nodes
+/// stay out: MakeChar and MakeBlock are deliberately absent, so mknod still fails.
+///
+/// MAKE_SYM is here because Codex makes symlinks to itself (`apply_patch` and others)
+/// in its own tmp directory each time it starts, and refuses to carry on without
+/// them. It is not a way out: Landlock checks the target of a link when it is opened,
+/// so a link to a path that is not granted is still refused.
+fn rw_bits(supported: u64) -> u64 {
+    (acc::READ_FILE
+        | acc::WRITE_FILE
+        | acc::READ_DIR
+        | acc::REMOVE_DIR
+        | acc::REMOVE_FILE
+        | acc::MAKE_DIR
+        | acc::MAKE_REG
+        | acc::MAKE_SOCK
+        | acc::MAKE_FIFO
+        | acc::MAKE_SYM
+        | acc::TRUNCATE)
+        & supported
+}
+
 pub fn degraded_note(abi: i32) -> Option<String> {
     match abi {
         a if a < 2 => Some(
@@ -86,19 +111,7 @@ pub fn apply(config: &SandboxConfig) -> Result<(Vec<String>, Option<String>), St
 
     let rx = acc::EXECUTE | acc::READ_FILE | acc::READ_DIR;
     let ro = acc::READ_FILE | acc::READ_DIR;
-    // MAKE_SYM is here because Codex makes symlinks to itself (`apply_patch` and others) in its own tmp directory
-    // each time it starts, and refuses to carry on without them. It is not a way out: Landlock checks the
-    // target of a link when it is opened, so a link to a path that is not granted is still refused.
-    let rw = (acc::READ_FILE
-        | acc::WRITE_FILE
-        | acc::READ_DIR
-        | acc::REMOVE_DIR
-        | acc::REMOVE_FILE
-        | acc::MAKE_DIR
-        | acc::MAKE_REG
-        | acc::MAKE_SYM
-        | acc::TRUNCATE)
-        & supported;
+    let rw = rw_bits(supported);
 
     let ruleset_fd = create_ruleset(rw_all)?;
 
@@ -207,6 +220,18 @@ mod tests {
     }
 
     #[test]
+    fn read_write_directories_allow_fifo_and_socket_but_not_device_nodes() {
+        // TMPDIR, agent state directories and tool caches are rw: tools put unix
+        // sockets and named pipes there. A device node is not the same thing and must
+        // stay denied, or mknod would reach the hardware.
+        let bits = rw_bits(u64::MAX);
+        assert_ne!(bits & acc::MAKE_FIFO, 0);
+        assert_ne!(bits & acc::MAKE_SOCK, 0);
+        assert_eq!(bits & acc::MAKE_CHAR, 0);
+        assert_eq!(bits & acc::MAKE_BLOCK, 0);
+    }
+
+    #[test]
     fn degraded_note_only_for_old_abis() {
         assert!(degraded_note(1).unwrap().contains("ABI 1"));
         assert!(degraded_note(2).unwrap().contains("truncate"));
@@ -242,6 +267,43 @@ mod tests {
         assert_ne!(bits & acc::WRITE_FILE, 0);
         assert_ne!(bits & acc::TRUNCATE, 0);
         assert_ne!(bits & acc::REFER, 0);
+    }
+
+    #[test]
+    fn directory_write_grants_named_pipe_and_socket() {
+        // A FIFO or a unix socket is a new name, like a regular file. Tools need it in
+        // a folder the policy already makes writable, including a `create` folder
+        // (which becomes write at the kernel), and inside TMPDIR.
+        let bits = perms_to_bits(&perms(true, true, true, false), true, u64::MAX, &unnarrowed());
+        assert_ne!(bits & acc::MAKE_FIFO, 0);
+        assert_ne!(bits & acc::MAKE_SOCK, 0);
+    }
+
+    #[test]
+    fn directory_without_write_grants_no_named_pipe_or_socket() {
+        // Read-only and edit-without-write must stay denied: FIFO and socket creation
+        // is part of write, not a right of its own.
+        for perm in [perms(true, false, false, false), perms(true, false, true, false)] {
+            let bits = perms_to_bits(&perm, true, u64::MAX, &unnarrowed());
+            assert_eq!(bits & acc::MAKE_FIFO, 0);
+            assert_eq!(bits & acc::MAKE_SOCK, 0);
+        }
+    }
+
+    #[test]
+    fn directory_write_never_grants_device_nodes() {
+        // MAKE_CHAR and MAKE_BLOCK are the two creation rights that reach hardware and
+        // stay denied even where write is granted.
+        let bits = perms_to_bits(&perms(true, true, true, true), true, u64::MAX, &unnarrowed());
+        assert_eq!(bits & acc::MAKE_CHAR, 0);
+        assert_eq!(bits & acc::MAKE_BLOCK, 0);
+    }
+
+    #[test]
+    fn named_pipe_and_socket_are_masked_with_the_rest() {
+        let bits = perms_to_bits(&perms(true, true, true, false), true, supported_bits(1), &unnarrowed());
+        assert_ne!(bits & acc::MAKE_FIFO, 0);
+        assert_ne!(bits & acc::MAKE_SOCK, 0);
     }
 
     #[test]

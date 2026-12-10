@@ -45,10 +45,17 @@ pub fn perms_to_bits(perm: &FilePermissions, is_dir: bool, supported: u64, narro
             // WRITE_FILE on a directory is kept by add_path_rule (not DIR_ONLY) and
             // is required alongside MAKE_REG for open(O_WRONLY|O_CREAT) of children.
             // REFER lets tools rename or hard-link outputs between writable subfolders.
+            // MAKE_FIFO and MAKE_SOCK are names like any other in a folder the shell may
+            // already write: a pipe or a socket there adds no power it did not have, and
+            // real tools put them in the project (language servers, watchers, test runners,
+            // gpg-agent and ssh control sockets). Device nodes are the exception: MAKE_CHAR
+            // and MAKE_BLOCK are never granted here, because those reach the hardware.
             bits |= access::WRITE_FILE
                 | access::MAKE_DIR
                 | access::MAKE_REG
                 | access::MAKE_SYM
+                | access::MAKE_FIFO
+                | access::MAKE_SOCK
                 | access::REFER;
             // A file made inside the folder gets only this folder's rule, never a rule
             // of its own: the walker only sees what exists when the shell starts. Without
@@ -263,6 +270,8 @@ mod tests {
         assert_ne!(bits & access::WRITE_FILE, 0);
         assert_ne!(bits & access::REMOVE_FILE, 0);
         assert_ne!(bits & access::MAKE_REG, 0);
+        assert_ne!(bits & access::MAKE_FIFO, 0);
+        assert_ne!(bits & access::MAKE_SOCK, 0);
         assert_ne!(bits & access::TRUNCATE, 0);
     }
 
