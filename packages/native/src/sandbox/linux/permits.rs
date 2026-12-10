@@ -45,6 +45,17 @@ pub fn perms_to_bits(perm: &FilePermissions, is_dir: bool, supported: u64, narro
             // WRITE_FILE on a directory is kept by add_path_rule (not DIR_ONLY) and
             // is required alongside MAKE_REG for open(O_WRONLY|O_CREAT) of children.
             bits |= access::WRITE_FILE | access::MAKE_DIR | access::MAKE_REG | access::MAKE_SYM;
+            // A file made inside the folder gets only this folder's rule, never a rule
+            // of its own: the walker only sees what exists when the shell starts. Without
+            // TRUNCATE here, `> new.txt` works once and then `> new.txt` or `echo >>`
+            // fails, because emptying a file is a separate Landlock right from writing
+            // to it. edit follows write in a `.vajra.json` rule, so a folder the policy
+            // makes writable may rewrite what it creates. In a `create` folder the view
+            // still binds every existing name read-only, so an old file cannot be
+            // truncated there; only names made during the session get this.
+            if perm.edit {
+                bits |= access::TRUNCATE;
+            }
         }
         if perm.delete && !narrowed.delete {
             bits |= access::REMOVE_DIR | access::REMOVE_FILE;
