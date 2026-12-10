@@ -165,6 +165,14 @@ vajra config unset <agent|default> <key> [value]
 
 This is the only command that writes your user-level configuration (`$XDG_CONFIG_HOME/vajra/config.json` when that variable is an absolute path, else `~/.config/vajra/config.json`); see [user-config.md](user-config.md) for the file, precedence over and under `.vajra.json`, the network/env floor, and grants. `path` prints the file's path. `show` prints the effective settings for one agent after merging `default` and that agent's section, each line naming its source (`agents.claude`, `default`, or `built-in`); with no file it prints the built-in defaults, and it never prints an environment variable's value. `validate` exits 0 when the file is valid or absent and 125 with the refusal reason when startup would refuse it. `set` accepts only `preset`, `network.mode`, `network.preset` (adds), `network.allow` (adds), `env.mode`, `env.allow` (adds), `env.deny` (adds), `grants.read` (adds) and `grants.write` (adds); adding a preset/host or an env allow implies the restricted/filtered mode when none is set yet. Writes are atomic, validated with the startup loader before replacing, mode `0600` in a `0700` directory, refuse to follow a symlink at the config path, and keep unrelated content. `unset` removes a key, or one list entry when a value is given. An unknown agent (the accepted names are `claude`, `opencode`, `antigravity`/`agy`, `codex`, `default`), an off-whitelist key, or a value startup would refuse is exit 125 and leaves the file untouched.
 
+## `vajra activity`
+
+```
+vajra activity [list | show [id|last] [--json] | suggest [id|last] | tail [id|last]]
+```
+
+What each agent session did: the project files it changed, the hosts it reached (when the network is restricted or learning), and settings to consider. Sessions are recorded automatically under `$XDG_STATE_HOME/vajra/activity`, private to you and invisible to the confined shell. See [activity.md](activity.md).
+
 ## `vajra wrappers`
 
 ```

@@ -56,6 +56,8 @@ export interface NetworkSessionOptions {
   learn?: boolean
   /** Hosts already learned in this run, kept across a restart so the final report covers the whole run. */
   learned?: Set<string>
+  /** Called for every proxy decision, allowed ones included, for the session's activity record. */
+  onDecision?: (decision: ProxyDecision) => void
   resolver?: Resolver
   connector?: Connector
   /** Where developer-facing denial and proxy-loss lines are written. */
@@ -145,6 +147,7 @@ export async function startNetworkSession(options: NetworkSessionOptions): Promi
 
   const learned = options.learned ?? new Set<string>()
   const reportDenial = (decision: ProxyDecision): void => {
+    try { options.onDecision?.(decision) } catch { /* recording must never take the proxy down */ }
     if (decision.allowed) {
       if (options.learn === true) learned.add(`${decision.host}:${decision.port}`)
       return

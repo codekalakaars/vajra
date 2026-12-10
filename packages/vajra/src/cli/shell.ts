@@ -5,6 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { currentCapabilities, judgeEnforcement } from '../guard/enforcement.js'
 import type { NetworkPolicy } from '../guard/network-policy.js'
 import { NetworkSessionManager } from '../network/session.js'
+import { finishActivity, getOrStartActivityLog, recordNet } from '../activity/session.js'
 import { policyText } from '../panel/rights.js'
 import { startPanel } from '../panel/server.js'
 import { agentOf, findAgent, findCommand, findShellInnerPid, resumeCommand, type RunningAgent } from '../session/resume.js'
@@ -104,6 +105,11 @@ function resetTerminal(): void {
   spawnSync('sh', ['-c', "trap '' TTOU TTIN; exec stty sane"], { stdio: 'inherit' })
 }
 
+/** A proxy decision, in the shape the activity record keeps. */
+function recordDecision(decision: { host: string; port: number; kind: 'allowed' | 'denied' | 'failed'; reason: string }): void {
+  recordNet({ host: decision.host, port: decision.port, outcome: decision.kind, reason: decision.reason })
+}
+
 function startSession(projectRoot: string, bwrap: string, request: SessionRequest, network: NetworkSessionManager, options: SessionRunOptions & { headless: boolean; workingDir: string }): Promise<Session> {
   const applied = policyText(projectRoot)
   // The network mode this session is started from, resolved exactly as
@@ -122,10 +128,10 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         // Learning replaces the policy's own network mode for this run: the proxy lets every host on
         // port 443 through and records it, still inside a namespace with no other route out.
         requireNetworkNamespace(bwrap)
-        await network.restart({ allow: [], learn: true, write: line => process.stderr.write(line) })
+        await network.restart({ allow: [], learn: true, onDecision: recordDecision, write: line => process.stderr.write(line) })
       } else if (policy.network.mode === 'restricted') {
         requireNetworkNamespace(bwrap)
-        await network.restart({ allow: policy.network.effective, write: line => process.stderr.write(line) })
+        await network.restart({ allow: policy.network.effective, onDecision: recordDecision, write: line => process.stderr.write(line) })
       } else {
         await network.close()
       }
@@ -142,6 +148,8 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         workingDir: options.workingDir,
       })
       for (const line of launch.messages) process.stderr.write(line)
+      // Only now: a launch that was refused above created nothing, so it leaves no record either.
+      startRecording(projectRoot, request, options)
 
       const child: ChildProcess = spawn(launch.command, launch.args, { stdio: 'inherit', env: launch.env })
       let restarting = false
@@ -281,6 +289,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
   process.on('SIGTERM', onTerminate)
   process.on('SIGHUP', onHangup)
 
+  let lastCode: number | null = null
   try {
     if (panel !== null) {
       // No browser opens itself: only `--open` asks for one, and
@@ -296,6 +305,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
     for (;;) {
       current = await startSession(projectRoot, bubblewrap.path, next, network, { ...options, headless, workingDir: resolved.workingDir })
       const ended = await current.finished
+      lastCode = ended.code
       if (headless || !ended.restart) return ended.code
       resetTerminal()
       if (next.kind === 'shell') {
@@ -313,6 +323,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
     process.removeListener('SIGHUP', onHangup)
     await network.close()
     if (panel !== null) await panel.close()
+    finishActivity(lastCode)
     if (options.learnNetwork) for (const line of learnedReport(network.learned)) process.stderr.write(`${line}\n`)
   }
 }
@@ -355,4 +366,35 @@ export async function runCommand(options: SessionRunOptions & { command: string[
     process.stderr.write(`vajra: ${error instanceof Error ? error.message : String(error)}\n`)
     return 125
   }
+}
+
+/**
+ * Start the session's activity record. The sources it can have depend on the mode: proxy decisions exist
+ * only when the network is restricted or learning, and the before/after project comparison always does.
+ * Recording never stops a session, so a failure here is one stderr line inside `getOrStartActivityLog`.
+ */
+function startRecording(projectRoot: string, request: SessionRequest, options: SessionRunOptions): void {
+  let policyLine = 'unknown'
+  let network: 'open' | 'restricted' | 'learning' = 'open'
+  let named: string | null = null
+  try {
+    const agent = request.kind === 'command' ? request.agent : undefined
+    const loaded = loadLaunchPolicy(projectRoot, {
+      ...(options.preset !== undefined ? { preset: options.preset } : {}),
+      ...(request.kind === 'command' ? { command: request.command } : {}),
+      ...(agent !== undefined ? { agent } : {}),
+    })
+    policyLine = loaded.policy.fromFile ? '.vajra.json' : (options.preset ?? 'balanced')
+    network = options.learnNetwork ? 'learning' : loaded.policy.network.mode === 'restricted' ? 'restricted' : 'open'
+    if (loaded.chosen.length === 1) named = loaded.chosen[0]?.name ?? null
+  } catch {
+    // The launch below reports a real policy problem properly; the record just says unknown.
+  }
+  getOrStartActivityLog({
+    project: projectRoot,
+    agent: named,
+    policy: policyLine,
+    network,
+    sources: { net: network !== 'open', exec: false, files: false, changes: true },
+  })
 }
