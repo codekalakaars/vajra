@@ -23,6 +23,8 @@ test('an agent is recognised by its program name, or by the script a runtime was
   assert.equal(agentOf(['pi']), 'pi')
   assert.equal(agentOf(['node', '/usr/lib/node_modules/@openai/codex/bin/codex.js', 'x']), 'codex')
   assert.equal(agentOf(['bun', '/x/opencode.mjs']), 'opencode')
+  // A wrapper installed as a shell script has the agent's name as the interpreter's argument.
+  assert.equal(agentOf(['/bin/bash', '/home/a/.local/bin/claude', '--continue']), 'claude')
   assert.equal(agentOf(['bash']), null)
   assert.equal(agentOf(['node', 'build.js']), null)
   assert.equal(agentOf([]), null)
@@ -69,6 +71,20 @@ test('the agent running under a process is found in the real process tree, and n
   t.after(() => idle.kill('SIGKILL'))
   await delay(300)
   assert.equal(findAgent(idle.pid), null, 'a shell with no agent below it has none to resume')
+})
+
+test('the agent can be the confined main process itself, as vajra run starts it', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'vajra-resume-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, 'claude.js')
+  writeFileSync(file, 'setTimeout(() => {}, 30000)\n')
+  const direct = spawn(process.execPath, [file], { stdio: 'ignore' })
+  t.after(() => direct.kill('SIGKILL'))
+  await delay(400)
+  const found = findAgent(direct.pid)
+  assert.equal(found?.name, 'claude')
+  assert.equal(found.pid, direct.pid, 'the root process is the agent, not only a descendant of a shell')
+  process.kill(direct.pid, 'SIGKILL')
 })
 
 test('with two agents below, the newest is chosen when none is in the terminal foreground', async (t) => {

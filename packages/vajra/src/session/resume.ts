@@ -27,8 +27,12 @@ export function resumeCommand(agent: AgentName): string[] {
   return [...RESUME[agent]]
 }
 
-/** Program names that run a script, so the agent's name is the next word. */
-const LAUNCHERS = new Set(['node', 'bun', 'deno', 'nodejs'])
+/**
+ * Program names that run a script, so the agent's name is the next word. Shell interpreters
+ * are included because a wrapper installed as a script has the agent's name as argv[1], and
+ * that is the process a restart has to stop and resume.
+ */
+const LAUNCHERS = new Set(['node', 'bun', 'deno', 'nodejs', 'sh', 'bash', 'dash', 'zsh', 'fish', 'ksh'])
 
 /** Which agent a command line starts, or null. */
 export function agentOf(argv: readonly string[]): AgentName | null {
@@ -58,17 +62,18 @@ function readProc(root: string, pid: number): Proc | null {
   }
 }
 
-/**
- * The agent running in the shell below `rootPid`, if there is one. When several are running, the one in
- * the terminal's foreground is the one the person is using; otherwise the newest.
- */
-export function findAgent(rootPid: number, procRoot = '/proc'): RunningAgent | null {
+function processes(procRoot: string): Proc[] {
   const all: Proc[] = []
   for (const entry of readdirSync(procRoot)) {
     if (!/^\d+$/.test(entry)) continue
     const proc = readProc(procRoot, Number(entry))
     if (proc) all.push(proc)
   }
+  return all
+}
+
+/** The processes at or below `rootPid`, including the root itself. */
+function treeOf(all: Proc[], rootPid: number): Set<number> {
   const below = new Set<number>([rootPid])
   for (let grew = true; grew;) {
     grew = false
@@ -79,14 +84,53 @@ export function findAgent(rootPid: number, procRoot = '/proc'): RunningAgent | n
       }
     }
   }
+  return below
+}
+
+/**
+ * The agent running at or below `rootPid`, if there is one. When several are running, the one in
+ * the terminal's foreground is the one the person is using; otherwise the newest.
+ *
+ * The root itself counts: `vajra run` starts the agent as the confined main process, not below an
+ * interactive shell, and that process is the one to resume.
+ */
+export function findAgent(rootPid: number, procRoot = '/proc'): RunningAgent | null {
+  const all = processes(procRoot)
+  const below = treeOf(all, rootPid)
   const found = all
-    .filter(proc => proc.pid !== rootPid && below.has(proc.pid))
+    .filter(proc => below.has(proc.pid))
     .flatMap(proc => {
       const name = agentOf(proc.argv)
       return name ? [{ name, pid: proc.pid, inForeground: proc.group === proc.foreground }] : []
     })
   const chosen = found.filter(agent => agent.inForeground).at(-1) ?? found.at(-1)
   return chosen ? { name: chosen.name, pid: chosen.pid } : null
+}
+
+/**
+ * A process at or below `rootPid` that runs `command`, for stopping a directly started command
+ * politely when it is not a known agent. argv[0] is compared by basename because the guard starts
+ * an absolute path while the person typed a name.
+ */
+export function findCommand(rootPid: number, command: readonly string[], procRoot = '/proc'): number | null {
+  if (command.length === 0) return null
+  const wanted = basename(command[0] as string)
+  const rest = command.slice(1)
+  const all = processes(procRoot)
+  const below = treeOf(all, rootPid)
+  const matches = (argv: string[]): boolean => {
+    if (argv.length === 0) return false
+    // The command itself, or a script run by an interpreter whose next word is the command name.
+    const candidates = [
+      { name: basename(argv[0] as string), args: argv.slice(1) },
+      ...(argv[1] === undefined ? [] : [{ name: basename(argv[1]).replace(/\.(m?js|cjs|ts)$/, ''), args: argv.slice(2) }]),
+    ]
+    return candidates.some(candidate => candidate.name === wanted && candidate.args.length >= rest.length && candidate.args.slice(0, rest.length).every((word, index) => word === rest[index]))
+  }
+  const found = all
+    .filter(proc => below.has(proc.pid) && matches(proc.argv))
+    .sort((a, b) => b.pid - a.pid)
+  return found[0]?.pid ?? null
 }
 
 /** One word of a command, quoted for a POSIX shell. */
