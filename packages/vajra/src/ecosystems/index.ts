@@ -131,7 +131,11 @@ export const ECOSYSTEMS: readonly Ecosystem[] = [
       // https://docs.astral.sh/uv/reference/environment/#uv_cache_dir
       { variable: 'UV_CACHE_DIR', folder: 'uv' },
     ],
-    outputs: ['build/', 'dist/', '__pycache__/', '.venv/', 'venv/'],
+    // .pytest_cache/ is pytest's root cache directory (created by a normal
+    // `pytest` run); without a rule a pre-existing one stays read-only and
+    // pytest warns on every run under the default policy (measured by
+    // test/stack-workflows.test.mjs).
+    outputs: ['build/', 'dist/', '__pycache__/', '.venv/', 'venv/', '.pytest_cache/'],
     toolchainHomes: ['.pyenv'],
     registries: [
       { host: 'pypi.org:443', status: 'measured', source: 'measured in a restricted vajra run (pip install iniconfig==2.3.0, round 1 deny; docs/ecosystems.md)' },
@@ -149,6 +153,15 @@ export const ECOSYSTEMS: readonly Ecosystem[] = [
       { variable: 'GOCACHE', folder: 'go-build' },
       // https://pkg.go.dev/cmd/go#hdr-Compile_and_install_packages (GOMODCACHE)
       { variable: 'GOMODCACHE', folder: 'go-mod' },
+      // `go test` builds the test binary in a temporary work directory and
+      // executes it from there; the shell's /tmp is a noexec view tmpfs, so
+      // the default TMPDIR fails with "fork/exec ...: permission denied".
+      // GOTMPDIR (`go help environment`) is the go command's own override
+      // for that directory, so pointing it at the project cache — an
+      // exec-allowed bind, unlike the view tmpfs — makes a plain
+      // `go test ./...` work under the default policy with no per-project
+      // workaround (measured by test/stack-workflows.test.mjs).
+      { variable: 'GOTMPDIR', folder: 'go-tmp' },
     ],
     outputs: ['bin/', 'build/'],
     toolchainHomes: ['.goenv'],
