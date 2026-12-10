@@ -453,10 +453,10 @@ export class OpencodeBroker {
     }
     env.OPENCODE_PASSWORD = password
     const proc = spawn(process.execPath, [
-      // The broker reaches a child over host loopback, and a restricted network gives the child a private
-      // loopback the host cannot enter. Until the broker can forward into a restricted child, the child runs
-      // with the host network (still confined to its own directory); docs/t3-opencode-per-thread.md says so.
-      this.vajraEntry, 'run', '--headless', '--no-notice', '--network', 'open', '--agent', 'opencode',
+      // The broker reaches a child over host loopback, and a restricted child has a private loopback: so the
+      // child publishes its serve port to the host (`--publish`) and keeps the restricted network, reaching only
+      // OpenCode's own hosts and the project's registries like any other OpenCode session.
+      this.vajraEntry, 'run', '--headless', '--no-notice', '--publish', String(port), '--agent', 'opencode',
       '--project', directory, '--', 'opencode', 'serve', '--hostname', '127.0.0.1', '--port', String(port),
     ], { cwd: directory, env, stdio: ['ignore', 'pipe', 'pipe'] })
     let tail = ''

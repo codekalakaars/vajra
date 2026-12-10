@@ -91,7 +91,7 @@ test('install writes the expected script, mode and marker, and prints what it re
   assert.equal(content.split('\n')[1], '# vajra-wrapper v1')
   assert.equal(
     content,
-    `#!/bin/sh\n# vajra-wrapper v1\nexec "${join(fx.bin, 'vajra')}" run --headless --no-notice --agent claude -- "${join(fx.bin, 'claude')}" "$@"\n`,
+    `#!/bin/sh\n# vajra-wrapper v1\nexec "${join(fx.bin, 'vajra')}" run --headless --no-notice --allow-parent-loopback --agent claude -- "${join(fx.bin, 'claude')}" "$@"\n`,
   )
   // What it resolved is printed, and the T3 steps follow.
   assert.match(result.stdout, new RegExp(`vajra launcher: ${join(fx.bin, 'vajra').replaceAll('/', '\\/')}`))

@@ -5,6 +5,7 @@
 import '@codekalakaars/vajra-sandbox/platform-guard'
 import { Command, CommanderError, InvalidArgumentError, Option } from 'commander'
 import { parseCount, parseSize } from '../session/guardrails.js'
+import { parsePort } from '../network/forward.js'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readFileSync } from 'node:fs'
@@ -60,6 +61,9 @@ interface CliSessionOptions {
   allowUnscrubbedGitConfig?: boolean
   learnNetwork?: boolean
   network?: 'open' | 'restricted'
+  allowLoopback?: number[]
+  allowParentLoopback?: boolean
+  publish?: number[]
   maxProcesses?: number
   maxDisk?: number
   trace?: boolean
@@ -81,6 +85,13 @@ function addSessionOptions<T extends Command>(command: T): T {
     .addOption(new Option('--preset <name>', 'In-memory policy when the project has no .vajra.json: balanced (the vajra init proposal; the default with no .vajra.json) or review (read-only)').choices(['balanced', 'review']))
     .option('--no-notice', 'Do not install the per-agent launcher shims; the agent argv is exactly what was passed')
     .addOption(new Option('--network <mode>', 'This run only: open (no network restriction) or restricted (the default: only the agent\'s model API and the registries of what the project uses)').choices(['open', 'restricted']))
+    .addOption(new Option('--allow-loopback <port>', 'Restricted network: let the shell reach this port on the host\'s 127.0.0.1 (repeatable)').argParser((value: string, previous: number[] = []) => {
+      try { return [...previous, parsePort(value, '--allow-loopback')] } catch (error) { throw new InvalidArgumentError(error instanceof Error ? error.message : String(error)) }
+    }))
+    .option('--allow-parent-loopback', 'Restricted network: also let the shell reach the 127.0.0.1 ports the program that started Vajra listens on (for example T3 Code\'s MCP endpoint)')
+    .addOption(new Option('--publish <port>', 'Restricted network: let the host reach a server the shell runs on this 127.0.0.1 port, at the same port (repeatable)').argParser((value: string, previous: number[] = []) => {
+      try { return [...previous, parsePort(value, '--publish')] } catch (error) { throw new InvalidArgumentError(error instanceof Error ? error.message : String(error)) }
+    }))
     .option('--learn-network', 'Record which hosts the program uses: every host on port 443 is allowed through the proxy and listed at the end, so you can build a restricted allowlist')
     .addOption(new Option('--max-processes <n>', 'Stop the session when its process tree grows past n processes').argParser((value: string) => {
       try { return parseCount(value, '--max-processes') } catch (error) { throw new InvalidArgumentError(error instanceof Error ? error.message : String(error)) }
@@ -105,6 +116,9 @@ function sessionOptions(options: CliSessionOptions) {
     ...(options.allowHomeProject ? { allowHomeProject: true } : {}),
     ...(options.learnNetwork ? { learnNetwork: true } : {}),
     ...(options.network !== undefined ? { networkMode: options.network } : {}),
+    ...(options.allowLoopback !== undefined && options.allowLoopback.length > 0 ? { loopbackPorts: options.allowLoopback } : {}),
+    ...(options.allowParentLoopback ? { parentLoopback: true } : {}),
+    ...(options.publish !== undefined && options.publish.length > 0 ? { publishPorts: options.publish } : {}),
     ...(options.maxProcesses !== undefined || options.maxDisk !== undefined ? { limits: { ...(options.maxProcesses !== undefined ? { maxProcesses: options.maxProcesses } : {}), ...(options.maxDisk !== undefined ? { maxDiskBytes: options.maxDisk } : {}) } } : {}),
     ...(options.trace ? { trace: true } : {}),
     ...(options.traceReads ? { traceReads: true } : {}),

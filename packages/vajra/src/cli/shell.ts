@@ -1,3 +1,4 @@
+import { join } from 'node:path'
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { constants as signalConstants } from 'node:os'
 import { currentCapabilities, judgeEnforcement } from '../guard/enforcement.js'
@@ -8,6 +9,8 @@ import { safe } from '../activity/sanitize.js'
 import { displayLine } from './display.js'
 import { startGuardrails, type Limits } from '../session/guardrails.js'
 import { setPanelBaseNetwork } from '../panel/rights.js'
+import { inboundSocketName, startPublishedPort, type Forwarder } from '../network/forward.js'
+import { parentLoopbackPorts } from '../network/parent-loopback.js'
 import { currentActivityLog } from '../activity/session.js'
 import { projectCacheDir } from '../session/caches.js'
 import { policyText } from '../panel/rights.js'
@@ -42,6 +45,12 @@ export interface SessionRunOptions {
   allowHomeProject?: boolean
   /** `--allow-unscrubbed-git-config`: show the real git config files, credentials included, instead of scrubbed copies. */
   allowUnscrubbedGitConfig?: boolean
+  /** `--allow-loopback <port>`: host loopback ports a restricted shell may reach. */
+  loopbackPorts?: number[]
+  /** `--allow-parent-loopback`: also the loopback ports the programs that started Vajra listen on (T3 Code's MCP). */
+  parentLoopback?: boolean
+  /** `--publish <port>`: ports of a server inside a restricted shell that the host reaches at the same port. */
+  publishPorts?: number[]
   /** `--network open|restricted`: this run's network, replacing the default, the user's file and the project's. */
   networkMode?: 'open' | 'restricted'
   /** `--learn-network`: run behind the egress proxy in learning mode and report the hosts the program used. */
@@ -129,6 +138,9 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
   }).policy
   // The control page's first edit must start from the network this session really has.
   setPanelBaseNetwork(policy.network)
+  // Host loopback ports the shell may reach: the ones named, plus (asked for by a wrapper) the ports the
+  // programs that started Vajra listen on, found now because a caller such as T3 picks its port at start.
+  const loopbackPorts = [...new Set([...(options.loopbackPorts ?? []), ...(options.parentLoopback ? parentLoopbackPorts() : [])])]
   return (async (): Promise<Session> => {
     try {
       // Fail closed before anything starts: a restricted policy without a working
@@ -137,10 +149,10 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         // Learning replaces the policy's own network mode for this run: the proxy lets every host on
         // port 443 through and records it, still inside a namespace with no other route out.
         requireNetworkNamespace(bwrap)
-        await network.restart({ allow: [], learn: true, onDecision: recordDecision, write: line => process.stderr.write(displayLine(line)) })
+        await network.restart({ allow: [], learn: true, loopbackPorts, onDecision: recordDecision, write: line => process.stderr.write(displayLine(line)) })
       } else if (policy.network.mode === 'restricted') {
         requireNetworkNamespace(bwrap)
-        await network.restart({ allow: policy.network.effective, onDecision: recordDecision, write: line => process.stderr.write(displayLine(line)) })
+        await network.restart({ allow: policy.network.effective, loopbackPorts, onDecision: recordDecision, write: line => process.stderr.write(displayLine(line)) })
       } else {
         await network.close()
       }
@@ -155,6 +167,8 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         ...(options.noNotice ? { noNotice: true } : {}),
         ...(options.learnNetwork ? { learnNetwork: true } : {}),
         ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
+        ...(loopbackPorts.length > 0 ? { loopbackPorts } : {}),
+        ...(options.publishPorts !== undefined && options.publishPorts.length > 0 ? { publishPorts: options.publishPorts } : {}),
         ...(options.trace === true || options.traceReads === true ? { trace: true, ...(options.traceReads === true ? { traceReads: true } : {}) } : {}),
         workingDir: options.workingDir,
       })
@@ -162,6 +176,18 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
       // Only now: a launch that was refused above created nothing, so it leaves no record either.
       startRecording(projectRoot, request, options)
 
+      // `--publish`: the host side of each published port, listening on the host's 127.0.0.1 and carrying each
+      // connection to the shell's inbound socket. A port already taken on the host is a clear refusal.
+      const published: Forwarder[] = []
+      for (const port of launch.inbound?.ports ?? []) {
+        try {
+          published.push(await startPublishedPort(port, join((launch.inbound as { dir: string }).dir, inboundSocketName(port))))
+        } catch (error) {
+          for (const forwarder of published) await forwarder.close()
+          launch.cleanup()
+          throw new Error(`vajra: --publish ${port}: the host port cannot be opened (${error instanceof Error ? error.message : String(error)})`)
+        }
+      }
       const child: ChildProcess = spawn(launch.command, launch.args, { stdio: launch.traceSocket === undefined ? 'inherit' : ['inherit', 'inherit', 'inherit', launch.traceSocket.innerFd], env: launch.env })
       // `--trace`: the supervisor thread (outer end) starts receiving once the
       // inner guard hands it the listener; it must be started before the guard
@@ -189,6 +215,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
 
       const finished = new Promise<Ended>((resolve, reject) => {
         const stop = async (): Promise<void> => {
+          for (const forwarder of published) await forwarder.close()
           if (traceHandle !== null) await traceHandle.stop()
           launch.cleanup()
           await network.close()

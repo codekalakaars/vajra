@@ -436,7 +436,7 @@ shells, MCP servers and pty daemon. None of these is spawned by T3 directly.
 
 ### One-command setup
 
-**The default network is restricted.** A Claude thread started through the wrapper can reach the Anthropic API and the registries of the project's ecosystems, and nothing else. T3 Code's own MCP endpoint is a port on the host's loopback, which a restricted shell cannot reach (its loopback is private), so the T3 MCP tools are not available in a confined thread until loopback forwarding exists; the chat itself works. To give a T3 thread the host network instead, `vajra config set claude network.mode open` (this opens it for every Claude session; a per-thread choice needs the wrapper to pass `--network open`).
+**The default network is restricted.** A Claude thread started through the wrapper can reach the Anthropic API and the registries of the project's ecosystems, and nothing else. T3 Code's own MCP endpoint is a port on the host's loopback; the wrappers pass `--allow-parent-loopback`, so the confined agent can reach the ports T3 itself listens on (its MCP endpoint among them) and no other host service. To give a T3 thread the host network instead, `vajra config set claude network.mode open` (this opens it for every Claude session).
 
 
 Pointing T3's Claude provider at a wrapper is now one command. From a

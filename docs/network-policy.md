@@ -202,4 +202,13 @@ Known limits of the default:
 
 - A host an agent needs that was not measured (a login or token-refresh host, the model API of a provider other than the one preset, a package host the project does not declare) is refused until you allow it; the refusal names it. `vajra run --learn-network` records what a program really uses, and `vajra activity suggest` turns a session's refusals into `vajra config set` commands.
 - `agy` is the weakest preset: only the host measured before sign-in is in it, so a signed-in `agy` needs hosts added.
-- The host cannot reach a server the shell started on loopback, and the shell cannot reach one on the host: the loopback inside a restricted shell is its own. T3 Code's MCP endpoint and the OpenCode broker's children both need the host's loopback, so the broker runs its children with `--network open` and a T3 Claude thread has no T3 MCP tools until loopback forwarding exists.
+- The loopback inside a restricted shell is its own. A host service the shell needs is named with `--allow-loopback <port>` (or `--allow-parent-loopback` for the caller's own ports, as the T3 wrappers do), and a server the shell runs that the host needs is named with `--publish <port>` (as the OpenCode broker does for its children). Nothing else crosses: see "Loopback forwarding" below.
+
+## Loopback forwarding
+
+A restricted shell's `127.0.0.1` is private. Two directions can be opened, each for exact ports only:
+
+- **Shell to host** (`--allow-loopback <port>`, `--allow-parent-loopback`): inside the namespace, a listener on `127.0.0.1:<port>` sends `CONNECT 127.0.0.1:<port>` to the egress proxy, and the proxy connects to the host's `127.0.0.1:<port>` only when that port was named. Any other loopback target (another port, `127.0.0.2`, `::1`, a name that resolves to loopback) stays refused. `--allow-parent-loopback` names the ports the programs that started Vajra listen on, found at start by walking up the process tree and matching each ancestor's listening sockets: T3 Code hands Claude its MCP URL (`http://127.0.0.1:<its port>/mcp`) only after Claude starts, so the port cannot be written into a wrapper.
+- **Host to shell** (`--publish <port>`): inside, a listener on a Unix socket in a private directory (mounted read-write at `/tmp/.vajra-inbound`, made before the guard) carries each connection to `127.0.0.1:<port>` in the namespace; on the host, a listener on `127.0.0.1:<port>` carries each connection to that socket. The OpenCode broker publishes each child's `opencode serve` port this way, so its children keep the restricted network.
+
+The listeners inside are made before Landlock and seccomp, like the relay; the confined program can use them but cannot add one, and Landlock grants it nothing in the inbound directory. Tested in `packages/vajra/test/loopback-forward.test.mjs`.

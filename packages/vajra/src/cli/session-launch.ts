@@ -94,6 +94,8 @@ export interface SessionLaunch {
   gitConfigScrubbed: ScrubbedConfigMount[]
   /** `--trace`: the socketpair ends for the seccomp supervisor. The outer end stays here; the inner end is fd 3 in the view. */
   traceSocket?: { outerFd: number; innerFd: number }
+  /** `--publish`: the host directory holding the shell's inbound sockets, for the outer process's host listeners. */
+  inbound?: { dir: string; ports: number[] }
   /** `--trace`: the session's known places, for classifying recorded paths. */
   traceZones?: TraceZones
 }
@@ -144,6 +146,10 @@ export interface SessionLaunchOptions {
   workingDir?: string
   /** Bind git config files unscrubbed: credentials in them become readable in the shell. */
   allowUnscrubbedGitConfig?: boolean
+  /** Host loopback ports a restricted shell may reach (`--allow-loopback`, `--allow-parent-loopback`); the proxy enforces them. */
+  loopbackPorts?: readonly number[]
+  /** Ports a server inside a restricted shell listens on that the host reaches at the same port (`--publish`). */
+  publishPorts?: readonly number[]
   /** `--network open|restricted`: the developer's choice for this run only; it replaces the default, the user's file and the project's. */
   networkMode?: 'open' | 'restricted'
   /** `--trace`: record exec and file syscalls through the seccomp supervisor. */
@@ -513,7 +519,18 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   // is passed to bubblewrap as an inherited fd and reaches the inner guard as
   // fd 3 (argv 15/16 to shell-inner), where it is closed before the command runs.
   const traceSocket = options.trace === true ? (() => { const [outerFd, innerFd] = traceSocketpair(); return { outerFd, innerFd } })() : undefined
-  const inner = [nodeBinary, join(dirname(fileURLToPath(import.meta.url)), 'shell-inner.js'), projectRoot, JSON.stringify(view.hidden), JSON.stringify(resume ?? []), cacheDir, tmpDir, JSON.stringify(grantPolicy), restricted ? SANDBOX_EGRESS_SOCKET : '', JSON.stringify(learning ? ['*:443'] : restricted ? [...(options.network?.allow ?? [])] : []), JSON.stringify(direct ? options.command : []), resolution.innerOverride === undefined ? '' : JSON.stringify(resolution.innerOverride), workingDir, options.headless ? '1' : '', quiet ? '1' : '', traceSocket === undefined ? '' : '3', options.traceReads === true ? '1' : '']
+  // Loopback forwarding exists only for a restricted shell: an open one shares the host's loopback already.
+  const loopbackPorts = restricted ? [...new Set(options.loopbackPorts ?? [])] : []
+  let inbound: { dir: string; ports: number[] } | undefined
+  if (restricted && options.network !== undefined && (options.publishPorts?.length ?? 0) > 0) {
+    // A private directory beside the egress socket, mounted read-write in the view, where the shell's
+    // inbound listeners are made before Landlock; the host listeners connect to the sockets in it.
+    const dir = join(dirname(options.network.socketPath), 'inbound')
+    mkdirSync(dir, { mode: 0o700, recursive: true })
+    chmodSync(dir, 0o700)
+    inbound = { dir, ports: [...new Set(options.publishPorts)] }
+  }
+  const inner = [nodeBinary, join(dirname(fileURLToPath(import.meta.url)), 'shell-inner.js'), projectRoot, JSON.stringify(view.hidden), JSON.stringify(resume ?? []), cacheDir, tmpDir, JSON.stringify(grantPolicy), restricted ? SANDBOX_EGRESS_SOCKET : '', JSON.stringify(learning ? ['*:443'] : restricted ? [...(options.network?.allow ?? [])] : []), JSON.stringify(direct ? options.command : []), resolution.innerOverride === undefined ? '' : JSON.stringify(resolution.innerOverride), workingDir, options.headless ? '1' : '', quiet ? '1' : '', traceSocket === undefined ? '' : '3', options.traceReads === true ? '1' : '', JSON.stringify(restricted ? [...loopbackPorts] : []), JSON.stringify(inbound === undefined ? [] : inbound.ports)]
   // A shell gets every agent's profile, so the directories each keeps its login and history in are writable too.
   // A direct command gets only its own, so the other agents' state is not even in the view. `--agent all`
   // deliberately asks for the shell's cross-agent grant on a direct command.
@@ -674,7 +691,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     // The linked worktree's paths are granted to Landlock above, but bound by the view plan's own
     // skeleton-and-pieces mounts: as generic grants they would bind the whole common directory,
     // other worktrees included. The home staging above still reserves their placeholders.
-    args: bubblewrapArgs({ projectRoot, view, command: inner, readOnlyGrants: grants.readOnly.filter(path => path !== SHIM_DIR && !linkedGrantPaths.has(path)), readWriteGrants, viewAliases: symlinkAliases, home: { source: homeStage, dest: home }, readOnlyMounts, workingDir, ...(restricted ? { network: { socketPath: (options.network as NetworkSession).socketPath, sandboxSocketPath: SANDBOX_EGRESS_SOCKET } } : {}) }),
+    args: bubblewrapArgs({ projectRoot, view, command: inner, readOnlyGrants: grants.readOnly.filter(path => path !== SHIM_DIR && !linkedGrantPaths.has(path)), readWriteGrants, viewAliases: symlinkAliases, home: { source: homeStage, dest: home }, readOnlyMounts, workingDir, ...(restricted ? { network: { socketPath: (options.network as NetworkSession).socketPath, sandboxSocketPath: SANDBOX_EGRESS_SOCKET, ...(inbound === undefined ? {} : { inboundDir: inbound.dir }) } } : {}) }),
     env: shellEnv,
     view,
     gitAudit,
@@ -689,6 +706,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
         granted: [...resolution.grantRead, ...resolution.grantWrite],
       },
     }),
+    ...(inbound === undefined ? {} : { inbound }),
     messages,
     cleanup: () => { scrubStore.cleanup(); rmSync(shims, { recursive: true, force: true }); rmSync(tmpSource, { recursive: true, force: true }); rmSync(homeStage, { recursive: true, force: true }) },
   }

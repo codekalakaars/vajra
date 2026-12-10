@@ -254,7 +254,7 @@ export function resolveVajraLauncher(
 /** The wrapper script for one agent. The shebang must be the first line to exec; the marker is the first comment after it. */
 export function wrapperScriptContent(launcherTokens: readonly string[], def: WrapperAgentDef, realBinary: string): string {
   const launcher = launcherTokens.map(shellQuote).join(' ')
-  return `${WRAPPER_SHEBANG}\n${WRAPPER_MARKER}\nexec ${launcher} run --headless --no-notice --agent ${def.id} -- ${shellQuote(realBinary)} "$@"\n`
+  return `${WRAPPER_SHEBANG}\n${WRAPPER_MARKER}\nexec ${launcher} run --headless --no-notice --allow-parent-loopback --agent ${def.id} -- ${shellQuote(realBinary)} "$@"\n`
 }
 
 export interface ParsedWrapper {
@@ -671,9 +671,9 @@ function runCheck(options: DirOptions): void {
         if (checkDef === undefined) {
           reasons.push(`embedded --agent '${parsed.agent ?? 'missing'}' is not a wrapper agent`)
         }
-        const expectedRest = ['--headless', '--no-notice', '--agent', parsed.agent ?? '', '--', parsed.realBinary, '$@']
+        const expectedRest = ['--headless', '--no-notice', '--allow-parent-loopback', '--agent', parsed.agent ?? '', '--', parsed.realBinary, '$@']
         if (JSON.stringify(parsed.rest) !== JSON.stringify(expectedRest)) {
-          reasons.push('the embedded command is not the confined form a generated wrapper writes (vajra run --headless --no-notice --agent <agent> -- <binary> "$@")')
+          reasons.push('the embedded command is not the confined form a generated wrapper writes (vajra run --headless --no-notice --allow-parent-loopback --agent <agent> -- <binary> "$@")')
         }
         if (JSON.stringify(parsed.launcherTokens) !== JSON.stringify(expectedLauncher)) {
           reasons.push(`embedded vajra launcher '${parsed.launcherTokens.join(' ')}' is not this build's launcher; reinstall the wrapper`)

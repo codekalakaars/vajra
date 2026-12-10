@@ -11,6 +11,12 @@ import type { ViewPlan } from './plan.js'
  */
 export const SANDBOX_EGRESS_DIR = '/tmp/.vajra-egress'
 export const SANDBOX_EGRESS_SOCKET = `${SANDBOX_EGRESS_DIR}/egress.sock`
+/**
+ * Where a restricted shell listens for connections the host makes to a published port (`--publish`): a
+ * private host directory mounted read-write. The listeners are made there before Landlock is applied, and
+ * Landlock grants the shell nothing in it, so the confined program can neither add nor replace one.
+ */
+export const SANDBOX_INBOUND_DIR = '/tmp/.vajra-inbound'
 
 export interface BubblewrapStatus {
   /** Where bubblewrap is, or null when it is not installed. */
@@ -74,7 +80,7 @@ export function requireNetworkNamespace(bwrapPath: string, probe: (path: string)
  * network is shared unless `network` is given, in which case the shell gets a private namespace
  * whose only way out is the one bind-mounted egress proxy socket.
  */
-export function bubblewrapArgs(options: { projectRoot: string; view: ViewPlan; command: string[]; binds?: readonly string[]; readOnlyMounts?: readonly { source: string; dest: string }[]; readOnlyGrants?: readonly string[]; readWriteGrants?: readonly { source: string; dest: string }[]; viewAliases?: readonly { path: string; target: string }[]; home?: { source: string; dest: string }; network?: { socketPath: string; sandboxSocketPath: string }; workingDir?: string }): string[] {
+export function bubblewrapArgs(options: { projectRoot: string; view: ViewPlan; command: string[]; binds?: readonly string[]; readOnlyMounts?: readonly { source: string; dest: string }[]; readOnlyGrants?: readonly string[]; readWriteGrants?: readonly { source: string; dest: string }[]; viewAliases?: readonly { path: string; target: string }[]; home?: { source: string; dest: string }; network?: { socketPath: string; sandboxSocketPath: string; inboundDir?: string }; workingDir?: string }): string[] {
   const { projectRoot, view, command, binds = [], readOnlyMounts = [], readOnlyGrants = [], readWriteGrants = [], viewAliases = [], home, network } = options
   // The command starts in the caller's directory when that is inside the
   // project (`--project` from elsewhere lands on the project root).
@@ -120,6 +126,7 @@ export function bubblewrapArgs(options: { projectRoot: string; view: ViewPlan; c
     // egress proxy socket, mounted read-only at a fixed name. The relay inside the new network
     // namespace forwards loopback TCP here; nothing else is reachable from that namespace.
     ...(network ? ['--dir', socketDestination, '--ro-bind', socketSource, socketDestination] : []),
+    ...(network?.inboundDir !== undefined ? ['--dir', SANDBOX_INBOUND_DIR, '--bind', network.inboundDir, SANDBOX_INBOUND_DIR] : []),
     // Places outside the project that the shell may write, such as an agent's own state. Landlock grants the same
     // paths, but a read-only mount refuses first, so each has to be mounted read-write here as well.
     ...binds.flatMap(path => ['--bind', path, path]),

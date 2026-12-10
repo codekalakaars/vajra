@@ -56,6 +56,8 @@ export interface NetworkSessionOptions {
   learn?: boolean
   /** Hosts already learned in this run, kept across a restart so the final report covers the whole run. */
   learned?: Set<string>
+  /** Host loopback ports the shell may reach through the proxy (`--allow-loopback`, `--allow-parent-loopback`). */
+  loopbackPorts?: readonly number[]
   /** Called for every proxy decision, allowed ones included, for the session's activity record. */
   onDecision?: (decision: ProxyDecision) => void
   resolver?: Resolver
@@ -189,6 +191,7 @@ export async function startNetworkSession(options: NetworkSessionOptions): Promi
       socketPath,
       allow: options.allow,
       ...(options.learn === true ? { learn: true } : {}),
+      ...(options.loopbackPorts !== undefined && options.loopbackPorts.length > 0 ? { loopbackPorts: [...options.loopbackPorts] } : {}),
       ...(options.resolver ? { resolver: options.resolver } : {}),
       ...(options.connector ? { connector: options.connector } : {}),
       onDecision: reportDenial,

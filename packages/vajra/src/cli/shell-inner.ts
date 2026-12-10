@@ -6,6 +6,8 @@ import { appendJvmOptions, detectEcosystems, gradlePropertiesContent, hasJvmEcos
 import { runGuarded } from '../guard/launch.js'
 import type { GuardPolicy } from '../guard/policy.js'
 import { startRelay, type Relay } from '../network/relay.js'
+import { inboundSocketName, startInwardListener, startOutwardForward, type Forwarder } from '../network/forward.js'
+import { SANDBOX_INBOUND_DIR } from '../view/launch.js'
 import { cacheEnvironment } from '../session/caches.js'
 import { SHIM_DIR } from '../session/notice.js'
 import { startWith } from '../session/resume.js'
@@ -41,6 +43,16 @@ const quietStatus = process.argv[14] === '1'
 // bubblewrap as fd 3, and whether read opens are recorded too (argv 15/16).
 const traceSocketFd = process.argv[15] || ''
 const traceReads = process.argv[16] === '1'
+// Loopback forwarding (argv 17/18): host loopback ports this restricted shell may reach, and ports of its own
+// servers the host reaches. Both empty in open mode and for older launches.
+const portList = (raw: string | undefined): number[] => {
+  try {
+    const parsed: unknown = JSON.parse(raw ?? '[]')
+    return Array.isArray(parsed) ? parsed.filter((port): port is number => Number.isInteger(port) && port > 0 && port < 65536) : []
+  } catch { return [] }
+}
+const loopbackPorts = portList(process.argv[17])
+const publishPorts = portList(process.argv[18])
 if (!projectDir) {
   process.stderr.write('vajra: the view was started without a project\n')
   process.exit(2)
@@ -50,12 +62,21 @@ if (!projectDir) {
 // shell needs a socket it can reach, and the relay's listen/accept/connect are the one
 // network path kept open. If it cannot bind, there is no restricted shell to start.
 let relay: Relay | null = null
+const forwarders: Forwarder[] = []
 let networkEnv: NodeJS.ProcessEnv = {}
 if (networkSocket !== '') {
   try {
     relay = await startRelay({ socketPath: networkSocket })
   } catch (error) {
     process.stderr.write(`vajra: restricted networking could not start the relay: ${error instanceof Error ? error.message : String(error)}\n`)
+    process.exit(125)
+  }
+  // Before Landlock and seccomp, like the relay: the listeners must exist before the guard closes the way to make them.
+  try {
+    for (const port of loopbackPorts) forwarders.push(await startOutwardForward(port, networkSocket))
+    for (const port of publishPorts) forwarders.push(await startInwardListener(`${SANDBOX_INBOUND_DIR}/${inboundSocketName(port)}`, port))
+  } catch (error) {
+    process.stderr.write(`vajra: loopback forwarding could not start: ${error instanceof Error ? error.message : String(error)}\n`)
     process.exit(125)
   }
   const proxy = `http://127.0.0.1:${relay.port}`
@@ -190,6 +211,7 @@ process.exitCode = await (async (): Promise<number> => {
   } finally {
     // The relay belongs to this process; closing it here releases the loopback port as
     // soon as the confined shell ends, including on an error path inside the guard.
+    for (const forwarder of forwarders) await forwarder.close()
     if (relay !== null) await relay.close()
   }
 })()

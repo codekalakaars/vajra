@@ -86,6 +86,13 @@ export interface EgressProxyOptions {
    * resolves to a loopback, private or special-use address is still refused.
    */
   learn?: boolean
+  /**
+   * Ports on the host's own loopback the shell may reach (`127.0.0.1:<port>` or `localhost:<port>`), for a
+   * program that runs a local service the confined agent must talk to, such as T3 Code's MCP endpoint. Only
+   * these exact ports, only on 127.0.0.1, never resolved through DNS; every other loopback or private target
+   * stays refused.
+   */
+  loopbackPorts?: readonly number[]
   resolver?: Resolver
   connector?: Connector
   onDecision?: (decision: ProxyDecision) => void
@@ -269,6 +276,19 @@ function parseConnect(data: Buffer, end: number, maxHeaderCount: number): Target
     seen.add(lower)
   }
   return parseTarget(match[1] as string)
+}
+
+/** The host loopback port a CONNECT names, when it is one the policy lets through; otherwise null. */
+function loopbackTarget(target: Target, ports: readonly number[] | undefined): number | null {
+  if (ports === undefined || ports.length === 0) return null
+  let port: number | null = null
+  if (target.kind === 'ip') {
+    const match = /^127\.0\.0\.1:([0-9]{1,5})$/.exec(target.display)
+    if (match) port = Number(match[1])
+  } else if (target.kind === 'ok' && target.host === 'localhost') {
+    port = target.port
+  }
+  return port !== null && ports.includes(port) ? port : null
 }
 
 function reply(socket: Socket, status: number, message: string): void {
@@ -466,6 +486,31 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
       const target = parseConnect(data, end, limits.maxHeaderCount)
       if (target.kind === 'bad') {
         finish(400, target.message, '', 0)
+        return
+      }
+      const loopback = loopbackTarget(target, options.loopbackPorts)
+      if (loopback !== null) {
+        let upstream: Socket
+        try {
+          upstream = await connectOne('127.0.0.1', 4, loopback)
+        } catch (error) {
+          finish(502, `Could not connect to the host loopback port ${loopback}: ${error instanceof Error ? error.message : String(error)}.\n`, '127.0.0.1', loopback, 'failed')
+          return
+        }
+        if (client.destroyed) { upstream.destroy(); return }
+        client.setTimeout(0)
+        const remainder = data.subarray(end + 4)
+        try {
+          client.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+          if (remainder.length > 0) upstream.write(remainder)
+        } catch {
+          client.destroy()
+          upstream.destroy()
+          return
+        }
+        finished = true
+        decide('127.0.0.1', loopback, true, 'allowed', 'allowed')
+        tunnel(client, upstream)
         return
       }
       if (target.kind === 'ip') {

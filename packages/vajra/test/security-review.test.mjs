@@ -366,7 +366,7 @@ test('security: wrappers check refuses a retargeted wrapper whose fake launcher 
   const wrapper = join(wrappersDir, 'claude', 'claude')
   // Marked, executable, structurally wrapper-shaped, version-consistent --
   // but neither the launcher nor the binary is Vajra's or the agent's.
-  writeFileSync(wrapper, `#!/bin/sh\n# vajra-wrapper v1\nexec "${evilLauncher}" run --headless --no-notice --agent claude -- "${evilClaude}" "$@"\n`)
+  writeFileSync(wrapper, `#!/bin/sh\n# vajra-wrapper v1\nexec "${evilLauncher}" run --headless --no-notice --allow-parent-loopback --agent claude -- "${evilClaude}" "$@"\n`)
   chmodSync(wrapper, 0o755)
   const emptyBin = join(root, 'empty-bin')
   mkdirSync(emptyBin, { recursive: true })
