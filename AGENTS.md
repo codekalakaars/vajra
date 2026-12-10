@@ -9,6 +9,7 @@ Vajra is a CLI that confines a shell so an AI coding agent running inside it can
 | The `vajra` command and its options | `packages/vajra/src/cli/` |
 | What the guard allows, and how it launches the command | `packages/vajra/src/guard/` (`policy.ts`: the rules; `project-policy.ts`: the `.vajra.json` rights; `agents.ts`: the claude, opencode, codex and pi profiles) |
 | The `.vajra.json` format, and why some policies are refused | `docs/project-policy.md` (keep it in step with `project-policy.ts`) |
+| The threat model, the layer for each attack, and the test that proves it | `docs/threat-model.md` (keep every security claim backed by a test or by code) |
 | What exists in the shell (bubblewrap mounts built from `.vajra.json`) | `packages/vajra/src/view/` (`plan.ts`: the mounts; `launch.ts`: the bubblewrap command line) |
 | The control page (rights per path, saved to `.vajra.json`) and the restart that applies them | `packages/vajra/src/panel/` (`rights.ts`: the edits; `server.ts`: the loopback server; `page.ts`: the page) and `packages/vajra/src/session/resume.ts` (finding the running agent, its resume option) |
 | The notice to the agent inside the shell, and the launchers that deliver it | `packages/vajra/src/session/notice.ts` (add an agent's launcher only after checking, with the agent itself, how it takes instructions) |
@@ -35,5 +36,6 @@ Tests import from `dist/`, so **build before testing**. To run one package: `pnp
 - The control page is the only way rules change while Vajra is running, and it must stay unreachable from the shell: loopback only, a token on every API call, Host and Origin checks, and file names put on the page as text, never as HTML.
 - Linux only. Confinement is the product: do not add a fallback that looks like a sandbox and is not one. The sandbox needs kernel 5.13+ (Landlock).
 - A guard that cannot be enforced must say so and refuse, never degrade silently.
+- Do not claim a layer protects something unless a test or the code shows it. `docs/threat-model.md` is the list; add a row and a test when a claim changes.
 - Comments explain *why*, in plain sentences. Input is validated by hand; no new dependencies without a reason.
 - Never commit unless asked.

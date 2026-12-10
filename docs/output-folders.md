@@ -48,7 +48,7 @@ node packages/vajra/test/support/guard-cli.mjs guard -q -d "$project" -- sh -c '
 For full-shell experiments, each project received its policy/files first, then the corresponding command was supplied as input to:
 
 ```sh
-node /mnt/data/Repos/Vajra/vajra/packages/vajra/dist/cli/index.js --no-browser
+node packages/vajra/dist/cli/index.js --no-browser
 ```
 
 with `SHELL=/bin/bash`, followed by `echo RESULT:$?; exit`. The full-shell run was performed for folder deletion, visible and hidden child clearing, `fs.rmSync`, root-create `mkdir` plus the policy-file write check, no-create `mkdir`, and the `target` removal equivalent. `rimraf` was not run in the full shell because the offline package was absent.
@@ -91,7 +91,7 @@ A project can place generated artifacts under an already writable/deletable pare
 
 Use **C as Vajra's supported contract**, and document that a declared output folder remains present and build tools must clear its contents. It preserves the strong root boundary and policy-file protection, and the existing rights already enforce the intended contents-only operation. A wrapper that claims to transparently support every cleanup implementation would need to intercept shell, JavaScript, and native operations and would be difficult to make complete. For a project where changing the tool is impractical, option D is a viable project-level workaround if the disposable parent contains no unrelated data.
 
-Code changes needed for C, without implementing them here:
+`vajra init --create-output-dirs` already implements the first part of C: it creates common missing output folders for the detected ecosystem before writing the policy, so a folder such as `dist/` can have a rule. It does not clean the folder automatically, and it does not make remove-and-recreate tools work. The remaining code changes for C, without implementing them here, are:
 
 1. In `packages/vajra/src/guard/project-policy.ts`, represent and validate a declaration for output folders separately from ordinary existing-path policy rules, because an output folder may be absent at startup. Do not turn it into root delete.
 2. In `packages/vajra/src/cli/shell.ts`, create an absent declared directory before loading the final policy and building the view, rejecting symlinks, non-directory collisions, and paths escaping the project. Existing output directories should be retained, not cleaned automatically.

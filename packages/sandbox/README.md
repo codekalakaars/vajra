@@ -2,7 +2,7 @@
 
 The policy and the guards a confined shell is built from. The native addon (`packages/native`) does the confining with Landlock; this package decides what to confine and keeps the records around it.
 
-**Not the guard's policy file.** `vajra guard` reads `.vajra.json` at the project root, with its own format (see `docs/project-policy.md`). The glob rules and `.vajra-sandbox.json` below are this package's API. Nothing in `vajra guard` calls them yet.
+**Not the CLI's policy file.** The `vajra` CLI reads `.vajra.json` at the project root, with its own format (see `docs/project-policy.md`). The glob rules and `.vajra-sandbox.json` below are this package's API. Nothing in the `vajra` CLI calls them yet.
 
 **Linux only.** Landlock is a Linux kernel feature; `platform-guard` refuses to start anywhere else.
 
@@ -12,7 +12,7 @@ The policy and the guards a confined shell is built from. The native addon (`pac
 |------|------|
 | `config.ts` | `createSandboxConfig`: an immutable description of what a confined process may touch (file rules, extra read and write paths) |
 | `file-rules.ts` | Glob rules (`*`, `**`, `?`, `!` to revoke) resolved to the per-file permissions the addon enforces |
-| `file-config.ts` | Reading and writing `.vajra-sandbox.json`, flat or as named environments (not read by `vajra guard`) |
+| `file-config.ts` | Reading and writing `.vajra-sandbox.json`, flat or as named environments (not read by the `vajra` CLI) |
 | `platform.ts`, `platform-guard.ts` | The Linux-only check, and an import that stops a command early with the real reason |
 | `native.ts` | The addon wrapper: capabilities, Landlock, seccomp, secret masking, and process helpers |
 | `change-history.ts` | The original of each file before it is modified, so changes can be rolled back |

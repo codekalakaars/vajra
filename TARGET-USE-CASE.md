@@ -4,7 +4,7 @@
 
 Vajra is for a person who wants to let a coding agent work on a project on their Linux machine while limiting what the agent can access and change. It puts an enforceable boundary around the agent's shell: the agent can work with the project and explicitly allowed paths, while unrelated files on the machine stay outside its view and permissions.
 
-The initial product is for **one person, one machine, and one project per Vajra shell**. The person using the machine chooses the project, reviews its access rules, starts the agent, and remains responsible for deciding whether to grant more access. Company-wide administration, shared sessions, and remote access are outside this target use case.
+The initial product is for **one person, one machine, and one project per Vajra session**. The person using the machine chooses the project, reviews its access rules, starts the agent, and remains responsible for deciding whether to grant more access. Company-wide administration, shared sessions, and remote access are outside this target use case.
 
 ## Target user and situation
 
@@ -12,11 +12,11 @@ The target user is a developer running Claude Code, OpenCode, Codex, pi, or anot
 
 Typical situations include:
 
-- Let an agent read a project, but only edit selected source or documentation paths.
-- Keep credentials, personal files, and neighboring repositories outside the agent's filesystem view.
-- Give an agent temporary access to a specific external path when the task needs it.
-- Run an agent for an extended task and retain the same boundary while it works.
-- When the agent hits a denied path, understand why and deliberately adjust the project policy.
+- let an agent read a project, but only edit selected source or documentation paths;
+- keep credentials, personal files, and neighbouring repositories outside the agent's filesystem view;
+- run an agent for an extended task and keep the same boundary while it works;
+- when the agent hits a denied path, understand why and deliberately adjust the project policy;
+- optionally restrict the agent to an exact list of model API hosts.
 
 ## User promise
 
@@ -28,38 +28,41 @@ Vajra must refuse to start if it cannot enforce a requested boundary. It must no
 
 The current CLI implements the core local confinement workflow:
 
-- `vajra` opens a shell confined to the current project; `vajra doctor` checks whether the machine can enforce confinement.
-- A project's `.vajra.json` defines project read, write, create, and delete rights. Without a policy file, the project is read-only by default.
-- A bubblewrap filesystem view, Landlock file restrictions, and seccomp syscall restrictions provide separate layers of enforcement. Startup fails when required enforcement cannot be set up.
-- Home-directory paths are denied by default, apart from the read-only git config and toolchain directories, and the agent state directories that let supported agents launch and keep their sessions.
-- A local control page shows effective path rights and their source. It can save policy changes and restart the shell and supported agent so the new policy takes effect.
-- A notice explains the active boundary to the agent and asks it to report denied access instead of trying to work around it. This notice is guidance; the kernel enforcement is the security boundary.
-- Supported agent launchers currently cover Claude Code, OpenCode, Codex, and pi.
+- **Commands.** `vajra` opens a shell confined to the current project; `vajra run -- <command>` runs one command; `vajra claude|opencode|codex|pi` starts one supported agent directly with only its own state; `vajra init` proposes a policy; `vajra doctor` checks the machine, and `--fix` offers the repairs. See [docs/cli.md](docs/cli.md).
+- **Policy.** A project's `.vajra.json` defines project read, write, create and delete rights. Without a policy file, the project is read-only by default. Rules that the kernel cannot express exactly, or that would hide a name inside a writable folder, are refused at startup with a reason. See [docs/project-policy.md](docs/project-policy.md).
+- **Layers.** A bubblewrap filesystem view, Landlock file restrictions, and a seccomp syscall filter provide separate layers of enforcement. Startup fails when a required layer cannot be set up.
+- **Home directory.** Home-directory paths are denied by default, apart from read-only Git config, read-only toolchain directories such as `~/.rustup`, the agent state directories that let supported agents launch and keep their sessions, and a private per-project cache.
+- **Agent state.** A direct agent run grants only that agent's directories and makes its missing state directories on a fresh home. The plain shell grants every supported agent's existing state, because the agent is chosen after the sandbox is applied; it says so and points at the direct form.
+- **Control page.** A local page shows effective path rights and their source. It saves policy changes, a Git access mode, and restricted-network settings through a validate-before-keep writer, and offers **Apply and restart shell**. It can resume a supported agent with its own continue option, or restart an unknown command with the same arguments. See [docs/control-page.md](docs/control-page.md).
+- **Network.** Open mode shares the host network by default. `"network": { "mode": "restricted" }` runs a private network namespace with an in-namespace relay and a host `CONNECT` proxy that permits only exact `host:443` entries. The page lists denials and can add a valid denied host. Setup fails closed. See [docs/network-policy.md](docs/network-policy.md).
+- **Git.** Git metadata is read-only by default. Opt-in `"git": "commit"` allows ordinary commits and history writes while config, hooks, attributes, alternates and worktree metadata stay read-only. Known hidden states such as a new `commondir` or rebase `exec` lines are audited after the shell, not prevented. See [docs/git-access.md](docs/git-access.md).
+- **Builds and caches.** Each project gets its own package manager cache with the matching environment variables. `node_modules/` and `target/` can be given folder rules for write and delete; a tool that removes and recreates an output folder still needs a disposable parent or a changed cleanup step. See [docs/caches.md](docs/caches.md) and [docs/output-folders.md](docs/output-folders.md).
+- **Notice.** A notice explains the active boundary to the agent and asks it to report denied access instead of trying to work around it. This notice is guidance; the kernel enforcement is the security boundary.
+- **Safety on Ubuntu.** `vajra doctor --fix` offers the narrow AppArmor profile that lets `bwrap` create user namespaces on Ubuntu 24.04 and later.
 
-The security layers overlap deliberately: the view hides denied paths, Landlock enforces file access, and seccomp blocks selected escape-related system calls.
+The security layers overlap deliberately: the view hides denied paths, Landlock enforces file access, and seccomp blocks selected escape-related system calls. The tests and the claim each one supports are listed in [docs/threat-model.md](docs/threat-model.md).
 
 ## What the target use case still needs
 
-The following are product needs for the single-system use case. They are not all implemented today.
+These are product needs for the single-system use case. They are not all implemented today.
 
 ### Must have
 
-- **Network control:** let a user limit or disable network access for a session. Today, a confined agent can send out anything it can read.
-- **Clear policy preview:** present the effective rights before launch, including defaults, inherited rules, and explicit external-path grants.
-- **Safe policy changes:** validate each requested change against what the operating system can actually enforce, explain refusals, and apply accepted changes only through a restart.
-- **Session lifecycle controls:** make it clear which agent and shell are running, provide a reliable stop action, and ensure the policy remains in effect for the full process tree.
-- **Long-running session recovery:** preserve the agent's supported continuation behavior across a policy restart, report when that continuation is unavailable, and avoid implying that unsaved work was preserved.
-- **Usable denial feedback:** explain which path or action was denied and how the user can review a narrowly scoped policy change.
-- **Verifiable enforcement:** retain tests against the real kernel for each security boundary, and refuse to run when a required layer is unavailable.
+- **Environment-variable controls.** Inspect and filter inherited environment variables, so shell-exported credentials are not passed through without the user's awareness. Today the environment is inherited unchanged.
+- **A truthful activity log.** Show policy decisions and session lifecycle events, and connect the existing change-history building block to an explicit recovery workflow where practical. Do not present this as a complete command audit unless commands are actually captured. Today there is no activity log, and change history is not connected.
+- **Install without a Rust toolchain.** Ship a prebuilt native addon and a package that a developer can install without compiling Rust. Today installation builds from source with pnpm and a Rust toolchain.
+- **Per-agent network presets verified against the agents.** The shipped presets are API hosts only. They have not been checked by running each supported agent, on each login method, against real provider endpoints. Login, telemetry and product-service hosts are deliberately absent. Verify a preset before presenting it as sufficient for an agent.
+- **A desktop-app integration.** The control page is a local browser page. There is no desktop application, tray, or native session view.
 
 ### Should have
 
-- **Per-agent access selection:** grant only the state and configuration directories needed by the agent the user starts, instead of exposing every supported agent's login state to every agent in the same shell.
-- **Environment-variable controls:** inspect and filter inherited environment variables so shell-exported credentials are not passed through without the user's awareness.
-- **Useful project workflows:** make common build and test workflows possible under policy, with a clear way to handle generated files and dependency caches that are currently read-only.
-- **Local activity history:** show policy decisions and session lifecycle events, and connect the existing change-history building block to an explicit recovery workflow where practical. Do not present this as a complete command audit unless commands are actually captured.
-- **Operational visibility:** show the active policy version, session status, agent identity, and reason for a restart or stop.
-- **Documented support boundaries:** clearly state supported Linux setups, agent versions, and which checks were run against actual confinement rather than a planned view.
+- **Network beyond TCP 443.** Restricted mode covers exact `host:443` CONNECT targets. UDP, QUIC/DNS, local forwards to a developer-chosen host service, and general destination policy are not offered.
+- **Resource limits.** CPU, memory, disk and process count are not capped, so a runaway agent can exhaust the host.
+- **External-path grants.** The policy format and the control page handle paths inside the project. A path elsewhere on the machine cannot be granted for one session; the toolchain, Git config and agent state special cases are built in.
+- **A printed preview before launch.** `vajra init` previews a proposed policy, and the control page shows the effective rights after a session starts. There is no separate pre-launch summary of the final effective policy for every session.
+- **Explicit session status and stop.** Ctrl-C and `exit` stop the command, and **Apply and restart shell** replaces it. There is no separate status view naming the policy version, agent, and reason for the last restart.
+- **Output-folder replacement.** A build tool that removes and recreates its output directory is not supported by the current folder rights.
+- **A support matrix.** The documentation describes tested layers and the host tools it used, but it does not pin agent versions or promise that every provider, login method or extension works under restricted networking.
 
 ## Out of scope for this phase
 
@@ -67,13 +70,13 @@ The following are product needs for the single-system use case. They are not all
 - Remote access, pairing, mobile clients, shared agent sessions, and hosted execution.
 - A multi-user service or a shared daemon spanning projects. The boundary is per local shell/process tree and project.
 - Guaranteeing that an agent's changes are correct, reversible, or safe to merge. The developer remains responsible for reviewing code and using source control.
-- Preventing data disclosure over the network until network restrictions are implemented and verified.
+- Preventing data disclosure to hosts the developer allows. Network restriction limits destinations, not content.
 
 ## How success should be judged
 
 For this target user, Vajra is successful when they can start a supported agent in a project, see and understand its effective access, and rely on the kernel to deny access beyond that boundary. They can grant a specific needed right through the policy workflow, restart the session, and confirm the agent resumed under the new boundary. If the machine cannot enforce the policy, Vajra stops with a useful explanation.
 
-The user should not need to understand Landlock, seccomp, or bubblewrap to configure ordinary project rights. Security claims should remain limited to tested behavior; network isolation, environment-secret filtering, and full activity auditing must not be implied until implemented.
+The user should not need to understand Landlock, seccomp, or bubblewrap to configure ordinary project rights. Security claims should remain limited to tested behavior. Environment-secret filtering, a complete activity audit, resource limits, and a per-agent network preset verified end to end must not be implied until they are implemented.
 
 ## Product principle
 
