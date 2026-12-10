@@ -445,7 +445,7 @@ export const ECOSYSTEMS: readonly Ecosystem[] = [
     // own HTTP transport. Neither was measured here (cabal/stack are not
     // installed on this machine), so a restricted fetch fails closed if a
     // transport ignores the proxy variables rather than reaching out.
-    proxy: 'Stack honours http_proxy/https_proxy for downloads (documented); Cabal fetches Hackage over HTTPS through its HTTP transport. Not measured here (no cabal/stack installed).',
+    proxy: 'Stack honours http_proxy/https_proxy for downloads (documented); Cabal's default config fetches Hackage over plain HTTP, which the proxy refuses (seen in CI), so a restricted session writes a config naming https://hackage.haskell.org/ in its CABAL_DIR (cabalConfigContent). Not measured here (no cabal/stack installed).',
   },
   {
     id: 'swift',
@@ -646,4 +646,30 @@ export function appendJvmOptions(existing: string | undefined, options: readonly
   const additions = options.join(' ')
   const current = existing?.trim()
   return current ? `${current} ${additions}` : additions
+}
+
+/**
+ * The cabal config Vajra starts a restricted session's cabal with, in its per-project CABAL_DIR.
+ *
+ * Left alone, cabal writes a default config naming http://hackage.haskell.org/, plain HTTP. A restricted shell's
+ * proxy only carries HTTPS tunnels (CONNECT), so every cabal download was refused (measured in CI: "Only CONNECT is
+ * accepted, not GET"). Hackage serves the same repository over HTTPS, and cabal fills in Hackage's root keys itself
+ * for a repository with this name, so naming the https URL keeps the signed-index checks and only changes the
+ * transport. Everything else is cabal's own default.
+ */
+export function cabalConfigContent(): string {
+  return [
+    '-- Written by Vajra for a restricted session: Hackage over HTTPS, the only transport the egress proxy carries.',
+    '-- cabal adds Hackage\'s root keys for this repository name itself. Edit freely; Vajra only replaces a plain-HTTP',
+    '-- hackage.haskell.org URL.',
+    'repository hackage.haskell.org',
+    '  url: https://hackage.haskell.org/',
+    '',
+  ].join('\n')
+}
+
+/** The cabal config with a plain-HTTP Hackage URL moved to HTTPS, or null when there is nothing to change. */
+export function cabalConfigUpgraded(existing: string): string | null {
+  const upgraded = existing.replace(/^(\s*url:\s*)http:\/\/hackage\.haskell\.org\/?\s*$/m, '$1https://hackage.haskell.org/')
+  return upgraded === existing ? null : upgraded
 }

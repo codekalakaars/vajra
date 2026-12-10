@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import '@codekalakaars/vajra-sandbox/platform-guard'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { runGuarded } from '../guard/launch.js'
 import type { GuardPolicy } from '../guard/policy.js'
@@ -140,8 +140,23 @@ if (networkSocket !== '') {
 const cacheEnvForLaunch: Record<string, string> = cacheDir ? cacheEnvironment(cacheDir) : {}
 let jvmEnv: NodeJS.ProcessEnv = {}
 if (relay !== null) {
-  const { appendJvmOptions, detectEcosystems, gradlePropertiesContent, hasJvmEcosystem, jvmProxyProperties, mavenSettingsContent } = await import('../ecosystems/index.js')
+  const { appendJvmOptions, cabalConfigContent, cabalConfigUpgraded, detectEcosystems, gradlePropertiesContent, hasJvmEcosystem, jvmProxyProperties, mavenSettingsContent } = await import('../ecosystems/index.js')
   const detected = detectEcosystems(projectDir)
+  // cabal fetches Hackage over plain HTTP by default, which the proxy refuses; give it the HTTPS URL (see cabalConfigContent).
+  if (cacheDir && detected.some(entry => entry.id === 'haskell')) {
+    const configPath = join(cacheDir, 'cabal', 'config')
+    try {
+      let existing: string | null = null
+      try { existing = readFileSync(configPath, 'utf-8') } catch { /* none yet */ }
+      const next = existing === null ? cabalConfigContent() : cabalConfigUpgraded(existing)
+      if (next !== null) {
+        mkdirSync(join(cacheDir, 'cabal'), { recursive: true })
+        writeFileSync(configPath, next)
+      }
+    } catch (error) {
+      process.stderr.write(`vajra: could not write the cabal config for the restricted proxy (${error instanceof Error ? error.message : String(error)}); cabal downloads over plain HTTP will be refused\n`)
+    }
+  }
   if (hasJvmEcosystem(detected)) {
     const properties = jvmProxyProperties(relay.port)
     jvmEnv.JAVA_TOOL_OPTIONS = appendJvmOptions(process.env.JAVA_TOOL_OPTIONS, properties)

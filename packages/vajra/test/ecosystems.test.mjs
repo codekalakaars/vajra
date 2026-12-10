@@ -21,7 +21,7 @@ import { runInView, runInViewAsync } from './support/run-in-view.mjs'
  */
 
 const dist = join(import.meta.dirname, '..', 'dist')
-const { ECOSYSTEMS, TOOLCHAIN_HOME_NAMES, allCacheVariables, allCacheFolders, detectEcosystems, jvmProxyProperties, gradlePropertiesContent, mavenSettingsContent } = await import(
+const { ECOSYSTEMS, TOOLCHAIN_HOME_NAMES, allCacheVariables, allCacheFolders, detectEcosystems, jvmProxyProperties, gradlePropertiesContent, mavenSettingsContent, cabalConfigContent, cabalConfigUpgraded } = await import(
   pathToFileURL(join(dist, 'ecosystems', 'index.js')).href
 )
 const { cacheEnvironment, projectCacheDir } = await import(pathToFileURL(join(dist, 'session', 'caches.js')).href)
@@ -528,4 +528,23 @@ test('JVM system properties are not set in open mode', { skip: skipView || (java
   assert.equal(result.status, 0, result.stderr || result.stdout)
   assert.match(result.stdout, /https\.proxyHost=null/)
   assert.doesNotMatch(result.stderr, /Picked up JAVA_TOOL_OPTIONS/)
+})
+
+// cabal's own default config names http://hackage.haskell.org/, and the restricted proxy carries only HTTPS
+// tunnels, so CI's real cabal install was refused ("Only CONNECT is accepted, not GET"). A restricted session
+// gives cabal the HTTPS URL in Vajra's per-project CABAL_DIR, and moves a plain-HTTP one there to HTTPS.
+test('cabal config: Hackage over HTTPS, a plain-HTTP URL upgraded, anything else left alone', () => {
+  assert.match(cabalConfigContent(), /^repository hackage\.haskell\.org\n  url: https:\/\/hackage\.haskell\.org\/$/m)
+  const cabalDefault = 'repository hackage.haskell.org\n  url: http://hackage.haskell.org/\n  -- secure: True\n'
+  assert.equal(cabalConfigUpgraded(cabalDefault), 'repository hackage.haskell.org\n  url: https://hackage.haskell.org/\n  -- secure: True\n')
+  assert.equal(cabalConfigUpgraded(cabalConfigContent()), null)
+  assert.equal(cabalConfigUpgraded('repository my.mirror\n  url: http://mirror.example/\n'), null, 'a mirror the developer chose is theirs')
+})
+
+test('a restricted session writes the HTTPS cabal config into the project cache before the command runs', { skip: skipView }, async t => {
+  const { home, project } = fixture(t, { network: { mode: 'restricted', allow: ['hackage.haskell.org:443'] } })
+  writeFileSync(join(project, 'probe.cabal'), 'cabal-version: 2.4\nname: probe\nversion: 0\n')
+  const result = await runInViewAsync(project, 'cat "$CABAL_DIR/config"', bwrap, { home })
+  assert.equal(result.status, 0, result.stderr || result.stdout)
+  assert.match(result.stdout, /url: https:\/\/hackage\.haskell\.org\//)
 })

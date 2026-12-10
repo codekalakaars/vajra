@@ -123,7 +123,7 @@ exported as `NETWORK_PRESET_DETAILS` for the control page.
 | `jsr` | `jsr.io:443` — **measured**; `deno.land:443` — documented; `registry.npmjs.org:443` — documented (Deno npm packages use the npm registry) |
 | `pub` | `pub.dev:443` — documented, **not verified locally** (no `dart`/`flutter` is installed on this machine: the `flutter/bin` entries on `PATH` point at directories that do not exist); `storage.googleapis.com:443` — documented (the pub repository spec allows `archive_url` to be a signed GCS/S3 URL and requires following redirects; pub.dev currently serves the archives its API returns itself — checked 2026-12-11 against the pub.dev API for `characters`, which returned `archive_url` values on `pub.dev` and a 200 with no redirect, which is a documentation check, not a restricted-run measurement) |
 | `hex` | `repo.hex.pm:443` — documented, **not verified locally** (mix is not installed here); `hex.pm:443` — documented |
-| `hackage` | `hackage.haskell.org:443` — documented, **not verified locally** (cabal/stack are not installed here) |
+| `hackage` | `hackage.haskell.org:443` — documented, **not verified locally** (cabal/stack are not installed here). Cabal's own default config names Hackage over plain HTTP, which the restricted proxy refuses (CI's real install failed on it), so a restricted session writes `$CABAL_DIR/config` naming `https://hackage.haskell.org/`, or moves a plain-HTTP Hackage URL there to HTTPS; another mirror you set is left alone |
 
 Agent presets (`opencode-go`, `anthropic`, `openai`, `antigravity`) are unchanged and
 measured; see [agent-hosts.md](agent-hosts.md).
