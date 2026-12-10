@@ -21,6 +21,10 @@ const grantPolicy: GuardPolicy | undefined = process.argv[7] ? JSON.parse(proces
 const networkSocket = process.argv[8] || ''
 const rawNetworkAllow: unknown = JSON.parse(process.argv[9] ?? '[]')
 const networkAllow = Array.isArray(rawNetworkAllow) ? rawNetworkAllow.filter((entry): entry is string => typeof entry === 'string') : []
+// A direct run passes the whole argv to start instead of the shell. It is empty for a shell,
+// so the existing path below is unchanged.
+const rawDirectCommand: unknown = JSON.parse(process.argv[10] ?? '[]')
+const directCommand = Array.isArray(rawDirectCommand) ? rawDirectCommand.filter((word): word is string => typeof word === 'string') : []
 if (!projectDir) {
   process.stderr.write('vajra: the view was started without a project\n')
   process.exit(2)
@@ -63,21 +67,29 @@ const shell = process.env.SHELL || '/bin/sh'
 const NO_STARTUP_FILES: Record<string, string[]> = { bash: ['--noprofile', '--norc'], zsh: ['-f'], fish: ['--no-config'] }
 const flags = NO_STARTUP_FILES[basename(shell)] ?? []
 
-// After a restart for new rules, the agent that was running is started again with its own "continue" option,
-// and the person lands in the shell when it ends. A shell that cannot be told to do this just starts normally.
+// After a restart for new rules, an agent that was running in the shell is started again with its own
+// "continue" option, and the person lands in the shell when it ends. A shell that cannot be told to do
+// this just starts normally. A direct run already receives its whole command, the resume command
+// included, so this only applies to the shell path.
 const resume = Array.isArray(resumeWith) ? resumeWith.filter((word): word is string => typeof word === 'string') : []
-const resumed = resume.length > 0 ? startWith(shell, flags, resume) : null
-if (resume.length > 0 && resumed === null) process.stderr.write(`vajra: ${basename(shell)} cannot be told to resume ${resume[0]}; start it yourself with: ${resume.join(' ')}\n`)
+const shellCommand = resume.length > 0 ? startWith(shell, flags, resume) : null
+if (resume.length > 0 && shellCommand === null) process.stderr.write(`vajra: ${basename(shell)} cannot be told to resume ${resume[0]}; start it yourself with: ${resume.join(' ')}\n`)
 
 // The tests need to run one command through the whole stack, not an interactive shell. Only the test harness
 // sets VAJRA_TEST_COMMAND, and it is removed from the environment below so the command cannot see it.
 const { VAJRA_TEST_COMMAND: testCommand, ...env } = process.env
+const direct = directCommand.length > 0
+const command = testCommand !== undefined
+  ? ['sh', '-c', testCommand]
+  : direct
+    ? directCommand
+    : [shell, ...(shellCommand ?? flags)]
 
 process.exitCode = await (async (): Promise<number> => {
   try {
     return await runGuarded({
       projectDir,
-      command: testCommand === undefined ? [shell, ...(resumed ?? flags)] : ['sh', '-c', testCommand],
+      command,
       allowRead: [],
       allowWrite: cacheDir ? [cacheDir] : [],
       hiddenByView: Array.isArray(hiddenByView) ? hiddenByView.filter((path): path is string => typeof path === 'string') : [],
@@ -87,7 +99,7 @@ process.exitCode = await (async (): Promise<number> => {
       tmpDir,
       dryRun: false,
       quiet: true,
-      env: { ...env, ...networkEnv, ...(cacheDir ? cacheEnvironment(cacheDir) : {}), PS1: 'vajra:\\w\\$ ' },
+      env: { ...env, ...networkEnv, ...(cacheDir ? cacheEnvironment(cacheDir) : {}), ...(direct ? {} : { PS1: 'vajra:\\w\\$ ' }) },
       write: line => process.stderr.write(`${line}\n`),
       ...(relay === null ? {} : { onSandboxApplied: networkBanner }),
     })

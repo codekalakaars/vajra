@@ -39,6 +39,13 @@ export interface SessionLaunchOptions {
    * this out, and is synchronous exactly as before.
    */
   network?: NetworkSession
+  /**
+   * The argv to start inside the view instead of the person's interactive shell. A direct
+   * command resolves only its own agent profile, so the view contains only its state.
+   */
+  command?: readonly string[]
+  /** The `--agent` choice for a direct command: a known name, `none`, or undefined to infer it. */
+  agent?: string
 }
 
 export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: string[] | null, options: SessionLaunchOptions = {}): SessionLaunch {
@@ -87,12 +94,17 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   // workspace links, so it is granted too: the view must not contain a path Landlock was not given.
   // The Node install is here too, in case it was started by a path that is not on PATH.
   const runtimePackages = [runtimeDir, join(vajraPackage, 'package.json'), sandboxPackage, nativePackage, join(vajraPackage, 'node_modules'), join(sandboxPackage, 'node_modules'), dirname(nodeBinary)]
-  const grantPolicy = buildShellGuardPolicy(projectRoot, cacheDir, tmpDir, shellEnv, [SHIM_DIR], runtimePackages)
+  const direct = options.command !== undefined && options.command.length > 0
+  const grantPolicy = buildShellGuardPolicy(projectRoot, cacheDir, tmpDir, shellEnv, [SHIM_DIR], runtimePackages, direct ? options.command ?? null : null, options.agent)
   const grants = existingShellGrantPaths(grantPolicy, home, tmpDir)
-  const inner = [nodeBinary, join(dirname(fileURLToPath(import.meta.url)), 'shell-inner.js'), projectRoot, JSON.stringify(view.hidden), JSON.stringify(resume ?? []), cacheDir, tmpDir, JSON.stringify(grantPolicy), restricted ? SANDBOX_EGRESS_SOCKET : '', JSON.stringify(restricted ? [...(options.network?.allow ?? [])] : [])]
+  const inner = [nodeBinary, join(dirname(fileURLToPath(import.meta.url)), 'shell-inner.js'), projectRoot, JSON.stringify(view.hidden), JSON.stringify(resume ?? []), cacheDir, tmpDir, JSON.stringify(grantPolicy), restricted ? SANDBOX_EGRESS_SOCKET : '', JSON.stringify(restricted ? [...(options.network?.allow ?? [])] : []), JSON.stringify(direct ? options.command : [])]
   // A shell gets every agent's profile, so the directories each keeps its login and history in are writable too.
-  // Only those that exist, as in the guard: a path that is not there cannot be mounted.
-  const messages = [`vajra: shell on ${projectRoot}\n`]
+  // A direct command gets only its own, so the other agents' state is not even in the view.
+  const messages = [direct ? `vajra: run on ${projectRoot}\n` : `vajra: shell on ${projectRoot}\n`]
+  messages.push(agentStateMessage(grantPolicy.agentState, home, direct))
+  if (!direct && grantPolicy.agentState.length > 0) {
+    messages.push("vajra: warning: this shell grants every agent's state, so one agent can read another agent's login; start one agent directly with: vajra claude\n")
+  }
   if (!policy.fromFile) messages.push('vajra: no .vajra.json here, so the project is read-only. Add rules on the control page, or see docs/project-policy.md\n')
   if (view.hidden.length > 0) messages.push(`vajra: hidden: ${view.hidden.join(', ')}\n`)
   if (view.writable.length > 0) messages.push(`vajra: writable: ${view.writable.join(', ')}\n`)
@@ -109,8 +121,10 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   if (resume) messages.push(`vajra: resuming ${resume[0]}\n`)
   // The restricted banner is printed by shell-inner after the relay is listening and the
   // guard has been applied, so a failed setup never looks like a restricted shell.
-  if (restricted) messages.push('vajra: denied hosts can be allowed on the control page\n', 'vajra: Type exit to leave.\n')
-  else messages.push('vajra: network: NOT restricted\n', 'vajra: Type exit to leave.\n')
+  if (restricted) messages.push('vajra: denied hosts can be allowed on the control page\n')
+  else messages.push('vajra: network: NOT restricted\n')
+  // "Type exit" is advice for an interactive shell; a direct command ends on its own.
+  if (!direct) messages.push('vajra: Type exit to leave.\n')
 
   // The notice to the agent, and the launchers that hand it over. Made for each session, so it names the rules this shell has.
   // Open mode passes no network block, so the notice keeps exactly its old text and claims no restriction.
@@ -155,6 +169,21 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     messages,
     cleanup: () => { rmSync(shims, { recursive: true, force: true }); rmSync(tmpSource, { recursive: true, force: true }); rmSync(homeStage, { recursive: true, force: true }) },
   }
+}
+
+/**
+ * The startup line naming the agent state this session can reach. A shell gets every profile,
+ * a direct command only its own, and `none` means the view has no agent state at all. The paths
+ * are shortened to `~` because that is how a person names them, and only what actually exists is
+ * listed: a missing directory cannot be granted.
+ */
+function agentStateMessage(state: { name: string; paths: string[] }[], home: string, direct: boolean): string {
+  if (state.length === 0) return 'vajra: agent state granted: none\n'
+  const shown = (path: string) => (path.startsWith(`${home}/`) ? `~/${path.slice(home.length + 1)}` : path)
+  const parts = state.map(agent => agent.paths.length > 0
+    ? `${agent.name} (${agent.paths.map(shown).join(', ')})`
+    : `${agent.name} (none of its directories exist yet)`)
+  return `vajra: agent state granted: ${parts.join(', ')}${direct ? '' : ' (all known agents)'}\n`
 }
 
 /** True for a path strictly below `root`, which is the only part of HOME the view stages. */

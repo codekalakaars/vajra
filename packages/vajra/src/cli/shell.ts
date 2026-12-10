@@ -6,13 +6,13 @@ import type { NetworkPolicy } from '../guard/network-policy.js'
 import { NetworkSessionManager } from '../network/session.js'
 import { policyText } from '../panel/rights.js'
 import { startPanel } from '../panel/server.js'
-import { findAgent, resumeCommand, type RunningAgent } from '../session/resume.js'
+import { agentOf, findAgent, findCommand, resumeCommand, type RunningAgent } from '../session/resume.js'
 import { auditGitState, formatGitAudit } from '../session/git-audit.js'
 import { probeBubblewrap, requireNetworkNamespace } from '../view/launch.js'
 import { prepareLaunch } from './session-launch.js'
 
 /**
- * Open a shell on the current project, confined three ways:
+ * Open a shell, or run one command, on the current project, confined three ways:
  *
  *  - bubblewrap decides what exists: `read: false` paths are not in the view and the
  *    project is read-only except where `.vajra.json` says otherwise;
@@ -20,26 +20,38 @@ import { prepareLaunch } from './session-launch.js'
  *    removed, and blocks everything outside the project and the system paths;
  *  - seccomp closes the calls that would get around the other two.
  *
- * None of these can change while the shell runs. To change the rules, the control page edits
- * `.vajra.json` and asks for a restart: the shell is stopped, started again from the new file,
- * and an agent that was running in it is started again with its own "continue" option.
+ * None of these can change while the session runs. To change the rules, the control page edits
+ * `.vajra.json` and asks for a restart: the session is stopped, started again from the new file,
+ * and an agent that was running is started again with its own "continue" option. A command
+ * started directly is started again the same way, or with its resume option when it is a known
+ * agent.
  */
 
 interface Ended {
   restart: boolean
-  resume: string[] | null
   code: number
+  /** For a shell restart: the agent command to start again in the new shell. */
+  resume: string[] | null
+  /** For a direct-run restart: the argv to start again. */
+  command: string[] | null
+  /** The `--agent` choice to keep for a direct run. */
+  agent?: string
 }
 
 interface Session {
   pid: number
-  /** The policy text this shell was started from. */
+  /** The policy text this session was started from. */
   applied: string
-  /** The validated network policy this shell was started from, for the control page's applied list. */
+  /** The validated network policy this session was started from, for the control page's applied list. */
   network: NetworkPolicy
   finished: Promise<Ended>
   requestRestart: () => Promise<void>
 }
+
+/** What one session starts: the person's shell, or one command. */
+type SessionRequest =
+  | { kind: 'shell'; resume: string[] | null }
+  | { kind: 'command'; command: string[]; agent?: string }
 
 const processGone = (pid: number): boolean => !existsSync(`/proc/${pid}`)
 
@@ -61,7 +73,7 @@ function resetTerminal(): void {
   spawnSync('sh', ['-c', "trap '' TTOU TTIN; exec stty sane"], { stdio: 'inherit' })
 }
 
-function startSession(projectRoot: string, bwrap: string, resume: string[] | null, network: NetworkSessionManager): Promise<Session> {
+function startSession(projectRoot: string, bwrap: string, request: SessionRequest, network: NetworkSessionManager): Promise<Session> {
   const applied = policyText(projectRoot)
   const policy = loadProjectPolicy(projectRoot)
   return (async (): Promise<Session> => {
@@ -74,10 +86,14 @@ function startSession(projectRoot: string, bwrap: string, resume: string[] | nul
       } else {
         await network.close()
       }
-      const launch = prepareLaunch(projectRoot, bwrap, resume, network.current === null ? {} : { network: network.current })
+      const launch = prepareLaunch(projectRoot, bwrap, request.kind === 'shell' ? request.resume : null, {
+        ...(request.kind === 'command' ? { command: request.command } : {}),
+        ...(request.kind === 'command' && request.agent !== undefined ? { agent: request.agent } : {}),
+        ...(network.current === null ? {} : { network: network.current }),
+      })
       for (const line of launch.messages) process.stderr.write(line)
 
-      const shell: ChildProcess = spawn(launch.command, launch.args, { stdio: 'inherit', env: launch.env })
+      const child: ChildProcess = spawn(launch.command, launch.args, { stdio: 'inherit', env: launch.env })
       let restarting = false
       let agent: RunningAgent | null = null
 
@@ -86,35 +102,46 @@ function startSession(projectRoot: string, bwrap: string, resume: string[] | nul
           launch.cleanup()
           await network.close()
         }
-        shell.once('error', error => { void stop().then(() => reject(error)) })
-        shell.once('exit', (code, signal) => {
+        child.once('error', error => { void stop().then(() => reject(error)) })
+        child.once('exit', (code, signal) => {
           void (async () => {
             await stop()
             const audit = launch.gitAudit ? auditGitState(projectRoot, launch.gitAudit) : []
             for (const line of formatGitAudit(audit)) process.stderr.write(line)
             const securityFailure = audit.some(finding => finding.kind === 'security-failure')
-            resolve({ restart: restarting, resume: agent ? resumeCommand(agent.name) : null, code: securityFailure ? 125 : code ?? (signal ? 128 : 1) })
+            const known = request.kind === 'command' ? agentOf(request.command) : null
+            resolve({
+              restart: restarting,
+              code: securityFailure ? 125 : code ?? (signal ? 128 : 1),
+              resume: request.kind === 'shell' && agent ? resumeCommand(agent.name) : null,
+              command: request.kind === 'command' ? (known ? resumeCommand(known) : [...request.command]) : null,
+              ...(request.kind === 'command' && known ? { agent: known } : request.kind === 'command' ? { agent: request.agent } : {}),
+            })
           })()
         })
       })
 
       const requestRestart = async (): Promise<void> => {
-        if (restarting || shell.pid === undefined) return
+        if (restarting || child.pid === undefined) return
         restarting = true
-        agent = findAgent(shell.pid)
-        // Ask the agent first, so it can finish writing its session before everything is stopped.
-        if (agent) {
-          process.kill(agent.pid, 'SIGTERM')
-          await waitGone(agent.pid, 4000)
+        agent = findAgent(child.pid)
+        // The directly started command is the confined main process, not a descendant of a shell,
+        // so when it is not a known agent its own argv is how it is found for a polite stop.
+        const direct = request.kind === 'command' && agent === null ? findCommand(child.pid, request.command) : null
+        const target = agent?.pid ?? direct
+        // Ask the command first, so it can finish writing its session before everything is stopped.
+        if (target !== null && target !== undefined && target !== child.pid) {
+          process.kill(target, 'SIGTERM')
+          await waitGone(target, 4000)
         }
-        shell.kill('SIGTERM')
-        if (!(await waitGone(shell.pid, 3000))) shell.kill('SIGKILL')
+        child.kill('SIGTERM')
+        if (!(await waitGone(child.pid, 3000))) child.kill('SIGKILL')
       }
 
-      return { pid: shell.pid ?? 0, applied, network: policy.network, finished, requestRestart }
+      return { pid: child.pid ?? 0, applied, network: policy.network, finished, requestRestart }
     } catch (error) {
       // A setup refusal leaves no helper behind, even when the failure was after the
-      // proxy started but before the shell did.
+      // proxy started but before the session did.
       await network.close()
       throw error
     }
@@ -133,7 +160,12 @@ async function openBrowser(url: string): Promise<boolean> {
   })
 }
 
-export async function runProtectedShell(options: { browser?: boolean } = {}): Promise<void> {
+/**
+ * Run one session, restarting it from the new rules when the control page asks. The return value is
+ * the confined process's exit code, which the caller propagates: a command that exits by itself ends
+ * the loop, and a setup refusal is the caller's to map to its documented code.
+ */
+async function runSession(request: SessionRequest, browser: boolean | undefined): Promise<number> {
   const projectRoot = realpathSync(process.cwd())
 
   // An unavailable view is a refusal, never a quieter shell: a shell that looks confined and is not is worse than none.
@@ -151,42 +183,68 @@ export async function runProtectedShell(options: { browser?: boolean } = {}): Pr
     appliedPolicy: () => current?.applied ?? '',
     agent: () => (current ? findAgent(current.pid)?.name ?? null : null),
     onApply: () => { void current?.requestRestart() },
-    // A snapshot: the page gets the running shell's policy and denial log, never the
+    // A snapshot: the page gets the running session's policy and denial log, never the
     // proxy or the session, so it has no way to control the socket or the allowlist.
     network: () => current === undefined
       ? null
       : { applied: current.network, denials: network.current?.denials ?? [] },
   })
 
-  // The terminal sends Ctrl-C to the whole foreground group, so the shell gets it itself.
+  // The terminal sends Ctrl-C to the whole foreground group, so the confined process gets it itself.
   const ignoreInterrupt = () => {}
   // Never signal pid 0: that is this whole process group.
   const stop = (signal: NodeJS.Signals) => () => { if (current && current.pid > 0) process.kill(current.pid, signal) }
+  const onTerminate = stop('SIGTERM')
+  const onHangup = stop('SIGHUP')
   process.on('SIGINT', ignoreInterrupt)
-  process.on('SIGTERM', stop('SIGTERM'))
-  process.on('SIGHUP', stop('SIGHUP'))
+  process.on('SIGTERM', onTerminate)
+  process.on('SIGHUP', onHangup)
 
   try {
-    const opened = options.browser !== false && await openBrowser(panel.browserUrl)
+    const opened = browser !== false && await openBrowser(panel.browserUrl)
     process.stderr.write(opened
       ? 'vajra: control page opened in your browser\n'
       : `vajra: control page (open it in a browser): ${panel.browserUrl}\n`)
 
-    let resume: string[] | null = null
+    let next: SessionRequest = request
     for (;;) {
-      current = await startSession(projectRoot, bubblewrap.path, resume, network)
+      current = await startSession(projectRoot, bubblewrap.path, next, network)
       const ended = await current.finished
-      if (!ended.restart) {
-        process.exitCode = ended.code
-        return
-      }
+      if (!ended.restart) return ended.code
       resetTerminal()
-      process.stderr.write('vajra: rules changed, restarting the shell\n')
-      resume = ended.resume
+      if (next.kind === 'shell') {
+        process.stderr.write('vajra: rules changed, restarting the shell\n')
+        next = { kind: 'shell', resume: ended.resume }
+      } else {
+        const known = agentOf(ended.command ?? [])
+        process.stderr.write(`vajra: rules changed, restarting ${known ? `agent ${known}` : 'the command'}\n`)
+        next = { kind: 'command', command: ended.command ?? next.command, ...(ended.agent !== undefined ? { agent: ended.agent } : {}) }
+      }
     }
   } finally {
     process.removeListener('SIGINT', ignoreInterrupt)
+    process.removeListener('SIGTERM', onTerminate)
+    process.removeListener('SIGHUP', onHangup)
     await network.close()
     await panel.close()
+  }
+}
+
+/** `vajra`: the interactive shell, unchanged. */
+export async function runProtectedShell(options: { browser?: boolean } = {}): Promise<void> {
+  process.exitCode = await runSession({ kind: 'shell', resume: null }, options.browser)
+}
+
+/**
+ * `vajra run` and the `vajra <agent>` sugar: one command confined to the project, with only the
+ * state its own profile needs. The command's stdin, stdout, stderr and exit code are its own;
+ * Vajra's messages go to stderr, and a setup refusal is 125 like the guard's.
+ */
+export async function runCommand(options: { browser?: boolean; command: string[]; agent?: string }): Promise<number> {
+  try {
+    return await runSession({ kind: 'command', command: options.command, ...(options.agent !== undefined ? { agent: options.agent } : {}) }, options.browser)
+  } catch (error) {
+    process.stderr.write(`vajra: ${error instanceof Error ? error.message : String(error)}\n`)
+    return 125
   }
 }

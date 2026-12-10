@@ -17,16 +17,26 @@ function probe(path: string): PathProbe | null {
 /** Build the shell's grants once, before bubblewrap, so the view and Landlock get the same paths. */
 export interface ShellGuardPolicy extends GuardPolicy {
   viewAliases: { path: string; target: string }[]
+  /** The agent state actually granted, after profiles were resolved and missing paths skipped. */
+  agentState: { name: string; paths: string[] }[]
 }
 
-export function buildShellGuardPolicy(projectDir: string, cacheDir: string, tmpDir: string, env: NodeJS.ProcessEnv, launcherDirs: readonly string[] = [], runtimeDirs: readonly string[] = []): ShellGuardPolicy {
+/**
+ * Build the grants for one confined session. `command` is the argv started inside the view:
+ * `null` means the person's interactive shell, which gets every agent profile because the agent
+ * is chosen only after the sandbox is applied. A direct command resolves its own profile (or the
+ * `--agent` choice), so only that agent's state is granted and the other agents' directories are
+ * not in the view at all.
+ */
+export function buildShellGuardPolicy(projectDir: string, cacheDir: string, tmpDir: string, env: NodeJS.ProcessEnv, launcherDirs: readonly string[] = [], runtimeDirs: readonly string[] = [], command: readonly string[] | null = null, agent?: string): ShellGuardPolicy {
   const home = env.HOME ?? homedir()
   const pathValue = env.PATH ?? ''
   const launchers = new Set(launcherDirs)
   const realPathValue = pathValue.split(delimiter).filter(dir => !launchers.has(dir)).join(delimiter)
   const shell = env.SHELL || '/bin/sh'
-  const executable = findExecutable(shell, realPathValue) ?? findExecutable(shell, pathValue)
-  const profiles = resolveAgents([], undefined, true)
+  const profiles = resolveAgents(command ?? [], agent, command === null)
+  const run = command ?? [shell]
+  const executable = findExecutable(run[0] as string, realPathValue) ?? findExecutable(run[0] as string, pathValue)
   const commandDirs = profiles.flatMap(profile => profile.commands)
     .map(name => findExecutable(name, realPathValue))
     .filter((found): found is string => found !== null)
@@ -65,8 +75,17 @@ export function buildShellGuardPolicy(projectDir: string, cacheDir: string, tmpD
       return target === path ? [] : [{ path, target }]
     } catch { return [] }
   })
+  // What the summary said it granted, but structured: the startup line names the agent state a
+  // person can expect, and a profile whose directories do not exist yet is named as such.
+  const agentState = profiles.map(profile => {
+    const paths = [...profile.write({ home, env }), ...profile.read({ home, env })]
+      .map(path => probe(path))
+      .filter((found): found is PathProbe => found !== null && found.real !== '/')
+      .map(found => found.real)
+    return { name: profile.name, paths: [...new Set(paths)] }
+  })
   // Launcher paths live at a fixed in-view destination but are backed by a per-session source directory.
-  return { ...policy, viewAliases }
+  return { ...policy, viewAliases, agentState }
 }
 
 /**
