@@ -1,12 +1,12 @@
 import { spawn } from 'node:child_process'
-import { readdirSync, readFileSync } from 'node:fs'
+import { resolveProcessLister, type ProcessListSource } from '../platform/processes.js'
 
 /**
  * Limits on a runaway session. Vajra decides what an agent may touch, not how much it may use; an
  * unattended agent that forks without end or fills the disk is still a problem, so two simple host-side
  * guardrails watch the session from outside it and stop it when a limit the developer set is crossed.
  *
- *  - processes: the number of processes in the session's tree (it needs no kernel feature, only /proc);
+ *  - processes: the number of processes in the session's tree (it needs no kernel feature, only the portable process list);
  *  - disk growth: bytes added under the writable roots since the session started, measured with `du`.
  *
  * Both are off unless asked for (`--max-processes`, `--max-disk`). They stop the session; they do not
@@ -42,27 +42,16 @@ export function parseCount(text: string, what: string): number {
   return Number(text)
 }
 
-/** How many processes are in the tree rooted at `rootPid`, the root included; 0 when it is gone. */
-export function countTree(rootPid: number, procRoot = '/proc'): number {
+/** How many processes are in the tree rooted at `rootPid`, the root included; 0 when it is gone. A `/proc` directory, a fixed table, or a lister may be supplied instead of reading the machine. */
+export function countTree(rootPid: number, source?: ProcessListSource): number {
+  const all = resolveProcessLister(source)()
+  if (!all.some(proc => proc.pid === rootPid)) return 0
   const children = new Map<number, number[]>()
-  let names: string[]
-  try { names = readdirSync(procRoot) } catch { return 0 }
-  let exists = false
-  for (const name of names) {
-    if (!/^\d+$/.test(name)) continue
-    const pid = Number(name)
-    if (pid === rootPid) exists = true
-    let stat: string
-    try { stat = readFileSync(`${procRoot}/${name}/stat`, 'utf-8') } catch { continue }
-    // The command name is in parentheses and may contain spaces or parentheses; the fields after the LAST ")" are fixed.
-    const rest = stat.slice(stat.lastIndexOf(')') + 2).split(' ')
-    const ppid = Number(rest[1])
-    if (!Number.isInteger(ppid)) continue
-    const list = children.get(ppid)
-    if (list === undefined) children.set(ppid, [pid])
-    else list.push(pid)
+  for (const proc of all) {
+    const list = children.get(proc.ppid)
+    if (list === undefined) children.set(proc.ppid, [proc.pid])
+    else list.push(proc.pid)
   }
-  if (!exists) return 0
   let count = 0
   const stack = [rootPid]
   while (stack.length > 0) {

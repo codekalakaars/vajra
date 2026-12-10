@@ -144,6 +144,9 @@ export function readState(env: NodeJS.ProcessEnv = process.env): Omit<MachineSta
   }
   const pathValue = env.PATH ?? ''
   const manager = (['apt-get', 'dnf', 'pacman', 'zypper'] as const).find(name => findExecutable(name, pathValue) !== null)
+  // These three are Linux kernel settings with no macOS equivalent, so they
+  // stay as direct reads: `read` already turns a missing file into null, which
+  // is the "not applicable here" answer the diagnosis below expects.
   return {
     apparmorRestrictsUserns: read('/proc/sys/kernel/apparmor_restrict_unprivileged_userns'),
     unprivilegedUsernsClone: read('/proc/sys/kernel/unprivileged_userns_clone'),

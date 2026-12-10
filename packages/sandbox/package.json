@@ -21,6 +21,10 @@
     "./platform-guard": {
       "types": "./dist/platform-guard.d.ts",
       "default": "./dist/platform-guard.js"
+    },
+    "./processes": {
+      "types": "./dist/processes.d.ts",
+      "default": "./dist/processes.js"
     }
   },
   "files": [

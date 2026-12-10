@@ -1,7 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
-import { existsSync } from 'node:fs'
 import { constants as signalConstants } from 'node:os'
-import { setTimeout as delay } from 'node:timers/promises'
 import { currentCapabilities, judgeEnforcement } from '../guard/enforcement.js'
 import type { NetworkPolicy } from '../guard/network-policy.js'
 import { NetworkSessionManager } from '../network/session.js'
@@ -14,6 +12,7 @@ import { projectCacheDir } from '../session/caches.js'
 import { policyText } from '../panel/rights.js'
 import { startPanel } from '../panel/server.js'
 import { agentOf, findAgent, findCommand, findShellInnerPid, resumeCommand, type RunningAgent } from '../session/resume.js'
+import { waitGone } from '../platform/processes.js'
 import { auditGitState, formatGitAudit } from '../session/git-audit.js'
 import { probeBubblewrap, requireNetworkNamespace } from '../view/launch.js'
 import { loadLaunchPolicy, prepareLaunch } from './session-launch.js'
@@ -98,16 +97,6 @@ interface Session {
 type SessionRequest =
   | { kind: 'shell'; resume: string[] | null; allowUnscrubbedGitConfig?: boolean }
   | { kind: 'command'; command: string[]; agent?: string; allowUnscrubbedGitConfig?: boolean }
-
-const processGone = (pid: number): boolean => !existsSync(`/proc/${pid}`)
-
-async function waitGone(pid: number, ms: number): Promise<boolean> {
-  for (let waited = 0; waited < ms; waited += 100) {
-    if (processGone(pid)) return true
-    await delay(100)
-  }
-  return processGone(pid)
-}
 
 /** An agent killed mid-screen can leave the terminal in a full-screen or raw mode. */
 function resetTerminal(): void {

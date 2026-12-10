@@ -1,9 +1,10 @@
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, writeFileSync, writeSync, chmodSync } from 'node:fs'
+import { closeSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, writeFileSync, writeSync, chmodSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import { StringDecoder } from 'node:string_decoder'
 import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import type { ActivityEvent, NewActivityEvent, SessionMeta } from './events.js'
+import { processExists } from '../platform/processes.js'
 
 /**
  * Where sessions are recorded: `$XDG_STATE_HOME/vajra/activity` when that is an absolute path, else
@@ -142,7 +143,9 @@ export interface StoredSession {
 
 function isRunning(meta: SessionMeta): boolean {
   if (meta.endedAt !== undefined) return false
-  return existsSync(`/proc/${meta.pid}`)
+  // Asking the kernel with signal 0 works where there is no `/proc` to look
+  // in, and a process owned by someone else still counts as running.
+  return processExists(meta.pid)
 }
 
 /** Every recorded session, newest first. Unreadable or foreign entries are skipped, never fatal. */
