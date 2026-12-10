@@ -57,6 +57,8 @@ interface CliSessionOptions {
   allowHomeProject?: boolean
   allowUnscrubbedGitConfig?: boolean
   learnNetwork?: boolean
+  trace?: boolean
+  traceReads?: boolean
 }
 
 /**
@@ -74,6 +76,8 @@ function addSessionOptions<T extends Command>(command: T): T {
     .addOption(new Option('--preset <name>', 'In-memory policy when the project has no .vajra.json: balanced (the vajra init proposal; the default with no .vajra.json) or review (read-only)').choices(['balanced', 'review']))
     .option('--no-notice', 'Do not install the per-agent launcher shims; the agent argv is exactly what was passed')
     .option('--learn-network', 'Record which hosts the program uses: every host on port 443 is allowed through the proxy and listed at the end, so you can build a restricted allowlist')
+    .option('--trace', 'Record which commands the session runs and which files it writes, so settings can be tuned from what the agent really did')
+    .option('--trace-reads', 'With --trace, also record files read (much more output; implies --trace)')
     .option('--allow-home-project', 'Allow the project to be the home directory itself (prints a warning)') as T
 }
 
@@ -88,6 +92,8 @@ function sessionOptions(options: CliSessionOptions) {
     ...(options.notice === false ? { noNotice: true } : {}),
     ...(options.allowHomeProject ? { allowHomeProject: true } : {}),
     ...(options.learnNetwork ? { learnNetwork: true } : {}),
+    ...(options.trace ? { trace: true } : {}),
+    ...(options.traceReads ? { traceReads: true } : {}),
     ...(options.allowUnscrubbedGitConfig ? { allowUnscrubbedGitConfig: true } : {}),
   }
 }

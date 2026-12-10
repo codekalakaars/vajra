@@ -37,6 +37,10 @@ const presetPolicy: unknown = rawPresetPolicy === '' ? undefined : JSON.parse(ra
 const workingDir = process.argv[12] || undefined
 const headless = process.argv[13] === '1'
 const quietStatus = process.argv[14] === '1'
+// `--trace`: the inherited trace-socket fd the outer process passed through
+// bubblewrap as fd 3, and whether read opens are recorded too (argv 15/16).
+const traceSocketFd = process.argv[15] || ''
+const traceReads = process.argv[16] === '1'
 if (!projectDir) {
   process.stderr.write('vajra: the view was started without a project\n')
   process.exit(2)
@@ -181,6 +185,7 @@ process.exitCode = await (async (): Promise<number> => {
       env: { ...env, ...networkEnv, ...cacheEnvForLaunch, ...jvmEnv, ...(direct ? {} : { PS1: 'vajra:\\w\\$ ' }) },
       write: line => process.stderr.write(`${line}\n`),
       ...(relay === null ? {} : { onSandboxApplied: networkBanner }),
+      ...(traceSocketFd === '' ? {} : { trace: { socketFd: Number(traceSocketFd), traceReads } }),
     })
   } finally {
     // The relay belongs to this process; closing it here releases the loopback port as

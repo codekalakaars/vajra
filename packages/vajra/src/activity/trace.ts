@@ -1,0 +1,138 @@
+import { startTraceSupervisor, closeFd, type TraceSupervisor } from '@codekalakaars/vajra-sandbox'
+import { redactArgv, type FileOp, type Zone } from './events.js'
+import { getOrStartActivityLog, currentActivityLog, type SessionInit } from './session.js'
+
+/**
+ * The TypeScript half of seccomp trace recording. The Rust supervisor delivers
+ * raw JSON (argv not yet redacted, no zone yet); this side classifies each path
+ * against the session's known places, redacts argv, and appends to the
+ * session's ActivityLog. Without a log (recording directory unusable, or the
+ * session already finished) events are dropped, but the supervisor still runs:
+ * the inner guard is waiting for its handshake, and a trace nobody records is
+ * still a session that starts.
+ */
+export interface TraceZones {
+  project: string
+  /** The developer's home: a path there that no grant named is outside the session's world. */
+  home: string
+  agentState: readonly string[]
+  toolCache: readonly string[]
+  granted: readonly string[]
+}
+
+const SYSTEM_PREFIXES = ['/usr', '/lib', '/lib64', '/bin', '/sbin', '/etc', '/proc', '/sys', '/dev', '/tmp']
+
+function underOrEqual(path: string, root: string): boolean {
+  return path === root || path.startsWith(`${root}/`)
+}
+
+/** Where a path sits for this session: the first known place that contains it wins. */
+export function classifyZone(path: string, zones: TraceZones): Zone {
+  if (underOrEqual(path, zones.project)) return 'project'
+  if (zones.agentState.some(root => underOrEqual(path, root))) return 'agent-state'
+  if (zones.toolCache.some(root => underOrEqual(path, root))) return 'tool-cache'
+  if (zones.granted.some(root => underOrEqual(path, root))) return 'granted'
+  // Before the /tmp system prefix: a throwaway or real home under /tmp is
+  // still the developer's home, and an ungranted path there is an attempt
+  // outside the session, not a system path.
+  if (underOrEqual(path, zones.home)) return 'outside'
+  if (SYSTEM_PREFIXES.some(root => underOrEqual(path, root))) return 'system'
+  return 'outside'
+}
+
+const FILE_OPS: readonly FileOp[] = ['read', 'write', 'create', 'delete', 'rename', 'mkdir', 'rmdir', 'symlink', 'truncate']
+
+export interface TraceHandle {
+  /** Stop the supervisor and let its queued events reach the log before returning. */
+  stop: () => Promise<void>
+}
+
+export interface StartTracingOptions {
+  /** The outer end of the trace socketpair, from `prepareLaunch`. */
+  socketFd: number
+  traceReads?: boolean
+  zones: TraceZones
+  /** Meta for the log `getOrStartActivityLog` may create; ignored when one is already running. */
+  init: SessionInit
+  /** The supervisor gave up mid-session. Pending calls fail with ENOSYS, so end the session. */
+  onFatal?: (text: string) => void
+}
+
+/** Start recording exec and file events for one confined launch. */
+export function startTracing(options: StartTracingOptions): TraceHandle | null {
+  const log = currentActivityLog() ?? getOrStartActivityLog(options.init)
+  let handle: TraceSupervisor
+  try {
+    handle = startTraceSupervisor(options.socketFd, { traceReads: options.traceReads ?? false }, json => {
+      // The supervisor's callback is fatal-strategy: an exception escaping
+      // into it can take the process down, and recording must never do that.
+      try {
+        record(json, options, log !== null ? log : null)
+      } catch { /* a malformed event is dropped, never fatal */ }
+    })
+  } catch (error) {
+    // Close our end so a guard waiting on the handshake fails fast and runs untraced.
+    closeFd(options.socketFd)
+    process.stderr.write(`vajra: tracing could not start (${error instanceof Error ? error.message : String(error)}); continuing without tracing\n`)
+    return null
+  }
+  let stopped = false
+  return {
+    stop: async () => {
+      if (stopped) return
+      stopped = true
+      handle.stop()
+      // Events the supervisor already queued are delivered on this thread's
+      // next turns; give them two turns to land before the caller ends the log.
+      await new Promise<void>(resolve => setImmediate(resolve))
+      await new Promise<void>(resolve => setImmediate(resolve))
+    },
+  }
+}
+
+function record(json: string, options: StartTracingOptions, log: ReturnType<typeof currentActivityLog>): void {
+  let event: unknown
+  try { event = JSON.parse(json) as unknown } catch { return }
+  if (typeof event !== 'object' || event === null) return
+  const raw = event as Record<string, unknown>
+  if (raw.kind === '__fatal') {
+    const text = typeof raw.text === 'string' ? raw.text : 'the trace supervisor stopped'
+    log?.note(`tracing stopped: ${text}; the session is being ended`)
+    options.onFatal?.(text)
+    return
+  }
+  if (log === null) return
+  if (raw.kind === 'note') {
+    if (typeof raw.text === 'string') log.note(raw.text)
+    return
+  }
+  if (raw.kind === 'exec') {
+    if (!Array.isArray(raw.argv) || !raw.argv.every(word => typeof word === 'string')) return
+    const pid = raw.pid
+    if (typeof pid !== 'number') return
+    log.append({
+      kind: 'exec',
+      pid,
+      ...(typeof raw.ppid === 'number' ? { ppid: raw.ppid } : {}),
+      argv: redactArgv(raw.argv as string[]),
+      ...(typeof raw.cwd === 'string' ? { cwd: raw.cwd } : {}),
+    })
+    return
+  }
+  if (raw.kind === 'file') {
+    const op = raw.op
+    if (typeof op !== 'string' || !(FILE_OPS as readonly string[]).includes(op)) return
+    if (typeof raw.path !== 'string' || raw.path === '') return
+    const pid = typeof raw.pid === 'number' ? raw.pid : undefined
+    log.append({
+      kind: 'file',
+      op: op as FileOp,
+      path: raw.path,
+      ...(typeof raw.path2 === 'string' ? { path2: raw.path2 } : {}),
+      ...(pid !== undefined ? { pid } : {}),
+      ...(typeof raw.comm === 'string' && raw.comm !== '' ? { comm: raw.comm } : {}),
+      zone: classifyZone(raw.path, options.zones),
+      ...(typeof raw.inView === 'boolean' ? { inView: raw.inView } : {}),
+    })
+  }
+}

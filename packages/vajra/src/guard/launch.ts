@@ -6,7 +6,9 @@ import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import {
   applySandbox,
   applySeccomp,
+  closeFd,
   createSandboxConfig,
+  installTraceFilter,
 } from '@codekalakaars/vajra-sandbox'
 import { currentCapabilities, judgeEnforcement } from './enforcement.js'
 import { AGENTS, relativeOverrideNotes, resolveAgents, UnknownAgentError } from './agents.js'
@@ -64,6 +66,13 @@ export interface GuardOptions {
    * Restricted networking uses it to print the banner only when every layer is real.
    */
   onSandboxApplied?: () => void
+  /**
+   * `--trace`: the inherited trace-socket fd (3, passed down through bubblewrap).
+   * The observation filter is installed after the deny filter and ships its
+   * listener to the outer supervisor; a failure here is one stderr line and an
+   * untraced run, never a weaker sandbox.
+   */
+  trace?: { socketFd: number; traceReads?: boolean }
 }
 
 function probe(path: string): PathProbe | null {
@@ -252,6 +261,17 @@ export async function runGuarded(options: GuardOptions): Promise<number> {
     for (const warning of applied.warnings) write(`vajra: warning: ${warning}`)
     // After Landlock, so the filter closes what Landlock leaves open: ptrace, io_uring, new namespaces.
     applySeccomp()
+    if (options.trace !== undefined) {
+      try {
+        installTraceFilter(options.trace.socketFd, options.trace.traceReads ?? false)
+      } catch (error) {
+        // Observation only: a trace that cannot start costs one line, and the
+        // deny filter above is untouched either way (ERRNO outranks USER_NOTIF).
+        write(`vajra: tracing could not start (${error instanceof Error ? error.message : String(error)}); continuing without tracing`)
+      }
+      // Ours either way: the confined command must never inherit this socket.
+      closeFd(options.trace.socketFd)
+    }
     options.onSandboxApplied?.()
 
     return await new Promise<number>(done => {

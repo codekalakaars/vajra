@@ -11,6 +11,9 @@ import { agentOf, findAgent, findCommand, findShellInnerPid, resumeCommand, type
 import { auditGitState, formatGitAudit } from '../session/git-audit.js'
 import { probeBubblewrap, requireNetworkNamespace } from '../view/launch.js'
 import { loadLaunchPolicy, prepareLaunch } from './session-launch.js'
+import { closeFd } from '@codekalakaars/vajra-sandbox'
+import { startTracing } from '../activity/trace.js'
+import { finishActivity } from '../activity/session.js'
 import { homeProjectWarning, resolveProject } from './project-root.js'
 
 /** The caller-facing choices shared by `vajra`, `vajra run` and `vajra <agent>`. */
@@ -35,6 +38,10 @@ export interface SessionRunOptions {
   allowUnscrubbedGitConfig?: boolean
   /** `--learn-network`: run behind the egress proxy in learning mode and report the hosts the program used. */
   learnNetwork?: boolean
+  /** `--trace`: record the commands the session runs and the files it writes, via seccomp user notification. */
+  trace?: boolean
+  /** `--trace-reads`: record read opens too. Implies `--trace`; off by default because reads are the expensive half. */
+  traceReads?: boolean
 }
 
 /** Headless is the flag, or the caller's `VAJRA_HEADLESS=1`; the flag wins over any other value. */
@@ -139,16 +146,39 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         ...(options.preset !== undefined ? { preset: options.preset } : {}),
         ...(options.noNotice ? { noNotice: true } : {}),
         ...(options.learnNetwork ? { learnNetwork: true } : {}),
+        ...(options.trace === true || options.traceReads === true ? { trace: true, ...(options.traceReads === true ? { traceReads: true } : {}) } : {}),
         workingDir: options.workingDir,
       })
       for (const line of launch.messages) process.stderr.write(line)
 
-      const child: ChildProcess = spawn(launch.command, launch.args, { stdio: 'inherit', env: launch.env })
+      const child: ChildProcess = spawn(launch.command, launch.args, { stdio: launch.traceSocket === undefined ? 'inherit' : ['inherit', 'inherit', 'inherit', launch.traceSocket.innerFd], env: launch.env })
+      // `--trace`: the supervisor thread (outer end) starts receiving once the
+      // inner guard hands it the listener; it must be started before the guard
+      // reaches its handshake, which the spawn above has just begun.
+      let traceHandle: { stop: () => Promise<void> } | null = null
+      if (launch.traceSocket !== undefined && launch.traceZones !== undefined) {
+        closeFd(launch.traceSocket.innerFd)
+        traceHandle = startTracing({
+          socketFd: launch.traceSocket.outerFd,
+          traceReads: options.traceReads === true,
+          zones: launch.traceZones,
+          init: {
+            project: projectRoot,
+            agent: request.kind === 'command' ? agentOf(request.command) : null,
+            policy: applied,
+            network: options.learnNetwork ? 'learning' : policy.network.mode,
+            sources: { net: options.learnNetwork === true || policy.network.mode !== 'open', exec: true, files: true, changes: true },
+          },
+          // A dead supervisor leaves pending calls failing with ENOSYS; end the session cleanly instead.
+          onFatal: () => { try { child.kill('SIGTERM') } catch { /* already gone */ } },
+        })
+      }
       let restarting = false
       let agent: RunningAgent | null = null
 
       const finished = new Promise<Ended>((resolve, reject) => {
         const stop = async (): Promise<void> => {
+          if (traceHandle !== null) await traceHandle.stop()
           launch.cleanup()
           await network.close()
         }
@@ -281,6 +311,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
   process.on('SIGTERM', onTerminate)
   process.on('SIGHUP', onHangup)
 
+  let finalCode: number | null = null
   try {
     if (panel !== null) {
       // No browser opens itself: only `--open` asks for one, and
@@ -296,7 +327,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
     for (;;) {
       current = await startSession(projectRoot, bubblewrap.path, next, network, { ...options, headless, workingDir: resolved.workingDir })
       const ended = await current.finished
-      if (headless || !ended.restart) return ended.code
+      if (headless || !ended.restart) { finalCode = ended.code; return ended.code }
       resetTerminal()
       if (next.kind === 'shell') {
         process.stderr.write('vajra: rules changed, restarting the shell\n')
@@ -308,6 +339,9 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
       }
     }
   } finally {
+    // Close the activity record (change events and the end mark). A no-op
+    // when no record was started, and safe when tracing stopped above.
+    finishActivity(finalCode)
     process.removeListener('SIGINT', onInterrupt)
     process.removeListener('SIGTERM', onTerminate)
     process.removeListener('SIGHUP', onHangup)

@@ -21,6 +21,7 @@ mod process;
 mod sandbox;
 mod seccomp;
 mod secret;
+mod trace;
 
 #[macro_use]
 extern crate napi_derive;

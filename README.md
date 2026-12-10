@@ -148,6 +148,8 @@ Outside the project, a session can reach the system programs and libraries, the 
 
 The view, its private `HOME`, and the guarantee that it contains only paths Landlock also grants are described in [docs/view-design.md](docs/view-design.md).
 
+With `--trace`, Vajra also records which commands the session ran and which files it created, wrote, deleted or renamed (and, with `--trace-reads`, read), including denied attempts, so the settings can be tuned from what the agent really did. This is observation only: a seccomp user-notification filter watches the calls and always lets them through to the layers above, which still decide what is allowed. See [docs/activity-trace.md](docs/activity-trace.md).
+
 ## Network
 
 The network is **open by default**. Vajra then shares the host network, and the quiet status line says `network: open` (with `--verbose` it prints `vajra: network: NOT restricted`).

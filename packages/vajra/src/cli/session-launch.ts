@@ -18,6 +18,8 @@ import { bubblewrapArgs, SANDBOX_EGRESS_SOCKET } from '../view/launch.js'
 import { detectLinkedWorktree, LinkedWorktreeError } from '../view/linked-worktree.js'
 import { planView, type ViewPlan } from '../view/plan.js'
 import { ScrubbedConfigStore, type ScrubbedConfigMount } from '../view/scrubbed-git-config.js'
+import { traceSocketpair } from '@codekalakaars/vajra-sandbox'
+import type { TraceZones } from '../activity/trace.js'
 
 /**
  * Everything the confined shell needs before it starts: the policy as a view, the command that applies
@@ -41,6 +43,10 @@ export interface SessionLaunch {
   gitAudit: GitAuditSnapshot | null
   /** Every scrubbed git config copy bound in the view (project plan and global files). */
   gitConfigScrubbed: ScrubbedConfigMount[]
+  /** `--trace`: the socketpair ends for the seccomp supervisor. The outer end stays here; the inner end is fd 3 in the view. */
+  traceSocket?: { outerFd: number; innerFd: number }
+  /** `--trace`: the session's known places, for classifying recorded paths. */
+  traceZones?: TraceZones
 }
 
 export interface SessionLaunchOptions {
@@ -89,6 +95,10 @@ export interface SessionLaunchOptions {
   workingDir?: string
   /** Bind git config files unscrubbed: credentials in them become readable in the shell. */
   allowUnscrubbedGitConfig?: boolean
+  /** `--trace`: record exec and file syscalls through the seccomp supervisor. */
+  trace?: boolean
+  /** `--trace` with reads recorded too; off by default because reads are the expensive half. */
+  traceReads?: boolean
 }
 
 /** Everything `prepareLaunch` and the shell's network-session decision need about the policy actually running. */
@@ -377,7 +387,11 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   // or an interactive run without `--verbose`), never on its own: the
   // signal behaviour the headless flag carries inside is unchanged.
   const quiet = options.headless === true || options.verbose !== true
-  const inner = [nodeBinary, join(dirname(fileURLToPath(import.meta.url)), 'shell-inner.js'), projectRoot, JSON.stringify(view.hidden), JSON.stringify(resume ?? []), cacheDir, tmpDir, JSON.stringify(grantPolicy), restricted ? SANDBOX_EGRESS_SOCKET : '', JSON.stringify(learning ? ['*:443'] : restricted ? [...(options.network?.allow ?? [])] : []), JSON.stringify(direct ? options.command : []), resolution.innerOverride === undefined ? '' : JSON.stringify(resolution.innerOverride), workingDir, options.headless ? '1' : '', quiet ? '1' : '']
+  // `--trace`: one end of this pair stays with the outer supervisor; the other
+  // is passed to bubblewrap as an inherited fd and reaches the inner guard as
+  // fd 3 (argv 15/16 to shell-inner), where it is closed before the command runs.
+  const traceSocket = options.trace === true ? (() => { const [outerFd, innerFd] = traceSocketpair(); return { outerFd, innerFd } })() : undefined
+  const inner = [nodeBinary, join(dirname(fileURLToPath(import.meta.url)), 'shell-inner.js'), projectRoot, JSON.stringify(view.hidden), JSON.stringify(resume ?? []), cacheDir, tmpDir, JSON.stringify(grantPolicy), restricted ? SANDBOX_EGRESS_SOCKET : '', JSON.stringify(learning ? ['*:443'] : restricted ? [...(options.network?.allow ?? [])] : []), JSON.stringify(direct ? options.command : []), resolution.innerOverride === undefined ? '' : JSON.stringify(resolution.innerOverride), workingDir, options.headless ? '1' : '', quiet ? '1' : '', traceSocket === undefined ? '' : '3', options.traceReads === true ? '1' : '']
   // A shell gets every agent's profile, so the directories each keeps its login and history in are writable too.
   // A direct command gets only its own, so the other agents' state is not even in the view. `--agent all`
   // deliberately asks for the shell's cross-agent grant on a direct command.
@@ -538,6 +552,16 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     view,
     gitAudit,
     gitConfigScrubbed: [...view.gitConfigScrubbed, ...globalScrubMounts],
+    ...(traceSocket === undefined ? {} : {
+      traceSocket,
+      traceZones: {
+        project: projectRoot,
+        home,
+        agentState: grantPolicy.agentState.flatMap(state => state.paths),
+        toolCache: [cacheDir, tmpDir],
+        granted: [...resolution.grantRead, ...resolution.grantWrite],
+      },
+    }),
     messages,
     cleanup: () => { scrubStore.cleanup(); rmSync(shims, { recursive: true, force: true }); rmSync(tmpSource, { recursive: true, force: true }); rmSync(homeStage, { recursive: true, force: true }) },
   }
