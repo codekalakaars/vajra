@@ -14,6 +14,7 @@
 | [agent-hosts.md](agent-hosts.md) | Measured hostnames each installed agent (Claude Code, Codex, OpenCode) tried at startup and on its first model request, with the smallest allowlist for each, observed versus inferred, and how to repeat the measurement |
 | [git-access.md](git-access.md) | Git metadata access: the threat vectors, what commit mode protects, what it only audits, and the measured writes |
 | [caches.md](caches.md) | Per-project package manager caches, the environment variables, Cargo and rustup, and build output deletion |
+| [ecosystems.md](ecosystems.md) | The declarative ecosystem table: detection files, cache redirects, build outputs, toolchain homes, registry presets with measured/documented status, the JVM proxy wiring, what was verified per ecosystem, and how the registry hosts were measured |
 | [output-folders.md](output-folders.md) | Experiments on deleting and recreating build output folders such as `dist/`, and which layer stops each operation |
 | [control-page.md](control-page.md) | The local control page: rights and network edits, restart, and its token, Host, Origin and content protections |
 | [threat-model.md](threat-model.md) | Assets, attacker, the layer that stops each attack with the test that proves it, non-goals and residual risks |

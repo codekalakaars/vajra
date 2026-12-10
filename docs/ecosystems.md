@@ -1,0 +1,256 @@
+# Language ecosystems
+
+One declarative table, `ECOSYSTEMS` in
+[`packages/vajra/src/ecosystems/index.ts`](../packages/vajra/src/ecosystems/index.ts),
+says everything Vajra needs to know about a language ecosystem:
+
+- `detect` — root file names (or simple `*` globs) that mark the ecosystem;
+- `caches` — environment variable, folder under the per-project cache
+  directory, and an optional value function (Maven only);
+- `outputs` — project folders that should get write+delete rights when they
+  exist (exported for `vajra init`; not wired into `init` yet);
+- `toolchainHomes` — dot-names under the real home holding the toolchain,
+  granted read-only only when a `bin`/`shims` directory inside one is on
+  `PATH` (the long-standing `TOOLCHAIN_HOMES` rule in `guard/policy.ts`);
+- `registries` — exact `host:443` entries for restricted mode, each marked
+  `measured` or `documented` with its source;
+- `preset` — the restricted-network preset name carrying those registries;
+- `proxy` — how the ecosystem's tools find the egress proxy.
+
+Four places read the table instead of keeping their own lists:
+`session/caches.ts` (cache environment and folder creation),
+`guard/policy.ts` (toolchain homes), `guard/network-policy.ts` (network
+presets), and `cli/shell-inner.ts` (the JVM proxy variables, via
+`detectEcosystems`). `cli/init-proposal.ts` is unchanged; a later task wires
+`detectEcosystems(projectRoot)` — which returns each matched ecosystem with
+its outputs and registries — into `vajra init`.
+
+Every cache variable is **paths-only**: it changes where files go, never tool
+behaviour. No telemetry opt-outs or behavioural flags are set. The single
+non-path value is Maven's `MAVEN_OPTS=-Dmaven.repo.local=<cache>/m2/repository`,
+because Maven has no environment variable for its local repository; it still
+only names a path. `HOME` and `XDG_CACHE_HOME` never move.
+
+## Ecosystems
+
+`<cache>` below is the per-project cache directory
+(`<home>/.cache/vajra/projects/<name>-<hash>/`, see [caches.md](caches.md)).
+
+| Ecosystem | Detected by | Redirected to `<cache>/…` | Outputs (write+delete) | Toolchain homes | Preset |
+|---|---|---|---|---|---|
+| Node.js | `package.json`, `package-lock.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `yarn.lock`, `bun.lockb`, `bun.lock` | `npm_config_cache`→`npm`, `pnpm_config_store_dir`→`pnpm-store`, `YARN_CACHE_FOLDER`→`yarn`, `BUN_INSTALL_CACHE_DIR`→`bun` | `node_modules/`, `dist/`, `build/`, `out/`, `coverage/` | `.nvm`, `.nodenv`, `.volta`, `.fnm` | `npm` |
+| Python | `pyproject.toml`, `requirements*.txt`, `setup.py`, `setup.cfg`, `Pipfile` | `PIP_CACHE_DIR`→`pip`, `UV_CACHE_DIR`→`uv` | `build/`, `dist/`, `__pycache__/`, `.venv/`, `venv/` | `.pyenv` | `pypi` |
+| Go | `go.mod` | `GOCACHE`→`go-build`, `GOMODCACHE`→`go-mod` | `bin/`, `build/` | `.goenv` | `go` |
+| Rust | `Cargo.toml` | `CARGO_HOME`→`cargo` | `target/` | `.rustup` | `crates` |
+| Java (Maven) | `pom.xml` | `MAVEN_OPTS=-Dmaven.repo.local=<cache>/m2/repository` | `target/`, `build/` | `.sdkman` | `maven` |
+| Java (Gradle) | `build.gradle`, `build.gradle.kts`, `settings.gradle`, `settings.gradle.kts`, `gradle.properties`, `gradlew` | `GRADLE_USER_HOME`→`gradle` | `build/`, `.gradle/`, `target/` | `.sdkman` | `gradle` |
+| C/C++ | `CMakeLists.txt`, `Makefile`, `meson.build`, `configure` | `CCACHE_DIR`→`ccache` (harmless when ccache is absent) | `build/`, `cmake-build-*/`, `out/` | — | — |
+| .NET | `*.csproj`, `*.fsproj`, `*.vbproj`, `*.sln`, `global.json` | `NUGET_PACKAGES`→`nuget/packages`, `NUGET_HTTP_CACHE_PATH`→`nuget/http-cache`, `DOTNET_CLI_HOME`→`dotnet` | `bin/`, `obj/` | `.dotnet` | `nuget` |
+| PHP (Composer) | `composer.json` | `COMPOSER_HOME`→`composer`, `COMPOSER_CACHE_DIR`→`composer/cache` | `vendor/` | — | `packagist` |
+| Ruby | `Gemfile`, `*.gemspec`, `Gemfile.lock` | `BUNDLE_USER_HOME`→`bundle`, `GEM_HOME`→`gem`, `BUNDLE_PATH`→`gem` | `vendor/`, `.bundle/` | `.rbenv`, `.rvm` | `rubygems` |
+| Deno | `deno.json`, `deno.jsonc`, `deno.lock` | `DENO_DIR`→`deno` | `vendor/`, `node_modules/` | `.deno` | `jsr` |
+
+Plus the generic version manager `.asdf`, which is not tied to one row.
+`~/.m2`, `~/.gradle` and `~/.nuget` are deliberately **not** toolchain homes:
+each can hold credentials or settings, and the per-project cache replaces them.
+
+## Registries and presets
+
+Presets stay what they were: local, visible, expanded into exact `host:443`
+entries, never fetched. Each entry below is `measured` (observed in a
+restricted `vajra` run's denial log, then proven sufficient by a succeeding
+rerun — except where noted) or `documented` (from the tool's own docs, not
+measured here). The same status and source strings live in the table and are
+exported as `NETWORK_PRESET_DETAILS` for the control page.
+
+| Preset | Hosts |
+|---|---|
+| `npm` | `registry.npmjs.org:443` — **measured** (npm and pnpm) |
+| `pypi` | `pypi.org:443` — **measured** (pip, round 1); `files.pythonhosted.org:443` — **measured** (pip, round 2) |
+| `go` | `proxy.golang.org:443` — **measured** (round 1); `sum.golang.org:443` — **measured** (round 2) |
+| `crates` | `index.crates.io:443` — **measured** (round 1); `static.crates.io:443` — **measured** (round 2); `crates.io:443` — documented (not contacted on the sparse-index path; kept because older Cargo git-index flows and the registry web host use it) |
+| `maven` | `repo.maven.apache.org:443` — **measured**; `repo1.maven.org:443` — documented (legacy Central host name) |
+| `gradle` | `plugins.gradle.org:443` — **measured** as a denial (see quirks); `repo.maven.apache.org:443` — **measured**; `services.gradle.org:443` — documented (wrapper distributions); `repo1.maven.org:443` — documented |
+| `nuget` | `api.nuget.org:443` — documented, **not verified locally** (dotnet is not installed here) |
+| `packagist` | `repo.packagist.org:443` — **measured** (round 1); `api.github.com:443` — **measured** (round 2); `codeload.github.com:443` — **measured** (round 3); `packagist.org:443` — **measured** (round 4) |
+| `rubygems` | `rubygems.org:443`, `index.rubygems.org:443` — documented, **not verified locally** (ruby/bundle are not installed here) |
+| `jsr` | `jsr.io:443` — **measured**; `deno.land:443` — documented; `registry.npmjs.org:443` — documented (Deno npm packages use the npm registry) |
+
+Agent presets (`opencode-go`, `anthropic`, `openai`) are unchanged and
+measured; see [agent-hosts.md](agent-hosts.md).
+
+**uv** is not measured separately: it uses the same PyPI hosts as pip, and
+pip's measured set is what the `pypi` preset carries. A project whose uv
+config points at a private index needs that host added explicitly, as with
+any tool.
+
+## Proxy behaviour and quirks
+
+Tools that honour `HTTPS_PROXY` need nothing extra: npm, pnpm, yarn, bun,
+pip, uv, go, cargo, Composer, NuGet, RubyGems/Bundler and Deno all read the
+proxy variables Vajra sets in restricted mode (Deno's are documented at
+<https://docs.deno.com/runtime/reference/env_variables/>).
+
+### The JVM ignores `HTTPS_PROXY`
+
+In restricted mode, and only for projects detected as Maven or Gradle, and
+only when the relay port is known, `shell-inner.ts` sets JVM system
+properties (`-Dhttp(s).proxyHost=127.0.0.1`, `-Dhttp(s).proxyPort=<relay>`,
+`-Dhttp(s).nonProxyHosts=localhost|127.0.0.1`) via, in order of preference:
+
+1. **Tool-specific variables.** `MAVEN_OPTS` for Maven (appended to the
+   cache-table value, so `-Dmaven.repo.local=…` survives), and `GRADLE_OPTS`
+   plus a generated `<cache>/gradle/gradle.properties` with
+   `systemProp.http(s).proxyHost/Port` for Gradle, whose daemon does the
+   downloading. These avoid console noise.
+2. **`JAVA_TOOL_OPTIONS`**, carrying the same properties, so an arbitrary JVM
+   program in a JVM project (a plain `java Foo.java`, a test runner) honours
+   the proxy too. The cost is documented: every JVM prints
+   `Picked up JAVA_TOOL_OPTIONS` on stderr. That noise appears only in
+   restricted mode in JVM-detected projects; open mode and non-JVM projects
+   get none of it (both directions are tested).
+
+One measured correction to the obvious plan: **Maven's resolver transport
+ignores those system properties.** With only them set, Maven 3.9.16 went to
+direct DNS, no CONNECT reached the proxy, and no denial was recorded. So for
+Maven, restricted mode also writes a generated `<cache>/m2/settings.xml`
+with `<proxy>` entries and passes it with `MAVEN_ARGS=-s <path>`
+(`MAVEN_ARGS` exists since Maven 3.9.0; an older Maven ignores it and fails
+closed). The system properties remain for other JVM code in the build.
+This was verified end to end: the restricted Maven run below succeeded only
+after this change.
+
+Maven's local repository itself is redirected with
+`MAVEN_OPTS=-Dmaven.repo.local=…`, which the `mvn` launcher passes to the JVM
+on every Maven version. `MAVEN_ARGS` was *not* used for the repository so
+that Maven older than 3.9.0 does not silently ignore the redirect; it is
+used only for the restricted-mode settings file above.
+
+### Ruby: `BUNDLE_PATH`, not just `GEM_HOME`
+
+Bundler's `path` setting (`BUNDLE_PATH`) is documented as "the location on
+disk where all gems in your bundle will be located regardless of `$GEM_HOME`
+or `$GEM_PATH` values" (<https://bundler.io/v2.7/man/bundle-config.1.html>),
+so it — not `GEM_HOME` alone — decides where `bundle install` writes.
+Vajra sets all three: `BUNDLE_USER_HOME` (Bundler's user-level config,
+cache and credentials, default `~/.bundle`), and `GEM_HOME` and
+`BUNDLE_PATH` pointed at the *same* per-project `gem/` folder so
+`gem install` and `bundle install` share one gem home instead of diverging.
+
+### C/C++
+
+No package cache is needed. `CCACHE_DIR` is set anyway (harmless when ccache
+is absent — nothing reads it). Meson needs no variable: its caches are
+project-local. Output folders are `build/`, `cmake-build-*/` and `out/`.
+
+## What is verified, and how
+
+"Verified" below means a test in
+[`packages/vajra/test/ecosystems.test.mjs`](../packages/vajra/test/ecosystems.test.mjs)
+or a measurement run proves it on this machine; anything less is labelled.
+
+| Ecosystem | Cache redirect | Build/install | Registry hosts |
+|---|---|---|---|
+| Node (npm/pnpm) | verified (existing caches tests, plus the table unit tests) | verified offline (existing caches tests) and online in restricted mode (measurement) | **measured**: `registry.npmjs.org` only |
+| Node (yarn/bun) | verified (existing caches tests) | offline verified (existing caches tests) | documented via the npm preset (same registry host) |
+| Python (pip) | verified (existing caches tests) | verified online in restricted mode (measurement) | **measured**: `pypi.org`, then `files.pythonhosted.org` |
+| Python (uv) | documented, not verified locally (uv is not installed here) | not verified | documented (same PyPI hosts) |
+| Go | verified (existing caches tests) | **measured** build-cache and module download in restricted mode | **measured**: `proxy.golang.org`, then `sum.golang.org`; succeeded with only those two |
+| Rust | verified (existing caches tests) | `cargo fetch` **measured** in restricted mode | **measured**: `index.crates.io`, then `static.crates.io`; `crates.io` documented (not contacted) |
+| Maven | verified: Maven 3.9.16 (downloaded to a throwaway dir) honoured `-Dmaven.repo.local` via `MAVEN_OPTS` outside Vajra, and resolved into the project cache inside a restricted run | **measured**: `dependency:resolve` of commons-io succeeded in restricted mode with only `repo.maven.apache.org` allowed | **measured**: `repo.maven.apache.org` |
+| Gradle | redirects verified (Gradle 9.9.4 downloaded to a throwaway dir; a cold restricted build resolved into the project `GRADLE_USER_HOME`) | build verified for a core-plugin project resolving from Maven Central; **plugin-portal sufficiency not proven** (the external plugin version tried was incompatible with Gradle 9.9.4 after its host was observed denied) | **measured**: `repo.maven.apache.org` (sufficient for the successful run); `plugins.gradle.org` measured as a denial; `services.gradle.org`, `repo1.maven.org` documented |
+| C/C++ | `CCACHE_DIR` documented, not verified locally (ccache is not installed) | **verified with real make and cmake**: out-of-source `cmake -B build` (with `build/` existing), build, `ctest`, `cmake --build --target clean`, `make test`, `make clean` all pass under a write+delete output policy (in `ecosystems.test.mjs`) | none needed |
+| .NET | documented, **not verified locally** (dotnet is not installed here) | not verified | documented |
+| PHP (Composer) | verified with Composer 2.11.4's phar downloaded to a throwaway dir: `composer config home/cache-dir --global` reported the redirected paths; the full-stack test in `ecosystems.test.mjs` runs the same probes when a `composer` is installed and skips with `composer is not installed` otherwise | **measured**: `composer install` of psr/log 3.0.2 succeeded in restricted mode with only the four measured hosts | **measured**: `repo.packagist.org`, `api.github.com`, `codeload.github.com`, `packagist.org` (in that discovery order) |
+| Ruby | documented, **not verified locally** (ruby/bundle are not installed here); variable choice decided from Bundler's docs, above | not verified | documented |
+| Deno | verified with Deno 2.9.9 downloaded to a throwaway dir: `deno info --json` reported `denoDir` under `DENO_DIR`; the full-stack test runs when a `deno` is installed and skips with `deno is not installed` otherwise | **measured**: importing `jsr:@std/assert` succeeded in restricted mode with only `jsr.io` allowed | **measured**: `jsr.io`; `deno.land`, `registry.npmjs.org` documented |
+
+The JVM proxy path itself is proven by an offline full-stack test in
+`ecosystems.test.mjs`: a single-file `java Foo.java` program in a Maven
+project, in restricted mode with an injected resolver/connector (the
+approach from `network-isolation.test.mjs`, no Internet), reads the proxy
+system properties shell-inner set, CONNECTs to an allowed host through the
+relay and gets `200` plus an echo, and to a denied host and gets `403`.
+A second test proves open mode sets none of these properties.
+
+## Measurements
+
+Reproduce with [`scripts/measure-ecosystem-hosts.mjs`](../scripts/measure-ecosystem-hosts.mjs)
+(not run by `pnpm test`; it uses the Internet on purpose, with tiny
+credential-free installs). For each tool it runs a cold install/build inside
+`vajra` in restricted mode, first with an **empty** allowlist, adds only the
+hosts the proxy denied, and repeats in a fresh project and throwaway `HOME`
+until the command succeeds. The denial lines are
+`vajra: network denied <host>:443 (not in the allowlist)`.
+
+Exact commands run on 2026-12-10 (Ubuntu, OpenJDK 21.0.11; Maven 3.9.16,
+Gradle 9.9.4, Composer 2.11.4 phar and Deno 2.9.9 downloaded into a
+`mktemp -d` outside the repository and deleted afterwards; everything else
+was already installed):
+
+```bash
+pnpm --filter @codekalakaars/vajra-sandbox build && pnpm --filter @codekalakaars/vajra build
+node scripts/measure-ecosystem-hosts.mjs npm pip go cargo pnpm java
+COMPOSER_PHAR=<throwaway>/composer.phar node scripts/measure-ecosystem-hosts.mjs composer
+MAVEN_HOME=<throwaway>/apache-maven-3.9.16 PATH=<throwaway>/apache-maven-3.9.16/bin:$PATH \
+  node scripts/measure-ecosystem-hosts.mjs maven
+PATH=<throwaway>:<throwaway>/gradle-9.9.4/bin:$PATH node scripts/measure-ecosystem-hosts.mjs gradle deno
+```
+
+(The script internally runs, per tool, e.g. `npm install abab@2.0.6`,
+`python -m pip install iniconfig==2.3.0`, `go mod download
+github.com/pkg/errors`, `cargo fetch` of `itoa`, `mvn dependency:resolve`
+of commons-io, `composer install` of psr/log 3.0.2, a Gradle `resolveDeps`
+task resolving commons-io from `mavenCentral()`, `deno run` importing
+`jsr:@std/assert`, and a single-file `java Foo.java` HTTPS probe of
+`repo.maven.apache.org` — each in a fresh project each round.)
+
+Results, in discovery order (round 1 = first host denied with an empty
+allowlist):
+
+| Tool | Round 1 denial | Round 2 | Round 3 | Round 4 | Final round |
+|---|---|---|---|---|---|
+| npm  (installs `abab@2.0.6`) | `registry.npmjs.org` | — | — | — | succeeded, only `registry.npmjs.org` allowed |
+| pnpm (same package) | `registry.npmjs.org` | — | — | — | succeeded, only `registry.npmjs.org` allowed |
+| pip  (`iniconfig==2.3.0`) | `pypi.org` | `files.pythonhosted.org` | — | — | succeeded with both |
+| go   (`github.com/pkg/errors`) | `proxy.golang.org` | `sum.golang.org` | — | — | succeeded with both |
+| cargo (`itoa`) | `index.crates.io` | `static.crates.io` | — | — | succeeded with both |
+| maven (`commons-io`) | `repo.maven.apache.org` | — | — | — | succeeded, only `repo.maven.apache.org` allowed (after the settings.xml fix above) |
+| java (HTTPS probe) | `repo.maven.apache.org` | — | — | — | reached the host with only `repo.maven.apache.org` allowed |
+| gradle (`commons-io`) | `repo.maven.apache.org` | — | — | — | succeeded, only `repo.maven.apache.org` allowed |
+| gradle (external plugin attempt) | `plugins.gradle.org` | `repo.maven.apache.org` | — | — | build then failed on plugin-version incompatibility, not on network |
+| composer (`psr/log 3.0.2`) | `repo.packagist.org` | `api.github.com` | `codeload.github.com` | `packagist.org` | succeeded with all four |
+| deno (`jsr:@std/assert`) | `jsr.io` | — | — | — | succeeded, only `jsr.io` allowed |
+
+Two script details worth knowing when repeating this: pip is run through the
+real interpreter behind the pyenv shim (the shim itself exits non-zero
+trying to rehash its read-only directory inside the shell), Go is given a
+project-local `GOPATH` (the sumdb lookup wants a writable `GOPATH/pkg/sumdb`
+and the default `~/go` is in the hidden home), and Cargo is run the way
+`caches.test.mjs` runs it (rustup proxy from a fake `~/.cargo/bin` on PATH
+with the real `~/.rustup` symlinked read-only).
+
+## How to add an ecosystem
+
+One row in `ECOSYSTEMS`, then nothing else:
+
+1. Name the detection files from the tool's own convention.
+2. Find each redirect variable in the tool's documentation and cite the URL
+   in a comment next to it. Paths only — never a behavioural or telemetry
+   variable.
+3. List the build output folders the tool writes to.
+4. List toolchain-manager homes under `~` only if the tool is installed
+   through one and its `bin`/`shims` on `PATH` must reach the rest of its
+   install. Never list a home that can hold credentials (`~/.m2`,
+   `~/.gradle`, `~/.nuget`).
+5. List registry hosts as exact `host:443`, each `measured` (with the
+   measurement in this document) or `documented` (with the doc URL). Measure
+   with `scripts/measure-ecosystem-hosts.mjs` where the tool is available;
+   where it is not, say so.
+6. Say how the tool finds the proxy. If it is a JVM tool, it does not read
+   `HTTPS_PROXY`: check whether its resolver reads system properties at all
+   (Maven's does not) before assuming.
+7. The unit tests in `ecosystems.test.mjs` will fail until the row is
+   well-formed with no colliding variables or folders; add a full-stack
+   cache probe when the tool is installed on the test machine, skipping with
+   `<tool> is not installed` otherwise.
