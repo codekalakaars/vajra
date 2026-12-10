@@ -148,6 +148,8 @@ export function buildGuardPolicy(input: PolicyInput): GuardPolicy {
     }
   }
   if (input.home) {
+    // These grants name the real paths git reads; inside the view the config files among them are
+    // backed by scrubbed copies (see view/scrubbed-git-config.ts), so the grant list is unchanged.
     for (const path of [`${input.home}/.gitconfig`, `${input.home}/.config/git`]) {
       const found = input.probe(path)
       if (found) readExecute.add(found.real)

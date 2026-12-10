@@ -51,7 +51,8 @@ export function initCommand(): Command {
       try {
         // Run the startup parser and view planner against the proposal without changing any project file.
         const loaded = loadProjectPolicy(root, {}, new Set(), proposal.policy)
-        planView(root, loaded.config, loaded.create, undefined, loaded.git)
+        const checked = planView(root, loaded.config, loaded.create, undefined, loaded.git)
+        checked.cleanup?.()
       } catch (error) {
         if (error instanceof PolicyFileError || error instanceof ViewPolicyError) throw new Error(`proposal refused: ${error.message}`)
         throw error

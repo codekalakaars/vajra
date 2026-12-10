@@ -3,6 +3,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path'
 import type { PermissionsConfig } from '@codekalakaars/vajra-sandbox'
 import { discoverGitConfigProtection, discoverSubmoduleGitRepos, GitConfigProtectionError, type GitConfigRepo } from './git-config.js'
 import { detectLinkedWorktree, LinkedWorktreeError, type LinkedWorktree } from './linked-worktree.js'
+import { ScrubbedConfigError, ScrubbedConfigStore, type ScrubbedConfigMount } from './scrubbed-git-config.js'
 
 export { LinkedWorktreeError, type LinkedWorktree }
 
@@ -52,6 +53,21 @@ export interface ViewPlan {
   gitWarnings: string[]
   /** The linked worktree at the project root, when `.git` is a pointer file: the read-only git metadata outside the project. */
   linkedWorktree: LinkedWorktree | null
+  /** Scrubbed git config copies bound over the real files, source in a private directory. */
+  gitConfigScrubbed: ScrubbedConfigMount[]
+  /** Removes the scrubbed copies when this plan created their directory itself. */
+  cleanup?: () => void
+}
+
+export interface PlanViewOptions {
+  /** Bind the real git config files instead of scrubbed copies (the explicit opt-out). */
+  allowUnscrubbedGitConfig?: boolean
+  /** A store shared with the caller (the session launch also scrubs the global config with it). */
+  scrubStore?: ScrubbedConfigStore
+  /** The developer's home, so config files git reads from there are recognised as visible. */
+  home?: string
+  /** Extra config files inside the project to scrub (for example a `GIT_CONFIG_GLOBAL` in it). */
+  extraConfigFiles?: readonly string[]
 }
 
 interface Entry {
@@ -96,7 +112,7 @@ function ancestors(rel: string): string[] {
 }
 
 /** `create` is as `ProjectPolicy.create` has it: a key ending in `/`, and `''` for the project root. */
-export function planView(projectReal: string, config: PermissionsConfig, create: readonly string[] = [], fs: ViewFs = nodeFs, gitMode: 'read-only' | 'commit' = 'read-only', linkedWorktree?: LinkedWorktree | null): ViewPlan {
+export function planView(projectReal: string, config: PermissionsConfig, create: readonly string[] = [], fs: ViewFs = nodeFs, gitMode: 'read-only' | 'commit' = 'read-only', linkedWorktree?: LinkedWorktree | null, options: PlanViewOptions = {}): ViewPlan {
   // A linked worktree's git metadata lives outside the project, so it is detected and validated
   // here, in the outer process, before any mount is planned. Commit mode keeps refusing the shape:
   // writable metadata outside the project is not granted, only read-only git is supported there.
@@ -194,7 +210,7 @@ export function planView(projectReal: string, config: PermissionsConfig, create:
   // files after the writable bind mounts. Commit mode does the same for the project's own gitdir.
   const { paths: protectedGit, directories: gitScanDirectories, repos } = protectGitPaths(projectReal, writable, hidden, gitMode)
   for (const path of protectedGit) args.push('--ro-bind', path, path)
-  let configProtection = { paths: [] as string[], warnings: [] as string[] }
+  let configProtection = { paths: [] as string[], warnings: [] as string[], configFiles: [] as string[] }
   try {
     configProtection = discoverGitConfigProtection(projectReal, repos, config, writable, hidden, gitMode === 'commit')
   } catch (error) {
@@ -212,7 +228,25 @@ export function planView(projectReal: string, config: PermissionsConfig, create:
     for (const path of linked.binds) args.push('--ro-bind', path, path)
   }
 
-  return { args, hidden: [...hidden].sort(), writable: [...writable].sort(), creatable: creatable.filter(folder => fs.exists(folder === '.' ? projectReal : join(projectReal, folder))).sort(), protectedGit, gitScanDirectories, gitConfigProtected: configProtection.paths, gitWarnings: configProtection.warnings, linkedWorktree: linked }
+  // Every git config file the view shows is bound from a scrubbed copy, laid over the real file
+  // last, so git reads the configuration it needs without the credentials in it. The real files
+  // are never modified, and the git audit below still snapshots the real paths. A file the
+  // scrubber cannot parse refuses startup here, in the outer process.
+  const scrubStore = options.scrubStore ?? new ScrubbedConfigStore({ allowUnscrubbed: options.allowUnscrubbedGitConfig })
+  const ownsScrubStore = options.scrubStore === undefined
+  const scrubMountsBefore = scrubStore.mounts.length
+  const scrubDests = collectScrubbableConfigFiles(projectReal, protectedGit, repos, configProtection, linked, hidden, options)
+  try {
+    for (const dest of scrubDests) scrubStore.register(dest)
+  } catch (error) {
+    if (ownsScrubStore) scrubStore.cleanup()
+    if (error instanceof ScrubbedConfigError) throw new ViewPolicyError(error.message)
+    throw error
+  }
+  const scrubbedMounts = scrubStore.mounts.slice(scrubMountsBefore)
+  for (const mount of scrubbedMounts) args.push('--ro-bind', mount.source, mount.dest)
+
+  return { args, hidden: [...hidden].sort(), writable: [...writable].sort(), creatable: creatable.filter(folder => fs.exists(folder === '.' ? projectReal : join(projectReal, folder))).sort(), protectedGit, gitScanDirectories, gitConfigProtected: configProtection.paths, gitWarnings: configProtection.warnings, linkedWorktree: linked, gitConfigScrubbed: scrubbedMounts, ...(ownsScrubStore && scrubStore.directory ? { cleanup: () => scrubStore.cleanup() } : {}) }
 }
 
 const GIT_SCAN_LIMIT = 10_000
@@ -364,6 +398,156 @@ function protectGitPaths(projectReal: string, writable: readonly string[], hidde
     }
   }
   return { paths: [...paths].sort(), directories, repos }
+}
+
+/**
+ * Every existing git config file the view will show, so each can be bound from a scrubbed copy:
+ * the protected `config`/`config.worktree` of the root, nested and submodule repositories, the
+ * included files pinned read-only, the files git reports reading that are inside the project or
+ * in the home config grants, extra in-project files the caller named, and a linked worktree's
+ * common and per-worktree configs. A file under a hidden project path is skipped: it does not
+ * exist in the view, so there is nothing to overlay.
+ */
+function collectScrubbableConfigFiles(
+  projectReal: string,
+  protectedGit: readonly string[],
+  repos: readonly GitConfigRepo[],
+  configProtection: { paths: readonly string[]; configFiles: readonly string[] },
+  linked: LinkedWorktree | null,
+  hidden: ReadonlySet<string>,
+  options: PlanViewOptions,
+): string[] {
+  const dests = new Set<string>()
+  const relToProject = (path: string): string => relative(projectReal, path).split(sep).join('/')
+  const insideProject = (path: string): boolean => {
+    const rel = relative(projectReal, path)
+    return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !rel.startsWith(sep))
+  }
+  const isHiddenDest = (path: string): boolean => {
+    if (!insideProject(path)) return false
+    const rel = relToProject(path)
+    return [...hidden].some(item => rel === item || rel.startsWith(`${item}/`))
+  }
+  const add = (path: string): void => {
+    if (!isHiddenDest(path)) dests.add(path)
+  }
+  for (const path of protectedGit) {
+    const name = path.split(sep).at(-1)
+    if (name === 'config' || name === 'config.worktree') add(path)
+  }
+  for (const repo of repos) {
+    const gitDir = repo.gitDir ?? repoGitDir(repo.cwd)
+    if (!gitDir) continue
+    add(join(gitDir, 'config'))
+    add(join(gitDir, 'config.worktree'))
+  }
+  for (const path of configProtection.paths) {
+    const info = tryLstat(path)
+    if (info?.isFile()) add(path)
+  }
+  const homeGitConfig = options.home ? join(options.home, '.config/git') : null
+  for (const path of configProtection.configFiles) {
+    const visible = insideProject(path)
+      || path === '/etc/gitconfig'
+      || (!!options.home && path === join(options.home, '.gitconfig'))
+      || (!!homeGitConfig && (path === homeGitConfig || path.startsWith(`${homeGitConfig}${sep}`)))
+    if (visible) add(path)
+  }
+  for (const path of options.extraConfigFiles ?? []) {
+    if (insideProject(path)) add(path)
+  }
+  if (linked) {
+    add(join(linked.commonDir, 'config'))
+    add(join(linked.gitdir, 'config.worktree'))
+  }
+  // Repositories in folders the tamper scan does not walk (read-only parts of the project) are
+  // still readable through the project bind, so their configs are scrub candidates too.
+  for (const path of collectNestedRepoConfigFiles(projectReal, hidden)) add(path)
+  return [...dests].sort()
+}
+
+/**
+ * Walk the project without following links, recording the `config` of every repository found:
+ * a `.git` directory (plus the submodule gitdirs under its `modules/`), or a `.git` pointer file
+ * whose target git directory is inside the project. Hidden and dot folders are not descended
+ * into, and the walk refuses past the same directory limit as the nested-repository scan rather
+ * than silently omitting the rest.
+ */
+function collectNestedRepoConfigFiles(projectReal: string, hidden: ReadonlySet<string>): string[] {
+  const found: string[] = []
+  const addGitDir = (gitDir: string): void => {
+    found.push(join(gitDir, 'config'), join(gitDir, 'config.worktree'))
+    const modules = join(gitDir, 'modules')
+    if (!isRealDirectory(modules)) return
+    const stack = [modules]
+    let visited = 0
+    while (stack.length) {
+      const dir = stack.pop() as string
+      if (++visited > GIT_SCAN_LIMIT) throw new ViewPolicyError(`git config scan reached its ${GIT_SCAN_LIMIT} directory limit; refusing to start without scrubbing every repository config`)
+      for (const name of readdirSync(dir)) {
+        const child = join(dir, name)
+        if (!isRealDirectory(child)) continue
+        if (isGitDirectory(child)) {
+          found.push(join(child, 'config'), join(child, 'config.worktree'))
+          const nested = join(child, 'modules')
+          if (isRealDirectory(nested)) stack.push(nested)
+        } else stack.push(child)
+      }
+    }
+  }
+  let rootInfo
+  try {
+    rootInfo = lstatSync(projectReal)
+  } catch {
+    return found
+  }
+  if (!rootInfo.isDirectory()) return found
+  const stack = [projectReal]
+  const seen = new Set<string>()
+  let visited = 0
+  while (stack.length) {
+    const dir = stack.pop() as string
+    if (seen.has(dir)) continue
+    seen.add(dir)
+    const relDir = relative(projectReal, dir).split(sep).join('/')
+    if (relDir !== '' && [...hidden].some(path => relDir === path || relDir.startsWith(`${path}/`))) continue
+    if (++visited > GIT_SCAN_LIMIT) throw new ViewPolicyError(`git config scan reached its ${GIT_SCAN_LIMIT} directory limit; refusing to start without scrubbing every repository config`)
+    let names: string[]
+    try {
+      names = readdirSync(dir)
+    } catch {
+      continue
+    }
+    for (const name of names) {
+      const child = join(dir, name)
+      const info = tryLstat(child)
+      if (!info || info.isSymbolicLink()) continue
+      if (name === '.git') {
+        if (info.isDirectory()) addGitDir(child)
+        else if (info.isFile()) {
+          const gitDir = pointerGitDir(child)
+          if (gitDir) {
+            const rel = relative(projectReal, gitDir)
+            if (rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`))) addGitDir(gitDir)
+          }
+        }
+        continue
+      }
+      if (!info.isDirectory()) continue
+      if (name.startsWith('.')) continue
+      stack.push(child)
+    }
+  }
+  return found
+}
+
+function repoGitDir(cwd: string): string | undefined {
+  const dotGit = join(cwd, '.git')
+  const info = tryLstat(dotGit)
+  if (!info) return undefined
+  if (info.isDirectory()) return dotGit
+  if (info.isFile()) return pointerGitDir(dotGit) ?? undefined
+  return undefined
 }
 
 function pointerGitDir(pointer: string): string | null {

@@ -36,6 +36,7 @@ function restoreOptionEnv(previous) {
 function launchOptions(options, networkSession) {
   const out = {}
   if (networkSession) out.network = networkSession
+  if (options.allowUnscrubbedGitConfig) out.allowUnscrubbedGitConfig = true
   if (options.agent !== undefined || options.directCommand !== undefined) {
     out.command = options.directCommand ?? ['env']
     if (options.agent !== undefined) out.agent = options.agent

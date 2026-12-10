@@ -28,6 +28,8 @@ These options work on `vajra`, on `vajra run` (before the `--`), and before an a
 
 **The project is refused when it is the home directory, a parent of the home directory, `/`, or a system directory** (`/usr`, `/etc`, `/var`, `/bin`, `/sbin`, `/lib*`, `/opt`, `/proc`, `/sys`, `/dev`, `/run`, or `/tmp` itself), with exit 125 and a message naming the reason. This applies to the default project (the current directory) in every mode, including plain `vajra`: running Vajra in your home directory would otherwise give the confined process read access to `~/.ssh` and every other project. Paths are compared after resolving symlinks (and by inode, so a bind mount of home onto another path does not disguise it). A project *inside* the home directory, such as `~/code/app`, is fine and needs no flag. The only way past the home-directory refusal is `--allow-home-project`; parents of home, `/` and system directories stay refused even with it.
 
+`--allow-unscrubbed-git-config` (same placement rules) binds the real git config files instead of scrubbed copies. By default Vajra removes credentials from git config before showing it to the shell — URL userinfo, auth headers, secret-named keys, inline credential helpers — because the agent otherwise could simply read a token out of `.git/config` or `~/.gitconfig`. With this flag a warning is printed and those credentials are readable in the shell. A config file the scrubber cannot parse (over 1 MiB, binary, an unterminated quote, a line git would not parse) refuses startup with exit 125 naming the file; this flag is the explicit way past that refusal. See [git-access.md](git-access.md).
+
 ## `vajra` and the direct agent commands
 
 `vajra` starts `$SHELL` (or `/bin/sh`) inside the view. Its startup files are skipped because the home directory is closed, and the prompt is set to `vajra:\w\$ `.
@@ -64,7 +66,7 @@ Before anything is created, Vajra checks that Landlock can enforce every right: 
 ## `vajra run`
 
 ```
-vajra run [--no-browser] [--headless] [--project <path>] [--preset <balanced|review>] [--no-notice] [--allow-home-project] [--agent <name|all|none>] -- <command> [args...]
+vajra run [--no-browser] [--headless] [--project <path>] [--preset <balanced|review>] [--no-notice] [--allow-home-project] [--allow-unscrubbed-git-config] [--agent <name|all|none>] -- <command> [args...]
 ```
 
 The command inherits stdin, stdout and stderr, so pipes and a non-interactive run work, and an interactive agent keeps the terminal when there is one. Vajra writes its own messages to stderr only; stdout carries the command's output. The exit code is the command's own, except:

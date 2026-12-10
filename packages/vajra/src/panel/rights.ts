@@ -154,7 +154,8 @@ export function policyText(projectRoot: string): string {
 export function policyProblem(projectRoot: string): string | null {
   try {
     const loaded = loadProjectPolicy(projectRoot)
-    planView(projectRoot, loaded.config, loaded.create)
+    const checked = planView(projectRoot, loaded.config, loaded.create)
+    checked.cleanup?.()
     return null
   } catch (error) {
     if (error instanceof PolicyFileError || error instanceof ViewPolicyError) return error.message

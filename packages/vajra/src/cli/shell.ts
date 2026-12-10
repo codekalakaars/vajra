@@ -27,6 +27,8 @@ export interface SessionRunOptions {
   noNotice?: boolean
   /** `--allow-home-project`: accept a project that is exactly `$HOME`. */
   allowHomeProject?: boolean
+  /** `--allow-unscrubbed-git-config`: show the real git config files, credentials included, instead of scrubbed copies. */
+  allowUnscrubbedGitConfig?: boolean
 }
 
 /** Headless is the flag, or the caller's `VAJRA_HEADLESS=1`; the flag wins over any other value. */
@@ -73,8 +75,8 @@ interface Session {
 
 /** What one session starts: the person's shell, or one command. */
 type SessionRequest =
-  | { kind: 'shell'; resume: string[] | null }
-  | { kind: 'command'; command: string[]; agent?: string }
+  | { kind: 'shell'; resume: string[] | null; allowUnscrubbedGitConfig?: boolean }
+  | { kind: 'command'; command: string[]; agent?: string; allowUnscrubbedGitConfig?: boolean }
 
 const processGone = (pid: number): boolean => !existsSync(`/proc/${pid}`)
 
@@ -112,6 +114,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
       const launch = prepareLaunch(projectRoot, bwrap, request.kind === 'shell' ? request.resume : null, {
         ...(request.kind === 'command' ? { command: request.command } : {}),
         ...(request.kind === 'command' && request.agent !== undefined ? { agent: request.agent } : {}),
+        ...(request.allowUnscrubbedGitConfig ? { allowUnscrubbedGitConfig: true } : {}),
         ...(network.current === null ? {} : { network: network.current }),
         ...(options.headless ? { headless: true } : {}),
         ...(options.preset !== undefined ? { preset: options.preset } : {}),
@@ -271,11 +274,11 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
       resetTerminal()
       if (next.kind === 'shell') {
         process.stderr.write('vajra: rules changed, restarting the shell\n')
-        next = { kind: 'shell', resume: ended.resume }
+        next = { kind: 'shell', resume: ended.resume, ...(next.allowUnscrubbedGitConfig ? { allowUnscrubbedGitConfig: true } : {}) }
       } else {
         const known = agentOf(ended.command ?? [])
         process.stderr.write(`vajra: rules changed, restarting ${known ? `agent ${known}` : 'the command'}\n`)
-        next = { kind: 'command', command: ended.command ?? next.command, ...(ended.agent !== undefined ? { agent: ended.agent } : {}) }
+        next = { kind: 'command', command: ended.command ?? next.command, ...(ended.agent !== undefined ? { agent: ended.agent } : {}), ...(next.allowUnscrubbedGitConfig ? { allowUnscrubbedGitConfig: true } : {}) }
       }
     }
   } finally {
@@ -290,7 +293,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
 /** `vajra`: the interactive shell, unchanged, with the same setup refusals (125) as `vajra run`. */
 export async function runProtectedShell(options: SessionRunOptions = {}): Promise<void> {
   try {
-    process.exitCode = await runSession({ kind: 'shell', resume: null }, options)
+    process.exitCode = await runSession({ kind: 'shell', resume: null, ...(options.allowUnscrubbedGitConfig ? { allowUnscrubbedGitConfig: true } : {}) }, options)
   } catch (error) {
     process.stderr.write(`vajra: ${error instanceof Error ? error.message : String(error)}\n`)
     process.exitCode = 125
@@ -304,7 +307,7 @@ export async function runProtectedShell(options: SessionRunOptions = {}): Promis
  */
 export async function runCommand(options: SessionRunOptions & { command: string[]; agent?: string }): Promise<number> {
   try {
-    return await runSession({ kind: 'command', command: options.command, ...(options.agent !== undefined ? { agent: options.agent } : {}) }, options)
+    return await runSession({ kind: 'command', command: options.command, ...(options.agent !== undefined ? { agent: options.agent } : {}), ...(options.allowUnscrubbedGitConfig ? { allowUnscrubbedGitConfig: true } : {}) }, options)
   } catch (error) {
     process.stderr.write(`vajra: ${error instanceof Error ? error.message : String(error)}\n`)
     return 125

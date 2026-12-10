@@ -50,6 +50,7 @@ interface CliSessionOptions {
   preset?: 'balanced' | 'review'
   notice?: boolean
   allowHomeProject?: boolean
+  allowUnscrubbedGitConfig?: boolean
 }
 
 /**
@@ -76,6 +77,7 @@ function sessionOptions(options: CliSessionOptions) {
     ...(options.preset !== undefined ? { preset: options.preset } : {}),
     ...(options.notice === false ? { noNotice: true } : {}),
     ...(options.allowHomeProject ? { allowHomeProject: true } : {}),
+    ...(options.allowUnscrubbedGitConfig ? { allowUnscrubbedGitConfig: true } : {}),
   }
 }
 
@@ -94,6 +96,7 @@ program
   // The run and agent subcommands pass the command's own flags through untouched.
   .enablePositionalOptions()
   .option('--no-browser', 'Do not open the control page in a browser; its address is printed instead')
+  .option('--allow-unscrubbed-git-config', 'Show git config unscrubbed (credentials readable inside)')
 
 addSessionOptions(program)
 
@@ -106,6 +109,7 @@ program.addCommand(
     .argument('<command...>', 'The command and its arguments. Put them after -- so Vajra options stay Vajra\'s')
     .passThroughOptions()
     .option('--no-browser', 'Do not open the control page in a browser; its address is printed instead')
+    .option('--allow-unscrubbed-git-config', 'Show git config files to the shell unscrubbed; credentials in them become readable in the shell')
     .option('--agent <name>', `Which agent's state to grant: ${known}, all, or none (default: the command's own name, or none)`)
     .addHelpText(
       'after',
