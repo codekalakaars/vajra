@@ -109,7 +109,7 @@ The shell cannot write under your home directory, so a package manager that keep
 | Tool | Environment variable |
 |------|----------------------|
 | npm | `npm_config_cache` (npm's logs live under it) |
-| pnpm | `npm_config_store_dir` |
+| pnpm | `pnpm_config_store_dir` |
 | yarn | `YARN_CACHE_FOLDER` |
 | pip | `PIP_CACHE_DIR` |
 | uv | `UV_CACHE_DIR` |
@@ -117,6 +117,8 @@ The shell cannot write under your home directory, so a package manager that keep
 | bun | `BUN_INSTALL_CACHE_DIR` |
 
 `HOME` and `XDG_CACHE_HOME` are left alone, so the agent's own state does not move. The rest of `~/.cache` and `~/.cache/vajra` stay denied; a shell on one project cannot read or write another project's cache.
+
+pnpm 11 and later read `pnpm_config_store_dir`; a pnpm version that does not read that name cannot write its store, so it fails closed rather than reaching the denied home directory.
 
 The first install in a project is cold, and later installs in the same project reuse the directory. To free the space, stop the shell and delete that one directory (`rm -rf ~/.cache/vajra/projects/<name>-<hash>`); `vajra` makes a fresh one next time. A cache is deliberately **not** shared between projects: caches hold packages and compiled objects keyed by name and version, so one project could plant a package that another project then trusts. A tool that ignores its variable fails closed; no other path is granted.
 

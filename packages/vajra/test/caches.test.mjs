@@ -49,6 +49,9 @@ function toolPath(name) {
 }
 
 const npm = toolPath('npm')
+const pnpm = toolPath('pnpm')
+const yarn = toolPath('yarn')
+const bun = toolPath('bun')
 const go = toolPath('go')
 const openssl = toolPath('openssl')
 const python = (() => {
@@ -65,13 +68,13 @@ function tempRoot(t, prefix) {
 }
 
 /** A throwaway home and project with the policy these tools need: src/ writable. */
-function fixture(t) {
+function fixture(t, rights = { write: true }) {
   const root = tempRoot(t, 'vajra-cache-project-')
   const home = join(root, 'home')
   const project = join(root, 'project')
   mkdirSync(home)
   mkdirSync(join(project, 'src'), { recursive: true })
-  writeFileSync(join(project, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'src/': { write: true } } }))
+  writeFileSync(join(project, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'src/': rights } }))
   return { root, home, project }
 }
 
@@ -139,7 +142,7 @@ test('the cache directory and every tool folder are made private (0700)', () => 
 test('the environment names each tool and keeps HOME and XDG_CACHE_HOME alone', () => {
   assert.deepEqual(cacheEnvironment('/cache'), {
     npm_config_cache: '/cache/npm',
-    npm_config_store_dir: '/cache/pnpm-store',
+    pnpm_config_store_dir: '/cache/pnpm-store',
     YARN_CACHE_FOLDER: '/cache/yarn',
     PIP_CACHE_DIR: '/cache/pip',
     UV_CACHE_DIR: '/cache/uv',
@@ -212,6 +215,91 @@ test('npm install writes its logs under the project cache and not under home', {
   const cache = join(projectCacheDir(project, home), 'npm')
   assert.ok(countFiles(cache) > 0, `npm should have written under ${cache}`)
   assert.ok(existsSync(join(cache, '_logs')), 'npm keeps its logs under the cache directory')
+})
+
+test('npm does not warn about an unknown store-dir environment config', { skip: skipView || (npm ? false : 'npm is not installed') }, t => {
+  const { home, project } = fixture(t)
+  const app = join(project, 'src', 'app')
+  mkdirSync(app, { recursive: true })
+  writeFileSync(join(app, 'package.json'), JSON.stringify({ name: 'app', version: '1.0.0', private: true }))
+
+  // `npm_config_store_dir` was the old pnpm variable; npm read it as its own config and warned on every
+  // run. These are the commands that printed the warning, so a regression shows up here.
+  for (const command of ['npm --version', 'npm config get cache', 'cd src/app && npm ls']) {
+    const result = runInView(project, command, bwrap, { home })
+    assert.equal(result.status, 0, `${command}: ${result.stderr}`)
+    assert.doesNotMatch(result.stderr, /Unknown env config/, `${command} must not warn about an unknown environment config`)
+  }
+})
+
+// ---- pnpm ----------------------------------------------------------------------------------------
+
+// pnpm writes a lockfile and replaces files while it links packages, so its folder needs delete as well
+// as write. `src/` covers `src/app/node_modules`; the test does not add a rule for node_modules itself.
+const pnpmPolicy = { write: true, delete: true }
+
+test('pnpm store path points under the project cache', { skip: skipView || (pnpm ? false : 'pnpm is not installed') }, t => {
+  const { home, project } = fixture(t)
+  const result = runInView(project, 'pnpm store path', bwrap, { home })
+  assert.equal(result.status, 0, result.stderr || result.stdout)
+  const store = join(projectCacheDir(project, home), 'pnpm-store')
+  const printed = result.stdout.trim()
+  assert.ok(printed === store || printed.startsWith(`${store}/`), `${printed} should be under ${store}`)
+})
+
+test('an offline pnpm install writes its store under the project cache and not under home', { skip: skipView || (pnpm ? false : 'pnpm is not installed') }, t => {
+  const { home, project } = fixture(t, pnpmPolicy)
+  const app = join(project, 'src', 'app')
+  mkdirSync(join(app, 'localpkg'), { recursive: true })
+  writeFileSync(join(app, 'package.json'), JSON.stringify({ name: 'app', version: '1.0.0', private: true, dependencies: { localpkg: 'file:./localpkg' } }))
+  writeFileSync(join(app, 'localpkg', 'package.json'), JSON.stringify({ name: 'localpkg', version: '1.0.0', main: 'index.js' }))
+  writeFileSync(join(app, 'localpkg', 'index.js'), 'module.exports = 1\n')
+
+  const result = runInView(project, 'cd src/app && pnpm install --offline --ignore-scripts', bwrap, { home })
+  assert.equal(result.status, 0, result.stderr || result.stdout)
+  assert.ok(existsSync(join(app, 'node_modules', 'localpkg', 'package.json')))
+
+  assert.equal(existsSync(join(home, '.local', 'share', 'pnpm')), false, 'pnpm must not write its default store into home')
+  const store = join(projectCacheDir(project, home), 'pnpm-store')
+  assert.ok(countFiles(store) > 0, `pnpm should have written its store under ${store}`)
+})
+
+// ---- yarn ----------------------------------------------------------------------------------------
+
+test('an offline yarn install writes YARN_CACHE_FOLDER under the project cache and not under home', { skip: skipView || (yarn ? false : 'yarn is not installed') }, t => {
+  const { home, project } = fixture(t)
+  const app = join(project, 'src', 'app')
+  mkdirSync(join(app, 'localpkg'), { recursive: true })
+  writeFileSync(join(app, 'package.json'), JSON.stringify({ name: 'app', version: '1.0.0', private: true, dependencies: { localpkg: 'file:./localpkg' } }))
+  writeFileSync(join(app, 'localpkg', 'package.json'), JSON.stringify({ name: 'localpkg', version: '1.0.0', main: 'index.js' }))
+  writeFileSync(join(app, 'localpkg', 'index.js'), 'module.exports = 1\n')
+
+  const result = runInView(project, 'cd src/app && yarn install --offline --non-interactive', bwrap, { home })
+  assert.equal(result.status, 0, result.stderr || result.stdout)
+  assert.ok(existsSync(join(app, 'node_modules', 'localpkg')))
+
+  assert.equal(existsSync(join(home, '.cache', 'yarn')), false, 'yarn must not write its default cache into home')
+  const cache = join(projectCacheDir(project, home), 'yarn')
+  assert.ok(countFiles(cache) > 0, `yarn should have written its cache under ${cache}`)
+})
+
+// ---- bun -----------------------------------------------------------------------------------------
+
+/**
+ * Bun's install is not exercised here: it stages files in its cache and renames them into the project,
+ * and the cache is a separate bind mount, so that rename fails with EXDEV even though the variable is
+ * honoured. `bun pm cache` is the cache bun reports, so it proves the variable without that limitation.
+ */
+test('bun pm cache names the project cache', { skip: skipView || (bun ? false : 'bun is not installed') }, t => {
+  const { home, project } = fixture(t)
+  const app = join(project, 'src', 'app')
+  mkdirSync(app, { recursive: true })
+  writeFileSync(join(app, 'package.json'), JSON.stringify({ name: 'app', version: '1.0.0', private: true }))
+
+  const result = runInView(project, 'cd src/app && bun pm cache', bwrap, { home })
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(result.stdout.trim(), join(projectCacheDir(project, home), 'bun'))
+  assert.equal(existsSync(join(home, '.bun')), false, 'bun must not report its cache under home')
 })
 
 // ---- pip -----------------------------------------------------------------------------------------

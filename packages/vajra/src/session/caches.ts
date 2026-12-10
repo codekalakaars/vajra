@@ -23,7 +23,11 @@ const MAX_NAME = 100
 /** One entry per tool: the environment variable it reads, and the folder under the project's cache. */
 const CACHE_VARIABLES: ReadonlyArray<readonly [string, string]> = [
   ['npm_config_cache', 'npm'],
-  ['npm_config_store_dir', 'pnpm-store'],
+  // pnpm 11 and later read `pnpm_config_*` and ignore `npm_config_*`, so the old name left pnpm writing its
+  // store under home, which the shell cannot write. A pnpm version that does not read `pnpm_config_store_dir`
+  // ignores this name and cannot write its store either, so it fails closed instead of reaching home. npm also
+  // warned `Unknown env config "store-dir"` on every run while the old name was set.
+  ['pnpm_config_store_dir', 'pnpm-store'],
   ['YARN_CACHE_FOLDER', 'yarn'],
   ['PIP_CACHE_DIR', 'pip'],
   ['UV_CACHE_DIR', 'uv'],
