@@ -18,8 +18,14 @@ export function renderPage(nonce: string): string {
   #banner[hidden] { display: none; }
   button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid var(--accent); background: var(--accent); color: #fff; cursor: pointer; }
   button:disabled { opacity: .5; cursor: default; }
-  #git-control { margin: 14px 0; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
+  #git-control, #network-control { margin: 14px 0; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
   #git-mode { font: inherit; margin-left: 8px; }
+  #network-mode { margin: 6px 0; }
+  #network-applied, #network-pending { margin: 6px 0 10px; }
+  #network-control button { margin-top: 6px; }
+  #network-add-host { font: inherit; margin-top: 8px; padding: 5px 8px; width: 260px; }
+  .denial { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 3px 0; }
+  .denial .name { font-family: ui-monospace, monospace; }
   main { padding: 6px 20px 40px; }
   .head, .row { display: grid; grid-template-columns: 1fr 64px 64px 64px 64px 110px; align-items: center; gap: 6px; padding: 3px 0; }
   .head { color: var(--muted); font-size: 12px; border-bottom: 1px solid var(--line); padding-bottom: 6px; }
@@ -40,6 +46,16 @@ export function renderPage(nonce: string): string {
     <select id="git-mode"><option value="read-only">Read only</option><option value="commit">Allow commits</option></select>
     <div class="tag">Commit mode keeps Git configuration, hooks and external-worktree metadata read-only. Configuration-changing Git commands must be run outside the shell.</div>
   </section>
+  <section id="network-control"><strong>Network</strong>
+    <div id="network-mode">Loading...</div>
+    <div class="tag">Changing this list does not affect the running shell. It takes effect after "Apply and restart shell".</div>
+    <div id="network-applied"></div>
+    <div id="network-pending"></div>
+    <button id="network-mode-toggle" type="button"></button>
+    <div id="network-denials"></div>
+    <div><input id="network-add-host" type="text" placeholder="host.example:443" spellcheck="false" autocomplete="off"> <button id="network-add" type="button">Add host</button></div>
+    <div class="tag">The add box takes one exact lowercase host:443 entry. A denied host from the list has its own Allow button.</div>
+  </section>
   <div class="head"><span>Path</span><span>Read</span><span>Write</span><span>Delete</span><span>Create</span><span>Source</span></div>
   <div id="tree"></div>
 </main>
@@ -52,6 +68,15 @@ export function renderPage(nonce: string): string {
   var message = document.getElementById('message');
   var apply = document.getElementById('apply');
   var gitMode = document.getElementById('git-mode');
+  var networkMode = document.getElementById('network-mode');
+  var networkApplied = document.getElementById('network-applied');
+  var networkPending = document.getElementById('network-pending');
+  var networkDenials = document.getElementById('network-denials');
+  var networkToggle = document.getElementById('network-mode-toggle');
+  var networkAdd = document.getElementById('network-add');
+  var networkAddHost = document.getElementById('network-add-host');
+  var networkConfirm = { open: '', restricted: '' };
+  var diskMode = 'open';
 
   function api(path, body) {
     return fetch(path, {
@@ -63,6 +88,68 @@ export function renderPage(nonce: string): string {
     });
   }
   function show(text, isError) { banner.hidden = false; banner.className = isError ? 'error' : ''; message.textContent = text; apply.hidden = true; }
+
+  // Every value here (a host from a CONNECT request, a policy entry) is written with textContent.
+  function line(into, text) {
+    var node = document.createElement('div'); node.className = 'tag'; node.textContent = text; into.appendChild(node); return node;
+  }
+
+  function renderNetworkList(into, title, network) {
+    into.replaceChildren();
+    line(into, title);
+    if (!network) { line(into, 'No shell is running yet.'); return; }
+    line(into, 'Mode: ' + network.mode);
+    if (network.mode !== 'restricted') return;
+    line(into, 'Presets: ' + (network.presets && network.presets.length ? network.presets.join(', ') : 'none'));
+    line(into, 'Explicit entries: ' + (network.allow && network.allow.length ? network.allow.join(', ') : 'none'));
+    line(into, 'Effective list: ' + (network.effective && network.effective.length ? network.effective.join(', ') : 'no hosts'));
+  }
+
+  function renderDenials(denials) {
+    networkDenials.replaceChildren();
+    line(networkDenials, 'Recent denials from the running shell');
+    if (!denials.length) { line(networkDenials, 'None.'); return; }
+    denials.forEach(function (denial) {
+      var row = document.createElement('div'); row.className = 'denial';
+      var target = document.createElement('span'); target.className = 'name'; target.textContent = denial.target; row.appendChild(target);
+      var reason = document.createElement('span'); reason.className = 'tag'; reason.textContent = denial.reason; row.appendChild(reason);
+      var count = document.createElement('span'); count.className = 'tag'; count.textContent = denial.count + ' times'; row.appendChild(count);
+      var seen = document.createElement('span'); seen.className = 'tag'; seen.textContent = denial.lastSeen ? new Date(denial.lastSeen).toLocaleTimeString() : 'unknown time'; row.appendChild(seen);
+      if (denial.offerable) {
+        var allow = document.createElement('button'); allow.type = 'button'; allow.textContent = 'Allow ' + denial.target;
+        allow.onclick = function () {
+          allow.disabled = true;
+          api('/api/network/allow-denied', { host: denial.target }).then(pollNetwork, function (error) { show(error.message, true); }).then(function () { allow.disabled = false; });
+        };
+        row.appendChild(allow);
+      } else {
+        var why = document.createElement('span'); why.className = 'tag';
+        why.textContent = 'not a valid host:443 denial, so it cannot be allowed here';
+        row.appendChild(why);
+      }
+      networkDenials.appendChild(row);
+    });
+  }
+
+  function renderNetwork(data) {
+    if (data.confirm) networkConfirm = data.confirm;
+    var applied = data.applied, pending = data.pending;
+    var modeText = applied ? 'Applied: ' + applied.mode : 'No shell is running yet';
+    if (pending && (!applied || pending.mode !== applied.mode)) modeText += ' \\u00b7 on disk: ' + pending.mode;
+    networkMode.textContent = modeText;
+    renderNetworkList(networkApplied, 'Applied to the running shell', applied);
+    renderNetworkList(networkPending, 'On disk (takes effect after Apply and restart shell)', pending);
+    if (data.problem) line(networkPending, 'The rules cannot be used: ' + data.problem);
+    renderDenials(data.denials || []);
+    diskMode = pending ? pending.mode : applied ? applied.mode : 'open';
+    networkToggle.textContent = diskMode === 'restricted' ? 'Switch to open networking' : 'Switch to restricted networking';
+    networkAdd.disabled = diskMode !== 'restricted';
+    networkAddHost.disabled = diskMode !== 'restricted';
+  }
+
+  function pollNetwork() {
+    return api('/api/network').then(renderNetwork, function (error) { show(error.message, true); });
+  }
 
   function checkbox(entry, right) {
     var cell = document.createElement('span'); cell.className = 'cell';
@@ -143,12 +230,31 @@ export function renderPage(nonce: string): string {
     api('/api/git', { git: gitMode.value }).then(poll, function (error) { show(error.message, true); }).then(function () { gitMode.disabled = false; });
   };
 
-  apply.onclick = function () {
-    apply.disabled = true; message.textContent = 'Restarting the shell...';
-    api('/api/apply', {}).then(function () { setTimeout(poll, 1500); }, function (error) { show(error.message, true); });
+  networkToggle.onclick = function () {
+    var next = diskMode === 'restricted' ? 'open' : 'restricted';
+    var text = networkConfirm[next];
+    // The server compares the same text, so the consequence has to be on screen and approved.
+    if (!text || !window.confirm(text)) return;
+    networkToggle.disabled = true;
+    api('/api/network/mode', { mode: next, confirm: text }).then(pollNetwork, function (error) { show(error.message, true); }).then(function () { networkToggle.disabled = false; });
   };
 
-  refresh(); poll(); setInterval(poll, 2000);
+  networkAdd.onclick = function () {
+    var host = networkAddHost.value.trim();
+    if (!host) return;
+    networkAdd.disabled = true;
+    api('/api/network/allow', { host: host }).then(function () {
+      networkAddHost.value = '';
+      return pollNetwork();
+    }, function (error) { show(error.message, true); }).then(function () { networkAdd.disabled = false; });
+  };
+
+  apply.onclick = function () {
+    apply.disabled = true; message.textContent = 'Restarting the shell...';
+    api('/api/apply', {}).then(function () { setTimeout(function () { poll(); pollNetwork(); }, 1500); }, function (error) { show(error.message, true); });
+  };
+
+  refresh(); poll(); pollNetwork(); setInterval(function () { poll(); pollNetwork(); }, 2000);
 })();
 </script></body></html>`
 }
