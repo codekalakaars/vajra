@@ -66,7 +66,9 @@ vajra run -- make test      # one command, confined
 
 A run starts quietly: one status line on stderr naming the project, the policy in use, what is writable and hidden, the env mode and the network mode, plus warnings that matter and the control-page address on its own line. No browser is opened for you — add `--open` for that (`--no-browser` is still accepted and is the default now) — and `--verbose` prints the detailed startup lines instead.
 
-The full command reference, including `vajra run`, exit codes and restart behaviour, is in [docs/cli.md](docs/cli.md). Shell completion for bash, zsh and fish: `vajra completion bash` (see [Shell completion](docs/cli.md#shell-completion)).
+`vajra why <path>` or `vajra why <host>:<port>` says, without starting anything, what a confined agent may do with that path or host and which rule decided it (`--agent claude` for one agent's view; exit 0 allowed, 1 refused). It is the quickest answer to "why was that refused?".
+
+The full command reference, including `vajra run`, exit codes and restart behaviour, is in [docs/cli.md](docs/cli.md), and as a man page: `man packages/vajra/man/vajra.1` from a checkout, or `vajra manpage | man -l -`. Shell completion for bash, zsh and fish: `vajra completion bash` (see [Shell completion](docs/cli.md#shell-completion)).
 
 `vajra run` infers an agent only from a known agent's basename (`claude`, `opencode`, `codex`, `agy`); a shell or any other command gets no agent state. `vajra run --agent all -- ...` grants every agent's existing state to a directly started command, prints the cross-agent warning, and creates nothing.
 
@@ -95,7 +97,7 @@ For long unattended runs, `--max-processes 500` and `--max-disk 5G` stop a sessi
 
 ### See what an agent did, then tune your settings
 
-Every session is recorded (privately; the agent cannot see it). `vajra activity` lists sessions, and `vajra activity show last` summarises one: the project files it changed, the hosts it reached, and the settings to consider. Hosts are recorded when the network is restricted, or when you run once with `--learn-network` to find out what an agent needs. See [docs/activity.md](docs/activity.md).
+Every session is recorded (privately; the agent cannot see it). `vajra activity` lists sessions, and `vajra activity show last` summarises one: the project files it changed, the hosts it reached, and the settings to consider. Hosts are recorded when the network is restricted, or when you run once with `--learn-network` to find out what an agent needs. The record stays bounded (200 sessions, 30 days, 500 MiB by default); `vajra activity prune --dry-run` shows what would go. See [docs/activity.md](docs/activity.md).
 
 ### Confining the agents T3 Code starts
 
