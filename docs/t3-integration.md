@@ -821,7 +821,7 @@ A confined agent must not keep running after the thread that started it is stopp
 | OpenCode broker: SIGKILL | Before, every child `vajra run` (and its `opencode serve`, still on its published port) survived. Each child now runs with `--stop-with-parent`. |
 | OpenCode broker: idle child, child killed by hand | An idle child is reaped after `--idle-timeout`, taking its processes and port with it; a child killed by hand is noticed and a new one starts on the next request. Its directories are removed in both cases. |
 
-What cannot be fixed in Vajra: a `vajra run` killed with SIGKILL cannot write the end of its activity record, so it stays `interrupted` (honest: it is not running, and the end was not recorded). The opt-in end-to-end test also interrupts a real Claude thread through T3's CLI and asserts that no `bwrap` or `vajra run` for its worktree remains.
+What cannot be fixed in Vajra: a `vajra run` killed with SIGKILL cannot write the end of its activity record, so it stays `interrupted` (honest: it is not running, and the end was not recorded). The opt-in end-to-end test checks the same endings with a real T3 server and a real Claude thread (step 4 of the "End-to-end check").
 
 ## End-to-end check
 
@@ -847,6 +847,24 @@ What it does, with T3's own CLI (`t3 project add`, `t3 thread start --worktree â
 1. `vajra wrappers install --agent claude --dir <scratch>` with a launcher that runs this checkout's build; T3's settings file in the throwaway base directory points the Claude provider instance at that wrapper and the OpenCode instance at `vajra opencode-broker --allow-loopback <T3's port>`.
 2. A Claude thread in a new worktree of a scratch repository, prompt `go` (the steps are in the repository's committed `CLAUDE.md`, so the model call is one word). Asserted: a `bwrap` process for the worktree under a `vajra run --headless --no-notice --allow-parent-loopback --agent claude` of this build, wrapping the real `claude`; `pwd` printed the thread worktree; the edit landed in `src/app.txt`; `cat` of a file beside the project and of a file in the throwaway HOME answered `No such file or directory`, as did `ls` of T3's own base directory; neither sentinel's content appears anywhere in T3's logs; and the `t3-code` MCP tool `t3_project_list` returned the project, which only works through `--allow-parent-loopback`.
 3. An OpenCode thread through the broker. Asserted from the broker's own account and the process list: a child for that worktree, `vajra run --publish <port> --allow-loopback <T3's port> --agent opencode --project <worktree>` in its own network namespace, status line `network: restricted to models.opencode.ai:443, opencode.ai:443`, its published port connecting on the host. Then, with the same `/api/session` and `/api/shell` calls T3's OpenCode driver makes: the child's shell is in the worktree, edits `src/`, cannot read either sentinel, reaches T3's port (200) and not a decoy loopback port, and is refused `api.anthropic.com`. The OpenCode model call is allowed to fail: without a credential OpenCode answers "Free usage limit reached", which is the model, not the sandbox.
+
+4. How a confined Claude session ends, with each case's thread running `sleep 24N` in its shell (the committed `CLAUDE.md` maps the one-word prompts `slow1` to `slow3` to it). The test follows every process that starts below the T3 server through `/proc`, by pid and start time, so a session process that is handed to init is still counted, and T3's own helpers are left out. Each case asserts that no `vajra run`, `bwrap`, `shell-inner.js`, `claude`, reaper or `sleep` of that session is left.
+   - **Interrupt, then stop.** T3 0.1.15's `t3 thread` has `list`, `start`, `send` and `show`, but no interrupt or stop. The test calls T3's own MCP tool `t3_thread_interrupt` over `/mcp` (with `stop: true` for a stop), using a bearer session for the `mcp-client` subject from `t3 auth session issue --subject mcp-client --scope orchestration:read --scope orchestration:operate`. Such a session is capped at `approval-required`, and T3 refuses it on a full-access thread (`runtime_mode_escalation_denied`). So this thread is launched through the same session with `t3_thread_launch` in that mode. The repository's committed `.claude/settings.json` allows exactly `sleep 241`, so the thread runs it without a permission prompt.
+   - **Delete.** `t3 project remove --force` deletes the project and its threads. Its target is the first thread, whose turn is over but whose agent T3 keeps for the next message.
+   - **`t3 serve` ended with SIGTERM or SIGKILL**, each on a server of its own whose `TMPDIR` and `XDG_RUNTIME_DIR` are private to the case. This way, any `vajra-net-*`, `vajra-home-*`, `vajra-shims-*`, `vajra-gitconfig-*` or `view-tmp-*` left behind is found, and nothing of anyone else's is mistaken for it. The `vajra run` must carry `--allow-parent-loopback`, which implies `--stop-with-parent`.
+
+   A token minted this way opens only the throwaway server, and the test never prints it.
+
+Measured on this machine (T3 0.1.15 from the release tarball, checked against `SHA256SUMS`; Claude 2.1.341; haiku; 4 model calls):
+
+| How the thread's session ends | Result |
+|-------------------------------|--------|
+| `t3_thread_interrupt` while the agent runs `sleep 241` | T3 ends the whole Claude session, not only the turn. Everything was gone 553 ms after the call, and the following `stop: true` found `no_active_run`. |
+| Thread deleted (`t3 project remove --force`) while its idle agent waits | Everything was gone within 1.5 s. |
+| `t3 serve` gets SIGTERM | The server exits with 130, and the session is gone 26 ms later. No private directory is left. |
+| `t3 serve` gets SIGKILL | The session is gone 154 ms after the server died, and the reaper has already removed every private directory. |
+
+Nothing in Vajra had to change for these. The only failure came from the test's first way of interrupting (a full-access thread), which T3 refused as described above.
 
 Measured on this machine (T3 0.1.15, Claude 2.1.341, OpenCode 2.5.1, haiku), the Claude thread's own tool results as T3 logged them:
 
