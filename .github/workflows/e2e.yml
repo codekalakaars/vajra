@@ -1,0 +1,200 @@
+name: Nightly e2e
+
+# The opt-in end-to-end tests that the `check` job in ci.yml skips:
+# real package installs through the restricted network, enabled by
+# VAJRA_E2E_NETWORK=1 (packages/vajra/test/stack-workflows.test.mjs and
+# packages/vajra/test/registry-presets.e2e.test.mjs). They need public
+# registries and take minutes, so they run nightly and on manual
+# dispatch instead of on every push. They need no secrets.
+#
+# The other opt-in gate stays out, deliberately: VAJRA_E2E_T3=1
+# (packages/vajra/test/t3-e2e.test.mjs) starts a real T3 Code server and
+# makes real model calls through a signed-in Claude and OpenCode. A
+# hosted runner has no T3 install, no signed-in agent and no licence
+# for model calls, and this workflow must not gain secrets to fake one.
+#
+# The setup below mirrors ci.yml (Rust, pnpm, Node, bubblewrap and the
+# AppArmor user-namespace profile, then `pnpm build:all`) rather than
+# sharing a composite action: ci.yml's jobs interleave steps between
+# that setup (Clippy and the Rust tests in `check`, the best-effort
+# registry tools in `registry-presets`), so factoring it would reorder
+# ci.yml's steps for no benefit tonight.
+
+on:
+  schedule:
+    # Nightly, 03:23 UTC. Off the hour so it does not queue behind
+    # everyone else's top-of-hour cron jobs.
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  e2e:
+    name: Opt-in e2e (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-22.04]
+
+    steps:
+      - uses: actions/checkout@v5
+
+      # Recorded first so a failed run still says what kernel it had. Vajra needs Landlock ABI 3 (Linux 6.2).
+      - name: Show the machine
+        shell: bash
+        run: |
+          echo "kernel: $(uname -r) ($(uname -m))"
+          echo "os: $(. /etc/os-release && echo "$PRETTY_NAME")"
+          echo "active security modules: $(cat /sys/kernel/security/lsm 2>/dev/null || echo unknown)"
+          echo "apparmor_restrict_unprivileged_userns: $(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo 'not set')"
+
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal --component clippy
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Cache cargo
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            packages/native/target
+          key: cargo-${{ matrix.os }}-${{ hashFiles('packages/native/Cargo.lock') }}
+
+      # The same bubblewrap + AppArmor user-namespace setup as ci.yml:
+      # without it the view cannot be built and every case would skip
+      # without exercising the sandbox or the proxy.
+      - name: Install bubblewrap
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+
+      - name: Allow bubblewrap to make user namespaces
+        shell: bash
+        run: |
+          if [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null)" = "1" ]; then
+            sudo tee /etc/apparmor.d/vajra-bwrap >/dev/null <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          /usr/bin/bwrap flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+            sudo apparmor_parser -r /etc/apparmor.d/vajra-bwrap
+          fi
+
+      # Tools the hosted image does not put on PATH at a new-enough
+      # version, pinned as in ci.yml's `registry-presets` job. Each
+      # download is best-effort: a failure leaves that case to skip
+      # with "<tool> is not installed", rather than failing the job.
+      - name: Install registry tools (best effort)
+        continue-on-error: true
+        shell: bash
+        run: |
+          tools="$RUNNER_TEMP/registry-tools"
+          mkdir -p "$tools/bin"
+          ( curl -fsSL https://archive.apache.org/dist/maven/maven-3/3.9.16/binaries/apache-maven-3.9.16-bin.tar.gz | tar xz -C "$tools" \
+            && echo "$tools/apache-maven-3.9.16/bin" >> "$GITHUB_PATH" ) || echo "::warning::Maven download failed; the maven case will skip"
+          ( curl -fsSL https://services.gradle.org/distributions/gradle-8.10.2-bin.zip -o "$tools/gradle.zip" \
+            && unzip -q -o "$tools/gradle.zip" -d "$tools" \
+            && echo "$tools/gradle-8.10.2/bin" >> "$GITHUB_PATH" ) || echo "::warning::Gradle download failed; the gradle case will skip"
+          ( curl -fsSL https://dl.deno.land/release/v2.9.9/deno-x86_64-unknown-linux-gnu.zip -o "$tools/deno.zip" \
+            && unzip -q -o "$tools/deno.zip" -d "$tools/bin" && chmod +x "$tools/bin/deno" \
+            && echo "$tools/bin" >> "$GITHUB_PATH" ) || echo "::warning::Deno download failed; the jsr case will skip"
+          ( curl -fsSL https://getcomposer.org/download/latest-stable/composer.phar -o "$tools/composer.phar" \
+            && echo "COMPOSER_PHAR=$tools/composer.phar" >> "$GITHUB_ENV" ) || echo "::warning::Composer phar download failed; the packagist case will skip"
+          for tool in node npm python3 go cargo java dotnet ruby bundle php composer; do
+            printf '%-10s %s\n' "$tool" "$(command -v "$tool" || echo missing)"
+          done
+          echo "mvn: $(command -v mvn || echo missing)"; echo "gradle: $(command -v gradle || echo missing)"; echo "deno: $(command -v deno || echo missing)"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build native addon
+        run: pnpm run build
+
+      # build:all must precede the tests: every test in this repo imports
+      # dist/ rather than src/, so a stale dist/ is a false green.
+      - name: Build TypeScript packages
+        run: pnpm build:all
+
+      # The gate that makes the rest meaningful, as in ci.yml: if Vajra
+      # cannot confine on this runner this fails here instead of the
+      # e2e cases passing by skipping.
+      - name: Vajra can confine on this runner
+        shell: bash
+        run: node packages/vajra/dist/cli/index.js doctor
+
+      # The opt-in tests, with the one gate that is safe without
+      # secrets turned on. VAJRA_E2E_T3 is deliberately not set (see
+      # the header). A case whose tool is not on the runner skips with
+      # "<tool> is not installed" and says so in the summary below.
+      - name: Opt-in e2e tests (real network, no secrets)
+        shell: bash
+        env:
+          VAJRA_E2E_NETWORK: "1"
+          VAJRA_E2E_RESULTS: ${{ runner.temp }}/registry-presets.jsonl
+        run: |
+          set -o pipefail
+          rm -f "$RUNNER_TEMP/registry-presets.jsonl"
+          node --test --test-reporter=spec "packages/vajra/test/stack-workflows.test.mjs" "packages/vajra/test/registry-presets.e2e.test.mjs" 2>&1 | tee "$RUNNER_TEMP/e2e-tests.log"
+
+      # The per-preset table, read back from the JSON-lines sidecar the
+      # registry harness wrote, never by parsing the spec reporter.
+      - name: Per-ecosystem summary
+        if: always()
+        shell: bash
+        run: |
+          node - <<'NODE' >> "$GITHUB_STEP_SUMMARY"
+          const fs = require('node:fs')
+          const path = require('node:path')
+          const file = path.join(process.env.RUNNER_TEMP ?? '/tmp', 'registry-presets.jsonl')
+          const lines = ['',
+            '### Registry presets (real network, nightly e2e)',
+            '',
+            'One tiny pinned install per preset through `vajra run` with only that preset allowed, plus a refused CONNECT to example.com. A fail names the exact denied host when the preset is missing one.']
+          let rows = []
+          try {
+            rows = fs.readFileSync(file, 'utf-8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
+          } catch { rows = [] }
+          if (rows.length === 0) {
+            lines.push('', 'No results recorded: the harness did not run (see the test log artifact).')
+          } else {
+            rows.sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+            const counts = { pass: 0, fail: 0, skip: 0 }
+            lines.push('', '| Preset | Tool | Hosts allowed | Result | Detail |', '|---|---|---|---|---|')
+            for (const row of rows) {
+              counts[row.status] = (counts[row.status] ?? 0) + 1
+              const cell = value => String(value ?? '').replaceAll('|', '\\|').replaceAll('\n', ' ').slice(0, 300)
+              lines.push(`| ${cell(row.preset)} | ${cell(row.tool)} | ${cell((row.hosts ?? []).join(', '))} | ${cell(row.status)} | ${cell(row.detail)} |`)
+            }
+            lines.push('', `Totals: ${counts.pass ?? 0} pass, ${counts.fail ?? 0} fail, ${counts.skip ?? 0} skip.`)
+          }
+          console.log(lines.join('\n'))
+          NODE
+
+      - name: Upload test output
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-tests-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/e2e-tests.log
+            ${{ runner.temp }}/registry-presets.jsonl
+          if-no-files-found: ignore
+          retention-days: 14
