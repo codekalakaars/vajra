@@ -7,6 +7,7 @@ import { activityRoot, findSession, listSessions, pruneActivity, readEvents, typ
 import { formatSize, parseAgeDays, parseKeepCount, parseRetentionSize, type RetentionPolicy } from '../activity/retention.js'
 import { diffSnapshots, loadBaseline, snapshotTree } from '../activity/changes.js'
 import { summarize, suggest, type Summary } from '../activity/summary.js'
+import { sessionExport, writeSessionExport, type ExportFormat } from '../activity/export.js'
 import type { ActivityEvent } from '../activity/events.js'
 
 /**
@@ -15,7 +16,7 @@ import type { ActivityEvent } from '../activity/events.js'
  * it prints no environment values.
  */
 
-const USAGE = 'Usage: vajra activity [list | show [id|last] | suggest [id|last] | tail [id|last] | prune [--keep <n>] [--older-than <days>d] [--max-size <size>] [--dry-run]]'
+const USAGE = 'Usage: vajra activity [list | show [id|last] | suggest [id|last] | tail [id|last] | export <id|last> [--format md|json] [--output <file>] [--force] | prune [--keep <n>] [--older-than <days>d] [--max-size <size>] [--dry-run]]'
 
 /** Every human-readable line passes through here: recorded text is untrusted (see sanitize.ts). */
 function out(line = ''): void {
@@ -282,6 +283,30 @@ export function activityCommand(): Command {
         for (const item of suggestions) {
           out(`- ${item.why}`)
           if (item.command !== null) for (const line of item.command.split('\n')) out(`    ${line}`)
+        }
+      } catch (error) { fail(error instanceof Error ? error.message : String(error)) }
+    })))
+  command.addCommand(strict(new Command('export')
+    .description('Write a shareable report of one session, as Markdown (default) or JSON, to stdout or to a private file')
+    .argument('<session>', 'a session id, a unique prefix of one, or "last"')
+    .addOption(new Option('--format <format>', 'Output format: md (a readable Markdown report) or json (one stable object)').choices(['md', 'json']).default('md'))
+    .option('--output <file>', 'Write to this file (mode 0600) instead of stdout')
+    .option('--force', 'With --output, replace the file if it already exists')
+    .action((selector: string, options: { format: ExportFormat; output?: string; force?: boolean }, command: Command) => {
+      // A bad flag combination is a usage error (125), like every other
+      // setup refusal: throwing InvalidArgumentError lets the top-level
+      // handler print it that way, where fail() below would exit 1.
+      // Commander leaves a second positional untouched here, so it is
+      // refused explicitly rather than silently exporting the first session.
+      if (command.args.length > 1) throw new InvalidArgumentError(`too many arguments: ${command.args.slice(1).join(' ')}`)
+      if (options.force === true && options.output === undefined) throw new InvalidArgumentError('--force needs --output <file>: there is nothing to overwrite on stdout')
+      if (options.output === '') throw new InvalidArgumentError('give --output <file> a file to write')
+      try {
+        const content = sessionExport(selector, options.format)
+        if (options.output === undefined) process.stdout.write(content)
+        else {
+          writeSessionExport(content, options.output, options.force ?? false)
+          out(`Wrote ${options.output}`)
         }
       } catch (error) { fail(error instanceof Error ? error.message : String(error)) }
     })))
