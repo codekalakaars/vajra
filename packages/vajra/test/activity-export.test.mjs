@@ -56,12 +56,13 @@ function fixture(t) {
   delete env.XAUTHORITY
   const vajra = args => spawnSync(process.execPath, [cli, ...args], { cwd: root, env, encoding: 'utf-8', timeout: 60_000 })
 
-  function fakeSession({ startedAt = START, endedAt = END, exitCode = 3, pid = DEAD, agent = 'claude', policy = '.vajra.json', network = 'restricted', sources = { net: true, exec: true, files: true, changes: true }, events = [], project: projectPath = project } = {}) {
+  function fakeSession({ startedAt = START, endedAt = END, exitCode = 3, pid = DEAD, agent = 'claude', policy = '.vajra.json', network = 'restricted', sources = { net: true, exec: true, files: true, changes: true }, events = [], project: projectPath = project, command } = {}) {
     const id = sessionId(startedAt)
     const dir = join(activity, id)
     mkdirSync(dir, { recursive: true })
     const meta = {
       version: 1, id, pid, startedAt, project, agent, policy, network, sources,
+      ...(command !== undefined ? { command } : {}),
       ...(endedAt !== null ? { endedAt } : {}),
       ...(exitCode !== null && endedAt !== null ? { exitCode } : {}),
     }
@@ -426,4 +427,22 @@ test('usage errors exit 125: missing or extra session, bad format, unknown optio
   assert.match(badFormat.stderr, /json/)
   const forceAlone = fx.vajra(['activity', 'export', 'last', '--force'])
   assert.match(forceAlone.stderr, /--force needs --output/)
+})
+
+test('the launch command, when the record has it, is in the header, redacted and escaped', t => {
+  const fx = fixture(t)
+  const { id } = fx.fakeSession({ command: ['claude', '--api-key=sk-ant-supersecret', 'a|b`c'] })
+  const md = fx.vajra(['activity', 'export', id])
+  assert.equal(md.status, 0, md.stderr)
+  const row = md.stdout.split('\n').find(line => line.startsWith('| Command |'))
+  assert.ok(row, md.stdout)
+  assert.doesNotMatch(row, /supersecret/)
+  assert.match(row, /claude/)
+  assert.doesNotMatch(row, /a\|b/, 'a pipe in the command must not split the table cell')
+  const json = JSON.parse(fx.vajra(['activity', 'export', id, '--format', 'json']).stdout)
+  assert.equal(json.session.command[0], 'claude')
+  assert.doesNotMatch(JSON.stringify(json.session.command), /supersecret/)
+  // A plain shell records null; an older record has no field and says so.
+  const shell = fx.fakeSession({ startedAt: START + 60_000, endedAt: END + 60_000, command: null })
+  assert.match(fx.vajra(['activity', 'export', shell.id]).stdout, /\| Command \| a shell \(vajra with no command\) \|/)
 })

@@ -29,7 +29,7 @@ vajra activity export 20260115-100000-ab12 --output report.md # private file, mo
 
 The Markdown report (the default) has a header table — agent, the command (see below), project, start, end and duration, exit code, the policy source (`.vajra.json`, a file, or `balanced`/`review`, a preset), the network mode, and which sources were recording — then files changed as a table, hosts reached and hosts refused (each with its per-host counts, plus any hosts that failed to answer), commands run and file operations attempted only when the session was recorded with `--trace`, and notes (limits reached, a planted policy moved aside, and the like) when the log has them. With no `--trace`, those two sections are absent rather than empty, so "not looked" is never confused with "did nothing"; the header's Recorded row says which sources were on.
 
-The record stores no launch command — its metadata holds the agent, project, policy, network, times and exit code — so the header says "not recorded" for the command instead of guessing one from the trace. (For a `--trace` session, the commands section shows what actually ran.)
+The header's command is the launch command the record kept, redacted again on the way out: "a shell" for a plain `vajra` shell, and "not recorded" for a session recorded before commands were kept, rather than a guess from the trace. (For a `--trace` session, the commands section shows what actually ran.)
 
 Treat an export as leaving the record's protection: it is 0600 when written to a file, but a copy you attach or send is no longer private to you. Two safeguards are built in for that journey:
 

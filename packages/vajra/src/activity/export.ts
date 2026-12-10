@@ -153,8 +153,8 @@ function commandBlock(lines: readonly string[]): string[] {
 interface ExportSession {
   id: string
   agent: string | null
-  /** The record stores no launch command (version 1 meta has no such field), so this is honestly null rather than guessed. */
-  command: null
+  /** The launch command, redacted again here; null for a plain shell or a record made before commands were kept. */
+  command: string[] | null
   project: string
   startedAt: string | null
   endedAt: string | null
@@ -179,7 +179,7 @@ export function exportObject(loaded: LoadedExport, now = Date.now()): Record<str
     session: {
       id: meta.id,
       agent: meta.agent,
-      command: null,
+      command: Array.isArray(meta.command) ? redactArgv(meta.command) : null,
       project: meta.project,
       startedAt: iso(meta.startedAt),
       endedAt: iso(meta.endedAt),
@@ -224,7 +224,9 @@ function renderMarkdown(loaded: LoadedExport, now = Date.now()): string {
   lines.push('| Field | Value |', '| --- | --- |')
   lines.push(`| Session | ${mdInline(meta.id)} |`)
   lines.push(`| Agent | ${mdInline(meta.agent ?? 'none recorded')} |`)
-  lines.push('| Command | not recorded |')
+  // Records made before the launch command was kept have no field at all; null means a plain shell.
+  const command = meta.command === undefined ? 'not recorded' : meta.command === null ? 'a shell (vajra with no command)' : redactArgv(meta.command).join(' ')
+  lines.push(`| Command | ${mdInline(command)} |`)
   lines.push(`| Project | ${mdInline(meta.project)} |`)
   lines.push(`| Started | ${mdInline(iso(meta.startedAt) ?? 'not recorded')} |`)
   lines.push(`| Ended | ${mdInline(iso(meta.endedAt) ?? (session.running ? 'still running' : 'not recorded (interrupted)'))} |`)
