@@ -634,3 +634,25 @@ if echo changed > "$HOME/.config/opencode/settings.json" 2>/dev/null; then echo 
   assert.equal(statSync(join(fx.home, '.config', 'opencode')).mode & 0o777, 0o700)
   assert.equal(existsSync(join(fx.home, '.config', 'opencode', 'settings.json')), false)
 })
+
+test('an opencode config directory that cannot be made safely is left alone, not a reason to refuse the start', { skip }, t => {
+  // A ~/.config that is a link into a dotfiles repository, and an XDG_CONFIG_HOME outside HOME, are both
+  // ordinary; the config directory is only a convenience for opencode's startup mkdir, so neither may
+  // make the run fail (the write directories keep their stricter refusal, tested above).
+  const fx = makeFixture(t, { state: false, agents: [] })
+  writeFileSync(join(fx.bin, 'opencode'), '#!/bin/sh\necho started\n')
+  chmodSync(join(fx.bin, 'opencode'), 0o755)
+  const dotfiles = join(fx.root, 'dotfiles')
+  mkdirSync(dotfiles)
+  symlinkSync(dotfiles, join(fx.home, '.config'))
+  const linked = fx.run(['--no-browser', 'opencode'])
+  assert.equal(linked.status, 0, linked.stderr)
+  assert.match(linked.stdout, /started/)
+  assert.equal(existsSync(join(dotfiles, 'opencode')), false, 'nothing is made through the link')
+
+  const outside = join(fx.root, 'xdg-config')
+  mkdirSync(outside)
+  const moved = fx.run(['--no-browser', 'opencode'], { env: { XDG_CONFIG_HOME: outside } })
+  assert.equal(moved.status, 0, moved.stderr)
+  assert.equal(existsSync(join(outside, 'opencode')), false, 'nothing is made outside HOME')
+})
