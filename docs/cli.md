@@ -12,7 +12,7 @@ This page lists the commands, options and exit codes of the `vajra` CLI. The pol
 | `vajra init` | Propose a project policy, and optionally write `.vajra.json` |
 | `vajra doctor` | Check whether this machine can run Vajra |
 | `vajra config path\|show\|validate\|set\|unset` | See and change your user-level per-agent configuration (`$XDG_CONFIG_HOME/vajra/config.json`, else `~/.config/vajra/config.json`); see [user-config.md](user-config.md) |
-| `vajra activity list\|show\|suggest\|tail` | Show what recorded sessions did: files changed, hosts reached, and (with `--trace`) commands and file operations; see [activity.md](activity.md) |
+| `vajra activity list\|show\|suggest\|tail\|prune` | Show what recorded sessions did: files changed, hosts reached, and (with `--trace`) commands and file operations; and prune old recorded sessions so the record stays bounded; see [activity.md](activity.md) |
 | `vajra wrappers install\|check\|remove\|print` | Generate, check and remove the wrapper scripts T3 Code can use as a provider's binary path |
 | `vajra opencode-broker` | Broker loopback OpenCode requests to one confined `opencode serve` child per directory, for per-thread confinement behind T3 Code's external server setting |
 
@@ -221,10 +221,12 @@ This is the only command that writes your user-level configuration (`$XDG_CONFIG
 ## `vajra activity`
 
 ```
-vajra activity [list | show [id|last] [--json] | suggest [id|last] | tail [id|last]]
+vajra activity [list | show [id|last] [--json] | suggest [id|last] | tail [id|last] | prune [--keep <n>] [--older-than <days>d] [--max-size <size>] [--dry-run]]
 ```
 
-What each agent session did: the project files it changed, the hosts it reached (when the network is restricted or learning), and settings to consider. Sessions are recorded automatically under `$XDG_STATE_HOME/vajra/activity`, private to you and invisible to the confined shell. See [activity.md](activity.md).
+What each agent session did: the project files it changed, the hosts it reached (when the network is restricted or learning), and settings to consider. The list also shows the total size of the whole record. Sessions are recorded automatically under `$XDG_STATE_HOME/vajra/activity`, private to you and invisible to the confined shell. See [activity.md](activity.md).
+
+`prune` removes recorded sessions, oldest first, printing each one and the reason it was selected: `--keep <n>` keeps at most *n* sessions (default 200), `--older-than <days>d` removes sessions ended more than that long ago (default `30d`), and `--max-size <size>` keeps the total under a size such as `500M` (default 500 MiB); a limit not named still applies at its default. The same defaults are applied automatically when a session starts. `--dry-run` prints what would be removed and removes nothing. A session still running is never removed, and nothing that is not a recognisable session directory is touched. See the Retention section of [activity.md](activity.md).
 
 ## `vajra wrappers`
 
