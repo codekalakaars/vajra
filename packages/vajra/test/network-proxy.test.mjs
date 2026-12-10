@@ -475,12 +475,24 @@ test('a resolver answer in any private or special-use range denies the name', as
 })
 
 test('a DNS failure is a 502 and a DNS timeout is a 504', async t => {
+  const decisions = []
   const failed = await proxy(t, {
     resolver: async () => { throw new Error('nxdomain') },
+    onDecision: decision => decisions.push(decision),
   })
   const failure = replyOf(await exchange(failed.socketPath, 'CONNECT example.com:443 HTTP/1.1\r\n\r\n'))
   assert.equal(failure.status, 502)
   assert.match(failure.body, /Could not resolve allowed host example\.com/)
+  // The host was allowed by policy, so the structured outcome is a failure, not a denial.
+  assert.deepEqual(decisions, [{
+    host: 'example.com',
+    port: 443,
+    allowed: false,
+    kind: 'failed',
+    reason: 'Could not resolve allowed host example.com.',
+  }])
+  assert.equal(failed.proxy.stats.failed, 1)
+  assert.equal(failed.proxy.stats.denied, 0)
 
   const timed = await proxy(t, {
     resolver: () => new Promise(() => {}),
@@ -639,6 +651,7 @@ test('decisions are reported without console output', async t => {
     host: 'other.example',
     port: 443,
     allowed: false,
+    kind: 'denied',
     reason: 'Denied other.example:443; add it to the network allowlist in .vajra.json to permit it.',
   }])
 })

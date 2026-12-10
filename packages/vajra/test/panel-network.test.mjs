@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { request } from 'node:http'
+import { connect } from 'node:net'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -10,7 +11,8 @@ const dist = join(import.meta.dirname, '..', 'dist')
 const { startPanel } = await import(pathToFileURL(join(dist, 'panel', 'server.js')).href)
 const { loadProjectPolicy, PolicyFileError } = await import(pathToFileURL(join(dist, 'guard', 'project-policy.js')).href)
 const { parseNetworkPolicy } = await import(pathToFileURL(join(dist, 'guard', 'network-policy.js')).href)
-const { modeConfirmation, offerableTargets, saveNetworkAllow } = await import(pathToFileURL(join(dist, 'panel', 'network.js')).href)
+const { modeConfirmation, offerableTargets, saveNetworkAllow, summariseDenials } = await import(pathToFileURL(join(dist, 'panel', 'network.js')).href)
+const { startNetworkSession } = await import(pathToFileURL(join(dist, 'network', 'session.js')).href)
 
 const restrictedPolicy = {
   version: 1,
@@ -119,6 +121,7 @@ test('a denial from the running proxy can be allowed with one click', async (t) 
     host: 'denied.example',
     port: 443,
     target: 'denied.example:443',
+    kind: 'denied',
     reason: 'Denied denied.example:443; add it to the network allowlist in .vajra.json to permit it.',
     count: 2,
     lastSeen: 2000,
@@ -127,6 +130,100 @@ test('a denial from the running proxy can be allowed with one click', async (t) 
   const res = await call('/api/network/allow-denied', { method: 'POST', body: { host: 'denied.example:443' } })
   assert.equal(res.status, 200)
   assert.deepEqual(savedNetwork(root).allow, ['allowed.example:443', 'denied.example:443'])
+})
+
+test('summariseDenials groups denied and failed records for the same target separately', () => {
+  const denials = [
+    { host: 'mixed.example', port: 443, kind: 'denied', reason: 'Denied mixed.example:443; add it to the network allowlist in .vajra.json to permit it.', at: 1000 },
+    { host: 'mixed.example', port: 443, kind: 'denied', reason: 'Denied mixed.example:443; add it to the network allowlist in .vajra.json to permit it.', at: 2000 },
+    { host: 'mixed.example', port: 443, kind: 'failed', reason: 'Could not resolve allowed host mixed.example.', at: 3000 },
+    { host: 'failed.example', port: 443, kind: 'failed', reason: 'Could not connect to failed.example:443: refused.', at: 4000 },
+    { host: 'failed.example', port: 443, kind: 'failed', reason: 'Could not connect to failed.example:443: refused.', at: 5000 },
+    // No kind: data from before the distinction existed was a policy denial.
+    { host: 'legacy.example', port: 443, reason: 'not in the allowlist', at: 6000 },
+  ]
+  const summary = summariseDenials(denials)
+  assert.equal(summary.length, 4, 'the same host refused and failing is two rows, not one merged row')
+  const byKind = Object.fromEntries(summary.map(entry => [`${entry.target}:${entry.kind}`, entry]))
+  assert.deepEqual(byKind['mixed.example:443:denied'], {
+    host: 'mixed.example', port: 443, target: 'mixed.example:443', kind: 'denied',
+    reason: 'Denied mixed.example:443; add it to the network allowlist in .vajra.json to permit it.',
+    count: 2, lastSeen: 2000, offerable: true,
+  })
+  assert.deepEqual(byKind['mixed.example:443:failed'], {
+    host: 'mixed.example', port: 443, target: 'mixed.example:443', kind: 'failed',
+    reason: 'Could not resolve allowed host mixed.example.',
+    count: 1, lastSeen: 3000, offerable: false,
+  }, 'a failed record is never offerable, even for a host that was also denied')
+  assert.equal(byKind['failed.example:443:failed'].count, 2)
+  assert.equal(byKind['failed.example:443:failed'].offerable, false)
+  assert.equal(byKind['legacy.example:443:denied'].offerable, true, 'a record with no kind keeps the old denial meaning')
+  // Only the denied rows are offerable; the mixed host qualifies through its denial.
+  assert.deepEqual(offerableTargets(denials), new Set(['mixed.example:443', 'legacy.example:443']))
+})
+
+test('a host whose only records are failures cannot be allowed through the one-click endpoint', async (t) => {
+  const denials = [
+    { host: 'failed.example', port: 443, kind: 'failed', reason: 'Could not resolve allowed host failed.example.', at: 1 },
+    { host: 'mixed.example', port: 443, kind: 'failed', reason: 'Could not resolve allowed host mixed.example.', at: 2 },
+    { host: 'mixed.example', port: 443, kind: 'denied', reason: 'Denied mixed.example:443; add it to the network allowlist in .vajra.json to permit it.', at: 3 },
+  ]
+  const { call, file, root } = await panel(t, { policy: restrictedPolicy, denials })
+  const state = await (await call('/api/network')).json()
+  const failed = state.denials.find(denial => denial.target === 'failed.example:443')
+  assert.equal(failed.kind, 'failed')
+  assert.equal(failed.offerable, false)
+
+  const before = readFile(file)
+  const res = await call('/api/network/allow-denied', { method: 'POST', body: { host: 'failed.example:443' } })
+  assert.equal(res.status, 400, 'the server re-checks the log and refuses a failed-only host')
+  assert.match((await res.json()).error, /was not denied to the running shell/)
+  assert.equal(readFile(file), before, 'the file was not written')
+
+  // The same host is allowlistable once a policy denial for it is in the log.
+  const allowed = await call('/api/network/allow-denied', { method: 'POST', body: { host: 'mixed.example:443' } })
+  assert.equal(allowed.status, 200)
+  assert.deepEqual(savedNetwork(root).allow, ['allowed.example:443', 'mixed.example:443'])
+})
+
+test('an allowed name that resolves to nothing is recorded as failed, not denied, through the panel', async (t) => {
+  // The injected resolver returns no addresses: the name is in the allowlist, so policy
+  // passes it and only the upstream lookup fails. That must not look like a denial.
+  const session = await startNetworkSession({
+    allow: ['unresolvable.example:443'],
+    resolver: async () => [],
+  })
+  t.after(() => session.close())
+  const status = await new Promise((resolve, reject) => {
+    const socket = connect({ path: session.socketPath })
+    let buffer = ''
+    const timer = setTimeout(() => { socket.destroy(); reject(new Error('timeout')) }, 5000)
+    socket.on('connect', () => socket.write('CONNECT unresolvable.example:443 HTTP/1.1\r\nHost: unresolvable.example:443\r\n\r\n'))
+    socket.on('data', chunk => {
+      buffer += chunk.toString('latin1')
+      if (!buffer.includes('\r\n\r\n')) return
+      clearTimeout(timer)
+      resolve(buffer.split('\r\n')[0])
+      socket.destroy()
+    })
+    socket.on('error', error => { clearTimeout(timer); reject(error) })
+  })
+  assert.match(status, /^HTTP\/1\.1 502/)
+  assert.equal(session.denials.length, 1, JSON.stringify(session.denials))
+  assert.deepEqual(session.denials[0].kind, 'failed')
+  assert.match(session.denials[0].reason, /Could not resolve allowed host unresolvable\.example/)
+  assert.ok(!offerableTargets(session.denials).has('unresolvable.example:443'))
+
+  const { call, file } = await panel(t, { policy: restrictedPolicy, denials: session.denials })
+  const state = await (await call('/api/network')).json()
+  assert.equal(state.denials.length, 1)
+  assert.equal(state.denials[0].target, 'unresolvable.example:443')
+  assert.equal(state.denials[0].kind, 'failed', 'the panel reads the failure as failed, not denied')
+  assert.equal(state.denials[0].offerable, false)
+  const before = readFile(file)
+  const res = await call('/api/network/allow-denied', { method: 'POST', body: { host: 'unresolvable.example:443' } })
+  assert.equal(res.status, 400)
+  assert.equal(readFile(file), before)
 })
 
 test('a host that was not denied cannot be allowed through the one-click endpoint', async (t) => {

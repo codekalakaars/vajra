@@ -106,6 +106,10 @@ export function saveNetworkMode(projectRoot: string, rawMode: unknown, confirmat
 export function offerableTargets(denials: readonly NetworkDenial[]): Set<string> {
   const targets = new Set<string>()
   for (const denial of denials) {
+    // A failed entry is a host that policy already allowed and that could not be reached,
+    // so allowlisting it again would only repeat "already in the allowlist". Only a policy
+    // denial is offerable. An entry with no kind predates the distinction and was a denial.
+    if (denial?.kind === 'failed') continue
     if (typeof denial?.host !== 'string' || denial.port !== 443) continue
     // The proxy reports valid names already lowercased; a log entry that is not a DNS
     // name (an IP literal, or something forged) has nothing the policy could accept.
@@ -123,11 +127,16 @@ export interface DenialSummary {
   port: number
   /** `host:port`, or `request:reason` when the proxy had no usable target (a malformed CONNECT or an IP literal). */
   target: string
+  /**
+   * Policy denial or upstream failure for an allowed host. The two are grouped separately
+   * because the remedy differs: a denial may be allowlisted, a failure is already allowed.
+   */
+  kind: 'denied' | 'failed'
   reason: string
   count: number
   /** Milliseconds since the epoch of the most recent occurrence, or 0 when older data had none. */
   lastSeen: number
-  /** True only for a valid lowercase DNS name on port 443: the only entry an Allow button may send. */
+  /** True only for a denied, valid lowercase DNS name on port 443: the only entry an Allow button may send. */
   offerable: boolean
 }
 
@@ -145,15 +154,20 @@ export function summariseDenials(denials: readonly NetworkDenial[]): DenialSumma
     const port = typeof denial.port === 'number' ? denial.port : 0
     const reason = typeof denial.reason === 'string' ? denial.reason : ''
     const at = typeof denial.at === 'number' && Number.isFinite(denial.at) ? denial.at : 0
+    // Missing kind predates the distinction, when this log held only policy refusals.
+    const kind = denial.kind === 'failed' ? 'failed' : 'denied'
     const target = host === '' ? `request:${reason}` : `${host}:${port}`
-    const existing = byTarget.get(target)
+    // Group by kind as well as target, so the same host refused by policy and later failing
+    // upstream stays two rows with different remedies instead of merging into one.
+    const key = `${kind}:${target}`
+    const existing = byTarget.get(key)
     if (existing !== undefined) {
       existing.count++
       existing.reason = reason
       existing.lastSeen = Math.max(existing.lastSeen, at)
       continue
     }
-    byTarget.set(target, { host, port, target, reason, count: 1, lastSeen: at, offerable: port === 443 && isValidDnsName(host) && !looksLikeIpLiteral(host) })
+    byTarget.set(key, { host, port, target, kind, reason, count: 1, lastSeen: at, offerable: kind === 'denied' && port === 443 && isValidDnsName(host) && !looksLikeIpLiteral(host) })
   }
   return [...byTarget.values()].sort((a, b) => b.lastSeen - a.lastSeen)
 }
