@@ -314,8 +314,8 @@ A cache is deliberately not shared between projects. A tool that ignores its var
 - **Open mode does not isolate abstract Unix sockets.** A host service listening on one can be reachable. Restricted mode isolates them, but a pathname socket inside a granted directory (the project, `TMPDIR`, or agent state) remains reachable in either mode. Keep sockets with authority over the host out of granted directories.
 - **Names and metadata inside granted directories are visible**, including the project, toolchains and agent state.
 - **Git commit mode has fixed costs.** Configuration-changing commands fail. Hidden state such as a new `.git/commondir` or executable rebase todos is detected after the fact, not prevented. A writable tracked `.gitattributes` can activate a filter the developer already configured, and environment variables on the developer side remain trusted.
-- **No resource limits.** CPU, memory, disk and process count are not capped.
-- **No audit log**, and the change-history code in `packages/sandbox` is not connected to the CLI.
+- **Resource limits are opt-in and polled.** `--max-processes` and `--max-disk` stop a runaway session (about every 2 seconds); CPU and memory are not capped.
+- **The activity record is partial.** `vajra activity` lists the files a session changed and, with a restricted or learning network, the hosts it reached; commands and file operations need `--trace`. Reads are not recorded unless `--trace-reads` is on.
 - **Linux only, kernel 6.2 or later.** There is no macOS or Windows backend, and the CLI refuses to run elsewhere rather than running unconfined. A kernel with an older Landlock ABI is refused too, because it cannot enforce every right; `VAJRA_ALLOW_DEGRADED=1` runs it anyway with a loud warning. Only Ubuntu 24.04 on x86-64 has been tested; see [docs/support.md](docs/support.md).
 - **The same kernel and user account.** Vajra is a sandbox for an agent, not a virtual machine. Kernel exploits and a malicious developer are outside its scope.
 
