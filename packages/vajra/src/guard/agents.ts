@@ -29,6 +29,13 @@ export interface AgentProfile {
   /** Where it reads its configuration but has no reason to change it. */
   read: (env: AgentEnv) => string[]
   /**
+   * The entries in `read` that are directories the agent runs `mkdir -p` on at every start, even
+   * when it has no config to read. The sandbox home is read-only, so on a home where the directory
+   * is missing that mkdir fails and the agent dies before doing anything. A direct run makes the
+   * missing directory empty and keeps it read-only, so nothing is granted that was not already.
+   */
+  readDirs?: (env: AgentEnv) => string[]
+  /**
    * This agent's own environment variables, as names optionally ending in `*`.
    * In filtered env mode only the chosen agent's variables are kept, so `vajra claude`
    * keeps `ANTHROPIC_API_KEY` but not `OPENAI_API_KEY`.
@@ -120,6 +127,8 @@ export const AGENTS: readonly AgentProfile[] = [
       join(xdg(e, 'XDG_CACHE_HOME', '.cache'), 'opencode'),
     ],
     read: e => [join(xdg(e, 'XDG_CONFIG_HOME', '.config'), 'opencode')],
+    // Measured on a fresh home (T3 Code's OpenCode through the broker): `opencode serve` died with EROFS on `mkdir ~/.config`.
+    readDirs: e => [join(xdg(e, 'XDG_CONFIG_HOME', '.config'), 'opencode')],
     env: ['OPENCODE_*', 'XDG_*'],
     note: 'its config directory is read-only: an agent that could edit it could change its own permissions or add plugins',
   },

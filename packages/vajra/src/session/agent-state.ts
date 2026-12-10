@@ -51,7 +51,10 @@ export function createAgentState(agents: readonly AgentProfile[], env: NodeJS.Pr
   const planned: Planned[] = []
   for (const agent of agents) {
     const files = new Set(agent.writeFiles?.(profileEnv) ?? [])
-    for (const target of agent.write(profileEnv)) {
+    // Read-only config directories the agent makes itself at every start are made empty too; the
+    // view keeps them read-only, so this grants nothing beyond what the profile already lists.
+    const targets = [...agent.write(profileEnv), ...(agent.readDirs?.(profileEnv) ?? [])]
+    for (const target of targets) {
       // The profile also lists files it updates in place; only directories are state to make.
       if (files.has(target)) continue
       if (!isAbsolute(target)) {
