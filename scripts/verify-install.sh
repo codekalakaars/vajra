@@ -169,6 +169,15 @@ global_version="$(env -i PATH="$MINIMAL_PATH" HOME="$HOME" "$global_bin" --versi
   || fail "globally installed vajra --version failed"
 echo "verify-install: global vajra --version -> $global_version"
 
+# The package's `man` field ships man/vajra.1 in the tarball. Older npm
+# also copies it into share/man/man1 on a global install; npm v12 keeps the
+# field for compatibility but no longer registers man pages with the system
+# man program, so the checkable invariant is the shipped page itself.
+man_page="$global_prefix/lib/node_modules/@codekalakaars/vajra/man/vajra.1"
+[ -f "$man_page" ] || fail "global install did not ship the man page at $man_page"
+head -1 "$man_page" | grep -q '^\.TH VAJRA 1' || fail "$man_page is not the vajra man page"
+echo "verify-install: man page shipped at $man_page"
+
 env -i PATH="$work/fake-bin:$global_prefix/bin:$MINIMAL_PATH" HOME="$HOME" \
   "$global_bin" wrappers install --dir "$work/wrappers-global" --agent claude \
   || fail "vajra wrappers install failed from global install"

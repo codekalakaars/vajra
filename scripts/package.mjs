@@ -164,6 +164,9 @@ const stages = []
 stages.push(stage('vajra', (dir) => {
   if (!existsSync(join(PKG.vajra, 'dist'))) throw new Error('package: packages/vajra/dist is missing; build first (scripts/package.sh does)')
   cpSync(join(PKG.vajra, 'dist'), join(dir, 'dist'), { recursive: true })
+  // The man page the package's `man` field names: without it npm would
+  // install no page (or point at a missing file), so stage it with dist.
+  if (existsSync(join(PKG.vajra, 'man'))) cpSync(join(PKG.vajra, 'man'), join(dir, 'man'), { recursive: true })
   // npm fixes the bin's executable bit on install, but keep the staged
   // copy executable too so the tarball is correct however it is unpacked.
   const bin = join(dir, 'dist', 'cli', 'index.js')

@@ -29,6 +29,8 @@ vajra completion zsh > "${fpath[1]}/_vajra"   # then restart the shell (compinit
 vajra completion fish > ~/.config/fish/completions/vajra.fish
 ```
 
+The manual page is generated from the same command tree: view it with `man -l packages/vajra/man/vajra.1` (or pipe the hidden `vajra manpage` command to `man -l -`); it ships in the npm package as its `man` page.
+
 `vajra --version` prints the package version. No browser is opened automatically: a session prints the control-page address (`vajra: control page: <url>`) instead. `--open` opens the control page in a browser; `--no-browser` is still accepted and does the same as the default now, so existing scripts do not break, and it turns `--open` off if both are given. These options work on `vajra run` and on an agent command too, but they must come before the agent name, or before the `--` on `vajra run`: `vajra --open claude`, `vajra run --no-browser -- make test`. `--verbose` has the same placement rules.
 
 ### Options for running under another program
