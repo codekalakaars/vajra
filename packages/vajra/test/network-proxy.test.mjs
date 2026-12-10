@@ -1,0 +1,644 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import net from 'node:net'
+import { randomBytes } from 'node:crypto'
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+/**
+ * The egress proxy, with no real DNS and no Internet. A resolver and connector
+ * are injected, and one local TCP listener stands in for the upstream server.
+ * The production path (header parsing, policy, address checks, pinning, tunnels)
+ * is the same one the shell will use.
+ */
+
+const dist = join(import.meta.dirname, '..', 'dist')
+const { startEgressProxy, ALLOWED_PORTS } = await import(pathToFileURL(join(dist, 'network', 'proxy.js')).href)
+const { blockedAddress } = await import(pathToFileURL(join(dist, 'network', 'address.js')).href)
+
+/** A public address no range check should block. The connector decides where it really goes. */
+const PUBLIC = '93.184.216.34'
+const PUBLIC2 = '93.184.216.35'
+
+const resolverOf = (...addresses) => async () => addresses.map(address => ({
+  address,
+  family: address.includes(':') ? 6 : 4,
+}))
+
+function place(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'vajra-proxy-test-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  return { dir, socketPath: join(dir, 'egress.sock') }
+}
+
+async function proxy(t, overrides = {}) {
+  const { dir, socketPath } = place(t)
+  const instance = await startEgressProxy({
+    socketPath,
+    allow: ['example.com:443'],
+    resolver: resolverOf(PUBLIC),
+    ...overrides,
+  })
+  t.after(() => instance.close())
+  return { proxy: instance, socketPath, dir }
+}
+
+function exchange(socketPath, payload, timeout = 5000) {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect(socketPath)
+    const chunks = []
+    let done = false
+    const finish = error => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      if (error) {
+        socket.destroy()
+        reject(error)
+      } else {
+        resolve(Buffer.concat(chunks))
+      }
+    }
+    const timer = setTimeout(() => finish(new Error('proxy exchange timed out')), timeout)
+    socket.on('connect', () => socket.write(payload))
+    socket.on('data', chunk => chunks.push(chunk))
+    socket.on('end', () => {
+      finish()
+      // A half-closed HTTP reply has sent its FIN but may still wait for ours.
+      socket.destroy()
+    })
+    socket.on('close', () => finish())
+    socket.on('error', error => finish(error))
+  })
+}
+
+function replyOf(buffer) {
+  const text = buffer.toString('latin1')
+  const first = text.split('\r\n')[0] ?? ''
+  const status = Number(/^HTTP\/1\.1 ([0-9]{3})\b/.exec(first)?.[1] ?? NaN)
+  const body = text.includes('\r\n\r\n') ? text.slice(text.indexOf('\r\n\r\n') + 4) : ''
+  return { status, first, body, text }
+}
+
+function echoServer(t) {
+  const open = new Set()
+  const server = net.createServer({ allowHalfOpen: true }, socket => {
+    open.add(socket)
+    socket.on('close', () => open.delete(socket))
+    socket.on('data', chunk => socket.write(chunk))
+    socket.on('end', () => socket.end())
+    socket.on('error', () => {})
+  })
+  return new Promise(resolve => {
+    server.listen(0, '127.0.0.1', () => {
+      t.after(async () => {
+        for (const socket of open) socket.destroy()
+        await new Promise(done => server.close(done))
+      })
+      resolve({ server, port: server.address().port })
+    })
+  })
+}
+
+async function openClient(socketPath) {
+  const socket = net.connect(socketPath)
+  await new Promise((resolve, reject) => {
+    socket.once('connect', resolve)
+    socket.once('error', reject)
+  })
+  return socket
+}
+
+function reader(socket) {
+  let buffer = Buffer.alloc(0)
+  const waiters = []
+  socket.on('data', chunk => {
+    buffer = Buffer.concat([buffer, chunk])
+    for (const waiter of [...waiters]) waiter()
+  })
+  const waitFor = (predicate, timeout = 8000) => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      remove(check)
+      reject(new Error('timed out waiting for tunnel data'))
+    }, timeout)
+    const check = () => {
+      if (predicate(buffer)) {
+        clearTimeout(timer)
+        remove(check)
+        resolve()
+      }
+    }
+    const remove = waiter => {
+      const index = waiters.indexOf(waiter)
+      if (index >= 0) waiters.splice(index, 1)
+    }
+    waiters.push(check)
+    check()
+  })
+  return {
+    get: () => buffer,
+    take: () => {
+      const out = buffer
+      buffer = Buffer.alloc(0)
+      return out
+    },
+    readHeader: async () => {
+      await waitFor(data => data.indexOf('\r\n\r\n') >= 0)
+      const index = buffer.indexOf('\r\n\r\n')
+      const head = buffer.subarray(0, index + 4).toString('latin1')
+      buffer = buffer.subarray(index + 4)
+      return head
+    },
+    waitFor,
+  }
+}
+
+function closed(socket, timeout = 10000) {
+  if (socket.readyState === 'closed') return Promise.resolve()
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('socket did not close')), timeout)
+    socket.once('close', () => {
+      clearTimeout(timer)
+      resolve()
+    })
+  })
+}
+
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
+
+test('the one address table allows global unicast and names each special-use range', () => {
+  for (const address of ['8.8.8.8', PUBLIC, '1.1.1.1', '172.15.0.1', '172.32.0.1', '100.63.0.1', '198.20.0.1', '2001:4860:4860::8888', '2606:4700:4700::1111', '::ffff:8.8.8.8', '64:ff9b::808:808']) {
+    assert.equal(blockedAddress(address), null, address)
+  }
+  assert.match(blockedAddress('127.0.0.1'), /loopback/)
+  assert.match(blockedAddress('10.0.0.1'), /private/)
+  assert.match(blockedAddress('100.64.0.1'), /carrier-grade NAT/)
+  assert.match(blockedAddress('169.254.169.254'), /link-local/)
+  assert.match(blockedAddress('198.18.0.1'), /benchmarking/)
+  assert.match(blockedAddress('192.0.2.1'), /documentation/)
+  assert.match(blockedAddress('fc00::1'), /unique-local/)
+  assert.match(blockedAddress('fe80::1'), /link-local/)
+  assert.match(blockedAddress('ff02::1'), /multicast/)
+})
+
+test('an allowed CONNECT tunnels bytes both ways through the checked address', async t => {
+  const upstream = await echoServer(t)
+  const seen = []
+  let calls = 0
+  const { socketPath } = await proxy(t, {
+    resolver: async () => {
+      calls++
+      return [{ address: PUBLIC, family: 4 }]
+    },
+    connector: ({ address }) => {
+      seen.push(address)
+      return net.connect({ host: '127.0.0.1', port: upstream.port })
+    },
+  })
+
+  const client = await openClient(socketPath)
+  const read = reader(client)
+  client.write('CONNECT example.com:443 HTTP/1.1\r\n\r\n')
+  const head = await read.readHeader()
+  assert.match(head, /^HTTP\/1\.1 200 Connection Established\r\n/)
+  client.write('hello both ways')
+  await read.waitFor(data => data.toString() === 'hello both ways')
+  client.end()
+  await closed(client)
+
+  assert.equal(calls, 1, 'the resolver was consulted once')
+  assert.deepEqual(seen, [PUBLIC], 'the connector used the checked address')
+})
+
+test('a large payload survives backpressure and a half-close', async t => {
+  const upstream = await echoServer(t)
+  const { socketPath } = await proxy(t, {
+    connector: () => net.connect({ host: '127.0.0.1', port: upstream.port }),
+  })
+  const payload = randomBytes(1024 * 1024)
+
+  const client = await openClient(socketPath)
+  const read = reader(client)
+  client.write('CONNECT example.com:443 HTTP/1.1\r\n\r\n')
+  assert.match(await read.readHeader(), /^HTTP\/1\.1 200/)
+  client.end(payload)
+  await closed(client, 15000)
+  const echoed = read.take()
+  assert.equal(echoed.length, payload.length)
+  assert.ok(echoed.equals(payload), 'every byte came back in order')
+})
+
+test('a pipelined second CONNECT is tunneled, never interpreted', async t => {
+  const upstream = await echoServer(t)
+  const { socketPath } = await proxy(t, {
+    connector: () => net.connect({ host: '127.0.0.1', port: upstream.port }),
+  })
+  const second = 'CONNECT evil.example:443 HTTP/1.1\r\n\r\n'
+  const client = await openClient(socketPath)
+  const read = reader(client)
+  client.write(`CONNECT example.com:443 HTTP/1.1\r\n\r\n${second}`)
+  const head = await read.readHeader()
+  assert.match(head, /^HTTP\/1\.1 200/)
+  await read.waitFor(data => data.toString().includes('evil.example'))
+  client.end()
+  await closed(client)
+  const echoed = read.take().toString()
+  assert.equal(echoed, second)
+  assert.match(head, /^HTTP\/1\.1 200 Connection Established\r\n\r\n$/, 'only the first request was answered')
+})
+
+test('binary tunnel bytes in the same read as CONNECT are not parsed as headers', async t => {
+  const upstream = await echoServer(t)
+  const { socketPath } = await proxy(t, {
+    connector: () => net.connect({ host: '127.0.0.1', port: upstream.port }),
+  })
+  const payload = randomBytes(4096)
+  const client = await openClient(socketPath)
+  const read = reader(client)
+  client.write(Buffer.concat([Buffer.from('CONNECT example.com:443 HTTP/1.1\r\n\r\n', 'latin1'), payload]))
+  assert.match(await read.readHeader(), /^HTTP\/1\.1 200/)
+  await read.waitFor(data => data.length >= payload.length)
+  client.end()
+  await closed(client)
+  assert.ok(read.take().equals(payload), 'every binary byte was tunneled')
+})
+
+test('exact host policy: unlisted names, subdomains and other ports are refused', async t => {
+  const { socketPath } = await proxy(t)
+  const unlisted = replyOf(await exchange(socketPath, 'CONNECT other.example:443 HTTP/1.1\r\n\r\n'))
+  assert.equal(unlisted.status, 403)
+  assert.equal(unlisted.body, 'Denied other.example:443; add it to the network allowlist in .vajra.json to permit it.\n')
+
+  const subdomain = replyOf(await exchange(socketPath, 'CONNECT api.example.com:443 HTTP/1.1\r\n\r\n'))
+  assert.equal(subdomain.status, 403)
+
+  const wrongPort = replyOf(await exchange(socketPath, 'CONNECT example.com:8443 HTTP/1.1\r\n\r\n'))
+  assert.equal(wrongPort.status, 403)
+  assert.equal(wrongPort.body, 'Denied port 8443; only TCP 443 is permitted.\n')
+
+  assert.deepEqual([...ALLOWED_PORTS], [443])
+})
+
+test('uppercase and one trailing dot are normalized; two trailing dots are refused', async t => {
+  const upstream = await echoServer(t)
+  const seen = []
+  const { socketPath } = await proxy(t, {
+    resolverOf: undefined,
+    connector: ({ address }) => {
+      seen.push(address)
+      return net.connect({ host: '127.0.0.1', port: upstream.port })
+    },
+  })
+
+  for (const target of ['EXAMPLE.COM:443', 'Example.Com.:443']) {
+    const client = await openClient(socketPath)
+    const read = reader(client)
+    client.write(`CONNECT ${target} HTTP/1.1\r\n\r\n`)
+    assert.match(await read.readHeader(), /^HTTP\/1\.1 200/, target)
+    client.end()
+    await closed(client)
+  }
+  assert.equal(seen.length, 2)
+  assert.ok(seen.every(address => address === PUBLIC))
+
+  const doubleDot = replyOf(await exchange(socketPath, 'CONNECT example.com..:443 HTTP/1.1\r\n\r\n'))
+  assert.equal(doubleDot.status, 400)
+  assert.match(doubleDot.body, /more than one trailing dot/)
+})
+
+test('IP literals in every spelling are denied before the allowlist', async t => {
+  const { socketPath } = await proxy(t)
+  const literals = [
+    '127.0.0.1:443',
+    '2130706433:443',
+    '0x7f000001:443',
+    '017700000001:443',
+    '127.1:443',
+    '0x7f.0.0.1:443',
+    '[::1]:443',
+    '[::ffff:127.0.0.1]:443',
+    '[64:ff9b::7f00:1]:443',
+    '::1:443',
+  ]
+  for (const target of literals) {
+    const response = replyOf(await exchange(socketPath, `CONNECT ${target} HTTP/1.1\r\n\r\n`))
+    assert.equal(response.status, 403, target)
+    assert.match(response.body, /IP-literal CONNECT targets are denied/, target)
+  }
+})
+
+test('the malicious CONNECT table is refused with a clear 4xx', async t => {
+  const { socketPath } = await proxy(t)
+  const manyHeaders = Array.from({ length: 70 }, (_, index) => `X-${index}: 1`).join('\r\n')
+  const cases = [
+    ['other method', 'GET / HTTP/1.1\r\nHost: example.com\r\n\r\n', 400],
+    ['POST method', 'POST / HTTP/1.1\r\nHost: example.com\r\n\r\n', 400],
+    ['origin form', 'CONNECT / HTTP/1.1\r\n\r\n', 400],
+    ['origin form with host', 'CONNECT /example.com:443 HTTP/1.1\r\n\r\n', 400],
+    ['absolute form', 'CONNECT http://example.com:443 HTTP/1.1\r\n\r\n', 400],
+    ['absolute https form', 'CONNECT https://example.com:443 HTTP/1.1\r\n\r\n', 400],
+    ['missing port', 'CONNECT example.com HTTP/1.1\r\n\r\n', 400],
+    ['empty port', 'CONNECT example.com: HTTP/1.1\r\n\r\n', 400],
+    ['empty host', 'CONNECT :443 HTTP/1.1\r\n\r\n', 400],
+    ['content-length 0', 'CONNECT example.com:443 HTTP/1.1\r\nContent-Length: 0\r\n\r\n', 400],
+    ['content-length body', 'CONNECT example.com:443 HTTP/1.1\r\nContent-Length: 5\r\n\r\nhello', 400],
+    ['transfer-encoding', 'CONNECT example.com:443 HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n', 400],
+    ['duplicate header', 'CONNECT example.com:443 HTTP/1.1\r\nX: 1\r\nX: 2\r\n\r\n', 400],
+    ['duplicate content-length', 'CONNECT example.com:443 HTTP/1.1\r\nContent-Length: 0\r\nContent-Length: 0\r\n\r\n', 400],
+    ['folded header', 'CONNECT example.com:443 HTTP/1.1\r\nX: 1\r\n 2\r\n\r\n', 400],
+    ['bare LF', 'CONNECT example.com:443 HTTP/1.1\n\n', 400],
+    ['bare LF in header', 'CONNECT example.com:443 HTTP/1.1\r\nX: 1\n\n', 400],
+    ['bare CR', 'CONNECT exa\rXmple.com:443 HTTP/1.1\r\n\r\n', 400],
+    ['NUL in host', 'CONNECT exa\0mple.com:443 HTTP/1.1\r\n\r\n', 400],
+    ['NUL in header', 'CONNECT example.com:443 HTTP/1.1\r\nX: a\0b\r\n\r\n', 400],
+    ['control in request', 'CONNECT example.com:443 HTTP/1.1\r\nX: \x01\r\n\r\n', 400],
+    ['userinfo', 'CONNECT user@example.com:443 HTTP/1.1\r\n\r\n', 400],
+    ['userinfo with password', 'CONNECT user:pass@example.com:443 HTTP/1.1\r\n\r\n', 400],
+    ['IPv4 dotted', 'CONNECT 192.168.1.1:443 HTTP/1.1\r\n\r\n', 403],
+    ['IPv4 decimal', 'CONNECT 3232235777:443 HTTP/1.1\r\n\r\n', 403],
+    ['IPv4 hex', 'CONNECT 0xc0a80101:443 HTTP/1.1\r\n\r\n', 403],
+    ['IPv4 octal', 'CONNECT 0300.0250.1.1:443 HTTP/1.1\r\n\r\n', 403],
+    ['IPv4 shortened', 'CONNECT 192.168.1:443 HTTP/1.1\r\n\r\n', 403],
+    ['IPv4 long', 'CONNECT 1.2.3.4.5:443 HTTP/1.1\r\n\r\n', 403],
+    ['IPv6 bracketed', 'CONNECT [::1]:443 HTTP/1.1\r\n\r\n', 403],
+    ['IPv6 mapped', 'CONNECT [::ffff:127.0.0.1]:443 HTTP/1.1\r\n\r\n', 403],
+    ['IPv6 bare', 'CONNECT ::1:443 HTTP/1.1\r\n\r\n', 403],
+    ['IPv6 NAT64', 'CONNECT [64:ff9b::7f00:1]:443 HTTP/1.1\r\n\r\n', 403],
+    ['wildcard', 'CONNECT *.example.com:443 HTTP/1.1\r\n\r\n', 400],
+    ['leading dot', 'CONNECT .example.com:443 HTTP/1.1\r\n\r\n', 400],
+    ['underscore', 'CONNECT _dmarc.example.com:443 HTTP/1.1\r\n\r\n', 400],
+    ['space in authority', 'CONNECT example .com:443 HTTP/1.1\r\n\r\n', 400],
+    ['tab in authority', 'CONNECT example\t.com:443 HTTP/1.1\r\n\r\n', 400],
+    ['path in authority', 'CONNECT example.com/path:443 HTTP/1.1\r\n\r\n', 400],
+    ['scheme-relative', 'CONNECT //example.com:443 HTTP/1.1\r\n\r\n', 400],
+    ['HTTP/2 version', 'CONNECT example.com:443 HTTP/2.0\r\n\r\n', 400],
+    ['extra after version', 'CONNECT example.com:443 HTTP/1.1 extra\r\n\r\n', 400],
+    ['port 0', 'CONNECT example.com:0 HTTP/1.1\r\n\r\n', 400],
+    ['port too large', 'CONNECT example.com:99999 HTTP/1.1\r\n\r\n', 400],
+    ['port leading zero', 'CONNECT example.com:0443 HTTP/1.1\r\n\r\n', 400],
+    ['negative port', 'CONNECT example.com:-1 HTTP/1.1\r\n\r\n', 400],
+    ['plus port', 'CONNECT example.com:+443 HTTP/1.1\r\n\r\n', 400],
+    ['double trailing dot', 'CONNECT example.com..:443 HTTP/1.1\r\n\r\n', 400],
+    ['non-ASCII host', 'CONNECT bücher.example:443 HTTP/1.1\r\n\r\n', 400],
+    ['blank request line', '\r\n\r\n', 400],
+    ['empty authority', 'CONNECT : HTTP/1.1\r\n\r\n', 400],
+    ['three colons', 'CONNECT example.com:443:444 HTTP/1.1\r\n\r\n', 400],
+    ['too many headers', `CONNECT example.com:443 HTTP/1.1\r\n${manyHeaders}\r\n\r\n`, 400],
+    ['oversized header', `CONNECT example.com:443 HTTP/1.1\r\nX-Pad: ${'a'.repeat(9000)}\r\n\r\n`, 431],
+  ]
+
+  for (const [name, raw, status] of cases) {
+    const response = replyOf(await exchange(socketPath, raw))
+    assert.equal(response.status, status, `${name}: ${response.first}`)
+    assert.ok(response.body.length > 0, `${name} has a text body`)
+  }
+})
+
+test('the header timeout closes a slowloris request with 408', async t => {
+  const { socketPath } = await proxy(t, { limits: { headerTimeoutMs: 100 } })
+  const response = replyOf(await exchange(socketPath, 'CONNECT example.com:443 HTTP/1.1\r\n'))
+  assert.equal(response.status, 408)
+  assert.match(response.body, /header timed out/)
+})
+
+test('the idle timeout tears down a tunnel that goes quiet', async t => {
+  const upstream = await echoServer(t)
+  const { socketPath } = await proxy(t, {
+    connector: () => net.connect({ host: '127.0.0.1', port: upstream.port }),
+    limits: { idleTimeoutMs: 100 },
+  })
+  const client = await openClient(socketPath)
+  const read = reader(client)
+  client.write('CONNECT example.com:443 HTTP/1.1\r\n\r\n')
+  assert.match(await read.readHeader(), /^HTTP\/1\.1 200/)
+  await closed(client, 3000)
+})
+
+test('a resolver answer in any private or special-use range denies the name', async t => {
+  let answers = []
+  const { socketPath } = await proxy(t, {
+    resolver: async () => answers,
+    connector: () => {
+      throw new Error('the connector must not run for a denied DNS answer')
+    },
+  })
+  const blocked = [
+    '127.0.0.1',
+    '127.1.2.3',
+    '10.0.0.1',
+    '172.16.0.1',
+    '172.31.255.255',
+    '192.168.0.1',
+    '169.254.169.254',
+    '100.64.0.1',
+    '0.0.0.0',
+    '224.0.0.1',
+    '255.255.255.255',
+    '192.0.0.1',
+    '192.0.2.1',
+    '192.88.99.1',
+    '198.18.0.1',
+    '198.51.100.1',
+    '203.0.113.1',
+    '::1',
+    '::',
+    '::ffff:127.0.0.1',
+    '::ffff:10.0.0.1',
+    '::10.0.0.1',
+    '64:ff9b::7f00:1',
+    '64:ff9b::a00:1',
+    'fc00::1',
+    'fd12:3456::1',
+    'fe80::1',
+    'fec0::1',
+    '2001:db8::1',
+    '2001:2::1',
+    'ff02::1',
+    '4000::1',
+  ]
+  for (const address of blocked) {
+    assert.notEqual(blockedAddress(address), null, `${address} is in the range table`)
+    answers = [{ address, family: address.includes(':') ? 6 : 4 }]
+    const response = replyOf(await exchange(socketPath, 'CONNECT example.com:443 HTTP/1.1\r\n\r\n'))
+    assert.equal(response.status, 403, address)
+    assert.match(response.body, /DNS resolved to a loopback, private, link-local or special-use address/, address)
+  }
+
+  answers = [
+    { address: PUBLIC, family: 4 },
+    { address: '10.0.0.1', family: 4 },
+  ]
+  const mixed = replyOf(await exchange(socketPath, 'CONNECT example.com:443 HTTP/1.1\r\n\r\n'))
+  assert.equal(mixed.status, 403, 'one private answer denies the whole name')
+})
+
+test('a DNS failure is a 502 and a DNS timeout is a 504', async t => {
+  const failed = await proxy(t, {
+    resolver: async () => { throw new Error('nxdomain') },
+  })
+  const failure = replyOf(await exchange(failed.socketPath, 'CONNECT example.com:443 HTTP/1.1\r\n\r\n'))
+  assert.equal(failure.status, 502)
+  assert.match(failure.body, /Could not resolve allowed host example\.com/)
+
+  const timed = await proxy(t, {
+    resolver: () => new Promise(() => {}),
+    limits: { dnsTimeoutMs: 100 },
+  })
+  const timeout = replyOf(await exchange(timed.socketPath, 'CONNECT example.com:443 HTTP/1.1\r\n\r\n'))
+  assert.equal(timeout.status, 504)
+})
+
+test('a refused or timed-out connection is a 502 or 504', async t => {
+  const refused = await proxy(t, {
+    connector: () => net.connect({ host: '127.0.0.1', port: 1 }),
+  })
+  const refusal = replyOf(await exchange(refused.socketPath, 'CONNECT example.com:443 HTTP/1.1\r\n\r\n'))
+  assert.equal(refusal.status, 502)
+  assert.match(refusal.body, /Could not connect to example\.com:443/)
+
+  const timed = await proxy(t, {
+    connector: () => new net.Socket(),
+    limits: { connectTimeoutMs: 100 },
+  })
+  const timeout = replyOf(await exchange(timed.socketPath, 'CONNECT example.com:443 HTTP/1.1\r\n\r\n'))
+  assert.equal(timeout.status, 504)
+})
+
+test('the next checked address is tried without resolving again', async t => {
+  const upstream = await echoServer(t)
+  const seen = []
+  let calls = 0
+  const { socketPath } = await proxy(t, {
+    resolver: async () => {
+      calls++
+      return [{ address: PUBLIC, family: 4 }, { address: PUBLIC2, family: 4 }]
+    },
+    connector: ({ address }) => {
+      seen.push(address)
+      if (address === PUBLIC) {
+        const socket = new net.Socket()
+        process.nextTick(() => socket.destroy(new Error('simulated connect failure')))
+        return socket
+      }
+      return net.connect({ host: '127.0.0.1', port: upstream.port })
+    },
+  })
+
+  const client = await openClient(socketPath)
+  const read = reader(client)
+  client.write('CONNECT example.com:443 HTTP/1.1\r\n\r\n')
+  assert.match(await read.readHeader(), /^HTTP\/1\.1 200/)
+  client.end()
+  await closed(client)
+
+  assert.equal(calls, 1, 'the resolver was never called a second time')
+  assert.deepEqual(seen, [PUBLIC, PUBLIC2])
+})
+
+test('a second resolver answer is never consulted after the first connects', async t => {
+  const upstream = await echoServer(t)
+  const { socketPath } = await proxy(t, {
+    resolver: async () => [{ address: PUBLIC, family: 4 }],
+    connector: () => net.connect({ host: '127.0.0.1', port: upstream.port }),
+  })
+  const client = await openClient(socketPath)
+  const read = reader(client)
+  client.write('CONNECT example.com:443 HTTP/1.1\r\n\r\n')
+  assert.match(await read.readHeader(), /^HTTP\/1\.1 200/)
+  client.end()
+  await closed(client)
+  assert.equal(upstream.server.listening, true)
+})
+
+test('the proxy refuses a socket directory that group or others can reach', async t => {
+  const { dir, socketPath } = place(t)
+  const options = { socketPath, allow: ['example.com:443'], resolver: resolverOf(PUBLIC) }
+  chmodSync(dir, 0o755)
+  await assert.rejects(startEgressProxy(options), /mode 0700/)
+  chmodSync(dir, 0o770)
+  await assert.rejects(startEgressProxy(options), /mode 0700/)
+  chmodSync(dir, 0o700)
+  const instance = await startEgressProxy(options)
+  await instance.close()
+})
+
+test('the proxy refuses a missing directory and an existing non-socket file', async t => {
+  const { dir, socketPath } = place(t)
+  const missing = join(dir, 'missing', 'egress.sock')
+  await assert.rejects(startEgressProxy({ socketPath: missing, allow: [] }), /does not exist/)
+
+  writeFileSync(socketPath, 'do not delete me')
+  await assert.rejects(startEgressProxy({ socketPath, allow: [] }), /already exists and is not a socket/)
+  assert.equal(existsSync(socketPath), true)
+})
+
+test('the concurrency cap answers 503 and recovers when a tunnel closes', async t => {
+  const upstream = await echoServer(t)
+  const { socketPath, proxy: instance } = await proxy(t, {
+    connector: () => net.connect({ host: '127.0.0.1', port: upstream.port }),
+    limits: { maxConnections: 1 },
+  })
+  const first = await openClient(socketPath)
+  const read = reader(first)
+  first.write('CONNECT example.com:443 HTTP/1.1\r\n\r\n')
+  assert.match(await read.readHeader(), /^HTTP\/1\.1 200/)
+
+  const second = replyOf(await exchange(socketPath, 'CONNECT example.com:443 HTTP/1.1\r\n\r\n'))
+  assert.equal(second.status, 503)
+
+  first.destroy()
+  for (let attempt = 0; attempt < 100 && instance.stats.active !== 0; attempt++) await delay(20)
+  assert.equal(instance.stats.active, 0)
+
+  const third = await openClient(socketPath)
+  const thirdRead = reader(third)
+  third.write('CONNECT example.com:443 HTTP/1.1\r\n\r\n')
+  assert.match(await thirdRead.readHeader(), /^HTTP\/1\.1 200/)
+  third.destroy()
+})
+
+test('close removes the socket file and is idempotent', async t => {
+  const { socketPath, proxy: instance } = await proxy(t)
+  assert.equal(existsSync(socketPath), true)
+  await instance.close()
+  assert.equal(existsSync(socketPath), false)
+  await instance.close()
+  await assert.rejects(openClient(socketPath))
+})
+
+test('a client that resets mid-stream does not crash the proxy', async t => {
+  const upstream = await echoServer(t)
+  const { socketPath, proxy: instance } = await proxy(t, {
+    connector: () => net.connect({ host: '127.0.0.1', port: upstream.port }),
+  })
+  const first = await openClient(socketPath)
+  const read = reader(first)
+  first.write('CONNECT example.com:443 HTTP/1.1\r\n\r\n')
+  assert.match(await read.readHeader(), /^HTTP\/1\.1 200/)
+  first.write('some bytes')
+  first.destroy()
+  for (let attempt = 0; attempt < 100 && instance.stats.active !== 0; attempt++) await delay(20)
+
+  const second = await openClient(socketPath)
+  const secondRead = reader(second)
+  second.write('CONNECT example.com:443 HTTP/1.1\r\n\r\n')
+  assert.match(await secondRead.readHeader(), /^HTTP\/1\.1 200/)
+  second.write('still alive')
+  await secondRead.waitFor(data => data.toString() === 'still alive')
+  second.end()
+  await closed(second)
+})
+
+test('decisions are reported without console output', async t => {
+  const decisions = []
+  const { socketPath } = await proxy(t, { onDecision: decision => decisions.push(decision) })
+  await exchange(socketPath, 'CONNECT other.example:443 HTTP/1.1\r\n\r\n')
+  assert.deepEqual(decisions, [{
+    host: 'other.example',
+    port: 443,
+    allowed: false,
+    reason: 'Denied other.example:443; add it to the network allowlist in .vajra.json to permit it.',
+  }])
+})
