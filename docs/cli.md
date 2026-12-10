@@ -14,6 +14,8 @@ This page lists the commands, options and exit codes of the `vajra` CLI. The pol
 
 `vajra --version` prints the package version. `vajra --no-browser` opens the shell without trying to open the control page; the address is printed instead. The same option works on `vajra run` and on an agent command, but it must come before the agent name, or before the `--` on `vajra run`: `vajra --no-browser claude`, `vajra run --no-browser -- make test`.
 
+`--allow-unscrubbed-git-config` (same placement rules) binds the real git config files instead of scrubbed copies. By default Vajra removes credentials from git config before showing it to the shell — URL userinfo, auth headers, secret-named keys, inline credential helpers — because the agent otherwise could simply read a token out of `.git/config` or `~/.gitconfig`. With this flag a warning is printed and those credentials are readable in the shell. A config file the scrubber cannot parse (over 1 MiB, binary, an unterminated quote, a line git would not parse) refuses startup with exit 125 naming the file; this flag is the explicit way past that refusal. See [git-access.md](git-access.md).
+
 ## `vajra` and the direct agent commands
 
 `vajra` starts `$SHELL` (or `/bin/sh`) inside the view. Its startup files are skipped because the home directory is closed, and the prompt is set to `vajra:\w\$ `.
@@ -50,7 +52,7 @@ Before anything is created, Vajra checks that Landlock can enforce every right: 
 ## `vajra run`
 
 ```
-vajra run [--no-browser] [--agent <name|all|none>] -- <command> [args...]
+vajra run [--no-browser] [--allow-unscrubbed-git-config] [--agent <name|all|none>] -- <command> [args...]
 ```
 
 The command inherits stdin, stdout and stderr, so pipes and a non-interactive run work, and an interactive agent keeps the terminal when there is one. Vajra writes its own messages to stderr only; stdout carries the command's output. The exit code is the command's own, except:

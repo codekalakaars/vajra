@@ -24,7 +24,7 @@ Outside the project, the view contains only the paths the session was granted. E
 | the command's install directory | read and run |
 | a tool manager directly under home when a `bin` or `shims` directory in it is on `PATH` (`~/.nvm`, `~/.pyenv`, `~/.rbenv`, `~/.nodenv`, `~/.goenv`, `~/.asdf`, `~/.volta`, `~/.fnm`, `~/.sdkman`) | read and run |
 | `~/.rustup` when it exists | read and run |
-| `~/.gitconfig` and `~/.config/git` | read |
+| `~/.gitconfig` and `~/.config/git` | read (the config files are bound from scrubbed copies with credentials removed; see [git-access.md](git-access.md)) |
 | the agent state named by the chosen profile (see [agents.md](agents.md)) | read, or read and write for that agent's own state |
 | the project's cache at `<home>/.cache/vajra/projects/<name>-<hash>/` | read and write |
 | a private temporary directory, exposed as `TMPDIR` | read and write |
