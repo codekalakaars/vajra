@@ -58,6 +58,25 @@ The full command reference, including `vajra run`, exit codes and restart behavi
 
 `vajra run` infers an agent only from a known agent's basename (`claude`, `opencode`, `codex`); a shell or any other command gets no agent state. `vajra run --agent all -- ...` grants every agent's existing state to a directly started command, prints the cross-agent warning, and creates nothing.
 
+## Running Vajra from another program
+
+A program that launches an agent with pipes instead of a terminal (for example T3 Code, which starts `claude` with its own arguments over stdio) can put Vajra in front of it with headless mode:
+
+```bash
+vajra run --headless --preset balanced --agent claude -- claude "$@"
+```
+
+`--headless` (or `VAJRA_HEADLESS=1`) starts no control page, opens no browser, prints no token URL, and disables the restart-for-new-rules loop: the command runs once and Vajra exits with its exit code, while the caller keeps owning the process lifecycle. Vajra prints at most one status line to stderr (what is writable, what is hidden, the network mode) plus warnings that matter; stdout carries only the command's output. SIGINT, SIGTERM and SIGHUP to the `vajra` process are forwarded to the confined command.
+
+As a wrapper script named as the agent's binary, for example `~/.local/bin/vajra-claude`:
+
+```sh
+#!/bin/sh
+exec "$HOME/.local/bin/vajra" run --headless --preset balanced --agent claude -- claude "$@"
+```
+
+`--preset balanced` uses the same in-memory policy `vajra init --yes` would write when the project has no `.vajra.json`, without writing any file; a project's own `.vajra.json` always wins. `--project <path>` names the project root when the caller's working directory is elsewhere, and `--no-notice` leaves the agent's argv exactly as the caller passed it. Running Vajra with the home directory itself (or a parent of it, `/`, or a system directory) as the project is refused with exit 125; a project inside home such as `~/code/app` is fine, and `--allow-home-project` is the only way past the home refusal. The full reference is in [docs/cli.md](docs/cli.md).
+
 ## Exit codes
 
 A command started by `vajra run` or `vajra <agent>` keeps its own exit code. Vajra's own codes are:

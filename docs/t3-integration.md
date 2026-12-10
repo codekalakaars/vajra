@@ -545,7 +545,7 @@ order:
    in `packages/vajra/src/guard/shell-policy.ts` must cover the same paths).
    Files: `view/plan.ts`, `view/launch.ts` (binds), `guard/project-policy.ts`,
    `guard/shell-policy.ts`, `session/git-audit.ts`.
-2. **Headless mode (blocking for cleanliness).** `--no-browser` exists but the
+2. **Headless mode (blocking for cleanliness) — done.** `--no-browser` exists but the
    panel server still starts and its token URL is printed
    (`packages/vajra/src/cli/shell.ts:188-214`; `panel/server.ts:94`).
    Add a headless mode (flag and/or env): no panel, no browser attempt, no
@@ -553,6 +553,18 @@ order:
    Claude as `claude --continue` and lose the T3 argv
    (`session/resume.ts:20-25`; restart loop `shell.ts:217-230`). Files:
    `packages/vajra/src/cli/index.ts`, `packages/vajra/src/cli/shell.ts`.
+
+   Done: `--headless` (and `VAJRA_HEADLESS=1`) on `vajra`, `vajra run` and
+   before an agent name starts no panel listener, attempts no browser,
+   prints no token URL, runs the command once with no restart loop, keeps
+   stdout to the command's own output, and prints one status line (writable,
+   hidden count, network mode) plus mattering warnings on stderr — see
+   `docs/cli.md`. `--preset balanced|review` (item 5's sibling) supplies an
+   in-memory policy when the project has no `.vajra.json`, reusing the
+   `vajra init` proposal for `balanced` and writing no file.
+   Remains: items 1, 3 and 4 below (linked-worktree git, loopback
+   forwarding in restricted mode, extra read-only grants such as the
+   attachments directory) and the live end-to-end T3 proof in "Unknowns".
 3. **Loopback forwarding in restricted mode.** Two directions:
    sandbox → host loopback (T3 MCP endpoint for all three agents) and
    host → sandbox loopback (T3 → `opencode serve` port). Open mode already
@@ -572,12 +584,21 @@ order:
    `guard/shell-policy.ts` and `view/plan.ts`. Files:
    `packages/vajra/src/guard/{project-policy,shell-policy}.ts`,
    `packages/vajra/src/cli/{index,session-launch}.ts`.
-5. **A way to name the project independently of cwd** (`--project <path>`),
+5. **A way to name the project independently of cwd** (`--project <path>`) **— done**,
    for any future per-thread spawn (option b/c) and for the degraded
    Codex/OpenCode-from-worktrees-root hack. Today the project is
    `realpath(process.cwd())` (`shell.ts:170`) and bwrap `--chdir`s to it
    (`view/launch.ts:134`). Files: `cli/{index,shell}.ts`.
-6. **Notice-shim opt-out for machine-launched agents.** The shims rewrite
+
+   Done: `--project <path>` (existing directory, canonicalised) on `vajra`,
+   `vajra run` and the agent commands; the command starts in the caller's
+   cwd when that is inside the project, else at the project root. The same
+   resolution refuses `$HOME`, a parent of `$HOME`, `/` and system
+   directories as the project — default cwd included, in every mode — with
+   exit 125; a project inside home is fine and `--allow-home-project` is
+   the only way past the home refusal. Remains: per-thread spawns for
+   Codex/OpenCode (options b/c in section 5) still do not exist in T3.
+6. **Notice-shim opt-out for machine-launched agents — done.** The shims rewrite
    argv: Claude gets `--append-system-prompt <notice>` prepended
    (`session/notice.ts:118`), Codex gets `-c developer_instructions=…` before
    its subcommand (line 130). Measured: all three `--version` probes, a Codex
@@ -587,7 +608,16 @@ order:
    `--append-system-prompt` in T3 launchArgs) or bypass it by using absolute
    binary paths in the wrapper. Files: `session/notice.ts`,
    `cli/session-launch.ts` (PATH/shim wiring at line 86).
-7. **Signal and exit-code polish.** Mostly already right: bwrap runs with
+
+   Done: `--no-notice` installs no per-agent launcher shims, so argv is
+   exactly the caller's. Without it the shims are idempotent — a
+   caller-supplied `--append-system-prompt` (Claude) or
+   `-c developer_instructions=…` (Codex) suppresses the addition and prints
+   nothing (see `packages/vajra/test/headless.test.mjs` and the launcher
+   tests in `session-notice.test.mjs`). Remains: the Codex notice's
+   interaction with per-thread config over a long session (see "Unknowns")
+   was not exercised.
+7. **Signal and exit-code polish — done.** Mostly already right: bwrap runs with
    `--die-with-parent` (`view/launch.ts:107`), so a group SIGKILL that kills
    Vajra also kills the confined agent; SIGTERM is forwarded to the bwrap
    pid (`shell.ts:203-208`). Gaps: SIGINT is ignored on the assumption a
@@ -596,6 +626,15 @@ order:
    a hypothetical fd-driven parent. A signal-killed child exits as code 128
    (`shell.ts:116`) where T3's SDK distinguishes "killed by signal" —
    cosmetic. File: `cli/shell.ts`.
+
+   Done: in headless mode SIGINT is forwarded as well as SIGTERM and SIGHUP
+   (to the inner guard on the host, which bubblewrap's monitor — it dies on
+   a signal without forwarding — is not; the guard forwards to the confined
+   command), a signal-killed command exits 128+*n*, and `--die-with-parent`
+   still kills the command when Vajra is SIGKILLed. Tested with a trapping
+   fake agent and a parent that signals Vajra, and with SIGKILL of Vajra
+   (`headless.test.mjs`). Remains: nothing for this item; interactive
+   (terminal) signal behaviour is unchanged.
 8. **Startup latency.** Measured end-to-end (outer node + panel + bwrap probe
    + inner node) at 0.5–0.9 s per invocation for `--version` runs. Budgets:
    Claude version probe 20 s / capabilities 25 s / boot 5 min; Codex

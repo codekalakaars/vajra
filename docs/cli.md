@@ -14,6 +14,20 @@ This page lists the commands, options and exit codes of the `vajra` CLI. The pol
 
 `vajra --version` prints the package version. `vajra --no-browser` opens the shell without trying to open the control page; the address is printed instead. The same option works on `vajra run` and on an agent command, but it must come before the agent name, or before the `--` on `vajra run`: `vajra --no-browser claude`, `vajra run --no-browser -- make test`.
 
+### Options for running under another program
+
+These options work on `vajra`, on `vajra run` (before the `--`), and before an agent name on `vajra claude`/`opencode`/`codex`. An unknown or invalid value is a usage error: Vajra prints the reason and the usage line to stderr, exits 125, and starts nothing.
+
+| Option | Effect |
+|--------|--------|
+| `--headless` | No control page server, no browser attempt, no token URL, and no restart-for-new-rules loop: the command runs once and Vajra exits with its exit code. `VAJRA_HEADLESS=1` in the environment of the `vajra` command means the same; the flag wins over any other value. Network restriction, env policy, Git audit and the kernel floor are unchanged. Vajra's own messages stay on stderr and stdout carries only the command's output. At start it prints at most one status line (`vajra: headless: writable …; N hidden (…); network: …`), plus only warnings that matter: the degraded-sandbox warning, ignored relative overrides, env secret lines, Git audit findings and protected-config notes, an ignored `--preset`, and the cross-agent or writable-package-folder warnings. Suppressed in headless mode: the control-page line and any token URL, the run/shell line, agent-state and tool-cache lines, created-state lines, the separate hidden/writable/creatable lists (folded into the status line), the no-policy read-only note, Git commit-mode and protected-metadata notes (unless they are warnings, above), resume lines, both network banner lines (the status line names the mode), and `Type exit to leave`. SIGINT, SIGTERM and SIGHUP sent to the `vajra` process are forwarded to the confined command, and a command killed by signal *n* makes Vajra exit with 128+*n*; bubblewrap's `--die-with-parent` still kills the command if Vajra itself is killed. |
+| `--project <path>` | The project root, instead of the current directory. The path must be an existing directory. The command's working directory inside the sandbox is the current directory when it is inside the project, else the project root. |
+| `--preset <balanced\|review>` | In-memory policy used only when the project has no `.vajra.json`; nothing is written. `balanced` is exactly the proposal `vajra init --yes` would write; `review` is the read-only default. A project's own `.vajra.json` always wins, with one stderr line saying the preset was ignored. The preset comes from the command line only, never from a file in the project or an environment variable. The result is checked with the same policy loader and view planner as a real file, and refused with exit 125 if it cannot start. |
+| `--no-notice` | Do not install the per-agent launcher shims, so the agent's argv is exactly what the caller passed. Without it the shims are idempotent: a caller-supplied `--append-system-prompt` (Claude) or `-c developer_instructions=…` (Codex) is left alone and nothing extra is added or printed. |
+| `--allow-home-project` | Accept a project that is exactly `$HOME` (see below); prints a warning. |
+
+**The project is refused when it is the home directory, a parent of the home directory, `/`, or a system directory** (`/usr`, `/etc`, `/var`, `/bin`, `/sbin`, `/lib*`, `/opt`, `/proc`, `/sys`, `/dev`, `/run`, or `/tmp` itself), with exit 125 and a message naming the reason. This applies to the default project (the current directory) in every mode, including plain `vajra`: running Vajra in your home directory would otherwise give the confined process read access to `~/.ssh` and every other project. Paths are compared after resolving symlinks (and by inode, so a bind mount of home onto another path does not disguise it). A project *inside* the home directory, such as `~/code/app`, is fine and needs no flag. The only way past the home-directory refusal is `--allow-home-project`; parents of home, `/` and system directories stay refused even with it.
+
 ## `vajra` and the direct agent commands
 
 `vajra` starts `$SHELL` (or `/bin/sh`) inside the view. Its startup files are skipped because the home directory is closed, and the prompt is set to `vajra:\w\$ `.
@@ -50,14 +64,15 @@ Before anything is created, Vajra checks that Landlock can enforce every right: 
 ## `vajra run`
 
 ```
-vajra run [--no-browser] [--agent <name|all|none>] -- <command> [args...]
+vajra run [--no-browser] [--headless] [--project <path>] [--preset <balanced|review>] [--no-notice] [--allow-home-project] [--agent <name|all|none>] -- <command> [args...]
 ```
 
 The command inherits stdin, stdout and stderr, so pipes and a non-interactive run work, and an interactive agent keeps the terminal when there is one. Vajra writes its own messages to stderr only; stdout carries the command's output. The exit code is the command's own, except:
 
 | Exit code | Meaning |
 |-----------|---------|
-| 125 | Vajra refused to start or did not understand the command line: an unknown option before `--`, a missing command, an unknown `--agent`, no such project, a policy it cannot enforce, or another setup refusal |
+| 125 | Vajra refused to start or did not understand the command line: an unknown option before `--`, a missing command, an unknown `--agent`, an invalid `--preset`, a refused project (home itself, a parent of home, `/`, or a system directory; see above), no such project, a policy it cannot enforce, or another setup refusal |
+| 128+*n* | The command was killed by signal *n* (for example 130 for SIGINT, 143 for SIGTERM) |
 | 126 | the command was found but could not be executed |
 | 127 | the command was not found |
 
