@@ -93,3 +93,59 @@ test('a create folder still pins the files that existed, and its new files can b
   assert.equal(made.status, 0, made.stderr)
   assert.equal(readFileSync(join(root, 'drop', 'new.txt'), 'utf-8'), 'd\n')
 })
+
+// An editor or agent saves by writing a temporary file and renaming it over the name it means (Claude Code's
+// Write tool does this). In a create folder that rename needs the right to remove a name, which create alone
+// did not give, so a save of a new file failed and left the temporary file behind. A create folder now also
+// lets the command remove and rename what it made, because every name that existed at launch is its own
+// read-only mount in the view: the kernel refuses to unlink or rename over a mount point (EBUSY), and the
+// files inside an existing folder are on a read-only mount (EROFS).
+test('a create folder lets a new file be saved by rename and removed, and still pins what existed', { skip }, t => {
+  const root = fixture(t, { paths: { 'drop/': { create: true } } }, ['drop', 'drop/sub'], { 'drop/old.txt': 'old\n', 'drop/sub/inner.txt': 'inner\n' })
+
+  const saved = runInView(root, 'echo a > drop/.n.tmp.1 && mv drop/.n.tmp.1 drop/n.txt && echo b > drop/.n.tmp.2 && mv -f drop/.n.tmp.2 drop/n.txt && echo gone > drop/x && rm drop/x && mkdir drop/made && echo m > drop/made/f && rm -r drop/made', bwrap)
+  assert.equal(saved.status, 0, saved.stderr)
+  assert.equal(readFileSync(join(root, 'drop', 'n.txt'), 'utf-8'), 'b\n')
+  assert.equal(existsSync(join(root, 'drop', 'x')), false)
+  assert.equal(existsSync(join(root, 'drop', 'made')), false)
+
+  for (const command of ['rm -f drop/old.txt', 'mv drop/old.txt drop/moved', 'echo y > drop/n2 && mv -f drop/n2 drop/old.txt', 'rm -rf drop/sub', 'rm -f drop/sub/inner.txt', 'mv drop/sub drop/sub2']) {
+    const refused = runInView(root, command, bwrap)
+    assert.notEqual(refused.status, 0, `${command} must be refused`)
+  }
+  assert.equal(readFileSync(join(root, 'drop', 'old.txt'), 'utf-8'), 'old\n')
+  assert.equal(readFileSync(join(root, 'drop', 'sub', 'inner.txt'), 'utf-8'), 'inner\n')
+})
+
+test('a create root lets a new file be saved by rename, and the policy file and existing names stay', { skip }, t => {
+  const root = fixture(t, { default: { create: true } }, ['docs'], { 'README.md': 'readme\n', 'docs/a.md': 'a\n' })
+  const policy = readFileSync(join(root, '.vajra.json'), 'utf-8')
+
+  const saved = runInView(root, 'echo a > .notes.md.tmp && mv .notes.md.tmp notes.md', bwrap)
+  assert.equal(saved.status, 0, saved.stderr)
+  assert.equal(readFileSync(join(root, 'notes.md'), 'utf-8'), 'a\n')
+
+  for (const command of ['rm -f .vajra.json', 'echo {} > p.json && mv -f p.json .vajra.json', 'rm -f README.md', 'echo x > r && mv -f r README.md', 'rm -f docs/a.md', 'rm -rf docs']) {
+    const refused = runInView(root, command, bwrap)
+    assert.notEqual(refused.status, 0, `${command} must be refused`)
+  }
+  assert.equal(readFileSync(join(root, '.vajra.json'), 'utf-8'), policy)
+  assert.equal(readFileSync(join(root, 'README.md'), 'utf-8'), 'readme\n')
+  assert.equal(readFileSync(join(root, 'docs', 'a.md'), 'utf-8'), 'a\n')
+})
+
+// Landlock rights add up, so delete on a create folder would also reach into every folder beneath it. A writable
+// folder there that was given no delete must keep its files, so then the create folder gets no delete either.
+// A link that existed at launch cannot be pinned by a mount, so a create folder holding one gets no delete.
+test('a create folder gets no delete when a writable folder beneath it has none, or when it holds a link', { skip }, t => {
+  const root = fixture(t, { default: { create: true }, paths: { 'src/': { write: true } } }, ['src'], { 'src/keep.js': 'keep\n' })
+  const refused = runInView(root, 'rm -f src/keep.js', bwrap)
+  assert.notEqual(refused.status, 0, 'a writable folder without delete must keep its files')
+  assert.equal(readFileSync(join(root, 'src', 'keep.js'), 'utf-8'), 'keep\n')
+
+  const linked = fixture(t, { paths: { 'drop/': { create: true } } }, ['drop'], { 'target.txt': 't\n' })
+  spawnSync('ln', ['-s', '../target.txt', join(linked, 'drop', 'link')])
+  const unlink = runInView(linked, 'rm -f drop/link', bwrap)
+  assert.notEqual(unlink.status, 0, 'an existing link in a create folder must stay')
+  assert.equal(existsSync(join(linked, 'drop', 'link')), true)
+})

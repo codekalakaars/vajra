@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync, realpathSync, statSync, existsSync } from 'node:fs'
+import { lstatSync, readFileSync, readdirSync, realpathSync, statSync, existsSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import type { FilePermissions, PermissionsConfig } from '@codekalakaars/vajra-sandbox'
 import { detectLinkedWorktree, LinkedWorktreeError } from '../view/linked-worktree.js'
@@ -56,7 +56,10 @@ export interface ProjectPolicy {
    * (`view/plan.ts`) pins every existing name read-only; neither is enough alone.
    */
   create: string[]
-  /** The rights handed to Landlock: `config`, with write added where `create` is. Read denial for paths hidden by the view is omitted. */
+  /**
+   * The rights handed to Landlock: `config`, with write added where `create` is, and delete too where that is safe
+   * (`createMayRemove`). Read denial for paths hidden by the view is omitted.
+   */
   kernel: PermissionsConfig
   /** One line per path, for the summary before the command starts. */
   lines: string[]
@@ -297,9 +300,36 @@ function resolvePolicy(projectReal: string, top: Record<string, unknown>, absent
   for (const [key, perms] of resolved) files[key] = perms
   const config: PermissionsConfig = { version: 1, default: root, files }
   const kernelFiles: Record<string, FilePermissions> = { ...files }
-  for (const key of create) if (key !== '') kernelFiles[key] = { ...(files[key] as FilePermissions), write: true, edit: true }
-  const kernel: PermissionsConfig = { version: 1, default: createRoot === true ? { ...root, write: true, edit: true } : root, files: kernelFiles }
+  for (const key of create) {
+    if (key === '') continue
+    const perms = files[key] as FilePermissions
+    kernelFiles[key] = { ...perms, write: true, edit: true, delete: perms.delete || createMayRemove(projectReal, key, resolved) }
+  }
+  const kernelRoot = createRoot === true ? { ...root, write: true, edit: true, delete: createMayRemove(projectReal, '', resolved) } : root
+  const kernel: PermissionsConfig = { version: 1, default: kernelRoot, files: kernelFiles }
   return { config, create, kernel, lines }
+}
+
+/**
+ * Whether a create folder may also remove and rename names in the kernel's grant, so a new file can be saved the way
+ * editors and agents save (write a temporary file, rename it over the name). That is safe only because the view pins
+ * every name that existed at launch as its own read-only mount: the kernel refuses to unlink or rename over a mount
+ * point, and everything inside an existing folder is on a read-only mount. So only names made in this session can go.
+ *
+ * Two things the mounts cannot cover turn it off. Landlock rights add up, so delete here reaches every folder beneath;
+ * a writable folder rule beneath that was given no delete would lose its protection. And a link that existed at launch
+ * is not a mount (a link cannot be bind-mounted over), so it would become removable.
+ */
+function createMayRemove(projectReal: string, key: string, resolved: ReadonlyMap<string, FilePermissions>): boolean {
+  for (const [other, perms] of resolved) {
+    if (other === key || !other.endsWith('/') || !other.startsWith(key)) continue
+    if (perms.write && !perms.delete) return false
+  }
+  try {
+    return !readdirSync(join(projectReal, key), { withFileTypes: true }).some(entry => entry.isSymbolicLink())
+  } catch {
+    return false
+  }
 }
 
 /** The rights of the nearest folder rule above `key`, if there is one. */
