@@ -4,6 +4,7 @@ import { PolicyFileError } from '../guard/project-policy.js'
 import type { NetworkPolicy } from '../guard/network-policy.js'
 import type { NetworkDenial } from '../network/session.js'
 import { renderPage } from './page.js'
+import { boundPanelActivity, loadRunningActivity, type PanelActivity } from './activity.js'
 import { modeConfirmation, offerableTargets, saveNetworkAllow, saveNetworkMode, summariseDenials } from './network.js'
 import { cleanRelative, listFolder, loadPanelPolicy, policyProblem, policyText, RightsError, saveGitMode, saveRights, type PanelPreset, type Rights } from './rights.js'
 
@@ -43,6 +44,14 @@ export interface PanelOptions {
   onApply: () => void
   /** Read-only view of the running shell's network state and denials, or null when unavailable. */
   network?: () => PanelNetwork | null
+  /**
+   * Read-only snapshot of the running session's activity for `/api/activity`,
+   * or omitted to read the session's stored activity record (the default, so
+   * a real session shows its activity with no extra wiring). A snapshot
+   * callback on purpose, like `network`: the panel never gets the log, so it
+   * cannot write to it. Whatever a provider returns is bounded again here.
+   */
+  activity?: () => PanelActivity
 }
 
 export interface Panel {
@@ -167,6 +176,14 @@ export async function startPanel(options: PanelOptions): Promise<Panel> {
           denials: summariseDenials(state?.denials ?? []),
           confirm: { open: modeConfirmation('open'), restricted: modeConfirmation('restricted') },
         })
+      }
+      if (req.method === 'GET' && url.pathname === '/api/activity') {
+        // Read-only by construction: this route runs no save and writes no file,
+        // so polling it cannot change rules. The names in it are untrusted, so
+        // they travel only as JSON strings, are bounded whatever the record
+        // holds, and the page puts them on screen with textContent.
+        const activity = options.activity ? options.activity() : loadRunningActivity(options.projectRoot)
+        return send(res, 200, boundPanelActivity(activity))
       }
       if (req.method === 'POST' && url.pathname === '/api/network/allow') {
         // The typed "add a host" box. The parser is the only authority; the shell start check follows the write.

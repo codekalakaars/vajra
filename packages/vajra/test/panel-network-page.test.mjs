@@ -72,7 +72,9 @@ test('failed connections get their own muted group with the reason and no Allow 
   assert.match(script, /reason\.textContent = denial\.reason/)
   // The only Allow button is built in the denied branch: the failed group appends a bare row.
   assert.match(script, /failed\.forEach\(function \(denial\) \{\s*networkDenials\.appendChild\(denialRow\(denial\)\);\s*\}\)/)
-  assert.doesNotMatch(script.slice(script.indexOf('Allowed hosts that failed to connect')), /createElement\('button'\)/)
+  // Scoped to the denials renderer: the activity section below legitimately builds its own Allow button for refused hosts.
+  const denialsRenderer = script.slice(script.indexOf('function renderDenials'), script.indexOf('function renderNetwork'))
+  assert.doesNotMatch(denialsRenderer.slice(denialsRenderer.indexOf('Allowed hosts that failed to connect')), /createElement\('button'\)/)
 })
 
 test('the page script is valid and has the network controls', () => {
