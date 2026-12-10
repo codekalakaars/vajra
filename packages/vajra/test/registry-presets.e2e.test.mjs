@@ -241,7 +241,9 @@ const CASE_BUILDERS = {
       write(project, 'Class1.cs', 'public static class Class1 { public static string F() => Newtonsoft.Json.JsonConvert.SerializeObject(1); }\n')
     },
     writableDirs: ['obj', 'bin'],
-    command: 'dotnet restore',
+    // The CLI tries to send first-run telemetry to a non-NuGet host; the proxy denies it, which is the wanted
+    // outcome, but it would count as an unexpected host here, so the probe opts out of the telemetry.
+    command: 'DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 dotnet restore',
     verify: project => existsSync(join(project, 'obj', 'project.assets.json')),
   }),
   packagist: () => {
