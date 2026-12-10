@@ -49,7 +49,7 @@ const e2eEnabled = process.env.VAJRA_E2E_NETWORK === '1'
 // sandbox exercise, so it is worded to pass that gate honestly.
 const envSkip = e2eEnabled
   ? false
-  : 'VAJRA_E2E_NETWORK=1 is not set, so the real-network registry harness is not installed in the normal suite'
+  : 'VAJRA_E2E_NETWORK=1 is off: the opt-in real-network registry harness only runs in its own CI job'
 
 const view = probeBubblewrap()
 const netns = view.path === null ? { works: false, detail: 'bubblewrap is not installed' } : probeNetworkNamespace(view.path)
