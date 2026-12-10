@@ -23,6 +23,12 @@ export interface AgentProfile {
   writeFiles?: (env: AgentEnv) => string[]
   /** Where it reads its configuration but has no reason to change it. */
   read: (env: AgentEnv) => string[]
+  /**
+   * This agent's own environment variables, as names optionally ending in `*`.
+   * In filtered env mode only the chosen agent's variables are kept, so `vajra claude`
+   * keeps `ANTHROPIC_API_KEY` but not `OPENAI_API_KEY`.
+   */
+  env: readonly string[]
   /** Said in the policy summary, for what a person should know about this profile. */
   note?: string
 }
@@ -95,6 +101,7 @@ export const AGENTS: readonly AgentProfile[] = [
     // With CLAUDE_CONFIG_DIR the file lives inside that directory; otherwise it is a file directly in home.
     writeFiles: e => (overridden(e, 'CLAUDE_CONFIG_DIR') ? [] : [join(e.home, '.claude.json')]),
     read: () => [],
+    env: ['ANTHROPIC_*', 'CLAUDE_*'],
     note: 'its install directory stays read-only, so it cannot rewrite itself. ~/.claude.json is updated in place, without the lock and temp file Claude would put in your home directory, which stays closed: run one session at a time',
   },
   {
@@ -107,6 +114,7 @@ export const AGENTS: readonly AgentProfile[] = [
       join(xdg(e, 'XDG_CACHE_HOME', '.cache'), 'opencode'),
     ],
     read: e => [join(xdg(e, 'XDG_CONFIG_HOME', '.config'), 'opencode')],
+    env: ['OPENCODE_*', 'XDG_*'],
     note: 'its config directory is read-only: an agent that could edit it could change its own permissions or add plugins',
   },
   {
@@ -114,6 +122,7 @@ export const AGENTS: readonly AgentProfile[] = [
     commands: ['codex'],
     write: e => [overridden(e, 'CODEX_HOME') ?? join(e.home, '.codex')],
     read: () => [],
+    env: ['OPENAI_*', 'CODEX_*'],
     note: 'it also applies a sandbox of its own, which stacks inside this one',
   },
   {
@@ -126,6 +135,7 @@ export const AGENTS: readonly AgentProfile[] = [
       return [overridden(e, 'PI_CODING_AGENT_DIR') ?? join(e.home, '.pi', 'agent'), ...(session ? [session] : [])]
     },
     read: () => [],
+    env: ['PI_*'],
   },
 ]
 
