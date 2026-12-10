@@ -55,10 +55,10 @@ This run only: open (no network restriction) or restricted (the default: only th
 Choices: open, restricted.
 .TP
 .B \-\-allow\-loopback <port>
-Restricted network: let the shell reach this port on the host's 127.0.0.1 (repeatable)
+Restricted network: let the shell reach this port on the host's 127.0.0.1, or [::1]:<port> for the host's ::1 (repeatable)
 .TP
 .B \-\-allow\-parent\-loopback
-Restricted network: also let the shell reach the 127.0.0.1 ports the program that started Vajra listens on (for example T3 Code's MCP endpoint)
+Restricted network: also let the shell reach the loopback ports (127.0.0.1 and ::1, in the family each was found on) the program that started Vajra listens on (for example T3 Code's MCP endpoint)
 .TP
 .B \-\-stop\-with\-parent
 End the session when the program that started Vajra exits, however it exits (implied by \-\-allow\-parent\-loopback; for a host that owns the session's lifetime)
@@ -425,7 +425,7 @@ Reap a child this long after its last request; 0 disables
 Default: 300.
 .TP
 .B \-\-allow\-loopback <port>
-Let every confined child reach this port on the host's 127.0.0.1, for example the port of the T3 Code server whose MCP endpoint the thread needs (repeatable)
+Let every confined child reach this port on the host's 127.0.0.1, or [::1]:<port> for the host's ::1, for example the port of the T3 Code server whose MCP endpoint the thread needs (repeatable)
 .TP
 .B \-\-password\-env <name>
 Environment variable holding the broker password (the value T3 Code sends as its server password)
@@ -504,10 +504,10 @@ This run only: open (no network restriction) or restricted (the default: only th
 Choices: open, restricted.
 .TP
 .B \-\-allow\-loopback <port>
-Restricted network: let the shell reach this port on the host's 127.0.0.1 (repeatable)
+Restricted network: let the shell reach this port on the host's 127.0.0.1, or [::1]:<port> for the host's ::1 (repeatable)
 .TP
 .B \-\-allow\-parent\-loopback
-Restricted network: also let the shell reach the 127.0.0.1 ports the program that started Vajra listens on (for example T3 Code's MCP endpoint)
+Restricted network: also let the shell reach the loopback ports (127.0.0.1 and ::1, in the family each was found on) the program that started Vajra listens on (for example T3 Code's MCP endpoint)
 .TP
 .B \-\-stop\-with\-parent
 End the session when the program that started Vajra exits, however it exits (implied by \-\-allow\-parent\-loopback; for a host that owns the session's lifetime)

@@ -11,7 +11,7 @@ import { safe } from '../activity/sanitize.js'
 import { displayLine } from './display.js'
 import { startGuardrails, type Limits } from '../session/guardrails.js'
 import { setPanelBaseNetwork } from '../panel/rights.js'
-import { inboundSocketName, startPublishedPort, type Forwarder } from '../network/forward.js'
+import { dedupeLoopbackEndpoints, inboundSocketName, startPublishedPort, type Forwarder, type LoopbackEndpoint } from '../network/forward.js'
 import { parentLoopbackPorts } from '../network/parent-loopback.js'
 import { currentActivityLog } from '../activity/session.js'
 import { projectCacheDir } from '../session/caches.js'
@@ -51,8 +51,8 @@ export interface SessionRunOptions {
   allowHomeProject?: boolean
   /** `--allow-unscrubbed-git-config`: show the real git config files, credentials included, instead of scrubbed copies. */
   allowUnscrubbedGitConfig?: boolean
-  /** `--allow-loopback <port>`: host loopback ports a restricted shell may reach. */
-  loopbackPorts?: number[]
+  /** `--allow-loopback`: exact host loopback (family, port) pairs a restricted shell may reach. */
+  loopbackPorts?: LoopbackEndpoint[]
   /** `--allow-parent-loopback`: also the loopback ports the programs that started Vajra listen on (T3 Code's MCP). */
   parentLoopback?: boolean
   /**
@@ -158,7 +158,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
   setPanelBaseNetwork(resolution.standingNetwork)
   // Host loopback ports the shell may reach: the ones named, plus (asked for by a wrapper) the ports the
   // programs that started Vajra listen on, found now because a caller such as T3 picks its port at start.
-  const loopbackPorts = [...new Set([...(options.loopbackPorts ?? []), ...(options.parentLoopback ? parentLoopbackPorts() : [])])]
+  const loopbackPorts = dedupeLoopbackEndpoints([...(options.loopbackPorts ?? []), ...(options.parentLoopback ? parentLoopbackPorts() : [])])
   return (async (): Promise<Session> => {
     try {
       // Fail closed before anything starts: a restricted policy without a working

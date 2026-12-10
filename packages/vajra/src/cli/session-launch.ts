@@ -18,6 +18,7 @@ import { ensureProjectCache, projectCacheDir } from '../session/caches.js'
 import { auditGitStateAgainstPrevious, formatGitAudit, readGitAuditSnapshot, snapshotGitState, writeGitAuditSnapshot, type GitAuditSnapshot } from '../session/git-audit.js'
 import { SHIM_DIR, writeNotice } from '../session/notice.js'
 import type { NetworkSession } from '../network/session.js'
+import { dedupeLoopbackEndpoints, type LoopbackEndpoint } from '../network/forward.js'
 import { bubblewrapArgs, SANDBOX_EGRESS_SOCKET } from '../view/launch.js'
 import { detectLinkedWorktree, LinkedWorktreeError } from '../view/linked-worktree.js'
 import { planView, type ViewPlan } from '../view/plan.js'
@@ -149,8 +150,8 @@ export interface SessionLaunchOptions {
   workingDir?: string
   /** Bind git config files unscrubbed: credentials in them become readable in the shell. */
   allowUnscrubbedGitConfig?: boolean
-  /** Host loopback ports a restricted shell may reach (`--allow-loopback`, `--allow-parent-loopback`); the proxy enforces them. */
-  loopbackPorts?: readonly number[]
+  /** Exact host loopback (family, port) pairs a restricted shell may reach (`--allow-loopback`, `--allow-parent-loopback`); the proxy enforces them. */
+  loopbackPorts?: readonly LoopbackEndpoint[]
   /** Ports a server inside a restricted shell listens on that the host reaches at the same port (`--publish`). */
   publishPorts?: readonly number[]
   /** `--network open|restricted`: the developer's choice for this run only; it replaces the default, the user's file and the project's. */
@@ -541,7 +542,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   // fd 3 (argv 15/16 to shell-inner), where it is closed before the command runs.
   const traceSocket = options.trace === true ? (() => { const [outerFd, innerFd] = traceSocketpair(); return { outerFd, innerFd } })() : undefined
   // Loopback forwarding exists only for a restricted shell: an open one shares the host's loopback already.
-  const loopbackPorts = restricted ? [...new Set(options.loopbackPorts ?? [])] : []
+  const loopbackPorts = restricted ? dedupeLoopbackEndpoints(options.loopbackPorts ?? []) : []
   let inbound: { dir: string; ports: number[] } | undefined
   if (restricted && options.network !== undefined && (options.publishPorts?.length ?? 0) > 0) {
     // A private directory beside the egress socket, mounted read-write in the view, where the shell's

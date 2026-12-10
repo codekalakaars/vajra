@@ -18,7 +18,7 @@ const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { startEgressProxy } = await import(pathToFileURL(join(dist, 'network', 'proxy.js')).href)
 const { parentLoopbackPorts } = await import(pathToFileURL(join(dist, 'network', 'parent-loopback.js')).href)
-const { parsePort } = await import(pathToFileURL(join(dist, 'network', 'forward.js')).href)
+const { parseLoopbackEndpoint, parsePort } = await import(pathToFileURL(join(dist, 'network', 'forward.js')).href)
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
 const view = probeBubblewrap()
 const skip = view.works ? false : `bubblewrap cannot build the view here: ${view.detail}`
@@ -30,6 +30,26 @@ function server(t, reply = 'HOST-SERVICE') {
     t.after(() => new Promise(done => { for (const s of sockets) s.destroy(); srv.close(done) }))
     resolve(srv.address().port)
   }))
+}
+
+/** Whether this host has a ::1 loopback address at all; the IPv6 cases below skip cleanly without one. */
+const ipv6Works = await new Promise(resolve => {
+  const probe = net.createServer()
+  probe.once('error', () => resolve(false))
+  probe.listen(0, '::1', () => probe.close(() => resolve(true)))
+})
+const skip6 = skip || (ipv6Works ? false : 'this host has no ::1 loopback address')
+
+function server6(t, reply = 'HOST6-SERVICE', port = 0) {
+  const sockets = new Set()
+  const srv = net.createServer(socket => { sockets.add(socket); socket.on('error', () => {}); socket.end(`HTTP/1.0 200 OK\r\nContent-Length: ${reply.length}\r\n\r\n${reply}`) })
+  return new Promise((resolve, reject) => {
+    srv.once('error', reject)
+    srv.listen(port, '::1', () => {
+      t.after(() => new Promise(done => { for (const s of sockets) s.destroy(); srv.close(done) }))
+      resolve(srv.address().port)
+    })
+  })
 }
 
 function connectThrough(socketPath, target) {
@@ -63,6 +83,12 @@ test('the proxy lets exactly the named host loopback ports through, and nothing 
 test('ports parse strictly', () => {
   assert.equal(parsePort('3773', '--allow-loopback'), 3773)
   for (const bad of ['0', '65536', '-1', 'abc', '80x', '']) assert.throws(() => parsePort(bad, '--publish'), /port number/)
+  // A plain port is the host's 127.0.0.1, as it has always meant; [::1]:<port> is the host's ::1 exactly.
+  assert.deepEqual(parseLoopbackEndpoint('3773', '--allow-loopback'), { port: 3773, family: 4 })
+  assert.deepEqual(parseLoopbackEndpoint('[::1]:3773', '--allow-loopback'), { port: 3773, family: 6 })
+  for (const bad of ['0', '[::1]:0', '[::1]:65536', '[::1]3773', '::1:3773', '[::ffff:127.0.0.1]:3773', 'localhost:3773', '127.0.0.1:3773', '[0:0:0:0:0:0:0:1]:3773']) {
+    assert.throws(() => parseLoopbackEndpoint(bad, '--allow-loopback'), /--allow-loopback needs/, bad)
+  }
 })
 
 test('parent discovery reads only the ancestors\' listening loopback sockets', t => {
@@ -89,7 +115,11 @@ test('parent discovery reads only the ancestors\' listening loopback sockets', t
     row('0100007F:2001', '0A', '999'),   // pid 1 is never looked at
   ].join('\n'))
   writeFileSync(join(proc, 'net', 'tcp6'), ['  sl ...', row('00000000000000000000000001000000:1F92', '0A', '333')].join('\n'))
-  assert.deepEqual(parentLoopbackPorts(300, { procRoot: proc }), [3773, 8082])
+  assert.deepEqual(parentLoopbackPorts(300, { procRoot: proc }), [
+    { port: 3773, family: 4 },
+    // 8082 is the tcp6 ::1 listener of ancestor 200, kept as family 6: it opens [::1]:8082 only.
+    { port: 8082, family: 6 },
+  ])
 })
 
 function fixture(t) {
@@ -111,6 +141,28 @@ import urllib.request
 try:
     print(urllib.request.urlopen('http://127.0.0.1:${port}/', timeout=5).read().decode())
 except Exception as e: print('refused', type(e).__name__)"`
+
+const fetchUrl = (label, url) => `python3 -c "
+import urllib.request
+try:
+    print('${label}=' + urllib.request.urlopen('${url}', timeout=5).read().decode())
+except Exception as e: print('${label}=refused', type(e).__name__)"`
+
+// A raw IPv6 socket for the [::1] URL: python's urllib hands a bracketed [::1] URL to the *_PROXY
+// relay (its NO_PROXY bypass does not match the bracketed spelling), which is the client's proxy-env
+// handling, not the forwarding path under test. A program that connects to [::1] itself reaches the
+// forwarder's ::1 listener, and that is what this exercises.
+const fetch6 = (label, port) => `python3 -c "
+import socket
+try:
+    s = socket.socket(socket.AF_INET6); s.settimeout(5); s.connect(('::1', ${port})); s.sendall(b'GET / HTTP/1.0\\r\\n\\r\\n')
+    data = b''
+    while True:
+        chunk = s.recv(4096)
+        if not chunk: break
+        data += chunk
+    print('${label}=' + data.split(b'\\r\\n\\r\\n', 1)[1].decode().strip())
+except Exception as e: print('${label}=refused', type(e).__name__)"`
 
 test('a restricted shell reaches a host loopback port only when it is named', { skip }, async t => {
   const fx = fixture(t)
@@ -165,6 +217,71 @@ test('--allow-parent-loopback reaches the port the program that started Vajra li
   })
   assert.equal(result.status, 0)
   assert.match(result.out, /PARENT-MCP/)
+})
+
+test('a restricted shell named with --allow-loopback [::1]:<port> reaches the host ::1 service as [::1] and as localhost', { skip: skip6 }, async t => {
+  const fx = fixture(t)
+  const port = await server6(t)
+  const script = [
+    fetch6('V6', port),
+    fetchUrl('LOCAL', `http://localhost:${port}/`),
+    fetchUrl('V4URL', `http://127.0.0.1:${port}/`),
+  ].join('; ')
+  const result = await new Promise(resolve => {
+    const child = fx.start(['--allow-loopback', `[::1]:${port}`, '--agent', 'none', '--', 'sh', '-c', script])
+    let out = ''
+    child.stdout.on('data', chunk => { out += chunk })
+    child.on('close', status => resolve({ status, out }))
+  })
+  assert.equal(result.status, 0)
+  assert.match(result.out, /^V6=HOST6-SERVICE$/m, result.out)
+  assert.match(result.out, /^LOCAL=HOST6-SERVICE$/m, result.out)
+  // The forwarder also listens on 127.0.0.1 inside the namespace for a family-6 entry, and carries
+  // that connection to [::1] on the host: a program given a 127.0.0.1 URL still reaches the IPv6
+  // service it was pointed at, never an unrelated IPv4 one.
+  assert.match(result.out, /^V4URL=HOST6-SERVICE$/m, result.out)
+})
+
+test('a [::1]-only ancestor service is reached as [::1] and localhost, and the unrelated IPv4 listener on the same port is not', { skip: skip6 }, async t => {
+  const fx = fixture(t)
+  // The launcher is the ancestor process vajra walks: it holds only the [::1] listener. The IPv4
+  // decoy on the same port is held by a child of the launcher — a sibling of vajra, never an
+  // ancestor — so parent discovery cannot have found it, and the proxy must not dial it either.
+  const launcher = join(fx.root, 'parent6-launcher.mjs')
+  writeFileSync(launcher, `
+import net from 'node:net'
+import { spawn } from 'node:child_process'
+const [cli, project, fetchScript] = process.argv.slice(2)
+const reply = 'V6-PARENT'
+const srv6 = net.createServer(socket => { socket.on('error', () => {}); socket.end('HTTP/1.0 200 OK\\r\\nContent-Length: ' + reply.length + '\\r\\n\\r\\n' + reply) })
+await new Promise((resolve, reject) => { srv6.once('error', reject); srv6.listen(0, '::1', resolve) })
+const port = srv6.address().port
+const decoy = spawn(process.execPath, ['-e', "const net = require('net'); const s = net.createServer(c => { c.on('error', () => {}); c.end('HTTP/1.0 200 OK\\\\r\\\\nContent-Length: 9\\\\r\\\\n\\\\r\\\\nV4-DECOY') }); s.listen(" + port + ", '127.0.0.1', () => process.stdout.write('ready\\\\n'))"], { stdio: ['ignore', 'pipe', 'inherit'] })
+await new Promise(resolve => decoy.stdout.once('data', resolve))
+const child = spawn(process.execPath, [cli, 'run', '--no-browser', '--headless', '--allow-parent-loopback', '--agent', 'none', '--', 'sh', '-c', fetchScript.replaceAll('__PORT__', String(port))], { cwd: project, stdio: 'inherit' })
+const code = await new Promise(resolve => child.on('close', resolve))
+decoy.kill('SIGKILL')
+srv6.close()
+process.exit(code ?? 1)
+`)
+  const script = [
+    fetch6('V6', '__PORT__'),
+    fetchUrl('LOCAL', 'http://localhost:__PORT__/'),
+    fetchUrl('V4URL', 'http://127.0.0.1:__PORT__/'),
+  ].join('; ')
+  const result = await new Promise(resolve => {
+    const child = spawn(process.execPath, [launcher, cli, fx.project, script], { cwd: fx.project, env: fx.env, stdio: ['ignore', 'pipe', 'pipe'] })
+    let out = ''
+    let err = ''
+    child.stdout.on('data', chunk => { out += chunk })
+    child.stderr.on('data', chunk => { err += chunk })
+    const timer = setTimeout(() => child.kill('SIGKILL'), 90_000)
+    child.on('close', status => { clearTimeout(timer); resolve({ status, out, err }) })
+  })
+  assert.equal(result.status, 0, result.err)
+  assert.match(result.out, /^V6=V6-PARENT$/m, result.out)
+  assert.match(result.out, /^LOCAL=V6-PARENT$/m, result.out)
+  assert.doesNotMatch(result.out, /V4-DECOY/, 'the unrelated IPv4 service on the same port must never be reached through a [::1]-only discovery')
 })
 
 test('bad ports are usage errors, and an open network ignores forwarding', { skip }, t => {
