@@ -1,4 +1,4 @@
-import { PolicyFileError } from './policy-error.js'
+import { PolicyFileError, describeValue } from './policy-error.js'
 
 export { PolicyFileError }
 
@@ -44,7 +44,7 @@ export function parseEnvPolicy(value: unknown): EnvPolicy {
 
   const rawMode = record.mode ?? 'passthrough'
   if (rawMode !== 'passthrough' && rawMode !== 'filtered') {
-    throw new PolicyFileError(`.vajra.json: "env.mode" must be "passthrough" or "filtered" (got ${describeValue(rawMode)})`)
+    throw new PolicyFileError(`.vajra.json: "env.mode" must be "passthrough" or "filtered", not ${describeValue(rawMode)}`)
   }
   const mode: EnvMode = rawMode
 
@@ -66,7 +66,7 @@ function parseNames(value: unknown, field: 'allow' | 'deny'): string[] {
   const out: string[] = []
   for (const [index, entry] of value.entries()) {
     if (typeof entry !== 'string') {
-      throw new PolicyFileError(`.vajra.json: "env.${field}[${index}]" must be a string`)
+      throw new PolicyFileError(`.vajra.json: "env.${field}[${index}]" must be a string, not ${describeValue(entry)}`)
     }
     if (entry === '' || entry === '*' || !NAME_PATTERN.test(entry)) {
       throw new PolicyFileError(`.vajra.json: "env.${field}[${index}]" entry "${entry}" is not a valid environment variable name; use [A-Za-z_][A-Za-z0-9_]* optionally ending in a single "*"`)
@@ -79,10 +79,6 @@ function parseNames(value: unknown, field: 'allow' | 'deny'): string[] {
     out.push(entry)
   }
   return out
-}
-
-function describeValue(value: unknown): string {
-  return typeof value === 'string' ? `"${value}"` : String(value)
 }
 
 /** True when `pattern` (a validated name, optionally ending in `*`) matches `name`. Matching is case sensitive. */

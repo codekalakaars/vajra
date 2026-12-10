@@ -356,3 +356,38 @@ test('git commit mode refuses a project .git symlink or pointer file', async t =
   symlinkSync('actual-git', join(project, '.git'))
   assert.throws(() => loadProjectPolicy(project), err => err instanceof PolicyFileError && /symlink/.test(err.message))
 })
+
+// The existing message prefixes are unchanged; each wrong enumerated or typed
+// top-level value is named at the end, sanitized and truncated like the env
+// and network values.
+test('wrong version, git and rights values are named at the end of the error', async t => {
+  const { project } = world(t)
+  const { loadProjectPolicy, PolicyFileError } = await import('../dist/guard/project-policy.js')
+  const quoted40 = 'x'.repeat(40)
+  const cases = [
+    [{ version: '2' }, '.vajra.json: "version" must be 1, not "2"'],
+    [{ version: 2 }, '.vajra.json: "version" must be 1, not a number'],
+    [{ version: null }, '.vajra.json: "version" must be 1, not null'],
+    [{ version: 1, git: 'bogus' }, '.vajra.json: "git" must be "read-only" or "commit", not "bogus"'],
+    [{ version: 1, git: 1 }, '.vajra.json: "git" must be "read-only" or "commit", not a number'],
+    [{ version: 1, git: 'a\nb' }, '.vajra.json: "git" must be "read-only" or "commit", not "a?b"'],
+    [{ version: 1, git: '\u001b[31mRED' }, '.vajra.json: "git" must be "read-only" or "commit", not "?[31mRED"'],
+    [{ version: 1, git: 'x'.repeat(100) }, `.vajra.json: "git" must be "read-only" or "commit", not "${quoted40}..."`],
+    [{ version: 1, default: { read: 'yes' } }, '.vajra.json: default "read" must be true or false, not "yes"'],
+    [{ version: 1, default: { write: 1 } }, '.vajra.json: default "write" must be true or false, not a number'],
+    [{ version: 1, default: { delete: null } }, '.vajra.json: default "delete" must be true or false, not null'],
+    [{ version: 1, default: { read: [] } }, '.vajra.json: default "read" must be true or false, not an array'],
+  ]
+  for (const [policy, expected] of cases) {
+    writeFileSync(join(project, '.vajra.json'), JSON.stringify(policy))
+    let message
+    try {
+      loadProjectPolicy(project)
+    } catch (error) {
+      assert.ok(error instanceof PolicyFileError, expected)
+      message = error.message
+    }
+    assert.equal(message, expected)
+    assert.doesNotMatch(message, /[\u0000-\u001f\u007f-\u009f]/)
+  }
+})

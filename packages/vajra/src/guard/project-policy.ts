@@ -1,7 +1,7 @@
 import { readFileSync, realpathSync, statSync, existsSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import type { FilePermissions, PermissionsConfig } from '@codekalakaars/vajra-sandbox'
-import { PolicyFileError } from './policy-error.js'
+import { PolicyFileError, describeValue } from './policy-error.js'
 import { parseNetworkPolicy, type NetworkPolicy } from './network-policy.js'
 import { parseEnvPolicy, type EnvPolicy } from './env-policy.js'
 
@@ -121,7 +121,7 @@ export function loadProjectPolicy(projectDir: string, changes: PolicyChanges = {
   add(changes.denyRead, 'read', false)
 
   const git = top.git ?? 'read-only'
-  if (git !== 'read-only' && git !== 'commit') throw new PolicyFileError(`${POLICY_FILE}: "git" must be "read-only" or "commit"`)
+  if (git !== 'read-only' && git !== 'commit') throw new PolicyFileError(`${POLICY_FILE}: "git" must be "read-only" or "commit", not ${describeValue(git)}`)
   const { config, create, kernel, lines } = resolvePolicy(projectReal, { ...top, paths }, absent)
   // In the vajra shell the view removes read:false paths (and hidden folders with
   // their contents) before the command starts. Landlock is additive, so narrowing
@@ -198,7 +198,7 @@ function fromCommandLine(given: string, projectReal: string): string {
 
 /** Check the rules and work out what each path may do. Throws PolicyFileError. */
 function resolvePolicy(projectReal: string, top: Record<string, unknown>, absent: ReadonlySet<string>): { config: PermissionsConfig; create: string[]; kernel: PermissionsConfig; lines: string[] } {
-  if (top.version !== 1) throw new PolicyFileError(`${POLICY_FILE}: "version" must be 1`)
+  if (top.version !== 1) throw new PolicyFileError(`${POLICY_FILE}: "version" must be 1, not ${describeValue(top.version)}`)
 
   const defaults = rights(top.default ?? {}, 'default')
   if (defaults.write === true) {
@@ -339,7 +339,7 @@ function rights(value: unknown, where: string): Rights {
   const given = object(value, where, RIGHT_KEYS)
   const out: Rights = {}
   for (const [name, flag] of Object.entries(given)) {
-    if (typeof flag !== 'boolean') throw new PolicyFileError(`${POLICY_FILE}: ${where} "${name}" must be true or false`)
+    if (typeof flag !== 'boolean') throw new PolicyFileError(`${POLICY_FILE}: ${where} "${name}" must be true or false, not ${describeValue(flag)}`)
     out[name as keyof Rights] = flag
   }
   return out
