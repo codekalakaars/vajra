@@ -1,0 +1,369 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawn, spawnSync } from 'node:child_process'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { setTimeout as delay } from 'node:timers/promises'
+
+/**
+ * Headless runs for a host program that owns the lifecycle (T3 Code):
+ * `--headless` / `VAJRA_HEADLESS=1`, `--project`, `--preset`, `--no-notice`
+ * and `--allow-home-project`, plus the home-directory refusal that applies
+ * in every mode. Successful runs need bubblewrap; refusals happen before
+ * anything is created, so they are tested without it.
+ */
+
+const dist = join(import.meta.dirname, '..', 'dist')
+const cli = join(dist, 'cli', 'index.js')
+const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
+const view = probeBubblewrap()
+const skip = view.works ? false : `bubblewrap cannot build the view here: ${view.detail}`
+
+function fixture(t) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-headless-')))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const project = join(root, 'project')
+  const home = join(root, 'home')
+  const bin = join(root, 'bin')
+  const temp = join(root, 'tmp')
+  for (const dir of [project, home, bin, temp, join(project, 'src'), join(project, 'out')]) mkdirSync(dir, { recursive: true })
+  writeFileSync(join(project, 'a.txt'), 'inside\n')
+  writeFileSync(join(project, 'src', 'note.txt'), 'before\n')
+  const env = {
+    ...process.env,
+    HOME: home,
+    TMPDIR: temp,
+    SHELL: '/bin/bash',
+    PATH: `${bin}:${process.env.PATH ?? ''}`,
+    XDG_DATA_HOME: '',
+    XDG_STATE_HOME: '',
+    XDG_CACHE_HOME: '',
+    XDG_CONFIG_HOME: '',
+    XDG_RUNTIME_DIR: '',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_SYSTEM: '/dev/null',
+    DISPLAY: '',
+    WAYLAND_DISPLAY: '',
+  }
+  delete env.VAJRA_HEADLESS
+  delete env.VAJRA_PRESET
+  const run = (args, options = {}) => spawnSync('node', [cli, ...args], {
+    cwd: options.cwd ?? project,
+    env: { ...env, ...(options.env ?? {}) },
+    encoding: 'utf-8',
+    ...(options.input === undefined ? {} : { input: options.input }),
+    timeout: 60_000,
+  })
+  const fake = (name, body) => {
+    const file = join(bin, name)
+    writeFileSync(file, body)
+    chmodSync(file, 0o755)
+    return file
+  }
+  return { root, project, home, bin, temp, env, run, fake }
+}
+
+async function waitFor(predicate, ms = 15_000) {
+  for (let waited = 0; waited < ms; waited += 100) {
+    if (predicate()) return true
+    await delay(100)
+  }
+  return predicate()
+}
+
+function processesWith(marker) {
+  const found = []
+  for (const entry of readdirSync('/proc')) {
+    if (!/^\d+$/.test(entry)) continue
+    try {
+      const command = readFileSync(`/proc/${entry}/cmdline`, 'utf-8').split('\0').join(' ')
+      if (command.includes(marker)) found.push(`${entry} ${command}`)
+    } catch { /* gone or not ours */ }
+  }
+  return found
+}
+
+/** Listening TCP socket inodes owned by `pid`, read from its own fd table. */
+function listeningSocketInodes(pid) {
+  const inodes = new Set()
+  for (const fd of readdirSync(`/proc/${pid}/fd`)) {
+    try {
+      // readlink, never read: reading a pipe fd entry would block on the pipe.
+      const link = readlinkSync(`/proc/${pid}/fd/${fd}`)
+      const match = /^socket:\[(\d+)\]$/.exec(link.trim())
+      if (match) inodes.add(match[1])
+    } catch { /* fd closed between listing and reading */ }
+  }
+  const listening = new Set()
+  for (const line of readFileSync('/proc/net/tcp', 'utf-8').split('\n').slice(1)) {
+    const fields = line.trim().split(/\s+/)
+    // sl local_address rem_address st ... inode is field 10; st 0A is LISTEN.
+    if (fields[3] === '0A' && fields[9]) listening.add(fields[9])
+  }
+  return [...inodes].filter(inode => listening.has(inode))
+}
+
+test('headless: stdout carries only the command output, one status line on stderr, exit code kept', { skip }, t => {
+  const fx = fixture(t)
+  const result = fx.run(['run', '--headless', '--agent', 'none', '--', 'sh', '-c', 'printf "{\\"k\\":1}\\n{\\"k\\":2}\\n"; exit 7'])
+  assert.equal(result.status, 7, result.stderr)
+  assert.equal(result.stdout, '{"k":1}\n{"k":2}\n')
+  const statusLines = result.stderr.split('\n').filter(line => line.startsWith('vajra: headless:'))
+  assert.equal(statusLines.length, 1, result.stderr)
+  assert.match(statusLines[0], /writable/)
+  assert.match(statusLines[0], /0 hidden/)
+  assert.match(statusLines[0], /network: open/)
+  assert.doesNotMatch(result.stderr, /control page/)
+  assert.doesNotMatch(result.stderr, /#token=/)
+})
+
+test('headless from VAJRA_HEADLESS=1 needs no flag', { skip }, t => {
+  const fx = fixture(t)
+  const result = fx.run(['run', '--agent', 'none', '--', 'echo', 'ran'], { env: { VAJRA_HEADLESS: '1' } })
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(result.stdout, 'ran\n')
+  assert.match(result.stderr, /vajra: headless:/)
+  assert.doesNotMatch(result.stderr, /control page/)
+})
+
+test('headless starts no control-page listener, and a policy edit restarts nothing', { skip }, async t => {
+  const fx = fixture(t)
+  writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'out/': { write: true } } }))
+  fx.fake('looper', '#!/bin/sh\necho started > out/started.txt\nexec sleep 1000\n')
+  const child = spawn('node', [cli, 'run', '--headless', '--agent', 'none', '--', 'looper'], { cwd: fx.project, env: fx.env, stdio: ['ignore', 'pipe', 'pipe'] })
+  t.after(() => { try { child.kill('SIGKILL') } catch { /* already gone */ } })
+  let stderr = ''
+  child.stderr.on('data', chunk => { stderr += chunk })
+  child.stdout.on('data', () => {})
+  assert.ok(await waitFor(() => existsSync(join(fx.project, 'out', 'started.txt'))), stderr)
+  assert.deepEqual(listeningSocketInodes(child.pid), [], 'the headless process must own no listening socket')
+  assert.doesNotMatch(stderr, /control page/)
+  // A restart-requiring edit does nothing: no panel exists to apply it, and
+  // the loop that would relaunch the command as a resume is disabled.
+  writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'out/': { write: true }, 'a.txt': { write: true } } }))
+  await delay(1500)
+  assert.equal(child.exitCode, null, 'the command is still the first (only) run')
+  assert.doesNotMatch(stderr, /restarting/)
+  child.kill('SIGTERM')
+  const ended = await new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal })))
+  assert.equal(ended.code, 143, stderr)
+})
+
+test('--project names the root from another cwd, and a cwd inside it is kept', { skip }, t => {
+  const fx = fixture(t)
+  const elsewhere = join(fx.root, 'elsewhere')
+  mkdirSync(elsewhere)
+  const fromElsewhere = fx.run(['run', '--headless', '--project', fx.project, '--agent', 'none', '--', 'sh', '-c', 'pwd; cat a.txt'], { cwd: elsewhere })
+  assert.equal(fromElsewhere.status, 0, fromElsewhere.stderr)
+  assert.match(fromElsewhere.stdout, new RegExp(`^${fx.project}$`, 'm'))
+  assert.match(fromElsewhere.stdout, /inside/)
+
+  const fromInside = fx.run(['run', '--headless', '--project', fx.project, '--agent', 'none', '--', 'sh', '-c', 'pwd'], { cwd: join(fx.project, 'src') })
+  assert.equal(fromInside.status, 0, fromInside.stderr)
+  assert.equal(fromInside.stdout.trim(), join(fx.project, 'src'))
+
+  const missing = fx.run(['run', '--headless', '--project', join(fx.root, 'no-such-dir'), '--', 'echo', 'hi'])
+  assert.equal(missing.status, 125, missing.stderr)
+  assert.match(missing.stderr, /--project/)
+  assert.equal(missing.stdout, '')
+})
+
+for (const [label, projectOf, pattern] of [
+  ['the home directory', (fx) => fx.home, /home directory/],
+  ['a parent of the home directory', (fx) => fx.root, /parent of your home/],
+  ['/', () => '/', /\/ as the project/],
+  ['/usr', () => '/usr', /system directory/],
+  ['/etc', () => '/etc', /system directory/],
+  ['/tmp itself', () => '/tmp', /system directory/],
+]) {
+  test(`refusing ${label} as the project: 125 in headless and interactive forms, nothing started`, t => {
+    const fx = fixture(t)
+    const project = projectOf(fx)
+    const attempts = [
+      ['run', '--headless', '--project', project, '--agent', 'none', '--', 'sh', '-c', 'touch started'],
+      ['run', '--no-browser', '--project', project, '--agent', 'none', '--', 'sh', '-c', 'touch started'],
+      ['--no-browser', '--project', project],
+      ['--headless', '--project', project],
+    ]
+    for (const args of attempts) {
+      const result = fx.run(args)
+      assert.equal(result.status, 125, `${args.join(' ')}\n${result.stderr}`)
+      assert.match(result.stderr, pattern, args.join(' '))
+      assert.match(result.stderr, /a project inside the home directory|~/, 'the message says a project inside home is fine')
+      assert.equal(result.stdout, '')
+      assert.equal(existsSync(join(fx.project, 'started')), false)
+    }
+  })
+}
+
+test('running from the home directory itself is refused by default, in every mode', t => {
+  const fx = fixture(t)
+  for (const args of [
+    ['run', '--headless', '--agent', 'none', '--', 'echo', 'hi'],
+    ['run', '--no-browser', '--agent', 'none', '--', 'echo', 'hi'],
+    ['--no-browser'],
+    ['--headless'],
+    ['--no-browser', 'claude'],
+  ]) {
+    const result = fx.run(args, { cwd: fx.home })
+    assert.equal(result.status, 125, `${args.join(' ')}\n${result.stderr}`)
+    assert.match(result.stderr, /home directory/)
+    assert.match(result.stderr, /--allow-home-project/)
+    assert.equal(result.stdout, '')
+  }
+})
+
+test('a symlink to the home directory is refused as the project, not followed into a pass', t => {
+  const fx = fixture(t)
+  const link = join(fx.root, 'link-home')
+  symlinkSync(fx.home, link)
+  const result = fx.run(['run', '--headless', '--project', link, '--', 'echo', 'hi'])
+  assert.equal(result.status, 125, result.stderr)
+  assert.match(result.stderr, /home directory/)
+})
+
+test('a project inside the home directory works with no flag, and --allow-home-project warns', { skip }, t => {
+  const fx = fixture(t)
+  const inside = join(fx.home, 'code', 'app')
+  mkdirSync(inside, { recursive: true })
+  writeFileSync(join(inside, 'x.txt'), 'x\n')
+  const plain = fx.run(['run', '--headless', '--agent', 'none', '--', 'cat', 'x.txt'], { cwd: inside })
+  assert.equal(plain.status, 0, plain.stderr)
+  assert.equal(plain.stdout, 'x\n')
+  assert.doesNotMatch(plain.stderr, /allow-home-project/)
+
+  const allowed = fx.run(['run', '--headless', '--allow-home-project', '--agent', 'none', '--', 'sh', '-c', 'pwd'], { cwd: fx.home })
+  assert.equal(allowed.status, 0, allowed.stderr)
+  assert.equal(allowed.stdout.trim(), fx.home)
+  assert.match(allowed.stderr, /warning: --allow-home-project/)
+  assert.match(allowed.stderr, /code\/app|inside the home directory/)
+})
+
+test('--preset balanced applies the init proposal in memory: edits and a test run work, .env stays hidden, no file written', { skip }, t => {
+  const fx = fixture(t)
+  writeFileSync(join(fx.project, 'package.json'), '{"name":"demo"}\n')
+  writeFileSync(join(fx.project, '.env'), 'SECRET=hunter2\n')
+  writeFileSync(join(fx.project, 'check.js'), "const fs=require('fs'); if (fs.readFileSync('src/note.txt','utf8').trim() !== 'edited') process.exit(3); console.log('check-ok')\n")
+  const script = 'echo edited > src/note.txt && node check.js; if [ -e .env ]; then echo env-visible; else echo env-hidden; fi; cat .env 2>/dev/null || echo env-unreadable'
+  const result = fx.run(['run', '--headless', '--preset', 'balanced', '--agent', 'none', '--', 'sh', '-c', script])
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /check-ok/)
+  assert.match(result.stdout, /env-hidden/)
+  assert.match(result.stdout, /env-unreadable/)
+  assert.doesNotMatch(result.stdout, /hunter2/)
+  assert.match(result.stderr, /vajra: headless:/)
+  assert.match(result.stderr, /1 hidden/)
+  assert.equal(readFileSync(join(fx.project, 'src', 'note.txt'), 'utf-8'), 'edited\n')
+  assert.equal(existsSync(join(fx.project, '.vajra.json')), false, 'the preset wrote no file')
+})
+
+test('--preset review is read-only, and a preset never comes from the environment', { skip }, t => {
+  const fx = fixture(t)
+  for (const extra of [['--preset', 'review'], []]) {
+    const result = fx.run(['run', '--headless', ...extra, '--agent', 'none', '--', 'sh', '-c', 'echo edited > src/note.txt && echo wrote || echo refused'], { env: { VAJRA_PRESET: 'balanced' } })
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stdout, /refused/, extra.join(' ') || 'no preset at all')
+    assert.equal(readFileSync(join(fx.project, 'src', 'note.txt'), 'utf-8'), 'before\n')
+  }
+})
+
+test("the project's own .vajra.json always wins over --preset, and says so in one line", { skip }, t => {
+  const fx = fixture(t)
+  writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1 }))
+  const result = fx.run(['run', '--headless', '--preset', 'balanced', '--agent', 'none', '--', 'sh', '-c', 'echo edited > src/note.txt && echo wrote || echo refused'])
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /refused/, 'the file policy (read-only) wins over balanced')
+  assert.match(result.stderr, /--preset balanced ignored because this project has a \.vajra\.json/)
+})
+
+test('--preset with an invalid value is a usage error, 125, nothing started', t => {
+  const fx = fixture(t)
+  for (const args of [
+    ['run', '--headless', '--preset', 'wide-open', '--', 'sh', '-c', 'touch started'],
+    ['--preset', 'wide-open', 'claude'],
+  ]) {
+    const result = fx.run(args)
+    assert.equal(result.status, 125, `${args.join(' ')}\n${result.stderr}`)
+    assert.equal(existsSync(join(fx.project, 'started')), false)
+  }
+})
+
+test('--no-notice leaves the agent argv exactly as passed; without it the notice is not doubled', { skip }, t => {
+  const fx = fixture(t)
+  writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1 }))
+  for (const name of ['claude', 'codex']) {
+    fx.fake(name, '#!/bin/sh\nfor a in "$@"; do printf "ARG:%s\\n" "$a"; done\n')
+  }
+  const plain = fx.run(['run', '--headless', '--no-notice', '--agent', 'claude', '--', 'claude', '--model', 'x'])
+  assert.equal(plain.status, 0, plain.stderr)
+  assert.equal(plain.stdout, 'ARG:--model\nARG:x\n')
+
+  const noticed = fx.run(['run', '--headless', '--agent', 'claude', '--', 'claude', '--model', 'x'])
+  assert.equal(noticed.status, 0, noticed.stderr)
+  assert.match(noticed.stdout, /^ARG:--append-system-prompt$/m)
+  assert.match(noticed.stdout, /^ARG:VAJRA SANDBOX NOTICE/m)
+
+  const own = fx.run(['run', '--headless', '--agent', 'claude', '--', 'claude', '--append-system-prompt', 'mine'])
+  assert.equal(own.status, 0, own.stderr)
+  assert.equal(own.stdout, 'ARG:--append-system-prompt\nARG:mine\n')
+
+  const codexOwn = fx.run(['--headless', 'codex', '-c', 'developer_instructions="mine"', 'app-server'])
+  assert.equal(codexOwn.status, 0, codexOwn.stderr)
+  assert.equal(codexOwn.stdout, 'ARG:-c\nARG:developer_instructions="mine"\nARG:app-server\n')
+
+  const codexPlain = fx.run(['--headless', '--no-notice', 'codex', 'resume', '--last'])
+  assert.equal(codexPlain.status, 0, codexPlain.stderr)
+  assert.equal(codexPlain.stdout, 'ARG:resume\nARG:--last\n')
+})
+
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+  test(`headless forwards ${signal} to the confined command, which traps it`, { skip }, async t => {
+    const fx = fixture(t)
+    writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'out/': { write: true, delete: true } } }))
+    fx.fake('trapagent', `#!/usr/bin/env node
+const fs = require('fs')
+for (const name of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+  process.on(name, () => { fs.writeFileSync('out/got.txt', name); process.exit(42) })
+}
+fs.writeFileSync('out/started.txt', 'yes')
+setInterval(() => {}, 1000)
+`)
+    const child = spawn('node', [cli, 'run', '--headless', '--agent', 'none', '--', 'trapagent'], { cwd: fx.project, env: fx.env, stdio: ['ignore', 'pipe', 'pipe'] })
+    t.after(() => { try { child.kill('SIGKILL') } catch { /* already gone */ } })
+    child.stdout.on('data', () => {})
+    let stderr = ''
+    child.stderr.on('data', chunk => { stderr += chunk })
+    assert.ok(await waitFor(() => existsSync(join(fx.project, 'out', 'started.txt'))), stderr)
+    child.kill(signal)
+    const ended = await new Promise(resolve => child.once('exit', (code, sig) => resolve({ code, sig })))
+    assert.equal(ended.code, 42, stderr)
+    assert.equal(readFileSync(join(fx.project, 'out', 'got.txt'), 'utf-8'), signal)
+  })
+}
+
+test('a command killed by a signal exits 128+n, like a shell', { skip }, t => {
+  const fx = fixture(t)
+  const result = fx.run(['run', '--headless', '--agent', 'none', '--', 'sh', '-c', 'kill -TERM $$'])
+  assert.equal(result.status, 143, result.stderr)
+  const int = fx.run(['run', '--headless', '--agent', 'none', '--', 'sh', '-c', 'kill -INT $$'])
+  assert.equal(int.status, 130, int.stderr)
+})
+
+test('SIGKILL of Vajra still kills the confined command (--die-with-parent)', { skip }, async t => {
+  const fx = fixture(t)
+  writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'out/': { write: true, delete: true } } }))
+  // A shell loop, not `exec sleep`: its cmdline keeps the marker path, and
+  // SIGKILL needs no graceful handling from it.
+  fx.fake('looper', '#!/bin/sh\necho started > out/started.txt\nwhile :; do sleep 1; done\n')
+  const child = spawn('node', [cli, 'run', '--headless', '--agent', 'none', '--', 'looper'], { cwd: fx.project, env: fx.env, stdio: ['ignore', 'pipe', 'pipe'] })
+  t.after(() => { try { child.kill('SIGKILL') } catch { /* already gone */ } })
+  child.stdout.on('data', () => {})
+  child.stderr.on('data', () => {})
+  assert.ok(await waitFor(() => existsSync(join(fx.project, 'out', 'started.txt'))))
+  const marker = join(fx.bin, 'looper')
+  assert.ok(processesWith(marker).length > 0, 'the command is running')
+  child.kill('SIGKILL')
+  assert.ok(await waitFor(() => processesWith(marker).length === 0), `left behind: ${processesWith(marker).join('; ')}`)
+})
