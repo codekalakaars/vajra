@@ -23,8 +23,10 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "man"
   ],
+  "man": "man/vajra.1",
   "scripts": {
     "build": "node -e \"fs.rmSync('dist',{recursive:true,force:true})\" && tsc",
     "dev": "tsc --watch",

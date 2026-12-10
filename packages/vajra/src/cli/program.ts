@@ -14,6 +14,7 @@ import { wrappersCommand } from './wrappers.js'
 import { activityCommand } from './activity.js'
 import { whyCommand } from './why.js'
 import { COMPLETION_USAGE, completionCommand } from './completion.js'
+import { manpageCommand } from './manpage.js'
 
 /**
  * The whole `vajra` command tree, built without parsing anything.
@@ -170,6 +171,7 @@ export function buildProgram(): Command {
   program.addCommand(strict(activityCommand()))
   program.addCommand(strict(opencodeBrokerCommand()))
   program.addCommand(strict(completionCommand(() => buildProgram(), usageError)))
+  program.addCommand(strict(manpageCommand(() => buildProgram())), { hidden: true })
 
   program.addCommand(
     strict(addSessionOptions(new Command('run')
