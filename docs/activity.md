@@ -8,10 +8,11 @@ Every session Vajra runs is recorded automatically. The record is private to you
 
 | Command | What it does |
 |---------|--------------|
-| `vajra activity` | List recorded sessions, newest first: id, state (`running`, `ended, exit N`, `interrupted`), age, agent, project. |
+| `vajra activity` | List recorded sessions, newest first: id, state (`running`, `ended, exit N`, `interrupted`), age, agent, project — and, after the list, the total size of the whole record. |
 | `vajra activity show [id\|last] [--json]` | One session: files changed, hosts reached, and — for a `--trace` session — commands run and file operations attempted; notes about what was and was not recorded, and settings to consider. An id can be a unique prefix. For a session still running, the project changes are computed now against the stored baseline. |
 | `vajra activity suggest [id\|last]` | Only the suggestions. |
 | `vajra activity tail [id\|last]` | Follow the events as they are appended, until the session ends. |
+| `vajra activity prune [--keep <n>] [--older-than <days>d] [--max-size <size>] [--dry-run]` | Remove recorded sessions so the record stays bounded (see Retention, below), printing each removal and why. `--dry-run` prints the same list and removes nothing. |
 
 Text output (`show`, `suggest`, `tail`, the list) is made terminal-safe: file names, command lines, host names and reasons are agent-controlled strings, so control characters (including ESC and newlines) are shown as a visible `\xNN` marker rather than printed raw, where they could act on your terminal or forge a line of output. `--json` is unchanged: it carries the exact stored values, escaped by JSON itself.
 
@@ -49,6 +50,21 @@ Limits that follow from how it works: a file written and then restored, or creat
 - an **open** network → how to run once with `--learn-network` to find out what the agent needs;
 - the **folders the agent changed** → which folders need write rights.
 
+## Retention
+
+The record would otherwise grow forever — a long `--trace` session can be large on its own. So it is bounded in two ways, by the same rules:
+
+- **Automatically, when a session starts.** Before recording the new session, Vajra prunes the existing record to: the newest **200** sessions, none ended more than **30 days** ago, and **500 MiB** in total, deleting the oldest first. This uses only a directory listing and file sizes, so it adds nothing noticeable to a session start (a thousand sessions prune in well under a second), and a failure to prune never stops the session being recorded.
+- **On demand, with `vajra activity prune`.** Each flag overrides the corresponding default for that run; a limit you do not name still applies at its default. `--dry-run` prints what would be removed, with the reason for each, and removes nothing. A prune that could not remove some session it selected prints that too and exits 1.
+
+The rules, whichever way they are triggered:
+
+- A session that is **still running** (its owning process is alive and it recorded no end) is never removed, however old or large it is. Running sessions do count toward the 200 and the 500 MiB, so those limits can be exceeded by running sessions alone until they end.
+- Age is judged from when a session **ended** (or started, for one that never recorded an end), so a long session that ended yesterday is a recent record.
+- Only a real directory with a session-shaped name holding a real `meta.json` for that name is ever removed. Anything else in the directory — a foreign file or folder, a session-shaped entry with no matching meta, a symlink — is left exactly as it is, and symlinks inside a removed session are unlinked rather than followed, so deleting a session cannot reach a file outside it.
+
+The defaults are built in, not part of your user configuration file; to apply different limits, name them on the `prune` command for that run.
+
 ## Recording never stops a session
 
-If the record cannot be made (a full disk, an unwritable state directory), Vajra prints one line (`vajra: activity recording is off: …`) and the session runs normally. A log is capped at 200,000 events; past that it says so once and stops growing.
+If the record cannot be made (a full disk, an unwritable state directory), Vajra prints one line (`vajra: activity recording is off: …`) and the session runs normally. A log is capped at 200,000 events; past that it says so once and stops growing. Retention (above) is housekeeping on the same terms: if pruning at session start fails, the session runs and records normally, and the next start tries again.

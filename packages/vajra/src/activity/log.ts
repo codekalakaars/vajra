@@ -4,6 +4,7 @@ import { StringDecoder } from 'node:string_decoder'
 import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import type { ActivityEvent, NewActivityEvent, SessionMeta } from './events.js'
+import { defaultRetentionPolicy, planPrune, removeSessionDir, type PruneResult, type RetentionPolicy } from './retention.js'
 import { processExists } from '../platform/processes.js'
 
 /**
@@ -62,6 +63,12 @@ export class ActivityLog {
   /** Start recording a session. Throws when the directory cannot be made private; the caller decides whether that is fatal. */
   static start(meta: Omit<SessionMeta, 'version' | 'id' | 'pid' | 'startedAt'>, root = activityRoot()): ActivityLog {
     privateDir(root)
+    // Bound the record before adding to it, so it cannot grow without limit
+    // just because nobody runs `vajra activity prune`. This is a directory
+    // listing plus file sizes only, and a failure here must never stop the
+    // session being recorded (let alone the session itself), so it is
+    // swallowed whole: the next start tries again.
+    try { pruneActivity(root) } catch { /* retention is housekeeping, not recording */ }
     const id = newSessionId()
     const dir = join(root, id)
     mkdirSync(dir, { mode: 0o700 })
@@ -149,6 +156,31 @@ export interface StoredSession {
   dir: string
   /** True while the owning Vajra process still exists and has not recorded an end. */
   running: boolean
+  /** Bytes of regular files in the session directory, by lstat: symlinks count as nothing and are never followed. */
+  sizeBytes: number
+}
+
+/**
+ * The size of one session directory, from lstat alone. Only regular files
+ * count, and symlinked entries are neither followed nor counted (their
+ * target's size is not this session's, and following them is exactly what
+ * the listing refuses elsewhere).
+ */
+export function sessionSizeBytes(dir: string): number {
+  let total = 0
+  const walk = (path: string): void => {
+    let info
+    try { info = lstatSync(path) } catch { return }
+    if (info.isDirectory()) {
+      let names: string[]
+      try { names = readdirSync(path) } catch { return }
+      for (const name of names) walk(join(path, name))
+    } else if (info.isFile()) {
+      total += info.size
+    }
+  }
+  walk(dir)
+  return total
 }
 
 function isRunning(meta: SessionMeta): boolean {
@@ -177,7 +209,7 @@ export function listSessions(root = activityRoot()): StoredSession[] {
       if (metaInfo.isSymbolicLink() || !metaInfo.isFile()) continue
       const meta = JSON.parse(readFileSync(metaFile, 'utf-8')) as SessionMeta
       if (meta.version !== 1 || meta.id !== name) continue
-      sessions.push({ meta, dir, running: isRunning(meta) })
+      sessions.push({ meta, dir, running: isRunning(meta), sizeBytes: sessionSizeBytes(dir) })
     } catch {
       // A half-written or hand-edited entry is not worth stopping the listing for.
     }
@@ -194,6 +226,46 @@ export function findSession(selector: string, root = activityRoot()): StoredSess
   if (matches.length === 1) return matches[0] as StoredSession
   if (matches.length === 0) throw new Error(`no session matches "${selector}"; run vajra activity to list them`)
   throw new Error(`"${selector}" matches ${matches.length} sessions; give more of the id`)
+}
+
+/**
+ * Prune the record under `root` to the retention limits: the defaults with
+ * any limit in `policy` overriding its default. Running sessions are never
+ * removed, and anything that is not a recognisable session directory is
+ * left exactly as it was. With `dryRun` nothing is deleted. A session that
+ * cannot be removed is reported in `failures` and pruning continues with
+ * the rest — one stuck directory must not protect all the others.
+ */
+export function pruneActivity(root = activityRoot(), policy: RetentionPolicy = {}): PruneResult {
+  const limits = defaultRetentionPolicy(policy)
+  const planned = planPrune(listSessions(root), { ...limits, ...(policy.now !== undefined ? { now: policy.now } : {}), ...(policy.dryRun !== undefined ? { dryRun: policy.dryRun } : {}) })
+  if (planned.dryRun) {
+    planned.policy = { ...limits, dryRun: true }
+    return planned
+  }
+  const failures: PruneResult['failures'] = []
+  const removed: PruneResult['removed'] = []
+  for (const candidate of planned.removed) {
+    try {
+      // removeSessionDir re-validates the entry at deletion time, so a plan
+      // made against an earlier listing cannot delete something planted
+      // in its place since.
+      if (removeSessionDir(candidate.dir)) removed.push(candidate)
+      else failures.push({ id: candidate.id, dir: candidate.dir, message: 'not a recognisable session directory any more; left alone' })
+    } catch (error) {
+      failures.push({ id: candidate.id, dir: candidate.dir, message: error instanceof Error ? error.message : String(error) })
+    }
+  }
+  const removedBytes = removed.reduce((sum, candidate) => sum + candidate.sizeBytes, 0)
+  return {
+    removed,
+    failures,
+    kept: planned.kept + failures.length,
+    totalBytesBefore: planned.totalBytesBefore,
+    totalBytesAfter: planned.totalBytesBefore - removedBytes,
+    dryRun: false,
+    policy: { ...limits },
+  }
 }
 
 /** Most of an events log the reader will consume; past it, later lines are simply not reached. */

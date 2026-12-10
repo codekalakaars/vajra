@@ -1,19 +1,21 @@
-import { Command } from 'commander'
+import { Command, InvalidArgumentError, Option } from 'commander'
 import { closeSync, fstatSync, lstatSync, openSync, readSync } from 'node:fs'
 import { displaySafe } from './display.js'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { findSession, listSessions, readEvents, type StoredSession } from '../activity/log.js'
+import { activityRoot, findSession, listSessions, pruneActivity, readEvents, type StoredSession } from '../activity/log.js'
+import { formatSize, parseAgeDays, parseKeepCount, parseRetentionSize, type RetentionPolicy } from '../activity/retention.js'
 import { diffSnapshots, loadBaseline, snapshotTree } from '../activity/changes.js'
 import { summarize, suggest, type Summary } from '../activity/summary.js'
 import type { ActivityEvent } from '../activity/events.js'
 
 /**
  * `vajra activity`: what each agent session did, so settings can be tuned from evidence. It reads the
- * records Vajra wrote under the state home; it changes nothing and prints no environment values.
+ * records Vajra wrote under the state home and, for `prune` only, deletes the sessions it prints;
+ * it prints no environment values.
  */
 
-const USAGE = 'Usage: vajra activity [list | show [id|last] | suggest [id|last] | tail [id|last]]'
+const USAGE = 'Usage: vajra activity [list | show [id|last] | suggest [id|last] | tail [id|last] | prune [--keep <n>] [--older-than <days>d] [--max-size <size>] [--dry-run]]'
 
 /** Every human-readable line passes through here: recorded text is untrusted (see sanitize.ts). */
 function out(line = ''): void {
@@ -84,6 +86,11 @@ function printList(): void {
     out(`${session.meta.id.padEnd(25)} ${state(session).padEnd(13)} ${ago(Date.now() - session.meta.startedAt).padEnd(5)} ${(session.meta.agent ?? '-').padEnd(12)} ${session.meta.project}`)
   }
   if (sessions.length > 30) out(`… ${sessions.length - 30} older sessions not shown`)
+  // The total is over every recorded session, not only the ones listed
+  // above: pruning decisions are about the whole record, so the size that
+  // matters is the whole record's.
+  const total = sessions.reduce((sum, session) => sum + session.sizeBytes, 0)
+  out(`Total size: ${formatSize(total)} (${total} bytes) across ${sessions.length} session${sessions.length === 1 ? '' : 's'}`)
 }
 
 function printSection(title: string, lines: string[], limit = 25): void {
@@ -206,6 +213,43 @@ function fail(message: string): void {
   process.exitCode = 1
 }
 
+interface PruneOptions {
+  keep?: number
+  olderThan?: number
+  maxSize?: number
+  dryRun?: boolean
+}
+
+function printPrune(options: PruneOptions): void {
+  const policy: RetentionPolicy = {
+    ...(options.keep !== undefined ? { keep: options.keep } : {}),
+    ...(options.olderThan !== undefined ? { olderThanDays: options.olderThan } : {}),
+    ...(options.maxSize !== undefined ? { maxSizeBytes: options.maxSize } : {}),
+    ...(options.dryRun !== undefined ? { dryRun: options.dryRun } : {}),
+  }
+  const result = pruneActivity(activityRoot(), policy)
+  const freed = result.totalBytesBefore - result.totalBytesAfter
+  if (result.removed.length === 0 && result.failures.length === 0) {
+    out(`Nothing to prune: ${result.kept} session${result.kept === 1 ? '' : 's'} kept, ${formatSize(result.totalBytesBefore)} (${result.totalBytesBefore} bytes) in total`)
+    return
+  }
+  out(result.dryRun
+    ? `Dry run: would remove ${result.removed.length} session${result.removed.length === 1 ? '' : 's'} (${formatSize(freed)} freed):`
+    : `Removed ${result.removed.length} session${result.removed.length === 1 ? '' : 's'} (${formatSize(freed)} freed):`)
+  for (const candidate of result.removed) {
+    out(`  ${candidate.id}  ${formatSize(candidate.sizeBytes)} (${candidate.sizeBytes} bytes)  ${candidate.reasons.join('; ')}`)
+  }
+  for (const failure of result.failures) {
+    out(`  could not remove ${failure.id}: ${failure.message}`)
+  }
+  out(result.dryRun
+    ? `Dry run: nothing was removed. ${result.kept} session${result.kept === 1 ? '' : 's'} would remain, ${formatSize(result.totalBytesAfter)} (${result.totalBytesAfter} bytes) in total`
+    : `Kept ${result.kept} session${result.kept === 1 ? '' : 's'}; total size now ${formatSize(result.totalBytesAfter)} (${result.totalBytesAfter} bytes)`)
+  // A prune that could not remove everything it selected did not finish
+  // its job, even though the rest succeeded: say so in the exit code.
+  if (result.failures.length > 0) process.exitCode = 1
+}
+
 export function activityCommand(): Command {
   const strict = (command: Command): Command => command.exitOverride().configureOutput({ writeErr: () => {} })
   const command = strict(new Command('activity'))
@@ -246,6 +290,18 @@ export function activityCommand(): Command {
     .argument('[session]', 'a session id, a unique prefix of one, or "last"', 'last')
     .action(async (selector: string) => {
       try { await tail(selector) } catch (error) { fail(error instanceof Error ? error.message : String(error)) }
+    })))
+  const parsed = (parse: (value: string) => number) => (value: string): number => {
+    try { return parse(value) } catch (error) { throw new InvalidArgumentError(error instanceof Error ? error.message : String(error)) }
+  }
+  command.addCommand(strict(new Command('prune')
+    .description('Remove old recorded sessions so the activity record cannot grow without limit; running sessions are never removed')
+    .addOption(new Option('--keep <n>', 'Keep at most this many sessions (default: 200)').argParser(parsed(parseKeepCount)))
+    .addOption(new Option('--older-than <days>d', 'Remove sessions ended more than this long ago (for example 30d; default: 30d)').argParser(parsed(parseAgeDays)))
+    .addOption(new Option('--max-size <size>', 'Keep the total size of all sessions under this size (for example 500M; default: 500M)').argParser(parsed(parseRetentionSize)))
+    .option('--dry-run', 'Print what would be removed and remove nothing')
+    .action((options: PruneOptions) => {
+      try { printPrune(options) } catch (error) { fail(error instanceof Error ? error.message : String(error)) }
     })))
   return command
 }
