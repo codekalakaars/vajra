@@ -131,7 +131,7 @@ To restrict it, opt in in the policy file:
 }
 ```
 
-`allow` entries are exact lowercase `host:443` names. Wildcards, IP literals and other ports are refused. `presets` are local, versioned API-host lists: `opencode-go`, `anthropic`, `openai`.
+`allow` entries are exact lowercase `host:443` names. Wildcards, IP literals and other ports are refused. `presets` are local, versioned host lists: `opencode-go` expands to `models.opencode.ai:443` and `opencode.ai:443`, `anthropic` to `api.anthropic.com:443`, and `openai` to `api.openai.com:443`.
 
 A restricted shell gets a private network namespace with only namespace-local loopback. Its only route out is a relay inside that namespace, which forwards every TCP connection to a host egress proxy over one read-only mounted Unix socket. The proxy accepts `CONNECT` only, resolves names itself, refuses private or special-use answers, and permits exactly the effective list. Vajra prints `vajra: network: restricted to a:443, b:443` (or `vajra: network: restricted: no hosts allowed`) only after the namespace, proxy, relay and guard are up, and before the command starts. If any step fails, Vajra refuses to start; it never falls back to the host network.
 

@@ -49,6 +49,7 @@ test('a restricted policy expands and sorts presets and exact hosts', () => {
   assert.deepEqual(network.effective, [
     'api.anthropic.com:443',
     'api.openai.com:443',
+    'models.opencode.ai:443',
     'opencode.ai:443',
     'registry.npmjs.org:443',
   ])
@@ -61,16 +62,21 @@ test('presets are deduplicated, and an allow entry may repeat a preset host', ()
   assert.deepEqual(network.effective, ['api.anthropic.com:443'])
 })
 
+test('opencode-go expands to the measured API and catalog hosts, deduplicated against allow', () => {
+  const network = parseNetworkPolicy({ mode: 'restricted', presets: ['opencode-go'], allow: ['opencode.ai:443'] })
+  assert.deepEqual(network.effective, ['models.opencode.ai:443', 'opencode.ai:443'])
+})
+
 test('a restricted policy with an empty effective list is accepted', () => {
   assert.deepEqual(parseNetworkPolicy({ mode: 'restricted' }), { mode: 'restricted', presets: [], allow: [], effective: [] })
   assert.deepEqual(parseNetworkPolicy({ mode: 'restricted', presets: [], allow: [] }), { mode: 'restricted', presets: [], allow: [], effective: [] })
 })
 
-test('presets contain API hosts only, never login or telemetry hosts', () => {
+test('presets contain the measured model hosts only, never login or telemetry hosts', () => {
   assert.deepEqual(NETWORK_PRESETS, {
     anthropic: ['api.anthropic.com:443'],
     openai: ['api.openai.com:443'],
-    'opencode-go': ['opencode.ai:443'],
+    'opencode-go': ['models.opencode.ai:443', 'opencode.ai:443'],
   })
   const all = Object.values(NETWORK_PRESETS).flat().join(' ')
   assert.doesNotMatch(all, /claude\.ai|chatgpt|auth\.openai|sentry|ingest|login/i)
@@ -144,7 +150,7 @@ test('the loader returns the network policy alongside the file rights', (t) => {
     mode: 'restricted',
     presets: ['opencode-go'],
     allow: ['registry.npmjs.org:443'],
-    effective: ['opencode.ai:443', 'registry.npmjs.org:443'],
+    effective: ['models.opencode.ai:443', 'opencode.ai:443', 'registry.npmjs.org:443'],
   })
   assert.equal(loaded.fromFile, true)
 })
