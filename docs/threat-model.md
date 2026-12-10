@@ -42,7 +42,7 @@ An AI coding agent, or code the agent runs, that is prompt-injected, buggy or ma
 | Connect to a socket inside a granted directory | not stopped: Landlock does not mediate pathname socket connects | `packages/vajra/test/write-names.test.mjs` creates and connects to sockets in granted folders; no attack test exists |
 | Send data to an allowed TLS host | not stopped: an allowed host is an outbound channel | not tested as a prevention, by design |
 | Read names, types and sizes inside a granted directory | not stopped: granted trees are readable | not tested as a prevention, by design |
-| Read tokens exported in the developer's environment | not stopped: the environment is passed through | not tested as a prevention, by design |
+| Read tokens exported in the developer's environment | filtered `env` mode in the outer process drops everything except the base set, the chosen agent's variables, `allow` matches and Vajra's own variables; passthrough mode (the default) still passes them, with a warning, and `deny` applies in either mode | `packages/vajra/test/env-policy.test.mjs` (pure builder and full-stack `env` runs for passthrough, filtered by agent, allow, deny and Vajra's own variables). Mitigated only when filtered |
 | Exhaust CPU, memory, disk or process count | not stopped: there are no resource limits | not tested |
 
 ## Non-goals
@@ -63,7 +63,7 @@ These are outside the security model:
 - In either mode, a pathname socket inside a granted directory remains reachable. Keep sockets with authority over the host out of the project, the private temporary directory and agent state.
 - Git commit mode lets the agent write history and working-tree metadata. Config, hooks and known execution paths stay read-only, but a writable tracked `.gitattributes` can activate a filter the developer already configured, config-referenced scripts can be edited, and hidden states such as `commondir` and rebase `exec` lines are detected after the fact, not prevented.
 - Names, types and sizes under granted paths are visible, even when their contents are not.
-- The environment is inherited unchanged, including tokens. There is no filtering.
+- In the default passthrough env mode the environment is inherited unchanged, including tokens, with a warning naming secret-looking variables. Filtered mode (opt-in in `.vajra.json`) drops variables outside the base, chosen-agent, `allow` and Vajra sets, and `deny` removes matches in either mode; Vajra's own variables are never removed. Tokens an agent legitimately needs (its own variables, or a name in `allow`) remain readable to that agent by design.
 - There are no CPU, memory, disk or process limits.
 - There is no audit log of commands. The change-history library in `packages/sandbox` is not connected to the CLI.
 - Vajra runs on the same kernel and as the same user as the developer. It is a sandbox, not a virtual machine.

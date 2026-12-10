@@ -3,6 +3,7 @@ import { isAbsolute, join, relative, resolve } from 'node:path'
 import type { FilePermissions, PermissionsConfig } from '@codekalakaars/vajra-sandbox'
 import { PolicyFileError } from './policy-error.js'
 import { parseNetworkPolicy, type NetworkPolicy } from './network-policy.js'
+import { parseEnvPolicy, type EnvPolicy } from './env-policy.js'
 
 export { PolicyFileError }
 
@@ -38,7 +39,7 @@ export const MAX_DEPTH = 8
 /** Keep this list in sync with `should_skip_dir` in packages/native/src/permissions.rs. */
 export const NOT_WALKED = new Set(['.git', 'node_modules', 'target'])
 
-const TOP_KEYS = new Set(['version', 'default', 'paths', 'git', 'network'])
+const TOP_KEYS = new Set(['version', 'default', 'paths', 'git', 'network', 'env'])
 const RIGHT_KEYS = new Set(['read', 'write', 'delete', 'create'])
 
 export interface ProjectPolicy {
@@ -70,6 +71,11 @@ export interface ProjectPolicy {
    * shared host network.
    */
   network: NetworkPolicy
+  /**
+   * The validated `env` key. Absent means passthrough, exactly as before this key
+   * existed, except that `deny` in a file and the secret-looking warning apply.
+   */
+  env: EnvPolicy
 }
 
 /**
@@ -95,6 +101,7 @@ export function loadProjectPolicy(projectDir: string, changes: PolicyChanges = {
   const fromFile = existsSync(file)
   const top = policyOverride === undefined ? (fromFile ? readPolicyFile(file) : { version: 1 }) : object(policyOverride, POLICY_FILE, TOP_KEYS)
   const network = parseNetworkPolicy(top.network)
+  const env = parseEnvPolicy(top.env)
   const projectReal = realpathSync(projectDir)
 
   const paths: Record<string, unknown> = {}
@@ -138,7 +145,7 @@ export function loadProjectPolicy(projectDir: string, changes: PolicyChanges = {
     lines.push('.git/: read and write (commit mode; protected settings stay read-only)')
   }
   const json = policyJson(top, paths, git)
-  return { git, config, create, kernel, lines, fromFile, json, changed, network }
+  return { git, config, create, kernel, lines, fromFile, json, changed, network, env }
 }
 
 /**
@@ -157,6 +164,8 @@ function policyJson(top: Record<string, unknown>, paths: Record<string, unknown>
       if (git !== 'read-only') out.git = git
     } else if (key === 'network') {
       if (top.network !== undefined) out.network = top.network
+    } else if (key === 'env') {
+      if (top.env !== undefined) out.env = top.env
     } else if (key === 'paths') {
       out.paths = paths
     }

@@ -139,6 +139,25 @@ Inside a restricted shell, `HTTPS_PROXY`, `https_proxy`, `HTTP_PROXY`, `http_pro
 
 The design, exact proxy behaviour and residual risks are in [docs/network-policy.md](docs/network-policy.md).
 
+## Environment variables
+
+By default the confined shell inherits your environment unchanged, including any exported tokens. Vajra prints one warning line naming (never showing the values of) any secret-looking variables it passes through, for example `vajra: env: passing through 2 secret-looking variables: MY_TOKEN, NPM_TOKEN (values are not shown); see docs/project-policy.md to filter them`.
+
+To filter them, opt in with the top-level `env` key:
+
+```json
+{
+  "version": 1,
+  "env": {
+    "mode": "filtered",
+    "allow": ["MY_PROJECT_TOKEN"],
+    "deny": ["AWS_*", "DROP_ME"]
+  }
+}
+```
+
+In filtered mode only a base set (such as `PATH`, `HOME`, `TERM` and every `LC_*`), the chosen agent's own variables (for example `ANTHROPIC_*` for Claude), names matching `allow`, and variables Vajra itself sets for the session are kept. `deny` removes matching variables in either mode and wins over `allow`, the base set and agent variables; it can never remove Vajra's own variables, which keep exactly the values Vajra computes. Vajra prints `vajra: env: filtered; kept K of M variables`, plus a second line naming any secret-looking variables kept only because `allow` named them. The full key, every refusal and the secret-looking rule are in [docs/project-policy.md](docs/project-policy.md).
+
 ## Git
 
 Git metadata is read-only by default, so `git add`, commits and other history writes fail. Set the top-level key to opt in:
@@ -179,7 +198,7 @@ A cache is deliberately not shared between projects. A tool that ignores its var
 ## Known gaps
 
 - **The plain `vajra` shell grants every supported agent's existing state at once**, so one agent can read another agent's login. `vajra run --agent all -- ...` does the same for a directly started command. Use `vajra claude`, `vajra opencode`, `vajra codex` or `vajra pi`, or `--agent none` when the command will not start another agent. A `vajra run` command that is not itself one of those agents gets no agent state.
-- **The environment is passed through unchanged**, including any tokens exported in your shell. There is no filtering option yet.
+- **The environment is passed through unchanged by default**, including any tokens exported in your shell, with a warning naming secret-looking variables. The opt-in filtered `env` mode drops everything except the base set, the chosen agent's own variables, `allow` matches and Vajra's own variables; see [docs/project-policy.md](docs/project-policy.md).
 - **Open mode is the default and shares the host network.** A confined agent can send the project, or anything it can read, to any reachable host. Restricted mode closes the direct route, but every allowed TLS host remains an outbound data channel, and the proxy cannot judge whether a request is appropriate.
 - **Open mode does not isolate abstract Unix sockets.** A host service listening on one can be reachable. Restricted mode isolates them, but a pathname socket inside a granted directory (the project, `TMPDIR`, or agent state) remains reachable in either mode. Keep sockets with authority over the host out of granted directories.
 - **Names and metadata inside granted directories are visible**, including the project, toolchains and agent state.
