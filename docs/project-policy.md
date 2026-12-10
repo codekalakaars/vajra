@@ -31,9 +31,9 @@
 - The longest matching key wins: a file rule beats the folder around it, and a deeper folder beats a shallower one.
 - Unknown keys are an error. So is any value that is not `true` or `false`.
 
-## The `network` key (parsed, not enforced yet)
+## The `network` key (enforced when `restricted`)
 
-`network` is optional. When it is omitted, the policy is `open`: exactly today's behaviour, with the shell sharing the host network. The key is parsed and validated now so a later release can apply it; **this version does not restrict the shell's network**, whatever the key says. Do not describe a shell as network-restricted because this key is present.
+`network` is optional. When it is omitted, the policy is `open`: exactly today's behaviour, with the shell sharing the host network, and `vajra` prints `vajra: network: NOT restricted`. An explicit `"mode": "open"` does the same. When it is `"restricted"`, `vajra` runs the shell in a private network namespace with only namespace-local loopback, and the effective `allow` list is the only way out: an in-namespace relay forwards to a host egress proxy that permits exactly those `host:443` entries. The banner `vajra: network: restricted to a:443, b:443` is printed only after the namespace, proxy and relay are up. If any of them cannot be set up, `vajra` refuses to start; it never falls back to the shared network.
 
 ```json
 {
@@ -49,9 +49,11 @@
 - `mode` is `"open"` or `"restricted"`. `"open"` may not be combined with `presets` or `allow`: that would look restrictive while changing nothing.
 - `presets` is an array of names from a local, versioned table in `packages/vajra/src/guard/network-policy.ts`. `opencode-go` expands to `opencode.ai:443`, `anthropic` to `api.anthropic.com:443`, and `openai` to `api.openai.com:443`. These are API hosts only. Login, telemetry and product-service hosts are not included because their exact use has not been verified; list one explicitly if you need it. Presets are never fetched or updated while a shell runs, and a repeated preset is de-duplicated.
 - `allow` is an array of exact `host:port` entries, lowercase ASCII, with port `443` only in this version. Wildcards, subdomain rules such as `.example.com`, IP literals in any spelling, non-ASCII/IDN names, underscores, spaces, paths, URL schemes, ports other than `443`, missing ports, trailing dots, names longer than 253 characters, labels longer than 63 characters and duplicate entries are refused. Vajra does not normalize an entry: the file must show exactly what is enforced.
-- A `"restricted"` policy with an empty effective list is accepted; it is a warning-worthy policy, not invalid.
-- The loader exposes the expanded, sorted, de-duplicated list as `network.effective`, so a later task can print `network: restricted to a:443, b:443` or `network: NOT restricted`.
-- The control page keeps the `network` key and its position when it saves a rights or Git change.
+- A `"restricted"` policy with an empty effective list is accepted and runs a shell with `vajra: network: restricted: no hosts allowed`.
+- The loader exposes the expanded, sorted, de-duplicated list as `network.effective`. The shell starts the proxy from that list and prints it in the restricted banner.
+- A restricted shell's `HTTPS_PROXY`, `https_proxy`, `HTTP_PROXY`, `http_proxy`, `ALL_PROXY` and `all_proxy` name the in-namespace relay; `NO_PROXY`/`no_proxy` are `127.0.0.1,localhost,::1`. Tools that ignore these variables have no route and fail closed.
+- The control page keeps the `network` key and its position when it saves a rights or Git change. A restart after an edit tears down the old proxy, socket and shell and starts new ones from the freshly validated list.
+- The control page still listens on host loopback only, with its token and Host/Origin checks. A restricted shell cannot reach it, because host loopback is not its loopback.
 
 ## What each right means
 

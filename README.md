@@ -57,7 +57,7 @@ A change does not touch the running shell. The page then offers **Apply and rest
 
 Only the agent's name and that option carry over, not the flags it was first started with. Anything else that was running in the shell is stopped.
 
-The page listens on `127.0.0.1` only. Every request needs a random token that only your browser is given, in the address it was opened with, and requests with another `Host` or `Origin` are refused. The shell shares your network, so it can reach the port but not the token, and so cannot change its own rules.
+The page listens on `127.0.0.1` only. Every request needs a random token that only your browser is given, in the address it was opened with, and requests with another `Host` or `Origin` are refused. In open mode the shell shares your network, so it can reach the port but not the token, and so cannot change its own rules. In restricted mode the page is on host loopback, which is not the shell's loopback, so the shell cannot reach it at all.
 
 ### Setting up
 
@@ -103,6 +103,37 @@ Git metadata is read-only by default. Set top-level `"git": "commit"` to opt in 
 Commit mode does not prevent an agent from creating a `.git/commondir` redirect or adding an executable `exec`/`x` command to an in-progress rebase todo. Vajra audits these states after the shell ends and reports them on the next start if a shell crashed before reporting. They are detected after the fact, not prevented: between the shell ending or crashing and the next `vajra` start, a developer's own Git command can execute them. If a rebase is present that you did not start, run `git rebase --abort` before using Git. Safe-by-construction would require `.git` to stay read-only and Git writes to be mediated outside the sandbox; that is a future design and is not built.
 
 The command cannot write or delete the policy file itself. Some policies cannot be enforced exactly, because the kernel only adds rights below a folder. `vajra` refuses to start for those and says why. The main ones: no `write` or `delete` at the root (use `"default": { "create": true }` to let the shell make new files in the root without changing the ones there, or `"create": true` on a folder; the control page has a Create column), no `delete` on a single file, and no `"hidden": true` (use `"read": false`, which also removes the name from the view). The full format, every refusal and the reasons are in [docs/project-policy.md](docs/project-policy.md). `vajra doctor` says whether this machine can enforce confinement at all; it does not check the policy file.
+
+### Network
+
+The network is **open by default**. `vajra` then shares the host network and prints `vajra: network: NOT restricted`; nothing else changes. To restrict it, opt in in `.vajra.json`:
+
+```json
+{
+  "version": 1,
+  "network": {
+    "mode": "restricted",
+    "presets": ["opencode-go"],
+    "allow": ["api.anthropic.com:443", "registry.npmjs.org:443"]
+  }
+}
+```
+
+`allow` entries are exact lowercase `host:443` names; wildcards, IP literals and other ports are refused. `presets` are local, versioned API-host lists (`opencode-go`, `anthropic`, `openai`). The effective list, sorted and de-duplicated, is what the shell gets.
+
+A restricted shell runs in a private network namespace with only namespace-local loopback. Its only route out is a small relay inside that namespace, which forwards every TCP connection to a host egress proxy over one read-only mounted Unix socket. The proxy accepts `CONNECT` only, resolves names itself, refuses private or special-use answers, and permits exactly the effective list. `vajra` prints `vajra: network: restricted to a:443, b:443` (or `vajra: network: restricted: no hosts allowed`) only after the namespace, proxy and relay are up and the guard has been applied, and before the shell starts.
+
+Restricted mode is fail-closed. `vajra` refuses to start, with a reason, if bubblewrap cannot make a network namespace, the proxy cannot start, the socket cannot be mounted, or the relay cannot bind; it never retries without the namespace. `vajra doctor` has a `Network isolation` line for the namespace probe.
+
+What changes inside a restricted shell:
+
+- Host services on `127.0.0.1` (a database, a dev server on the host, the control page) are no longer the shell's loopback. Run them inside the shell if you need them there.
+- `HTTPS_PROXY`, `https_proxy`, `HTTP_PROXY`, `http_proxy`, `ALL_PROXY` and `all_proxy` point at the relay; `NO_PROXY`/`no_proxy` are `127.0.0.1,localhost,::1`. Vajra also sets `NODE_USE_ENV_PROXY=1`, which Node 24's built-in `fetch` needs.
+- A tool that ignores proxy variables has no route and fails closed. Node's `fetch` before Node 24, or an application with its own HTTP stack, needs its own proxy setting.
+- Package registries and other services work only after they are named in `allow`. A denied request prints one line for the developer, for example `vajra: network denied registry.npmjs.org:443 (not in the allowlist)`.
+- The control page stays on host loopback and is unreachable from the shell.
+
+If the proxy dies while the shell runs, the shell still has no network route: Vajra prints one error and keeps the private namespace; it does not open anything.
 
 ### Package manager caches
 
@@ -158,8 +189,7 @@ Only directories that already exist are granted, so log in or run the agent once
 
 ## What it does not do
 
-- **The network is not restricted.** A confined agent can still send the project, or anything it can read, over the network. This is the biggest gap.
-- **Abstract Unix sockets are shared.** The network namespace is shared, so a host service listening on an abstract Unix socket can still be reachable. Pathname sockets outside the allowlisted view do not exist in the shell; sockets inside granted directories remain reachable.
+- **The network is open unless you opt into restricted mode.** A confined agent can still send the project, or anything it can read, over the network; this is the biggest gap. `"network": { "mode": "restricted" }` closes the direct path, but every allowed TLS host remains an outbound data channel, and the proxy cannot judge whether a request is appropriate. Abstract Unix sockets are isolated only in restricted mode; in open mode a host service listening on one can still be reachable. Restricted mode also hides host filesystem sockets by not mounting them, but the full Docker/D-Bus/X11 socket fixture matrix has not been tested.
 - **Names and metadata inside granted directories are visible.** The shell can learn names, types and sizes under paths it is allowed to read or run from, including the project, toolchains and agent state. The view hides host paths outside those grants.
 - **A socket inside a granted directory is reachable.** Landlock does not restrict connecting to pathname Unix sockets. Keep sockets with authority over the host out of directories granted to the shell.
 - **A hidden name cannot be inside a writable folder.** A writable folder is shared with the real project, so every name in it shows. `vajra` refuses that policy; hide the folder itself or make it read-only.
@@ -175,6 +205,7 @@ Platform: **Linux only**, kernel 5.13+ (Landlock) and bubblewrap. `sudo` is need
 | Piece | Status |
 |-------|--------|
 | `vajra`: a shell confined to a project | Landlock, seccomp and the allowlisted bubblewrap view are tested end to end when bubblewrap can make its namespaces; those tests skip without the AppArmor profile above |
+| Restricted networking (`"network": { "mode": "restricted" }`) | Built and tested: private network namespace, in-namespace relay, host CONNECT proxy, allowlist, denial report, fail-closed setup, teardown and restart |
 | `vajra doctor`: can this machine enforce it? | Built, tested |
 | Landlock confinement in the native addon | Built, tested |
 | Glob rules and `.vajra-sandbox.json` in `packages/sandbox` | Built, tested, a library API. **`vajra` does not read it**; it reads `.vajra.json` |

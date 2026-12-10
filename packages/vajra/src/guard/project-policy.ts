@@ -65,9 +65,9 @@ export interface ProjectPolicy {
   /** Whether any command-line rule was added, so the file does not already say all of it. */
   changed: boolean
   /**
-   * The validated `network` key. Parsing it today does not restrict anything: the
-   * shell launch does not apply it yet. A later task uses `effective` for the
-   * restricted-mode banner and proxy allowlist.
+   * The validated `network` key. In `restricted` mode the shell starts the egress
+   * proxy from `effective` and runs in a private network namespace; `open` keeps the
+   * shared host network.
    */
   network: NetworkPolicy
 }

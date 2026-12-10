@@ -35,7 +35,7 @@ The rest of the host, including `/run/user`, `/run/dbus`, `/var`, `/mnt`, `/medi
 
 ## What is still shared
 
-- **The network.** Vajra does not restrict it, and the network namespace is shared.
-- **Abstract Unix sockets.** They have no filesystem path, so the view cannot remove them while the network namespace is shared. A later change would add `--unshare-net`.
+- **The network, unless restricted mode is on.** Open mode shares the host network. `"network": { "mode": "restricted" }` adds `--unshare-net`, binds only the egress proxy socket, and gives the shell namespace-local loopback; host loopback, LAN and the host's abstract Unix sockets are then not reachable. The allowed TLS hosts remain an outbound data channel.
+- **Abstract Unix sockets in open mode.** They have no filesystem path, so the view cannot remove them while the network namespace is shared. Restricted mode isolates them with the network namespace.
 - **Names and metadata inside granted directories.** The project, toolchains and agent state are deliberately readable, so names, types and sizes below them are visible.
 - **Sockets inside granted directories.** Landlock does not mediate connecting to a pathname socket. Keep sockets with authority over the host out of directories granted to the shell.

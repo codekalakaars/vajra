@@ -6,10 +6,9 @@ export { PolicyFileError }
 /**
  * The optional `network` key in `.vajra.json`.
  *
- * This file parses and validates the policy only. It does not restrict the
- * shell: the proxy, the network namespace and the lifecycle are wired in a
- * later task. Keeping the validated list visible here means the file shows
- * exactly what a future restricted shell would permit.
+ * This file parses and validates the policy. The shell applies it in
+ * `network/session.ts`, `network/relay.ts`, `view/launch.ts` and `cli/shell-inner.ts`;
+ * the effective list here is exactly what the egress proxy receives.
  */
 
 export type NetworkMode = 'open' | 'restricted'
