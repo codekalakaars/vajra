@@ -132,8 +132,13 @@ test('security: grants cannot cover the config directory under a symlinked spell
 })
 
 test('security: a grant naming a bind mount of the config directory is refused by inode, not spelling', t => {
-  const probe = spawnSync('unshare', ['-rm', 'true'], { encoding: 'utf-8', timeout: 30_000 })
-  if (probe.status !== 0) t.skip(`user namespaces unavailable here: ${probe.stderr ?? probe.error?.message ?? 'unshare failed'}`)
+  // bubblewrap makes the bind mount in its own namespace. It is the one program the CI runners' AppArmor lets
+  // create a user namespace (plain `unshare` is refused there), and Vajra needs it anyway.
+  const probe = spawnSync('bwrap', ['--dev-bind', '/', '/', 'true'], { encoding: 'utf-8', timeout: 30_000 })
+  if (probe.status !== 0) {
+    t.skip(`user namespaces unavailable here: ${probe.stderr || probe.error?.message || 'bwrap failed'}`)
+    return
+  }
   const root = tempRoot(t, 'vajra-security-bindmount-')
   const home = join(root, 'home')
   const project = join(root, 'project')
@@ -154,8 +159,7 @@ test('security: a grant naming a bind mount of the config directory is refused b
   const env = cleanEnv({
     SEC_CFG: join(root, 'cfg', 'vajra'), SEC_MOUNT: mountPoint, SEC_HOME: home, SEC_PROJ: project,
   })
-  const script = `mount --bind "$SEC_CFG" "$SEC_MOUNT" && exec "${process.execPath}" --input-type=module -e '${inner.replaceAll("'", "'\\''")}'`
-  const result = spawnSync('unshare', ['-rm', 'sh', '-c', script], { encoding: 'utf-8', env, timeout: 60_000 })
+  const result = spawnSync('bwrap', ['--dev-bind', '/', '/', '--bind', env.SEC_CFG, env.SEC_MOUNT, '--', process.execPath, '--input-type=module', '-e', inner], { encoding: 'utf-8', env, timeout: 60_000 })
   assert.equal(result.status, 3, `expected refusal by inode (exit 3), got ${result.status}: ${result.stdout} ${result.stderr}`)
 })
 
