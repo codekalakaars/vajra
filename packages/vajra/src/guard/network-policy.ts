@@ -14,12 +14,14 @@ export { PolicyFileError }
 export type NetworkMode = 'open' | 'restricted'
 
 /**
- * Versioned, local preset data. These are API hosts only. Login, telemetry and
+ * Versioned, local preset data. Each preset names the hosts measured for
+ * that agent in docs/agent-hosts.md: the model-API host, and for OpenCode
+ * also the model-catalog host it contacts at startup. Login, telemetry and
  * product-service hosts are not included because their exact use has not been
  * verified; a developer who needs one writes it in `allow` explicitly.
  */
 export const NETWORK_PRESETS: Readonly<Record<string, readonly string[]>> = {
-  'opencode-go': ['opencode.ai:443'],
+  'opencode-go': ['models.opencode.ai:443', 'opencode.ai:443'],
   anthropic: ['api.anthropic.com:443'],
   openai: ['api.openai.com:443'],
 }
