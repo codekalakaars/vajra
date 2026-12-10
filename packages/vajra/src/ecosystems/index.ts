@@ -9,9 +9,8 @@ import { join } from 'node:path'
  *
  * 1. its caches are redirected under the per-project cache directory
  *    (`session/caches.ts` reads `caches` from this table),
- * 2. its build output folders are the ones `vajra init` will later offer
- *    write+delete rights for (exported via `detectEcosystems`, not wired into
- *    `init` yet),
+ * 2. its build output folders are the ones `vajra init` offers write+delete
+ *    rights for (`cli/init-proposal.ts` and `cli/init.ts` read this table),
  * 3. its toolchain manager homes under the real home are granted read-only
  *    when their `bin`/`shims` directory is on `PATH`
  *    (`guard/policy.ts` reads `toolchainHomes` from this table), and
@@ -25,9 +24,8 @@ import { join } from 'node:path'
  * `-Dmaven.repo.local=...`; that is still only a path.
  *
  * `detect` patterns are file names at the project root, or simple `*` globs
- * over those names (`*.csproj`). Detection is root-only on purpose: a later
- * task wires this into `vajra init`, and guessing deeper would need its own
- * design.
+ * over those names (`*.csproj`). Detection is root-only on purpose, and
+ * guessing deeper would need its own design.
  */
 
 export type RegistryStatus = 'measured' | 'documented'
@@ -382,8 +380,10 @@ function globToRegExp(pattern: string): RegExp {
 
 /**
  * Which ecosystems a project root declares, by the files at its root.
- * Returns the matched rows with their outputs and registries, for `vajra init`
- * (a later task) and for the JVM proxy decision in shell-inner today.
+ * Returns the matched rows with their outputs and registries, for the JVM
+ * proxy decision in shell-inner. (`vajra init` matches the same table in
+ * `cli/init-proposal.ts`, additionally requiring each detect name to be a
+ * real file rather than a symbolic link.)
  * A directory that cannot be read matches nothing.
  */
 export function detectEcosystems(projectRoot: string): DetectedEcosystem[] {

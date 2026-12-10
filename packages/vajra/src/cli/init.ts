@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { Command } from 'commander'
@@ -23,14 +23,25 @@ export function initCommand(): Command {
       if (options.git !== undefined && options.git !== 'commit') throw new Error('--git accepts only commit')
       const proposal = detectProject(root)
       if (options.createOutputDirs) {
+        // Candidates come from the ecosystem table, literal folder names only:
+        // a glob entry such as "cmake-build-*/" names no folder to create.
         const candidates = new Set<string>()
-        if (proposal.ecosystems.includes('Node.js')) for (const name of ['dist', 'build', 'coverage']) candidates.add(name)
-        if (proposal.ecosystems.includes('Rust')) candidates.add('target')
-        if (proposal.ecosystems.includes('Python')) for (const name of ['build', '__pycache__']) candidates.add(name)
-        if (proposal.ecosystems.includes('Go')) candidates.add('build')
-        const missing = [...candidates].filter(name => !existsSync(join(root, name)))
+        for (const detected of proposal.detectedEcosystems) {
+          for (const output of detected.outputs) {
+            if (output.includes('*')) continue
+            candidates.add(output.endsWith('/') ? output.slice(0, -1) : output)
+          }
+        }
+        // lstat, not exists: a dangling symlink "exists" for lstat but not for
+        // existsSync, and mkdir onto it (or through a live one) would create
+        // outside the project. Any entry already there is left alone.
+        const entryExists = (name: string): boolean => {
+          try { lstatSync(join(root, name)); return true } catch { return false }
+        }
+        const missing = [...candidates].filter(name => !entryExists(name))
         if (options.print) proposal.wouldCreate = missing
         else for (const name of missing) {
+          if (entryExists(name)) continue
           mkdirSync(join(root, name))
           proposal.created.push(name)
         }
