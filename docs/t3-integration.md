@@ -19,6 +19,8 @@ server process's directory is the wrong project for every thread. Section 5
 ranks the options; section 6 lists the Vajra changes that would make the
 wrapper route clean.
 
+*Update (2026-12-11): since this note was written, `vajra wrappers` gained working Claude and Antigravity wrappers, the OpenCode broker ships, headless mode exists, the network is restricted by default, and git — read-only and commit mode — works in linked worktrees; sections 1–4 and the measurements in section 6 remain the record as measured at the time, while section 5 is the current setup.*
+
 ## Sources and method
 
 - T3 Code is open source at `github.com/pingdotgg/t3code` (MIT). The desktop
@@ -340,9 +342,9 @@ shells, MCP servers and pty daemon. None of these is spawned by T3 directly.
   (`apps/server/src/mcp/McpSessionRegistry.ts:115`). It is handed to the SDK
   via `setMcpServers` after spawn (`ClaudeAdapterV2.ts:2010-2041`) — the live
   argv above has no `--mcp-config`, consistent with that. Claude must be able
-  to open a loopback TCP connection to the host's T3 server. In Vajra's
-  default open network mode the sandbox shares the host network namespace, so
-  this works unchanged. In restricted mode it cannot: the private namespace's
+  to open a loopback TCP connection to the host's T3 server. In Vajra's open
+  network mode (no longer the default; restricted is) the sandbox shares the
+  host network namespace, so this works unchanged. In restricted mode it cannot: the private namespace's
   only loopback route is Vajra's relay, which forwards only allowlisted
   `host:443` CONNECTs (`docs/network-policy.md`; `packages/vajra/src/cli/shell-inner.ts:36-54`).
 - **The attachments directory**: `--add-dir=~/.t3/userdata/attachments`
@@ -478,12 +480,10 @@ the project is the thread's worktree, and a project with no
 `.vajra.json` gets the balanced default in memory with the status line
 on stderr.
 
-Antigravity follows the same route once this build has its
-`antigravity` profile — `--agent antigravity` is feature-detected
-against the profiles in `guard/agents.ts`, so the command starts
-accepting it by itself then, and until then refuses with a message
-rather than generating a wrapper that cannot start a session (see
-[t3-antigravity.md](t3-antigravity.md) section 6.1). The generated
+Antigravity follows the same route: this build has its `antigravity`
+profile (`--agent antigravity` is feature-detected against the profiles
+in `guard/agents.ts`; see [t3-antigravity.md](t3-antigravity.md) section
+6.1), so `vajra wrappers install` writes its wrapper too. The generated
 Antigravity wrapper is named exactly `agy`, as T3 requires.
 
 ### OpenCode per thread: the broker
@@ -561,16 +561,19 @@ Why it is only "today for Claude":
    servers are spawned in the server cwd (section 2); the wrapper would
    confine them to that directory — typically the user's home — and every
    thread directory would be outside the view.
-2. **Git is broken in a linked worktree** (measured, section 6). A Claude
-   thread would work on files but every `git` command the agent runs fails.
-   T3's own host-side git (diffs, commits) is unaffected.
+2. **Git in a linked worktree was broken when measured** (section 6); it
+   is fixed now — read-only git works in a linked worktree, and commit
+   mode works there too (see item 1 in section 6). T3's own host-side git
+   (diffs, commits) is unaffected either way.
 3. **The control panel always starts** (`shell.ts:188-198`); `--no-browser`
    only suppresses opening it. Its URL, token included, is printed to
    stderr per session. Harmless to the protocols, wasteful, and a footgun:
    "Apply and restart" relaunches a known agent as `claude --continue`
    (`packages/vajra/src/session/resume.ts:20-25`), discarding all T3 argv —
    the SDK process would exit/misbehave. Nobody should click it; headless
-   mode (section 6) removes the hazard.
+   mode (section 6) removes the hazard, and the generated wrapper uses
+   `--headless`, so a wrapper from `vajra wrappers install` never starts
+   the panel at all.
 4. **A tailored policy needs a `.vajra.json`**. A fresh T3 worktree has none
    unless the repo commits one; without it the balanced default policy
    applies in memory and nothing is written (detected source, test and
@@ -636,7 +639,7 @@ properly.**
 Verified against the code at `652a3e5`, plus measured behaviour. In priority
 order:
 
-1. **Git in a linked worktree (blocking, measured) — read-only done, commit mode remaining.** Read-only git in a linked worktree now works: the pointer file is validated at startup and the common directory's named pieces plus this worktree's own admin directory are bound read-only at their real host paths, with the same list granted to Landlock; see [git-access.md](git-access.md) “Linked worktrees”. Commit mode for linked worktrees remains unbuilt and is refused with a message saying so. The original measurement:
+1. **Git in a linked worktree (blocking, measured) — read-only and commit mode done.** Read-only git in a linked worktree now works: the pointer file is validated at startup and the common directory's named pieces plus this worktree's own admin directory are bound read-only at their real host paths, with the same list granted to Landlock; see [git-access.md](git-access.md) “Linked worktrees”. Commit mode works in a linked worktree too: this worktree's admin directory and the common `objects`, `refs` and `logs/refs` are writable (so any branch of the main repository can be moved), while config, hooks and the pointer files stay read-only or absent. The original measurement:
    `vajra run --agent none -- git status` fails with `fatal: not a git
    repository: /mnt/data/Repos/Vajra/vajra/.git/worktrees/vajra` (exit 128):
    the `.git` pointer file targets the main repository's git dir, which the
@@ -668,9 +671,10 @@ order:
    `docs/cli.md`. `--preset balanced|review` (item 5's sibling) supplies an
    in-memory policy when the project has no `.vajra.json`, reusing the
    `vajra init` proposal for `balanced` and writing no file.
-   Remains: items 1, 3 and 4 below (linked-worktree git, loopback
+   Remains: items 3 and 4 below (loopback
    forwarding in restricted mode, extra read-only grants such as the
    attachments directory) and the live end-to-end T3 proof in "Unknowns".
+   Item 1 (linked-worktree git) is done, in read-only and commit modes.
 3. **Loopback forwarding in restricted mode.** Two directions:
    sandbox → host loopback (T3 MCP endpoint for all three agents) and
    host → sandbox loopback (T3 → `opencode serve` port). Open mode already
@@ -690,6 +694,12 @@ order:
    `guard/shell-policy.ts` and `view/plan.ts`. Files:
    `packages/vajra/src/guard/{project-policy,shell-policy}.ts`,
    `packages/vajra/src/cli/{index,session-launch}.ts`.
+
+   Done in another form: your user configuration can grant such paths per
+   agent (`vajra config set <agent> grants.read <path>`), outside the
+   project and never over the project, another agent's state, or the
+   configuration itself; no `--grant-read` flag was added. See
+   [user-config.md](user-config.md).
 5. **A way to name the project independently of cwd** (`--project <path>`) **— done**,
    for any future per-thread spawn (option b/c) and for the degraded
    Codex/OpenCode-from-worktrees-root hack. Today the project is

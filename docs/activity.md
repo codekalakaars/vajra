@@ -9,7 +9,7 @@ Every session Vajra runs is recorded automatically. The record is private to you
 | Command | What it does |
 |---------|--------------|
 | `vajra activity` | List recorded sessions, newest first: id, state (`running`, `ended, exit N`, `interrupted`), age, agent, project. |
-| `vajra activity show [id\|last] [--json]` | One session: files changed, hosts reached, notes about what was and was not recorded, and settings to consider. An id can be a unique prefix. For a session still running, the project changes are computed now against the stored baseline. |
+| `vajra activity show [id\|last] [--json]` | One session: files changed, hosts reached, and — for a `--trace` session — commands run and file operations attempted; notes about what was and was not recorded, and settings to consider. An id can be a unique prefix. For a session still running, the project changes are computed now against the stored baseline. |
 | `vajra activity suggest [id\|last]` | Only the suggestions. |
 | `vajra activity tail [id\|last]` | Follow the events as they are appended, until the session ends. |
 
@@ -23,6 +23,7 @@ Each source is exact about what it sees, and the session header says which sourc
 |--------|---------|------|
 | Egress proxy | Every host and port the agent connected to, with `allowed`, `denied` or `failed`; repeats are counted once per target. | Only when the network is **restricted** or in **learning** mode (`--learn-network`). With an **open** network there is no proxy, so hosts are not observed, and the record says so. |
 | Before/after comparison | Files created, modified and deleted in the project. Dependency and build folders (`node_modules`, `target`, `dist`, `.venv`, ...) count as one entry each. Git's `HEAD`, `index` and `packed-refs` are stamped so a commit or checkout shows up. | Always. A very large project is compared only in part, and the record says so. |
+| Tracing (`--trace`, `--trace-reads`) | The commands the session ran and the files it created, wrote, deleted or renamed — including denied attempts; with `--trace-reads`, files read as well. Observation only: the trace filter lets every call through to the layers above. See [activity-trace.md](activity-trace.md). | Only when the session was started with `--trace` (or `--trace-reads`); the record says so when it was not. |
 
 Limits that follow from how it works: a file written and then restored, or created and deleted inside the session, is not in the comparison; files the agent only read are not either. Command lines are redacted before they are stored (secret-looking `--token=…`, `Authorization:` and `user:password@` values), but the redaction is best effort.
 

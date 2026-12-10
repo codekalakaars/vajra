@@ -29,7 +29,7 @@ The denial log is therefore a precise list of the hosts the agent asked for. A d
 | OpenCode | 2.5.1 | `models.opencode.ai`, `opencode.ai` | `opencode.ai:443` | `models.opencode.ai:443`, `opencode.ai:443` (`opencode-go` preset) |
 | Antigravity (`agy`) | 1.5.28 | `play.googleapis.com` | not reached (see below) | `play.googleapis.com:443` (`antigravity` preset; measured startup host only) |
 
-All three installed agents honoured `HTTPS_PROXY`; none ignored the proxy variables. None of the hosts below is a *wrong* preset entry: each preset names the host(s) the agent actually contacted. The `opencode-go` preset now includes both hosts measured for OpenCode — the model-API host `opencode.ai` and the catalog host `models.opencode.ai` — so the earlier omission is resolved; that omission did not stop the model request, but it printed a denial line at startup (see OpenCode).
+All three agents in that first pass (Claude, Codex, OpenCode) honoured `HTTPS_PROXY`; none ignored the proxy variables. Antigravity's measured startup host below was likewise reached only through the proxy and denied by it. None of the hosts below is a *wrong* preset entry: each preset names the host(s) the agent actually contacted. The `opencode-go` preset now includes both hosts measured for OpenCode — the model-API host `opencode.ai` and the catalog host `models.opencode.ai` — so the earlier omission is resolved; that omission did not stop the model request, but it printed a denial line at startup (see OpenCode).
 
 In the per-agent tables the **host** and the fact that it was contacted are observed; the **classification** is inferred from the strings of the installed binary, and the next paragraphs repeat that split.
 

@@ -12,6 +12,7 @@ This page lists the commands, options and exit codes of the `vajra` CLI. The pol
 | `vajra init` | Propose a project policy, and optionally write `.vajra.json` |
 | `vajra doctor` | Check whether this machine can run Vajra |
 | `vajra config path\|show\|validate\|set\|unset` | See and change your user-level per-agent configuration (`$XDG_CONFIG_HOME/vajra/config.json`, else `~/.config/vajra/config.json`); see [user-config.md](user-config.md) |
+| `vajra activity list\|show\|suggest\|tail` | Show what recorded sessions did: files changed, hosts reached, and (with `--trace`) commands and file operations; see [activity.md](activity.md) |
 | `vajra wrappers install\|check\|remove\|print` | Generate, check and remove the wrapper scripts T3 Code can use as a provider's binary path |
 | `vajra opencode-broker` | Broker loopback OpenCode requests to one confined `opencode serve` child per directory, for per-thread confinement behind T3 Code's external server setting |
 
@@ -119,7 +120,7 @@ It writes `.vajra.json` only after a yes. The proposal is checked with the same 
 
 Detection and output folders follow the one ecosystem table in [`packages/vajra/src/ecosystems/index.ts`](../packages/vajra/src/ecosystems/index.ts) — the same table that drives caches, toolchain homes and network presets (see [ecosystems.md](ecosystems.md)). A project is recognised by the table's `detect` file names or simple `*` globs (`*.csproj`, `requirements*.txt`) at the project root, and only when the matching name is a real file: a symbolic link is never followed, so a link to a file outside the project detects nothing. A root declaring several ecosystems (a monorepo) lists every detected label. Each detected ecosystem's existing output folders get the same `write` and `delete` rights the proposal has always given output folders. One table entry is a glob — C/C++ `cmake-build-*/` — and it is expanded only against real folders already at the root: each matching folder gets a rule, and when nothing matches the proposal names the pattern in its risks, gives it no rule, and never creates from a pattern. No policy path ever contains a glob.
 
-When a detected ecosystem has a restricted-network preset in the table (for example `npm` for Node.js or `nuget` for .NET), the proposal prints one informational line naming that `network` preset and showing the `"network": {"mode": "restricted", "presets": [...]}` shape that would enable it. `vajra init` itself never enables restricted networking and never writes a `network` key.
+The proposal includes a restricted network: `"network": {"mode": "restricted", "presets": [...]}` with every supported agent's model preset (`anthropic`, `opencode-go`, `openai`, `antigravity`) plus each detected ecosystem's registry preset (for example `npm` for Node.js or `nuget` for .NET). It prints one informational line naming the hosts that list allows, and a written `.vajra.json` contains that `network` key. Restricted networking is also the built-in default when a file (or its absence) says nothing about the network, so `vajra init` is stating the default explicitly, not switching a session from open to restricted.
 
 | Option | Effect |
 |--------|--------|
@@ -204,7 +205,7 @@ At install time the real agent binary is resolved through `PATH`, skipping any d
 
 Safety rails on the files themselves: a symbolic link at a wrapper path is always refused (never followed or overwritten), and an existing regular file without the marker line is never overwritten without `--force`.
 
-`--agent antigravity` is accepted only when this build knows `--agent antigravity`, feature-detected against the profiles in `packages/vajra/src/guard/agents.ts`. Until the Antigravity profile lands (see [t3-antigravity.md](t3-antigravity.md) section 6.1), it prints that the Antigravity profile is not available in this build and exits 1 rather than generating a wrapper that could not start a session.
+`--agent antigravity` is accepted when this build knows `--agent antigravity`, feature-detected against the profiles in `packages/vajra/src/guard/agents.ts`; the profile exists in this build, so `vajra wrappers install --agent antigravity` writes the `agy` wrapper (when the `agy` binary is on `PATH`). A build without the profile refuses with exit 1 rather than generating a wrapper that could not start a session.
 
 Codex and OpenCode get no wrapper, and asking for one is refused with the reason: T3 Code runs one shared Codex `app-server` and one shared OpenCode `serve` process per provider instance, started in the T3 server's own working directory, and gives them each thread's directory later over RPC/HTTP. A sandbox built around the server process's directory would be the wrong project for every thread, so a wrapper there would look confined and not be (see [t3-integration.md](t3-integration.md) sections 2 and 5).
 
