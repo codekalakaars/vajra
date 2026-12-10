@@ -288,7 +288,7 @@ test('git commit mode supports measured Git writes and full workflows', { skip }
     'git status --short', 'git log --oneline -3', 'git diff HEAD',
     'git reset --soft HEAD~1', 'git reset --hard HEAD',
     'for i in $(seq 1 15); do echo $i > src/maintenance.txt; git add src/maintenance.txt; git commit -m maintenance-$i; done',
-    'git -c gc.auto=1 gc --auto',
+    'git -c gc.auto=1 -c gc.autoDetach=false gc --auto',
     'git gc --prune=now',
   ].join(' && ')
   const result = runInView(root, script, bwrap)

@@ -140,7 +140,13 @@ if (resume.length > 0 && shellCommand === null) process.stderr.write(`vajra: ${b
 
 // The tests need to run one command through the whole stack, not an interactive shell. Only the test harness
 // sets VAJRA_TEST_COMMAND, and it is removed from the environment below so the command cannot see it.
-const { VAJRA_TEST_COMMAND: testCommand, ...env } = process.env
+const { VAJRA_TEST_COMMAND: testCommand, ...inheritedEnv } = process.env
+// Pointers to the host's login session name sockets and directories the view does not contain (the
+// per-user runtime directory, the session bus, the ssh agent). A tool that finds the variable and then
+// fails on the missing path, as the .NET CLI does for /run/user/<uid>, would break for no gain, and the
+// socket must stay unreachable anyway. Remove them so the tool falls back to its normal default.
+const HOST_SESSION_POINTERS = ['XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', 'SSH_AUTH_SOCK']
+const env = Object.fromEntries(Object.entries(inheritedEnv).filter(([name]) => !HOST_SESSION_POINTERS.includes(name)))
 const direct = directCommand.length > 0
 const command = testCommand !== undefined
   ? ['sh', '-c', testCommand]
