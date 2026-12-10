@@ -29,7 +29,7 @@ export interface ShellGuardPolicy extends GuardPolicy {
  * not in the view at all. A command that is not a known agent gets none; `--agent all` is the
  * explicit way to ask for every existing profile.
  */
-export function buildShellGuardPolicy(projectDir: string, cacheDir: string, tmpDir: string, env: NodeJS.ProcessEnv, launcherDirs: readonly string[] = [], runtimeDirs: readonly string[] = [], command: readonly string[] | null = null, agent?: string, linkedGitPaths: readonly string[] = []): ShellGuardPolicy {
+export function buildShellGuardPolicy(projectDir: string, cacheDir: string, tmpDir: string, env: NodeJS.ProcessEnv, launcherDirs: readonly string[] = [], runtimeDirs: readonly string[] = [], command: readonly string[] | null = null, agent?: string, linkedGitPaths: readonly string[] = [], extraGrants: { read?: readonly string[]; write?: readonly string[] } = {}): ShellGuardPolicy {
   const home = env.HOME ?? homedir()
   const pathValue = env.PATH ?? ''
   const launchers = new Set(launcherDirs)
@@ -50,8 +50,11 @@ export function buildShellGuardPolicy(projectDir: string, cacheDir: string, tmpD
     tmpDir,
     commandDir: executable && existsSync(executable) ? dirname(realpathSync(executable)) : null,
     agentCommandDirs: commandDirs,
-    allowRead: [...runtimeDirs],
-    allowWrite: [cacheDir],
+    // User-config grants travel the same allowRead/allowWrite path as every
+    // other extra grant, so the view, Landlock and the inside-project drop
+    // in buildGuardPolicy all treat them exactly alike.
+    allowRead: [...runtimeDirs, ...(extraGrants.read ?? [])],
+    allowWrite: [cacheDir, ...(extraGrants.write ?? [])],
     probe: path => {
       // The launcher path is a private mount prepared immediately after this policy is calculated.
       if (launchers.has(path) && !existsSync(path)) return { real: path, isDir: true }

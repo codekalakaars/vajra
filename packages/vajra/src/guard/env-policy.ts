@@ -32,49 +32,50 @@ const ENV_KEYS = new Set(['mode', 'allow', 'deny'])
 /** A variable name, optionally with one trailing `*` for a prefix wildcard. Lowercase is allowed: names are case sensitive. */
 const NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*\*?$/
 
-export function parseEnvPolicy(value: unknown): EnvPolicy {
+/** Parse an `env` key, naming `label` (the file it came from) in any refusal. */
+export function parseEnvPolicy(value: unknown, label = '.vajra.json'): EnvPolicy {
   if (value === undefined) return { mode: 'passthrough', allow: [], deny: [] }
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new PolicyFileError('.vajra.json: "env" must be an object')
+    throw new PolicyFileError(`${label}: "env" must be an object`)
   }
   const record = value as Record<string, unknown>
   for (const key of Object.keys(record)) {
-    if (!ENV_KEYS.has(key)) throw new PolicyFileError(`.vajra.json: unknown key "${key}" in "env"`)
+    if (!ENV_KEYS.has(key)) throw new PolicyFileError(`${label}: unknown key "${key}" in "env"`)
   }
 
   const rawMode = record.mode ?? 'passthrough'
   if (rawMode !== 'passthrough' && rawMode !== 'filtered') {
-    throw new PolicyFileError(`.vajra.json: "env.mode" must be "passthrough" or "filtered", not ${describeValue(rawMode)}`)
+    throw new PolicyFileError(`${label}: "env.mode" must be "passthrough" or "filtered", not ${describeValue(rawMode)}`)
   }
   const mode: EnvMode = rawMode
 
-  const allow = parseNames(record.allow, 'allow')
-  const deny = parseNames(record.deny, 'deny')
+  const allow = parseNames(record.allow, 'allow', label)
+  const deny = parseNames(record.deny, 'deny', label)
 
   // `allow` in passthrough mode would look restrictive while changing nothing, so it
   // is refused, exactly as open network mode refuses an allowlist it would ignore.
   if (mode === 'passthrough' && allow.length > 0) {
-    throw new PolicyFileError('.vajra.json: "env.allow" cannot be used with "env.mode": "passthrough"; "allow" would look restrictive without filtering anything. Remove "allow" or set "mode": "filtered"')
+    throw new PolicyFileError(`${label}: "env.allow" cannot be used with "env.mode": "passthrough"; "allow" would look restrictive without filtering anything. Remove "allow" or set "mode": "filtered"`)
   }
 
   return { mode, allow, deny }
 }
 
-function parseNames(value: unknown, field: 'allow' | 'deny'): string[] {
+function parseNames(value: unknown, field: 'allow' | 'deny', label: string): string[] {
   if (value === undefined) return []
-  if (!Array.isArray(value)) throw new PolicyFileError(`.vajra.json: "env.${field}" must be an array of variable names`)
+  if (!Array.isArray(value)) throw new PolicyFileError(`${label}: "env.${field}" must be an array of variable names`)
   const out: string[] = []
   for (const [index, entry] of value.entries()) {
     if (typeof entry !== 'string') {
-      throw new PolicyFileError(`.vajra.json: "env.${field}[${index}]" must be a string, not ${describeValue(entry)}`)
+      throw new PolicyFileError(`${label}: "env.${field}[${index}]" must be a string, not ${describeValue(entry)}`)
     }
     if (entry === '' || entry === '*' || !NAME_PATTERN.test(entry)) {
-      throw new PolicyFileError(`.vajra.json: "env.${field}[${index}]" entry "${entry}" is not a valid environment variable name; use [A-Za-z_][A-Za-z0-9_]* optionally ending in a single "*"`)
+      throw new PolicyFileError(`${label}: "env.${field}[${index}]" entry "${entry}" is not a valid environment variable name; use [A-Za-z_][A-Za-z0-9_]* optionally ending in a single "*"`)
     }
     // The same exact name twice in one list is a mistake the developer would want
     // told about; the same name in both lists is allowed, because deny wins below.
     if (out.includes(entry)) {
-      throw new PolicyFileError(`.vajra.json: duplicate env.${field} entry "${entry}"; list each name once`)
+      throw new PolicyFileError(`${label}: duplicate env.${field} entry "${entry}"; list each name once`)
     }
     out.push(entry)
   }

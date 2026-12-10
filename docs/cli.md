@@ -11,6 +11,7 @@ This page lists the commands, options and exit codes of the `vajra` CLI. The pol
 | `vajra run -- <command> [args...]` | Run one command confined to the current project |
 | `vajra init` | Propose a project policy, and optionally write `.vajra.json` |
 | `vajra doctor` | Check whether this machine can run Vajra |
+| `vajra config path\|show\|validate\|set\|unset` | See and change your user-level per-agent configuration (`$XDG_CONFIG_HOME/vajra/config.json`, else `~/.config/vajra/config.json`); see [user-config.md](user-config.md) |
 | `vajra wrappers install\|check\|remove\|print` | Generate, check and remove the wrapper scripts T3 Code can use as a provider's binary path |
 
 `vajra --version` prints the package version. No browser is opened automatically: a session prints the control-page address (`vajra: control page: <url>`) instead. `--open` opens the control page in a browser; `--no-browser` is still accepted and does the same as the default now, so existing scripts do not break, and it turns `--open` off if both are given. These options work on `vajra run` and on an agent command too, but they must come before the agent name, or before the `--` on `vajra run`: `vajra --open claude`, `vajra run --no-browser -- make test`. `--verbose` has the same placement rules.
@@ -26,7 +27,7 @@ These options work on `vajra`, on `vajra run` (before the `--`), and before an a
 | `--open` | Open the control page in a browser. By default no browser is opened; the control-page address is printed on one line instead. |
 | `--no-browser` | Do not open the control page in a browser. This is the default now and the flag is a no-op kept for existing scripts, except that it turns `--open` off when both are given. |
 | `--project <path>` | The project root, instead of the current directory. The path must be an existing directory. The command's working directory inside the sandbox is the current directory when it is inside the project, else the project root. |
-| `--preset <balanced\|review>` | In-memory policy used only when the project has no `.vajra.json`; nothing is written. `balanced` is exactly the proposal `vajra init --yes` would write, filtered `env` included, and it is the default: with no `.vajra.json` and no `--preset`, every launch (`vajra`, `vajra run`, `vajra claude`/`opencode`/`codex`/`antigravity`, headless included) uses it in memory. `review` is the read-only policy; pass it for the old read-only default. A project's own `.vajra.json` always wins, with one stderr line saying an explicitly named preset was ignored. The preset comes from the command line only, never from a file in the project or an environment variable. The result is checked with the same policy loader and view planner as a real file, and refused with exit 125 if it cannot start. |
+| `--preset <balanced\|review>` | In-memory policy used only when the project has no `.vajra.json`; nothing is written. `balanced` is exactly the proposal `vajra init --yes` would write, filtered `env` included, and it is the default: with no `.vajra.json` and no `--preset`, every launch (`vajra`, `vajra run`, `vajra claude`/`opencode`/`codex`/`antigravity`, headless included) uses it in memory. `review` is the read-only policy; pass it for the old read-only default. A project's own `.vajra.json` always wins, with one stderr line saying an explicitly named preset was ignored. An explicit `--preset` also wins over the `preset` in your user configuration for that run (see [user-config.md](user-config.md)); the preset never comes from a file in the project or an environment variable. The result is checked with the same policy loader and view planner as a real file, and refused with exit 125 if it cannot start. |
 | `--no-notice` | Do not install the per-agent launcher shims, so the agent's argv is exactly what the caller passed. Without it the shims are idempotent: a caller-supplied `--append-system-prompt` (Claude) or `-c developer_instructions=…` (Codex) is left alone and nothing extra is added or printed. |
 | `--allow-home-project` | Accept a project that is exactly `$HOME` (see below); prints a warning. |
 
@@ -40,7 +41,7 @@ These options work on `vajra`, on `vajra run` (before the `--`), and before an a
 
 `vajra claude`, `vajra opencode` and `vajra codex` are shorthand for `vajra run --agent <name> -- <name> ...`; `vajra antigravity` and `vajra agy` are the same shorthand with the binary `agy`. `--agent agy` is accepted as an alias for `--agent antigravity`. Everything after the agent name is passed to the agent unchanged, including its own options.
 
-Startup output, interactive runs: by default Vajra prints one status line on stderr naming the project, the policy in use (`.vajra.json`, or for the in-memory default `balanced (not saved; run vajra init to save it)`, or `review (read-only, not saved)`), the writable paths, how many paths are hidden, the env mode and the network mode (`network: open` when open), plus the one control-page line — and then only warnings that matter: a degraded sandbox, the cross-agent warning, secret-passthrough and kept-by-`allow` env lines, Git audit findings and protected-config notes, ignored overrides and an ignored `--preset`. `--verbose` prints the detailed lines listed in its option row instead. Headless mode prints its own one status line either way, as its row describes.
+Startup output, interactive runs: by default Vajra prints one status line on stderr naming the project, the policy in use (`.vajra.json`, or for the in-memory default `balanced (not saved; run vajra init to save it)`, or `review (read-only, not saved)`), the writable paths, how many paths are hidden, the env mode and the network mode (`network: open` when open), plus the one control-page line — and then only warnings that matter: a degraded sandbox, the cross-agent warning, secret-passthrough and kept-by-`allow` env lines, Git audit findings and protected-config notes, ignored overrides and an ignored `--preset`. When your user configuration contributed settings to the session, the status line ends with `config: <agent>` (or `config: default`), in headless mode too. If a project's `.vajra.json` tried to loosen your `network` or `env` floor, one extra line says so (`vajra: ignored .vajra.json network: it is looser than your configuration for claude`); see [user-config.md](user-config.md). `--verbose` prints the detailed lines listed in its option row instead. Headless mode prints its own one status line either way, as its row describes.
 
 Agent state selection:
 
@@ -136,11 +137,12 @@ Vajra doctor
   ✔  Landlock    enforced (ABI 4)
   ✔  Bubblewrap  works (/usr/bin/bwrap)
   ✔  Network     isolation: works
+  ✔  Config      /home/you/.config/vajra/config.json valid
 
 ok: Vajra can run on this machine.
 ```
 
-The Network row is the probe for a private network namespace, which restricted mode needs. `vajra doctor` does not read the project policy file.
+The Network row is the probe for a private network namespace, which restricted mode needs. The Config row names your user configuration file (see [user-config.md](user-config.md)): `valid`, `not present`, or the refusal reason startup would give — an invalid user config is a doctor failure, because every startup would refuse. `vajra doctor` does not read the project policy file.
 
 | Exit code | Meaning |
 |-----------|---------|
@@ -148,6 +150,18 @@ The Network row is the probe for a private network namespace, which restricted m
 | 1 | it cannot |
 
 `vajra doctor --fix` shows each problem, the exact commands that would repair it, and asks before running them. Some commands use `sudo`. With no terminal it asks nothing and runs nothing. It checks again afterwards.
+
+## `vajra config`
+
+```
+vajra config path
+vajra config show [--agent <name>]
+vajra config validate
+vajra config set <agent|default> <key> <value>
+vajra config unset <agent|default> <key> [value]
+```
+
+This is the only command that writes your user-level configuration (`$XDG_CONFIG_HOME/vajra/config.json` when that variable is an absolute path, else `~/.config/vajra/config.json`); see [user-config.md](user-config.md) for the file, precedence over and under `.vajra.json`, the network/env floor, and grants. `path` prints the file's path. `show` prints the effective settings for one agent after merging `default` and that agent's section, each line naming its source (`agents.claude`, `default`, or `built-in`); with no file it prints the built-in defaults, and it never prints an environment variable's value. `validate` exits 0 when the file is valid or absent and 125 with the refusal reason when startup would refuse it. `set` accepts only `preset`, `network.mode`, `network.preset` (adds), `network.allow` (adds), `env.mode`, `env.allow` (adds), `env.deny` (adds), `grants.read` (adds) and `grants.write` (adds); adding a preset/host or an env allow implies the restricted/filtered mode when none is set yet. Writes are atomic, validated with the startup loader before replacing, mode `0600` in a `0700` directory, refuse to follow a symlink at the config path, and keep unrelated content. `unset` removes a key, or one list entry when a value is given. An unknown agent (the accepted names are `claude`, `opencode`, `antigravity`/`agy`, `codex`, `default`), an off-whitelist key, or a value startup would refuse is exit 125 and leaves the file untouched.
 
 ## `vajra wrappers`
 

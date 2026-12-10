@@ -82,27 +82,32 @@ export function effectiveAllowList(network: Pick<NetworkPolicy, 'presets' | 'all
   return [...entries].sort()
 }
 
-export function parseNetworkPolicy(value: unknown): NetworkPolicy {
+/**
+ * Parse a `network` key. `label` names the file the key came from in refusals
+ * (`.vajra.json` for a project policy, the user config path for a user-level
+ * one), so a refusal always names the file that is actually wrong.
+ */
+export function parseNetworkPolicy(value: unknown, label = '.vajra.json'): NetworkPolicy {
   if (value === undefined) return { mode: 'open', presets: [], allow: [], effective: [] }
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new PolicyFileError('.vajra.json: "network" must be an object')
+    throw new PolicyFileError(`${label}: "network" must be an object`)
   }
   const record = value as Record<string, unknown>
   for (const key of Object.keys(record)) {
-    if (!NETWORK_KEYS.has(key)) throw new PolicyFileError(`.vajra.json: unknown key "${key}" in "network"`)
+    if (!NETWORK_KEYS.has(key)) throw new PolicyFileError(`${label}: unknown key "${key}" in "network"`)
   }
 
   const rawMode = record.mode ?? 'open'
   if (rawMode !== 'open' && rawMode !== 'restricted') {
-    throw new PolicyFileError(`.vajra.json: "network.mode" must be "open" or "restricted", not ${describeValue(rawMode)}`)
+    throw new PolicyFileError(`${label}: "network.mode" must be "open" or "restricted", not ${describeValue(rawMode)}`)
   }
   const mode: NetworkMode = rawMode
 
-  const presets = parsePresets(record.presets)
-  const allow = parseAllow(record.allow)
+  const presets = parsePresets(record.presets, label)
+  const allow = parseAllow(record.allow, label)
 
   if (mode === 'open' && (presets.length > 0 || allow.length > 0)) {
-    throw new PolicyFileError('.vajra.json: "network.mode" is "open", so "presets" and "allow" would look restrictive without restricting anything. Remove them or set "mode": "restricted"')
+    throw new PolicyFileError(`${label}: "network.mode" is "open", so "presets" and "allow" would look restrictive without restricting anything. Remove them or set "mode": "restricted"`)
   }
 
   const network: NetworkPolicy = { mode, presets, allow, effective: [] }
@@ -110,17 +115,17 @@ export function parseNetworkPolicy(value: unknown): NetworkPolicy {
   return network
 }
 
-function parsePresets(value: unknown): string[] {
+function parsePresets(value: unknown, label: string): string[] {
   if (value === undefined) return []
-  if (!Array.isArray(value)) throw new PolicyFileError('.vajra.json: "network.presets" must be an array of preset names')
+  if (!Array.isArray(value)) throw new PolicyFileError(`${label}: "network.presets" must be an array of preset names`)
   const valid = Object.keys(NETWORK_PRESETS).sort()
   const out: string[] = []
   for (const [index, entry] of value.entries()) {
     if (typeof entry !== 'string') {
-      throw new PolicyFileError(`.vajra.json: "network.presets[${index}]" must be a string, not ${describeValue(entry)}`)
+      throw new PolicyFileError(`${label}: "network.presets[${index}]" must be a string, not ${describeValue(entry)}`)
     }
     if (!(entry in NETWORK_PRESETS)) {
-      throw new PolicyFileError(`.vajra.json: unknown network preset "${entry}"; valid presets are ${valid.join(', ')}`)
+      throw new PolicyFileError(`${label}: unknown network preset "${entry}"; valid presets are ${valid.join(', ')}`)
     }
     // A repeated preset is the same permission twice; keep it out of the
     // visible list instead of making the developer remove a harmless repeat.
@@ -129,17 +134,17 @@ function parsePresets(value: unknown): string[] {
   return out
 }
 
-function parseAllow(value: unknown): string[] {
+function parseAllow(value: unknown, label: string): string[] {
   if (value === undefined) return []
-  if (!Array.isArray(value)) throw new PolicyFileError('.vajra.json: "network.allow" must be an array of exact "host:port" strings')
+  if (!Array.isArray(value)) throw new PolicyFileError(`${label}: "network.allow" must be an array of exact "host:port" strings`)
   const out: string[] = []
   for (const [index, entry] of value.entries()) {
     if (typeof entry !== 'string') {
-      throw new PolicyFileError(`.vajra.json: "network.allow[${index}]" must be a string, not ${describeValue(entry)}`)
+      throw new PolicyFileError(`${label}: "network.allow[${index}]" must be a string, not ${describeValue(entry)}`)
     }
-    validateEntry(entry, `network.allow[${index}]`)
+    validateEntry(entry, `network.allow[${index}]`, label)
     if (out.includes(entry)) {
-      throw new PolicyFileError(`.vajra.json: duplicate network allow entry "${entry}"; list each host:port once`)
+      throw new PolicyFileError(`${label}: duplicate network allow entry "${entry}"; list each host:port once`)
     }
     out.push(entry)
   }
@@ -147,9 +152,9 @@ function parseAllow(value: unknown): string[] {
 }
 
 /** One exact, lowercase, ASCII `host:443` entry. No normalization: the file must say what is enforced. */
-function validateEntry(entry: string, where: string): void {
+function validateEntry(entry: string, where: string, label: string): void {
   const fail = (rule: string): never => {
-    throw new PolicyFileError(`.vajra.json: ${where} "${entry}" ${rule}`)
+    throw new PolicyFileError(`${label}: ${where} "${entry}" ${rule}`)
   }
   if (entry === '') fail('is empty; write an exact "host:port" entry')
   if (entry.includes('://')) fail('must be "host:port", not a URL with a scheme')
