@@ -7,6 +7,9 @@ import type { NetworkPolicy } from '../guard/network-policy.js'
 import { NetworkSessionManager } from '../network/session.js'
 import { finishActivity, getOrStartActivityLog, recordNet } from '../activity/session.js'
 import { safe } from '../activity/sanitize.js'
+import { startGuardrails, type Limits } from '../session/guardrails.js'
+import { currentActivityLog } from '../activity/session.js'
+import { projectCacheDir } from '../session/caches.js'
 import { policyText } from '../panel/rights.js'
 import { startPanel } from '../panel/server.js'
 import { agentOf, findAgent, findCommand, findShellInnerPid, resumeCommand, type RunningAgent } from '../session/resume.js'
@@ -37,6 +40,8 @@ export interface SessionRunOptions {
   allowUnscrubbedGitConfig?: boolean
   /** `--learn-network`: run behind the egress proxy in learning mode and report the hosts the program used. */
   learnNetwork?: boolean
+  /** `--max-processes` and `--max-disk`: stop the session when it crosses a limit. Off unless given. */
+  limits?: Limits
 }
 
 /** Headless is the flag, or the caller's `VAJRA_HEADLESS=1`; the flag wins over any other value. */
@@ -305,8 +310,26 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
     let next: SessionRequest = request
     for (;;) {
       current = await startSession(projectRoot, bubblewrap.path, next, network, { ...options, headless, workingDir: resolved.workingDir })
+      let breached = false
+      const stopWatch = options.limits === undefined ? () => {} : startGuardrails({
+        rootPid: current.pid,
+        limits: options.limits,
+        writableRoots: [projectRoot, projectCacheDir(projectRoot, process.env.HOME ?? '')],
+        onBreach: breach => {
+          breached = true
+          process.stderr.write(`vajra: limit reached: ${breach.message}; stopping the session\n`)
+          currentActivityLog()?.note(`stopped by a limit: ${breach.message}`)
+          const pid = current?.pid ?? 0
+          if (pid > 0) {
+            try { process.kill(pid, 'SIGTERM') } catch { /* already gone */ }
+            setTimeout(() => { try { process.kill(pid, 'SIGKILL') } catch { /* gone */ } }, 3000).unref()
+          }
+        },
+      })
       const ended = await current.finished
-      lastCode = ended.code
+      stopWatch()
+      lastCode = breached ? 124 : ended.code
+      if (breached) return 124
       if (headless || !ended.restart) return ended.code
       resetTerminal()
       if (next.kind === 'shell') {
