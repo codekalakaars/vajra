@@ -2,7 +2,7 @@ import { lstatSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 
 export interface InitProposal {
-  policy: { version: 1; default: { create?: true }; paths: Record<string, Record<string, boolean>>; git?: 'commit' }
+  policy: { version: 1; default: { create?: true }; env: { mode: 'filtered' }; paths: Record<string, Record<string, boolean>>; git?: 'commit' }
   ecosystems: string[]
   rows: { path: string; rights: string; why: string }[]
   risks: string[]
@@ -28,7 +28,7 @@ export function detectProject(root: string): InitProposal {
 
   const paths: Record<string, Record<string, boolean>> = {}
   const reasons = new Map<string, string>()
-  const risks: string[] = ['The project root can create new names; existing root files remain read-only unless listed.']
+  const risks: string[] = ['The project root can create new names; existing root files remain read-only unless listed.', 'The environment is filtered (env.mode "filtered"): secret-looking host variables do not reach the confined shell, while the chosen agent keeps its own variables.']
   const add = (path: string, isDir: boolean, why: string) => {
     if (path === '.vajra.json') return
     try {
@@ -104,5 +104,8 @@ export function detectProject(root: string): InitProposal {
   if (ecosystems.includes('Go')) expectedOutputs.add('build')
   for (const name of expectedOutputs) if (!dirs.has(name)) risks.push(`${name}/ does not exist, so it has no rule. Create it, then add write and delete rights in the control page.`)
   const rows = Object.entries(paths).map(([path, rights]) => ({ path, rights: Object.keys(rights).map(k => `${k}: ${rights[k]}`).join(', '), why: reasons.get(path) ?? '' }))
-  return { policy: { version: 1, default: rootSecret ? {} : { create: true }, paths }, ecosystems, rows, risks, created: [] }
+  // Filtered env is part of every proposal, so `vajra init --yes` and the in-memory balanced
+  // preset (the default with no policy file) agree: exported tokens on the host do not reach
+  // the confined process unless a project's own file says otherwise.
+  return { policy: { version: 1, default: rootSecret ? {} : { create: true }, env: { mode: 'filtered' }, paths }, ecosystems, rows, risks, created: [] }
 }

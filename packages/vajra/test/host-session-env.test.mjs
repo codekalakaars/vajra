@@ -26,6 +26,9 @@ test('the host session pointers do not reach the confined command, other variabl
   const home = join(root, 'home')
   for (const dir of [project, home]) mkdirSync(dir, { recursive: true })
   writeFileSync(join(project, 'a.txt'), 'x\n')
+  // An explicit file keeps passthrough env mode: this test is about the inner guard
+  // removing host session pointers, not about the balanced default's env filtering.
+  writeFileSync(join(project, '.vajra.json'), JSON.stringify({ version: 1 }))
   const result = spawnSync('node', [cli, 'run', '--no-browser', '--agent', 'none', '--', 'sh', '-c',
     'printf "xdg=[%s] bus=[%s] ssh=[%s] keep=[%s]" "${XDG_RUNTIME_DIR-unset}" "${DBUS_SESSION_BUS_ADDRESS-unset}" "${SSH_AUTH_SOCK-unset}" "$VAJRA_HOSTENV_KEEP"'], {
     cwd: project,

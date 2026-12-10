@@ -261,12 +261,84 @@ test('--preset balanced applies the init proposal in memory: edits and a test ru
 
 test('--preset review is read-only, and a preset never comes from the environment', { skip }, t => {
   const fx = fixture(t)
-  for (const extra of [['--preset', 'review'], []]) {
-    const result = fx.run(['run', '--headless', ...extra, '--agent', 'none', '--', 'sh', '-c', 'echo edited > src/note.txt && echo wrote || echo refused'], { env: { VAJRA_PRESET: 'balanced' } })
-    assert.equal(result.status, 0, result.stderr)
-    assert.match(result.stdout, /refused/, extra.join(' ') || 'no preset at all')
-    assert.equal(readFileSync(join(fx.project, 'src', 'note.txt'), 'utf-8'), 'before\n')
+  const script = 'echo edited > src/note.txt && echo wrote || echo refused'
+  // The flag wins, and the environment is not consulted: VAJRA_PRESET=balanced cannot
+  // widen an explicit review, and VAJRA_PRESET=review cannot narrow the balanced default.
+  const review = fx.run(['run', '--headless', '--preset', 'review', '--agent', 'none', '--', 'sh', '-c', script], { env: { VAJRA_PRESET: 'balanced' } })
+  assert.equal(review.status, 0, review.stderr)
+  assert.match(review.stdout, /refused/, '--preset review')
+  assert.equal(readFileSync(join(fx.project, 'src', 'note.txt'), 'utf-8'), 'before\n')
+
+  const byEnv = fx.run(['run', '--headless', '--agent', 'none', '--', 'sh', '-c', script], { env: { VAJRA_PRESET: 'review' } })
+  assert.equal(byEnv.status, 0, byEnv.stderr)
+  assert.match(byEnv.stdout, /wrote/, 'no preset at all: the balanced default applies, not the environment')
+  assert.equal(readFileSync(join(fx.project, 'src', 'note.txt'), 'utf-8'), 'edited\n')
+})
+
+test('no .vajra.json and no --preset: the balanced default writes inside the project, not outside it, and writes no file', { skip }, t => {
+  const fx = fixture(t)
+  const script = 'echo edited > src/note.txt && echo wrote-src || echo refused-src; echo x > ../outside.txt 2>/dev/null && echo wrote-outside || echo refused-outside'
+  const result = fx.run(['run', '--headless', '--agent', 'none', '--', 'sh', '-c', script])
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /wrote-src/)
+  assert.match(result.stdout, /refused-outside/)
+  assert.doesNotMatch(result.stdout, /wrote-outside/)
+  assert.equal(readFileSync(join(fx.project, 'src', 'note.txt'), 'utf-8'), 'edited\n')
+  assert.equal(existsSync(join(fx.root, 'outside.txt')), false, 'nothing was written outside the project')
+  assert.equal(existsSync(join(fx.project, '.vajra.json')), false, 'the default wrote no file')
+
+  // The plain shell takes the same default: it is the same launch, before an agent is chosen.
+  const shell = fx.run(['--headless'], { input: 'echo from-shell > src/note.txt && echo shell-wrote\nexit\n' })
+  assert.equal(shell.status, 0, shell.stderr)
+  assert.match(shell.stdout, /shell-wrote/)
+  assert.equal(readFileSync(join(fx.project, 'src', 'note.txt'), 'utf-8'), 'from-shell\n')
+  assert.equal(existsSync(join(fx.project, '.vajra.json')), false, 'the default wrote no file')
+})
+
+test('no .vajra.json: a project .env is hidden by default', { skip }, t => {
+  const fx = fixture(t)
+  writeFileSync(join(fx.project, '.env'), 'SECRET=sentinel-not-real\n')
+  const result = fx.run(['run', '--headless', '--agent', 'none', '--', 'sh', '-c', 'ls -a; if [ -e .env ]; then echo env-visible; else echo env-hidden; fi; cat .env 2>/dev/null || echo env-unreadable'])
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /env-hidden/)
+  assert.match(result.stdout, /env-unreadable/)
+  assert.doesNotMatch(result.stdout, /\.env\b/)
+  assert.doesNotMatch(result.stdout, /sentinel-not-real/)
+  assert.match(result.stderr, /1 hidden/)
+})
+
+test('no .vajra.json: secret-looking environment variables do not reach the command, essentials do', { skip }, t => {
+  const fx = fixture(t)
+  const script = 'printf "gh=[%s] aws=[%s] tok=[%s] anthropic=[%s] home=[%s] path=[%s]\\n" "${GITHUB_TOKEN-unset}" "${AWS_SECRET_ACCESS_KEY-unset}" "${MY_TOKEN-unset}" "${ANTHROPIC_API_KEY-unset}" "$HOME" "${PATH:+set}"'
+  const result = fx.run(['run', '--headless', '--agent', 'none', '--', 'sh', '-c', script], {
+    env: {
+      GITHUB_TOKEN: 'sentinel-not-real',
+      AWS_SECRET_ACCESS_KEY: 'sentinel-not-real',
+      MY_TOKEN: 'sentinel-not-real',
+      ANTHROPIC_API_KEY: 'sentinel-not-real',
+    },
+  })
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /gh=\[unset\] aws=\[unset\] tok=\[unset\] anthropic=\[unset\]/)
+  assert.match(result.stdout, new RegExp(`home=\\[${fx.home.replaceAll('/', '\\/')}\\] path=\\[set\\]`))
+  assert.doesNotMatch(`${result.stdout}\n${result.stderr}`, /sentinel-not-real/)
+  assert.doesNotMatch(result.stderr, /passing through/)
+  assert.match(result.stderr, /vajra: env: filtered; kept \d+ of \d+ variables/)
+})
+
+test("the chosen agent keeps its own API variable under the balanced default, and no other agent's", { skip }, t => {
+  const fx = fixture(t)
+  for (const name of ['claude', 'codex']) {
+    fx.fake(name, '#!/bin/sh\nprintf "anthropic=[%s] openai=[%s] gh=[%s]\\n" "${ANTHROPIC_API_KEY-unset}" "${OPENAI_API_KEY-unset}" "${GITHUB_TOKEN-unset}"\n')
   }
+  const env = { ANTHROPIC_API_KEY: 'sentinel-not-real', OPENAI_API_KEY: 'sentinel-not-real', GITHUB_TOKEN: 'sentinel-not-real' }
+  const claude = fx.run(['--headless', 'claude'], { env })
+  assert.equal(claude.status, 0, claude.stderr)
+  assert.match(claude.stdout, /anthropic=\[sentinel-not-real\] openai=\[unset\] gh=\[unset\]/)
+  const codex = fx.run(['--headless', 'codex'], { env })
+  assert.equal(codex.status, 0, codex.stderr)
+  assert.match(codex.stdout, /anthropic=\[unset\] openai=\[sentinel-not-real\] gh=\[unset\]/)
+  assert.doesNotMatch(claude.stderr, /passing through/)
 })
 
 test("the project's own .vajra.json always wins over --preset, and says so in one line", { skip }, t => {
@@ -276,6 +348,17 @@ test("the project's own .vajra.json always wins over --preset, and says so in on
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /refused/, 'the file policy (read-only) wins over balanced')
   assert.match(result.stderr, /--preset balanced ignored because this project has a \.vajra\.json/)
+})
+
+test("the project's own .vajra.json wins over the balanced default, with no preset named", { skip }, t => {
+  const fx = fixture(t)
+  // A read-only file of its own: the balanced default would let this write happen.
+  writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1 }))
+  const result = fx.run(['run', '--headless', '--agent', 'none', '--', 'sh', '-c', 'echo edited > src/note.txt && echo wrote || echo refused'])
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /refused/, 'the file policy (read-only) wins over the default')
+  assert.doesNotMatch(result.stderr, /ignored because/)
+  assert.equal(readFileSync(join(fx.project, 'src', 'note.txt'), 'utf-8'), 'before\n')
 })
 
 test('--preset with an invalid value is a usage error, 125, nothing started', t => {
