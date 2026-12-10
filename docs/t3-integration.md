@@ -19,7 +19,7 @@ server process's directory is the wrong project for every thread. Section 5
 ranks the options; section 6 lists the Vajra changes that would make the
 wrapper route clean.
 
-*Update (2026-12-11): since this note was written, `vajra wrappers` gained working Claude and Antigravity wrappers, the OpenCode broker ships, headless mode exists, the network is restricted by default, and git — read-only and commit mode — works in linked worktrees; sections 1–4 and the measurements in section 6 remain the record as measured at the time, while section 5 is the current setup.*
+*Update (2026-12-11): since this note was written, `vajra wrappers` gained working Claude and Antigravity wrappers, the OpenCode broker ships, headless mode exists, the network is restricted by default, loopback ports can be forwarded into and out of a restricted shell (so T3's MCP endpoint is reachable), and git — read-only and commit mode — works in linked worktrees. Codex is still not confined. The verdict above, sections 1–4 and the measurements in section 6 remain the record as measured at the time; "One-command setup" and "OpenCode per thread" in section 5, "Lifecycle" and "End-to-end check" describe what works now.*
 
 ## Sources and method
 
@@ -344,9 +344,9 @@ shells, MCP servers and pty daemon. None of these is spawned by T3 directly.
   argv above has no `--mcp-config`, consistent with that. Claude must be able
   to open a loopback TCP connection to the host's T3 server. In Vajra's open
   network mode (no longer the default; restricted is) the sandbox shares the
-  host network namespace, so this works unchanged. In restricted mode it cannot: the private namespace's
-  only loopback route is Vajra's relay, which forwards only allowlisted
-  `host:443` CONNECTs (`docs/network-policy.md`; `packages/vajra/src/cli/shell-inner.ts:36-54`).
+  host network namespace, so this works unchanged. In restricted mode it needs
+  `--allow-parent-loopback`, which the generated wrappers pass; when this note
+  was written there was no such flag and the endpoint was unreachable.
 - **The attachments directory**: `--add-dir=~/.t3/userdata/attachments`
   (section 2). Inside Vajra's view, HOME contains only granted entries
   (`packages/vajra/src/cli/session-launch.ts:195-211`), and nothing grants
@@ -372,7 +372,7 @@ shells, MCP servers and pty daemon. None of these is spawned by T3 directly.
   `url` + `http_headers.Authorization` in the thread config
   (`CodexAdapterV2.ts:1784-1835`). The app-server process itself opens those
   connections, so the loopback route must exist from inside the sandbox —
-  open mode yes, restricted mode no.
+  open mode yes, restricted mode only with a forwarded port.
 - **Per-thread cwd trees**: every Codex tool shell runs with the thread cwd
   handed over in the protocol. If the app-server is sandboxed with project =
   server cwd, those directories are simply absent from the view. This is the
@@ -385,8 +385,8 @@ shells, MCP servers and pty daemon. None of these is spawned by T3 directly.
 
 - **T3 → server: loopback HTTP**, to the URL parsed from the server's stdout
   line (section 2). If the server sits in Vajra's restricted network
-  namespace, its loopback is its own: the host cannot reach the port at all.
-  Open mode shares the namespace, so it works today.
+  namespace, its loopback is its own: the host reaches the port only when it is
+  published (`--publish`, which the broker uses). Open mode shares the namespace.
 - **Server → T3's tools: the loopback HTTP MCP endpoint** again, registered
   per session as a remote MCP server named `t3-code` with the session
   endpoint and Authorization header
@@ -406,8 +406,8 @@ shells, MCP servers and pty daemon. None of these is spawned by T3 directly.
 | Thread worktree (the project) | all | yes — it *is* the project for Claude; no for Codex/OpenCode (wrong project, see above) |
 | `<main repo>/.git/worktrees/<name>` + common dir (linked-worktree git metadata) | all (any `git` use) | yes, read-only (validated pointer; named pieces only) |
 | `~/.t3/userdata/attachments` | Claude (`--add-dir`) | **no** |
-| `http://127.0.0.1:<port>/mcp` (T3 MCP endpoint) | all | host loopback: yes in open mode, no in restricted mode |
-| `http://127.0.0.1:<opencode port>` | OpenCode server | yes in open mode; unreachable in restricted mode (server in private netns) |
+| `http://127.0.0.1:<port>/mcp` (T3 MCP endpoint) | all | host loopback: yes in open mode; in restricted mode with `--allow-parent-loopback` (the wrappers) or `--allow-loopback <port>` (the broker) |
+| `http://127.0.0.1:<opencode port>` | OpenCode server | yes in open mode; in restricted mode with `--publish <port>` (the broker) |
 | `~/.claude`, `~/.codex`, opencode XDG dirs | respective agents | yes (profiles) |
 | `~/.config/opencode` | OpenCode | yes, read-only (profile) |
 | Tool binaries on `PATH` (`~/.local/bin`, …) | agents' tool shells | yes, PATH dirs are granted (with the symlink caveat in section 6) |
@@ -440,13 +440,12 @@ shells, MCP servers and pty daemon. None of these is spawned by T3 directly.
 
 **The default network is restricted.** A Claude thread started through the wrapper can reach the Anthropic API and the registries of the project's ecosystems, and nothing else. T3 Code's own MCP endpoint is a port on the host's loopback; the wrappers pass `--allow-parent-loopback`, so the confined agent can reach the ports T3 itself listens on (its MCP endpoint among them) and no other host service. To give a T3 thread the host network instead, `vajra config set claude network.mode open` (this opens it for every Claude session).
 
-
 Pointing T3's Claude provider at a wrapper is now one command. From a
 checkout this build is installed from:
 
 ```bash
-vajra wrappers install            # writes the Claude wrapper; prints the T3 steps
-vajra wrappers check              # wrapper --version stdout must equal claude's, byte for byte
+vajra wrappers install            # a wrapper for Claude and for Antigravity, when each is on PATH; prints the T3 steps
+vajra wrappers check              # each wrapper's --version stdout must equal the real binary's, byte for byte
 ```
 
 `install` writes `$XDG_DATA_HOME/vajra/wrappers/claude/claude` (else
@@ -456,7 +455,7 @@ vajra wrappers check              # wrapper --version stdout must equal claude's
 ```sh
 #!/bin/sh
 # vajra-wrapper v1
-exec "<vajra launcher>" run --headless --no-notice --agent claude -- "<real claude>" "$@"
+exec "<vajra launcher>" run --headless --no-notice --allow-parent-loopback --agent claude -- "<real claude>" "$@"
 ```
 
 The real `claude` and the `vajra` launcher are resolved at install time
@@ -507,6 +506,8 @@ export VAJRA_OPENCODE_BROKER_PASSWORD='...'     # any long random value
 
 # 2. Run the broker, naming every parent directory T3 thread worktrees
 #    live under (here the usual T3 worktrees location):
+#    Add --allow-loopback <T3's port> (3773 for the desktop app) to give
+#    the threads T3's own t3-code tools:
 vajra opencode-broker --listen 127.0.0.1:4096 \
   --root ~/.t3/worktrees \
   --password-env VAJRA_OPENCODE_BROKER_PASSWORD
@@ -520,9 +521,9 @@ vajra opencode-broker --listen 127.0.0.1:4096 \
    a server URL set, T3 connects instead of spawning its own server.
 4. Start a **new** OpenCode thread. Its worktree gets its own confined
    `opencode serve` child (started lazily by the broker as
-   `vajra run --headless --no-notice --agent opencode --project
-   <worktree> -- opencode serve …`), reaped after 300 s idle
-   (`--idle-timeout`).
+   `vajra run --headless --no-notice --stop-with-parent --publish <port>
+   --agent opencode --project <worktree> -- opencode serve …`), reaped
+   after 300 s idle (`--idle-timeout`).
 
 What is protected: that thread's OpenCode tools run under the
 worktree's Vajra view — other threads' worktrees and the rest of
@@ -544,6 +545,8 @@ it stops every child with it; T3 then reports its configured server
 unreachable until the broker runs again.
 
 ### (a) Wrapper-script binary path — feasible today for Claude only, with caveats
+
+*Options (a) to (c) are the original ranking, kept as the record. `vajra wrappers` now writes this script, for Antigravity too.*
 
 Set each instance's `binaryPath` (UI, section 1) to a wrapper:
 
@@ -587,8 +590,9 @@ Why it is only "today for Claude":
    `--preset review` gives the read-only project instead). The developer
    can commit a policy to each repo to tailor it, or accept the balanced
    default. This is a per-repo decision, not a T3 setting.
-5. Open network mode is required for the T3 MCP loopback endpoint and (for
-   OpenCode) for T3 to reach the server at all (section 3).
+5. Open network mode was required for the T3 MCP loopback endpoint and (for
+   OpenCode) for T3 to reach the server at all. It no longer is: see
+   "Loopback forwarding" in [network-policy.md](network-policy.md).
 
 A degraded variant exists for Codex/OpenCode today: make the wrapper `cd`
 to a parent of all worktrees (e.g. `~/.t3/worktrees`) before exec'ing Vajra,
@@ -638,7 +642,8 @@ a multi-release project on both sides.
 **Ranking: (a) for Claude now (with section 6's Vajra fixes before calling it
 done); (b) as a small upstream convenience that mainly helps Claude and
 single-thread use; (c) as the only route that confines Codex/OpenCode threads
-properly.**
+properly.** Since then the broker above confines OpenCode per thread with no T3
+change; for Codex the ranking still holds.
 
 ## 6. What Vajra must change to work behind T3
 
@@ -682,7 +687,8 @@ order:
    read-only and commit modes. Item 3 (loopback forwarding) is done: see
    "Loopback forwarding" in `docs/network-policy.md`. The live end-to-end
    T3 proof is the "End-to-end check" section.
-3. **Loopback forwarding in restricted mode.** Two directions:
+3. **Loopback forwarding in restricted mode — done** (`--allow-loopback`,
+   `--allow-parent-loopback`, `--publish`). Two directions:
    sandbox → host loopback (T3 MCP endpoint for all three agents) and
    host → sandbox loopback (T3 → `opencode serve` port). Open mode already
    shares the namespace and needs nothing. Restricted mode needs a
@@ -889,7 +895,7 @@ Findings from running it, all on the Vajra side fixed with a test first:
 Limits it showed, not changed:
 
 - T3 does not surface the wrapper's stderr: it drains an agent's stderr into a short tail used only for known refusals and failure excerpts (`apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts:1926-1934`, drain at 479-480), so the status line is not in T3's logs or UI. The wrapper's own `--version` run prints it (the first test).
-- The balanced default makes a project root with no source folder create-only. Claude's Write tool writes a temporary file and renames it, which a create-only folder refuses, leaving a `*.tmp.*` stub next to the target; a source folder such as `src/` (or a `write` plus `delete` rule) works, and the shell can still create files. This is the documented meaning of `create` ([project-policy.md](project-policy.md)), not loosened here.
+- The balanced default makes a project root with no source folder create-only. Claude's Write tool writes a temporary file and renames it, which a create-only folder refused at the time, leaving a `*.tmp.*` stub next to the target. A `create` folder now lets the command rename and remove the files it made, with one bug: in a project whose only rule is a manifest such as `package.json`, the rename is still refused ([project-policy.md](project-policy.md#what-each-right-means)). A source folder such as `src/` works either way.
 - `--add-dir=<base>/userdata/attachments` names a directory that does not exist in the view, and Claude started and finished the thread without complaint.
 - OpenCode threads through the broker keep the restricted network, so T3's MCP endpoint is reachable only when the broker is started with `--allow-loopback <T3's port>`.
 
@@ -898,9 +904,9 @@ Limits it showed, not changed:
 - **Claude with a missing `--add-dir`.** Resolved by the end-to-end check
   above: a real thread started with the missing attachments directory and
   completed.
-- **Duplicate `--append-system-prompt`.** If a user puts one in T3's Claude
-  `launchArgs`, Vajra's shim prepends a second. Which wins is Claude's
-  repeated-flag behaviour; untested.
+- **Duplicate `--append-system-prompt`.** Resolved: the generated wrappers
+  pass `--no-notice`, so no shim is installed, and without it the shim adds
+  nothing when the caller already passed one (`headless.test.mjs`).
 - **Codex `developer_instructions` via shim.** Codex starts with
   `-c developer_instructions=… app-server …` (measured), but its interaction
   with T3's per-thread config overrides over a long session was not exercised.
@@ -911,8 +917,9 @@ Limits it showed, not changed:
 - **OpenCode v2 session spawn.** The v2 adapter reuses the same server
   owner/runtime (cited above), but its per-session directory/tool plumbing was
   only skimmed.
-- **MCP endpoint port lifetime.** The loopback-forward design (change 3)
-  needs to know whether T3's MCP port is stable per server run and who else
+- **MCP endpoint port lifetime.** The wrappers find T3's ports when the
+  session starts (`--allow-parent-loopback`), and the broker is given one port
+  for its lifetime, so it matters whether T3's MCP port is stable per server run and who else
   connects to it (user stdio MCP servers spawned by agents would also need
   it, from inside the sandbox). `McpSessionRegistry.ts` was cited, not read
   in full.
@@ -927,7 +934,6 @@ Limits it showed, not changed:
 
 - **Antigravity.** The fourth provider (`driverKind: antigravity`, the
   `agy` ACP server, one process per session in the thread worktree) is
-  covered separately in [t3-antigravity.md](t3-antigravity.md): the
-  wrapper route fits in principle, but needs a Vajra `antigravity`
-  profile (granting T3's per-instance `GEMINI_HOME` profile and its
-  launch environment) before a session can start in the sandbox.
+  covered separately in [t3-antigravity.md](t3-antigravity.md). The
+  `antigravity` profile and wrapper it asks for are built; a signed-in
+  Antigravity thread through T3 has not been run.

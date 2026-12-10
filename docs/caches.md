@@ -10,8 +10,7 @@ Each project gets its own cache instead, at:
 
 The hash is taken from the project's real path, so two projects with the same name do not share a directory. `vajra` makes the directory and each tool's folder before the shell starts, mode 0700, mounts only that one project's directory read-write, and points the tools at it inside the shell.
 
-The table below is generated from the ecosystem table — the single source of
-truth in [`packages/vajra/src/ecosystems/index.ts`](../packages/vajra/src/ecosystems/index.ts),
+The table below follows the ecosystem table, the single source of truth in [`packages/vajra/src/ecosystems/index.ts`](../packages/vajra/src/ecosystems/index.ts),
 which also carries detection files, build outputs, toolchain homes and
 registry presets per ecosystem (see [ecosystems.md](ecosystems.md) for tried
 and verified status). `src/session/caches.ts` reads its variables and folders
@@ -27,6 +26,7 @@ from that table.
 | uv | `UV_CACHE_DIR` | `uv` |
 | go | `GOCACHE` | `go-build` |
 | go modules | `GOMODCACHE` | `go-mod` |
+| go test binaries | `GOTMPDIR` | `go-tmp` |
 | Cargo | `CARGO_HOME` | `cargo` |
 | Maven | `MAVEN_OPTS=-Dmaven.repo.local=<cache>/m2/repository` | `m2` |
 | Gradle | `GRADLE_USER_HOME` | `gradle` |
@@ -41,6 +41,13 @@ from that table.
 | RubyGems | `GEM_HOME` | `gem` |
 | Bundler (gems) | `BUNDLE_PATH` | `gem` |
 | Deno | `DENO_DIR` | `deno` |
+| Dart / Flutter | `PUB_CACHE` | `pub-cache` |
+| Mix | `MIX_HOME` | `mix` |
+| Hex | `HEX_HOME` | `hex` |
+| Cabal | `CABAL_DIR` | `cabal` |
+| Stack | `STACK_ROOT` | `stack` |
+| Zig (global) | `ZIG_GLOBAL_CACHE_DIR` | `zig-global` |
+| Zig (local) | `ZIG_LOCAL_CACHE_DIR` | `zig-local` |
 
 Maven has no environment variable for its local repository, so `MAVEN_OPTS`
 carries `-Dmaven.repo.local=…` (honoured by the `mvn` launcher on all Maven
@@ -72,7 +79,7 @@ Cargo and rustc rename and remove build artifacts there; `write` alone is not en
 
 ## Build output and deletion
 
-A folder rule lets a tool remove entries inside the folder, including nested entries, but not the folder itself. Removing the folder's own name needs `delete` on its parent, and the project root cannot have `delete` because the policy file would then be removable.
+A folder rule lets a tool remove entries inside the folder, including nested entries, but not the folder itself. (A bug stops it removing nested *folders* when the project root has `create`; see "Known bug" in [project-policy.md](project-policy.md#what-each-right-means).) Removing the folder's own name needs `delete` on its parent, and the project root cannot have `delete` because the policy file would then be removable.
 
 A tool that clears the folder's contents and leaves the folder works. A tool that removes and recreates the output folder does not. Put such output under a disposable parent with `delete`, for example a `build/` directory that contains `dist/`, or change the tool to clear contents in place. The experiments and the reasons are in [output-folders.md](output-folders.md).
 

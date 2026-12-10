@@ -22,7 +22,7 @@ only, see below):
 
 | Package | Contents |
 |---------|----------|
-| `@codekalakaars/vajra` | The CLI: compiled `dist/`, the `vajra` bin, README, LICENSE. Depends on the sandbox library; lists both platform addons as `optionalDependencies`. |
+| `@codekalakaars/vajra` | The CLI: compiled `dist/`, the `vajra` bin, the `vajra(1)` man page, README, LICENSE. Depends on the sandbox library; lists both platform addons as `optionalDependencies`. |
 | `@codekalakaars/vajra-sandbox` | The policy library's `dist/`. |
 | `@codekalakaars/vajra-native` | The napi loader only (`index.js`, `index.d.ts`); lists both platform addons as `optionalDependencies`. |
 | `@codekalakaars/vajra-native-linux-x64-gnu` | Only `vajra-native.linux-x64-gnu.node`, with `os`/`cpu`/`libc` fields naming its platform. |

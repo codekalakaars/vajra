@@ -9,7 +9,8 @@ says everything Vajra needs to know about a language ecosystem:
   directory, and an optional value function (Maven only);
 - `outputs` — project folders that should get write+delete rights when they
   exist (`vajra init` proposes them, and `--create-output-dirs` creates the
-  literal ones when they are missing);
+  literal ones when they are missing, except dependency folders and tool
+  caches: `node_modules/`, `out/`, `venv/`, `vendor/` and dot names);
 - `toolchainHomes` — dot-names under the real home holding the toolchain,
   granted read-only only when a `bin`/`shims` directory inside one is on
   `PATH` (the long-standing `TOOLCHAIN_HOMES` rule in `guard/policy.ts`);
@@ -27,9 +28,9 @@ presets), `cli/shell-inner.ts` (the JVM proxy variables, via
 detection (root `detect` names and globs, real files only — a symbolic link
 is never followed), the labels it prints, each ecosystem's output folders
 with their proposal rights, the literal folders `--create-output-dirs` will
-create, and the informational restricted-network preset line. That line only
-names the ecosystem's `preset`; `vajra init` never enables restricted
-networking and never writes a `network` key. The one glob output,
+create, and the registry presets in the restricted `network` key it writes
+(next to the presets of the agents installed on the machine). The one glob
+output,
 `cmake-build-*/`, is expanded by `init` only against real folders already at
 the root and is never created from the pattern.
 
@@ -64,7 +65,7 @@ only names a path. `HOME` and `XDG_CACHE_HOME` never move.
 
 | Ecosystem | Detected by | Redirected to `<cache>/…` | Outputs (write+delete) | Toolchain homes | Preset |
 |---|---|---|---|---|---|
-| Node.js | `package.json`, `package-lock.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `yarn.lock`, `bun.lockb`, `bun.lock` | `npm_config_cache`→`npm`, `pnpm_config_store_dir`→`pnpm-store`, `YARN_CACHE_FOLDER`→`yarn`, `BUN_INSTALL_CACHE_DIR`→`bun` | `node_modules/`, `dist/`, `build/`, `out/`, `coverage/` | `.nvm`, `.nodenv`, `.volta`, `.fnm` | `npm` |
+| Node.js | `package.json`, `package-lock.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `yarn.lock`, `bun.lockb`, `bun.lock` | `npm_config_cache`→`npm`, `pnpm_config_store_dir`→`pnpm-store`, `YARN_CACHE_FOLDER`→`yarn`, `BUN_INSTALL_CACHE_DIR`→`bun` | `node_modules/`, `dist/`, `build/`, `out/`, `coverage/`, `.next/`, `.nuxt/`, `.turbo/`, `.cache/` | `.nvm`, `.nodenv`, `.volta`, `.fnm` | `npm` |
 | Python | `pyproject.toml`, `requirements*.txt`, `setup.py`, `setup.cfg`, `Pipfile` | `PIP_CACHE_DIR`→`pip`, `UV_CACHE_DIR`→`uv` | `build/`, `dist/`, `__pycache__/`, `.venv/`, `venv/`, `.pytest_cache/` | `.pyenv` | `pypi` |
 | Go | `go.mod` | `GOCACHE`→`go-build`, `GOMODCACHE`→`go-mod`, `GOTMPDIR`→`go-tmp` | `bin/`, `build/` | `.goenv` | `go` |
 | Rust | `Cargo.toml` | `CARGO_HOME`→`cargo` | `target/` | `.rustup` | `crates` |
@@ -125,8 +126,9 @@ exported as `NETWORK_PRESET_DETAILS` for the control page.
 | `hex` | `repo.hex.pm:443` — documented, **not verified locally** (mix is not installed here); `hex.pm:443` — documented |
 | `hackage` | `hackage.haskell.org:443` — documented, **not verified locally** (cabal/stack are not installed here). Cabal's own default config names Hackage over plain HTTP, which the restricted proxy refuses (CI's real install failed on it), so a restricted session writes `$CABAL_DIR/config` naming `https://hackage.haskell.org/`, or moves a plain-HTTP Hackage URL there to HTTPS; another mirror you set is left alone |
 
-Agent presets (`opencode-go`, `anthropic`, `openai`, `antigravity`) are unchanged and
-measured; see [agent-hosts.md](agent-hosts.md).
+The agent presets (`opencode-go`, `anthropic`, `openai`, `chatgpt`,
+`antigravity`) are not in this table. Their model hosts are measured and their
+token endpoints documented; see [agent-hosts.md](agent-hosts.md).
 
 **uv** is not measured separately: it uses the same PyPI hosts as pip, and
 pip's measured set is what the `pypi` preset carries. A project whose uv

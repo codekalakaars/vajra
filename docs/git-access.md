@@ -201,7 +201,7 @@ The audit reports a new `commondir` in a main gitdir, a `gitdir` pointer file in
 
 Config values that name commands are not pinned. Examples are `alias.x = !./scripts/x.sh`, `filter.*.clean`, `diff.*.textconv`, `credential.helper = !./h`, and `core.fsmonitor = ./f`. The agent can edit a project script such an existing Git config value calls; that is the same trust class as editing any script the developer later runs, and tracked script changes appear in `git diff`. Review scripts referenced by Git config entries. A writable tracked `.gitattributes` can also activate a filter already configured by the developer. Developer-side environment variables remain trusted input.
 
-Other limits: nested repositories created after startup need a restart to be protected; network access is controlled separately by the `.vajra.json` network policy and is open unless restricted; this protects current Git config references but does not make arbitrary developer environment or command-line Git overrides safe. The main refused setup operations are also named in the agent notice.
+Other limits: nested repositories created after startup need a restart to be protected; network access is controlled separately (see [network-policy.md](network-policy.md)) and is restricted by default; this protects current Git config references but does not make arbitrary developer environment or command-line Git overrides safe. The main refused setup operations are also named in the agent notice.
 
 ## Measurement record
 

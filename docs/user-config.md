@@ -11,7 +11,7 @@ $XDG_CONFIG_HOME/vajra/config.json   when XDG_CONFIG_HOME is an absolute path
 
 Only the outer `vajra` process reads it. Vajra never writes it except through `vajra config set/unset` (below), and the confined shell cannot see it: it sits under a home directory the view does not contain, no grant may name it, and a test proves it is absent inside.
 
-A missing file is not an error. It means no user configuration, and every launch behaves exactly as it did before this file existed.
+A missing file is not an error. It means no user configuration, and the built-in defaults apply.
 
 ## The shape
 
@@ -26,7 +26,7 @@ A missing file is not an error. It means no user configuration, and every launch
       "env": { "mode": "filtered", "allow": ["MY_PROJECT_TOKEN"] }
     },
     "opencode": {
-      "network": { "mode": "restricted", "allow": ["registry.npmjs.org:443"] }
+      "network": { "mode": "restricted", "presets": ["opencode-go"], "allow": ["registry.npmjs.org:443"] }
     },
     "antigravity": {
       "env": { "mode": "filtered", "allow": ["AGY_CUSTOM_VAR"] }
@@ -72,9 +72,9 @@ The reason is simple: a cloned repository ships its `.vajra.json`. If that file 
 
 "Looser" is defined conservatively, per key:
 
-- **Network mode:** `open` is looser than `restricted`. A project that omits `network`, or sets it open, under your restricted setting is loosened by the floor and your setting runs instead.
+- **Network mode:** `open` is looser than `restricted`. Under your restricted setting, a project that omits `network` gets your setting, and a project that sets it open has that ignored and gets your setting too.
 - **Network hosts:** under a restricted project, a host in the project's effective list (presets expanded) that is not in yours is looser, and only those hosts are dropped — the intersection of the two lists runs. A project restricted to a subset of your hosts is stricter and honoured as written. A restricted project under your `open` is stricter and honoured whole.
-- **Env mode:** `passthrough` is looser than `filtered`. A project that omits `env`, or sets passthrough, under your filtered setting is loosened by the floor.
+- **Env mode:** `passthrough` is looser than `filtered`. Under your filtered setting, a project that omits `env` or sets passthrough has that ignored and runs filtered.
 - **Env allow:** in filtered mode, an `allow` pattern the project lists that your allow list does not cover is looser and is dropped. A name is covered by itself or by a wildcard whose prefix it starts with; a wildcard (`FOO_*`) is covered only by a wildcard with a prefix of its own prefix. A project filtering to fewer variables than you allow is stricter and honoured.
 - **Env deny:** a `deny` pattern you set always survives, whatever the project says; the effective deny list is the union. A project dropping your deny is loosening, and the dropped protection is restored.
 
@@ -104,7 +104,7 @@ vajra config set <agent|default> <key> <value>
 vajra config unset <agent|default> <key> [value]
 ```
 
-`show` prints the merged settings for one agent (or the `default` section with no `--agent`), one line per setting with its source — `agents.claude`, `default`, or `built-in`. With no file it prints the built-in defaults. It never prints an environment variable's **value**; it reads no environment at all, only names you wrote in `allow`/`deny`.
+`show` prints the merged settings for one agent (or the `default` section with no `--agent`), one line per setting with its source — `agents.claude`, `default`, or `built-in`. With no file it prints the built-in defaults. One of them is printed wrongly: a section with no `network` setting shows `network.mode: open (source: built-in)`, while a session then gets the restricted default below. It never prints an environment variable's **value**; it reads no environment at all, only names you wrote in `allow`/`deny`.
 
 `set` accepts a small whitelist: `preset`, `network.mode`, `network.preset` (adds), `network.allow` (adds), `env.mode`, `env.allow` (adds), `env.deny` (adds), `grants.read` (adds), `grants.write` (adds). Adding a network preset or host implies `network.mode: restricted` when no mode is set yet, and adding an `env.allow` implies `env.mode: filtered` when no mode is set yet; adding under an explicit opposite mode is refused by the same validation a session uses. Every write is validated with the startup loader **before** anything is replaced, written atomically (a temp file in the same directory, renamed over the target) with the file at mode `0600` in a `0700` directory Vajra creates, refuses to follow a symbolic link at the config path, and keeps unrelated content. An edit whose result startup would refuse leaves the old file byte-for-byte untouched.
 
@@ -118,4 +118,16 @@ The user file is the developer's standing instructions to their own tool, read o
 
 ## The built-in default network
 
-Without a `network` setting here, in the project, or on the command line, a session is restricted to the agent's model API and the project's registries (see [network-policy.md](network-policy.md)). Your own `network` setting for an agent (or `default`) replaces that default, and is also the floor a project file cannot loosen. To go back to an open network everywhere: `vajra config set default network.mode open`; to allow one more host for Claude: `vajra config set claude network.allow host.example:443`.
+Without a `network` setting here, in the project, or on the command line, a session is restricted to the agent's model API and the project's registries (see [network-policy.md](network-policy.md)). Your own `network` setting for an agent (or `default`) replaces that default, and is also the floor a project file cannot loosen. To go back to an open network everywhere: `vajra config set default network.mode open`.
+
+### Your network setting replaces the default
+
+A `network` setting here is the whole list, not an addition to the default one. `vajra config set claude network.allow host.example:443` on its own leaves Claude able to reach `host.example` and nothing else: its model API is refused, and so are the project's registries. This is the command a refusal, `vajra why` and `vajra activity` print, so add the agent's own preset with it:
+
+```bash
+vajra config set claude network.preset anthropic        # opencode: opencode-go; codex: openai and chatgpt; agy: antigravity
+vajra config set claude network.preset npm              # the registries your projects use: pypi, crates, go, ...
+vajra config set claude network.allow host.example:443
+```
+
+Two more things follow from the floor. A project whose `.vajra.json` names a network, which includes every file `vajra init` writes, gets only the hosts that are in both lists, so the new host has to be in that file as well. And a host added to `default` applies to every agent, so `default` needs every agent's preset. `vajra why --agent <name> <host>:443` shows the result without starting anything. For one project, the **Allow** button on the [control page](control-page.md) is simpler: it adds the host to the list the session is already running with.

@@ -9,6 +9,17 @@ standalone T3 server on this machine, unconfined and under Vajra, with
 throwaway state only. It is a research note: nothing here changes either
 program.
 
+*Update (2026-12-11): nothing in section 7 is built: there is no
+`--grant-read`/`--grant-write` flag and no `vajra serve-t3`. Four things this note
+calls missing exist now. Your user configuration can grant paths outside the
+project (`vajra config set <agent> grants.write <path>`). Loopback ports can be
+forwarded into and out of a restricted shell (`--allow-loopback`, `--publish`).
+Commit mode works in a linked worktree. And the network is restricted by default,
+so the runs below that rely on open mode need `--network open`. OpenCode is
+confined per thread by `vajra opencode-broker`
+([t3-integration.md](t3-integration.md)), which leaves Codex as the one provider
+this design would still be needed for. The text below is the record at `0e29a52`.*
+
 **Verdict, up front: the server half works today, with one honest caveat about
 shape.** The standalone server (`t3 serve`, the published SEA binary) boots
 under Vajra, migrates its database, binds loopback and answers

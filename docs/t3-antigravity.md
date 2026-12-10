@@ -9,6 +9,17 @@ Vajra in a scratch project on this machine. It follows the method of
 OpenCode; this note only adds Antigravity. It is a research note: nothing
 here changes either program.
 
+*Update (2026-12-11): the missing piece this note names is built. Vajra has an
+`antigravity` agent profile, with the `GEMINI_HOME` grant and the environment
+names from section 6.1, and `vajra wrappers install` writes the `agy` wrapper.
+Restricted networking is the default and reaches T3's MCP endpoint through
+`--allow-parent-loopback`, which the wrapper passes; `grants.read` in your user
+configuration can grant the attachments directory. Git commit mode works in
+linked worktrees. Still not run: a signed-in Antigravity session through T3,
+whose model API host is not in the `antigravity` network preset. The text below
+is the record as measured at `aee10af`; for the setup see
+[t3-integration.md](t3-integration.md#one-command-setup).*
+
 **Verdict, up front: not today as a drop-in, but the shape is right.**
 Antigravity is much closer to Claude than to Codex/OpenCode: T3 spawns one
 `agy acp` process per session, with its working directory in the thread's
