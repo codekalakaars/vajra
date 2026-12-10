@@ -8,9 +8,10 @@ import type { AgentEnv, AgentProfile } from '../guard/agents.js'
  *
  * The policy grants an agent directory only if it already exists, so on a fresh home the agent
  * would start and then fail on its first write with a loader error naming a path it cannot make.
- * A direct command (`vajra <agent>` or `vajra run --agent <name>`) names exactly one agent, so
- * its own directories can be made here. The plain `vajra` shell cannot know which agent will be
- * started later, so it never calls this; `--agent none` and an unknown command choose no agent.
+ * A direct run that resolves exactly one agent (`vajra <agent>`, `--agent <name>`, or a command
+ * recognised by its basename) can make that agent's own directories here. `--agent all` and the
+ * plain `vajra` shell grant what exists for every agent but cannot know which one will start, so
+ * they never call this; `--agent none` and an unknown command choose no agent.
  *
  * Only paths below the real HOME are made. Every component that already exists must be a real
  * directory owned by this user: a symbolic link could send the write into another tree, so it is

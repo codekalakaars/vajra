@@ -26,7 +26,8 @@ export interface ShellGuardPolicy extends GuardPolicy {
  * `null` means the person's interactive shell, which gets every agent profile because the agent
  * is chosen only after the sandbox is applied. A direct command resolves its own profile (or the
  * `--agent` choice), so only that agent's state is granted and the other agents' directories are
- * not in the view at all.
+ * not in the view at all. A command that is not a known agent gets none; `--agent all` is the
+ * explicit way to ask for every existing profile.
  */
 export function buildShellGuardPolicy(projectDir: string, cacheDir: string, tmpDir: string, env: NodeJS.ProcessEnv, launcherDirs: readonly string[] = [], runtimeDirs: readonly string[] = [], command: readonly string[] | null = null, agent?: string): ShellGuardPolicy {
   const home = env.HOME ?? homedir()

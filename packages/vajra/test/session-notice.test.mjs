@@ -213,10 +213,10 @@ test('an agent behind a launcher can still be run, because its install directory
     ...extra,
   })], { encoding: 'utf-8' })
 
-  const fixed = run({ launcherDirs: [launchersDir] })
+  const fixed = run({ launcherDirs: [launchersDir], agent: 'all' })
   assert.match(fixed.stdout, /REAL-CLAUDE-RAN/, fixed.stderr)
   // The control: without telling the guard about the launcher it takes the launcher for the agent, and the real one is refused.
-  const broken = run({})
+  const broken = run({ agent: 'all' })
   assert.doesNotMatch(broken.stdout, /REAL-CLAUDE-RAN/)
   assert.match(broken.stderr, /Permission denied/)
 })

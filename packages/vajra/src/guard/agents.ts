@@ -34,10 +34,51 @@ export interface AgentEnv {
   env: Readonly<Record<string, string | undefined>>
 }
 
+/**
+ * An override only when it is absolute. A relative value would resolve against whatever
+ * directory the agent happens to start in, so it is ignored and the default is used.
+ */
+function overridden(e: AgentEnv, variable: string): string | null {
+  const value = e.env[variable]
+  return value && value.startsWith('/') ? value : null
+}
+
 /** An XDG directory: the variable when it is set to an absolute path, else the default under home. */
 function xdg(e: AgentEnv, variable: string, fallback: string): string {
-  const value = e.env[variable]
-  return value && value.startsWith('/') ? value : join(e.home, fallback)
+  return overridden(e, variable) ?? join(e.home, fallback)
+}
+
+/** One override that was ignored because its value is relative, and what is used instead. */
+export interface IgnoredOverride {
+  agent: AgentName
+  variable: string
+  message: string
+}
+
+/**
+ * The notes for every relative override this session ignores. A person who exports a relative
+ * path (often by accident) is told which variable was dropped and which default took its place,
+ * rather than silently getting a different directory than the one they named.
+ *
+ * The values are only checked here; the profiles above use the same absolute-path rule. Callers
+ * filter the list to the agents this session resolved, so `--agent none` prints nothing.
+ */
+export function relativeOverrideNotes(env: Readonly<Record<string, string | undefined>>): IgnoredOverride[] {
+  const notes: IgnoredOverride[] = []
+  const note = (agent: AgentName, variable: string, fallback: string): void => {
+    const value = env[variable]
+    if (!value || value.startsWith('/')) return
+    notes.push({ agent, variable, message: `vajra: ignoring relative ${variable}; using ${fallback}` })
+  }
+  note('claude', 'CLAUDE_CONFIG_DIR', '~/.claude')
+  note('opencode', 'XDG_DATA_HOME', '~/.local/share/opencode')
+  note('opencode', 'XDG_STATE_HOME', '~/.local/state/opencode')
+  note('opencode', 'XDG_CACHE_HOME', '~/.cache/opencode')
+  note('opencode', 'XDG_CONFIG_HOME', '~/.config/opencode')
+  note('codex', 'CODEX_HOME', '~/.codex')
+  note('pi', 'PI_CODING_AGENT_DIR', '~/.pi/agent')
+  note('pi', 'PI_CODING_AGENT_SESSION_DIR', 'the default session directory')
+  return notes
 }
 
 export const AGENTS: readonly AgentProfile[] = [
@@ -90,23 +131,25 @@ export const AGENTS: readonly AgentProfile[] = [
 
 export class UnknownAgentError extends Error {}
 
-/** Shells, by name. A shell is where agents get started by hand, so it gets every profile. */
-const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'fish', 'ksh'])
-
 /**
- * Which profiles apply. `choice` is the `--agent` value: a name forces that profile,
- * and `none` turns profiles off. Otherwise a shell, interactive or named, gets all of
- * them, since an agent is started from inside it after the sandbox is applied and
- * cannot be given more rights then. Any other command gets the profile of its own name.
+ * Which profiles apply. `choice` is the `--agent` value: a name forces that profile, `all`
+ * forces every profile, and `none` turns profiles off.
+ *
+ * An interactive shell (the plain `vajra`) gets every profile, because an agent is started
+ * from inside it after the sandbox is applied and cannot be given more rights then. A direct
+ * command (`vajra run`) gets only the profile named by its own basename; a shell or any other
+ * program gets none. A shell command is a plain command there: starting `sh -c 'make test'`
+ * must not hand it every agent's login or create all four state directories.
  */
 export function resolveAgents(command: readonly string[], choice: string | undefined, interactive: boolean): AgentProfile[] {
   if (choice === 'none') return []
+  if (choice === 'all') return [...AGENTS]
   if (choice !== undefined) {
     const named = AGENTS.find(agent => agent.name === choice)
-    if (!named) throw new UnknownAgentError(`--agent ${choice}: expected ${AGENTS.map(a => a.name).join(', ')} or none`)
+    if (!named) throw new UnknownAgentError(`--agent ${choice}: expected ${AGENTS.map(a => a.name).join(', ')}, all or none`)
     return [named]
   }
+  if (interactive) return [...AGENTS]
   const typed = command[0] ? basename(command[0]) : ''
-  if (interactive || SHELLS.has(typed)) return [...AGENTS]
   return AGENTS.filter(agent => agent.commands.includes(typed))
 }

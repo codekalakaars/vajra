@@ -318,14 +318,46 @@ test('an existing state directory keeps its permissions and only the missing one
   assert.equal(existsSync(join(fx.home, '.claude.json')), false)
 })
 
-test('a known agent is inferred from the command basename', { skip }, t => {
+test('a shell started by vajra run gets no agent state and creates none', { skip }, t => {
+  for (const shell of ['sh', 'bash']) {
+    const fx = makeFixture(t, { state: false })
+    const result = fx.run(['run', '--no-browser', '--', shell, '-c', probeSnippet()])
+    assert.equal(result.status, 0, `${shell}\n${result.stderr}`)
+    assertNoAgentState(result.stdout)
+    assertNoCreatedState(fx.home)
+    assert.match(result.stderr, /agent state granted: none/)
+    assert.doesNotMatch(result.stderr, /vajra: created/)
+  }
+})
+
+test('--agent all grants every existing agent state, warns, and creates nothing', { skip }, t => {
   const fx = makeFixture(t)
-  const result = fx.run(['run', '--no-browser', '--', 'codex'])
+  const result = fx.run(['run', '--no-browser', '--agent', 'all', '--', 'sh', '-c', probeSnippet()])
   assert.equal(result.status, 0, result.stderr)
-  assert.match(result.stdout, /codex-marker/)
-  assert.match(result.stdout, /PRESENT codex/)
-  for (const other of ['claude', 'opencode', 'pi']) assert.match(result.stdout, new RegExp(`ENOENT ${other}`))
-  assert.match(result.stderr, /agent state granted: codex/)
+  for (const name of AGENTS) assert.match(result.stdout, new RegExp(`PRESENT ${name}`))
+  assert.match(result.stderr, /agent state granted: .*\(all known agents\)/)
+  assert.match(result.stderr, /one agent can read another agent's login/)
+  assert.doesNotMatch(result.stderr, /vajra: created/)
+
+  const fresh = makeFixture(t, { state: false })
+  const empty = fresh.run(['run', '--no-browser', '--agent', 'all', '--', 'sh', '-c', probeSnippet()])
+  assert.equal(empty.status, 0, empty.stderr)
+  assertNoAgentState(empty.stdout)
+  assertNoCreatedState(fresh.home)
+  assert.doesNotMatch(empty.stderr, /vajra: created/, 'all existing state is granted, but none is made')
+})
+
+test('a known agent is inferred from the command basename, for every known agent', { skip }, t => {
+  const fx = makeFixture(t)
+  for (const name of AGENTS) {
+    const result = fx.run(['run', '--no-browser', '--', name])
+    assert.equal(result.status, 0, `${name}\n${result.stderr}`)
+    assert.match(result.stdout, new RegExp(`${name}-marker`), `${name} did not read its own state:\n${result.stdout}`)
+    for (const other of AGENTS) {
+      assert.match(result.stdout, new RegExp(other === name ? `PRESENT ${other}` : `ENOENT ${other}`), `${name} sees ${other}:\n${result.stdout}`)
+    }
+    assert.match(result.stderr, new RegExp(`agent state granted: ${name}`))
+  }
 })
 
 test('plain vajra still grants every agent and prints the direct-start hint', { skip }, t => {
@@ -362,7 +394,7 @@ test('not found is 127, an unusable executable is 126, and a refusal is 125', { 
 
   const badAgent = fx.run(['run', '--no-browser', '--agent', 'gemini', '--', 'sh', '-c', 'true'])
   assert.equal(badAgent.status, 125, badAgent.stderr)
-  assert.match(badAgent.stderr, /--agent gemini: expected claude, opencode, codex, pi or none/)
+  assert.match(badAgent.stderr, /--agent gemini: expected claude, opencode, codex, pi, all or none/)
 
   writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'a.txt': { delete: true } } }))
   const badPolicy = fx.run(['run', '--no-browser', '--agent', 'none', '--', 'sh', '-c', 'true'])

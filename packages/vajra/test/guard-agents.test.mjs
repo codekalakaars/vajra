@@ -21,9 +21,10 @@ test('an agent is picked by the name the person typed, whatever directory it is 
   assert.deepEqual(names(resolveAgents(['codex', 'exec'], undefined, false)), ['codex'])
 })
 
-test('a shell gets every profile, so an agent can be started from inside it', () => {
-  assert.deepEqual(names(resolveAgents(['sh'], undefined, false)), ['claude', 'opencode', 'codex', 'pi'])
-  assert.deepEqual(names(resolveAgents(['/usr/bin/zsh'], undefined, false)), ['claude', 'opencode', 'codex', 'pi'])
+test('the plain shell gets every profile, but a shell started as a direct command gets none', () => {
+  assert.deepEqual(resolveAgents(['sh'], undefined, false), [], 'vajra run -- sh is a plain command, not the chosen shell')
+  assert.deepEqual(resolveAgents(['/usr/bin/zsh'], undefined, false), [], 'the basename is a shell, but nothing chose an agent')
+  assert.deepEqual(names(resolveAgents([], undefined, true)), ['claude', 'opencode', 'codex', 'pi'], 'the plain interactive shell')
   assert.deepEqual(names(resolveAgents(['/bin/whatever'], undefined, true)), ['claude', 'opencode', 'codex', 'pi'], 'no command given: the interactive shell')
 })
 
@@ -31,12 +32,14 @@ test('an unknown program gets no profile', () => {
   assert.deepEqual(resolveAgents(['make', 'test'], undefined, false), [])
 })
 
-test('--agent narrows a shell to one profile, none turns profiles off, and a wrong name is an error that lists the right ones', () => {
+test('--agent names one profile, all turns every profile on, none turns them off, and a wrong name lists the choices', () => {
   assert.deepEqual(names(resolveAgents(['sh'], 'claude', false)), ['claude'])
   assert.deepEqual(names(resolveAgents([], 'codex', true)), ['codex'])
+  assert.deepEqual(names(resolveAgents(['sh'], 'all', false)), ['claude', 'opencode', 'codex', 'pi'])
+  assert.deepEqual(names(resolveAgents([], 'all', true)), ['claude', 'opencode', 'codex', 'pi'])
   assert.deepEqual(resolveAgents(['claude'], 'none', false), [])
   assert.deepEqual(resolveAgents([], 'none', true), [])
-  assert.throws(() => resolveAgents(['sh'], 'gemini', false), error => error instanceof UnknownAgentError && /claude, opencode, codex, pi or none/.test(error.message))
+  assert.throws(() => resolveAgents(['sh'], 'gemini', false), error => error instanceof UnknownAgentError && /claude, opencode, codex, pi, all or none/.test(error.message))
 })
 
 test('claude: its config directory and file, and the cache it writes; nothing shared', () => {

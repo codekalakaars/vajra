@@ -8,7 +8,7 @@ import {
   createSandboxConfig,
   sandboxCapabilities,
 } from '@codekalakaars/vajra-sandbox'
-import { AGENTS, resolveAgents, UnknownAgentError } from './agents.js'
+import { AGENTS, relativeOverrideNotes, resolveAgents, UnknownAgentError } from './agents.js'
 import { buildGuardPolicy, type PathProbe } from './policy.js'
 import { loadProjectPolicy, POLICY_FILE, PolicyFileError, type PolicyChanges, type ProjectPolicy } from './project-policy.js'
 
@@ -25,7 +25,7 @@ export interface GuardOptions {
   command: string[]
   allowRead: string[]
   allowWrite: string[]
-  /** `--agent`: a profile name, `none`, or undefined: a shell gets every profile, another command its own. */
+  /** `--agent`: a profile name, `all`, `none`, or undefined: the interactive shell gets every profile, another command its own name or none. */
   agent?: string
   /** Rules given on the command line: `--write`, `--delete` and `--deny-read`, added to the project's policy for this run. */
   policy?: PolicyChanges
@@ -162,6 +162,12 @@ export async function runGuarded(options: GuardOptions): Promise<number> {
     return GUARD_EXIT_SETUP
   }
   const home = env.HOME ?? homedir()
+  // Name an override that was ignored before the command starts, but only for a profile this
+  // run resolved: a relative path quietly becoming a different directory is a surprise.
+  const resolvedAgents = new Set(profiles.map(profile => profile.name))
+  for (const note of relativeOverrideNotes(env)) {
+    if (resolvedAgents.has(note.agent)) write(note.message)
+  }
 
   const tmpDir = options.tmpDir ?? (options.dryRun ? join(tmpdir(), 'vajra-guard-XXXXXX') : realpathSync(mkdtempSync(join(tmpdir(), 'vajra-guard-'))))
   // Removing a directory needs write access to its parent, which is the shared /tmp

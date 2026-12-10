@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildShellGuardPolicy, existingShellGrantPaths } from '../guard/shell-policy.js'
 import { loadProjectPolicy } from '../guard/project-policy.js'
-import { resolveAgents } from '../guard/agents.js'
+import { resolveAgents, relativeOverrideNotes } from '../guard/agents.js'
 import { createAgentState } from '../session/agent-state.js'
 import { ensureProjectCache, projectCacheDir } from '../session/caches.js'
 import { auditGitStateAgainstPrevious, formatGitAudit, readGitAuditSnapshot, snapshotGitState, writeGitAuditSnapshot, type GitAuditSnapshot } from '../session/git-audit.js'
@@ -71,11 +71,12 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   // as a symlink in the view (grants themselves are canonical real paths).
   const shellEnv = { ...process.env, HOME: home, VAJRA: '1', VAJRA_NOTICE_FILE: `${SHIM_DIR}/notice.md`, PATH: `${SHIM_DIR}:${process.env.PATH ?? ''}` }
   const direct = options.command !== undefined && options.command.length > 0
-  // A direct command names its one agent before the view is built, so its missing state
-  // directories can be made here, in the outer process. A shell grants every agent at once
-  // and cannot know which one starts, so it must not make state for one nobody chose.
+  // A direct command names the agent it will start, so its missing state directories can be
+  // made here, in the outer process. Only a single resolved profile is created: `--agent all`
+  // grants what already exists for every agent but chooses none of them, so the command does
+  // not get to create four logins just because it was started under Vajra.
   const chosen = direct ? resolveAgents(options.command ?? [], options.agent, false) : []
-  const madeState = createAgentState(chosen, shellEnv)
+  const madeState = createAgentState(chosen.length === 1 ? chosen : [], shellEnv)
 
   const view = planView(projectRoot, policy.config, policy.create, undefined, policy.git)
 
@@ -108,13 +109,21 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   const grants = existingShellGrantPaths(grantPolicy, home, tmpDir)
   const inner = [nodeBinary, join(dirname(fileURLToPath(import.meta.url)), 'shell-inner.js'), projectRoot, JSON.stringify(view.hidden), JSON.stringify(resume ?? []), cacheDir, tmpDir, JSON.stringify(grantPolicy), restricted ? SANDBOX_EGRESS_SOCKET : '', JSON.stringify(restricted ? [...(options.network?.allow ?? [])] : []), JSON.stringify(direct ? options.command : [])]
   // A shell gets every agent's profile, so the directories each keeps its login and history in are writable too.
-  // A direct command gets only its own, so the other agents' state is not even in the view.
+  // A direct command gets only its own, so the other agents' state is not even in the view. `--agent all`
+  // deliberately asks for the shell's cross-agent grant on a direct command.
+  const everyAgent = !direct || options.agent === 'all'
   const createdLine = createdStateMessage(madeState.created, home)
   const messages: string[] = createdLine === null ? [] : [createdLine]
+  // An override that was ignored is named once, for the profiles this session resolved, before
+  // the command starts: a relative path silently becoming a different directory is a surprise.
+  const resolved = new Set(grantPolicy.agentState.map(state => state.name))
+  for (const note of relativeOverrideNotes(shellEnv)) {
+    if (resolved.has(note.agent)) messages.push(`${note.message}\n`)
+  }
   messages.push(direct ? `vajra: run on ${projectRoot}\n` : `vajra: shell on ${projectRoot}\n`)
-  messages.push(agentStateMessage(grantPolicy.agentState, home, direct))
-  if (!direct && grantPolicy.agentState.length > 0) {
-    messages.push("vajra: warning: this shell grants every agent's state, so one agent can read another agent's login; start one agent directly with: vajra claude\n")
+  messages.push(agentStateMessage(grantPolicy.agentState, home, everyAgent))
+  if (everyAgent && grantPolicy.agentState.length > 0) {
+    messages.push(`vajra: warning: this ${direct ? 'command' : 'shell'} grants every agent's state, so one agent can read another agent's login; start one agent directly with: vajra claude\n`)
   }
   if (!policy.fromFile) messages.push('vajra: no .vajra.json here, so the project is read-only. Add rules on the control page, or see docs/project-policy.md\n')
   if (view.hidden.length > 0) messages.push(`vajra: hidden: ${view.hidden.join(', ')}\n`)
@@ -188,13 +197,13 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
  * are shortened to `~` because that is how a person names them, and only what actually exists is
  * listed: a missing directory cannot be granted.
  */
-function agentStateMessage(state: { name: string; paths: string[] }[], home: string, direct: boolean): string {
+function agentStateMessage(state: { name: string; paths: string[] }[], home: string, everyAgent: boolean): string {
   if (state.length === 0) return 'vajra: agent state granted: none\n'
   const shown = (path: string) => (path.startsWith(`${home}/`) ? `~/${path.slice(home.length + 1)}` : path)
   const parts = state.map(agent => agent.paths.length > 0
     ? `${agent.name} (${agent.paths.map(shown).join(', ')})`
     : `${agent.name} (none of its directories exist yet)`)
-  return `vajra: agent state granted: ${parts.join(', ')}${direct ? '' : ' (all known agents)'}\n`
+  return `vajra: agent state granted: ${parts.join(', ')}${everyAgent ? ' (all known agents)' : ''}\n`
 }
 
 /**
