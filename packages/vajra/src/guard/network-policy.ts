@@ -25,6 +25,11 @@ const AGENT_PRESETS: Readonly<Record<string, readonly string[]>> = {
   'opencode-go': ['models.opencode.ai:443', 'opencode.ai:443'],
   anthropic: ['api.anthropic.com:443'],
   openai: ['api.openai.com:443'],
+  // Measured only (docs/agent-hosts.md): confined `agy -p` and ACP startup with an
+  // empty allowlist attempted just this host before stopping at sign-in. The model
+  // API host was not reached in that state, so it is not in the preset; a developer
+  // who is signed in adds the host Vajra reports, as for the other agents' login.
+  antigravity: ['play.googleapis.com:443'],
 }
 
 /**

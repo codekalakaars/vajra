@@ -24,8 +24,8 @@ test('an agent is picked by the name the person typed, whatever directory it is 
 test('the plain shell gets every profile, but a shell started as a direct command gets none', () => {
   assert.deepEqual(resolveAgents(['sh'], undefined, false), [], 'vajra run -- sh is a plain command, not the chosen shell')
   assert.deepEqual(resolveAgents(['/usr/bin/zsh'], undefined, false), [], 'the basename is a shell, but nothing chose an agent')
-  assert.deepEqual(names(resolveAgents([], undefined, true)), ['claude', 'opencode', 'codex'], 'the plain interactive shell')
-  assert.deepEqual(names(resolveAgents(['/bin/whatever'], undefined, true)), ['claude', 'opencode', 'codex'], 'no command given: the interactive shell')
+  assert.deepEqual(names(resolveAgents([], undefined, true)), ['claude', 'opencode', 'codex', 'antigravity'], 'the plain interactive shell')
+  assert.deepEqual(names(resolveAgents(['/bin/whatever'], undefined, true)), ['claude', 'opencode', 'codex', 'antigravity'], 'no command given: the interactive shell')
 })
 
 test('an unknown program gets no profile', () => {
@@ -35,11 +35,11 @@ test('an unknown program gets no profile', () => {
 test('--agent names one profile, all turns every profile on, none turns them off, and a wrong name lists the choices', () => {
   assert.deepEqual(names(resolveAgents(['sh'], 'claude', false)), ['claude'])
   assert.deepEqual(names(resolveAgents([], 'codex', true)), ['codex'])
-  assert.deepEqual(names(resolveAgents(['sh'], 'all', false)), ['claude', 'opencode', 'codex'])
-  assert.deepEqual(names(resolveAgents([], 'all', true)), ['claude', 'opencode', 'codex'])
+  assert.deepEqual(names(resolveAgents(['sh'], 'all', false)), ['claude', 'opencode', 'codex', 'antigravity'])
+  assert.deepEqual(names(resolveAgents([], 'all', true)), ['claude', 'opencode', 'codex', 'antigravity'])
   assert.deepEqual(resolveAgents(['claude'], 'none', false), [])
   assert.deepEqual(resolveAgents([], 'none', true), [])
-  assert.throws(() => resolveAgents(['sh'], 'gemini', false), error => error instanceof UnknownAgentError && /claude, opencode, codex, all or none/.test(error.message))
+  assert.throws(() => resolveAgents(['sh'], 'gemini', false), error => error instanceof UnknownAgentError && /claude, opencode, codex, antigravity, all or none/.test(error.message))
 })
 
 test('claude: its config directory and file, and the cache it writes; nothing shared', () => {
@@ -77,6 +77,36 @@ test('codex: ~/.codex, or CODEX_HOME when it is an absolute path', () => {
   assert.deepEqual(at('codex', { CODEX_HOME: 'codex' }).write, ['/home/ada/.codex'])
 })
 
+test('antigravity: agy and antigravity basenames are recognised, and --agent agy is an alias', () => {
+  assert.deepEqual(names(resolveAgents(['/home/ada/.local/bin/agy', '-p', 'hi'], undefined, false)), ['antigravity'])
+  assert.deepEqual(names(resolveAgents(['antigravity'], undefined, false)), ['antigravity'])
+  assert.deepEqual(names(resolveAgents(['sh'], 'agy', false)), ['antigravity'], 'the binary name is accepted as the choice')
+  assert.deepEqual(names(resolveAgents(['sh'], 'antigravity', false)), ['antigravity'])
+})
+
+test('antigravity: its own state directory and config/projects are writable, config is read-only, and ~/.gemini itself is never granted', () => {
+  const { write, read } = at('antigravity')
+  assert.deepEqual(write.sort(), ['/home/ada/.gemini/antigravity-cli', '/home/ada/.gemini/config/projects'])
+  assert.deepEqual(read.sort(), ['/home/ada/.agents/skills', '/home/ada/.gemini/AGENTS.md', '/home/ada/.gemini/GEMINI.md', '/home/ada/.gemini/config'])
+  for (const path of [...write, ...read]) assert.notEqual(path, '/home/ada/.gemini', 'the shared parent stays closed')
+})
+
+test('antigravity: an absolute GEMINI_HOME moves the write grant there and drops the standalone directories', () => {
+  const { write, read } = at('antigravity', { GEMINI_HOME: '/data/profile' })
+  assert.deepEqual(write, ['/data/profile'])
+  assert.ok(!write.includes('/home/ada/.gemini/antigravity-cli'))
+  assert.ok(read.includes('/home/ada/.gemini/config/mcp_config.json'), 'the named user-config files are read instead of the whole config directory')
+  assert.ok(read.includes('/home/ada/.gemini/config/skills.json'))
+  assert.ok(!read.includes('/home/ada/.gemini/config'), 'with the override, only the named files are granted')
+})
+
+test('antigravity: a relative GEMINI_HOME is ignored, with a one-line note, and the default is granted', () => {
+  const { write } = at('antigravity', { GEMINI_HOME: 'relative/profile' })
+  assert.ok(write.includes('/home/ada/.gemini/antigravity-cli'))
+  assert.ok(!write.includes('relative/profile'))
+  assert.deepEqual(relativeOverrideNotes({ GEMINI_HOME: 'relative/profile' }).map(note => note.message), ['vajra: ignoring relative GEMINI_HOME; using ~/.gemini/antigravity-cli'])
+})
+
 test('every agent override is honoured when absolute and ignored with a one-line note when relative', () => {
   const overrides = [
     { agent: 'claude', variable: 'CLAUDE_CONFIG_DIR', absolute: '/data/claude', absolutePath: '/data/claude', relative: 'relative/claude', defaultPath: '/home/ada/.claude', fallback: '~/.claude' },
@@ -85,6 +115,7 @@ test('every agent override is honoured when absolute and ignored with a one-line
     { agent: 'opencode', variable: 'XDG_CACHE_HOME', absolute: '/data/cache', absolutePath: '/data/cache/opencode', relative: 'relative/cache', defaultPath: '/home/ada/.cache/opencode', fallback: '~/.cache/opencode' },
     { agent: 'opencode', variable: 'XDG_CONFIG_HOME', absolute: '/data/config', absolutePath: '/data/config/opencode', relative: 'relative/config', defaultPath: '/home/ada/.config/opencode', fallback: '~/.config/opencode' },
     { agent: 'codex', variable: 'CODEX_HOME', absolute: '/data/codex', absolutePath: '/data/codex', relative: 'relative/codex', defaultPath: '/home/ada/.codex', fallback: '~/.codex' },
+    { agent: 'antigravity', variable: 'GEMINI_HOME', absolute: '/data/profile', absolutePath: '/data/profile', relative: 'relative/profile', defaultPath: '/home/ada/.gemini/antigravity-cli', fallback: '~/.gemini/antigravity-cli' },
   ]
   for (const item of overrides) {
     const absolute = at(item.agent, { [item.variable]: item.absolute })
@@ -144,6 +175,6 @@ test('every profile of a shell is granted, and the summary warns that they can r
 // name nor accepted as an explicit choice, and the error lists the agents that remain.
 test('pi is not a known agent: it is not picked by name, and --agent pi lists the valid names', () => {
   assert.deepEqual(resolveAgents(['pi', '--continue'], undefined, false), [])
-  assert.deepEqual(names(resolveAgents(['sh'], 'all', false)), ['claude', 'opencode', 'codex'])
-  assert.throws(() => resolveAgents(['sh'], 'pi', false), error => error instanceof UnknownAgentError && /--agent pi: expected claude, opencode, codex, all or none/.test(error.message))
+  assert.deepEqual(names(resolveAgents(['sh'], 'all', false)), ['claude', 'opencode', 'codex', 'antigravity'])
+  assert.throws(() => resolveAgents(['sh'], 'pi', false), error => error instanceof UnknownAgentError && /--agent pi: expected claude, opencode, codex, antigravity, all or none/.test(error.message))
 })

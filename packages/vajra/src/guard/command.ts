@@ -27,7 +27,7 @@ allow. That includes your home directory (so ~/.ssh, ~/.aws and other projects),
 and the shared /tmp. A tool that needs its own state, such as an agent's config
 directory, is recognised by name: "vajra guard -- claude" allows exactly the
 directories Claude Code keeps its login, settings and history in, and nothing
-else. Known agents: claude, opencode, codex. Others need --allow-write:
+else. Known agents: ${KNOWN_AGENTS.join(', ')}. Others need --allow-write:
 
   vajra guard                       a shell, with every agent's own directories
   vajra guard --agent claude        a shell, with only claude's directories

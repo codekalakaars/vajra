@@ -33,7 +33,7 @@ export interface AgentProfile {
   note?: string
 }
 
-export type AgentName = 'claude' | 'opencode' | 'codex'
+export type AgentName = 'claude' | 'opencode' | 'codex' | 'antigravity'
 
 export interface AgentEnv {
   home: string
@@ -82,6 +82,7 @@ export function relativeOverrideNotes(env: Readonly<Record<string, string | unde
   note('opencode', 'XDG_CACHE_HOME', '~/.cache/opencode')
   note('opencode', 'XDG_CONFIG_HOME', '~/.config/opencode')
   note('codex', 'CODEX_HOME', '~/.codex')
+  note('antigravity', 'GEMINI_HOME', '~/.gemini/antigravity-cli')
   return notes
 }
 
@@ -123,6 +124,58 @@ export const AGENTS: readonly AgentProfile[] = [
     env: ['OPENAI_*', 'CODEX_*'],
     note: 'it also applies a sandbox of its own, which stacks inside this one',
   },
+  {
+    name: 'antigravity',
+    // The binary people run is `agy`; `antigravity` is also listed so a link or wrapper
+    // named that way is recognised by its basename the same way.
+    commands: ['agy', 'antigravity'],
+    // Measured with strace on `agy -p ...` (see docs/agents.md): the agent's own state
+    // directory is ~/.gemini/antigravity-cli, where it writes conversations, brain,
+    // cache, logs and its updater state, including tmp-file-plus-rename writes at that
+    // directory's own root, so the directory itself needs the write grant. It reads its
+    // shared config under ~/.gemini/config and writes only its per-project files under
+    // config/projects. ~/.gemini itself is never granted: no run opened the files at
+    // its root (oauth_creds.json and the like), so granting the parent would expose
+    // other Google tools' state for no measured need.
+    //
+    // GEMINI_HOME moves that state, the way CLAUDE_CONFIG_DIR moves Claude's: a
+    // launcher such as T3 Code sets it per instance to a profile directory it creates
+    // (mode 0700) and passes the same directory as --gemini-dir, so granting it is
+    // what lets `agy acp` start at all. With the override the standalone directories
+    // are not granted, just as ~/.claude is not granted under CLAUDE_CONFIG_DIR.
+    write: e => {
+      const dir = overridden(e, 'GEMINI_HOME')
+      return dir
+        ? [dir]
+        : [join(e.home, '.gemini', 'antigravity-cli'), join(e.home, '.gemini', 'config', 'projects')]
+    },
+    // Without the override the whole config directory is read-only, which covers the
+    // config files it reads. With it, only the named user files are granted: the ones
+    // a T3 profile symlinks to, plus the instruction files at ~/.gemini itself that a
+    // standalone run also reads. The skill directories follow the same rule, including
+    // ~/.agents/skills, which the find-skills link under ~/.gemini/skills points into
+    // (measured by strace); skill files are instructions, not credentials.
+    read: e => overridden(e, 'GEMINI_HOME')
+      ? [
+          join(e.home, '.gemini', 'AGENTS.md'),
+          join(e.home, '.gemini', 'GEMINI.md'),
+          join(e.home, '.gemini', 'config', 'skills.json'),
+          join(e.home, '.gemini', 'config', 'mcp_config.json'),
+          join(e.home, '.gemini', 'skills'),
+          join(e.home, '.gemini', 'antigravity', 'global_skills'),
+          join(e.home, '.agents', 'skills'),
+        ]
+      : [join(e.home, '.gemini', 'config'), join(e.home, '.gemini', 'AGENTS.md'), join(e.home, '.gemini', 'GEMINI.md'), join(e.home, '.agents', 'skills')],
+    // Its own namespaces from the binary's strings (ANTIGRAVITY_*, AGY_*, GEMINI_*),
+    // then the variables its launchers set: GEMINI_HOME is covered by GEMINI_*, and
+    // GOOGLE_* is kept because T3 injects GOOGLE_API_KEY there for the API-key auth
+    // methods. BROWSER, the SSL_CERT_* pair, PYTHONUNBUFFERED, ELECTRON_RUN_AS_NODE
+    // and SSH_CONNECTION are set by T3's Antigravity driver for every session, so
+    // dropping them would break the launch before agy starts; T3CODE_THREAD_ID and
+    // T3_ACP_MCP_* are its per-thread variables.
+    env: ['ANTIGRAVITY_*', 'AGY_*', 'GEMINI_*', 'GOOGLE_*', 'BROWSER', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'PYTHONUNBUFFERED', 'ELECTRON_RUN_AS_NODE', 'SSH_CONNECTION', 'T3CODE_THREAD_ID', 'T3_ACP_MCP_*'],
+    note: 'its self-updater cannot replace the agy binary inside the sandbox, because the install directory is read-only; update agy outside Vajra',
+  },
 ]
 
 export class UnknownAgentError extends Error {}
@@ -141,7 +194,9 @@ export function resolveAgents(command: readonly string[], choice: string | undef
   if (choice === 'none') return []
   if (choice === 'all') return [...AGENTS]
   if (choice !== undefined) {
-    const named = AGENTS.find(agent => agent.name === choice)
+    // `agy` is the name of the antigravity binary, so it is accepted as an alias for
+    // the profile; the refusal still lists the four profile names people choose by.
+    const named = AGENTS.find(agent => agent.name === (choice === 'agy' ? 'antigravity' : choice))
     if (!named) throw new UnknownAgentError(`--agent ${choice}: expected ${AGENTS.map(a => a.name).join(', ')}, all or none`)
     return [named]
   }

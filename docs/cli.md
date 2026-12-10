@@ -7,7 +7,7 @@ This page lists the commands, options and exit codes of the `vajra` CLI. The pol
 | Command | What it does |
 |---------|--------------|
 | `vajra` | Open an interactive shell confined to the current project |
-| `vajra claude`, `vajra opencode`, `vajra codex` | Start that agent confined, with only its own state |
+| `vajra claude`, `vajra opencode`, `vajra codex`, `vajra antigravity` / `vajra agy` | Start that agent confined, with only its own state (Antigravity's binary is `agy`, so both spellings start it) |
 | `vajra run -- <command> [args...]` | Run one command confined to the current project |
 | `vajra init` | Propose a project policy, and optionally write `.vajra.json` |
 | `vajra doctor` | Check whether this machine can run Vajra |
@@ -17,7 +17,7 @@ This page lists the commands, options and exit codes of the `vajra` CLI. The pol
 
 ### Options for running under another program
 
-These options work on `vajra`, on `vajra run` (before the `--`), and before an agent name on `vajra claude`/`opencode`/`codex`. An unknown or invalid value is a usage error: Vajra prints the reason and the usage line to stderr, exits 125, and starts nothing.
+These options work on `vajra`, on `vajra run` (before the `--`), and before an agent name on `vajra claude`/`opencode`/`codex`/`antigravity`/`agy`. An unknown or invalid value is a usage error: Vajra prints the reason and the usage line to stderr, exits 125, and starts nothing.
 
 | Option | Effect |
 |--------|--------|
@@ -26,7 +26,7 @@ These options work on `vajra`, on `vajra run` (before the `--`), and before an a
 | `--open` | Open the control page in a browser. By default no browser is opened; the control-page address is printed on one line instead. |
 | `--no-browser` | Do not open the control page in a browser. This is the default now and the flag is a no-op kept for existing scripts, except that it turns `--open` off when both are given. |
 | `--project <path>` | The project root, instead of the current directory. The path must be an existing directory. The command's working directory inside the sandbox is the current directory when it is inside the project, else the project root. |
-| `--preset <balanced\|review>` | In-memory policy used only when the project has no `.vajra.json`; nothing is written. `balanced` is exactly the proposal `vajra init --yes` would write, filtered `env` included, and it is the default: with no `.vajra.json` and no `--preset`, every launch (`vajra`, `vajra run`, `vajra claude`/`opencode`/`codex`, headless included) uses it in memory. `review` is the read-only policy; pass it for the old read-only default. A project's own `.vajra.json` always wins, with one stderr line saying an explicitly named preset was ignored. The preset comes from the command line only, never from a file in the project or an environment variable. The result is checked with the same policy loader and view planner as a real file, and refused with exit 125 if it cannot start. |
+| `--preset <balanced\|review>` | In-memory policy used only when the project has no `.vajra.json`; nothing is written. `balanced` is exactly the proposal `vajra init --yes` would write, filtered `env` included, and it is the default: with no `.vajra.json` and no `--preset`, every launch (`vajra`, `vajra run`, `vajra claude`/`opencode`/`codex`/`antigravity`, headless included) uses it in memory. `review` is the read-only policy; pass it for the old read-only default. A project's own `.vajra.json` always wins, with one stderr line saying an explicitly named preset was ignored. The preset comes from the command line only, never from a file in the project or an environment variable. The result is checked with the same policy loader and view planner as a real file, and refused with exit 125 if it cannot start. |
 | `--no-notice` | Do not install the per-agent launcher shims, so the agent's argv is exactly what the caller passed. Without it the shims are idempotent: a caller-supplied `--append-system-prompt` (Claude) or `-c developer_instructions=…` (Codex) is left alone and nothing extra is added or printed. |
 | `--allow-home-project` | Accept a project that is exactly `$HOME` (see below); prints a warning. |
 
@@ -38,7 +38,7 @@ These options work on `vajra`, on `vajra run` (before the `--`), and before an a
 
 `vajra` starts `$SHELL` (or `/bin/sh`) inside the view. Its startup files are skipped because the home directory is closed, and the prompt is set to `vajra:\w\$ `.
 
-`vajra claude`, `vajra opencode` and `vajra codex` are shorthand for `vajra run --agent <name> -- <name> ...`. Everything after the agent name is passed to the agent unchanged, including its own options.
+`vajra claude`, `vajra opencode` and `vajra codex` are shorthand for `vajra run --agent <name> -- <name> ...`; `vajra antigravity` and `vajra agy` are the same shorthand with the binary `agy`. `--agent agy` is accepted as an alias for `--agent antigravity`. Everything after the agent name is passed to the agent unchanged, including its own options.
 
 Startup output, interactive runs: by default Vajra prints one status line on stderr naming the project, the policy in use (`.vajra.json`, or for the in-memory default `balanced (not saved; run vajra init to save it)`, or `review (read-only, not saved)`), the writable paths, how many paths are hidden, the env mode and the network mode (`network: open` when open), plus the one control-page line — and then only warnings that matter: a degraded sandbox, the cross-agent warning, secret-passthrough and kept-by-`allow` env lines, Git audit findings and protected-config notes, ignored overrides and an ignored `--preset`. `--verbose` prints the detailed lines listed in its option row instead. Headless mode prints its own one status line either way, as its row describes.
 
@@ -47,7 +47,7 @@ Agent state selection:
 - `--agent <name>` grants only that agent's state.
 - `--agent all` grants every agent's existing state. It prints the same cross-agent warning as the plain `vajra` shell and creates nothing.
 - `--agent none` grants no agent state.
-- Without `--agent`, a command whose basename is `claude`, `opencode` or `codex` gets that agent's profile.
+- Without `--agent`, a command whose basename is `claude`, `opencode`, `codex` or `agy` gets that agent's profile.
 - A command whose basename is a shell (`sh`, `bash`, `zsh`, `dash`, `fish`, `ksh`), or any other command, gets no agent state.
 
 The plain `vajra` shell is the exception: it is opened before an agent is chosen, so it grants every agent's existing state at once and prints the warning that one agent can read another's login. It creates nothing. The paths each profile grants are in [agents.md](agents.md).
@@ -63,7 +63,7 @@ The confined environment is built once in the outer Vajra process from the devel
 - Passthrough mode (the default when a policy file omits the `env` key): if any variable still passed to the shell looks secret, one line such as `vajra: env: passing through 2 secret-looking variables: MY_TOKEN, NPM_TOKEN (values are not shown); see docs/project-policy.md to filter them`. Nothing is printed when none do. `deny` entries are removed in this mode too. The balanced default used when a project has no `.vajra.json`, and the proposal `vajra init --yes` writes, both set `"env": {"mode": "filtered"}`, so a fresh project filters by default and this line does not appear there; it still appears for a project whose own file sets passthrough (or omits `env`).
 - Filtered mode: `vajra: env: filtered; kept K of M variables`, where `M` is the developer's original variable count. That counts line is printed in headless mode and with `--verbose`; the quiet interactive status line folds it into `env: filtered` instead. If `allow` kept anything secret-looking, a second line follows: `vajra: env: secret-looking variables kept by allow: MY_TOKEN`, and that one is a warning kept in every mode.
 
-In filtered mode the chosen agent decides which agent variables are kept, exactly as it decides agent state: `vajra <agent>` and an inferred `vajra run -- <agent>` keep only that agent's variables, `--agent all` and the plain `vajra` shell keep the union of all three, and `--agent none` keeps none. Restricted-network proxy variables and the per-project cache variables keep the values Vajra computes in filtered mode.
+In filtered mode the chosen agent decides which agent variables are kept, exactly as it decides agent state: `vajra <agent>` and an inferred `vajra run -- <agent>` keep only that agent's variables, `--agent all` and the plain `vajra` shell keep the union of all four, and `--agent none` keeps none. Restricted-network proxy variables and the per-project cache variables keep the values Vajra computes in filtered mode.
 
 ## Kernel support
 
@@ -190,6 +190,7 @@ The control page is the only place that changes rules while Vajra runs. Edits ar
 | `claude` | `claude --continue` |
 | `opencode` | `opencode --continue` |
 | `codex` | `codex resume --last` |
+| `antigravity` | `agy --continue` |
 
 Only the agent name and that one option carry over; the flags it was first started with do not. An unknown command is restarted with the same command and arguments. Anything else that was running in the shell is stopped.
 

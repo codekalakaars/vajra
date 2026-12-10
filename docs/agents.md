@@ -1,6 +1,6 @@
 # Coding agents
 
-Vajra supports Claude Code, OpenCode and Codex directly. Each profile names only the directories that agent keeps its login, settings and history in, never a shared parent such as `~/.local`, `~/.config` or `~/.cache`.
+Vajra supports Claude Code, OpenCode, Codex and Google's Antigravity CLI directly. Each profile names only the directories that agent keeps its login, settings and history in, never a shared parent such as `~/.local`, `~/.config` or `~/.cache`.
 
 pi support was removed until it can be measured; it may return.
 
@@ -8,11 +8,11 @@ The profiles are in [`packages/vajra/src/guard/agents.ts`](../packages/vajra/src
 
 ## Direct form and shell form
 
-`vajra claude`, `vajra opencode` and `vajra codex` start one agent directly. They grant only that agent's state; the other agents' directories are absent from the view with `ENOENT`, so one agent cannot read another's login.
+`vajra claude`, `vajra opencode`, `vajra codex` and `vajra antigravity` start one agent directly; Antigravity's binary is `agy`, so `vajra agy` is the same command and starts `agy`. They grant only that agent's state; the other agents' directories are absent from the view with `ENOENT`, so one agent cannot read another's login.
 
 `vajra run --agent <name> -- ...` and `vajra run -- <name> ...` do the same. See [cli.md](cli.md) for how a command is matched to a profile.
 
-The plain `vajra` shell is different. It is opened before the agent is chosen, and a process cannot be given more rights later, so the shell grants every agent profile at once. Inside that shell, one agent can read another agent's login. The shell prints that warning and points at the direct form. A command started with `vajra run` gets no agent state unless its own basename is one of the three agents; a shell command is a plain command there. Use `vajra run --agent all -- ...` when a directly started command really needs every agent's existing state: it grants them, prints the same warning, and creates nothing.
+The plain `vajra` shell is different. It is opened before the agent is chosen, and a process cannot be given more rights later, so the shell grants every agent profile at once. Inside that shell, one agent can read another agent's login. The shell prints that warning and points at the direct form. A command started with `vajra run` gets no agent state unless its own basename is one of the four agents (`agy` for Antigravity); a shell command is a plain command there. Use `vajra run --agent all -- ...` when a directly started command really needs every agent's existing state: it grants them, prints the same warning, and creates nothing.
 
 ## What each profile grants
 
@@ -21,8 +21,9 @@ The plain `vajra` shell is different. It is opened before the agent is chosen, a
 | `claude` | `~/.claude`, `~/.claude.json`, `~/.cache/claude-cli-nodejs` | its install directory, through `PATH` or the command's own directory | `CLAUDE_CONFIG_DIR` moves the config and removes `~/.claude` and `~/.claude.json` from the grant |
 | `opencode` | `~/.local/share/opencode`, `~/.local/state/opencode`, `~/.cache/opencode` | `~/.config/opencode` | `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME`, `XDG_CONFIG_HOME` |
 | `codex` | `~/.codex` | its install directory | `CODEX_HOME` |
+| `antigravity` | `~/.gemini/antigravity-cli`, `~/.gemini/config/projects` | `~/.gemini/config`, `~/.gemini/AGENTS.md`, `~/.gemini/GEMINI.md`, `~/.agents/skills` | `GEMINI_HOME` (absolute) moves the write grant to that directory and drops the two standalone ones; the read grant then names only `~/.gemini/AGENTS.md`, `~/.gemini/GEMINI.md`, `~/.gemini/config/skills.json`, `~/.gemini/config/mcp_config.json`, `~/.gemini/skills`, `~/.gemini/antigravity/global_skills` and `~/.agents/skills` |
 
-Each profile also declares its own environment variables in the same file (`env`): claude `ANTHROPIC_*` and `CLAUDE_*`, codex `OPENAI_*` and `CODEX_*`, opencode `OPENCODE_*` and `XDG_*`. In filtered env mode only the chosen agent's variables are kept (the plain shell and `--agent all` keep the union, `--agent none` keeps none); see [project-policy.md](project-policy.md).
+Each profile also declares its own environment variables in the same file (`env`): claude `ANTHROPIC_*` and `CLAUDE_*`, codex `OPENAI_*` and `CODEX_*`, opencode `OPENCODE_*` and `XDG_*`, antigravity `ANTIGRAVITY_*`, `AGY_*`, `GEMINI_*` (which covers `GEMINI_HOME`), `GOOGLE_*`, and the variables T3 Code's Antigravity driver sets per session (`BROWSER`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `PYTHONUNBUFFERED`, `ELECTRON_RUN_AS_NODE`, `SSH_CONNECTION`, `T3CODE_THREAD_ID`, `T3_ACP_MCP_*`), so the balanced filtered default does not strip that launch. In filtered env mode only the chosen agent's variables are kept (the plain shell and `--agent all` keep the union, `--agent none` keeps none); see [project-policy.md](project-policy.md). `--agent agy` is accepted as an alias for `--agent antigravity`, because `agy` is the binary's name.
 
 Only paths that exist are granted; a missing directory is skipped. Set an override to an absolute path. A relative value is ignored for every override, so the default is used, and Vajra prints one line saying which variable it ignored and what it used instead (`vajra: ignoring relative CLAUDE_CONFIG_DIR; using ~/.claude`).
 
@@ -30,9 +31,17 @@ The OpenCode config directory is read-only, so the agent cannot edit its own set
 
 The profile notes in the source record one operational detail: Claude would put a lock file and a temporary file for `~/.claude.json` in the home directory, which stays closed, so it updates the file in place; run one Claude session at a time.
 
+### Antigravity: how its grants were verified, and the login gap
+
+The Antigravity grants were measured, not remembered: `agy` was run outside Vajra under `strace -f -e trace=%file` (`--version`, and a one-word `-p` prompt; only path names were looked at), and the distinct paths opened, created and renamed under the home directory were listed. The run's session-state writes were only inside `~/.gemini/antigravity-cli` (conversations, brain transcripts, cache tmp-file-plus-rename writes, logs, updater state — including renames at that directory's own root, which is why the directory itself is the grant), and it read `~/.gemini/config` (writing only `config/projects/*.json`, by tmp-file-plus-rename inside that subfolder). The one other write attempt was the self-updater staging a replacement binary beside the install directory, which the view keeps read-only and the profile note records. No run opened the files at the root of `~/.gemini` (`oauth_creds.json`, `google_accounts.json`, `trustedFolders.json` and the like), so `~/.gemini` is never granted; the two instruction files `AGENTS.md`/`GEMINI.md` there were stat'ed and read, so they are named read-only. One honest complication: the background updater replaced the installed binary during this research (1.0.10 became 1.5.28), so the traces cover both; the path sets agreed, and the grants above are the union.
+
+`GEMINI_HOME` is the override a launcher uses per instance (T3 Code sets it to a profile directory it creates, and passes the same directory as `agy acp --gemini-dir`; see the T3 Antigravity note). An absolute value moves the write grant there and removes the standalone directories, modelled on Claude's `CLAUDE_CONFIG_DIR`; a launcher-created profile already exists, so Vajra does not create it. With the override, the agent's ACP startup was verified confined: `initialize` answers, and `session/new` reaches the same `-32000 Authentication required` an unsigned profile gets outside, instead of the `-32603 … mkdir …: permission denied` an ungranted profile produced.
+
+The login itself is the gap. On this machine the standalone sign-in lives in the OS keyring, reached over the session bus, and the view deliberately contains no session bus socket (a test asserts the bus path does not exist in the view), so a confined `vajra agy -p …` stops at `Authentication required` where the same run outside Vajra — and outside with the bus made unreachable, identically — behaves differently. This is not granted around: handing the confined agent the session bus would hand it every service on it. The file-based sign-in is the supported confined route: `agy` checks `<state>/antigravity-oauth-token` inside its granted state directory when no keyring is available, which is the storage T3's ACP launch (`AGY_ACP_FORCE_FILE_STORAGE=1`, token files inside the `GEMINI_HOME` profile) uses. Sign in that way, outside or in a T3 session, and the confined agent reads its token from the granted directory. `agy --sandbox` inside Vajra starts and reaches the same sign-in stage with no sandbox-specific failure; its terminal restrictions were not verified past that stage, and Vajra does not enable it.
+
 ## First run on a fresh home
 
-A direct run creates the missing state directories only when it resolves exactly one agent: `vajra <agent>`, `--agent <name>`, or a command whose basename is one of the three. `--agent all`, `--agent none`, a shell command and any other command create nothing. The rules are:
+A direct run creates the missing state directories only when it resolves exactly one agent: `vajra <agent>`, `--agent <name>`, or a command whose basename is one of the four. `--agent all`, `--agent none`, a shell command and any other command create nothing. The rules are:
 
 - create only directories below the real `HOME`;
 - mode 0700;
@@ -54,6 +63,7 @@ The notice is handed over by a small launcher placed first on `PATH` inside the 
 | `claude` | `--append-system-prompt` |
 | `opencode` | its `instructions` config, through `OPENCODE_CONFIG_CONTENT` when the person has not set one |
 | `codex` | `-c developer_instructions=...` |
+| `antigravity` | none: no launcher is installed, so its argv is exactly what the caller passed. Its `--help` has no append-to-the-system-prompt flag, and it takes extra instructions from `AGENTS.md`/`GEMINI.md` files in the project and in `~/.gemini`; writing either per session would modify the project or your home state (verified by strace path names, see above), so no notice is delivered to it. That absence is deliberate and tested. |
 
 In restricted network mode the notice also states the exact allowed `host:443` list, that there is no other route, that a failed connection is policy, that tunnelling or another proxy or DNS setting is not allowed, and that a tool ignoring `HTTPS_PROXY` fails closed.
 
