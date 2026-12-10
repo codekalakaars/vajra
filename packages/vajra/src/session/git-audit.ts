@@ -112,7 +112,9 @@ function findGitDirs(project: string): string[] {
     try {
       const stat = lstatSync(path)
       if (stat.isSymbolicLink()) return
-      if (stat.isDirectory() && existsSync(join(path, 'HEAD')) && existsSync(join(path, 'objects'))) found.add(resolve(path))
+      // A linked worktree's admin directory has HEAD and a commondir file but no objects of its
+      // own: the common directory holds those. Both are git directories worth watching.
+      if (stat.isDirectory() && existsSync(join(path, 'HEAD')) && (existsSync(join(path, 'objects')) || existsSync(join(path, 'commondir')))) found.add(resolve(path))
     } catch { /* absent */ }
   }
   const root = join(project, '.git')
@@ -121,7 +123,15 @@ function findGitDirs(project: string): string[] {
     try {
       const data = readFileSync(root, 'utf8')
       const match = /^gitdir:\s*(.+)\s*$/m.exec(data)
-      if (match) inspect(resolve(project, match[1] as string))
+      if (match) {
+        const gitdir = resolve(project, match[1] as string)
+        inspect(gitdir)
+        // The common directory is where a linked worktree's config and hooks live.
+        try {
+          const common = resolve(gitdir, readFileSync(join(gitdir, 'commondir'), 'utf8').trim())
+          inspect(common)
+        } catch { /* not a linked worktree admin directory */ }
+      }
     } catch { /* ordinary repositories are directories */ }
   }
   const walkedModules = new Set<string>()
@@ -213,8 +223,11 @@ function hashPath(path: string, output: Record<string, string>): void {
 
 function declaredModulePath(project: string, module: string): boolean {
   // Existing module names are trusted only when a matching submodule is declared in .gitmodules.
+  // A linked worktree's modules live under its common dir, wherever that is, not under
+  // `<project>/.git/modules`, so the name after the `modules/` segment is what matters.
   const modulesRoot = join(project, '.git', 'modules')
-  const rel = module.startsWith(`${modulesRoot}/`) ? module.slice(modulesRoot.length + 1) : ''
+  const underProject = module.startsWith(`${modulesRoot}/`) ? module.slice(modulesRoot.length + 1) : ''
+  const rel = underProject || module.split('/modules/').at(-1)?.split('/').at(0) || ''
   if (!rel || rel.includes('/')) return false
   try { return readFileSync(join(project, '.gitmodules'), 'utf8').includes(`"${rel}"`) } catch { return false }
 }
