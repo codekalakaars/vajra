@@ -7,6 +7,7 @@ import {
   applySandbox,
   applySeccomp,
   closeFd,
+  markFdsCloexec,
   createSandboxConfig,
   installTraceFilter,
 } from '@codekalakaars/vajra-sandbox'
@@ -272,6 +273,10 @@ export async function runGuarded(options: GuardOptions): Promise<number> {
       // Ours either way: the confined command must never inherit this socket.
       closeFd(options.trace.socketFd)
     }
+    // The command gets stdin, stdout and stderr and nothing else the launcher happened to leave open: an open
+    // descriptor keeps its access whatever the layers above say, so it must not be inherited.
+    const unmarked = markFdsCloexec()
+    if (unmarked > 0) write(`vajra: warning: ${unmarked} inherited file descriptor${unmarked === 1 ? '' : 's'} could not be closed for the command`)
     options.onSandboxApplied?.()
 
     return await new Promise<number>(done => {

@@ -14,6 +14,7 @@ compile_error!("vajra-core targets Linux only; see packages/sandbox/src/platform
 
 mod env;
 mod envfile;
+mod fds;
 mod file;
 mod path;
 mod permissions;

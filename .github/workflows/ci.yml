@@ -120,7 +120,7 @@ jobs:
         working-directory: packages/vajra
         run: |
           node --test --test-reporter=spec "test/**/*.test.mjs" 2>&1 | tee "$RUNNER_TEMP/vajra-tests.log"
-          allowed='is not installed|VAJRA_E2E_NETWORK=1 is off'
+          allowed='is not installed|VAJRA_E2E_NETWORK=1 is off|user namespaces unavailable here'
           skips=$(grep -E '^ *﹣ ' "$RUNNER_TEMP/vajra-tests.log" || true)
           unexplained=$(printf '%s\n' "$skips" | grep -E '^ *﹣ ' | grep -Ev "# .*($allowed)" || true)
           if [ -n "$skips" ]; then echo "::notice::skipped tests (allowed reasons only):"; printf '%s\n' "$skips"; fi

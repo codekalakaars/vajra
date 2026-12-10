@@ -16,6 +16,14 @@ export function activityRoot(env: NodeJS.ProcessEnv = process.env): string {
   return join(base, 'vajra', 'activity')
 }
 
+// Two sessions started in the same millisecond must still sort in the order they were started, so the
+// start time of each session in this process is strictly greater than the one before.
+let lastStart = 0
+function nextStart(): number {
+  lastStart = Math.max(Date.now(), lastStart + 1)
+  return lastStart
+}
+
 /** Enough events for a long unattended session; past it the log says so once and stops growing. */
 export const MAX_EVENTS = 200_000
 
@@ -57,7 +65,7 @@ export class ActivityLog {
     const dir = join(root, id)
     mkdirSync(dir, { mode: 0o700 })
     chmodSync(dir, 0o700)
-    const full: SessionMeta = { version: 1, id, pid: process.pid, startedAt: Date.now(), ...meta }
+    const full: SessionMeta = { version: 1, id, pid: process.pid, startedAt: nextStart(), ...meta }
     writeAtomic(join(dir, 'meta.json'), JSON.stringify(full))
     const fd = openSync(join(dir, 'events.jsonl'), 'a', 0o600)
     return new ActivityLog(dir, full, fd)

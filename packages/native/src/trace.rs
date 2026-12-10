@@ -26,6 +26,8 @@
 //! as an inherited fd. The receiving loop runs on its own thread here and
 //! delivers JSON events to JavaScript through a bounded threadsafe function.
 
+// BPF_JGE_K and OFFSET_ARG1 serve code that exists on x86_64 only (the legacy `open` and the x32 check).
+#[cfg_attr(not(target_arch = "x86_64"), allow(unused_imports))]
 use crate::seccomp::{insn, SockFilter, AUDIT_ARCH, BPF_JEQ_K, BPF_JGE_K, BPF_JSET_K, BPF_LD_W_ABS, BPF_RET_K, OFFSET_ARCH, OFFSET_ARG1, OFFSET_ARG2, OFFSET_NR, SECCOMP_RET_ALLOW};
 use napi::threadsafe_function::{ErrorStrategy, ThreadsafeFunction, ThreadsafeFunctionCallMode};
 use napi::{Error, JsFunction};
@@ -112,14 +114,13 @@ fn plain_notified(trace_reads: bool) -> Vec<libc::c_long> {
         libc::SYS_renameat,
         libc::SYS_renameat2,
         libc::SYS_mkdirat,
-        libc::SYS_rmdir,
         libc::SYS_symlinkat,
         libc::SYS_linkat,
         libc::SYS_truncate,
     ];
     #[cfg(target_arch = "x86_64")]
     {
-        calls.extend_from_slice(&[libc::SYS_creat, libc::SYS_unlink, libc::SYS_rename, libc::SYS_mkdir, libc::SYS_symlink, libc::SYS_link]);
+        calls.extend_from_slice(&[libc::SYS_creat, libc::SYS_unlink, libc::SYS_rename, libc::SYS_mkdir, libc::SYS_rmdir, libc::SYS_symlink, libc::SYS_link]);
     }
     if trace_reads {
         calls.push(libc::SYS_openat);
@@ -127,6 +128,20 @@ fn plain_notified(trace_reads: bool) -> Vec<libc::c_long> {
         calls.push(libc::SYS_open);
     }
     calls
+}
+
+/// The plain `rmdir` call exists on x86_64 only; on the aarch64 generic table a directory is removed with
+/// `unlinkat(AT_REMOVEDIR)`, which the `unlinkat` branch above reports.
+fn is_rmdir_syscall(nr: libc::c_long) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        nr == libc::SYS_rmdir
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let _ = nr;
+        false
+    }
 }
 
 /// Jumps are patched once every label's position is known: a jump to a label
@@ -191,6 +206,7 @@ pub fn build_trace_filter(trace_reads: bool) -> Vec<SockFilter> {
         // is the low two bits; O_RDONLY there still notifies when O_CREAT,
         // O_TRUNC or O_APPEND is set, because those change the filesystem.
         let write_flags = (libc::O_CREAT | libc::O_TRUNC | libc::O_APPEND) as u32;
+        #[cfg_attr(not(target_arch = "x86_64"), allow(unused_mut))]
         let mut opens: Vec<(libc::c_long, u32, &str)> = vec![(libc::SYS_openat, OFFSET_ARG2, "openat")];
         #[cfg(target_arch = "x86_64")]
         opens.push((libc::SYS_open, OFFSET_ARG1, "open"));
@@ -764,7 +780,7 @@ fn describe_inner(notif: &SeccompNotif, mem: RawFd, trace_reads: bool) -> Option
             // schema; the destination is the file this call creates.
             single = Some((new, "create", Some(old)));
         }
-    } else if nr == libc::SYS_rmdir {
+    } else if is_rmdir_syscall(nr) {
         single = resolve_plain(args[0]).map(|path| (path, "rmdir", None));
     } else if nr == libc::SYS_truncate {
         single = resolve_plain(args[0]).map(|path| (path, "truncate", None));

@@ -443,6 +443,9 @@ for (const case_ of cases) {
     const presetHosts = new Set(NETWORK_PRESETS[case_.preset] ?? [])
     const unexpected = denials.filter(line => {
       const host = line.split(' ')[0]
+      // A request that was not a CONNECT (a plain-HTTP GET sent to the proxy) names no host: nothing was
+      // reached, and the proxy refuses it by design, so it says nothing about the preset's hosts.
+      if (host === 'request') return false
       return host !== 'example.com:443' && !presetHosts.has(host)
     })
     if (unexpected.length > 0) {

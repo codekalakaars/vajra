@@ -26,6 +26,8 @@ export declare function loadEnvFile(path: string): Array<EnvVar>
 export declare function renderSampleEnv(content: string): string
 /** Write the sample file if it does not exist yet. Returns true if it created one. */
 export declare function ensureSampleEnv(original: string, sample: string): boolean
+/** Mark every descriptor from 3 up close-on-exec. Returns how many could not be marked (0 is the goal). */
+export declare function markFdsCloexec(): number
 export declare function readFileAsync(path: string): Promise<string>
 export declare function writeFileAsync(path: string, content: string): Promise<void>
 export declare function copyFileAsync(source: string, destination: string, overwrite?: boolean | undefined | null): Promise<void>

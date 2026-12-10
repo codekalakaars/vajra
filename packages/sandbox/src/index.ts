@@ -25,6 +25,6 @@ export {
   type VirtualFileSystemView,
 } from './virtual-fs.js'
 export { sandboxCapabilities, applySandbox, applySeccomp, type SandboxCapabilities, type SandboxResult } from './native.js'
-export { traceSocketpair, closeFd, installTraceFilter, startTraceSupervisor, type TraceOptions, type TraceSupervisor } from './native.js'
+export { traceSocketpair, closeFd, markFdsCloexec, installTraceFilter, startTraceSupervisor, type TraceOptions, type TraceSupervisor } from './native.js'
 export { isMaskedName, scanProject, defaultPermissions, loadPermissions, permissionsFor, loadEnvFile, redact, runCommandAsyncTimeout, type EnvVar } from './native.js'
 export type { FilePermissions, PermissionsConfig, ProjectFileEntry } from './types.js'
