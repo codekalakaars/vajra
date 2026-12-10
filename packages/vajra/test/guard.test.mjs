@@ -252,27 +252,114 @@ test('vajra --help lists doctor and no guard or shell command', () => {
   assert.doesNotMatch(out, /^\s+(guard|shell)\b/m)
 })
 
-// The filter is tested through perl's raw syscall(), with the x86_64 call numbers. Each call is
-// one that behaves differently with and without the filter, so a pass means the filter was there.
+// The filter is tested through perl's raw syscall(), by call name, with the number for this
+// architecture. Each call is one that behaves differently with and without the filter, so a
+// pass means the filter was there. A wrong number in a table makes the "refused" assertions
+// below fail (the call it names is allowed, or does not exist), which is the point: on the
+// CI arm64 runner this test is the first time the arm64 table is executed.
+// Numbers verified against the kernel headers: x64 from
+// /usr/include/x86_64-linux-gnu/asm/unistd_64.h (ioctl line 20: 16, clone line 60: 56,
+// ptrace line 105: 101, mount line 169: 165, unshare line 276: 272, io_uring_setup
+// line 340: 425) and arm64 from /usr/include/asm-generic/unistd.h (ioctl line 95: 29,
+// mount line 122: 40, unshare line 266: 97, ptrace line 329: 117, clone line 566: 220,
+// io_uring_setup line 759: 425), and every other entry likewise from its __NR_ line in
+// those files, cross-checked against the libc crate's SYS_* constants for each target
+// (linux/gnu/b64/x86_64/not_x32.rs and linux/gnu/b64/aarch64/mod.rs), which is what
+// seccomp.rs builds the filter from. The Rust test
+// `syscall_numbers_match_the_kernel_headers_for_this_architecture` pins the numbers
+// exercised here on whichever architecture it runs.
+const SYS = {
+  x64: {
+    ptrace: 101, process_vm_readv: 310, process_vm_writev: 311,
+    kexec_load: 246, init_module: 175, finit_module: 313, delete_module: 176,
+    bpf: 321, perf_event_open: 298, userfaultfd: 323,
+    io_uring_setup: 425, open_by_handle_at: 304,
+    mount: 165, umount2: 166, pivot_root: 155, chroot: 161,
+    unshare: 272, setns: 308,
+    open_tree: 428, move_mount: 429, fsopen: 430, fsconfig: 431, fsmount: 432, fspick: 433, mount_setattr: 442,
+    keyctl: 250, add_key: 248, request_key: 249,
+    reboot: 169, swapon: 167, swapoff: 168, acct: 163,
+    settimeofday: 164, clock_settime: 227, clock_adjtime: 305, adjtimex: 159,
+    sethostname: 170, setdomainname: 171,
+    iopl: 172, ioperm: 173, modify_ldt: 154,
+    ioctl: 16, clone: 56, clone3: 435,
+  },
+  arm64: {
+    ptrace: 117, process_vm_readv: 270, process_vm_writev: 271,
+    kexec_load: 104, init_module: 105, finit_module: 273, delete_module: 106,
+    bpf: 280, perf_event_open: 241, userfaultfd: 282,
+    io_uring_setup: 425, open_by_handle_at: 265,
+    mount: 40, umount2: 39, pivot_root: 41, chroot: 51,
+    unshare: 97, setns: 268,
+    open_tree: 428, move_mount: 429, fsopen: 430, fsconfig: 431, fsmount: 432, fspick: 433, mount_setattr: 442,
+    keyctl: 219, add_key: 217, request_key: 218,
+    reboot: 142, swapon: 224, swapoff: 225, acct: 89,
+    settimeofday: 170, clock_settime: 112, clock_adjtime: 266, adjtimex: 171,
+    sethostname: 161, setdomainname: 162,
+    ioctl: 29, clone: 220, clone3: 435,
+  },
+}
+// x64 names with no arm64 entry, and why. The generic table has no iopl, ioperm or
+// modify_ldt (arm64 has no port-privilege levels or a local descriptor table), and no
+// fork, vfork or open either; those are not denied outright (clone and openat, which
+// both architectures have, are the calls that matter, and no denied name is affected).
+// The generic clock_settime64 (404) and clock_adjtime64 (405) are also absent here:
+// they are 32-bit-only entries (the header guards them with __SYSCALL_COMPAT or a
+// 32-bit long, they are not in the native arm64 table, and libc defines no SYS_* for
+// them on aarch64), and a 32-bit compat task on arm64 reports AUDIT_ARCH_ARM, so the
+// filter's architecture check stops it before any number is compared.
+const ABSENT_ON_ARM64 = {
+  iopl: 'x86 port-privilege call; the generic table has no iopl',
+  ioperm: 'x86 port-privilege call; the generic table has no ioperm',
+  modify_ldt: 'x86 local descriptor table call; arm64 has no LDT',
+}
+const syscalls = SYS[process.arch]
 const perl = spawnSync('sh', ['-c', 'command -v perl']).status === 0
-const rawCalls = enforced && perl && process.arch === 'x64' ? false : 'needs a confining machine, perl and x86_64'
+const rawCalls = !enforced
+  ? 'this machine cannot confine file access'
+  : !perl
+    ? 'perl is not installed, so raw syscalls cannot be made'
+    : !syscalls
+      ? `unsupported architecture ${process.arch}: the seccomp raw-syscall tables cover x64 and arm64 only`
+      : false
 const rawCall = (number, args) => `perl -e 'my $r = syscall(${number}, ${args}); print $r < 0 ? $!+0 : "ok"'`
+
+test('seccomp: syscall tables cover the same calls on x64 and arm64', () => {
+  // Runs everywhere, including where the filter cannot: it only compares the tables.
+  for (const name of Object.keys(SYS.x64)) {
+    assert.ok(
+      name in SYS.arm64 || name in ABSENT_ON_ARM64,
+      `${name} is in the x64 table but neither in the arm64 table nor documented as absent on arm64`,
+    )
+  }
+  for (const name of Object.keys(SYS.arm64)) {
+    assert.ok(name in SYS.x64, `${name} is in the arm64 table but not the x64 table: the filter denies the same named calls on both`)
+  }
+  for (const name of Object.keys(ABSENT_ON_ARM64)) {
+    assert.ok(!(name in SYS.arm64), `${name} is documented as absent on arm64 but has an arm64 number`)
+    assert.ok(name in SYS.x64, `${name} is documented as absent on arm64 but is not in the x64 table either`)
+  }
+  for (const [arch, table] of Object.entries(SYS)) {
+    const numbers = Object.values(table)
+    assert.equal(new Set(numbers).size, numbers.length, `two names share a number in the ${arch} table`)
+  }
+})
 
 test('seccomp: ptrace is refused, and io_uring and new namespaces with it', { skip: rawCalls }, (t) => {
   const { project } = world(t)
   const EPERM = '1'
   // ptrace of a pid that does not exist is ESRCH when allowed; the filter answers EPERM first.
-  assert.equal(sh(project, rawCall(101, '16, 999999999, 0, 0')).stdout, EPERM, 'ptrace')
-  assert.equal(sh(project, rawCall(425, '0, 0')).stdout, EPERM, 'io_uring_setup')
-  assert.equal(sh(project, rawCall(272, '0')).stdout, EPERM, 'unshare, which is a no-op when allowed')
-  assert.equal(sh(project, rawCall(165, '0, 0, 0, 0, 0')).stdout, EPERM, 'mount')
+  assert.equal(sh(project, rawCall(syscalls.ptrace, '16, 999999999, 0, 0')).stdout, EPERM, 'ptrace')
+  assert.equal(sh(project, rawCall(syscalls.io_uring_setup, '0, 0')).stdout, EPERM, 'io_uring_setup')
+  assert.equal(sh(project, rawCall(syscalls.unshare, '0')).stdout, EPERM, 'unshare, which is a no-op when allowed')
+  assert.equal(sh(project, rawCall(syscalls.mount, '0, 0, 0, 0, 0')).stdout, EPERM, 'mount')
 })
 
 test('seccomp: the same calls behave differently without the filter', { skip: rawCalls }, () => {
   // The control for the test above: plain perl, no guard.
   const plain = (number, args) => spawnSync('sh', ['-c', rawCall(number, args)], { encoding: 'utf-8' }).stdout
-  assert.equal(plain(101, '16, 999999999, 0, 0'), '3', 'ptrace of a missing pid is ESRCH')
-  assert.equal(plain(272, '0'), 'ok', 'unshare(0) succeeds')
+  assert.equal(plain(syscalls.ptrace, '16, 999999999, 0, 0'), '3', 'ptrace of a missing pid is ESRCH')
+  assert.equal(plain(syscalls.unshare, '0'), 'ok', 'unshare(0) succeeds')
 })
 
 test('seccomp: ordinary work still runs under the filter', { skip: enforced ? false : 'cannot confine' }, (t) => {
@@ -287,8 +374,9 @@ test('seccomp: ordinary work still runs under the filter', { skip: enforced ? fa
 test('seccomp: a command cannot type into the terminal it shares with the person', { skip: rawCalls }, (t) => {
   const { project } = world(t)
   // TIOCSTI on stdin, which is a pipe here: ENOTTY (25) when allowed, EPERM (1) from the filter.
-  assert.equal(sh(project, rawCall(16, '0, 0x5412, 0')).stdout, '1')
-  const plain = spawnSync('sh', ['-c', rawCall(16, '0, 0x5412, 0')], { encoding: 'utf-8' })
+  // 0x5412 is TIOCSTI in asm-generic/ioctls.h on both architectures.
+  assert.equal(sh(project, rawCall(syscalls.ioctl, '0, 0x5412, 0')).stdout, '1')
+  const plain = spawnSync('sh', ['-c', rawCall(syscalls.ioctl, '0, 0x5412, 0')], { encoding: 'utf-8' })
   assert.equal(plain.stdout, '25', 'control: without the filter the call reaches the terminal check')
 })
 
