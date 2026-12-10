@@ -136,13 +136,15 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
   // prepareLaunch resolves it — project file, preset, and the user config's
   // floor included — so the egress session and the panel's applied list
   // always name the session that actually runs.
-  const policy = loadLaunchPolicy(projectRoot, {
+  const resolution = loadLaunchPolicy(projectRoot, {
     ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
     ...(options.preset !== undefined ? { preset: options.preset } : {}),
     ...(request.kind === 'command' ? { command: request.command, ...(request.agent !== undefined ? { agent: request.agent } : {}) } : {}),
-  }).policy
-  // The control page's first edit must start from the network this session really has.
-  setPanelBaseNetwork(policy.network)
+  })
+  const policy = resolution.policy
+  // The control page's first edit must start from the network this session really has, except for a one-run `--network`:
+  // that is not a setting, and writing it into `.vajra.json` would keep the network open (or closed) after the run.
+  setPanelBaseNetwork(resolution.standingNetwork)
   // Host loopback ports the shell may reach: the ones named, plus (asked for by a wrapper) the ports the
   // programs that started Vajra listen on, found now because a caller such as T3 picks its port at start.
   const loopbackPorts = [...new Set([...(options.loopbackPorts ?? []), ...(options.parentLoopback ? parentLoopbackPorts() : [])])]

@@ -174,6 +174,12 @@ export interface LaunchPolicyResolution {
   userPresetIgnored: boolean
   /** Policy object to hand the inner guard: the in-memory preset, or the user-merged policy when one applied. */
   innerOverride: unknown
+  /**
+   * The network the same project would get with no `--network` on the command line: what a file written by the control
+   * page must start from. `--network open` is for one run, so a first edit on the page must not write it into `.vajra.json`
+   * and keep it open after that run.
+   */
+  standingNetwork: ProjectPolicy['network']
   /** One line per floored key a project file tried to loosen. */
   floorLines: string[]
   /** The status-line name (`claude`, `default`, …) when a user file contributed, else null. */
@@ -257,7 +263,10 @@ export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balan
   else if (hasPolicyFile && !basePolicy.networkExplicit && userNetwork === undefined) networkOverride = defaultNet as unknown as Record<string, unknown>
   else if (options.networkMode === 'restricted' && basePolicy.network.mode === 'open') networkOverride = (userNetwork?.mode === 'restricted' ? userNetwork : defaultNet) as unknown as Record<string, unknown>
   if (user !== null || networkOverride !== undefined) {
-    const networkFloor = user?.network !== undefined && basePolicy.networkExplicit
+    // `--network open` is the developer at the terminal and replaces the user's file too (docs/network-policy.md). The floor
+    // is for what a project file says, so it is not applied to the flag's own network; before this, with no project file the
+    // flag's open network counted as "the project's" and was floored back to the user's restricted one, silently.
+    const networkFloor = user?.network !== undefined && basePolicy.networkExplicit && cliNetwork === undefined
       ? floorNetwork(basePolicy.network, user.network)
       : { effective: basePolicy.network, ignored: false }
     const envFloor = user?.env !== undefined ? floorEnv(basePolicy.env, user.env) : { effective: basePolicy.env, ignored: false }
@@ -305,6 +314,11 @@ export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balan
     }
   }
 
+  // Resolved again without the one-run flag; the flag is the only input that differs, so this is a plain second pass.
+  const standingNetwork = options.networkMode === undefined
+    ? policy.network
+    : loadLaunchPolicy(projectRoot, { ...(options.preset !== undefined ? { preset: options.preset } : {}), ...(options.command !== undefined ? { command: options.command } : {}), ...(options.agent !== undefined ? { agent: options.agent } : {}) }).policy.network
+
   const configName = userConfig !== null && user !== null && (user.agentContributed || user.defaultContributed)
     ? (user.agentContributed && agentName !== null ? agentName : 'default')
     : null
@@ -318,6 +332,7 @@ export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balan
     effectivePreset,
     userPresetIgnored,
     innerOverride,
+    standingNetwork,
     floorLines,
     configName,
     user,
