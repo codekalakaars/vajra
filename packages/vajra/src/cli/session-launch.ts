@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { resolveAgents } from '../guard/agents.js'
 import { loadProjectPolicy } from '../guard/project-policy.js'
+import { ensureProjectCache, projectCacheDir } from '../session/caches.js'
 import { SHIM_DIR, writeNotice } from '../session/notice.js'
 import { bubblewrapArgs } from '../view/launch.js'
 import { planView, type ViewPlan } from '../view/plan.js'
@@ -33,20 +34,26 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   const policy = loadProjectPolicy(projectRoot)
   const view = planView(projectRoot, policy.config, policy.create)
 
-  const inner = [process.execPath, join(dirname(fileURLToPath(import.meta.url)), 'shell-inner.js'), projectRoot, JSON.stringify(view.hidden), JSON.stringify(resume ?? [])]
+  const home = process.env.HOME ?? homedir()
+  // The home directory is denied to the shell, so each project gets its own tool caches below it.
+  // This directory is made on the host, then mounted and granted on its own; never a shared parent.
+  const cacheDir = projectCacheDir(projectRoot, home)
+  ensureProjectCache(cacheDir)
+
+  const inner = [process.execPath, join(dirname(fileURLToPath(import.meta.url)), 'shell-inner.js'), projectRoot, JSON.stringify(view.hidden), JSON.stringify(resume ?? []), cacheDir]
   // A shell gets every agent's profile, so the directories each keeps its login and history in are writable too.
   // Only those that exist, as in the guard: a path that is not there cannot be mounted.
-  const home = process.env.HOME ?? homedir()
-  const binds = resolveAgents([], undefined, true)
+  const binds = [cacheDir, ...resolveAgents([], undefined, true)
     .flatMap(profile => profile.write({ home, env: process.env }))
     .filter(path => existsSync(path))
-    .map(path => realpathSync(path))
+    .map(path => realpathSync(path))]
 
   const messages = [`vajra: shell on ${projectRoot}\n`]
   if (!policy.fromFile) messages.push('vajra: no .vajra.json here, so the project is read-only. Add rules on the control page, or see docs/project-policy.md\n')
   if (view.hidden.length > 0) messages.push(`vajra: hidden: ${view.hidden.join(', ')}\n`)
   if (view.writable.length > 0) messages.push(`vajra: writable: ${view.writable.join(', ')}\n`)
   if (view.creatable.length > 0) messages.push(`vajra: new files allowed in: ${view.creatable.join(', ')}\n`)
+  messages.push(`vajra: tool caches for this project: ${cacheDir}\n`)
   if (resume) messages.push(`vajra: resuming ${resume[0]}\n`)
   messages.push('vajra: the network is not restricted. Type exit to leave.\n')
 

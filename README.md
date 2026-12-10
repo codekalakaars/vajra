@@ -96,6 +96,32 @@ Rules come from `.vajra.json`, and from the control page while `vajra` runs, whi
 
 The command cannot write or delete the policy file itself. Some policies cannot be enforced exactly, because the kernel only adds rights below a folder. `vajra` refuses to start for those and says why. The main ones: no `write` or `delete` at the root (use `"default": { "create": true }` to let the shell make new files in the root without changing the ones there, or `"create": true` on a folder; the control page has a Create column), no `delete` on a single file, and no `"hidden": true` (use `"read": false`, which also removes the name from the view). The full format, every refusal and the reasons are in [docs/project-policy.md](docs/project-policy.md). `vajra doctor` says whether this machine can enforce confinement at all; it does not check the policy file.
 
+### Package manager caches
+
+The shell cannot write under your home directory, so a package manager that keeps its cache there fails: npm says `Log files were not written due to an error writing to the directory: ~/.npm/_logs`, and pnpm, yarn, pip, uv, go and bun have the same problem. Each project gets its own cache instead, at:
+
+```
+<home>/.cache/vajra/projects/<project name>-<hash>/
+```
+
+`vajra` makes that directory (mode 0700) before the shell starts, mounts only that one project's directory read-write, and points each tool at it inside the shell:
+
+| Tool | Environment variable |
+|------|----------------------|
+| npm | `npm_config_cache` (npm's logs live under it) |
+| pnpm | `npm_config_store_dir` |
+| yarn | `YARN_CACHE_FOLDER` |
+| pip | `PIP_CACHE_DIR` |
+| uv | `UV_CACHE_DIR` |
+| go | `GOCACHE`, `GOMODCACHE` |
+| bun | `BUN_INSTALL_CACHE_DIR` |
+
+`HOME` and `XDG_CACHE_HOME` are left alone, so the agent's own state does not move. The rest of `~/.cache` and `~/.cache/vajra` stay denied; a shell on one project cannot read or write another project's cache.
+
+The first install in a project is cold, and later installs in the same project reuse the directory. To free the space, stop the shell and delete that one directory (`rm -rf ~/.cache/vajra/projects/<name>-<hash>`); `vajra` makes a fresh one next time. A cache is deliberately **not** shared between projects: caches hold packages and compiled objects keyed by name and version, so one project could plant a package that another project then trusts. A tool that ignores its variable fails closed; no other path is granted.
+
+**Cargo.** Cargo is not included. Its cache lives in `~/.cargo` and `~/.rustup`, and the rustup proxy refuses to start when `~/.rustup/settings.toml` cannot be read: inside the shell even `cargo --version` fails with `error: could not read settings file: '~/.rustup/settings.toml': Permission denied`. Granting the rustup directory would widen what every shell can read, so it was left as it is.
+
 ### Coding agents
 
 `vajra` opens your shell, confined, and you start `claude`, `opencode`, `codex` or `pi` from it. Each agent gets exactly the directories it keeps its login, settings and history in, and nothing beside them (never `~/.local`, `~/.config` or the home directory). The table below lists them.

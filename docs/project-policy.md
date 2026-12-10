@@ -56,6 +56,10 @@ Two more are checked for the same reason:
 - **New files.** A new file takes the rights of the folder it is created in, because the folder's grant covers it. A folder with `read: false` therefore also stops its new files being read. A file that exists when the command starts gets exactly the rule written for it.
 - **Symbolic links.** A rule must name a path that is not a symbolic link. Name the file it points to, inside the project.
 
+## Tool caches outside the project
+
+The policy file decides rights inside the project only. Package managers keep caches, and the home directory is denied, so `vajra` gives each project one directory at `<home>/.cache/vajra/projects/<project name>-<hash>/`. It is made on the host before the shell starts, mounted read-write on its own, and granted to the shell as a path outside the project. It is not a `.vajra.json` rule: a rule cannot point outside the project, and this directory does not need one. Only that project's directory is granted; the rest of `~/.cache`, including `~/.cache/vajra`, stays denied, so one project cannot read or write another's cache. The README lists the environment variables each tool is given.
+
 ## Reading the rights
 
 When `vajra` starts a shell it prints the parts of the policy that differ from the plain read-only default: the paths hidden with `read: false`, the paths it bound read-write, and the folders where new files are allowed. A path that is only read gets no line, and neither does one that is left read-only. If there is no `.vajra.json`, the shell says so and says the project is read-only.

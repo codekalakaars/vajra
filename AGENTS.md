@@ -12,6 +12,7 @@ Vajra is a CLI that confines a shell so an AI coding agent running inside it can
 | What exists in the shell (bubblewrap mounts built from `.vajra.json`) | `packages/vajra/src/view/` (`plan.ts`: the mounts; `launch.ts`: the bubblewrap command line) |
 | The control page (rights per path, saved to `.vajra.json`) and the restart that applies them | `packages/vajra/src/panel/` (`rights.ts`: the edits; `server.ts`: the loopback server; `page.ts`: the page) and `packages/vajra/src/session/resume.ts` (finding the running agent, its resume option) |
 | The notice to the agent inside the shell, and the launchers that deliver it | `packages/vajra/src/session/notice.ts` (add an agent's launcher only after checking, with the agent itself, how it takes instructions) |
+| The per-project package manager cache and its environment variables | `packages/vajra/src/session/caches.ts` |
 | File rules, the policy file, secret masking, change history, process freezing | `packages/sandbox/src/` |
 | Landlock, seccomp (`seccomp.rs`), running a command with a deadline, paths, env, redaction (Rust) | `packages/native/src/` |
 
