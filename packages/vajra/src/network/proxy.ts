@@ -76,6 +76,8 @@ export interface EgressProxyOptions {
   resolver?: Resolver
   connector?: Connector
   onDecision?: (decision: ProxyDecision) => void
+  /** Called if the listener closes without `close()` being called, so the shell can say the route is gone. */
+  onUnexpectedClose?: () => void
   limits?: Partial<ProxyLimits>
 }
 
@@ -294,8 +296,10 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
   const resolver = options.resolver ?? defaultResolver
   const connector = options.connector ?? defaultConnector
   const onDecision = options.onDecision ?? (() => {})
+  const onUnexpectedClose = options.onUnexpectedClose ?? (() => {})
   const stats: ProxyStats = { connections: 0, allowed: 0, denied: 0, failed: 0, active: 0 }
   const sockets = new Set<Socket>()
+  let closing = false
 
   const track = (socket: Socket): Socket => {
     sockets.add(socket)
@@ -561,6 +565,13 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
     // Runtime server errors are reported by the failed start or close; an
     // unhandled 'error' event on the listener would take the host process down.
   })
+  server.on('close', () => {
+    // The listener disappearing while a shell runs means the route is gone. The
+    // caller keeps the namespace; it must not fall back to an open network.
+    if (!closing) {
+      try { onUnexpectedClose() } catch { /* a report must not throw */ }
+    }
+  })
 
   try {
     const existing = lstatSync(options.socketPath)
@@ -594,6 +605,7 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
     socketPath: options.socketPath,
     stats,
     async close(): Promise<void> {
+      closing = true
       const closed = new Promise<void>(resolve => server.close(() => resolve()))
       for (const socket of sockets) socket.destroy()
       sockets.clear()

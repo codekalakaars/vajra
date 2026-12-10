@@ -1,0 +1,220 @@
+import { chmodSync, mkdtempSync, rmSync, statSync, unlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+  startEgressProxy,
+  type Connector,
+  type EgressProxy,
+  type EgressProxyOptions,
+  type ProxyDecision,
+  type Resolver,
+} from './proxy.js'
+
+/**
+ * The host half of restricted networking: a private runtime directory, the egress proxy
+ * on a Unix socket inside it, and the developer-facing reports for what the proxy denied.
+ *
+ * The directory must be private (0700, owned by this user). A restricted shell's policy is
+ * only meaningful if no other local user can connect to the proxy socket, so an
+ * environment-supplied XDG_RUNTIME_DIR is used only when it is already private; otherwise
+ * a fresh directory is made under the OS temporary directory.
+ */
+
+export interface NetworkDenial {
+  host: string
+  port: number
+  reason: string
+}
+
+export interface NetworkSession {
+  /** Host path of the proxy socket. The view mounts only its directory. */
+  readonly socketPath: string
+  /** The effective exact `host:port` entries the proxy applies. */
+  readonly allow: readonly string[]
+  /** A bounded, newest-last history of denied decisions. */
+  readonly denials: readonly NetworkDenial[]
+  close(): Promise<void>
+  /** Synchronous best-effort teardown for an `exit` handler. */
+  closeSync(): void
+}
+
+export interface NetworkSessionOptions {
+  allow: readonly string[]
+  resolver?: Resolver
+  connector?: Connector
+  /** Where developer-facing denial and proxy-loss lines are written. */
+  write?: (line: string) => void
+  /**
+   * Use this directory instead of choosing one. It must already be private and owned
+   * by this user; this exists so a refusal test can prove a shared directory is not reused.
+   */
+  runtimeBase?: string
+  /**
+   * Inject a different proxy starter. This exists for refusal tests: a proxy that
+   * cannot start must stop restricted mode before any shell exists.
+   */
+  startProxy?: (options: EgressProxyOptions) => Promise<EgressProxy>
+}
+
+/** How many denials are kept for tests and a later status view; the terminal sees one line per target. */
+const MAX_DENIALS = 50
+
+function uid(): number | undefined {
+  return process.getuid?.()
+}
+
+/** A directory that only this user can enter. */
+export function isPrivateDirectory(path: string): boolean {
+  try {
+    const info = statSync(path)
+    return info.isDirectory() && (info.mode & 0o077) === 0 && (uid() === undefined || info.uid === uid())
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Make a fresh 0700 directory for this session's socket. `base` exists only so a test can
+ * prove that a directory which is not private is refused instead of silently reused.
+ */
+export function prepareRuntimeDirectory(base?: string): string {
+  let parent: string
+  if (base !== undefined) {
+    if (!isPrivateDirectory(base)) {
+      throw new Error(`refusing restricted networking: ${base} is not a private directory owned by this user`)
+    }
+    parent = base
+  } else {
+    const xdg = process.env.XDG_RUNTIME_DIR
+    // The temp directory is shared, but mkdtemp below makes a 0700 child there. Using
+    // XDG_RUNTIME_DIR keeps the socket out of the shared /tmp when the session has one.
+    parent = xdg !== undefined && isPrivateDirectory(xdg) ? xdg : tmpdir()
+  }
+
+  let directory: string
+  try {
+    directory = mkdtempSync(join(parent, 'vajra-net-'))
+    chmodSync(directory, 0o700)
+  } catch (error) {
+    throw new Error(`refusing restricted networking: cannot make a private runtime directory under ${parent}: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  if (!isPrivateDirectory(directory)) {
+    rmSync(directory, { recursive: true, force: true })
+    throw new Error(`refusing restricted networking: the runtime directory ${directory} is not private and owned by this user`)
+  }
+  return directory
+}
+
+/** A readable one-phrase reason for the terminal, so the developer can act on it. */
+function shortReason(decision: ProxyDecision): string {
+  const reason = decision.reason
+  if (/add it to the network allowlist/.test(reason)) return 'not in the allowlist'
+  if (/only TCP 443/.test(reason)) return 'only port 443 is permitted'
+  if (/resolved to a loopback, private, link-local or special-use address/.test(reason)) return 'resolved to a blocked address'
+  if (/IP-literal CONNECT targets/.test(reason)) return 'IP-literal targets are denied'
+  if (/Could not resolve/.test(reason)) return 'could not resolve'
+  if (/Could not connect/.test(reason)) return 'could not connect'
+  if (/connection limit/.test(reason)) return 'the proxy is at its connection limit'
+  return reason.replace(/\.$/, '')
+}
+
+export async function startNetworkSession(options: NetworkSessionOptions): Promise<NetworkSession> {
+  const directory = prepareRuntimeDirectory(options.runtimeBase)
+  const socketPath = join(directory, 'egress.sock')
+  const write = options.write ?? (() => {})
+  const denials: NetworkDenial[] = []
+  const reported = new Set<string>()
+  let closed = false
+  let proxyLost = false
+
+  const reportDenial = (decision: ProxyDecision): void => {
+    if (decision.allowed) return
+    denials.push({ host: decision.host, port: decision.port, reason: decision.reason })
+    if (denials.length > MAX_DENIALS) denials.shift()
+    // One line per target, however often the agent retries it. The in-memory log
+    // keeps the detail for a test or a future status view.
+    const key = decision.host === '' ? `request:${decision.reason}` : `${decision.host}:${decision.port}`
+    if (reported.has(key)) return
+    reported.add(key)
+    const target = decision.host === '' ? 'request' : `${decision.host}:${decision.port}`
+    write(`vajra: network denied ${target} (${shortReason(decision)})\n`)
+  }
+
+  const startProxy = options.startProxy ?? startEgressProxy
+  let proxy: EgressProxy
+  try {
+    proxy = await startProxy({
+      socketPath,
+      allow: options.allow,
+      ...(options.resolver ? { resolver: options.resolver } : {}),
+      ...(options.connector ? { connector: options.connector } : {}),
+      onDecision: reportDenial,
+      onUnexpectedClose: () => {
+        // The shell keeps its private namespace with no route out. Opening anything
+        // would turn a broken proxy into an unrestricted session, so this only reports.
+        if (proxyLost || closed) return
+        proxyLost = true
+        write('vajra: network: the egress proxy stopped; the shell stays isolated with no network route\n')
+      },
+    })
+  } catch (error) {
+    rmSync(directory, { recursive: true, force: true })
+    throw new Error(`refusing restricted networking: the egress proxy could not start: ${error instanceof Error ? error.message : String(error)}`)
+  }
+
+  const closeSync = (): void => {
+    if (closed) return
+    closed = true
+    try { unlinkSync(socketPath) } catch { /* already gone */ }
+    rmSync(directory, { recursive: true, force: true })
+  }
+
+  return {
+    socketPath,
+    allow: [...options.allow],
+    denials,
+    async close(): Promise<void> {
+      if (closed) return
+      closed = true
+      try { await proxy.close() } catch { /* teardown is best effort */ }
+      rmSync(directory, { recursive: true, force: true })
+    },
+    closeSync,
+  }
+}
+
+/**
+ * Owns the session across shell restarts. A restart closes the old proxy and socket
+ * before a new proxy, from the newly validated policy, is started. There is never a
+ * moment in which a running shell can use the previous allowlist.
+ */
+export class NetworkSessionManager {
+  private session: NetworkSession | null = null
+
+  get current(): NetworkSession | null {
+    return this.session
+  }
+
+  async start(options: NetworkSessionOptions): Promise<NetworkSession> {
+    if (this.session !== null) await this.close()
+    this.session = await startNetworkSession(options)
+    return this.session
+  }
+
+  async restart(options: NetworkSessionOptions): Promise<NetworkSession> {
+    await this.close()
+    return this.start(options)
+  }
+
+  async close(): Promise<void> {
+    const session = this.session
+    this.session = null
+    if (session !== null) await session.close()
+  }
+
+  closeSync(): void {
+    const session = this.session
+    this.session = null
+    session?.closeSync()
+  }
+}
