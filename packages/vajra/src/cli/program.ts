@@ -72,6 +72,7 @@ interface CliSessionOptions {
   network?: 'open' | 'restricted'
   allowLoopback?: number[]
   allowParentLoopback?: boolean
+  stopWithParent?: boolean
   publish?: number[]
   maxProcesses?: number
   maxDisk?: number
@@ -99,6 +100,7 @@ function addSessionOptions<T extends Command>(command: T): T {
       try { return [...previous, parsePort(value, '--allow-loopback')] } catch (error) { throw new InvalidArgumentError(error instanceof Error ? error.message : String(error)) }
     }))
     .option('--allow-parent-loopback', 'Restricted network: also let the shell reach the 127.0.0.1 ports the program that started Vajra listens on (for example T3 Code\'s MCP endpoint)')
+    .option('--stop-with-parent', 'End the session when the program that started Vajra exits, however it exits (implied by --allow-parent-loopback; for a host that owns the session\'s lifetime)')
     .addOption(new Option('--publish <port>', 'Restricted network: let the host reach a server the shell runs on this 127.0.0.1 port, at the same port (repeatable)').argParser((value: string, previous: number[] = []) => {
       try { return [...previous, parsePort(value, '--publish')] } catch (error) { throw new InvalidArgumentError(error instanceof Error ? error.message : String(error)) }
     }))
@@ -129,6 +131,7 @@ function sessionOptions(options: CliSessionOptions) {
     ...(options.network !== undefined ? { networkMode: options.network } : {}),
     ...(options.allowLoopback !== undefined && options.allowLoopback.length > 0 ? { loopbackPorts: options.allowLoopback } : {}),
     ...(options.allowParentLoopback ? { parentLoopback: true } : {}),
+    ...(options.stopWithParent ? { stopWithParent: true } : {}),
     ...(options.publish !== undefined && options.publish.length > 0 ? { publishPorts: options.publish } : {}),
     ...(options.maxProcesses !== undefined || options.maxDisk !== undefined ? { limits: { ...(options.maxProcesses !== undefined ? { maxProcesses: options.maxProcesses } : {}), ...(options.maxDisk !== undefined ? { maxDiskBytes: options.maxDisk } : {}) } } : {}),
     ...(options.trace ? { trace: true } : {}),

@@ -1,5 +1,6 @@
 import { chmodSync, mkdtempSync, rmSync, statSync, unlinkSync } from 'node:fs'
 import { removeTree } from '../session/remove-tree.js'
+import { removeIfKilled } from '../session/reaper.js'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -150,6 +151,9 @@ function shortReason(decision: ProxyDecision): string {
 export async function startNetworkSession(options: NetworkSessionOptions): Promise<NetworkSession> {
   const directory = prepareRuntimeDirectory(options.runtimeBase)
   const socketPath = join(directory, 'egress.sock')
+  // If Vajra is killed before it can close the session, the socket directory would stay in the runtime directory for
+  // good: a helper removes it once this process is gone.
+  const forgetKilled = removeIfKilled([directory])
   const write = options.write ?? (() => {})
   const denials: NetworkDenial[] = []
   const reported = new Set<string>()
@@ -206,6 +210,7 @@ export async function startNetworkSession(options: NetworkSessionOptions): Promi
     })
   } catch (error) {
     rmSync(directory, { recursive: true, force: true })
+    forgetKilled()
     throw new Error(`refusing restricted networking: the egress proxy could not start: ${error instanceof Error ? error.message : String(error)}`)
   }
 
@@ -216,6 +221,7 @@ export async function startNetworkSession(options: NetworkSessionOptions): Promi
     // The inbound directory is writable by the confined program, which can chmod it to 0 (Landlock does not
     // mediate chmod); removeTree gives the modes back so a hostile mode cannot crash the teardown.
     if (!removeTree(directory)) write(`vajra: warning: could not remove the proxy runtime directory ${directory}\n`)
+    forgetKilled()
   }
 
   return {
@@ -229,6 +235,7 @@ export async function startNetworkSession(options: NetworkSessionOptions): Promi
       closed = true
       try { await proxy.close() } catch { /* teardown is best effort */ }
       if (!removeTree(directory)) write(`vajra: warning: could not remove the proxy runtime directory ${directory}\n`)
+      forgetKilled()
     },
     closeSync,
   }

@@ -460,7 +460,8 @@ export class OpencodeBroker {
       // The broker reaches a child over host loopback, and a restricted child has a private loopback: so the
       // child publishes its serve port to the host (`--publish`) and keeps the restricted network, reaching only
       // OpenCode's own hosts and the project's registries like any other OpenCode session.
-      this.vajraEntry, 'run', '--headless', '--no-notice', '--publish', String(port),
+      // `--stop-with-parent`: a child must not outlive the broker, even when the broker is killed and cannot stop it.
+      this.vajraEntry, 'run', '--headless', '--no-notice', '--stop-with-parent', '--publish', String(port),
       ...this.allowLoopbackPorts.flatMap(allowed => ['--allow-loopback', String(allowed)]),
       '--agent', 'opencode',
       '--project', directory, '--', 'opencode', 'serve', '--hostname', '127.0.0.1', '--port', String(port),
