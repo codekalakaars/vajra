@@ -151,7 +151,7 @@ echo "fake-claude ran confined"
 FAKE
 chmod +x "$work/fake-bin/claude"
 
-wrapper_path="$prefix/node_modules/.bin:/usr/bin:/bin"
+wrapper_path="$prefix/node_modules/.bin:$node_only:/usr/bin:/bin"
 fake_path="$work/fake-bin:$wrapper_path"
 echo "verify-install: vajra wrappers install (from local install)..."
 env -i PATH="$fake_path" HOME="$HOME" npm_config_cache="$npm_cache" \
