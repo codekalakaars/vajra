@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -210,6 +210,9 @@ test('a real session records creations under a root create right, through the sc
     try { return readFileSync(join(dir, 'baseline.json'), 'utf-8').includes('"scope"') } catch { return false }
   })
   assert.ok(sessionDir !== undefined, 'the stored baseline carries its scope')
+  const cacheDir = join(state, 'vajra', 'compile-cache')
+  assert.ok(existsSync(cacheDir), 'starting a real session created the compile cache directory')
+  assert.equal(lstatSync(cacheDir).mode & 0o077, 0, 'the compile cache directory is 0700')
 })
 
 test('a restart that widens write rights stamps the newly writable parts at the restart and keeps earlier changes', t => {

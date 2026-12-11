@@ -7,9 +7,9 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
  * the command tree loads (`cli/index.ts` imports this module second, after
  * the platform guard). Reusing compiled JavaScript saved a paired median
  * of about 18 ms on the session module graph and about 29 ms on the whole
- * command tree in the measurements recorded in docs/performance.md; a
- * first run in a fresh state directory pays roughly that much to write
- * the cache instead.
+ * command tree in the warm measurements recorded in docs/performance.md;
+ * populating the cache on the first sessions costs roughly that much
+ * once, spread over those starts.
  *
  * The cache is only ever enabled in a directory Vajra can establish as
  * its own: `$XDG_STATE_HOME/vajra/compile-cache` when the variable is
@@ -18,12 +18,23 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
  * pure-print command without HOME writes nothing. Every existing
  * component from that root down must be a real directory owned by this
  * user (a link or another owner's directory is refused, never followed),
- * the directory is made and kept 0700, and the state directory must not
- * lie inside the project (the current directory, or `--project` when
- * given), where the confined shell could reach it. Any failure —
- * including a Node without `enableCompileCache`, or one where the caller
- * already enabled a cache themselves — is a quiet `false`: the cache is
- * an optimization, never a reason to refuse or warn.
+ * the directory is kept 0700, and the state directory must not lie inside
+ * the project (the current directory, or `--project` when given), where
+ * the confined shell could reach it. Any failure — including a Node
+ * without `enableCompileCache`, or one where the caller already enabled
+ * a cache themselves — is a quiet `false`: the cache is an optimization,
+ * never a reason to refuse or warn.
+ *
+ * Creating the directory is deliberately not done at startup: a command
+ * that refuses (a usage error, an unenforceable kernel, a symlinked
+ * state parent) creates nothing, and a cache directory created before
+ * those checks would break that. Startup therefore only *uses* a cache
+ * directory that already exists and validates; `activity/session.ts`
+ * creates it (with `createDir`) once a session's startup checks have
+ * passed and its own state directory is being made anyway. The first
+ * session thus populates the cache for the modules it loads after that
+ * point, the second for the session graph itself, and every run after
+ * that reuses it from the first import.
  *
  * `VAJRA_NO_COMPILE_CACHE=1` turns it off. The inner guard process does
  * not import this module: the state directory is deliberately outside
@@ -31,18 +42,36 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
  * every session.
  */
 
-/** The directory the compile cache would live in, created and validated, or `null` when it must not be used. */
-export function compileCacheDir(env: NodeJS.ProcessEnv = process.env): string | null {
+/**
+ * The directory the compile cache would live in, validated, or `null` when
+ * it must not be used. With `create` false (the startup default) an absent
+ * directory is `null` and nothing is created; with `create` true the
+ * directory is made 0700 first, for the one caller that runs after a
+ * session's startup checks have passed and may create state anyway.
+ */
+export function compileCacheDir(env: NodeJS.ProcessEnv = process.env, create = false): string | null {
   if (env.VAJRA_NO_COMPILE_CACHE === '1') return null
   const xdg = env.XDG_STATE_HOME
-  const root = xdg !== undefined && isAbsolute(xdg) ? xdg : env.HOME !== undefined && isAbsolute(env.HOME) ? join(env.HOME, '.local', 'state') : null
-  if (root === null) return null
-  const dir = join(root, 'vajra', 'compile-cache')
+  const base = xdg !== undefined && isAbsolute(xdg) ? xdg : env.HOME !== undefined && isAbsolute(env.HOME) ? env.HOME : null
+  if (base === null) return null
+  const dir = xdg !== undefined && isAbsolute(xdg) ? join(base, 'vajra', 'compile-cache') : join(base, '.local', 'state', 'vajra', 'compile-cache')
   if (stateInsideProjectDir(dir)) return null
   try {
-    if (!existingComponentsAreSafe(root, dir)) return null
-    mkdirSync(dir, { recursive: true, mode: 0o700 })
-    const info = lstatSync(dir)
+    // Components are judged from HOME down whenever the directory is under
+    // HOME (the usual XDG-under-home case included), so a symlinked `.local`
+    // on the way is refused exactly as the session's own state machinery
+    // refuses it, and nothing is created through it. An XDG root outside
+    // HOME is judged from its own root down, as the control directory is.
+    const home = env.HOME !== undefined && isAbsolute(env.HOME) ? env.HOME : null
+    const checkBase = home !== null && (dir === home || dir.startsWith(`${home}${sep}`)) ? home : base
+    if (!existingComponentsAreSafe(checkBase, dir)) return null
+    let info
+    try { info = lstatSync(dir) } catch { info = null }
+    if (info === null) {
+      if (!create) return null
+      mkdirSync(dir, { recursive: true, mode: 0o700 })
+      info = lstatSync(dir)
+    }
     if (!info.isDirectory() || info.isSymbolicLink()) return null
     if (typeof process.getuid === 'function' && info.uid !== process.getuid()) return null
     if ((info.mode & 0o077) !== 0) {
@@ -57,11 +86,11 @@ export function compileCacheDir(env: NodeJS.ProcessEnv = process.env): string | 
 }
 
 /** Enable Node's compile cache in the validated directory. True when it was enabled. Never throws. */
-export function enableVajraCompileCache(env: NodeJS.ProcessEnv = process.env): boolean {
+export function enableVajraCompileCache(env: NodeJS.ProcessEnv = process.env, options: { createDir?: boolean } = {}): boolean {
   try {
     if (typeof enableCompileCache !== 'function') return false
     if (typeof getCompileCacheDir === 'function' && getCompileCacheDir() !== undefined) return false
-    const dir = compileCacheDir(env)
+    const dir = compileCacheDir(env, options.createDir === true)
     if (dir === null) return false
     enableCompileCache(dir)
     return true

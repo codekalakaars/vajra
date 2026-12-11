@@ -84,11 +84,14 @@ named with it fail without it) and trades away no safety check.
   `~/.local/state/vajra/compile-cache`), a 0700 directory owned by the
   user and never inside the project; when any of that cannot be
   established the cache is simply not used, and `VAJRA_NO_COMPILE_CACHE=1`
-  turns it off. The inner guard process does not use it: the state
-  directory is deliberately outside its view, and a per-session cache
-  inside the view would be cold on every run. A first run in a fresh
-  state directory pays to write the cache and is slower by roughly the
-  saving; the gain is on every run after that.
+  turns it off. Startup only ever *uses* an existing validated directory:
+  creating it is left to the first session that gets as far as making its
+  activity record, so a command that refuses — a usage error, an
+  unenforceable kernel, a symlinked state parent — still creates nothing.
+  The first sessions therefore populate the cache over a run or two and
+  later runs reuse it from the first import. The inner guard process
+  does not use it: the state directory is deliberately outside its view,
+  and a per-session cache inside the view would be cold on every run.
 
 ## After
 

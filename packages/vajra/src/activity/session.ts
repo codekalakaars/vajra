@@ -1,6 +1,7 @@
 import { policyHash } from '../session/drift.js'
 import { join } from 'node:path'
 import { ActivityLog } from './log.js'
+import { enableVajraCompileCache } from '../compile-cache.js'
 import { activityWalkLimits, changesBetween, loadBaseline, saveBaseline, scopeCoversPath, snapshotForBaseline, snapshotTree, type SnapshotLimits, type SnapshotResult, type SnapshotScope } from './changes.js'
 import type { ActivityEvent, NetEvent, SessionMeta } from './events.js'
 import { summarize, type Summary } from './summary.js'
@@ -82,6 +83,13 @@ export function getOrStartActivityLog(init: SessionInit, write: (line: string) =
   if (finished) return null
   try {
     current = ActivityLog.start(init)
+    // The one place the compile-cache directory is created: a session that
+    // reached recording has passed every startup refusal that must create
+    // nothing, and its state directory is being made anyway. Enabling the
+    // cache here caches what this process loads next (the control page)
+    // and leaves a validated directory the next process enables at startup
+    // (see compile-cache.ts).
+    enableVajraCompileCache(process.env, { createDir: true })
   } catch (error) {
     write(`vajra: activity recording is off: ${error instanceof Error ? error.message : String(error)}\n`)
     return null
