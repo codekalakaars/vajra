@@ -22,14 +22,14 @@ The denial log is therefore a precise list of the hosts the agent asked for. A d
 
 ## Summary
 
-| Agent | Version | Hosts observed (in order) | Model API host | Smallest allowlist that reached the model API |
+| Agent | Version | Hosts observed (in order) | Model API host | Allowlist measured to reach the model API (or preset, where not reached) |
 |-------|---------|---------------------------|----------------|-----------------------------------------------|
-| Claude Code | 2.1.341 | `api.anthropic.com` | `api.anthropic.com:443` | `api.anthropic.com:443` (`anthropic` preset) |
-| Codex CLI | 0.175.0 | `github.com`, `api.openai.com`, `api.github.com`, `chatgpt.com` | `api.openai.com:443` | `api.openai.com:443` (`openai` preset) |
+| Claude Code | 2.1.341 | `api.anthropic.com` | `api.anthropic.com:443` | `api.anthropic.com:443` (`anthropic` preset, which also carries the documented `platform.claude.com:443` token endpoint) |
+| Codex CLI | 0.175.0 | `github.com`, `api.openai.com`, `api.github.com`, `chatgpt.com` | `api.openai.com:443` for an API-key login; `chatgpt.com:443` for a ChatGPT login (signed-in measurement below) | `api.openai.com:443` (`openai` preset) for an API-key login; the `chatgpt` preset for a ChatGPT login |
 | OpenCode | 2.5.1 | `models.opencode.ai`, `opencode.ai` | `opencode.ai:443` | `models.opencode.ai:443`, `opencode.ai:443` (`opencode-go` preset) |
 | Antigravity (`agy`) | 1.5.28 | `play.googleapis.com` | not reached (see below) | `play.googleapis.com:443` (measured startup host) and `oauth2.googleapis.com:443` (documented token endpoint for the pasted-code sign-in); the `antigravity` preset |
 
-All three agents in that first pass (Claude, Codex, OpenCode) honoured `HTTPS_PROXY`; none ignored the proxy variables. Antigravity's measured startup host below was likewise reached only through the proxy and denied by it. None of the hosts below is a *wrong* preset entry: each preset names the host(s) the agent actually contacted. The `opencode-go` preset now includes both hosts measured for OpenCode — the model-API host `opencode.ai` and the catalog host `models.opencode.ai` — so the earlier omission is resolved; that omission did not stop the model request, but it printed a denial line at startup (see OpenCode).
+All three agents in that first pass (Claude, Codex, OpenCode) honoured `HTTPS_PROXY`; none ignored the proxy variables. Antigravity's measured startup host below was likewise reached only through the proxy and denied by it. None of the hosts below is a *wrong* preset entry, but not every preset entry was contacted in a measured run: each preset names the host(s) the agent actually contacted, plus — where the per-agent text and `guard/network-policy.ts` label it `documented` — a token endpoint named in the installed binary that a short credential-free run could not reach (`platform.claude.com` for Claude, `auth.openai.com` for Codex, `oauth2.googleapis.com` for Antigravity). Those three are documented, not measured; do not read them as observed denials. The `opencode-go` preset now includes both hosts measured for OpenCode — the model-API host `opencode.ai` and the catalog host `models.opencode.ai` — so the earlier omission is resolved; that omission did not stop the model request, but it printed a denial line at startup (see OpenCode).
 
 In the per-agent tables the **host** and the fact that it was contacted are observed; the **classification** is inferred from the strings of the installed binary, and the next paragraphs repeat that split.
 

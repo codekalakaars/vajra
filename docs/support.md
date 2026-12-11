@@ -6,11 +6,11 @@ Vajra confines files with Landlock, and Landlock gained the controls Vajra relie
 
 | Requirement | Needed | Checked by Vajra |
 |-------------|--------|------------------|
-| Linux kernel | 6.2 or later, with `landlock` in the active security modules (`cat /sys/kernel/security/lsm`) | Yes, at every start. Below Landlock ABI 3 Vajra refuses (see below) |
-| bubblewrap | Any version that can build the view here; only 0.9.0 has been tested | Yes, `vajra doctor` builds a test view and a test network namespace |
-| User namespaces | Allowed for `bwrap`. Ubuntu 24.04 and later need an AppArmor profile for it | Yes, `vajra doctor --fix` offers the profile |
-| Node | 22 or later to run; the suite has been run on Node 24 only | No |
-| CPU | x86-64 is tested on the development machine. The seccomp filter has per-architecture syscall tables and tests for x86-64 and arm64, and the native code is compile-checked for `aarch64-unknown-linux-gnu`; the whole suite, seccomp tests included, passes on a real arm64 runner (see below) | No |
+| Linux kernel | 6.2 or later, with `landlock` in the active security modules (`cat /sys/kernel/security/lsm`) | Yes, at every confined start: the plain shell, `vajra run`, the direct agent commands and the inner guard. Commands that start no sandbox (help, version, `vajra why`) are not refused this way; `vajra doctor` reports the problem and exits 1. Below Landlock ABI 3 a confined start refuses (see below) |
+| bubblewrap | No version floor is enforced: Vajra probes whether the installed `bwrap` can build the view here. Only 0.9.0 has been tested (dated runs below) | Yes, `vajra doctor` builds a test view and a test network namespace |
+| User namespaces | Allowed for `bwrap`. On Ubuntu 24.04 and later, when `kernel.apparmor_restrict_unprivileged_userns=1`, `bwrap` needs an AppArmor profile for it | Yes, `vajra doctor --fix` offers the profile for that cause |
+| Node | 22 or later to run (the `engines` field of `@codekalakaars/vajra`). The development machine runs Node 24; the CI matrix also has an experimental Node 22 job (dated rows below) | No |
+| CPU | x86-64 is tested on the development machine. The seccomp raw-syscall tests have per-architecture tables for x86-64 and arm64, CI builds and runs the suite on an `ubuntu-24.04-arm` runner, and at commit `7dac518` (2026-12-10) that arm64 run passed, seccomp tests included (dated row below). That is a historical result at that commit, not a claim about the current tree on arm64 | No |
 
 Vajra is Linux only. On any other operating system it refuses to start. macOS is not supported (macOS work is paused), and neither is Windows.
 
@@ -22,13 +22,15 @@ Vajra is Linux only. On any other operating system it refuses to start. macOS is
 | 2 | 5.19 | `REFER`: moving or hard-linking a file between directories |
 | 3 | 6.2 | `TRUNCATE`: restricting `truncate(2)` and `O_TRUNC` |
 | 4 | 6.7 | TCP port rules (Vajra does not rely on them; the network namespace does the work) |
-| 6 | 6.12 | scoping: no connecting to abstract unix sockets created outside the sandbox (Vajra turns it on; see below) |
+| 6 | 6.12 | scoping: no connecting to abstract unix sockets created outside the sandbox (Vajra turns this on; see below). The same ABI's signal scoping is not used |
+
+ABI 5 (device ioctl restriction) and ABI 7–8 also exist above ABI 3; Vajra does not use them. `vajra doctor`'s Sockets row lists every feature above ABI 3 and whether Vajra uses it, so a newer kernel never looks more confined than it is: of the above-floor features, only ABI 6 abstract-unix-socket scoping is turned on.
 
 **Abstract unix sockets.** Landlock ABI 6 (Linux 6.12) can forbid connecting to an abstract unix socket created outside the sandbox, and Vajra turns that on when the kernel has it. Below ABI 6, with the network open, a confined process shares the host's network namespace and can reach the host's abstract sockets (the X11 server; on many desktops the D-Bus session bus). A restricted network (`network.mode: restricted`) gives the shell its own namespace and closes the gap on every kernel. Until your kernel is 6.12 or later, prefer a restricted network for agents you do not trust. The Ubuntu 24.04 stock kernel (6.8) is below ABI 6.
 
 Vajra needs ABI 3 because of what the earlier ABIs cannot do. Before ABI 3 a process that may read a file can still empty it with `truncate(2)`, so a project the policy says is read-only is not truly read-only. Before ABI 2 a cross-directory move is always refused, which breaks tools such as `cargo` and `git`.
 
-Typical default kernels, to give a sense of the boundary (this is general distribution knowledge, not something Vajra tests; some distributions also ship kernels without Landlock in the active modules, so always check with `vajra doctor`):
+Typical default kernels as of 2026-12-11, to give a sense of the boundary (this is general distribution knowledge, not something Vajra tests; distributions move their default kernels, and some ship kernels without Landlock in the active modules, so always check with `vajra doctor`):
 
 | System | Typical default kernel | Landlock ABI | Vajra |
 |--------|------------------------|--------------|-------|
@@ -46,7 +48,7 @@ Vajra **refuses**. It prints why, before it creates a proxy, a cache or an agent
 vajra: will not run: this kernel has Landlock ABI 2, and Vajra needs ABI 3 (Linux 6.2 or later) to enforce every right. kernel supports Landlock ABI 2 only: truncate restrictions are not enforced. On this kernel a read-only project is not truly read-only, so Vajra refuses instead of running a weaker sandbox. Upgrade the kernel, or set VAJRA_ALLOW_DEGRADED=1 to run anyway knowing that. `vajra doctor` shows the details.
 ```
 
-The refusal applies to the plain `vajra` shell, `vajra run`, the direct agent commands, and the guard itself. A kernel with no Landlock at all (the `unsupported` state) is refused with no way around it, because there is nothing to enforce.
+The refusal applies to the plain `vajra` shell, `vajra run`, the direct agent commands (which are shorthand for `vajra run`), and the guard itself; `packages/vajra/test/enforcement.test.mjs` exercises the `vajra run`, plain-shell and guard paths. A kernel with no Landlock at all (the `unsupported` state) is refused with no way around it, because there is nothing to enforce.
 
 ### The opt-in
 
@@ -62,27 +64,29 @@ Verified so far:
 
 | What | Result | Who ran it |
 |------|--------|------------|
-| `scripts/package.sh` + `scripts/verify-install.sh`: tarballs installed into a fresh HOME/prefix under a PATH with no cargo, rustc or pnpm; `vajra --version`, `vajra doctor`, a confined `vajra run --agent none -- sh -c 'echo ok'`, and generated T3 wrappers embedding the installed launcher — for both a local and a global (`-g --prefix`) install — on Ubuntu 24.04, kernel 6.8, Node 24, x86-64 | Pass | The development machine, by hand, against tarballs built from this tree |
-| The same tarballs' contents grepped for the build machine's home path, user name and checkout path (including the `.node` binary and source maps; the Rust build remaps paths with `--remap-path-prefix`) | Clean | `scripts/package.sh`, same run as above |
-| `.github/workflows/package.yml`: builds both platform tarballs (ubuntu-24.04 and ubuntu-24.04-arm), uploads them as artifacts, and re-runs `scripts/verify-install.sh` per platform on matching runners with the Rust toolchain absent | Defined in this repository; the GitHub run itself is recorded here once it has happened | CI definition, not yet a recorded result |
+| `scripts/package.sh` + `scripts/verify-install.sh`: tarballs installed into a fresh HOME/prefix under a PATH with no cargo, rustc or pnpm; `vajra --version`, `vajra doctor`, a confined `vajra run --agent none -- sh -c 'echo ok'`, and generated T3 wrappers embedding the installed launcher — for both a local and a global (`-g --prefix`) install — on Ubuntu 24.04, kernel 6.8, Node 24, x86-64 | Pass (2026-12-10, commit `06c2e2f`) | The development machine, by hand, against tarballs built from that commit's tree |
+| The same tarballs' contents grepped for the build machine's home path, user name and checkout path (including the `.node` binary and source maps; the Rust build remaps paths with `--remap-path-prefix`) | Clean (2026-12-10, commit `06c2e2f`) | `scripts/package.sh`, same run as above |
+| `.github/workflows/package.yml`: builds the `linux-x64-gnu` tarballs on `ubuntu-24.04` and on `ubuntu-22.04` (the oldest glibc, whose build is the publishable x86-64 addon) and the `linux-arm64-gnu` tarballs on `ubuntu-24.04-arm`, uploads them as artifacts, and re-runs `scripts/verify-install.sh` per platform on matching runners (`ubuntu-24.04`, `ubuntu-22.04`, `ubuntu-24.04-arm`) with no Rust toolchain installed | Defined in this repository; the GitHub run itself is recorded here once it has happened | CI definition, not yet a recorded result |
 
-The arm64 *suite* passing on a real arm64 runner is recorded in the table below; the arm64 *tarball* install proof is the packaging workflow's verify job on `ubuntu-24.04-arm`.
+The arm64 *suite* passing on a real arm64 runner is recorded in the table below (at commit `7dac518`); the arm64 *tarball* install proof is the packaging workflow's verify job on `ubuntu-24.04-arm`.
 
 ## What has been tested
 
+These are dated historical runs at the commits named, not a claim that the current tree passes with these counts; the test count grows as tests are added.
+
 | Environment | Result | Who ran it |
 |-------------|--------|------------|
-| Ubuntu 24.04, kernel 6.8.0-136, Landlock ABI 4, bubblewrap 0.9.0, Node 24.16, x86-64 | 1411 TypeScript tests: 1376 pass, 1 fails (the `vajra init` Rust fixture: rustup cannot create its home directory through the symlinked `.rustup` in this temporary-HOME run), 34 skipped; 48 sandbox, 32 native (1 skipped) and 110 Rust tests pass. Counts from a full build-then-test run of this tree | The development machine, by hand |
+| Ubuntu 24.04, kernel 6.8.0-136, Landlock ABI 4, bubblewrap 0.9.0, Node 24.16, x86-64 | At commit `ab93d8d` (2026-12-11): 1411 TypeScript tests: 1376 pass, 1 fails (the `vajra init` Rust fixture: rustup cannot create its home directory through the symlinked `.rustup` in this temporary-HOME run), 34 skipped; 48 sandbox, 32 native (1 skipped) and 110 Rust tests pass. Counts from a full build-then-test run of that commit's tree | The development machine, by hand, at commit `ab93d8d` |
 | The same machine with the Landlock ABI **simulated** at 0, 1 and 2 | Refusal, opt-in and doctor paths verified by `packages/vajra/test/enforcement.test.mjs` | The test suite; the simulation can only lower the ABI |
-| GitHub runner `ubuntu-24.04`, kernel 7.0.0-1020-azure, Landlock ABI 8, Node 24, x86-64 (the required job) | `vajra doctor` ready. 837 tests: 836 pass, 0 fail, 1 skipped (bun is not installed) | CI, commit 7dac518 |
-| GitHub runner `ubuntu-24.04`, kernel 7.0.0-1020-azure, Landlock ABI 8, Node 22, x86-64 | `vajra doctor` ready. 837 tests: 836 pass, 0 fail, 1 skipped (bun) | CI, commit 7dac518 |
-| GitHub runner `ubuntu-22.04`, kernel **6.8.0-1073-azure** (not the stock 5.15), Landlock ABI 4, Node 24, x86-64 | `vajra doctor` ready. 837 tests: 836 pass, 0 fail, 1 skipped (bun). The earlier pip failure on this runner was a test that assumed pip's newer cache folder; fixed | CI, commit 7dac518 |
-| GitHub runner `ubuntu-24.04-arm`, kernel 7.0.0-1020-azure, Landlock ABI 8, Node 24, **arm64** | `vajra doctor` ready. 837 tests: 836 pass, 0 fail, 1 skipped (bun). **The seccomp tests now run on arm64 and pass**, using per-architecture syscall tables checked against the kernel headers and `libc` | CI, commit 7dac518 |
+| GitHub runner `ubuntu-24.04`, kernel 7.0.0-1020-azure, Landlock ABI 8, Node 24, x86-64 (the required job) | At commit `7dac518` (2026-12-10): `vajra doctor` ready. 837 tests: 836 pass, 0 fail, 1 skipped (bun is not installed) | CI, at commit `7dac518` |
+| GitHub runner `ubuntu-24.04`, kernel 7.0.0-1020-azure, Landlock ABI 8, Node 22, x86-64 | At commit `7dac518` (2026-12-10): `vajra doctor` ready. 837 tests: 836 pass, 0 fail, 1 skipped (bun) | CI, at commit `7dac518` |
+| GitHub runner `ubuntu-22.04`, kernel **6.8.0-1073-azure** (not the stock 5.15), Landlock ABI 4, Node 24, x86-64 | At commit `7dac518` (2026-12-10): `vajra doctor` ready. 837 tests: 836 pass, 0 fail, 1 skipped (bun). The earlier pip failure on this runner was a test that assumed pip's newer cache folder; fixed | CI, at commit `7dac518` |
+| GitHub runner `ubuntu-24.04-arm`, kernel 7.0.0-1020-azure, Landlock ABI 8, Node 24, **arm64** | At commit `7dac518` (2026-12-10): `vajra doctor` ready. 837 tests: 836 pass, 0 fail, 1 skipped (bun). **The seccomp tests run on arm64 and pass**, using per-architecture syscall tables checked against the kernel headers and `libc` | CI, at commit `7dac518` |
 | Any other system | Not tested | |
 
 Two things these runs do **not** show. First, the "Ubuntu 22.04" runner runs a 6.8 kernel, so it says nothing about a stock 22.04 machine (kernel 5.15), which Vajra refuses. Second, no run exercised a kernel with Landlock ABI 3 or lower for real; that path is covered only by the simulated tests above.
 
-The continuous-integration workflow in `.github/workflows/ci.yml` runs the suite on Ubuntu 24.04 and on a matrix of other runners that are allowed to fail while their results are being collected. It fails when Vajra cannot confine on the runner, and when a Vajra test is skipped for any reason other than an optional tool being absent, so a green run means the sandbox was exercised. The seccomp raw-syscall tests run on both x86-64 and arm64 runners; they skip only when perl is not installed or the machine cannot confine.
+The continuous-integration workflow in `.github/workflows/ci.yml` runs the suite on Ubuntu 24.04 (Node 24, the required job that gates a merge) and on a matrix of other runners (Ubuntu 24.04 on Node 22, Ubuntu 22.04, and Ubuntu 24.04 arm64) marked experimental, whose failures do not gate while their results are being collected. A `check` job fails when `vajra doctor` shows Vajra cannot confine on that runner, and its skip gate fails the job when a Vajra test is skipped for a reason outside its allowed list (an optional tool such as bun or perl not installed, the opt-in network/T3 gates being off, user namespaces unavailable here, or not macOS), so a green required job means the sandbox was exercised. The seccomp raw-syscall tests run on both x86-64 and arm64 runners; they skip only when perl is not installed, the machine cannot confine, or the architecture has no syscall table. The same workflow also has a separate informational `registry-presets` job (continue-on-error) that runs the real-network preset installs described under Nightly e2e below on every push and pull request; it never gates the `check` jobs.
 
 ### Nightly end-to-end tests
 
