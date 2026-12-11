@@ -49,6 +49,8 @@ node --test --test-timeout=300000 test/status.test.mjs
 If a test fails only while the machine is loaded, rerun that file alone before treating
 the failure as real.
 
+Docs are checked too: `node scripts/check-docs.mjs` from `packages/vajra` verifies links, anchors, backticked repo paths, the threat-model tests, backticked flags and `vajra` commands in bash examples, and `test/docs-check.test.mjs` runs it on the real tree in the suite.
+
 ## The hermetic-HOME rule
 
 The suite must pass with `HOME` pointed at a fresh empty directory, not just with the

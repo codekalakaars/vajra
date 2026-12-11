@@ -358,6 +358,26 @@ test('seccomp: ptrace is refused, and io_uring and new namespaces with it', { sk
   assert.equal(sh(project, rawCall(syscalls.mount, '0, 0, 0, 0, 0')).stdout, EPERM, 'mount')
 })
 
+// Opening a file by handle skips the path the rules judge, and loading kernel
+// or BPF code would put new code in the kernel. Both are on the filter's deny
+// list. The unprivileged caller gets EPERM from the kernel for most of these
+// even without the filter (they need capabilities it does not have), so only
+// bpf has a distinguishing control: with a null, zero-size attribute the
+// kernel answers EINVAL when the call is allowed through, and the filter
+// answers EPERM first.
+test('seccomp: opening by handle and loading kernel or BPF code are refused', { skip: rawCalls }, (t) => {
+  const { project } = world(t)
+  const EPERM = '1'
+  assert.equal(sh(project, rawCall(syscalls.open_by_handle_at, '-100, 0, 0, 0')).stdout, EPERM, 'open_by_handle_at')
+  assert.equal(sh(project, rawCall(syscalls.bpf, '0, 0, 0')).stdout, EPERM, 'bpf')
+  assert.equal(sh(project, rawCall(syscalls.init_module, '0, 0, 0')).stdout, EPERM, 'init_module')
+  assert.equal(sh(project, rawCall(syscalls.finit_module, '-1, 0, 0')).stdout, EPERM, 'finit_module')
+  assert.equal(sh(project, rawCall(syscalls.delete_module, '0, 0')).stdout, EPERM, 'delete_module')
+  assert.equal(sh(project, rawCall(syscalls.kexec_load, '0, 0, 0, 0')).stdout, EPERM, 'kexec_load')
+  const plain = spawnSync('sh', ['-c', rawCall(syscalls.bpf, '0, 0, 0')], { encoding: 'utf-8' }).stdout
+  assert.equal(plain, '22', 'control: without the filter bpf reaches the kernel and is refused as invalid, not by the filter')
+})
+
 test('seccomp: the same calls behave differently without the filter', { skip: rawCalls }, () => {
   // The control for the test above: plain perl, no guard.
   const plain = (number, args) => spawnSync('sh', ['-c', rawCall(number, args)], { encoding: 'utf-8' }).stdout

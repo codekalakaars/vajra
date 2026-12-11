@@ -40,6 +40,6 @@ Tests import from `dist/`, so **build before testing**. Run the whole suite with
 - The control page is the only way rules change while Vajra is running, and it must stay unreachable from the shell: loopback only, a token on every API call, Host and Origin checks, and file names put on the page as text, never as HTML.
 - Linux only. Confinement is the product: do not add a fallback that looks like a sandbox and is not one. The sandbox needs Landlock ABI 3 (Linux 6.2+) to enforce every right. A kernel with an older ABI is refused unless the developer sets `VAJRA_ALLOW_DEGRADED=1`, and a kernel with no Landlock is always refused (`packages/vajra/src/guard/enforcement.ts`).
 - A guard that cannot be enforced must say so and refuse, never degrade silently.
-- Do not claim a layer protects something unless a test or the code shows it. `docs/threat-model.md` is the list; add a row and a test when a claim changes.
+- Do not claim a layer protects something unless a test or the code shows it. `docs/threat-model.md` is the list; add a row and a test when a claim changes. `node scripts/check-docs.mjs` (from `packages/vajra`; `test/docs-check.test.mjs` runs it in the suite) checks doc links, paths, flags and those rows: fix what it reports rather than deleting the claim.
 - Comments explain *why*, in plain sentences. Input is validated by hand; no new dependencies without a reason.
 - Never commit unless asked.
