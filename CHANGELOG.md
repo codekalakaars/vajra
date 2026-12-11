@@ -28,10 +28,36 @@ are built and verified (see [docs/releasing.md](docs/releasing.md)) but no
 - **Answers before and during a session**: `vajra why <path|host:port>`
   says what a confined agent may do with one path or host and which rule
   decides it, without starting anything. `vajra status` lists the sessions
-  running now, and `vajra stop` ends one after checking in `/proc` that
-  the recorded process is still that session. `vajra doctor` also starts a
-  throwaway restricted run and checks each agent, the T3 wrappers and the
-  activity record, with `--json` for scripts.
+  running now, with whether their rules have changed on disk, and
+  `vajra stop` ends one after checking in `/proc` that the recorded
+  process is still that session. `vajra doctor` also starts a throwaway
+  restricted run and checks each agent, the T3 wrappers and the activity
+  record, with `--json` for scripts.
+- **A dashboard for many sessions**: `vajra ui` serves one local page over
+  every recorded session: what each did (commands, hosts reached and
+  refused, files changed), a **rules changed** badge, and buttons to stop a
+  session, restart it, **Allow now** a refused host, and apply a pending
+  change. It acts through a private Unix socket each interactive session
+  keeps in the 0700 state directory, after verifying the session's process.
+  Rights, git and environment edits stay on each session's own page.
+- **Changes take effect with as little disruption as possible**: a host
+  allowed on the control page or the dashboard reaches the running proxy
+  and works on the agent's next attempt, with no restart. A change that
+  needs a restart says why, what the agent is resumed with, and which other
+  processes in the shell will end. `vajra restart [session]` asks a running
+  session to restart from any terminal. Sessions have names (`--name`, else
+  `<agent>@<folder>`), shown in `status`, `activity`, the summary and the
+  shell prompt.
+- **Safer defaults for the plain shell and the terminal**: a bare `vajra`
+  shell grants the agents installed on the machine (or exactly
+  `--agent claude,codex`) instead of every agent's login and API hosts;
+  `vajra config set <agent> network.allow <host>` adds to the default list
+  instead of replacing it; commands a session runs are recorded by default
+  (exec-only tracing, about 0.2 ms per exec; `--no-trace` turns it off);
+  while an agent runs on a terminal, network denial lines are not printed
+  onto its screen (the summary, the page and the dashboard carry them); and a
+  session refuses to start when Vajra's state directory is inside the
+  project, where the shell could read it and reach a control socket.
 - **Shell completion and a man page**: `vajra completion bash|zsh|fish`
   and `vajra(1)` (also printed by the hidden `vajra manpage`), both
   generated from the command tree the parser runs.
@@ -114,10 +140,6 @@ are built and verified (see [docs/releasing.md](docs/releasing.md)) but no
 
 ### Known limitations
 
-- **Removing folders fails in most projects that take new files at the
-  root.** When the root has `create` and any rule lacks `delete` (a
-  manifest such as `package.json`), no directory can be removed, also
-  inside folders with `write` and `delete`. This is a bug.
 - **Linux only**: glibc on x86-64 and aarch64, kernel 6.2 or later with
   Landlock ABI 3. **macOS is not supported** (macOS work is paused), and
   neither are Windows nor musl systems; on an unsupported platform the
