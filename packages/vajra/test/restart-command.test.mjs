@@ -113,3 +113,12 @@ test('restart usage errors exit 125', () => {
   const result = spawnSync(process.execPath, [cli, 'restart', 'a', 'b'], { encoding: 'utf-8' })
   assert.equal(result.status, 125)
 })
+
+test('restart finds a session by its name, from any folder', { skip }, async t => {
+  const fx = fixture(t)
+  fx.start(['--name', 'api-server'], 'echo x >> src/runs; sleep 60')
+  await fx.waitFor(() => fx.runs() === 1, 'the first start')
+  const result = fx.vajra(['restart', 'api-server'], tmpdir())
+  assert.equal(result.status, 0, result.stderr)
+  await fx.waitFor(() => fx.runs() === 2, 'the restarted command')
+})
