@@ -60,7 +60,7 @@ test('on a terminal, a known agent is not interrupted by denial lines, and the s
   const out = result.stdout
   assert.doesNotMatch(out, /vajra: network denied/, 'no denial line was printed while the agent ran')
   assert.doesNotMatch(out, /vajra: to add refused\.test/, 'the first-denial hint was not printed mid-screen either')
-  assert.match(out, /1 host refused \(refused\.test:443\)/, 'the end-of-session summary names it')
+  assert.match(out, /1 host refused \(refused\.test:443 — not in the allowlist\)/, 'the end-of-session summary names the host and why')
 })
 
 test('without a terminal the denial line is printed as before', { skip }, t => {

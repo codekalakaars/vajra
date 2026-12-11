@@ -132,7 +132,7 @@ except Exception as e:
   assert.doesNotMatch(result.stdout, /REACHED/)
   assert.match(result.stderr, /network: restricted to registry\.npmjs\.org:443/)
   assert.match(result.stderr, /network denied example\.com:443/)
-  assert.match(result.stderr, /to add example\.com:443: vajra config set <agent> network\.allow example\.com:443 \(adds the host to the restricted default\); for this run only: --network open/)
+  assert.match(result.stderr, /to add example\.com:443: vajra config set default network\.allow example\.com:443 \(adds the host to the restricted default\); for this run only: --network open/)
 })
 
 test('--network open runs on the host network and says so, loudly', { skip }, t => {

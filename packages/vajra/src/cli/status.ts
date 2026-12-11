@@ -1,11 +1,15 @@
 import { policyDriftOf } from '../session/drift.js'
 import { Command } from 'commander'
-import { findSession, listSessions, type StoredSession } from '../activity/log.js'
+import { request as httpRequest } from 'node:http'
+import { findSession, listSessions, readEvents, type StoredSession } from '../activity/log.js'
 import { sessionDisplayName } from '../activity/name.js'
 import { redactArgv } from '../activity/events.js'
 import { safe } from '../activity/sanitize.js'
+import { summarize } from '../activity/summary.js'
+import { shortNetworkReason } from '../guard/network-policy.js'
+import { readPanelRecord } from '../session/control.js'
 import { briefSafe } from './display.js'
-import { processLive, stopSession } from './session-control.js'
+import { isVerifiedVajraPid, processLive, stopSession } from './session-control.js'
 import { runningDashboard } from '../ui/server.js'
 
 /**
@@ -67,6 +71,19 @@ interface StatusView {
   rulesChanged: boolean | null
   /** The session's worst overload level and why, or null while it is fine. */
   overload: { level: 'warning' | 'critical'; why: string } | null
+  /** The running session's control-page address, token included, when its panel record verifies; null otherwise. This is the one place the address is shown, on demand, since startup no longer prints it. */
+  controlPage: string | null
+  /** Hosts this running session was refused (or that failed), with counts and the first refusal's reason; empty while running clean, for ended/stale sessions, and when nothing was recorded. */
+  refusedHosts: RefusedHostView[]
+}
+
+interface RefusedHostView {
+  host: string
+  port: number
+  denied: number
+  failed: number
+  /** The first refusal's reason, sanitized and bounded; null when the record carries none. */
+  reason: string | null
 }
 
 function viewOf(session: StoredSession, now: number): StatusView {
@@ -94,7 +111,58 @@ function viewOf(session: StoredSession, now: number): StatusView {
     headless: typeof meta.headless === 'boolean' ? meta.headless : null,
     rulesChanged: session.running && processLive(meta.pid) ? policyDriftOf(meta) : null,
     overload: meta.overload !== undefined && (meta.overload.level === 'warning' || meta.overload.level === 'critical') ? { level: meta.overload.level, why: safe(String(meta.overload.why ?? '')) } : null,
+    controlPage: null,
+    refusedHosts: [],
   }
+}
+
+/** Whether a control page answers on this port, as the dashboard check does for its own record. */
+function panelAnswers(port: number): Promise<boolean> {
+  return new Promise(resolve => {
+    const req = httpRequest({ host: '127.0.0.1', port, path: '/', method: 'GET', timeout: 1000 }, res => {
+      const ok = res.statusCode === 200
+      res.resume()
+      res.on('end', () => resolve(ok))
+      res.on('error', () => resolve(ok))
+    })
+    req.on('timeout', () => { req.destroy(); resolve(false) })
+    req.on('error', () => resolve(false))
+    req.end()
+  })
+}
+
+/**
+ * The live extras only a running session can have: its control-page address and the hosts
+ * it was refused. The address comes from the session's own panel record (session/control.ts),
+ * trusted only when the pid still verifies as that session's vajra process, the record's
+ * start time is the session's, and the port answers — the same scepticism the dashboard
+ * record gets above. Refused hosts are read from the record's events, so a denial a
+ * full-screen agent hid from the terminal is one `vajra status` away, with its reason.
+ */
+async function enrichLive(view: StatusView, session: StoredSession): Promise<void> {
+  if (view.state !== 'running') return
+  const meta = session.meta
+  if (view.headless !== true && Number.isInteger(meta.pid) && meta.pid > 0) {
+    const record = readPanelRecord(meta.pid)
+    if (record !== null
+      && (typeof meta.procStartTime !== 'string' || meta.procStartTime === '' || record.procStartTime === meta.procStartTime)
+      && isVerifiedVajraPid(record.pid, record.procStartTime)
+      && await panelAnswers(record.port)) {
+      view.controlPage = `http://127.0.0.1:${record.port}/#token=${record.token}`
+    }
+  }
+  try {
+    const summary = summarize(readEvents(session.dir))
+    view.refusedHosts = summary.hosts
+      .filter(host => host.denied > 0 || host.failed > 0)
+      .map(host => ({
+        host: safe(host.host),
+        port: host.port,
+        denied: host.denied,
+        failed: host.failed,
+        reason: host.reason === undefined ? null : safe(host.reason).slice(0, 300),
+      }))
+  } catch { /* an unreadable record loses the refused list, never the listing itself */ }
 }
 
 /** Sessions whose record has no end mark: running, or stale when the outer process is gone. Ended sessions are history, not status. */
@@ -103,7 +171,9 @@ function currentSessions(): StoredSession[] {
 }
 
 async function printStatus(json: boolean): Promise<void> {
-  const views = currentSessions().map(session => viewOf(session, Date.now()))
+  const sessions = currentSessions()
+  const views = sessions.map(session => viewOf(session, Date.now()))
+  await Promise.all(views.map((view, index) => enrichLive(view, sessions[index] as StoredSession)))
   // The dashboard record is verified the same way `vajra ui` verifies it
   // (pid still that vajra process, port still answering), and only its
   // port is shown: the token in that record is the dashboard's credential
@@ -135,6 +205,18 @@ async function printStatus(json: boolean): Promise<void> {
         view.headless === null ? '-' : view.headless ? 'yes' : 'no',
         view.command === null || view.command.length === 0 ? '-' : view.command.join(' '),
       ].join('  '))
+    }
+    // The on-demand lines: each running session's control page, and any host it was
+    // refused with the reason — the two things a developer in another terminal needs
+    // in seconds, neither printed at the session's own startup or over its agent.
+    for (const view of views) {
+      const label = view.name ?? view.id
+      if (view.controlPage !== null) out(`control page ${label}: ${view.controlPage}`)
+      for (const refused of view.refusedHosts) {
+        const bits = [refused.denied > 0 ? `denied ×${refused.denied}` : '', refused.failed > 0 ? `failed ×${refused.failed}` : ''].filter(bit => bit !== '').join(', ')
+        const why = refused.reason === null ? '' : ` (${shortNetworkReason(refused.reason)})`
+        out(`refused ${label}: ${refused.host}:${refused.port}${why} — ${bits}`)
+      }
     }
   }
   out(running === null ? 'dashboard: not running (start it with vajra ui)' : `dashboard: http://127.0.0.1:${running.port}/ (vajra ui)`)

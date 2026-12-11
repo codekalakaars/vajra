@@ -12,7 +12,7 @@ import {
   type Resolver,
 } from './proxy.js'
 import type { LoopbackEndpoint } from './forward.js'
-import { networkAllowHint } from '../guard/network-policy.js'
+import { networkAllowHint, shortNetworkReason } from '../guard/network-policy.js'
 
 /**
  * The host half of restricted networking: a private runtime directory, the egress proxy
@@ -141,19 +141,6 @@ export function prepareRuntimeDirectory(base?: string): string {
   return directory
 }
 
-/** A readable one-phrase reason for the terminal, so the developer can act on it. */
-function shortReason(decision: ProxyDecision): string {
-  const reason = decision.reason
-  if (/add it to the network allowlist/.test(reason)) return 'not in the allowlist'
-  if (/only TCP 443/.test(reason)) return 'only port 443 is permitted'
-  if (/resolved to a loopback, private, link-local or special-use address/.test(reason)) return 'resolved to a blocked address'
-  if (/IP-literal CONNECT targets/.test(reason)) return 'IP-literal targets are denied'
-  if (/Could not resolve/.test(reason)) return 'could not resolve'
-  if (/Could not connect/.test(reason)) return 'could not connect'
-  if (/connection limit/.test(reason)) return 'the proxy is at its connection limit'
-  return reason.replace(/\.$/, '')
-}
-
 export async function startNetworkSession(options: NetworkSessionOptions): Promise<NetworkSession> {
   const directory = prepareRuntimeDirectory(options.runtimeBase)
   const socketPath = join(directory, 'egress.sock')
@@ -186,12 +173,14 @@ export async function startNetworkSession(options: NetworkSessionOptions): Promi
     if (reported.has(key)) return
     reported.add(key)
     const target = decision.host === '' ? 'request' : `${decision.host}:${decision.port}`
-    write(`vajra: network denied ${target} (${shortReason(decision)})\n`)
+    write(`vajra: network denied ${target} (${shortNetworkReason(decision.reason)})\n`)
     // Said once per session, at the first refusal: the network is restricted by default, so the first denial
     // is where a developer needs to learn how to let a host through, or how to turn the restriction off.
+    // With no single agent chosen the command names `default`, the user-config section every
+    // launch inherits, so the line stays pasteable exactly as the activity suggestion words it.
     if (!hinted && kind === 'denied' && decision.host !== '') {
       hinted = true
-      write(`vajra: ${networkAllowHint(options.agent ?? '<agent>', `${decision.host}:${decision.port}`)}\n`)
+      write(`vajra: ${networkAllowHint(options.agent ?? 'default', `${decision.host}:${decision.port}`)}\n`)
     }
   }
 

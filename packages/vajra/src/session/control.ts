@@ -1,4 +1,4 @@
-import { chmodSync, lstatSync, mkdirSync, readdirSync, realpathSync, unlinkSync } from 'node:fs'
+import { chmodSync, closeSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { activityRoot } from '../activity/log.js'
@@ -42,6 +42,90 @@ function sweepDeadSockets(dir: string): void {
   }
 }
 
+/** Remove panel-address records (below) left by sessions whose process is gone, for the same reason. */
+function sweepDeadPanelRecords(dir: string): void {
+  let names: string[]
+  try { names = readdirSync(dir) } catch { return }
+  for (const name of names) {
+    const match = /^(\d{1,10})\.panel\.json$/.exec(name)
+    if (match === null || processExists(Number(match[1]))) continue
+    const path = join(dir, name)
+    try {
+      if (lstatSync(path).isFile()) unlinkSync(path)
+    } catch { /* gone already, or not ours to remove */ }
+  }
+}
+
+/**
+ * Where a running session leaves its control-page address, for `vajra status` to show on
+ * demand: no token URL is printed at startup any more, so this private record is how a
+ * developer in another terminal finds the page. It lives at
+ * `$XDG_STATE_HOME/vajra/control/<pid>.panel.json`, beside the session's control socket: 0600 in the 0700
+ * control directory, holding the token the way the dashboard's `ui.json` holds its own.
+ * A record is only ever written after the page is listening, and `vajra status` trusts one
+ * only for the verified session pid it names.
+ */
+export interface PanelRecord {
+  pid: number
+  port: number
+  token: string
+  procStartTime: string
+}
+
+export function panelRecordPath(pid: number, env: NodeJS.ProcessEnv = process.env): string {
+  return join(controlDir(env), `${Math.trunc(pid)}.panel.json`)
+}
+
+/** Write this process's panel record, staged and renamed so a reader never sees half of it. Best effort: false when the control directory cannot be made private, which loses only the on-demand address. */
+export function writePanelRecord(record: PanelRecord, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (prepareControlDir(env) === null) return false
+  const path = panelRecordPath(record.pid, env)
+  const staging = `${path}.${process.pid}.tmp`
+  let fd: number | null = null
+  try {
+    fd = openSync(staging, 'w', 0o600)
+    writeFileSync(fd, `${JSON.stringify(record)}\n`)
+    closeSync(fd)
+    fd = null
+    renameSync(staging, path)
+    return true
+  } catch {
+    if (fd !== null) { try { closeSync(fd) } catch { /* already closed */ } }
+    try { rmSync(staging, { force: true }) } catch { /* nothing staged */ }
+    return false
+  }
+}
+
+/** The panel record for one pid, shape-checked, or null when there is none worth trusting: unreadable, not a plain 0600 file owned by this user, or a field of the wrong shape. Mirrors the dashboard record checks. */
+export function readPanelRecord(pid: number, env: NodeJS.ProcessEnv = process.env): PanelRecord | null {
+  const path = panelRecordPath(pid, env)
+  try {
+    const info = lstatSync(path)
+    if (!info.isFile() || info.isSymbolicLink() || info.size > 4096) return null
+    if ((info.mode & 0o077) !== 0) return null
+    if (typeof process.getuid === 'function' && info.uid !== process.getuid()) return null
+    const value: unknown = JSON.parse(readFileSync(path, 'utf-8'))
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+    const { pid: recordedPid, port, token, procStartTime: started } = value as Record<string, unknown>
+    if (!Number.isInteger(recordedPid) || (recordedPid as number) <= 0 || recordedPid !== pid) return null
+    if (!Number.isInteger(port) || (port as number) < 1 || (port as number) > 65535) return null
+    if (typeof token !== 'string' || !/^[A-Za-z0-9_-]+$/.test(token) || token.length < 16) return null
+    if (typeof started !== 'string' || !/^\d+$/.test(started)) return null
+    return { pid: recordedPid as number, port: port as number, token, procStartTime: started }
+  } catch {
+    return null
+  }
+}
+
+/** Remove a panel record, but only the one carrying this token: a newer session that reused the pid has overwritten the file, and its record is not this one's to delete. */
+export function removePanelRecord(pid: number, token: string, env: NodeJS.ProcessEnv = process.env): void {
+  try {
+    const current = readPanelRecord(pid, env)
+    if (current !== null && current.token !== token) return
+    rmSync(panelRecordPath(pid, env), { force: true })
+  } catch { /* already gone */ }
+}
+
 /**
  * Make the control directory private, or say why that cannot be done. A directory that is not ours, not a directory, or a link is refused.
  *
@@ -60,6 +144,7 @@ export function prepareControlDir(env: NodeJS.ProcessEnv = process.env): string 
     if (typeof process.getuid === 'function' && info.uid !== process.getuid()) return null
     if ((info.mode & 0o077) !== 0) chmodSync(dir, 0o700)
     sweepDeadSockets(dir)
+    sweepDeadPanelRecords(dir)
     return dir
   } catch {
     return null

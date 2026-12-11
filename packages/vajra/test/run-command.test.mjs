@@ -532,8 +532,17 @@ while :; do sleep 1; done
     assert.fail(`never saw ${pattern} in:\n${output}`)
   }
 
-  await until(/#token=[\w-]+/)
-  const [, port, token] = output.match(/127\.0\.0\.1:(\d+)\/#token=([\w-]+)/)
+  // No token URL is printed at startup any more; `vajra status` shows the
+  // running session's control-page address on demand.
+  let port = null
+  let token = null
+  for (let waited = 0; waited < 25_000 && token === null; waited += 200) {
+    const listed = spawnSync(process.execPath, [cli, 'status'], { cwd: project, env, encoding: 'utf-8', timeout: 15_000 })
+    const match = /127\.0\.0\.1:(\d+)\/#token=([\w-]+)/.exec(listed.stdout ?? '')
+    if (match !== null) { [, port, token] = match }
+    if (token === null) await delay(200)
+  }
+  assert.ok(token !== null, `vajra status never showed a control page:\n${output}`)
   const api = (path, body) => fetch(`http://127.0.0.1:${port}${path}`, {
     method: body ? 'POST' : 'GET',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
@@ -589,8 +598,17 @@ while :; do sleep 1; done
     }
     assert.fail(`never saw ${pattern} in:\n${output}`)
   }
-  await until(/#token=[\w-]+/)
-  const [, port, token] = output.match(/127\.0\.0\.1:(\d+)\/#token=([\w-]+)/)
+  // No token URL is printed at startup any more; `vajra status` shows the
+  // running session's control-page address on demand.
+  let port = null
+  let token = null
+  for (let waited = 0; waited < 25_000 && token === null; waited += 200) {
+    const listed = spawnSync(process.execPath, [cli, 'status'], { cwd: project, env, encoding: 'utf-8', timeout: 15_000 })
+    const match = /127\.0\.0\.1:(\d+)\/#token=([\w-]+)/.exec(listed.stdout ?? '')
+    if (match !== null) { [, port, token] = match }
+    if (token === null) await delay(200)
+  }
+  assert.ok(token !== null, `vajra status never showed a control page:\n${output}`)
   const api = (path, body) => fetch(`http://127.0.0.1:${port}${path}`, {
     method: body ? 'POST' : 'GET',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
@@ -657,8 +675,17 @@ while :; do sleep 1; done
     }
     assert.fail(`never saw ${pattern} in:\n${output}`)
   }
-  await until(/#token=[\w-]+/)
-  const [, port, token] = output.match(/127\.0\.0\.1:(\d+)\/#token=([\w-]+)/)
+  // No token URL is printed at startup any more; `vajra status` shows the
+  // running session's control-page address on demand.
+  let port = null
+  let token = null
+  for (let waited = 0; waited < 25_000 && token === null; waited += 200) {
+    const listed = spawnSync(process.execPath, [cli, 'status'], { cwd: project, env, encoding: 'utf-8', timeout: 15_000 })
+    const match = /127\.0\.0\.1:(\d+)\/#token=([\w-]+)/.exec(listed.stdout ?? '')
+    if (match !== null) { [, port, token] = match }
+    if (token === null) await delay(200)
+  }
+  assert.ok(token !== null, `vajra status never showed a control page:\n${output}`)
   const api = (path, body) => fetch(`http://127.0.0.1:${port}${path}`, {
     method: body ? 'POST' : 'GET',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },

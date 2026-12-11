@@ -164,7 +164,7 @@ test('json export is one stable object with documented keys and exact values', t
   assert.deepEqual(out.filesChanged, { created: ['src/new.ts'], modified: ['src/a.ts'], deleted: ['src/old.ts'] })
   assert.deepEqual(out.hosts, {
     reached: [{ host: 'api.example', port: 443, allowed: 3, denied: 0, failed: 0 }],
-    refused: [{ host: 'bad.example', port: 443, allowed: 0, denied: 2, failed: 0 }],
+    refused: [{ host: 'bad.example', port: 443, allowed: 0, denied: 2, failed: 0, reason: 'not in the allowlist' }],
     failed: [{ host: 'flaky.example', port: 443, allowed: 0, denied: 0, failed: 1 }],
   })
   assert.equal(out.commands.total, 3)

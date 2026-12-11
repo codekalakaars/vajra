@@ -63,7 +63,7 @@ One object, with these keys (this shape is stable: keys may be added, but existi
 | `session.sources` | `{net, exec, files, changes}`, which sources were recording |
 | `session.liveChanges` | True when the changes were computed now against the stored baseline |
 | `filesChanged` | `{created, modified, deleted}`, each a list of project-relative paths |
-| `hosts.reached`, `hosts.refused`, `hosts.failed` | Lists of `{host, port, allowed, denied, failed}` for the hosts in each set; a host can appear in more than one list |
+| `hosts.reached`, `hosts.refused`, `hosts.failed` | Lists of `{host, port, allowed, denied, failed, reason}` for the hosts in each set (`reason` is the first refusal's full words, present only when the host was refused or failed); a host can appear in more than one list |
 | `commands` | `{total, programs: [{name, count}], lines}` with distinct, redacted command lines — or `null` when the session was not traced |
 | `fileOperations` | The session's attempts, as in `show --json`: a list of `{zone, byOp: {<op>: [paths]}, notInView}` — or `null` when the session was not traced |
 | `notes` | The record's notes, in order |
@@ -73,9 +73,11 @@ One object, with these keys (this shape is stable: keys may be added, but existi
 When an interactive (non-headless) session ends, Vajra prints at most a few lines on stderr from what it already computed while closing the record — no second walk of the project — for example:
 
 ```
-vajra: session claude@api-server: 3 files changed (src/, README.md); 2 hosts refused (example.com:443, pypi.org:443); see vajra activity show last
+vajra: session claude@api-server: 3 files changed (src/, README.md); 2 hosts refused (example.com:443, pypi.org:443 — not in the allowlist); see vajra activity show last
 vajra: suggestion: vajra config set default network.allow example.com:443
 ```
+
+When every refused host was refused for the same reason, that reason rides on the summary line itself (`— not in the allowlist` above), shortened to one phrase; the full reason per host is in `vajra activity show`, whose hosts line carries the same short reason, and in the record. With `--trace`, `vajra activity show` also names the path of each traced file operation it lists the counts for, in every zone, so a refused write says which file it was.
 
 The suggestion line appears only when a host was refused, and it is one suggestion from `vajra activity suggest` (the exact `vajra config set … network.allow …` command for the first refused host), not a new recommendation invented at exit. It sets only that host, so read the note under Settings suggestions before running it. Nothing is printed when the session changed nothing and nothing was refused. The session's name heads the summary line. File, host and session names pass through the same terminal-safe rendering as the rest of this page, so a hostile name cannot forge a line. A failure to print the summary never changes the session's exit code.
 

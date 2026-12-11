@@ -48,6 +48,8 @@ export interface PanelActivityHost {
   allowed: number
   denied: number
   failed: number
+  /** The first refusal's reason in the proxy's words, bounded; null when the host was only allowed. */
+  reason: string | null
   /** True only for a refused, valid DNS name on port 443 (the same test the network section uses). */
   offerable: boolean
 }
@@ -164,6 +166,7 @@ export function boundPanelActivity(activity: PanelActivity): PanelActivity {
       allowed: count(host?.allowed),
       denied: count(host?.denied),
       failed: count(host?.failed),
+      reason: typeof host?.reason === 'string' && host.reason !== '' ? boundedString(host.reason) : null,
       // Offerability is judged on the bounded name that will be shown and sent,
       // so a cut name that no longer is a valid DNS name gets no button.
       offerable: offerable.has(`${typeof host?.host === 'string' ? host.host : ''}:${port}`) && target === `${name}:${port}`,
@@ -238,6 +241,7 @@ export function toPanelActivity(summary: Summary, info: PanelActivityInfo): Pane
       allowed: host.allowed,
       denied: host.denied,
       failed: host.failed,
+      reason: host.reason ?? null,
       offerable: false,
     })),
     changes: {

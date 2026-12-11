@@ -10,6 +10,7 @@ import { summarize, suggest, type Summary } from '../activity/summary.js'
 import { sessionExport, writeSessionExport, type ExportFormat } from '../activity/export.js'
 import { sessionDisplayName } from '../activity/name.js'
 import type { ActivityEvent } from '../activity/events.js'
+import { shortNetworkReason } from '../guard/network-policy.js'
 
 /**
  * `vajra activity`: what each agent session did, so settings can be tuned from evidence. It reads the
@@ -133,16 +134,17 @@ function printShow(loaded: Loaded): void {
     for (const attempt of summary.attempts) {
       const parts = Object.entries(attempt.byOp).map(([op, paths]) => `${op} ${(paths ?? []).length}`).join(', ')
       out(`  ${attempt.zone.padEnd(12)} ${parts}${attempt.notInView.length > 0 ? `  (${attempt.notInView.length} not in the view)` : ''}`)
-      if (attempt.zone === 'outside' || attempt.zone === 'system') {
-        for (const [op, paths] of Object.entries(attempt.byOp)) for (const path of (paths ?? []).slice(0, 6)) out(`    ${op} ${path}`)
-      }
+      // The paths are named in every zone, capped as the outside/system ones
+      // always were: a count alone cannot say which file a refusal was about.
+      for (const [op, paths] of Object.entries(attempt.byOp)) for (const path of (paths ?? []).slice(0, 6)) out(`    ${op} ${path}`)
     }
   }
 
   if (meta.sources.net || summary.hosts.length > 0) {
     printSection('Hosts reached', summary.hosts.map(host => {
       const bits = [host.allowed > 0 ? `allowed ×${host.allowed}` : '', host.denied > 0 ? `DENIED ×${host.denied}` : '', host.failed > 0 ? `failed ×${host.failed}` : ''].filter(bit => bit !== '')
-      return `${`${host.host}:${host.port}`.padEnd(40)} ${bits.join(', ')}`
+      const why = host.reason === undefined ? '' : ` (${shortNetworkReason(host.reason)})`
+      return `${`${host.host}:${host.port}`.padEnd(40)} ${bits.join(', ')}${why}`
     }))
     if (summary.hosts.length === 0) out('  none')
   }

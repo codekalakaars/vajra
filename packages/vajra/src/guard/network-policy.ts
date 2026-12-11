@@ -111,6 +111,24 @@ export function networkAllowHint(agent: string, target: string): string {
   return `to add ${target}: ${networkAllowCommand(agent, target)} (adds the host to the restricted default); for this run only: --network open`
 }
 
+/**
+ * A readable one-phrase form of a proxy denial reason, for the one line a
+ * developer sees (the first-denial terminal line, the session-end summary,
+ * `vajra activity show`, `vajra status`). The full sentence stays in the
+ * activity record and on the control page; this only shortens the known
+ * refusals and leaves any other reason's words, minus its final full stop.
+ */
+export function shortNetworkReason(reason: string): string {
+  if (/add it to the network allowlist/.test(reason)) return 'not in the allowlist'
+  if (/only TCP 443/.test(reason)) return 'only port 443 is permitted'
+  if (/resolved to a loopback, private, link-local or special-use address/.test(reason)) return 'resolved to a blocked address'
+  if (/IP-literal CONNECT targets/.test(reason)) return 'IP-literal targets are denied'
+  if (/Could not resolve/.test(reason)) return 'could not resolve'
+  if (/Could not connect/.test(reason)) return 'could not connect'
+  if (/connection limit/.test(reason)) return 'the proxy is at its connection limit'
+  return reason.replace(/\.$/, '')
+}
+
 /** The effective, sorted, de-duplicated list a later task prints or applies. */
 export function effectiveAllowList(network: Pick<NetworkPolicy, 'presets' | 'allow'>): string[] {
   const entries = new Set<string>()

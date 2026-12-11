@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -18,9 +18,11 @@ import { setTimeout as delay } from 'node:timers/promises'
 
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
-const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
+const { probeBubblewrap, probeNetworkNamespace } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
 const view = probeBubblewrap()
 const skipReal = view.works ? false : `bubblewrap cannot build the view here: ${view.detail}`
+const netns = view.path === null ? { works: false, detail: 'no bubblewrap' } : probeNetworkNamespace(view.path)
+const skipRestricted = skipReal || (netns.works ? false : `a private network namespace is unavailable here: ${netns.detail}`)
 
 function fixture(t) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-status-')))
@@ -113,7 +115,9 @@ test('status lists a running session and stop ends it (outer process gone)', { s
   })
   assert.ok(found, 'status --json never listed the running session')
   const [view] = listed.sessions
-  assert.deepEqual(Object.keys(view).sort(), ['age', 'ageMs', 'agent', 'allowlistSize', 'command', 'headless', 'id', 'name', 'network', 'overload', 'pid', 'project', 'rulesChanged', 'startedAt', 'state'].sort())
+  assert.deepEqual(Object.keys(view).sort(), ['age', 'ageMs', 'agent', 'allowlistSize', 'command', 'controlPage', 'headless', 'id', 'name', 'network', 'overload', 'pid', 'project', 'refusedHosts', 'rulesChanged', 'startedAt', 'state'].sort())
+  assert.equal(view.controlPage, null, 'a headless session has no control page to show')
+  assert.deepEqual(view.refusedHosts, [], 'and no refused hosts')
   assert.equal(view.name, 'shell@project')
   assert.equal(view.state, 'running')
   assert.equal(view.project, fx.project)
@@ -221,6 +225,56 @@ test('a hostile recorded command is sanitized and its secret redacted in status'
   const view = JSON.parse(jsonOut.stdout).sessions[0]
   assert.ok(view.command[1].includes('\\x1b'), JSON.stringify(view.command))
   assert.ok(!view.project.includes('\u001b'))
+})
+
+test('status shows a running session control page on demand and its refused hosts with the reason', { skip: skipRestricted }, async t => {
+  const fx = fixture(t)
+  const bin = join(fx.root, 'bin')
+  mkdirSync(bin, { recursive: true })
+  mkdirSync(join(fx.project, 'src'), { recursive: true })
+  writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, default: { create: true }, env: { mode: 'filtered' }, network: { mode: 'restricted', allow: ['first.example:443'] }, paths: { 'src/': { write: true, delete: true } } }))
+  // The same refused CONNECT the terminal-denials tests use, spoken to the proxy.
+  writeFileSync(join(fx.project, 'ask.cjs'), `
+const net = require('node:net')
+const proxy = new URL(process.env.HTTPS_PROXY)
+const s = net.connect(Number(proxy.port), proxy.hostname)
+s.on('connect', () => s.write('CONNECT refused.test:443 HTTP/1.1\\r\\nHost: refused.test:443\\r\\n\\r\\n'))
+s.on('data', () => { s.destroy(); process.exit(0) })
+s.on('error', () => process.exit(0))
+`)
+  // Attempts one refused host and one read-only write, then stays running so
+  // status can be asked from this other terminal while it does.
+  const looper = join(bin, 'looper')
+  writeFileSync(looper, '#!/bin/sh\nnode ask.cjs\necho pwn > a.txt 2>/dev/null || true\ntouch src/attempted\nwhile :; do sleep 1; done\n')
+  chmodSync(looper, 0o755)
+  const env = { ...fx.env, PATH: `${bin}:${fx.env.PATH ?? ''}` }
+  const child = fx.track(spawn(process.execPath, [cli, 'run', '--agent', 'none', '--', 'looper'], { cwd: fx.project, env, stdio: ['ignore', 'pipe', 'pipe'] }))
+  let stderr = ''
+  child.stderr.on('data', chunk => { stderr += chunk })
+  assert.ok(await waitFor(() => existsSync(join(fx.project, 'src', 'attempted'))), 'the looper never made its attempts')
+
+  let view = null
+  const found = await waitFor(() => {
+    const result = spawnSync(process.execPath, [cli, 'status', '--json'], { cwd: fx.project, env, encoding: 'utf-8', timeout: 30_000 })
+    try { view = JSON.parse(result.stdout).sessions?.find(session => session.pid === child.pid) ?? null } catch { return false }
+    return view !== null && view.refusedHosts.length === 1 && view.controlPage !== null
+  })
+  assert.ok(found, `status never showed the control page and the refusal:\n${stderr}`)
+  assert.doesNotMatch(stderr, /#token=/, 'startup printed no token address')
+  assert.match(view.controlPage, /^http:\/\/127\.0\.0\.1:\d+\/#token=[A-Za-z0-9_-]+$/)
+  assert.equal(view.refusedHosts[0].host, 'refused.test')
+  assert.equal(view.refusedHosts[0].port, 443)
+  assert.equal(view.refusedHosts[0].denied, 1)
+  assert.match(view.refusedHosts[0].reason, /network allowlist/)
+  // The address status shows is the page itself, answering on loopback.
+  const page = await fetch(view.controlPage.split('#')[0])
+  assert.equal(page.status, 200)
+
+  const human = spawnSync(process.execPath, [cli, 'status'], { cwd: fx.project, env, encoding: 'utf-8', timeout: 30_000 })
+  assert.equal(human.status, 0, human.stderr)
+  assert.ok(human.stdout.includes(`control page ${view.name}: ${view.controlPage}`), human.stdout)
+  assert.ok(human.stdout.includes(`refused ${view.name}: refused.test:443 (not in the allowlist) — denied ×1`), human.stdout)
+  assert.equal(human.stdout.trim().split('\n').at(-1), 'dashboard: not running (start it with vajra ui)', 'the dashboard line stays last')
 })
 
 test('stop usage errors are 125 and an unknown session is 1', t => {

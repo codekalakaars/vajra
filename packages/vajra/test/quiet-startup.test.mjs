@@ -8,10 +8,11 @@ import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 
 /**
- * The quiet interactive startup: one status line plus the control-page
- * line by default, today's detailed lines under `--verbose`, warnings
- * still shown, no browser opened unless `--open` asks for one, and the
- * control page starting from the balanced policy that is actually
+ * The quiet interactive startup: one status line only by default — no
+ * control-page line and no token URL, with the page's address shown on
+ * demand by `vajra status` — today's detailed lines under `--verbose`,
+ * warnings still shown, no browser opened unless `--open` asks for one,
+ * and the control page starting from the balanced policy that is actually
  * running when a project has no `.vajra.json`.
  */
 
@@ -79,16 +80,16 @@ async function waitFor(predicate, ms = 20_000) {
   return predicate()
 }
 
-test('default interactive run: one status line plus the control-page line, nothing else from Vajra', { skip }, t => {
+test('default interactive run: one status line only, no control-page line and no token URL', { skip }, t => {
   const fx = fixture(t)
   const result = fx.run(['run', '--agent', 'none', '--', 'sh', '-c', 'echo ran-out'])
   assert.equal(result.status, 0, result.stderr)
   assert.equal(result.stdout, 'ran-out\n')
   const lines = fx.vajraLines(result.stderr)
-  assert.equal(lines.length, 2, result.stderr)
-  assert.match(lines[0], /^vajra: control page: http:\/\/127\.0\.0\.1:\d+\/#token=[A-Za-z0-9_-]+$/, 'the single control-page line carries the token address')
-  assert.equal(lines[1], `vajra: ${fx.project}: balanced (not saved; run vajra init to save it); writable package.json, src; 1 hidden (.env); env: filtered; network: restricted to registry.npmjs.org:443`)
+  assert.equal(lines.length, 1, result.stderr)
+  assert.equal(lines[0], `vajra: ${fx.project}: balanced (not saved; run vajra init to save it); writable package.json, src; 1 hidden (.env); env: filtered; network: restricted to registry.npmjs.org:443`)
   assert.doesNotMatch(result.stderr, /tool caches|run on|agent state granted|Type exit|network: NOT restricted|env: filtered; kept/)
+  assert.doesNotMatch(result.stderr, /control page|#token=/, 'the control page is there on demand (vajra status), not printed at every start')
   // The restricted default is the project's own registry and nothing else: nothing here uses an agent.
   assert.equal(existsSync(join(fx.project, '.vajra.json')), false, 'the balanced default writes no file')
 
@@ -97,16 +98,16 @@ test('default interactive run: one status line plus the control-page line, nothi
   assert.match(shell.stdout, /from-shell/)
   // A shell granted every agent's state adds its cross-agent warning as the
   // one extra line a fresh project legitimately adds.
-  assert.equal(fx.vajraLines(shell.stderr).length, 3, shell.stderr)
+  assert.equal(fx.vajraLines(shell.stderr).length, 2, shell.stderr)
   assert.match(shell.stderr, /vajra: warning: this shell grants every agent's state/)
-  assert.doesNotMatch(shell.stderr, /Type exit to leave/)
+  assert.doesNotMatch(shell.stderr, /Type exit to leave|#token=/)
 })
 
 test('--verbose prints the detailed startup lines the quiet default folds away', { skip }, t => {
   const fx = fixture(t)
   const result = fx.run(['run', '--verbose', '--agent', 'none', '--', 'sh', '-c', 'true'])
   assert.equal(result.status, 0, result.stderr)
-  assert.match(result.stderr, /^vajra: control page: /m)
+  assert.doesNotMatch(result.stderr, /control page:|#token=/, 'even verbose startup prints no token address')
   assert.match(result.stderr, new RegExp(`^vajra: run on ${fx.project.replaceAll('/', '\\/')}$`, 'm'))
   assert.match(result.stderr, /^vajra: agent state granted: none$/m)
   assert.match(result.stderr, /^vajra: no \.vajra\.json here, so the balanced default policy applies in memory and nothing was written/m)
@@ -127,7 +128,7 @@ test('warnings still appear in the quiet default: the cross-agent warning', { sk
   const result = fx.run(['run', '--agent', 'all', '--', 'sh', '-c', 'true'])
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stderr, /vajra: warning: this command grants every agent's state, so one agent can read another agent's login/)
-  assert.match(result.stderr, /^vajra: control page: /m)
+  assert.doesNotMatch(result.stderr, /#token=/, 'no token URL is printed by default')
   assert.match(result.stderr, /network: restricted to /)
   assert.doesNotMatch(result.stderr, /agent state granted/)
 })
@@ -153,12 +154,20 @@ test('no browser opens by default or with --no-browser; --open asks the opener',
 
   const plain = fx.run(['run', '--agent', 'none', '--', 'sh', '-c', 'true'], { env: displayEnv })
   assert.equal(plain.status, 0, plain.stderr)
-  assert.match(plain.stderr, /^vajra: control page: http:\/\/127\.0\.0\.1:\d+\/#token=/m)
+  assert.doesNotMatch(plain.stderr, /control page:|#token=/, 'no token URL is printed by default')
   assert.equal(existsSync(openedFile), false, 'nothing opened a browser by default')
 
   const legacy = fx.run(['run', '--no-browser', '--agent', 'none', '--', 'sh', '-c', 'true'], { env: displayEnv })
   assert.equal(legacy.status, 0, legacy.stderr)
+  assert.doesNotMatch(legacy.stderr, /#token=/, '--no-browser prints no token URL either')
   assert.equal(existsSync(openedFile), false, '--no-browser is accepted and opens nothing')
+
+  // `--open` asked for but no opener can run (no display): the address is
+  // printed instead, as the fallback it has always been.
+  const unopened = fx.run(['run', '--open', '--agent', 'none', '--', 'sh', '-c', 'true'])
+  assert.equal(unopened.status, 0, unopened.stderr)
+  assert.match(unopened.stderr, /^vajra: control page: http:\/\/127\.0\.0\.1:\d+\/#token=[A-Za-z0-9_-]+$/m)
+  assert.equal(existsSync(openedFile), false, 'and still nothing opened a browser')
 
   const opened = fx.run(['run', '--open', '--agent', 'none', '--', 'sh', '-c', 'true'], { env: displayEnv })
   assert.equal(opened.status, 0, opened.stderr)
@@ -188,8 +197,19 @@ while :; do sleep 1; done
   let output = ''
   child.stdout.on('data', chunk => { output += chunk })
   child.stderr.on('data', chunk => { output += chunk })
-  assert.ok(await waitFor(() => /#token=[\w-]+/.test(output) && existsSync(join(fx.project, 'src', 'first-started'))), output)
-  const [, port, token] = output.match(/127\.0\.0\.1:(\d+)\/#token=([\w-]+)/)
+  assert.doesNotMatch(output, /#token=/, 'the startup output carries no token address')
+  // The address is on demand now: `vajra status` shows it for the running session.
+  let port = null
+  let token = null
+  const addressDeadline = Date.now() + 20_000
+  while (token === null && Date.now() < addressDeadline) {
+    const listed = fx.run(['status'])
+    const match = /127\.0\.0\.1:(\d+)\/#token=([\w-]+)/.exec(listed.stdout)
+    if (match !== null) { [, port, token] = match }
+    if (token === null) await delay(200)
+  }
+  assert.ok(token !== null, `vajra status never showed a control page:\n${output}`)
+  assert.ok(await waitFor(() => existsSync(join(fx.project, 'src', 'first-started'))), output)
   const api = (path, body) => fetch(`http://127.0.0.1:${port}${path}`, {
     method: body ? 'POST' : 'GET',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },

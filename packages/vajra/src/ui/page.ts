@@ -374,6 +374,7 @@ export function renderUiPage(nonce: string): string {
       if (host.denied) bits.push('refused ' + host.denied + ' times');
       if (host.failed) bits.push('failed ' + host.failed + ' times');
       row.appendChild(el('span', 'muted', bits.join(' · ')));
+      if (host.reason && (host.denied || host.failed)) row.appendChild(el('span', 'muted', host.reason));
       into.appendChild(row);
       if (host.denied > 0) {
         var agent = detail.session.agent || 'default';
