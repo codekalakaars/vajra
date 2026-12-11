@@ -212,7 +212,9 @@ test('1. six sessions started at the same instant each get their own record, soc
     for (const line of readFileSync(join(dir, 'events.jsonl'), 'utf-8').split('\n').filter(Boolean)) {
       assert.doesNotThrow(() => JSON.parse(line), `corrupt event line in ${view.id}`)
     }
-    assert.ok(existsSync(join(fx.controlDir, `${session.pid}.sock`)), `no control socket for pid ${session.pid}`)
+    // The control page starts once the first session is spawned, so the record can list a session as running a moment
+    // before its socket exists: wait for the socket instead of reading it the instant the listing appears.
+    await until(() => existsSync(join(fx.controlDir, `${session.pid}.sock`)) ? true : null, `a control socket for pid ${session.pid}`, 30_000, ctx)
     assert.doesNotMatch(session.stderr, /activity recording is off|EADDRINUSE|Error:|[^a-z]error|warning:/i, `pid ${session.pid} stderr:\n${session.stderr}`)
   }
 
