@@ -41,9 +41,10 @@ Start here:
   vajra why example.com:443    the same for a host
   vajra activity show last     what the last session changed and which hosts it reached
 
-With no .vajra.json the balanced default applies: the project's source folders are writable,
-the rest is read-only, and the network reaches only the agent's model API and the package
-registries the project uses. Docs: docs/quickstart.md in the Vajra repository.`)
+With no .vajra.json the balanced default applies: the project's source and output folders and
+its manifests (package.json and the like) are writable, the root can create new names, existing
+files elsewhere are read-only unless listed, and the network reaches only the agent's model API
+and the package registries the project uses. Docs: docs/quickstart.md in the Vajra repository.`)
 
   program.addCommand(strict(doctorCommand()))
   program.addCommand(strict(whyCommand()))

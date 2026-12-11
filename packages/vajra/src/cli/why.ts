@@ -1,5 +1,7 @@
-import { lstatSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { Command, Option } from 'commander'
 import { AGENTS, type AgentProfile } from '../guard/agents.js'
 import { POLICY_FILE } from '../guard/project-policy.js'
@@ -11,7 +13,10 @@ import { planView, type ViewPlan } from '../view/plan.js'
 import { projectCacheDir } from '../session/caches.js'
 import { detectProject } from './init-proposal.js'
 import { resolveProject } from './project-root.js'
-import { loadLaunchPolicy, type LaunchPolicyResolution } from './session-launch.js'
+import { buildShellGuardPolicy, existingShellGrantPaths } from '../guard/shell-policy.js'
+import { SHIM_DIR } from '../session/notice.js'
+import { detectLinkedWorktree } from '../view/linked-worktree.js'
+import { containingNodeModules, loadLaunchPolicy, resolvedPackageRoot, type LaunchPolicyResolution } from './session-launch.js'
 
 /**
  * `vajra why <path|host:port>`: what a confined agent would be allowed to do
@@ -196,6 +201,11 @@ function rightWords(read: boolean, write: boolean): string {
   return words.length === 0 ? 'no access' : words.join(', ')
 }
 
+interface RealGrants {
+  readOnly: string[]
+  readWrite: string[]
+}
+
 interface JudgeContext {
   resolution: LaunchPolicyResolution
   projectRoot: string
@@ -204,14 +214,119 @@ interface JudgeContext {
   profiles: readonly AgentProfile[]
   agentName: string | null
   cliNetwork: NetworkModeChoice | undefined
+  /** The direct command this answers for, as a launch would start it; undefined for the plain shell. */
+  command?: readonly string[]
+  /** The raw `--agent` choice, as a launch would receive it. */
+  agentChoice?: string
+  /** The grants a real launch builds, computed once per run. */
+  grants?: RealGrants
+}
+
+/**
+ * The directories a real launch grants so its own inner guard can load, computed the way
+ * `prepareLaunch` computes them (same package resolution, same list), so a path inside
+ * Vajra's own install is judged by the same grants the shell would get.
+ */
+function runtimePackageDirs(): string[] {
+  try {
+    const runtimeDir = realpathSync(join(dirname(fileURLToPath(import.meta.url)), '..'))
+    const vajraPackage = dirname(runtimeDir)
+    const sandboxPackage = resolvedPackageRoot('@codekalakaars/vajra-sandbox', 2) ?? join(runtimeDir, '../../sandbox')
+    const nativePackage = resolvedPackageRoot('@codekalakaars/vajra-native', 1) ?? join(runtimeDir, '../../native')
+    const platformPackageName = process.arch === 'x64'
+      ? '@codekalakaars/vajra-native-linux-x64-gnu'
+      : process.arch === 'arm64'
+        ? '@codekalakaars/vajra-native-linux-arm64-gnu'
+        : null
+    const platformPackage = platformPackageName === null ? null : resolvedPackageRoot(platformPackageName, 1)
+    const sharedNodeModules = containingNodeModules(vajraPackage)
+    let nodeDir: string
+    try { nodeDir = dirname(realpathSync(process.execPath)) } catch { nodeDir = dirname(process.execPath) }
+    return [
+      runtimeDir,
+      join(vajraPackage, 'package.json'),
+      sandboxPackage,
+      nativePackage,
+      ...(platformPackage === null ? [] : [platformPackage]),
+      ...(existsSync(join(vajraPackage, 'node_modules')) ? [join(vajraPackage, 'node_modules')] : []),
+      ...(existsSync(join(sandboxPackage, 'node_modules')) ? [join(sandboxPackage, 'node_modules')] : []),
+      ...(sharedNodeModules === null ? [] : [sharedNodeModules]),
+      nodeDir,
+    ]
+  } catch {
+    return []
+  }
+}
+
+/**
+ * The bound grants a real launch would build for this exact launch (`buildShellGuardPolicy`
+ * plus `existingShellGrantPaths`, the pair `prepareLaunch` hands the view and Landlock), so
+ * an outside-project verdict comes from the same code as a session instead of a second
+ * derivation that can drift: PATH parent grants, toolchain homes such as `~/.rustup`, the
+ * scrubbed git configs and the agent profiles are all decided there. The placeholder
+ * cache/tmp directories stand in only where a launch would have made its own; they are
+ * removed afterwards and filtered out of the lists, and the real per-project cache is
+ * judged separately (a launch makes it before granting it).
+ */
+function realGrants(ctx: JudgeContext): RealGrants {
+  if (ctx.grants !== undefined) return ctx.grants
+  const { resolution, projectRoot, home } = ctx
+  const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, PATH: `${SHIM_DIR}:${process.env.PATH ?? ''}` }
+  let cacheDir: string | null = null
+  try { cacheDir = projectCacheDir(projectRoot, home) } catch { cacheDir = null }
+  const placeholders: string[] = []
+  const makePlaceholder = (): string => {
+    const dir = mkdtempSync(join(tmpdir(), 'vajra-why-'))
+    placeholders.push(dir)
+    return dir
+  }
+  const cacheForPolicy = cacheDir !== null && existsSync(cacheDir) ? cacheDir : makePlaceholder()
+  const tmpForPolicy = makePlaceholder()
+  try {
+    let linkedReadPaths: string[] = []
+    let linkedWritePaths: string[] = []
+    const linked = detectLinkedWorktree(projectRoot, home)
+    if (linked !== null) {
+      const linkedCommit = resolution.policy.git === 'commit'
+      linkedReadPaths = linkedCommit
+        ? [...linked.grants.filter(path => !linked.writableBinds.includes(path)), join(linked.commonDir, 'logs'), ...linked.protectedBinds]
+        : linked.grants
+      linkedWritePaths = linkedCommit ? linked.writableGrants : []
+    }
+    const policy = buildShellGuardPolicy(
+      projectRoot,
+      cacheForPolicy,
+      tmpForPolicy,
+      env,
+      [SHIM_DIR],
+      runtimePackageDirs(),
+      ctx.command ?? null,
+      ctx.agentChoice,
+      linkedReadPaths,
+      { read: resolution.grantRead, write: resolution.grantWrite },
+      linkedWritePaths,
+    )
+    const grants = existingShellGrantPaths(policy, home, tmpForPolicy)
+    const placeholdersReal = new Set(placeholders.map(dir => resolvedSpelling(dir)))
+    ctx.grants = {
+      readOnly: grants.readOnly.filter(path => !placeholdersReal.has(path)),
+      readWrite: grants.readWrite.filter(path => !placeholdersReal.has(path)),
+    }
+    return ctx.grants
+  } finally {
+    for (const dir of placeholders) {
+      try { rmSync(dir, { recursive: true, force: true }) } catch { /* a leftover temp dir is harmless */ }
+    }
+  }
 }
 
 /**
  * Judge one path. Inside the project the view plan and the project rights
  * decide, in that order — a hidden name is gone before any right is read —
- * and outside it the grants a launch builds do: user-config grants, the
- * chosen agents' profile directories, the scrubbed git configs, the system
- * read-only roots and PATH, and the per-project tool cache. What none of
+ * and outside it the grants a launch builds do (`realGrants`: the same
+ * `buildShellGuardPolicy` a session runs, so PATH and toolchain grants, user-config
+ * grants, agent profiles, the scrubbed git configs and the per-project tool cache are
+ * decided by that one builder), plus the bubblewrap system mounts. What none of
  * them grant is denied by default, which is the answer for home itself,
  * `~/.ssh` and every other project on the machine.
  */
@@ -295,11 +410,19 @@ function judgePath(givenTarget: string, absolute: string, shown: string, ctx: Ju
   }
 
   const envForProfiles: NodeJS.ProcessEnv = { ...process.env, HOME: home }
+  // The verdict comes from the grants a real launch builds (see realGrants); the loops
+  // below only name the rule that decided a grant the launch confirmed. A source that
+  // names a path no launch would grant (a missing agent dir, a PATH parent a toolchain
+  // rule keeps closed) falls through to the not-granted answer, exactly as a session does.
+  const grants = realGrants(ctx)
+  const writeGrant = grants.readWrite.find(grant => covers(grant, shown))
+  const readGrant = grants.readOnly.find(grant => covers(grant, shown)) ?? writeGrant
+  const confirmed = (list: readonly string[], root: string): boolean => list.some(grant => covers(grant, root))
   const user = resolution.user
   const writes = user?.grantsWrite ?? []
   const reads = user?.grantsRead ?? []
   for (const grant of writes) {
-    if (covers(resolvedSpelling(grant.path), shown)) {
+    if (covers(resolvedSpelling(grant.path), shown) && confirmed(grants.readWrite, resolvedSpelling(grant.path))) {
       return {
         ...base, visible: true, readable: true, writable: true, creatable: false, hidden: false, masked: false, allowed: true,
         rule: `your configuration (${grant.source === 'default' ? 'default' : grant.source}) grants "${safe(grant.path)}" writable`, source: 'user-config',
@@ -307,7 +430,7 @@ function judgePath(givenTarget: string, absolute: string, shown: string, ctx: Ju
     }
   }
   for (const grant of reads) {
-    if (covers(resolvedSpelling(grant.path), shown)) {
+    if (covers(resolvedSpelling(grant.path), shown) && (confirmed(grants.readOnly, resolvedSpelling(grant.path)) || confirmed(grants.readWrite, resolvedSpelling(grant.path)))) {
       return {
         ...base, visible: true, readable: true, writable: false, creatable: false, hidden: false, masked: false, allowed: true,
         rule: `your configuration (${grant.source === 'default' ? 'default' : grant.source}) grants "${safe(grant.path)}" readable`, source: 'user-config',
@@ -319,7 +442,7 @@ function judgePath(givenTarget: string, absolute: string, shown: string, ctx: Ju
     const env = { home, env: envForProfiles }
     for (const grant of profile.write(env)) {
       const root = resolvedSpelling(grant)
-      if (covers(root, shown)) {
+      if (covers(root, shown) && confirmed(grants.readWrite, root)) {
         return {
           ...base, visible: true, readable: true, writable: true, creatable: false, hidden: false, masked: false, allowed: true,
           rule: `agent profile grant: the ${profile.name} profile makes "${safe(root)}" writable`, source: 'agent-profile',
@@ -331,7 +454,7 @@ function judgePath(givenTarget: string, absolute: string, shown: string, ctx: Ju
     const env = { home, env: envForProfiles }
     for (const grant of profile.read(env)) {
       const root = resolvedSpelling(grant)
-      if (covers(root, shown)) {
+      if (covers(root, shown) && (confirmed(grants.readOnly, root) || confirmed(grants.readWrite, root))) {
         return {
           ...base, visible: true, readable: true, writable: false, creatable: false, hidden: false, masked: false, allowed: true,
           rule: `agent profile grant: the ${profile.name} profile makes "${safe(root)}" readable (read-only)`, source: 'agent-profile',
@@ -350,11 +473,22 @@ function judgePath(givenTarget: string, absolute: string, shown: string, ctx: Ju
 
   const scrubbedGitConfig = [join(home, '.gitconfig'), join(home, '.config', 'git'), '/etc/gitconfig']
   for (const configPath of scrubbedGitConfig) {
-    if (covers(configPath, shown)) {
+    if (covers(resolvedSpelling(configPath), shown) && confirmed(grants.readOnly, resolvedSpelling(configPath))) {
       return {
         ...base, visible: true, readable: true, writable: false, creatable: false, hidden: false, masked: false, allowed: true,
         rule: `system default: git config at "${safe(configPath)}" is shown read-only, scrubbed of credentials`, source: 'system-default',
       }
+    }
+  }
+
+  // Rustup's home is granted read-only by the session policy itself (the proxies in
+  // ~/.cargo/bin stay closed); named here because the generic fallback below would
+  // otherwise leave the deciding grant unexplained.
+  const rustupHome = resolvedSpelling(join(home, '.rustup'))
+  if (covers(rustupHome, shown) && confirmed(grants.readOnly, rustupHome)) {
+    return {
+      ...base, visible: true, readable: true, writable: false, creatable: false, hidden: false, masked: false, allowed: true,
+      rule: `system default: "${safe(rustupHome)}" (rustup settings and toolchains) is read-only in the shell`, source: 'system-default',
     }
   }
 
@@ -375,19 +509,19 @@ function judgePath(givenTarget: string, absolute: string, shown: string, ctx: Ju
     }
   }
 
-  const pathValue = envForProfiles.PATH ?? ''
-  for (const entry of pathValue.split(':')) {
-    if (!entry || !isAbsolute(entry)) continue
-    const root = resolvedSpelling(entry)
-    const parent = dirname(root)
-    const isLauncherDir = ['bin', 'shims'].includes(basename(root))
-    const tooBroad = parent === '/' || parent === home
-    const candidates = isLauncherDir && !tooBroad ? [root, parent] : [root]
-    if (candidates.some(candidate => covers(candidate, shown))) {
-      return {
-        ...base, visible: true, readable: true, writable: false, creatable: false, hidden: false, masked: false, allowed: true,
-        rule: `system default: "${safe(root)}" is on PATH, so it is readable (read-only)`, source: 'system-default',
-      }
+  // Any other grant a real launch built (a PATH directory or a toolchain home it opened,
+  // Vajra's own runtime packages, a linked worktree's git pieces). The launch's grant list
+  // decided this, never a parent re-derived here: ~/.local/bin on PATH does not open
+  // ~/.local/share, because the policy that grants the one does not grant the other.
+  const fallbackGrant = writeGrant ?? readGrant
+  if (fallbackGrant !== undefined) {
+    const writable = writeGrant !== undefined
+    return {
+      ...base, visible: true, readable: true, writable, creatable: false, hidden: false, masked: false, allowed: true,
+      rule: writable
+        ? `system default: "${safe(fallbackGrant)}" is granted writable in the shell by the session policy`
+        : `system default: "${safe(fallbackGrant)}" is granted read-only in the shell by the session policy (PATH, a toolchain home or a system grant)`,
+      source: 'system-default',
     }
   }
 
@@ -627,7 +761,16 @@ function runWhy(target: string, options: WhyOptions): number {
   if (agentName === null && resolution.direct && resolution.chosen.length === 1) {
     agentName = resolution.chosen[0]!.name
   }
-  const ctx: JudgeContext = { resolution, projectRoot, home: resolution.home, profiles, agentName, cliNetwork: options.network }
+  const ctx: JudgeContext = {
+    resolution,
+    projectRoot,
+    home: resolution.home,
+    profiles,
+    agentName,
+    cliNetwork: options.network,
+    ...(command !== undefined ? { command } : {}),
+    ...(options.agent !== undefined ? { agentChoice: options.agent } : {}),
+  }
 
   const expanded = expandTilde(target, resolution.home)
   const absolute = isAbsolute(expanded) ? resolve(expanded) : resolve(process.cwd(), expanded)

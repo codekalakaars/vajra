@@ -133,7 +133,8 @@ test('suggestions name denied hosts, learning results, open-network advice and c
   const learned = suggest(summarize([{ kind: 'net', t: 1, host: 'a.example', port: 443, outcome: 'allowed' }, { kind: 'net', t: 2, host: 'b.example', port: 443, outcome: 'allowed' }]), 'antigravity', 'learning')
   assert.match(learned[0].command, /network\.allow a\.example:443\nvajra config set antigravity network\.allow b\.example:443/)
   const open = suggest(summarize([]), 'opencode', 'open')
-  assert.match(open[0].command, /vajra opencode --learn-network/)
+  // Vajra's own flag goes before the agent name; after it, the agent would receive it.
+  assert.equal(open[0].command, 'vajra --learn-network opencode')
   const changed = suggest(summarize([{ kind: 'change', t: 1, op: 'created', path: 'src/a.ts' }, { kind: 'change', t: 2, op: 'modified', path: 'README.md' }]), null, 'restricted')
   assert.match(changed.at(-1).why, /src\/ \(1\), \(project root\) \(1\)/)
 })

@@ -12,7 +12,7 @@ const cli = join(import.meta.dirname, '..', 'dist', 'cli', 'index.js')
  * test never reads or writes the developer's real configuration. Display
  * variables are removed, as for every process these tests start.
  */
-function fixture({ policy = null, userConfig = null, files = {} } = {}) {
+function fixture({ policy = null, userConfig = null, files = {}, pathEntries = [] } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'vajra-why-'))
   const home = join(root, 'home')
   const xdg = join(root, 'xdg')
@@ -32,12 +32,13 @@ function fixture({ policy = null, userConfig = null, files = {} } = {}) {
     writeFileSync(configPath, `${JSON.stringify(userConfig)}\n`, { mode: 0o600 })
     chmodSync(configPath, 0o600)
   }
-  const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: xdg }
+  const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: xdg, PATH: [...pathEntries, '/usr/local/bin', '/usr/bin', '/bin'].join(':') }
   for (const name of ['DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GEMINI_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME']) {
     delete env[name]
   }
   const why = (...args) => spawnSync(process.execPath, [cli, 'why', ...args], { cwd: project, encoding: 'utf-8', env })
-  return { root, home, project, why, cleanup: () => rmSync(root, { recursive: true, force: true }) }
+  const run = (...args) => spawnSync(process.execPath, [cli, 'run', '--headless', '--no-browser', ...args], { cwd: project, encoding: 'utf-8', env })
+  return { root, home, project, why, run, cleanup: () => rmSync(root, { recursive: true, force: true }) }
 }
 
 const projectPolicy = {
@@ -185,6 +186,54 @@ test('usage errors exit 125', t => {
     const result = fx.why(...args)
     assert.equal(result.status, 125, `${JSON.stringify(args)}: ${result.stdout} ${result.stderr}`)
     assert.match(result.stderr, /Usage: vajra why/)
+  }
+})
+
+test('why agrees with a real confined cat or ls for representative paths outside and inside the project', t => {
+  const fx = fixture({ policy: projectPolicy, files: { 'src/app.ts': 'export {}\n', '.env': 'TOKEN=1\n' } })
+  t.after(fx.cleanup)
+  // PATH names ~/.local/bin and ~/.cargo/bin (the rustup proxy dir), as on a Rust machine.
+  // The fixture's own PATH is fixed at creation, so this case spawns with an env naming the
+  // throwaway home's two directories.
+  const env = { ...process.env, HOME: fx.home, XDG_CONFIG_HOME: join(fx.root, 'xdg'), PATH: `${join(fx.home, '.local', 'bin')}:${join(fx.home, '.cargo', 'bin')}:/usr/local/bin:/usr/bin:/bin` }
+  for (const name of ['DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GEMINI_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME']) delete env[name]
+  const why = (...args) => spawnSync(process.execPath, [join(import.meta.dirname, '..', 'dist', 'cli', 'index.js'), 'why', ...args], { cwd: fx.project, encoding: 'utf-8', env })
+  const run = (...args) => spawnSync(process.execPath, [join(import.meta.dirname, '..', 'dist', 'cli', 'index.js'), 'run', '--headless', '--no-browser', ...args], { cwd: fx.project, encoding: 'utf-8', env })
+
+  const homeFiles = [
+    ['.local/bin/.keep', ''],
+    ['.local/share/keyrings/secret.txt', 'kr\n'],
+    ['.cargo/bin/cargo', 'cargo\n'],
+    ['.rustup/settings.toml', 'x\n'],
+    ['.ssh/id_rsa', 'key\n'],
+    ['.claude/state.txt', 'claude\n'],
+  ]
+  for (const [rel, content] of homeFiles) {
+    const full = join(fx.home, rel)
+    mkdirSync(join(full, '..'), { recursive: true })
+    writeFileSync(full, content)
+  }
+
+  const cases = [
+    ['a project file', join(fx.project, 'src', 'app.ts'), 'cat'],
+    ['a hidden file', join(fx.project, '.env'), 'cat'],
+    ['~/.ssh', join(fx.home, '.ssh', 'id_rsa'), 'cat'],
+    ['~/.cargo/bin', join(fx.home, '.cargo', 'bin', 'cargo'), 'cat'],
+    ['~/.rustup', join(fx.home, '.rustup', 'settings.toml'), 'cat'],
+    ['~/.local/bin', join(fx.home, '.local', 'bin'), 'ls'],
+    ['~/.local/share/keyrings', join(fx.home, '.local', 'share', 'keyrings', 'secret.txt'), 'cat'],
+    ['an agent state dir', join(fx.home, '.claude', 'state.txt'), 'cat'],
+    ['/etc/passwd', '/etc/passwd', 'cat'],
+    ['/tmp', '/tmp', 'ls'],
+  ]
+  for (const [name, path, op] of cases) {
+    // --agent all on both sides: the plain shell grants every profile, and a direct
+    // command without it would grant no agent state, so the two launches must match.
+    const expected = run('--agent', 'all', '--', 'sh', '-c', `${op} -- ${JSON.stringify(path)}`)
+    const answer = why('--agent', 'all', '--json', path)
+    const verdict = JSON.parse(answer.stdout)
+    assert.equal(verdict.allowed, expected.status === 0, `${name}: why allowed=${verdict.allowed} (${verdict.rule}) but confined ${op} exited ${expected.status}: ${expected.stderr}`)
+    assert.equal(answer.status, verdict.allowed ? 0 : 1, `${name}: why exit ${answer.status} for allowed=${verdict.allowed}`)
   }
 })
 

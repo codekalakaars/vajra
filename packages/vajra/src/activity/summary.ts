@@ -123,7 +123,7 @@ export function suggest(summary: Summary, agent: string | null, network: 'open' 
   if (network === 'open') {
     out.push({
       why: 'The network was open, so hosts were not recorded. Run once with --learn-network to see which hosts this agent needs, then restrict it.',
-      command: agent === null ? 'vajra run --learn-network --agent <agent> -- <command>' : `vajra ${agent === 'antigravity' ? 'agy' : agent} --learn-network`,
+      command: agent === null ? 'vajra run --learn-network --agent <agent> -- <command>' : `vajra --learn-network ${agent === 'antigravity' ? 'agy' : agent}`,
     })
   }
   const changedDirs = new Map<string, number>()

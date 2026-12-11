@@ -96,6 +96,19 @@ test('--print and non-TTY without --yes never write; --force replaces and --crea
   assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf8')).paths['package.json'], { write: true })
 })
 
+test('the changes list against an existing file includes the network key, and a bad --git value exits 125', t => {
+  const root = project(t)
+  writeFileSync(join(root, 'package.json'), '{}')
+  writeFileSync(join(root, '.vajra.json'), '{"version":1,"network":{"mode":"open"}}\n')
+  const shown = invoke(root, ['--print'])
+  assert.equal(shown.status, 0, shown.stderr)
+  assert.match(shown.stdout, /Changes relative to existing \.vajra\.json:/)
+  assert.match(shown.stdout, /- network: \{"mode":"open"\} -> \{"mode":"restricted"/)
+  const badGit = invoke(root, ['--git', 'bogus'])
+  assert.equal(badGit.status, 125, `${badGit.stdout} ${badGit.stderr}`)
+  assert.match(`${badGit.stdout} ${badGit.stderr}`, /--git accepts only commit/)
+})
+
 test('init policies support Node, Rust and Python edit/build steps through the full stack', { skip: (() => { const view = probeBubblewrap(); return view.works ? false : `bubblewrap cannot build the view here: ${view.detail}` })() }, t => {
   const fixtures = [
     { name: 'node', files: [['package.json', JSON.stringify({ scripts: { build: 'echo built > dist/out.txt' } })], ['config/.env', 'secret']], dirs: ['src', 'config'], args: ['--create-output-dirs'], command: 'npm run build', output: 'dist/out.txt', check: 'test ! -e config/.env && test ! -w .vajra.json && test ! -w .git/config' },

@@ -104,7 +104,7 @@ Limits that follow from how it works: a file written and then restored, or creat
 
 A `network.allow` command **adds** the host to the restricted default list — the agent keeps its model API and the project's registries — so after a denial the one command is the whole remedy; see [Your `network.allow` adds to the default](user-config.md#your-networkallow-adds-to-the-default). After a learning run the commands name every host the run used, which is the point; running them all adds exactly those hosts.
 
-For an open run of a named agent the suggestion prints `vajra <agent> --learn-network`. The flag has to come first, `vajra --learn-network <agent>`; after the name it would go to the agent.
+For an open run of a named agent the suggestion prints `vajra --learn-network <agent>`: Vajra's own flags go before the agent name, and after the name the flag would go to the agent.
 
 ## Retention
 

@@ -6,6 +6,7 @@ import { loadProjectPolicy, POLICY_FILE, PolicyFileError } from '../guard/projec
 import { planView, ViewPolicyError } from '../view/plan.js'
 import { savePolicy } from '../panel/rights.js'
 import { detectProject, isOptionalOutput } from './init-proposal.js'
+import { usageError } from './session-program.js'
 
 const gitRisk = 'Commit mode lets Git update its index, objects, refs, logs and commit state, while config, hooks and selected metadata stay read-only. Vajra audits some risky Git state after the shell ends; it cannot prevent a new commondir redirect or executable rebase todo from being used by a developer Git command before the next start. Use this only if you accept those risks.'
 
@@ -20,7 +21,12 @@ export function initCommand(): Command {
     .addHelpText('after', '\nThe proposal is checked with the same policy and view checks used at shell startup.\n')
     .action(async (options: { yes?: boolean; print?: boolean; force?: boolean; git?: string; createOutputDirs?: boolean }) => {
       const root = resolve(process.cwd())
-      if (options.git !== undefined && options.git !== 'commit') throw new Error('--git accepts only commit')
+      if (options.git !== undefined && options.git !== 'commit') {
+        // A bad flag value is a usage error (125), like every other invalid option value;
+        // throwing here would reach main's catch-all and exit 1.
+        usageError('--git accepts only commit', 'Usage: vajra init [--yes] [--print] [--force] [--git <mode>] [--create-output-dirs]')
+        return
+      }
       const proposal = detectProject(root)
       if (options.createOutputDirs) {
         // Candidates come from the ecosystem table, literal folder names only:
@@ -111,7 +117,7 @@ function describeChanges(file: string, next: ReturnType<typeof detectProject>['p
   let current: Record<string, unknown>
   try { current = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown> } catch { return 'The existing file is not valid JSON; the proposal would replace it.' }
   const changes: string[] = []
-  for (const key of ['version', 'default', 'env', 'git'] as const) {
+  for (const key of ['version', 'default', 'env', 'git', 'network'] as const) {
     const before = current[key]
     const after = next[key]
     if (JSON.stringify(before) !== JSON.stringify(after)) changes.push(`${key}: ${before === undefined ? 'not set' : JSON.stringify(before)} -> ${after === undefined ? 'not set' : JSON.stringify(after)}`)
