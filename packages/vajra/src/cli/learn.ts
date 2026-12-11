@@ -343,12 +343,12 @@ export function buildLearnProposal(collector: LearnCollector, ctx: LearnContext)
         addEvidence(proposal, relEvidence, op)
         return
       }
-      noteTouched(other, learnDisplayPath(join(projectRoot, originalRel), ctx.home), op, 'delete at the project root is never granted (the policy file must stay undeletable); such a file needs a folder with its own rule')
+      noteTouched(other, originalRel, op, 'delete at the project root is never granted (the policy file must stay undeletable); such a file needs a folder with its own rule')
       return
     }
     const problem = folderProblem(dirRel)
     if (problem !== null) {
-      noteTouched(other, learnDisplayPath(join(projectRoot, originalRel), ctx.home), op, `not proposed: ${problem}`)
+      noteTouched(other, originalRel, op, `not proposed: ${problem}`)
       return
     }
     const ecosystem = ecosystemFolder(dirRel)
@@ -416,7 +416,7 @@ export function buildLearnProposal(collector: LearnCollector, ctx: LearnContext)
         return
       }
       // A write to a name that does not exist yet is a create in its folder.
-      proposeFolder(collapseDir(dir), 'write', rel, 'create', rel)
+      proposeFolder(collapseDir(dir), 'write', rel, op, rel)
       return
     }
     if (need.kind === 'writeDir') {
