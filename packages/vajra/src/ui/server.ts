@@ -446,7 +446,8 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
           'X-Frame-Options': 'DENY',
           'Content-Security-Policy': `default-src 'none'`,
         })
-        return res.end(content)
+        res.end(content)
+        return
       }
       if (req.method === 'GET' && detailMatch !== null) {
         let id: string
