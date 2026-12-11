@@ -422,7 +422,9 @@ test('pty: stdin from a pipe or /dev/null runs the commands then exits; stdout p
   outer.write('echo PIPEOUT\r')
   await outer.waitFor(() => outer.output().includes('PIPEOUT'), 'output through the pipe', 15_000)
   outer.write('exit 0\r')
-  await outer.waitFor(() => outer.output().includes('bash-5.2$'), 'the outer prompt after the piped vajra', 15_000)
+  // The outer shell's own prompt comes back (its version differs by distribution: bash-5.1$, bash-5.2$): the first one is
+  // before the command, so wait for a second.
+  await outer.waitFor(() => (outer.output().match(/bash-\d+\.\d+\$ /g) ?? []).length >= 2, 'the outer prompt after the piped vajra', 15_000)
   outer.write('exit\r')
   await outer.waitExit(15_000)
 })
@@ -435,9 +437,19 @@ test('pty: a very long input line and a 1 MB output burst neither hang nor drop'
   pty.write(`python3 -c "import sys; sys.stdout.write('y'*1048576)"; echo BURSTDONE-$?\r`)
   await pty.waitFor(() => pty.output().includes('BURSTDONE-0'), 'the 1 MB burst to finish', 60_000)
   assert.ok(pty.byteLength() - before >= 1048576, `the burst should deliver its bytes (saw ${pty.byteLength() - before})`)
+  // A terminal in canonical mode keeps at most about 4 KiB of one input line and drops the rest, whatever the program
+  // reading it is, and how much it drops differs by kernel. So the long line is held to what any terminal passes whole.
   const mark = pty.mark()
+  pty.write(`echo ${'x'.repeat(3000)} | wc -c\r`)
+  await pty.waitFor(() => pty.output().slice(mark).includes('3001'), 'a 3000-character line to be counted whole', 30_000)
+  // A far longer line must not hang or break the session, however much of it the terminal keeps: interrupt it, and the
+  // session answers the next command.
   pty.write(`echo ${'x'.repeat(100000)} | wc -c\r`)
-  await pty.waitFor(() => pty.output().slice(mark).includes('100001'), 'the long line to be counted whole', 30_000)
+  await delay(500)
+  pty.write('\x03')
+  const alive = pty.mark()
+  pty.write('echo ALIVE-$((20+22))\r')
+  await pty.waitFor(() => pty.output().slice(alive).includes('ALIVE-42'), 'the session to answer after a 100000-character line', 30_000)
   pty.write('exit 0\r')
   assert.equal((await pty.waitExit(30_000)).code, 0)
 })
