@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { Command } from 'commander'
 import { basename } from 'node:path'
 import { findSession, listSessions, type StoredSession } from '../activity/log.js'
+import { sessionDisplayName } from '../activity/name.js'
 import { redactArgv } from '../activity/events.js'
 import { safe } from '../activity/sanitize.js'
 import { processExists } from '../platform/processes.js'
@@ -119,6 +120,7 @@ type SessionState = 'running' | 'stale'
 /** One session as status shows it: live fields from the record, missing older fields as null. */
 interface StatusView {
   id: string
+  name: string | null
   state: SessionState
   project: string | null
   agent: string | null
@@ -137,8 +139,10 @@ function viewOf(session: StoredSession, now: number): StatusView {
   // Re-redact at print time as well as at write time: a record written by
   // hand or by an older build must not be able to put a secret on the screen.
   const command = Array.isArray(meta.command) ? redactArgv(meta.command.filter(word => typeof word === 'string')) : null
+  const displayName = sessionDisplayName(meta)
   return {
     id: meta.id,
+    name: displayName === null ? null : safe(displayName),
     // StoredSession.running already cross-checks the pid with the kernel;
     // a record with no end mark whose process is gone (or only a zombie is
     // left) is stale.
@@ -171,11 +175,12 @@ function printStatus(json: boolean): void {
     out('No confined sessions are running.')
     return
   }
-  out('ID                        STATE   PID     AGE   STARTED               AGENT   PROJECT  NETWORK              HEADLESS  COMMAND')
+  out('ID                        NAME                  STATE   PID     AGE   STARTED               AGENT   PROJECT  NETWORK              HEADLESS  COMMAND')
   for (const view of views) {
     const network = view.network === null ? '-' : view.allowlistSize !== null ? `${view.network} allowlist=${view.allowlistSize}` : view.network
     out([
       view.id,
+      view.name ?? '-',
       view.state,
       view.pid === null ? '-' : String(view.pid),
       view.age,
@@ -313,7 +318,7 @@ export function stopCommand(): Command {
   return new Command('stop')
     .description('Stop a confined session by signalling its outer vajra process')
     .allowExcessArguments(false)
-    .argument('<session>', 'a session id (or unique prefix), or "all"')
+    .argument('<session>', 'a session id or its name (either may be a unique prefix), or "all"')
     .option('--force', 'After SIGTERM and the wait, send SIGKILL to a session that is still running')
     .addHelpText('after', `\n${STOP_USAGE}\n\nExit codes: 0 stopped, 1 unknown/stale/refused or still running, 125 usage error.\n`)
     .action(async (session: string, options: { force?: boolean }) => { await runStop(session, options.force === true) })

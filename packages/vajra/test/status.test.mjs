@@ -113,7 +113,8 @@ test('status lists a running session and stop ends it (outer process gone)', { s
   })
   assert.ok(found, 'status --json never listed the running session')
   const [view] = listed.sessions
-  assert.deepEqual(Object.keys(view).sort(), ['age', 'ageMs', 'agent', 'allowlistSize', 'command', 'headless', 'id', 'network', 'pid', 'project', 'startedAt', 'state'].sort())
+  assert.deepEqual(Object.keys(view).sort(), ['age', 'ageMs', 'agent', 'allowlistSize', 'command', 'headless', 'id', 'name', 'network', 'pid', 'project', 'startedAt', 'state'].sort())
+  assert.equal(view.name, 'shell@project')
   assert.equal(view.state, 'running')
   assert.equal(view.project, fx.project)
   assert.equal(view.agent, null)
@@ -162,7 +163,7 @@ test('a record whose outer process is gone is shown and stopped as stale', async
   fx.record('20260101-000000-aaaa', { pid, procStartTime: '12345' })
   const human = fx.run(['status'])
   assert.equal(human.status, 0, human.stderr)
-  assert.match(human.stdout, /20260101-000000-aaaa\s+stale/)
+  assert.match(human.stdout, /20260101-000000-aaaa\s+shell@project\s+stale/)
   const json = JSON.parse(fx.run(['status', '--json']).stdout)
   assert.equal(json.sessions[0].state, 'stale')
   const stopped = fx.run(['stop', '20260101-000000-aaaa'])

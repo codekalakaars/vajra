@@ -93,6 +93,8 @@ export interface SessionMeta {
   endedAt?: number
   exitCode?: number
   project: string
+  /** The label naming this session (`--name`, else the derived `<agent-or-shell>@<folder>` at start); absent in older records, whose listings derive the default (see activity/name.ts). */
+  name?: string
   /** `claude`, `opencode`, `antigravity`, `codex`, or null when no single agent was chosen. */
   agent: string | null
   /** The one-line summary of the policy in force, as the startup status line says it. */

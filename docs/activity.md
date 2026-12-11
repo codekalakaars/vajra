@@ -8,18 +8,24 @@ Every session Vajra runs is recorded automatically. The record is private to you
 
 | Command | What it does |
 |---------|--------------|
-| `vajra activity` | List recorded sessions, newest first: id, state (`running`, `ended, exit N`, `interrupted`), age, agent, project — and, after the list, the total size of the whole record. |
-| `vajra activity show [id\|last] [--json]` | One session: files changed, hosts reached, and — for a `--trace` session — commands run and file operations attempted; notes about what was and was not recorded, and settings to consider. An id can be a unique prefix. For a session still running, the project changes are computed now against the stored baseline. |
+| `vajra activity` | List recorded sessions, newest first: id, state (`running`, `ended, exit N`, `interrupted`), age, agent, project, name — and, after the list, the total size of the whole record. |
+| `vajra activity show [id\|last] [--json]` | One session: files changed, hosts reached, and — for a `--trace` session — commands run and file operations attempted; notes about what was and was not recorded, and settings to consider. An id or a session name can be a unique prefix. For a session still running, the project changes are computed now against the stored baseline. |
 | `vajra activity suggest [id\|last]` | Only the suggestions. |
 | `vajra activity tail [id\|last]` | Follow the events as they are appended, until the session ends. |
 | `vajra activity export <id\|last> [--format md\|json] [--output <file>] [--force]` | Write a shareable report of one session — Markdown by default, or one JSON object — to stdout, or to a private file with `--output`. See Exporting a session, below. |
 | `vajra activity prune [--keep <n>] [--older-than <days>d] [--max-size <size>] [--dry-run]` | Remove recorded sessions so the record stays bounded (see Retention, below), printing each removal and why. `--dry-run` prints the same list and removes nothing. |
 
+## Session names
+
+Every session has a name, so several running sessions can be told apart in `vajra status`, this listing, and the plain shell's prompt (`vajra(<name>):\w\$ `). Start a session with `--name <label>` (1 to 40 printable characters, no control characters; it is text only) to choose it. Without `--name` the name is derived automatically as `<agent-or-shell>@<project folder>` — for example `claude@api-server` for `vajra claude` in `~/api-server`, `shell@api-server` for the plain shell — so the dashboard and `vajra status` are readable with no tweaking. The name is stored in the session record.
+
+Where a session is named by id elsewhere (`vajra activity show`, `vajra stop`), the name works too: an exact name, or a unique prefix of one. An ambiguous name is an error listing the candidate sessions. Records written before names were kept show the derived default (or `-` in text output when even that cannot be derived). A name is printed through the same terminal sanitizer as every other recorded string, and escaped in a Markdown export, so a hostile name cannot forge a line or break a table.
+
 Text output (`show`, `suggest`, `tail`, the list) is made terminal-safe: file names, command lines, host names and reasons are agent-controlled strings, so control characters (including ESC and newlines) are shown as a visible `\xNN` marker rather than printed raw, where they could act on your terminal or forge a line of output. `--json` is unchanged: it carries the exact stored values, escaped by JSON itself.
 
 ## Exporting a session
 
-`vajra activity export <id|last>` writes one recorded session as a report meant to be shared — attached to a pull request, or sent to a security reviewer — rather than read on this terminal. The session is resolved exactly as in `show` (a full id, a unique prefix, or `last`), and for a session still running the project changes are computed now against its stored baseline, as in `show`. An unknown or ambiguous session exits 1; a usage error (a missing or extra argument, a bad `--format`, an unknown option, `--force` without `--output`) exits 125.
+`vajra activity export <id|last>` writes one recorded session as a report meant to be shared — attached to a pull request, or sent to a security reviewer — rather than read on this terminal. The session is resolved exactly as in `show` (a full id, a name, a unique prefix of either, or `last`), and for a session still running the project changes are computed now against its stored baseline, as in `show`. An unknown or ambiguous session exits 1; a usage error (a missing or extra argument, a bad `--format`, an unknown option, `--force` without `--output`) exits 125.
 
 ```
 vajra activity export last                                    # Markdown to stdout
@@ -27,7 +33,7 @@ vajra activity export last --format json                      # JSON to stdout
 vajra activity export 20260115-100000-ab12 --output report.md # private file, mode 0600
 ```
 
-The Markdown report (the default) has a header table — agent, the command (see below), project, start, end and duration, exit code, the policy source (`.vajra.json`, a file, or `balanced`/`review`, a preset), the network mode, and which sources were recording — then files changed as a table, hosts reached and hosts refused (each with its per-host counts, plus any hosts that failed to answer), commands run and file operations attempted only when the session was recorded with `--trace`, and notes (limits reached, a planted policy moved aside, and the like) when the log has them. With no `--trace`, those two sections are absent rather than empty, so "not looked" is never confused with "did nothing"; the header's Recorded row says which sources were on.
+The Markdown report (the default) has a header table — name, agent, the command (see below), project, start, end and duration, exit code, the policy source (`.vajra.json`, a file, or `balanced`/`review`, a preset), the network mode, and which sources were recording — then files changed as a table, hosts reached and hosts refused (each with its per-host counts, plus any hosts that failed to answer), commands run and file operations attempted only when the session was recorded with `--trace`, and notes (limits reached, a planted policy moved aside, and the like) when the log has them. With no `--trace`, those two sections are absent rather than empty, so "not looked" is never confused with "did nothing"; the header's Recorded row says which sources were on.
 
 The header's command is the launch command the record kept, redacted again on the way out: "a shell (vajra with no command)" for a plain `vajra` shell, and "not recorded" for a session recorded before commands were kept, rather than a guess from the trace. (For a `--trace` session, the commands section shows what actually ran.)
 
@@ -46,6 +52,7 @@ One object, with these keys (this shape is stable: keys may be added, but existi
 |-----|-------|
 | `version` | `1` |
 | `session.id`, `session.agent`, `session.project` | The session id; the agent name or `null`; the project path |
+| `session.name` | The session's name: the stored `--name`, or the derived `<agent-or-shell>@<folder>` default for a record written before names were kept; `null` when neither is known. In JSON it is the exact stored string (escaped by JSON itself); in Markdown it is escaped like every recorded string |
 | `session.command` | The launch command as a list of words, redacted; `null` for a plain shell, and for a session recorded before commands were kept |
 | `session.startedAt`, `session.endedAt` | ISO-8601 timestamps; `endedAt` is `null` while the session has not ended |
 | `session.durationMs` | `endedAt − startedAt`, or, for a session that has not ended, the time to the export |
@@ -66,11 +73,11 @@ One object, with these keys (this shape is stable: keys may be added, but existi
 When an interactive (non-headless) session ends, Vajra prints at most a few lines on stderr from what it already computed while closing the record — no second walk of the project — for example:
 
 ```
-vajra: session: 3 files changed (src/, README.md); 2 hosts refused (example.com:443, pypi.org:443); see vajra activity show last
+vajra: session claude@api-server: 3 files changed (src/, README.md); 2 hosts refused (example.com:443, pypi.org:443); see vajra activity show last
 vajra: suggestion: vajra config set default network.allow example.com:443
 ```
 
-The suggestion line appears only when a host was refused, and it is one suggestion from `vajra activity suggest` (the exact `vajra config set … network.allow …` command for the first refused host), not a new recommendation invented at exit. It sets only that host, so read the note under Settings suggestions before running it. Nothing is printed when the session changed nothing and nothing was refused. File and host names pass through the same terminal-safe rendering as the rest of this page, so a hostile name cannot forge a line. A failure to print the summary never changes the session's exit code.
+The suggestion line appears only when a host was refused, and it is one suggestion from `vajra activity suggest` (the exact `vajra config set … network.allow …` command for the first refused host), not a new recommendation invented at exit. It sets only that host, so read the note under Settings suggestions before running it. Nothing is printed when the session changed nothing and nothing was refused. The session's name heads the summary line. File, host and session names pass through the same terminal-safe rendering as the rest of this page, so a hostile name cannot forge a line. A failure to print the summary never changes the session's exit code.
 
 Headless runs print nothing extra — their callers were promised one status line — unless `--summary` is given, which forces the same summary there.
 

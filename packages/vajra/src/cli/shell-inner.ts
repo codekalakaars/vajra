@@ -14,6 +14,7 @@ import { cacheEnvironment } from '../session/caches.js'
 import { SHIM_DIR } from '../session/notice.js'
 import { startWith } from '../session/resume.js'
 import { timingMark, timingMeasureAsync } from '../timing.js'
+import { cleanSessionName, defaultSessionName, sessionPrompt } from '../activity/name.js'
 
 timingMark('inner-imports')
 
@@ -75,6 +76,17 @@ const loopbackEndpoints: LoopbackEndpoint[] = (() => {
   } catch { return [] }
 })()
 const publishPorts = portList(process.argv[18])
+// The session name for the plain shell's prompt (argv 19, added last so older
+// launches without it keep working): data from the outer process, cleaned
+// here as well, and derived when absent.
+const sessionName = ((): string => {
+  try {
+    const parsed: unknown = JSON.parse(process.argv[19] ?? '""')
+    const cleaned = cleanSessionName(parsed)
+    if (cleaned !== undefined) return cleaned
+  } catch { /* fall through to the derived default */ }
+  return defaultSessionName(null, projectDir ?? '')
+})()
 if (!projectDir) {
   process.stderr.write('vajra: the view was started without a project\n')
   process.exit(2)
@@ -258,7 +270,7 @@ process.exitCode = await (async (): Promise<number> => {
       ...(presetPolicy === undefined ? {} : { policyOverride: presetPolicy }),
       ...(workingDir === undefined ? {} : { cwd: workingDir }),
       ...(headless ? { headless: true } : {}),
-      env: { ...env, ...networkEnv, ...cacheEnvForLaunch, ...jvmEnv, ...(direct ? {} : { PS1: 'vajra:\\w\\$ ' }) },
+      env: { ...env, ...networkEnv, ...cacheEnvForLaunch, ...jvmEnv, ...(direct ? {} : { PS1: sessionPrompt(sessionName) }) },
       write: line => process.stderr.write(`${line}\n`),
       ...(relay === null ? {} : { onSandboxApplied: networkBanner }),
       ...(traceSocketFd === '' ? {} : { trace: { socketFd: Number(traceSocketFd), traceReads } }),

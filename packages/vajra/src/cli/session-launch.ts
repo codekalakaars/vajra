@@ -26,6 +26,7 @@ import { planView, type ViewPlan } from '../view/plan.js'
 import { ScrubbedConfigStore, type ScrubbedConfigMount } from '../view/scrubbed-git-config.js'
 import { traceSocketpair } from '@codekalakaars/vajra-sandbox'
 import type { TraceZones } from '../activity/trace.js'
+import { cleanSessionName, defaultSessionName } from '../activity/name.js'
 
 /**
  * The installed directory of a package this build loads, found the way
@@ -134,6 +135,12 @@ export interface SessionLaunchOptions {
    * the environment: only the caller supplies it.
    */
   preset?: 'balanced' | 'review'
+  /**
+   * `--name`: the session's label, shown in the plain shell's prompt. Omitted
+   * means the derived default (`<agent-or-shell>@<project folder>`), the same
+   * name the activity record stores.
+   */
+  sessionName?: string
   /**
    * Headless: `messages` holds one status line plus the warnings that
    * matter, instead of the interactive startup chatter.
@@ -614,7 +621,11 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     chmodSync(dir, 0o700)
     inbound = { dir, ports: [...new Set(options.publishPorts)] }
   }
-  const inner = [nodeBinary, join(dirname(fileURLToPath(import.meta.url)), 'shell-inner.js'), projectRoot, JSON.stringify(view.hidden), JSON.stringify(resume ?? []), cacheDir, tmpDir, JSON.stringify(grantPolicy), restricted ? SANDBOX_EGRESS_SOCKET : '', JSON.stringify(learning ? ['*:443'] : restricted ? [...(options.network?.allow ?? [])] : []), JSON.stringify(direct ? options.command : []), resolution.innerOverride === undefined ? '' : JSON.stringify(resolution.innerOverride), workingDir, options.headless ? '1' : '', quiet ? '1' : '', traceSocket === undefined ? '' : '3', options.traceReads === true ? '1' : '', JSON.stringify(restricted ? [...loopbackPorts] : []), JSON.stringify(inbound === undefined ? [] : inbound.ports)]
+  // The session name as data for the inner guard's prompt (argv 19): the
+  // explicit `--name`, else the same derived default the record stores. It is
+  // an argv word, never shell code, and the inner guard escapes it for PS1.
+  const effectiveSessionName = cleanSessionName(options.sessionName) ?? defaultSessionName(direct ? (chosen.length === 1 ? chosen[0]?.name ?? null : null) : null, projectRoot)
+  const inner = [nodeBinary, join(dirname(fileURLToPath(import.meta.url)), 'shell-inner.js'), projectRoot, JSON.stringify(view.hidden), JSON.stringify(resume ?? []), cacheDir, tmpDir, JSON.stringify(grantPolicy), restricted ? SANDBOX_EGRESS_SOCKET : '', JSON.stringify(learning ? ['*:443'] : restricted ? [...(options.network?.allow ?? [])] : []), JSON.stringify(direct ? options.command : []), resolution.innerOverride === undefined ? '' : JSON.stringify(resolution.innerOverride), workingDir, options.headless ? '1' : '', quiet ? '1' : '', traceSocket === undefined ? '' : '3', options.traceReads === true ? '1' : '', JSON.stringify(restricted ? [...loopbackPorts] : []), JSON.stringify(inbound === undefined ? [] : inbound.ports), JSON.stringify(effectiveSessionName)]
   // A shell gets every agent's profile, so the directories each keeps its login and history in are writable too.
   // A direct command gets only its own, so the other agents' state is not even in the view. `--agent all`
   // deliberately asks for the shell's cross-agent grant on a direct command.

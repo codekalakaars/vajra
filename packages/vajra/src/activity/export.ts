@@ -4,6 +4,7 @@ import { diffSnapshots, loadBaseline, snapshotTree } from './changes.js'
 import { redactArgv, type ActivityEvent } from './events.js'
 import { findSession, readEvents, type StoredSession } from './log.js'
 import { safe } from './sanitize.js'
+import { sessionDisplayName } from './name.js'
 import { summarize, type Summary } from './summary.js'
 
 /**
@@ -152,6 +153,8 @@ function commandBlock(lines: readonly string[]): string[] {
 
 interface ExportSession {
   id: string
+  /** The stored name, else the derived default for an older record, else null. JSON carries it exact (escaped by JSON); Markdown escapes it like every recorded string. */
+  name: string | null
   agent: string | null
   /** The launch command, redacted again here; null for a plain shell or a record made before commands were kept. */
   command: string[] | null
@@ -178,6 +181,7 @@ export function exportObject(loaded: LoadedExport, now = Date.now()): Record<str
     version: 1,
     session: {
       id: meta.id,
+      name: sessionDisplayName(meta),
       agent: meta.agent,
       command: Array.isArray(meta.command) ? redactArgv(meta.command) : null,
       project: meta.project,
@@ -223,6 +227,7 @@ function renderMarkdown(loaded: LoadedExport, now = Date.now()): string {
   lines.push(`# Vajra session ${mdInline(meta.id)}`, '')
   lines.push('| Field | Value |', '| --- | --- |')
   lines.push(`| Session | ${mdInline(meta.id)} |`)
+  lines.push(`| Name | ${mdInline(sessionDisplayName(meta) ?? '-')} |`)
   lines.push(`| Agent | ${mdInline(meta.agent ?? 'none recorded')} |`)
   // Records made before the launch command was kept have no field at all; null means a plain shell.
   const command = meta.command === undefined ? 'not recorded' : meta.command === null ? 'a shell (vajra with no command)' : redactArgv(meta.command).join(' ')
