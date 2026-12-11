@@ -448,7 +448,19 @@ process.stdin.on('data', chunk => {
 process.stdin.on('end', async () => {
   const { cleanupCgroupTree, isSessionCgroupPath } = await import(url)
   for (const path of registered) {
-    if (isSessionCgroupPath(path)) { try { cleanupCgroupTree(path) } catch { /* best effort */ } }
+    if (!isSessionCgroupPath(path)) continue
+    // Retry for a while, not just cleanupCgroupTree's own ~1s: this runs at the outer process's
+    // death, when confined processes may still be dying (a namespace teardown under load takes
+    // longer than a second), and a cgroup with dying processes in it cannot be removed yet. The
+    // normal teardown already had its retry window and failed; this is the backstop for exactly
+    // that case, so it gets a longer one. Best effort per path, bounded by the deadline.
+    const deadline = Date.now() + 30_000
+    for (;;) {
+      let gone = false
+      try { gone = cleanupCgroupTree(path) } catch { /* best effort */ }
+      if (gone || Date.now() >= deadline) break
+      await new Promise(resolve => setTimeout(resolve, 250))
+    }
   }
   process.exit(0)
 })
@@ -471,12 +483,20 @@ process.stdin.on('end', async () => {
 const DEADMAN = `
 const url = process.argv[1]
 const title = process.argv[2]
+// The outer process's pid, passed by the spawner: reading our own ppid here would race the outer
+// process's death (under load this script can start after it is gone, already reparented, and a
+// captured ppid of 1 would never change — this process would then wait forever).
+const outer = Number(process.argv[3]) || process.ppid
 const body = ${'BODY'}
-const outer = process.ppid
 import('node:child_process').then(({ spawn }) => {
   let spawned = false
   try {
-    const child = spawn('/bin/sh', ['-c', 'exec 3<&0; exec "$@" <&3 &', 'sh', process.execPath, '-e', 'const url = process.argv[1]\\n' + body, url, title], { detached: true, stdio: ['inherit', 'ignore', 'ignore'], env: {} })
+    // cd / and env -i: the shell stamps PWD=<the outer process's cwd> into its child's
+    // environment, and a fixture/host sweep that kills everything belonging to a project by
+    // cmdline-or-environ match would then kill this helper for the session it is cleaning up
+    // after (measured: exactly that sweep leaked the cgroups). Stage two needs no environment
+    // and no particular directory — its script and its module arrive by argv — so it gets neither.
+    const child = spawn('/bin/sh', ['-c', 'exec 3<&0; cd /; exec /usr/bin/env -i "$@" <&3 &', 'sh', process.execPath, '-e', 'const url = process.argv[1]\\n' + body, url, title], { detached: true, stdio: ['inherit', 'ignore', 'ignore'], env: {} })
     child.unref()
     spawned = child.pid !== undefined
   } catch { /* fall through to running the body here */ }
@@ -493,7 +513,7 @@ let deadman: ChildProcess | null = null
 function startDeadman(): ChildProcess | null {
   if (deadman !== null && deadman.exitCode === null && deadman.stdin?.writable === true) return deadman
   try {
-    const child = spawn(process.execPath, ['-e', DEADMAN, new URL('./cgroup.js', import.meta.url).href, 'vajra-cgroup-reaper'], { detached: true, stdio: ['pipe', 'ignore', 'ignore'], env: {} })
+    const child = spawn(process.execPath, ['-e', DEADMAN, new URL('./cgroup.js', import.meta.url).href, 'vajra-cgroup-reaper', String(process.pid)], { detached: true, stdio: ['pipe', 'ignore', 'ignore'], env: {} })
     child.on('error', () => {})
     child.stdin?.on('error', () => {})
     child.unref()
@@ -527,7 +547,7 @@ export interface CreatedCgroup {
   name: string
   /** The delegated parent it was created under. */
   parentDir: string
-  /** Remove the cgroup (retrying while processes leave it) and unregister the dead-man helper. Returns whether it is gone. */
+  /** Remove the cgroup (retrying while processes leave it) and, once it is gone, unregister the dead-man helper. Returns whether it is gone. */
   cleanup: () => boolean
 }
 
@@ -626,7 +646,11 @@ export function createSessionCgroup(options: {
     parentDir: parentReal,
     cleanup: () => {
       const gone = cleanupCgroupTree(path, fs)
-      unregister()
+      // Unregister only once the directory is actually gone: if this cleanup ran out of retries
+      // while confined processes were still dying (a loaded machine's namespace teardown can
+      // outlast the retry window), the dead-man helper must keep the path and retry at this
+      // process's death — unregistering here would take the path off its list and leak the leaf.
+      if (gone) unregister()
       return gone
     },
   }
