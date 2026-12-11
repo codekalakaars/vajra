@@ -435,7 +435,6 @@ function sessionLeafs(parentDir) {
 test('a confined session is kernel-limited: fork fails at pids.max, the command cannot leave its cgroup, and no cgroup is left behind', { skip: confinedSkip }, t => {
   const fx = fixture(t)
   const parentDir = realProbe.parentDir
-  const before = sessionLeafs(parentDir)
   const result = fx.run(['run', '--headless', '--agent', 'none', '--max-processes', '40', '--max-cpu', '0.5', '--max-memory', '512M', '--max-disk', '0', '--cgroup-dir', parentDir, '--', 'python3', 'fork.py'])
   assert.equal(result.status, 0, result.stderr)
   // The command and its forked grandchildren ran inside the session cgroup.
@@ -449,8 +448,10 @@ test('a confined session is kernel-limited: fork fails at pids.max, the command 
   assert.match(result.stdout, /fork-fail 11/)
   assert.match(result.stdout, /SURVIVED/)
   assert.match(result.stderr, /vajra: cgroup: kernel limits under /)
-  // Cleanup removed the session cgroup: exactly the leafs that were there before remain.
-  assert.deepEqual(sessionLeafs(parentDir), before)
+  // Cleanup removed this session's cgroup. (Other test files run sessions concurrently under the
+  // same discovered parent, so the check is by this leaf's name, not a directory snapshot.)
+  const leaf = /CGROUP 0::\/\S*\/(\S+)/.exec(result.stdout)?.[1]
+  assert.ok(leaf !== undefined && !sessionLeafs(parentDir).includes(leaf), `session cgroup ${leaf} was left behind`)
 })
 
 test('an explicit --cgroup-dir that cannot be used refuses with 125 before anything runs', t => {
@@ -474,7 +475,6 @@ const autoSkip = !view.works
 test('automatic: a session with no cgroup flag runs inside a kernel-limited cgroup with the built-in cap, records it, and leaves nothing behind', { skip: autoSkip }, t => {
   const fx = fixture(t)
   const parentDir = realAutoProbe.parentDir
-  const before = sessionLeafs(parentDir)
   const result = fx.run(['run', '--headless', '--agent', 'none', '--max-disk', '0', '--', 'python3', 'where.py'])
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /CGROUP 0::\/\S*\/vajra-\d+-[0-9a-f]{8}/)
@@ -487,13 +487,14 @@ test('automatic: a session with no cgroup flag runs inside a kernel-limited cgro
   assert.equal(meta.cgroup.parentDir, parentDir)
   assert.ok(meta.cgroup.path.startsWith(`${parentDir}/`) && SESSION_CGROUP_NAME.test(meta.cgroup.path.split('/').at(-1)), meta.cgroup.path)
   assert.equal(meta.cgroup.maxProcesses, defaultProcessCapTasks(cpus().length), 'the built-in default cap, derived from this machine')
-  assert.deepEqual(sessionLeafs(parentDir), before, 'no session cgroup remains under the user subtree')
+  // By this leaf's name, not a directory snapshot: other test files' automatic sessions run
+  // concurrently under the same discovered parent.
+  assert.ok(!sessionLeafs(parentDir).includes(meta.cgroup.path.split('/').at(-1)), 'no session cgroup remains under the user subtree')
 })
 
 test('automatic: hitting the kernel process limit is recorded and summarised, and the session carries on', { skip: autoSkip }, t => {
   const fx = fixture(t)
   const parentDir = realAutoProbe.parentDir
-  const before = sessionLeafs(parentDir)
   const result = fx.run(['run', '--headless', '--summary', '--agent', 'none', '--max-processes', '40', '--max-disk', '0', '--', 'python3', 'fork.py'])
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /fork-fail 11/)
@@ -505,7 +506,7 @@ test('automatic: hitting the kernel process limit is recorded and summarised, an
   assert.equal(meta.cgroup.mode, 'auto')
   assert.equal(meta.cgroup.active, true)
   assert.equal(meta.cgroup.maxProcesses, 40)
-  assert.deepEqual(sessionLeafs(parentDir), before, 'no session cgroup remains under the user subtree')
+  assert.ok(!sessionLeafs(parentDir).includes(meta.cgroup.path.split('/').at(-1)), 'no session cgroup remains under the user subtree')
 })
 
 test('--no-cgroup runs with no session cgroup at all and records off', { skip: view.works ? false : `bubblewrap cannot build the view here: ${view.detail}` }, t => {
@@ -530,7 +531,6 @@ test('--no-cgroup together with --cgroup-dir refuses with 125 before anything ru
 test('SIGKILL of the outer process still removes the automatic session cgroup (dead-man helper)', { skip: autoSkip }, async t => {
   const fx = fixture(t)
   const parentDir = realAutoProbe.parentDir
-  const before = sessionLeafs(parentDir)
   const child = spawn(process.execPath, [cli, 'run', '--headless', '--agent', 'none', '--max-disk', '0', '--', 'sleep', '60'], {
     cwd: fx.project, env: fx.env, stdio: ['ignore', 'ignore', 'pipe'],
   })
@@ -551,5 +551,4 @@ test('SIGKILL of the outer process still removes the automatic session cgroup (d
   while (ours().length > 0 && Date.now() < cleanupDeadline) await delay(100)
   assert.deepEqual(ours(), [], 'no session cgroup remains under the user subtree after SIGKILL')
   assert.ok(!sessionLeafs(parentDir).includes(leaf))
-  assert.deepEqual(sessionLeafs(parentDir).filter(name => !before.includes(name)), [], 'nothing new was left behind')
 })
