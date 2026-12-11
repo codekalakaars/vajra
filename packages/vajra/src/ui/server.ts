@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { safe } from '../activity/sanitize.js'
-import { stopSession } from '../cli/session-control.js'
+import { restartSession, stopSession } from '../cli/session-control.js'
 import { renderUiPage } from './page.js'
 import { findUiSession, getUiSession, listUiSessions } from './data.js'
 
@@ -112,6 +112,7 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
 
     try {
       const stopMatch = /^\/api\/sessions\/([^/]+)\/stop$/.exec(url.pathname)
+      const restartMatch = /^\/api\/sessions\/([^/]+)\/restart$/.exec(url.pathname)
       const detailMatch = /^\/api\/sessions\/([^/]+)$/.exec(url.pathname)
 
       if (req.method === 'GET' && url.pathname === '/api/sessions') {
@@ -153,6 +154,28 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
           throw error
         }
         const result = await stopSession(session, force)
+        if (!result.ok) return send(res, 409, { error: safe(result.message) })
+        return send(res, 200, { ok: true, message: safe(result.message) })
+      }
+      if (req.method === 'POST' && restartMatch !== null) {
+        // Asks the session to restart, as `vajra restart` does: the same verified signal, and nothing else.
+        let id: string
+        try {
+          id = decodeURIComponent(restartMatch[1] as string)
+        } catch {
+          return send(res, 400, { error: 'bad session id' })
+        }
+        await readJson(req)
+        let session
+        try {
+          session = findUiSession(id)
+        } catch (error) {
+          if (error instanceof Error && /no session matches|no recorded sessions/.test(error.message)) {
+            return send(res, 404, { error: safe(error.message) })
+          }
+          throw error
+        }
+        const result = restartSession(session)
         if (!result.ok) return send(res, 409, { error: safe(result.message) })
         return send(res, 200, { ok: true, message: safe(result.message) })
       }

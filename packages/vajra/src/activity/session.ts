@@ -1,3 +1,4 @@
+import { policyHash } from '../session/drift.js'
 import { join } from 'node:path'
 import { ActivityLog } from './log.js'
 import { diffSnapshots, loadBaseline, saveBaseline, snapshotTree, type SnapshotResult } from './changes.js'
@@ -43,6 +44,11 @@ export function getOrStartActivityLog(init: SessionInit, write: (line: string) =
   }
   if (init.network === 'open') current.note('network is open, so the hosts the agent reached are not observed; use --learn-network or a restricted network to record them')
   return current
+}
+
+/** The policy text the session is running now, so a later comparison with the file on disk can tell whether it has drifted. */
+export function recordPolicyApplied(text: string): void {
+  current?.setPolicyHash(policyHash(text))
 }
 
 /**

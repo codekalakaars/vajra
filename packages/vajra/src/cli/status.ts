@@ -1,3 +1,4 @@
+import { policyDriftOf } from '../session/drift.js'
 import { Command } from 'commander'
 import { findSession, listSessions, type StoredSession } from '../activity/log.js'
 import { sessionDisplayName } from '../activity/name.js'
@@ -60,6 +61,8 @@ interface StatusView {
   allowlistSize: number | null
   pid: number | null
   headless: boolean | null
+  /** True when the rules on disk differ from the ones the session started with; null when it cannot be said. Only meaningful while running. */
+  rulesChanged: boolean | null
 }
 
 function viewOf(session: StoredSession, now: number): StatusView {
@@ -85,6 +88,7 @@ function viewOf(session: StoredSession, now: number): StatusView {
     allowlistSize: typeof meta.allowlistSize === 'number' && Number.isInteger(meta.allowlistSize) && meta.allowlistSize >= 0 ? meta.allowlistSize : null,
     pid: Number.isInteger(meta.pid) && meta.pid > 0 ? meta.pid : null,
     headless: typeof meta.headless === 'boolean' ? meta.headless : null,
+    rulesChanged: session.running && processLive(meta.pid) ? policyDriftOf(meta) : null,
   }
 }
 
@@ -103,13 +107,14 @@ function printStatus(json: boolean): void {
     out('No confined sessions are running.')
     return
   }
-  out('ID                        NAME                  STATE   PID     AGE   STARTED               AGENT   PROJECT  NETWORK              HEADLESS  COMMAND')
+  out('ID                        NAME                  STATE   RULES    PID     AGE   STARTED               AGENT   PROJECT  NETWORK              HEADLESS  COMMAND')
   for (const view of views) {
     const network = view.network === null ? '-' : view.allowlistSize !== null ? `${view.network} allowlist=${view.allowlistSize}` : view.network
     out([
       view.id,
       view.name ?? '-',
       view.state,
+      view.rulesChanged === null ? '-' : view.rulesChanged ? 'changed' : 'current',
       view.pid === null ? '-' : String(view.pid),
       view.age,
       view.startedAt ?? '-',

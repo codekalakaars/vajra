@@ -154,6 +154,13 @@ export class ActivityLog {
     }
   }
 
+  /** The hash of the policy the session is running now: after a restart, or a live network edit. */
+  setPolicyHash(hash: string): void {
+    if (this.fd === null || this.meta.policyHash === hash) return
+    this.meta.policyHash = hash
+    try { writeAtomic(join(this.dir, 'meta.json'), JSON.stringify(this.meta)) } catch { /* see end() */ }
+  }
+
   /** Update the policy line after a restart changed it. */
   setPolicy(policy: string, network: SessionMeta['network']): void {
     this.meta.policy = policy

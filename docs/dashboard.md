@@ -1,6 +1,6 @@
 # The dashboard (`vajra ui`)
 
-Each confined session serves its own control page on a random port, so several sessions cannot be watched together. `vajra ui` serves one local page over all of them: every session in the activity record, running first, with what it did so far.
+Each confined session serves its own control page on a random port, so several sessions cannot be watched together. `vajra ui` serves one local page over all of them: every session in the activity record, running first, with what it did so far. It does not change rules (that stays on each session's own control page); it can stop a session and ask one to restart.
 
 ```bash
 vajra ui                  # a free loopback port
@@ -26,6 +26,8 @@ A refused host shows a copyable `vajra config set <agent> network.allow <host>:4
 
 ## Stopping a session
 
+A running session shows a **rules changed** badge, in the list and in its detail, when the rules on disk (`.vajra.json`) differ from the ones it started with or last applied. Each session records a hash of its policy file at each start and live network edit, and the dashboard compares it to the file now (a read only: a link, a folder or a file over 1 MiB counts as changed, and nothing is moved or trusted). A session recorded by an older build, or one that cannot be checked, shows no badge. The detail has a **Restart session** button for a running, non-headless session (worded **Restart to apply the new rules** when the badge shows): it asks the session to restart, as `vajra restart` does, which reads the rules again and resumes the agent. A headless session has no restart loop and no button.
+
 A running or stale session's detail has a **Stop session** button, which asks for confirmation in the page before doing anything. Confirming sends SIGTERM to the session's outer `vajra` process through the same verified stop `vajra stop` uses: from `/proc`, the recorded pid must still be that session's own vajra process, owned by you, started at the recorded time — a reused pid, another user's process, or a record from before start times were kept is refused and nothing is signalled. A stale or already-ended session is reported, not signalled. There is no other write: the dashboard never changes policy, files, or rules.
 
 ## The protections
@@ -39,6 +41,6 @@ The dashboard copies the control page's ([control-page.md](control-page.md)):
 - Request bodies must be JSON and are limited to 8 KiB.
 - Everything recorded is untrusted — it comes from inside the confined shell — so names, hosts and command lines travel only as JSON strings, are bounded and made terminal-safe (with secret-looking values redacted) before they leave, and are written on the page with `textContent`, never as HTML.
 
-The API is `GET /api/sessions`, `GET /api/sessions/<id>` and `POST /api/sessions/<id>/stop` (an optional `{"force": true}` body asks for SIGKILL after the SIGTERM wait, as `vajra stop --force` does; the page's button does not use it). An unknown session is 404; a stop that is refused, stale, already ended, or still running after the wait is 409 with the reason.
+The API is `GET /api/sessions`, `GET /api/sessions/<id>`, `POST /api/sessions/<id>/restart` (the verified restart signal; 409 when refused, stale, ended or headless) and `POST /api/sessions/<id>/stop` (an optional `{"force": true}` body asks for SIGKILL after the SIGTERM wait, as `vajra stop --force` does; the page's button does not use it). An unknown session is 404; a stop that is refused, stale, already ended, or still running after the wait is 409 with the reason.
 
 The server code is in [`packages/vajra/src/ui/server.ts`](../packages/vajra/src/ui/server.ts), the bounded data in [`data.ts`](../packages/vajra/src/ui/data.ts), the page in [`page.ts`](../packages/vajra/src/ui/page.ts), and the command in [`src/cli/ui.ts`](../packages/vajra/src/cli/ui.ts); the verified stop is shared with `vajra stop` in [`src/cli/session-control.ts`](../packages/vajra/src/cli/session-control.ts). The tests are [`ui.test.mjs`](../packages/vajra/test/ui.test.mjs).

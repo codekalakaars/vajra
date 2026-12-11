@@ -1,3 +1,4 @@
+import { policyDriftOf } from '../session/drift.js'
 import { statSync } from 'node:fs'
 import { join } from 'node:path'
 import { findSession, listSessions, type StoredSession } from '../activity/log.js'
@@ -56,6 +57,8 @@ export interface UiSessionSummary {
   allowlistSize: number | null
   pid: number | null
   headless: boolean | null
+  /** True when the rules on disk differ from the ones this running session started with; null when it cannot be said or the session is not running. */
+  rulesChanged: boolean | null
 }
 
 export interface UiHost {
@@ -152,6 +155,7 @@ function summaryOf(session: StoredSession, now: number): UiSessionSummary {
     allowlistSize: typeof meta.allowlistSize === 'number' && Number.isInteger(meta.allowlistSize) && meta.allowlistSize >= 0 ? meta.allowlistSize : null,
     pid: Number.isInteger(meta.pid) && meta.pid > 0 ? meta.pid : null,
     headless: typeof meta.headless === 'boolean' ? meta.headless : null,
+    rulesChanged: stateOf(session) === 'running' ? policyDriftOf(meta) : null,
   }
 }
 

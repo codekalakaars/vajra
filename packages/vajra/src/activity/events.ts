@@ -110,6 +110,8 @@ export interface SessionMeta {
   allowlistSize?: number | null
   /** Field 22 of /proc/<pid>/stat for `pid` at start, so `vajra stop` can tell a reused pid from the session's own process; absent in older records. */
   procStartTime?: string
+  /** A hash of the policy file the session is running (`none` with no file), moved forward by a live network edit or a restart; `vajra status` and the dashboard compare it to the file now. Absent in older records. */
+  policyHash?: string
 }
 
 const MAX_ARGS = 64

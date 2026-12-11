@@ -32,6 +32,7 @@ export function renderUiPage(nonce: string): string {
   .badge.running { color: var(--ok); border-color: var(--ok); }
   .badge.stale { color: var(--warn); border-color: var(--warn); }
   .badge.ended { color: var(--muted); }
+  .badge.changed { color: var(--warn); border-color: var(--warn); }
   #detail-pane { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   #detail { overflow-y: auto; padding: 14px 18px 40px; flex: 1; }
   #detail-head { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
@@ -133,6 +134,7 @@ export function renderUiPage(nonce: string): string {
       top.appendChild(el('span', 'title', title));
       top.appendChild(el('span', 'badge ' + session.state, session.state));
       if (session.agent) top.appendChild(el('span', 'badge', session.agent));
+      if (session.rulesChanged) top.appendChild(el('span', 'badge changed', 'rules changed'));
       row.appendChild(top);
       var sub = session.project || session.id;
       var subEl = el('div', 'sub', sub);
@@ -159,6 +161,25 @@ export function renderUiPage(nonce: string): string {
   }
 
   function yesNo(value) { return value === null || value === undefined ? 'unknown' : value ? 'yes' : 'no'; }
+
+  // Restart a running session from here: the same verified signal as vajra restart. It reads the rules on disk again
+  // and resumes the agent. A headless session has no restart loop, so it gets no button.
+  function renderRestartBox(into, session) {
+    if (!session || session.state !== 'running' || session.headless) return;
+    var wrap = el('div'); wrap.id = 'restart-box';
+    var button = el('button', 'secondary', session.rulesChanged ? 'Restart to apply the new rules' : 'Restart session');
+    button.type = 'button';
+    button.onclick = function () {
+      button.disabled = true;
+      api('/api/sessions/' + encodeURIComponent(session.id) + '/restart', {}).then(function (data) {
+        show(data.message || 'Restart requested.', false);
+        pollSessions();
+      }, function (error) { show(error.message, true); pollDetail(); });
+    };
+    wrap.appendChild(button);
+    wrap.appendChild(el('span', 'muted', session.rulesChanged ? 'The rules on disk differ from the ones this session started with. The agent is resumed.' : 'Reads the rules on disk again and resumes the agent.'));
+    into.appendChild(wrap);
+  }
 
   function renderStopBox(into, session) {
     if (!session || session.state === 'ended') return;
@@ -311,8 +332,10 @@ export function renderUiPage(nonce: string): string {
     head.children[0].textContent = session.name || session.project || session.id;
     head.appendChild(el('span', 'badge ' + session.state, session.state));
     if (session.agent) head.appendChild(el('span', 'badge', session.agent));
+    if (session.rulesChanged) head.appendChild(el('span', 'badge changed', 'rules changed'));
     detailEl.appendChild(head);
     line(detailEl, session.id + (session.project ? ' · ' + session.project : ''), 'muted mono');
+    renderRestartBox(detailEl, session);
     renderStopBox(detailEl, session);
     var tabs = el('div'); tabs.id = 'tabs';
     TABS.forEach(function (tab) {

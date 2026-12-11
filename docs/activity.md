@@ -124,3 +124,7 @@ The defaults are built in, not part of your user configuration file; to apply di
 ## Recording never stops a session
 
 If the record cannot be made (a full disk, an unwritable state directory), Vajra prints one line (`vajra: activity recording is off: …`) and the session runs normally. A log is capped at 200,000 events; past that it says so once and stops growing. Retention (above) is housekeeping on the same terms: if pruning at session start fails, the session runs and records normally, and the next start tries again.
+
+## The rules a session is running
+
+The record keeps a hash of the policy file a session started from (`none` when it started with no file), moved forward when a restart or a live network edit changes what it runs. `vajra status` and the dashboard compare it to the file on disk to say whether the rules have changed since; the hash is not in `vajra activity export`, and the file's text is never stored.

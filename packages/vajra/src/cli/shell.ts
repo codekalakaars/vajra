@@ -5,7 +5,7 @@ import { constants as signalConstants } from 'node:os'
 import { currentCapabilities, judgeEnforcement } from '../guard/enforcement.js'
 import type { NetworkPolicy } from '../guard/network-policy.js'
 import { NetworkSessionManager } from '../network/session.js'
-import { finishActivity, getOrStartActivityLog, recordNet } from '../activity/session.js'
+import { finishActivity, getOrStartActivityLog, recordNet, recordPolicyApplied } from '../activity/session.js'
 import { redactArgv } from '../activity/events.js'
 import { sessionSummaryLines } from '../activity/session-summary.js'
 import { safe } from '../activity/sanitize.js'
@@ -414,6 +414,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
       if (session === undefined || checked.report.kind !== 'live' || checked.pending === null) return false
       if (!network.addAllow(checked.report.added)) return false
       session.applied = policyText(projectRoot)
+      recordPolicyApplied(session.applied)
       session.network = checked.pending
       if (checked.report.added.length > 0) currentActivityLog()?.note(`network allowlist extended while the session ran (no restart): ${checked.report.added.join(', ')}`)
       return true
@@ -497,6 +498,8 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
       }
       if (noPolicy === null && !existsSync(join(projectRoot, POLICY_FILE))) noPolicy = beginNoPolicySession(projectRoot)
       current = await startSession(projectRoot, bubblewrap.path, next, network, { ...options, headless, workingDir: resolved.workingDir })
+      // The record keeps the rules this start is running, so status and the dashboard can say when the file has moved on.
+      recordPolicyApplied(current.applied)
       if (pendingSignal !== null) {
         const early = pendingSignal
         pendingSignal = null
