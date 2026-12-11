@@ -118,6 +118,8 @@ node packages/vajra/scripts/bench-startup.mjs --timing
 
 Before anything is created, Vajra checks that Landlock can enforce every right: ABI 3, Linux 6.2 or later. A kernel with an older ABI is refused (exit 125 for `vajra run` and the direct agent commands), and a kernel with no Landlock is always refused. `VAJRA_ALLOW_DEGRADED=1` in the environment of the `vajra` command lets a partly enforced kernel run with a `DEGRADED SANDBOX` warning. `VAJRA_TEST_LANDLOCK_ABI=<n>` makes Vajra behave as if the kernel had a lower ABI, for tests; it can only lower it. The details, and which systems have been tested, are in [support.md](support.md).
 
+Two more startup refusals, also at 125 and before anything is created: a confined start as root (uid 0) is refused so Vajra's state is never created root-owned — `VAJRA_ALLOW_ROOT=1` opts in for a disposable root container — and on a non-Linux platform, or under a Node older than 22, every command refuses before loading anything else, saying what is supported instead. `vajra doctor` reports the root case as its User row; the other two it cannot reach, because the command itself will not start there.
+
 ## `vajra run`
 
 ```

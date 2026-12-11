@@ -98,7 +98,12 @@ export function networkAllowCommand(agent: string, target: string): string {
  * the agent keeps (its model API is not lost by running it).
  */
 export function networkAllowHint(agent: string, target: string): string {
-  return `to add ${target}: ${networkAllowCommand(agent, target)} (adds the host to the restricted default); for this run only: --network open`
+  // A `<agent>` placeholder (no single agent was named) must say it is one:
+  // copied verbatim into a terminal it would only fail.
+  const aside = agent === '<agent>'
+    ? ' (replace <agent> with the agent you use, such as claude; the command adds the host to that agent\'s restricted default)'
+    : ' (adds the host to the restricted default)'
+  return `to add ${target}: ${networkAllowCommand(agent, target)}${aside}; for this run only: --network open`
 }
 
 /**

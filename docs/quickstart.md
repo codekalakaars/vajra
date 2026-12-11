@@ -258,6 +258,29 @@ wrapper scripts for its Claude provider, and
 (T3 runs one shared server for it). The exact steps are in
 [t3-integration.md](t3-integration.md).
 
+## Remove Vajra
+
+Stopping is two commands, and deleting what is left is a short list of directories. Nothing below needs root except removing the AppArmor profile, if you installed one.
+
+1. **End everything running:** `vajra stop all` ends every session, and `vajra ui --stop` (or Ctrl-C in its terminal) ends the dashboard. A session's cgroup, control socket, disk-growth record and panel record are removed as it ends.
+2. **Remove the generated wrappers**, if you made any: `vajra wrappers remove` deletes only wrapper files Vajra generated (and the directories it made for them).
+3. **Remove the command.** Installed from a checkout: `pnpm uninstall:global` removes the `~/.local/bin/vajra` launcher. Installed from the published packages (or tarballs): `npm uninstall -g @codekalakaars/vajra` — add `--prefix <dir>` if you installed with a prefix.
+4. **Remove shell completion**, however you added it: delete the `vajra completion …` line from `~/.bashrc`, the file `${fpath[1]}/_vajra` for zsh, or `~/.config/fish/completions/vajra.fish` for fish (see [Shell completion](cli.md#shell-completion)).
+5. **Delete Vajra's state, configuration and caches:**
+
+   ```bash
+   rm -rf "${XDG_STATE_HOME:-$HOME/.local/state}/vajra"
+   rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/vajra"
+   rm -rf "${XDG_DATA_HOME:-$HOME/.local/share}/vajra"
+   rm -rf "$HOME/.cache/vajra"
+   ```
+
+   The state directory holds the activity record (including command recordings), the dashboard and panel records, policy history and trust markers, and the disk-growth registry; the config directory holds your per-agent `config.json`; the data directory holds any wrappers `vajra wrappers remove` kept because they were no longer recognised as Vajra's (it prints each one it keeps). What each file is, and how versions of Vajra treat each other's, is in [State files and upgrades](support.md#state-files-and-upgrades).
+6. **Remove the AppArmor profile**, only if `vajra doctor --fix` installed one for you: unload it while the file is still there with `sudo apparmor_parser -R /etc/apparmor.d/vajra-bwrap`, then `sudo rm /etc/apparmor.d/vajra-bwrap`.
+7. **Per-project policy files are yours to keep or delete:** every project's `.vajra.json` stays where it is; delete the ones you no longer want project by project. Nothing in a project is touched by the steps above.
+
+`vajra doctor` itself writes nothing anywhere: its probe runs use throwaway homes and state directories under the temp directory and remove them, so running it is never part of an uninstall — or a reason to postpone one.
+
 ## Next
 
 - [cli.md](cli.md) — every command, flag and exit code.
