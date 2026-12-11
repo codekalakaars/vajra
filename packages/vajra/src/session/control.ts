@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto'
 import { chmodSync, closeSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -78,12 +79,15 @@ export function panelRecordPath(pid: number, env: NodeJS.ProcessEnv = process.en
 
 /** Write this process's panel record, staged and renamed so a reader never sees half of it. Best effort: false when the control directory cannot be made private, which loses only the on-demand address. */
 export function writePanelRecord(record: PanelRecord, env: NodeJS.ProcessEnv = process.env): boolean {
-  if (prepareControlDir(env) === null) return false
+  const dir = prepareControlDir(env)
+  if (dir === null) return false
   const path = panelRecordPath(record.pid, env)
-  const staging = `${path}.${process.pid}.tmp`
+  // Staged under a random name and opened exclusively, as ui.json and the disk-growth records
+  // are: a predictable name opened with 'w' would follow a planted link and write through it.
+  const staging = join(dir, `.${record.pid}.panel.json.tmp-${process.pid}-${randomBytes(6).toString('hex')}`)
   let fd: number | null = null
   try {
-    fd = openSync(staging, 'w', 0o600)
+    fd = openSync(staging, 'wx', 0o600)
     writeFileSync(fd, `${JSON.stringify(record)}\n`)
     closeSync(fd)
     fd = null
