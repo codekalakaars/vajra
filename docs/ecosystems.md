@@ -67,7 +67,7 @@ only names a path. `HOME` and `XDG_CACHE_HOME` never move.
 |---|---|---|---|---|---|
 | Node.js | `package.json`, `package-lock.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `yarn.lock`, `bun.lockb`, `bun.lock` | `npm_config_cache`→`npm`, `pnpm_config_store_dir`→`pnpm-store`, `YARN_CACHE_FOLDER`→`yarn`, `BUN_INSTALL_CACHE_DIR`→`bun` | `node_modules/`, `dist/`, `build/`, `out/`, `coverage/`, `.next/`, `.nuxt/`, `.turbo/`, `.cache/` | `.nvm`, `.nodenv`, `.volta`, `.fnm` | `npm` |
 | Python | `pyproject.toml`, `requirements*.txt`, `setup.py`, `setup.cfg`, `Pipfile` | `PIP_CACHE_DIR`→`pip`, `UV_CACHE_DIR`→`uv` | `build/`, `dist/`, `__pycache__/`, `.venv/`, `venv/`, `.pytest_cache/` | `.pyenv` | `pypi` |
-| Go | `go.mod` | `GOCACHE`→`go-build`, `GOMODCACHE`→`go-mod`, `GOTMPDIR`→`go-tmp` | `bin/`, `build/` | `.goenv` | `go` |
+| Go | `go.mod` | `GOCACHE`→`go-build`, `GOMODCACHE`→`go-mod`, `GOPATH`→`gopath`, `GOTMPDIR`→`go-tmp` | `bin/`, `build/` | `.goenv` | `go` |
 | Rust | `Cargo.toml` | `CARGO_HOME`→`cargo` | `target/` | `.rustup` | `crates` |
 | Java (Maven) | `pom.xml` | `MAVEN_OPTS=-Dmaven.repo.local=<cache>/m2/repository` | `target/`, `build/` | `.sdkman` | `maven` |
 | Java (Gradle) | `build.gradle`, `build.gradle.kts`, `settings.gradle`, `settings.gradle.kts`, `gradle.properties`, `gradlew` | `GRADLE_USER_HOME`→`gradle` | `build/`, `.gradle/`, `target/` | `.sdkman` | `gradle` |
@@ -223,6 +223,15 @@ the sandbox:
   it, a pre-existing cache folder stayed read-only and every run warned
   (`PytestCacheWarning: could not create cache path ...`). `.pytest_cache/`
   is now a Python output, granted with write+delete when it exists.
+- **Go (`GOPATH`):** the go command keeps its checksum-database lookup
+  state under `GOPATH/pkg/sumdb`, and the default `GOPATH` is `~/go`, in
+  the denied home directory. Without a redirect, `go mod download` and
+  `go build` failed verifying the module with `open
+  <home>/go/pkg/sumdb/sum.golang.org/latest: no such file or directory`
+  and no host denied (measured by `test/ecosystem-compat.e2e.test.mjs`,
+  2026-12-11; the same commands succeed outside Vajra). `GOPATH` now
+  redirects to `<cache>/gopath`, paths-only like the other variables;
+  `GOMODCACHE` still names the module cache itself.
 
 One step does **not** succeed by design, and is asserted as a clean refusal
 in every case: read-only git refuses `git add` as well as `git commit`,
@@ -240,6 +249,35 @@ against the real registries through the same no-config restricted default
 a pass proves the default network — ecosystem preset only, no agent — is
 sufficient for those installs, complementing the preset-only proof in
 `registry-presets.e2e.test.mjs`.
+
+## Ordinary Go and Python workflows in a restricted session
+
+[`packages/vajra/test/ecosystem-compat.e2e.test.mjs`](../packages/vajra/test/ecosystem-compat.e2e.test.mjs)
+(same `VAJRA_E2E_NETWORK=1` gate and fixture discipline as the registry
+harness) runs the commands a person actually runs next, unchanged, inside
+`vajra run --headless --agent none` restricted to that ecosystem's preset
+only, with one tiny pinned dependency each. Measured on 2026-12-11 with
+Go 1.26.6 and this machine's `python3`:
+
+- **Go:** with `github.com/pkg/errors` v0.9.1 pinned in `go.mod`
+  host-side, `go mod download`, a plain `go build ./...` and a plain
+  `go vet ./...` all succeed with only `proxy.golang.org` and
+  `sum.golang.org` allowed. The module cache (`<cache>/go-mod`), build
+  cache (`<cache>/go-build`) and sumdb state (`<cache>/gopath/pkg/sumdb`)
+  land under the per-project cache; nothing is written to the home
+  directory's default `go/` folder, and `example.com:443` is refused and
+  logged. Commands that rewrite an existing manifest still do not work
+  under the default create-only policy, by design: `go mod tidy` fails
+  with `updating go.mod: open <project>/go.mod: read-only file system`
+  (measured the same day), because a manifest stays read-only unless the
+  project grants it a write rule. Pinning the requirement and creating
+  `go.sum` needs no grant, which is the flow the harness proves.
+- **Python:** `python3 -m venv .venv`, the venv's pip installing
+  `six==1.16.0` from a requirements file, and the venv interpreter
+  importing it all succeed with only the `pypi` preset allowed.
+  `PIP_CACHE_DIR` names `<cache>/pip`, pip's http cache is written there,
+  nothing appears under the home directory's `.cache/pip`, and
+  `example.com:443` is refused and logged.
 
 ## Proxy behaviour and quirks
 
@@ -326,9 +364,9 @@ or a measurement run proves it on this machine; anything less is labelled.
 |---|---|---|---|
 | Node (npm/pnpm) | verified (existing caches tests, plus the table unit tests) | verified offline (existing caches tests) and online in restricted mode (measurement) | **measured**: `registry.npmjs.org` only |
 | Node (yarn/bun) | verified (existing caches tests) | offline verified (existing caches tests) | documented via the npm preset (same registry host) |
-| Python (pip) | verified (existing caches tests) | verified online in restricted mode (measurement) | **measured**: `pypi.org`, then `files.pythonhosted.org` |
+| Python (pip) | verified (existing caches tests) | verified online in restricted mode (measurement), and **measured** as an ordinary workflow (`python3 -m venv .venv`, venv pip install of `six`, import) in `ecosystem-compat.e2e.test.mjs` on 2026-12-11 | **measured**: `pypi.org`, then `files.pythonhosted.org` |
 | Python (uv) | documented, not verified locally (uv is not installed here) | not verified | documented (same PyPI hosts) |
-| Go | verified (existing caches tests) | **measured** build-cache and module download in restricted mode | **measured**: `proxy.golang.org`, then `sum.golang.org`; succeeded with only those two |
+| Go | verified (existing caches tests), including `GOPATH` (sumdb state) since 2026-12-11 | **measured** build-cache and module download in restricted mode, and **measured** as an ordinary workflow (`go mod download`, plain `go build ./...`, `go vet ./...`) in `ecosystem-compat.e2e.test.mjs` on 2026-12-11 | **measured**: `proxy.golang.org`, then `sum.golang.org`; succeeded with only those two |
 | Rust | verified (existing caches tests) | `cargo fetch` **measured** in restricted mode | **measured**: `index.crates.io`, then `static.crates.io`; `crates.io` documented (not contacted) |
 | Maven | verified: Maven 3.9.16 (downloaded to a throwaway dir) honoured `-Dmaven.repo.local` via `MAVEN_OPTS` outside Vajra, and resolved into the project cache inside a restricted run | **measured**: `dependency:resolve` of commons-io succeeded in restricted mode with only `repo.maven.apache.org` allowed | **measured**: `repo.maven.apache.org` |
 | Gradle | redirects verified (Gradle 9.9.4 downloaded to a throwaway dir; a cold restricted build resolved into the project `GRADLE_USER_HOME`) | build verified for a core-plugin project resolving from Maven Central; **plugin-portal sufficiency not proven** (the external plugin version tried was incompatible with Gradle 9.9.4 after its host was observed denied) | **measured**: `repo.maven.apache.org` (sufficient for the successful run); `plugins.gradle.org` measured as a denial; `services.gradle.org`, `repo1.maven.org` documented |
