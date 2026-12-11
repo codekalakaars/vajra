@@ -1,12 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-const { buildNotice, writeNotice, tomlString, LAUNCHED_AGENTS, BLOCKED_COMMANDS, SHIM_DIR } = await import(pathToFileURL(join(import.meta.dirname, '..', 'dist', 'session', 'notice.js')).href)
+const { refreshNotice, buildNotice, writeNotice, tomlString, LAUNCHED_AGENTS, BLOCKED_COMMANDS, SHIM_DIR } = await import(pathToFileURL(join(import.meta.dirname, '..', 'dist', 'session', 'notice.js')).href)
 
 test('the notice says what can be written and what is hidden, and that a refusal is the policy', () => {
   const text = buildNotice({ writable: ['src', 'notes.md'], hidden: ['secret.txt'] })
@@ -22,6 +22,40 @@ test('the notice tells the agent not to work around the policy, and what to do i
   assert.match(text, /stop\. Say which path/)
   assert.match(text, /Vajra control page/)
   assert.match(text, /resumed with your conversation/)
+})
+
+test('a restricted network notice states the exact list, that there is no other route, and how to ask for more', () => {
+  const text = buildNotice({ writable: ['src'], hidden: [], network: { mode: 'restricted', allow: ['api.example.com:443', 'registry.npmjs.org:443'] } })
+  assert.match(text, /The network is restricted\. You can reach only: "api\.example\.com:443", "registry\.npmjs\.org:443"\./)
+  assert.match(text, /There is no other route out\./)
+  assert.match(text, /not because of an outage/)
+  assert.match(text, /no tunnelling, no other proxy, and no alternative DNS/)
+  assert.match(text, /ignores the proxy environment variables has no route and fails closed/)
+  assert.match(text, /`HTTPS_PROXY` is already set/)
+  assert.match(text, /Say the exact host:443 you needed/)
+  assert.match(text, /allow it on the Vajra control page/)
+  assert.match(text, /resumed with your conversation/)
+})
+
+test('a restricted network with nothing allowed says so, and never claims a route', () => {
+  const text = buildNotice({ writable: [], hidden: [], network: { mode: 'restricted', allow: [] } })
+  assert.match(text, /The network is restricted\. You can reach no hosts\./)
+  assert.doesNotMatch(text, /You can reach only:/)
+})
+
+test('an open network notice does not claim a restriction', () => {
+  for (const network of [undefined, { mode: 'open', allow: [] }]) {
+    const text = buildNotice({ writable: ['src'], hidden: [], ...(network ? { network } : {}) })
+    assert.doesNotMatch(text, /network is restricted/i)
+    assert.doesNotMatch(text, /no other route out/i)
+    assert.doesNotMatch(text, /HTTPS_PROXY/)
+  }
+})
+
+test('commit mode notice sends Git configuration changes to the developer outside the shell', () => {
+  const text = buildNotice({ writable: ['.git'], hidden: [], gitCommit: true, nestedGitScan: true })
+  assert.match(text, /Git configuration changes .* blocked by policy; ask the developer to run them outside this shell/)
+  assert.match(text, /Repositories created later need a shell restart/)
 })
 
 test('a project with nothing writable is said to be read-only, and with nothing hidden says nothing about hiding', () => {
@@ -40,14 +74,14 @@ test('a path cannot pass for part of the notice: it is quoted, and a long list i
   assert.match(buildNotice({ writable: ['x'.repeat(500)], hidden: [] }), /x{117}\.\.\./)
 })
 
-function launchers(t, realProgram) {
+function launchers(t, realProgram, noticeInput = { writable: ['src'], hidden: [] }) {
   const root = mkdtempSync(join(tmpdir(), 'vajra-notice-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const shims = join(root, 'shims')
   const real = join(root, 'real')
   mkdirSync(shims)
   mkdirSync(real)
-  writeNotice(shims, { writable: ['src'], hidden: [] })
+  writeNotice(shims, noticeInput)
   if (realProgram) {
     // The "real" program prints what it was given, so the test sees exactly what the launcher passed on.
     writeFileSync(join(real, realProgram), '#!/bin/sh\nfor a in "$@"; do printf "ARG:%s\\n" "$a"; done\nprintf "CONFIG:%s\\n" "${OPENCODE_CONFIG_CONTENT:-}"\n')
@@ -57,9 +91,50 @@ function launchers(t, realProgram) {
   return { shims, real, run }
 }
 
+/** The notice an agent's launcher actually hands over, read back from what the fake agent received. */
+function deliveredNotice(t, agent, noticeInput) {
+  const { run } = launchers(t, agent, noticeInput)
+  if (agent === 'claude') {
+    const out = run(agent).stdout
+    const at = out.indexOf('ARG:VAJRA SANDBOX NOTICE')
+    assert.ok(at >= 0, `${agent} received the notice`)
+    return out.slice(at + 'ARG:'.length)
+  }
+  if (agent === 'opencode') {
+    const config = JSON.parse(run(agent).stdout.match(/CONFIG:(.*)/)[1])
+    return readFileSync(config.instructions[0], 'utf-8')
+  }
+  const out = run('codex').stdout.split('\n')
+  // Codex takes the notice as a TOML basic string; its escapes parse as JSON here.
+  return JSON.parse(out[1].slice('ARG:developer_instructions='.length))
+}
+
+const restrictedNotice = {
+  writable: ['src'],
+  hidden: [],
+  network: { mode: 'restricted', allow: ['api.example.com:443', 'registry.npmjs.org:443'] },
+}
+
+for (const agent of LAUNCHED_AGENTS) {
+  test(`the ${agent} launcher hands over the restricted network notice`, (t) => {
+    const text = deliveredNotice(t, agent, restrictedNotice)
+    assert.match(text, /The network is restricted\. You can reach only:/)
+    assert.match(text, /"api\.example\.com:443"/)
+    assert.match(text, /"registry\.npmjs\.org:443"/)
+    assert.match(text, /There is no other route out/)
+    assert.match(text, /HTTPS_PROXY` is already set/)
+  })
+
+  test(`the ${agent} launcher claims no network restriction in open mode`, (t) => {
+    const text = deliveredNotice(t, agent, { writable: ['src'], hidden: [] })
+    assert.doesNotMatch(text, /network is restricted/i)
+    assert.doesNotMatch(text, /There is no other route out/)
+  })
+}
+
 test('the files are written read-only, with a launcher for each agent that was checked', (t) => {
   const { shims } = launchers(t)
-  assert.deepEqual(LAUNCHED_AGENTS.sort(), ['claude', 'codex', 'opencode', 'pi'])
+  assert.deepEqual(LAUNCHED_AGENTS.sort(), ['claude', 'codex', 'opencode'])
   assert.equal(statSync(join(shims, 'notice.md')).mode & 0o222, 0, 'the notice cannot be written')
   for (const name of LAUNCHED_AGENTS) assert.equal(statSync(join(shims, name)).mode & 0o111, 0o111, `${name} is executable`)
   assert.equal(SHIM_DIR, '/tmp/vajra-shims')
@@ -131,27 +206,19 @@ test('an agent behind a launcher can still be run, because its install directory
   symlinkSync(join(install, 'claude-2.1'), join(tools, 'claude'))
   writeNotice(launchersDir, { writable: [], hidden: [] })
 
-  const run = (extra) => spawnSync('node', [join(import.meta.dirname, 'support', 'run-guarded.mjs'), JSON.stringify({
+  const run = (extra) => spawnSync(process.execPath, [join(import.meta.dirname, 'support', 'run-guarded.mjs'), JSON.stringify({
     projectDir: project,
     command: ['sh', '-c', 'claude'],
     env: { PATH: `${launchersDir}:${tools}:/usr/bin:/bin`, HOME: home },
     ...extra,
   })], { encoding: 'utf-8' })
 
-  const fixed = run({ launcherDirs: [launchersDir] })
+  const fixed = run({ launcherDirs: [launchersDir], agent: 'all' })
   assert.match(fixed.stdout, /REAL-CLAUDE-RAN/, fixed.stderr)
   // The control: without telling the guard about the launcher it takes the launcher for the agent, and the real one is refused.
-  const broken = run({})
+  const broken = run({ agent: 'all' })
   assert.doesNotMatch(broken.stdout, /REAL-CLAUDE-RAN/)
   assert.match(broken.stderr, /Permission denied/)
-})
-
-test('the pi launcher starts the real pi with the notice appended to its system prompt', (t) => {
-  const { run } = launchers(t, 'pi')
-  const out = run('pi', ['--continue']).stdout.split('\n')
-  assert.equal(out[0], 'ARG:--append-system-prompt')
-  assert.ok(out[1].startsWith('ARG:VAJRA SANDBOX NOTICE'))
-  assert.ok(out.includes('ARG:--continue'))
 })
 
 test('the codex launcher passes the notice as a config override, before the subcommand, as one TOML string', (t) => {
@@ -165,8 +232,47 @@ test('the codex launcher passes the notice as a config override, before the subc
   assert.equal(JSON.parse(value), readFileSync(join(shims, 'notice.md'), 'utf-8'))
 })
 
+test('the claude launcher adds no second --append-system-prompt when the caller already gave one', (t) => {
+  const { run } = launchers(t, 'claude')
+  for (const args of [['--append-system-prompt', 'mine'], ['--append-system-prompt=mine']]) {
+    const result = run('claude', args)
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(result.stderr, '', 'nothing is printed')
+    assert.deepEqual(result.stdout.trim().split('\n').filter(line => line.startsWith('ARG:')), args.map(a => `ARG:${a}`))
+  }
+})
+
+test('the codex launcher adds no second developer_instructions when the caller already gave one', (t) => {
+  const { run } = launchers(t, 'codex')
+  const result = run('codex', ['-c', 'developer_instructions="mine"', 'app-server'])
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(result.stderr, '')
+  assert.deepEqual(result.stdout.trim().split('\n').filter(line => line.startsWith('ARG:')), ['ARG:-c', 'ARG:developer_instructions="mine"', 'ARG:app-server'])
+  // A different -c override is not the notice flag: the notice is still added.
+  const other = run('codex', ['-c', 'model="x"', 'app-server'])
+  assert.match(other.stdout, /ARG:developer_instructions="VAJRA SANDBOX NOTICE/)
+})
+
 test('the notice is escaped for TOML: quotes, backslashes, newlines and DEL', () => {
   assert.equal(tomlString('a"b\\c\nd'), '"a\\"b\\\\c\\nd"')
   assert.equal(tomlString('x\x7fy'), '"x\\u007fy"', 'TOML wants DEL escaped; JSON does not')
   assert.ok(!tomlString('line one\nline two').includes('\n'), 'it stays on one line, so it is one shell word')
+})
+
+test('refreshNotice replaces the read-only notice files with the longer list, atomically, and leaves no staging file', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vajra-notice-refresh-'))
+  try {
+    const input = { writable: ['src'], hidden: [], network: { mode: 'restricted', allow: ['a.example:443'] } }
+    writeNotice(dir, input)
+    assert.doesNotMatch(readFileSync(join(dir, 'notice.md'), 'utf-8'), /b\.example/)
+    refreshNotice(dir, { ...input, network: { mode: 'restricted', allow: ['a.example:443', 'b.example:443'] } })
+    assert.match(readFileSync(join(dir, 'notice.md'), 'utf-8'), /b\.example:443/)
+    assert.match(readFileSync(join(dir, 'codex-instructions'), 'utf-8'), /b\.example:443/)
+    assert.equal(statSync(join(dir, 'notice.md')).mode & 0o777, 0o444, 'still read-only')
+    assert.deepEqual(readdirSync(dir).filter(name => name.endsWith('.tmp')), [], 'no staging file is left')
+    refreshNotice(dir, { ...input, network: { mode: 'restricted', allow: ['a.example:443', 'b.example:443', 'c.example:443'] } })
+    assert.match(readFileSync(join(dir, 'notice.md'), 'utf-8'), /c\.example:443/, 'a second refresh works over the first')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

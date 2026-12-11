@@ -86,13 +86,34 @@ test('a path outside the project is refused', async (t) => {
 test('changing a right writes the file, and it shows as waiting to be applied', async (t) => {
   const { call, root } = await panel(t, { applied: '' })
   assert.equal((await (await call('/api/status')).json()).pending, false, 'no file and nothing applied: nothing waiting')
-  const res = await call('/api/rights', { method: 'POST', body: { path: 'secret.txt', isDir: false, read: false, write: false, delete: false } })
+  // The page starts from the balanced policy actually running with no
+  // file, so the written file carries its rights and filtered env plus
+  // this edit. (Hiding a root file would be refused under its root
+  // create, so this edit gives the file write instead.)
+  const res = await call('/api/rights', { method: 'POST', body: { path: 'secret.txt', isDir: false, read: true, write: true, delete: false } })
   assert.equal(res.status, 200)
-  assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf-8')).paths, { 'secret.txt': { read: false } })
+  const saved = JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf-8'))
+  assert.deepEqual(saved.env, { mode: 'filtered' })
+  assert.deepEqual(saved.paths, { 'src/': { write: true, delete: true }, 'secret.txt': { write: true } })
   const status = await (await call('/api/status')).json()
   assert.equal(status.pending, true)
   assert.equal(status.agent, 'claude')
   assert.equal(status.problem, null)
+})
+
+test('the Git access control saves only validated modes and uses the token protected API', async t => {
+  const { call, root } = await panel(t)
+  mkdirSync(join(root, '.git'))
+  assert.equal((await (await call('/api/status')).json()).git, 'read-only')
+  assert.equal((await call('/api/git', { method: 'POST', body: { git: 'commit' }, token: null })).status, 401)
+  assert.equal((await call('/api/git', { method: 'POST', body: { git: 'commit' } })).status, 200)
+  assert.equal(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf-8')).git, 'commit')
+  assert.equal((await (await call('/api/status')).json()).git, 'commit')
+  const before = readFileSync(join(root, '.vajra.json'), 'utf-8')
+  assert.equal((await call('/api/git', { method: 'POST', body: { git: 'writable' } })).status, 400)
+  assert.equal(readFileSync(join(root, '.vajra.json'), 'utf-8'), before)
+  assert.match(renderPage('abc'), /Allow commits/)
+  assert.match(renderPage('abc'), /api\/git/)
 })
 
 test('a change the shell could not start from is a 400 with the reason, and the file is unchanged', async (t) => {

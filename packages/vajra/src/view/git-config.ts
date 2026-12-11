@@ -1,0 +1,345 @@
+import { spawnSync } from 'node:child_process'
+import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import type { PermissionsConfig } from '@codekalakaars/vajra-sandbox'
+
+export class GitConfigProtectionError extends Error {}
+
+export interface GitConfigRepo {
+  cwd: string
+  /** Use this for a submodule gitdir whose worktree may not be present. */
+  gitDir?: string
+  /** Base for relative core.hooksPath values. */
+  worktree?: string
+}
+
+/** Resolve gitdir/worktree pairs from .gitmodules without running submodule commands. */
+export function discoverSubmoduleGitRepos(projectRoot: string, rootGitDir: string): GitConfigRepo[] {
+  const found: GitConfigRepo[] = []
+  const seen = new Set<string>()
+  const visit = (gitDir: string, parentWorktree: string): void => {
+    const modulesFile = join(parentWorktree, '.gitmodules')
+    let info: ReturnType<typeof lstatSync>
+    try { info = lstatSync(modulesFile) } catch { return }
+    if (!info.isFile() || info.isSymbolicLink()) return
+    const result = spawnSync('git', ['config', '--file', modulesFile, '--null', '--get-regexp', '^submodule\\..*\\.path$'], {
+      cwd: projectRoot,
+      encoding: 'utf8',
+      env: process.env,
+      maxBuffer: 1024 * 1024,
+    })
+    if (result.status !== 0) return
+    for (const item of (result.stdout ?? '').split('\0')) {
+      const divider = item.indexOf('\n')
+      if (divider < 0) continue
+      const key = item.slice(0, divider)
+      const path = item.slice(divider + 1)
+      const name = key.slice('submodule.'.length, -'.path'.length)
+      const moduleGitDir = resolve(join(gitDir, 'modules', name))
+      const modulesRoot = resolve(join(gitDir, 'modules'))
+      if (!inside(modulesRoot, moduleGitDir) || seen.has(moduleGitDir)) continue
+      let gitInfo: ReturnType<typeof lstatSync>
+      try { gitInfo = lstatSync(moduleGitDir) } catch { continue }
+      try {
+        if (!gitInfo.isDirectory() || gitInfo.isSymbolicLink() || !lstatSync(join(moduleGitDir, 'HEAD')).isFile() || !lstatSync(join(moduleGitDir, 'objects')).isDirectory()) continue
+      } catch { continue }
+      const worktree = resolve(parentWorktree, path)
+      if (!inside(projectRoot, worktree)) continue
+      seen.add(moduleGitDir)
+      found.push({ cwd: projectRoot, gitDir: moduleGitDir, ...(moduleWorktreePointsAt(worktree, moduleGitDir) ? { worktree } : {}) })
+      visit(moduleGitDir, worktree)
+    }
+  }
+  visit(rootGitDir, projectRoot)
+  const modulesRoot = join(rootGitDir, 'modules')
+  const stack = [modulesRoot]
+  let visitedDirectories = 0
+  while (stack.length) {
+    const dir = stack.pop() as string
+    let info: ReturnType<typeof lstatSync>
+    try { info = lstatSync(dir) } catch { continue }
+    if (!info.isDirectory() || info.isSymbolicLink()) continue
+    if (++visitedDirectories > 10_000) throw new GitConfigProtectionError('submodule gitdir scan reached its 10,000 directory limit; refusing to skip module configuration')
+    for (const name of readdirNames(dir)) {
+      const child = join(dir, name)
+      let childInfo: ReturnType<typeof lstatSync>
+      try { childInfo = lstatSync(child) } catch { continue }
+      if (!childInfo.isDirectory() || childInfo.isSymbolicLink()) continue
+      if (isGitDirectory(child)) {
+        if (!found.some(repo => repo.gitDir === child)) found.push({ cwd: projectRoot, gitDir: child })
+        stack.push(join(child, 'modules'))
+      } else stack.push(child)
+    }
+  }
+  return found
+}
+
+function readdirNames(path: string): string[] {
+  try { return readdirSync(path) } catch { return [] }
+}
+
+function isGitDirectory(path: string): boolean {
+  try {
+    const head = lstatSync(join(path, 'HEAD'))
+    const objects = lstatSync(join(path, 'objects'))
+    return head.isFile() && objects.isDirectory() && !head.isSymbolicLink() && !objects.isSymbolicLink()
+  } catch { return false }
+}
+
+export interface GitConfigProtection {
+  paths: string[]
+  warnings: string[]
+  /** Every config file git actually read, by `--show-origin`: local, included, global and system. */
+  configFiles: string[]
+}
+
+interface Setting {
+  origin: string
+  key: string
+  value: string
+}
+
+const inside = (root: string, path: string): boolean => {
+  const rel = relative(root, path)
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
+}
+
+/**
+ * Ask Git which config sources and hook directories it actually reads. This runs on the host,
+ * before bubblewrap starts, and invokes only `git config`; it does not run a hook or helper.
+ */
+export function discoverGitConfigProtection(
+  projectRoot: string,
+  repos: readonly GitConfigRepo[],
+  policy: PermissionsConfig,
+  writable: readonly string[],
+  hidden: ReadonlySet<string>,
+  strict: boolean,
+): GitConfigProtection {
+  const paths = new Set<string>()
+  const warnings = new Set<string>()
+  const configFiles = new Set<string>()
+  const hasUnresolvedSubmodule = repos.some(repo => repo.gitDir && !repo.worktree)
+  for (const repo of uniqueRepos(repos)) {
+    const baseArgs = repo.worktree
+      ? ['-C', repo.worktree, 'config']
+      : repo.gitDir
+        ? ['config', '--file', `${repo.gitDir}/config`]
+        : ['-C', repo.cwd, 'config']
+    const listed = runGit([...baseArgs, '--list', '--show-origin', '--includes', '-z'], repo.cwd)
+    if (!listed.ok) {
+      if (strict) throw new GitConfigProtectionError(`cannot read the effective Git configuration for ${repo.cwd}: ${listed.error}`)
+      continue
+    }
+    const settings = parseConfigList(listed.stdout)
+    const origins = new Set<string>()
+    for (const setting of settings) {
+      const origin = originFile(setting.origin, repo.cwd)
+      if (origin) origins.add(origin)
+      if (setting.key === 'core.hookspath') {
+        const normalized = typePath(repo, setting.origin, setting.key)
+        for (const value of normalized) {
+          if (!isAbsolute(value) && (repo.gitDir && !repo.worktree || hasUnresolvedSubmodule)) {
+            throw new GitConfigProtectionError(`cannot resolve relative core.hooksPath from ${setting.origin}; a submodule worktree pointer does not safely identify every project path`)
+          }
+          const target = isAbsolute(value) ? value : `${repo.worktree ?? repo.cwd}${sep}${value}`
+          addTarget(target, 'directory', `core.hooksPath from ${setting.origin}`, projectRoot, policy, writable, hidden, paths, warnings)
+        }
+      }
+    }
+
+    for (const origin of origins) configFiles.add(origin)
+    for (const origin of origins) {
+      const converted = includePaths(repo, origin)
+      // Git's path converter preserves relative paths. Relative includes are based on the
+      // file that names them, unlike core.hooksPath, which is based on the worktree.
+      for (const raw of converted) {
+        const target = isAbsolute(raw) ? raw : `${dirname(origin)}${sep}${raw}`
+        addTarget(target, 'file', `Git include path from ${origin}`, projectRoot, policy, writable, hidden, paths, warnings)
+      }
+    }
+  }
+  return { paths: [...paths].sort(), warnings: [...warnings].sort(), configFiles: [...configFiles].sort() }
+}
+
+function moduleWorktreePointsAt(worktree: string, gitDir: string): boolean {
+  try {
+    if (realpathSync(worktree) !== worktree) return false
+    const pointer = join(worktree, '.git')
+    const info = lstatSync(pointer)
+    if (!info.isFile() || info.isSymbolicLink()) return false
+    const match = /^gitdir:\s*(.+)\s*$/m.exec(readFileSync(pointer, 'utf8'))
+    if (!match) return false
+    const target = resolve(dirname(pointer), match[1] as string)
+    return realpathSync(target) === gitDir
+  } catch {
+    return false
+  }
+}
+
+function uniqueRepos(repos: readonly GitConfigRepo[]): GitConfigRepo[] {
+  const seen = new Set<string>()
+  return repos.filter(repo => {
+    const key = `${repo.cwd}\0${repo.gitDir ?? ''}`
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
+function runGit(args: string[], cwd: string): { ok: true; stdout: string } | { ok: false; error: string } {
+  const result = spawnSync('git', args, { cwd, encoding: 'utf8', env: process.env, maxBuffer: 8 * 1024 * 1024 })
+  if (result.status === 0) return { ok: true, stdout: result.stdout ?? '' }
+  return { ok: false, error: (result.stderr || result.error?.message || `exit status ${result.status}`).trim() }
+}
+
+function parseConfigList(stdout: string): Setting[] {
+  const chunks = stdout.split('\0')
+  const settings: Setting[] = []
+  for (let index = 0; index + 1 < chunks.length; index += 2) {
+    const origin = chunks[index] as string
+    const item = chunks[index + 1] as string
+    const divider = item.indexOf('\n')
+    if (divider < 0) continue
+    settings.push({ origin, key: item.slice(0, divider).toLowerCase(), value: item.slice(divider + 1) })
+  }
+  return settings
+}
+
+function originFile(origin: string, cwd: string): string | null {
+  if (!origin.startsWith('file:')) return null
+  const value = origin.slice(5)
+  return isAbsolute(value) ? value : `${cwd}${sep}${value}`
+}
+
+function typePath(repo: GitConfigRepo, origin: string, key: string): string[] {
+  const file = originFile(origin, repo.cwd)
+  const args = ['config', '--type=path', '-z']
+  if (file) args.push('--file', file)
+  args.push('--get-all', key)
+  const result = spawnSync('git', args, { cwd: repo.cwd, encoding: 'utf8', env: process.env, maxBuffer: 1024 * 1024 })
+  if (result.status !== 0) {
+    throw new GitConfigProtectionError(`Git could not resolve path setting ${key} from ${origin}: ${(result.stderr || result.error?.message || `exit status ${result.status}`).trim()}`)
+  }
+  return (result.stdout ?? '').split('\0').filter(Boolean)
+}
+
+function includePaths(repo: GitConfigRepo, origin: string): string[] {
+  const result = spawnSync('git', ['config', '--type=path', '--file', origin, '--null', '--get-regexp', '^(include\\.path|includeif\\..*\\.path)$'], {
+    cwd: repo.cwd,
+    encoding: 'utf8',
+    env: process.env,
+    maxBuffer: 1024 * 1024,
+  })
+  if (result.status === 1) return []
+  if (result.status !== 0) {
+    throw new GitConfigProtectionError(`Git could not resolve include paths from ${origin}: ${(result.stderr || result.error?.message || `exit status ${result.status}`).trim()}`)
+  }
+  const values: string[] = []
+  for (const item of (result.stdout ?? '').split('\0')) {
+    const divider = item.indexOf('\n')
+    if (divider >= 0) values.push(item.slice(divider + 1))
+  }
+  return values.filter(Boolean)
+}
+
+function addTarget(
+  rawPath: string,
+  kind: 'file' | 'directory',
+  reason: string,
+  projectRoot: string,
+  policy: PermissionsConfig,
+  writable: readonly string[],
+  hidden: ReadonlySet<string>,
+  paths: Set<string>,
+  warnings: Set<string>,
+): void {
+  const lexical = resolve(rawPath)
+  const lexicalInside = inside(projectRoot, lexical)
+  let real: string | null = null
+  try { real = realpathSync(rawPath) } catch { /* missing targets are handled below */ }
+  if (lexicalInside && isHidden(projectRoot, lexical, hidden)) return
+  if (real && inside(projectRoot, real) && isHidden(projectRoot, real, hidden)) return
+  if (real) {
+    if (!lexicalInside && !inside(projectRoot, real)) return
+    if (hasSymlinkComponent(rawPath)) throw new GitConfigProtectionError(`${reason} passes through a symlink at ${rawPath}; refusing because the referenced path cannot be pinned safely`)
+    if (!inside(projectRoot, real)) {
+      if (lexicalInside) throw new GitConfigProtectionError(`${reason} resolves through a symlink outside the project at ${lexical}; refusing because it cannot be pinned safely`)
+      return
+    }
+    if (real !== lexical) throw new GitConfigProtectionError(`${reason} uses a symlink at ${lexical}; refusing because the referenced path cannot be pinned safely`)
+    if (isHidden(projectRoot, real, hidden)) return
+    const stat = lstatSync(real)
+    if (kind === 'directory' ? !stat.isDirectory() : !stat.isFile()) {
+      throw new GitConfigProtectionError(`${reason} points at ${real}, which is not a real ${kind}; refusing to follow it`)
+    }
+    refuseExplicitWrite(projectRoot, real, kind, policy)
+    if (kind === 'directory') {
+      const conflict = writable.find(item => resolve(projectRoot, item).startsWith(`${real}${sep}`))
+      if (conflict) throw new GitConfigProtectionError(`Git config protection for ${real} conflicts with writable policy path ${conflict}; remove one of the conflicting settings`)
+    }
+    paths.add(real)
+    return
+  }
+
+  // A missing include or hooksPath can become active if a writable agent creates it.
+  // Pin its nearest existing parent, unless that parent contains a path the policy needs writable.
+  let parent = dirname(rawPath)
+  while (!tryStat(parent)) {
+    const next = dirname(parent)
+    if (next === parent) return
+    parent = next
+  }
+  const parentReal = realpathSync(parent)
+  if (!lexicalInside && !inside(projectRoot, parentReal)) return
+  if (hasSymlinkComponent(rawPath)) {
+    throw new GitConfigProtectionError(`${reason} is missing below a symlinked path ${parent}; refusing because the nearest parent cannot be pinned safely`)
+  }
+  if (!inside(projectRoot, parentReal)) {
+    if (lexicalInside) throw new GitConfigProtectionError(`${reason} is missing below a path that resolves outside the project at ${parentReal}; refusing because it cannot be pinned safely`)
+    return
+  }
+  if (isHidden(projectRoot, parentReal, hidden)) return
+  const conflict = writable.find(path => overlaps(projectRoot, path, parentReal))
+  if (conflict) throw new GitConfigProtectionError(`${reason} is missing at ${lexical}; pinning nearest existing parent ${parentReal} conflicts with writable policy path ${conflict}`)
+  paths.add(parentReal)
+  warnings.add(`vajra: warning: Git config references missing ${kind} ${lexical}; ${parentReal} is kept read-only.\n`)
+}
+
+function refuseExplicitWrite(projectRoot: string, path: string, kind: 'file' | 'directory', policy: PermissionsConfig): void {
+  const rel = relative(projectRoot, path).split(sep).join('/')
+  const key = kind === 'directory' ? `${rel}/` : rel
+  const rights = policy.files?.[key]
+  if (rights?.write || rights?.delete) {
+    throw new GitConfigProtectionError(`Git config protection for ${path} conflicts with writable policy rule ${key}; remove one of the conflicting settings`)
+  }
+}
+
+function overlaps(projectRoot: string, writableRel: string, path: string): boolean {
+  const writablePath = resolve(projectRoot, writableRel)
+  return writablePath === path || writablePath.startsWith(`${path}${sep}`) || path.startsWith(`${writablePath}${sep}`)
+}
+
+function isHidden(projectRoot: string, path: string, hidden: ReadonlySet<string>): boolean {
+  const rel = relative(projectRoot, path).split(sep).join('/')
+  for (const item of hidden) if (rel === item || rel.startsWith(`${item}/`)) return true
+  return false
+}
+
+function hasSymlinkComponent(path: string): boolean {
+  const absolute = isAbsolute(path) ? path : resolve(path)
+  const root = absolute.startsWith(sep) ? sep : ''
+  const parts = absolute.slice(root.length).split(sep).filter(Boolean)
+  let current = root || process.cwd()
+  for (const part of parts) {
+    if (part === '.') continue
+    if (part === '..') { current = dirname(current); continue }
+    current = resolve(current, part)
+    try { if (lstatSync(current).isSymbolicLink()) return true } catch { return false }
+  }
+  return false
+}
+
+function tryStat(path: string) {
+  try { return lstatSync(path) } catch { return null }
+}

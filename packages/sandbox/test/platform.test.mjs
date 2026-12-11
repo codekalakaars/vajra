@@ -1,10 +1,16 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
 
 import {
   SUPPORTED_PLATFORMS,
+  MINIMUM_NODE_MAJOR,
   isSupportedPlatform,
+  isSupportedNode,
   unsupportedPlatformMessage,
+  unsupportedNodeMessage,
 } from '../dist/platform.js'
 
 // ---------------------------------------------------------------------------
@@ -82,5 +88,60 @@ describe('unsupportedPlatformMessage', () => {
   it('does not tell a FreeBSD or macOS user to use WSL2', () => {
     assert.doesNotMatch(unsupportedPlatformMessage('freebsd'), /WSL2/)
     assert.doesNotMatch(unsupportedPlatformMessage('darwin'), /WSL2/)
+  })
+})
+
+// The guard exits 125 (the CLI's setup-refusal code), not 1: on an unsupported
+// platform Vajra would not start at all. Run it in a child with the platform
+// faked, because process.platform cannot be set in this process.
+describe('platform guard exit code', () => {
+  const guard = join(import.meta.dirname, '..', 'dist', 'platform-guard.js')
+
+  function runGuard(setup) {
+    const program = `${setup}\nawait import(${JSON.stringify(`file://${guard}`)})\n`
+    return spawnSync(process.execPath, ['--input-type=module', '-e', program], { encoding: 'utf-8' })
+  }
+
+  it('refuses a faked non-Linux platform at 125 with the Linux-only message and no stack', () => {
+    const result = runGuard(`Object.defineProperty(process, 'platform', { value: 'darwin' })`)
+    assert.equal(result.status, 125)
+    assert.match(result.stderr, /supports Linux only/)
+    assert.doesNotMatch(result.stderr, /\n\s+at /)
+  })
+
+  it('refuses a faked too-old Node at 125 naming the version to install, with no stack', () => {
+    const result = runGuard(`Object.defineProperty(process, 'versions', { value: { ...process.versions, node: '20.11.0' } })`)
+    assert.equal(result.status, 125)
+    assert.match(result.stderr, /needs Node 22 or later — this is Node 20\.11\.0/)
+    assert.match(result.stderr, /nodejs\.org/)
+    assert.doesNotMatch(result.stderr, /\n\s+at /)
+  })
+})
+
+describe('Node version gate', () => {
+  it('the floor is Node 22, matching the packages engines', () => {
+    assert.equal(MINIMUM_NODE_MAJOR, 22)
+  })
+
+  it('accepts 22 and later', () => {
+    assert.equal(isSupportedNode('22.0.0'), true)
+    assert.equal(isSupportedNode('24.16.0'), true)
+    assert.equal(isSupportedNode(process.versions.node), true)
+  })
+
+  it('rejects older majors', () => {
+    assert.equal(isSupportedNode('21.7.3'), false)
+    assert.equal(isSupportedNode('20.11.0'), false)
+    assert.equal(isSupportedNode('18.19.0'), false)
+  })
+
+  it('the message names what is running and where to get a supported Node', () => {
+    const message = unsupportedNodeMessage('20.11.0')
+    assert.match(message, /Node 22 or later/)
+    assert.match(message, /Node 20\.11\.0/)
+  })
+
+  it('the guard file exists beside the platform module the child imports', () => {
+    assert.ok(fileURLToPath(new URL('../dist/platform-guard.js', import.meta.url)).endsWith('platform-guard.js'))
   })
 })

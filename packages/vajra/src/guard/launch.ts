@@ -1,14 +1,18 @@
 import { spawn } from 'node:child_process'
-import { accessSync, constants, mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs'
+import { constants as signalConstants } from 'node:os'
+import { accessSync, constants, existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import {
   applySandbox,
   applySeccomp,
+  closeFd,
+  markFdsCloexec,
   createSandboxConfig,
-  sandboxCapabilities,
+  installTraceFilter,
 } from '@codekalakaars/vajra-sandbox'
-import { AGENTS, resolveAgents, UnknownAgentError } from './agents.js'
+import { currentCapabilities, judgeEnforcement } from './enforcement.js'
+import { AGENTS, relativeOverrideNotes, resolveAgents, UnknownAgentError } from './agents.js'
 import { buildGuardPolicy, type PathProbe } from './policy.js'
 import { loadProjectPolicy, POLICY_FILE, PolicyFileError, type PolicyChanges, type ProjectPolicy } from './project-policy.js'
 
@@ -25,7 +29,7 @@ export interface GuardOptions {
   command: string[]
   allowRead: string[]
   allowWrite: string[]
-  /** `--agent`: a profile name, `none`, or undefined: a shell gets every profile, another command its own. */
+  /** `--agent`: a profile name or comma-separated list, `all`, `none`, or undefined: the interactive shell gets the installed agents, another command its own name or none. */
   agent?: string
   /** Rules given on the command line: `--write`, `--delete` and `--deny-read`, added to the project's policy for this run. */
   policy?: PolicyChanges
@@ -40,6 +44,43 @@ export interface GuardOptions {
   quiet: boolean
   write: (line: string) => void
   env?: NodeJS.ProcessEnv
+  /** A policy computed by Vajra before bubblewrap built the view. */
+  grantPolicy?: import('./policy.js').GuardPolicy
+  /**
+   * An in-memory project policy (a `--preset`), handed down from the outer
+   * process instead of read from `.vajra.json` inside the view. Validated by
+   * the same loader as a real file; never written anywhere.
+   */
+  policyOverride?: unknown
+  /**
+   * Whether `.vajra.json` existed when the outer process loaded the policy (`false` for an
+   * in-memory preset/balanced policy). The create-rules refusal judges the file as it was at
+   * that load: a file another session planted afterwards is judged at the next start, and
+   * must not refuse this one. Undefined (a direct guard run) keeps the live-disk probe.
+   */
+  policyFilePresentAtLoad?: boolean
+  /** Where the command starts: inside the project. Defaults to the project root. */
+  cwd?: string
+  /**
+   * Headless runs have no terminal to deliver Ctrl-C to the foreground group,
+   * so SIGINT is forwarded to the command like SIGTERM and SIGHUP instead of
+   * being ignored. The outer process already printed any override notes.
+   */
+  headless?: boolean
+  /** The private temporary directory mounted by the outer view. */
+  tmpDir?: string
+  /**
+   * Called after Landlock and seccomp are applied and before the command is spawned.
+   * Restricted networking uses it to print the banner only when every layer is real.
+   */
+  onSandboxApplied?: () => void
+  /**
+   * `--trace`: the inherited trace-socket fd (3, passed down through bubblewrap).
+   * The observation filter is installed after the deny filter and ships its
+   * listener to the outer supervisor; a failure here is one stderr line and an
+   * untraced run, never a weaker sandbox.
+   */
+  trace?: { socketFd: number; traceReads?: boolean; execOnly?: boolean }
 }
 
 function probe(path: string): PathProbe | null {
@@ -102,7 +143,7 @@ export async function runGuarded(options: GuardOptions): Promise<number> {
 
   let projectPolicy: ProjectPolicy
   try {
-    projectPolicy = loadProjectPolicy(project.real, options.policy, new Set(options.hiddenByView ?? []))
+    projectPolicy = loadProjectPolicy(project.real, options.policy, new Set(options.hiddenByView ?? []), options.policyOverride)
   } catch (err) {
     if (!(err instanceof PolicyFileError)) throw err
     write(`vajra: ${err.message}`)
@@ -111,18 +152,34 @@ export async function runGuarded(options: GuardOptions): Promise<number> {
 
   // Landlock gives a create folder write over everything beneath it; what keeps the names that already exist
   // unchanged is the view, which mounts them read-only. Without it the grant would be real, so refuse. The policy
-  // file is the one name that must never be changeable, so it is the check.
-  if (projectPolicy.create.length > 0 && !options.dryRun && policyFileWritable(project.real)) {
+  // file is the one name that must never be changeable, so it is the check. The outer process reports whether
+  // the file was there when it loaded the policy: absent then, a file a sibling session planted since is
+  // judged at the next start (it was never loaded here), and must not refuse this start; the live probe below
+  // would otherwise see that new file — writable here under the root create grant — and refuse a session that
+  // is running in the view exactly as it should.
+  if (projectPolicy.create.length > 0 && !options.dryRun && options.policyFilePresentAtLoad !== false && policyFileWritable(project.real)) {
     write(`vajra: ${POLICY_FILE} has "create" rules, which need the shell's read-only view of the existing files, and this command is not running in it. Start it with \`vajra\``)
     return GUARD_EXIT_SETUP
   }
 
-  const capabilities = sandboxCapabilities()
-  if (capabilities.filesystem === 'unsupported') {
-    write(`vajra: refusing to run unconfined: ${capabilities.details}`)
+  if (projectPolicy.git === 'commit' && !options.dryRun) {
+    const writable = writableGitExecutionPaths(project.real)
+    if (writable) {
+      write(`vajra: the read-only view of the git metadata is missing at ${writable}; commit mode refuses to run outside it. Start the shell with \`vajra\`.`)
+      return GUARD_EXIT_SETUP
+    }
+  }
+
+  // The outer process already refused a kernel that enforces only part of Landlock; this is the same
+  // check again where the rules are applied, because the guard is also run on its own by the tests and
+  // must never apply a weaker sandbox without saying so.
+  const verdict = judgeEnforcement(currentCapabilities(env), env)
+  if (!verdict.allowed) {
+    write(`vajra: ${verdict.message}`)
     return GUARD_EXIT_SETUP
   }
-  if (capabilities.filesystem === 'partial') write(`vajra: warning: ${capabilities.details}`)
+  // A Vajra session (VAJRA=1, set by the outer process) was already told, before anything started.
+  if (verdict.degraded && env.VAJRA !== '1') write(`vajra: warning: ${verdict.message}`)
 
   const command = options.command.length > 0 ? options.command : [env.SHELL || '/bin/sh']
   const pathValue = env.PATH ?? ''
@@ -138,15 +195,24 @@ export async function runGuarded(options: GuardOptions): Promise<number> {
 
   let profiles: ReturnType<typeof resolveAgents>
   try {
-    profiles = resolveAgents(command, options.agent, options.command.length === 0)
+    // As in shell-policy.ts: installed-agent detection looks past this session's launchers.
+    profiles = resolveAgents(command, options.agent, options.command.length === 0, { env: { ...env, PATH: realPathValue }, home: env.HOME ?? homedir(), projectRoot: project.real })
   } catch (err) {
     if (!(err instanceof UnknownAgentError)) throw err
     write(`vajra: ${err.message}`)
     return GUARD_EXIT_SETUP
   }
   const home = env.HOME ?? homedir()
+  // Name an override that was ignored before the command starts, but only for a profile this
+  // run resolved: a relative path quietly becoming a different directory is a surprise.
+  const resolvedAgents = new Set(profiles.map(profile => profile.name))
+  // In headless mode the outer process already printed these as the warnings
+  // it keeps; printing them again here would double every line.
+  for (const note of options.headless ? [] : relativeOverrideNotes(env)) {
+    if (resolvedAgents.has(note.agent)) write(note.message)
+  }
 
-  const tmpDir = options.dryRun ? join(tmpdir(), 'vajra-guard-XXXXXX') : realpathSync(mkdtempSync(join(tmpdir(), 'vajra-guard-')))
+  const tmpDir = options.tmpDir ?? (options.dryRun ? join(tmpdir(), 'vajra-guard-XXXXXX') : realpathSync(mkdtempSync(join(tmpdir(), 'vajra-guard-'))))
   // Removing a directory needs write access to its parent, which is the shared /tmp
   // and is denied once confined. Until then this process can do it itself.
   let confined = false
@@ -155,7 +221,7 @@ export async function runGuarded(options: GuardOptions): Promise<number> {
   }
 
   try {
-    const policy = buildGuardPolicy({
+    const policy = options.grantPolicy ?? buildGuardPolicy({
       projectDir: project.real,
       home,
       agents: profiles.map(profile => ({ name: profile.name, read: profile.read({ home, env }), write: profile.write({ home, env }), ...(profile.note ? { note: profile.note } : {}) })),
@@ -208,24 +274,44 @@ export async function runGuarded(options: GuardOptions): Promise<number> {
     for (const warning of applied.warnings) write(`vajra: warning: ${warning}`)
     // After Landlock, so the filter closes what Landlock leaves open: ptrace, io_uring, new namespaces.
     applySeccomp()
+    if (options.trace !== undefined) {
+      try {
+        installTraceFilter(options.trace.socketFd, options.trace.traceReads ?? false, options.trace.execOnly ?? false)
+      } catch (error) {
+        // Observation only: a trace that cannot start costs one line, and the
+        // deny filter above is untouched either way (ERRNO outranks USER_NOTIF).
+        write(`vajra: tracing could not start (${error instanceof Error ? error.message : String(error)}); continuing without tracing`)
+      }
+      // Ours either way: the confined command must never inherit this socket.
+      closeFd(options.trace.socketFd)
+    }
+    // The command gets stdin, stdout and stderr and nothing else the launcher happened to leave open: an open
+    // descriptor keeps its access whatever the layers above say, so it must not be inherited.
+    const unmarked = markFdsCloexec()
+    if (unmarked > 0) write(`vajra: warning: ${unmarked} inherited file descriptor${unmarked === 1 ? '' : 's'} could not be closed for the command`)
+    options.onSandboxApplied?.()
 
     return await new Promise<number>(done => {
+      // The test-only trace-failure simulation is for this guard process, not evidence for the command.
+      const { VAJRA_TEST_TRACE_FAIL: _traceFailSimulated, ...spawnEnv } = env
       const child = spawn(executable, command.slice(1), {
-        cwd: project.real,
+        cwd: options.cwd ?? project.real,
         stdio: 'inherit',
-        env: { ...env, TMPDIR: tmpDir, TMP: tmpDir, TEMP: tmpDir, VAJRA_GUARD: project.real },
+        env: { ...spawnEnv, TMPDIR: tmpDir, TMP: tmpDir, TEMP: tmpDir, VAJRA_GUARD: project.real },
       })
       // The terminal sends Ctrl-C to the whole foreground group, so the command gets
       // it itself; the guard must outlive it to report how it ended and clean up.
-      const ignored = ['SIGINT', 'SIGQUIT'] as const
+      // Headless has no terminal group, so SIGINT is forwarded instead of ignored.
+      const ignored: readonly NodeJS.Signals[] = options.headless ? ['SIGQUIT'] : ['SIGINT', 'SIGQUIT']
       for (const signal of ignored) process.on(signal, () => {})
-      for (const signal of ['SIGTERM', 'SIGHUP'] as const) process.on(signal, () => child.kill(signal))
+      const forwarded: readonly NodeJS.Signals[] = options.headless ? ['SIGTERM', 'SIGHUP', 'SIGINT'] : ['SIGTERM', 'SIGHUP']
+      for (const signal of forwarded) process.on(signal, () => child.kill(signal))
       child.on('error', err => {
         write(`vajra: could not start ${command[0]}: ${err.message}`)
         done(GUARD_EXIT_NOT_EXECUTABLE)
       })
       child.on('exit', (code, signal) => {
-        const number = signal ? (({ SIGHUP: 1, SIGINT: 2, SIGQUIT: 3, SIGKILL: 9, SIGTERM: 15 } as Record<string, number>)[signal] ?? 0) : 0
+        const number = signal ? (signalConstants.signals[signal] ?? 0) : 0
         done(code ?? 128 + number)
       })
     })
@@ -244,4 +330,57 @@ function policyFileWritable(projectReal: string): boolean {
   } catch {
     return false
   }
+}
+
+// Commit mode's .git grant is safe only when the view has pinned Git's config and hooks first.
+function writableGitExecutionPaths(projectReal: string): string | null {
+  const gitDirs = new Set<string>()
+  const inspect = (path: string): void => {
+    try {
+      const info = statSync(path)
+      if (info.isDirectory() && existsSync(join(path, 'HEAD')) && existsSync(join(path, 'objects'))) gitDirs.add(path)
+    } catch { /* absent */ }
+  }
+  inspect(join(projectReal, '.git'))
+  const scan = (dir: string): void => {
+    try {
+      for (const name of readdirSync(dir)) {
+        const path = join(dir, name)
+        let info
+        try { info = lstatSync(path) } catch { continue }
+        if (info.isSymbolicLink() || !info.isDirectory()) continue
+        inspect(path)
+        scan(path)
+      }
+    } catch { /* absent */ }
+  }
+  scan(join(projectReal, '.git', 'modules'))
+  const walk = (dir: string, depth = 0): void => {
+    if (depth > 16) return
+    try {
+      for (const name of readdirSync(dir)) {
+        if (name === '.git') {
+          const pointer = join(dir, name)
+          try {
+            if (lstatSync(pointer).isFile()) {
+              const match = /^gitdir:\s*(.+)\s*$/m.exec(readFileSync(pointer, 'utf8'))
+              if (match) inspect(resolve(dir, match[1] as string))
+            }
+          } catch { /* malformed pointer */ }
+        } else if (name !== 'node_modules' && name !== 'target') {
+          const path = join(dir, name)
+          try { if (lstatSync(path).isDirectory() && !lstatSync(path).isSymbolicLink()) walk(path, depth + 1) } catch { /* raced */ }
+        }
+      }
+    } catch { /* unreadable */ }
+  }
+  walk(projectReal)
+  for (const gitDir of [...gitDirs]) scan(join(gitDir, 'modules'))
+  for (const gitDir of gitDirs) {
+    for (const name of ['config', 'hooks']) {
+      const path = join(gitDir, name)
+      try { accessSync(path, constants.W_OK); return path } catch { /* view denies writes */ }
+    }
+  }
+  return null
 }

@@ -1,4 +1,4 @@
-import { chmodSync, writeFileSync } from 'node:fs'
+import { chmodSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 /**
@@ -25,6 +25,22 @@ export interface NoticeInput {
   creatable?: readonly string[]
   /** Project-relative paths that do not exist in the shell. */
   hidden: readonly string[]
+  gitCommit?: boolean
+  /** The project is a linked git worktree: git metadata lives outside the project and is read-only. */
+  gitLinkedWorktree?: boolean
+  nestedGitScan?: boolean
+  /**
+   * The network the shell was started with. `restricted` is described plainly, because
+   * an agent that reads a failed connection as an outage goes looking for another route.
+   * Open mode (or no key) adds nothing: the notice must not claim a restriction that is not there.
+   */
+  network?: { mode: 'open' | 'restricted'; allow: readonly string[] }
+  /**
+   * The agents this session granted state to. Only their launchers are written: a shell
+   * scoped to Claude need not put a Codex launcher in front of a Codex it cannot log in.
+   * Omitted means every launcher, as before.
+   */
+  agents?: readonly string[]
 }
 
 /** A path as a quoted word, so a name with a newline or an instruction in it cannot pass for part of the notice. */
@@ -38,6 +54,26 @@ function list(paths: readonly string[]): string {
   return paths.length > LIST_LIMIT ? `${shown}, and ${paths.length - LIST_LIMIT} more` : shown
 }
 
+/**
+ * What a restricted network means, in the agent's own terms. Only the facts the shell
+ * enforces are claimed: the allowlist, that there is no other route, and that a failed
+ * connection is policy. The "stop and ask" line names the exact entry the page needs.
+ */
+function networkNotice(network: NoticeInput['network']): string[] {
+  if (network?.mode !== 'restricted') return []
+  return [
+    '',
+    'Network:',
+    network.allow.length === 0
+      ? '- The network is restricted. You can reach no hosts.'
+      : `- The network is restricted. You can reach only: ${list(network.allow)}.`,
+    '- There is no other route out. A connection to any other host fails because of this policy, not because of an outage.',
+    '- Do not try to get around it: no tunnelling, no other proxy, and no alternative DNS or network settings.',
+    '- A tool that ignores the proxy environment variables has no route and fails closed. `HTTPS_PROXY` is already set for the tools that read it.',
+    '- If you need another host, stop. Say the exact host:443 you needed and what you wanted it for, and ask the user to allow it on the Vajra control page. They can apply it, and this session will be resumed with your conversation.',
+  ]
+}
+
 export function buildNotice(input: NoticeInput): string {
   const lines = [
     'VAJRA SANDBOX NOTICE',
@@ -48,7 +84,11 @@ export function buildNotice(input: NoticeInput): string {
     input.writable.length > 0 ? `- You can write: ${list(input.writable)}.` : (input.creatable ?? []).length > 0 ? '- You cannot change any existing file in the project.' : '- You cannot write anything in the project: it is all read-only.',
     ...((input.creatable ?? []).length > 0 ? [`- You can create new files and folders directly in: ${list(input.creatable ?? [])}. Files that were already there stay read-only, and you cannot delete or rename.`] : []),
     ...(input.hidden.length > 0 ? [`- These do not exist for you: ${list(input.hidden)}.`] : []),
+    ...(input.gitCommit ? ['- Git commit mode is opt-in. Git configuration changes and worktree or submodule setup commands are blocked by policy; ask the developer to run them outside this shell. Hidden Git state such as a new .git/commondir or exec commands in a rebase todo is detected after this shell ends, not prevented, so do not plant or leave either behind.'] : []),
+    ...(input.gitLinkedWorktree && input.gitCommit ? ['- This project is a linked git worktree with git commit mode on. Add, commit, branch, checkout, tag, stash, merge and rebase work in this worktree, and every branch of the main repository can be moved. Git configuration changes, hooks, and branch/tag deletion are blocked by policy; ask the developer to run them outside this shell.'] : input.gitLinkedWorktree ? ['- This project is a linked git worktree. Read-only git commands (status, diff, log, show) work, but anything that writes under .git (add, commit, branch, checkout, tag) is refused by policy; ask the developer to run it outside this shell.'] : []),
+    ...(input.nestedGitScan ? ['- Git metadata in repositories found in writable folders was protected at shell startup. Repositories created later need a shell restart to be protected.'] : []),
     '- Everything else is read-only.',
+    ...networkNotice(input.network),
     '',
     'If a command fails with "Read-only file system" or "Permission denied" on a path in the project, or a path you expected is missing, that is this policy working. It is not a broken disk, mount or permission. `mount` showing a read-only drive is part of the same policy.',
     '',
@@ -83,8 +123,16 @@ const HEADER = '#!/bin/sh\n# Written by vajra for this session. It starts the re
  * checked against the agent itself are here, and each line says how.
  */
 const LAUNCHERS: Record<string, string> = {
-  // Claude Code appends text to its system prompt.
-  claude: `${HEADER}${finder('claude')}exec "$real" --append-system-prompt "$(cat "$here/notice.md")" "$@"\n`,
+  // Claude Code appends text to its system prompt. If the caller already gave
+  // that flag (either spelling), add nothing and print nothing: a second
+  // --append-system-prompt would change the agent's argv for no gain, and a
+  // machine-launched agent's argv is its protocol.
+  claude: `${HEADER}${finder('claude')}for a in "$@"; do
+  case "$a" in
+    --append-system-prompt|--append-system-prompt=*) exec "$real" "$@" ;;
+  esac
+done
+exec "$real" --append-system-prompt "$(cat "$here/notice.md")" "$@"\n`,
   // opencode reads a list of instruction files from its config, and its config can be given in the environment.
   // A person's own setting is left as it is.
   opencode: `${HEADER}${finder('opencode')}if [ -z "\${OPENCODE_CONFIG_CONTENT:-}" ]; then
@@ -96,9 +144,16 @@ exec "$real" "$@"\n`,
 
 // Codex takes a config override on the command line, and `developer_instructions` is placed in the prompt the model sees
 // (checked with `codex debug prompt-input`). The value is a TOML string, written when the notice is, so the launcher only reads it.
-LAUNCHERS.codex = `${HEADER}${finder('codex')}exec "$real" -c "developer_instructions=$(cat "$here/codex-instructions")" "$@"\n`
-// pi appends text to its system prompt, as Claude Code does (`pi --help`).
-LAUNCHERS.pi = `${HEADER}${finder('pi')}exec "$real" --append-system-prompt "$(cat "$here/notice.md")" "$@"\n`
+LAUNCHERS.codex = `${HEADER}${finder('codex')}prev=
+for a in "$@"; do
+  if [ "$prev" = "-c" ]; then
+    case "$a" in
+      developer_instructions=*) exec "$real" "$@" ;;
+    esac
+  fi
+  prev="$a"
+done
+exec "$real" -c "developer_instructions=$(cat "$here/codex-instructions")" "$@"\n`
 
 export const LAUNCHED_AGENTS = Object.keys(LAUNCHERS)
 
@@ -133,13 +188,30 @@ const BLOCKED_MESSAGE = [
   '',
 ].join('\n')
 
+/**
+ * Replace the notice text in a directory {@link writeNotice} already filled, after the rules it
+ * names changed while the session ran (a host allowed live). The files are read-only, so each is
+ * staged and renamed over the old one: a launcher reading it at that moment sees the old text or
+ * the new one, never half. The launchers themselves do not change.
+ */
+export function refreshNotice(dir: string, input: NoticeInput): void {
+  const notice = buildNotice(input)
+  for (const [name, text] of [['notice.md', notice], ['codex-instructions', tomlString(notice)]] as const) {
+    const staging = join(dir, `.${name}.${process.pid}.tmp`)
+    rmSync(staging, { force: true })
+    writeFileSync(staging, text, { mode: 0o444, flag: 'wx' })
+    renameSync(staging, join(dir, name))
+  }
+}
+
 /** Write the notice and the launchers into `dir`, which is mounted at SHIM_DIR inside the shell. */
 export function writeNotice(dir: string, input: NoticeInput): void {
   const notice = buildNotice(input)
   writeFileSync(join(dir, 'notice.md'), notice, { mode: 0o444 })
   writeFileSync(join(dir, 'codex-instructions'), tomlString(notice), { mode: 0o444 })
   writeFileSync(join(dir, 'blocked.txt'), BLOCKED_MESSAGE, { mode: 0o444 })
-  const scripts = { ...LAUNCHERS, ...Object.fromEntries(BLOCKED_COMMANDS.map(command => [command, blocker(command)])) }
+  const launchers = input.agents === undefined ? LAUNCHERS : Object.fromEntries(Object.entries(LAUNCHERS).filter(([name]) => input.agents!.includes(name)))
+  const scripts = { ...launchers, ...Object.fromEntries(BLOCKED_COMMANDS.map(command => [command, blocker(command)])) }
   for (const [name, script] of Object.entries(scripts)) {
     const file = join(dir, name)
     writeFileSync(file, script)

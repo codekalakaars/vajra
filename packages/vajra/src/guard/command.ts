@@ -15,7 +15,7 @@ export function guardCommand(): Command {
     .option('--write <path>', 'Let the command change and create files in this project path: a folder ends in /  (repeatable)', collect, [])
     .option('--delete <path>', 'Let the command remove what is directly in this project folder (repeatable)', collect, [])
     .option('--deny-read <path>', 'Keep the command from reading this project path (repeatable)', collect, [])
-    .option('--agent <name>', `Allow a known agent's own state: ${KNOWN_AGENTS.join(', ')}, or none (default: every agent for a shell, the command's own agent otherwise)`)
+    .option('--agent <list>', `Allow known agents' own state, one name or a comma-separated list: ${KNOWN_AGENTS.join(', ')}, all or none (default: the installed agents for a shell, the command's own agent otherwise)`)
     .option('--dry-run', 'Print what would be allowed and stop, confining nothing')
     .option('-q, --quiet', 'Do not print the policy before the command starts')
     .addHelpText(
@@ -27,9 +27,9 @@ allow. That includes your home directory (so ~/.ssh, ~/.aws and other projects),
 and the shared /tmp. A tool that needs its own state, such as an agent's config
 directory, is recognised by name: "vajra guard -- claude" allows exactly the
 directories Claude Code keeps its login, settings and history in, and nothing
-else. Known agents: claude, opencode, codex. Others need --allow-write:
+else. Known agents: ${KNOWN_AGENTS.join(', ')}. Others need --allow-write:
 
-  vajra guard                       a shell, with every agent's own directories
+  vajra guard                       a shell, with the installed agents' own directories
   vajra guard --agent claude        a shell, with only claude's directories
   vajra guard -- claude             claude alone, confined
   vajra guard --allow-write ~/.mytool -- mytool

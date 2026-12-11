@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 /**
  * `.vajra.json` against the real kernel: each right, on files and folders, tried
@@ -13,6 +14,7 @@ import { join } from 'node:path'
 
 const cli = join(import.meta.dirname, 'support', 'guard-cli.mjs')
 const vajra = join(import.meta.dirname, '..', 'dist', 'cli', 'index.js')
+const { NOT_WALKED } = await import(pathToFileURL(join(import.meta.dirname, '..', 'dist', 'guard', 'project-policy.js')).href)
 const { sandboxCapabilities } = await import('@codekalakaars/vajra-sandbox')
 const enforced = sandboxCapabilities().filesystem === 'enforced'
 const skip = enforced ? false : 'this machine cannot confine file access'
@@ -33,8 +35,25 @@ function policy(project, paths) {
 }
 
 function sh(project, script, extra = []) {
-  return spawnSync('node', [cli, 'guard', '-q', '--dir', project, ...extra, '--', 'sh', '-c', script], { encoding: 'utf-8' })
+  return spawnSync(process.execPath, [cli, 'guard', '-q', '--dir', project, ...extra, '--', 'sh', '-c', script], { encoding: 'utf-8' })
 }
+
+test('the TypeScript policy skip list matches the native walker list', () => {
+  const rust = readFileSync(join(import.meta.dirname, '..', '..', 'native', 'src', 'permissions.rs'), 'utf-8')
+  const match = rust.match(/pub\(crate\) fn should_skip_dir\(name: &str\) -> bool\s*\{\s*matches!\(name, ([^)]*)\)/)
+  assert.ok(match, 'the native skip list should remain a simple, reviewable match')
+  const native = [...match[1].matchAll(/"([^"]+)"/g)].map((entry) => entry[1]).sort()
+  assert.deepEqual([...NOT_WALKED].sort(), native)
+})
+
+test('commit mode refuses guard-only launches without the read-only Git metadata view', t => {
+  const { project } = world(t)
+  assert.equal(spawnSync('git', ['init', '-q'], { cwd: project }).status, 0)
+  writeFileSync(join(project, '.vajra.json'), JSON.stringify({ version: 1, git: 'commit' }))
+  const result = sh(project, 'true')
+  assert.equal(result.status, 125)
+  assert.match(result.stderr, /read-only view of the git metadata is missing.*commit mode refuses to run outside it/)
+})
 
 test('without a policy file the project is read-only: it can be read, nothing is written', { skip }, t => {
   const { project } = world(t)
@@ -85,6 +104,29 @@ test('read: false on a single file keeps its content from the command', { skip }
   assert.notEqual(result.status, 0)
   assert.doesNotMatch(result.stdout, /second/)
   assert.equal(sh(project, 'cat a.txt').status, 0)
+})
+
+test('read: false without the shell view still narrows Landlock, so new files are not readable', { skip }, t => {
+  const { project } = world(t)
+  policy(project, { 'src/': { write: true }, 'b.txt': { read: false } })
+  const result = sh(project, 'echo created > src/new.txt && cat src/new.txt')
+  assert.notEqual(result.status, 0, 'the guard-only launch cannot read back a file created after Landlock was applied')
+  assert.match(result.stderr, /per-file rule narrows read or delete/)
+  assert.equal(readFileSync(join(project, 'src', 'new.txt'), 'utf-8'), 'created\n')
+})
+
+test('the shell view removes read narrowing from its kernel config but keeps delete narrowing', async t => {
+  const { project } = world(t)
+  mkdirSync(join(project, 'config'))
+  writeFileSync(join(project, '.env'), 'root secret\n')
+  writeFileSync(join(project, 'config', '.env'), 'nested secret\n')
+  policy(project, { '.env': { read: false }, 'config/': { read: false, delete: true } })
+  const { loadProjectPolicy } = await import('../dist/guard/project-policy.js')
+  const loaded = loadProjectPolicy(project, {}, new Set(['.env', 'config']))
+  assert.equal(loaded.config.files['.env'].read, false, 'the user policy remains unchanged')
+  assert.equal(loaded.kernel.files['.env'].read, true, 'the view enforces the hidden root file')
+  assert.equal(loaded.kernel.files['config/'].read, true, 'the view enforces the hidden folder')
+  assert.equal(loaded.kernel.files['config/'].delete, true, 'delete remains a kernel right')
 })
 
 test('delete on a folder removes what is in it, but not the folder itself', { skip }, t => {
@@ -160,7 +202,7 @@ test('a policy file that is not JSON refuses to start', { skip }, t => {
 test('--dry-run lists each rule the policy file gives', { skip }, t => {
   const { project } = world(t)
   policy(project, { 'src/': { write: true }, 'b.txt': { read: false } })
-  const result = spawnSync('node', [cli, 'guard', '--dry-run', '--dir', project, '--', 'true'], { encoding: 'utf-8' })
+  const result = spawnSync(process.execPath, [cli, 'guard', '--dry-run', '--dir', project, '--', 'true'], { encoding: 'utf-8' })
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stderr, /rights    default: read/)
   assert.match(result.stderr, /rights    src\/: read, write/)
@@ -169,12 +211,12 @@ test('--dry-run lists each rule the policy file gives', { skip }, t => {
 
 test('a --allow-write path inside the project is ignored, so the policy file still decides', { skip }, t => {
   const { project } = world(t)
-  const result = spawnSync('node', [cli, 'guard', '--dry-run', '--dir', project, '--allow-write', join(project, 'src'), '--', 'true'], { encoding: 'utf-8' })
+  const result = spawnSync(process.execPath, [cli, 'guard', '--dry-run', '--dir', project, '--allow-write', join(project, 'src'), '--', 'true'], { encoding: 'utf-8' })
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stderr, /ignored .*inside the project/)
 })
 
-const dryRun = (project, args) => spawnSync('node', [cli, 'guard', '--dry-run', '--dir', project, ...args, '--', 'true'], { encoding: 'utf-8' })
+const dryRun = (project, args) => spawnSync(process.execPath, [cli, 'guard', '--dry-run', '--dir', project, ...args, '--', 'true'], { encoding: 'utf-8' })
 const rightsLines = text => text.split('\n').filter(line => /^\s+rights\s/.test(line)).map(line => line.trim())
 
 /** The JSON the guard prints after its "save this as" line: two spaces of indent, then the object. */
@@ -281,4 +323,71 @@ test('create: the guard refuses to run outside the shell\'s view, where the poli
   assert.notEqual(result.status, 0)
   assert.doesNotMatch(result.stdout, /ran/)
   assert.match(result.stderr, /create/)
+})
+
+test('git commit mode grants the validated project .git rule and rejects user path workarounds', async t => {
+  const { project, root } = world(t)
+  const env = { ...process.env, HOME: root, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' }
+  assert.equal(spawnSync('git', ['init', '-q'], { cwd: project, env }).status, 0)
+  const { loadProjectPolicy, PolicyFileError } = await import('../dist/guard/project-policy.js')
+  writeFileSync(join(project, '.vajra.json'), JSON.stringify({ version: 1, git: 'commit', paths: { 'src/': { write: true } } }))
+  const loaded = loadProjectPolicy(project)
+  assert.equal(loaded.git, 'commit')
+  assert.equal(loaded.kernel.files['.git/'].write, true)
+  assert.equal(loaded.kernel.files['.git/'].delete, true)
+  writeFileSync(join(project, '.vajra.json'), JSON.stringify({ version: 1, paths: { '.git/': { write: true } } }))
+  assert.throws(() => loadProjectPolicy(project), err => err instanceof PolicyFileError && /rules for ".git"/.test(err.message))
+  writeFileSync(join(project, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'src/.git/': { write: true } } }))
+  assert.throws(() => loadProjectPolicy(project), err => err instanceof PolicyFileError && /rules for ".git"/.test(err.message))
+  writeFileSync(join(project, '.vajra.json'), JSON.stringify({ version: 1, git: 'write' }))
+  assert.throws(() => loadProjectPolicy(project), err => err instanceof PolicyFileError && /"git" must be/.test(err.message))
+})
+
+test('git commit mode refuses a project .git symlink or pointer file', async t => {
+  const { project } = world(t)
+  const { loadProjectPolicy, PolicyFileError } = await import('../dist/guard/project-policy.js')
+  writeFileSync(join(project, '.vajra.json'), JSON.stringify({ version: 1, git: 'commit' }))
+  mkdirSync(join(project, 'actual-git'))
+  writeFileSync(join(project, '.git'), 'gitdir: actual-git\n')
+  assert.throws(() => loadProjectPolicy(project), err => err instanceof PolicyFileError && /pointer file/.test(err.message))
+  // Replace the pointer with a symlink, which must also refuse instead of following it.
+  const { unlinkSync, symlinkSync } = await import('node:fs')
+  unlinkSync(join(project, '.git'))
+  symlinkSync('actual-git', join(project, '.git'))
+  assert.throws(() => loadProjectPolicy(project), err => err instanceof PolicyFileError && /symlink/.test(err.message))
+})
+
+// The existing message prefixes are unchanged; each wrong enumerated or typed
+// top-level value is named at the end, sanitized and truncated like the env
+// and network values.
+test('wrong version, git and rights values are named at the end of the error', async t => {
+  const { project } = world(t)
+  const { loadProjectPolicy, PolicyFileError } = await import('../dist/guard/project-policy.js')
+  const quoted40 = 'x'.repeat(40)
+  const cases = [
+    [{ version: '2' }, '.vajra.json: "version" must be 1, not "2"'],
+    [{ version: 2 }, '.vajra.json: "version" must be 1, not a number'],
+    [{ version: null }, '.vajra.json: "version" must be 1, not null'],
+    [{ version: 1, git: 'bogus' }, '.vajra.json: "git" must be "read-only" or "commit", not "bogus"'],
+    [{ version: 1, git: 1 }, '.vajra.json: "git" must be "read-only" or "commit", not a number'],
+    [{ version: 1, git: 'a\nb' }, '.vajra.json: "git" must be "read-only" or "commit", not "a?b"'],
+    [{ version: 1, git: '\u001b[31mRED' }, '.vajra.json: "git" must be "read-only" or "commit", not "?[31mRED"'],
+    [{ version: 1, git: 'x'.repeat(100) }, `.vajra.json: "git" must be "read-only" or "commit", not "${quoted40}..."`],
+    [{ version: 1, default: { read: 'yes' } }, '.vajra.json: default "read" must be true or false, not "yes"'],
+    [{ version: 1, default: { write: 1 } }, '.vajra.json: default "write" must be true or false, not a number'],
+    [{ version: 1, default: { delete: null } }, '.vajra.json: default "delete" must be true or false, not null'],
+    [{ version: 1, default: { read: [] } }, '.vajra.json: default "read" must be true or false, not an array'],
+  ]
+  for (const [policy, expected] of cases) {
+    writeFileSync(join(project, '.vajra.json'), JSON.stringify(policy))
+    let message
+    try {
+      loadProjectPolicy(project)
+    } catch (error) {
+      assert.ok(error instanceof PolicyFileError, expected)
+      message = error.message
+    }
+    assert.equal(message, expected)
+    assert.doesNotMatch(message, /[\u0000-\u001f\u007f-\u009f]/)
+  }
 })

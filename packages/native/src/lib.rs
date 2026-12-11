@@ -14,6 +14,7 @@ compile_error!("vajra-core targets Linux only; see packages/sandbox/src/platform
 
 mod env;
 mod envfile;
+mod fds;
 mod file;
 mod path;
 mod permissions;
@@ -21,6 +22,7 @@ mod process;
 mod sandbox;
 mod seccomp;
 mod secret;
+mod trace;
 
 #[macro_use]
 extern crate napi_derive;

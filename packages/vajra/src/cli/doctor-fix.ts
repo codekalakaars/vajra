@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { findExecutable } from '../guard/launch.js'
+import { BWRAP_REFUSAL_FIX } from '../view/bwrap-resolution.js'
 
 /**
  * `vajra doctor --fix`: say what is wrong, show the exact commands that would fix it,
@@ -12,10 +13,14 @@ import { findExecutable } from '../guard/launch.js'
 export interface MachineState {
   landlockEnforced: boolean
   landlockDetail: string
+  /** Landlock exists but is older than the ABI Vajra needs: some rights cannot be enforced (see guard/enforcement.ts). */
+  landlockPartial?: boolean
   /** Where bwrap really is, after following links: an AppArmor profile is attached to that path. */
   bwrapPath: string | null
   bwrapWorks: boolean
   bwrapDetail: string
+  /** The shared refusal text when candidates were found but every one was refused (see view/bwrap-resolution.ts), or null when bwrap is simply absent or trusted. */
+  bwrapRejected?: string | null
   /** `kernel.apparmor_restrict_unprivileged_userns`, or null when the kernel has no such setting. */
   apparmorRestrictsUserns: string | null
   /** `kernel.unprivileged_userns_clone` (Debian), or null. */
@@ -24,6 +29,8 @@ export interface MachineState {
   maxUserNamespaces: string | null
   hasApparmorParser: boolean
   packageManager: PackageManager | null
+  /** `ID` and `VERSION_ID` from /etc/os-release, so kernel advice can name this distribution's own route. Absent when unknown. */
+  distro?: { id: string; versionId: string }
 }
 
 export type PackageManager = 'apt' | 'dnf' | 'pacman' | 'zypper'
@@ -41,7 +48,7 @@ export interface Fix {
 }
 
 export interface Problem {
-  id: 'landlock' | 'bubblewrap-missing' | 'bubblewrap-apparmor' | 'bubblewrap-userns-clone' | 'bubblewrap-max-userns' | 'bubblewrap-unknown'
+  id: 'landlock' | 'bubblewrap-missing' | 'bubblewrap-rejected' | 'bubblewrap-apparmor' | 'bubblewrap-userns-denied' | 'bubblewrap-userns-clone' | 'bubblewrap-max-userns' | 'bubblewrap-unknown'
   message: string
   /** Present when the commands can be run for the person; absent when they have to act themselves. */
   fix?: Fix
@@ -74,16 +81,75 @@ function sysctlFix(title: string, key: string, value: string): Fix {
   }
 }
 
+
+/** Parse the `ID` and `VERSION_ID` of an os-release file. Quotes are stripped; anything unreadable is null. */
+export function parseOsRelease(text: string | null): { id: string; versionId: string } | null {
+  if (text === null) return null
+  const value = (key: string): string => {
+    const line = text.split('\n').find(entry => entry.startsWith(`${key}=`))
+    return line === undefined ? '' : line.slice(key.length + 1).trim().replace(/^["']|["']$/g, '').toLowerCase()
+  }
+  const id = value('ID')
+  return id === '' ? null : { id, versionId: value('VERSION_ID') }
+}
+
+/**
+ * What to do about a kernel that is too old (or has no Landlock), in this distribution's own words.
+ * Never run for the person: replacing a kernel is theirs to decide, so this is advice only. The
+ * commands are the distributions' documented routes to a newer kernel, not something Vajra tests.
+ */
+export function kernelUpgradeAdvice(distro: { id: string; versionId: string } | undefined): string {
+  const generic = 'Upgrade the kernel to Linux 6.2 or later (a newer HWE or backports kernel on most distributions).'
+  if (distro === undefined) return generic
+  const like = (...ids: string[]): boolean => ids.includes(distro.id)
+  if (like('ubuntu') && distro.versionId === '22.04') {
+    return 'On Ubuntu 22.04 install the HWE kernel and reboot: `sudo apt install --install-recommends linux-generic-hwe-22.04` (6.5 or later).'
+  }
+  if (like('ubuntu') && /^(18|20)\./.test(distro.versionId)) {
+    return `Ubuntu ${distro.versionId} has no supported kernel of 6.2 or later: upgrade to Ubuntu 22.04 (and its HWE kernel) or newer.`
+  }
+  if (like('debian') && distro.versionId === '12') {
+    return 'On Debian 12 install a backports kernel and reboot: enable bookworm-backports, then `sudo apt install -t bookworm-backports linux-image-amd64` (`linux-image-arm64` on arm64).'
+  }
+  if (like('debian') && /^(10|11)$/.test(distro.versionId)) {
+    return `Debian ${distro.versionId} has no kernel of 6.2 or later: upgrade to Debian 12 (with a backports kernel) or 13.`
+  }
+  if (like('rhel', 'rocky', 'almalinux', 'centos', 'ol') && /^[789]/.test(distro.versionId)) {
+    return `Release ${distro.versionId} of this distribution ships a kernel older than 6.2: use a newer kernel from a source you trust (for example ELRepo's kernel-ml) or move to release 10 or later.`
+  }
+  return generic
+}
+
 /** Work out what is wrong, in the order it has to be fixed. An empty list means the machine is ready. */
 export function diagnose(state: MachineState): Problem[] {
   const problems: Problem[] = []
 
-  if (!state.landlockEnforced) {
+  if (!state.landlockEnforced && state.landlockPartial) {
+    problems.push({
+      id: 'landlock',
+      message: `file access is only partly confined: ${state.landlockDetail}`,
+      manual: `Vajra needs Landlock ABI 3, which first shipped in Linux 6.2; on an older ABI a read-only project can still be truncated, so Vajra refuses to run. ${kernelUpgradeAdvice(state.distro)} To run anyway, knowing the sandbox is weaker, set VAJRA_ALLOW_DEGRADED=1. Vajra cannot change the kernel for you.`,
+    })
+  } else if (!state.landlockEnforced) {
     problems.push({
       id: 'landlock',
       message: `file access cannot be confined: ${state.landlockDetail}`,
-      manual: 'Landlock needs Linux 5.13 or newer with "landlock" in the active security modules. Check `cat /sys/kernel/security/lsm`; if it is missing, add `lsm=landlock,<the others listed>` to the kernel command line and reboot. Vajra cannot change this for you.',
+      manual: `Landlock needs Linux 5.13 or newer (Vajra needs 6.2 or newer for every right) with "landlock" in the active security modules. Check \`cat /sys/kernel/security/lsm\`; if "landlock" is missing on a kernel that has it, add \`lsm=landlock,<the others listed>\` to the kernel command line and reboot; if the kernel is older, ${kernelUpgradeAdvice(state.distro)} Vajra cannot change this for you.`,
     })
+  }
+
+  if (state.bwrapPath === null && state.bwrapRejected) {
+    // Candidates exist but none is trusted (inside the project, wrong owner,
+    // writable, or under a writable ancestor): installing over them is one
+    // remedy and removing the refused PATH entry (or the pin) is the other.
+    // Neither is run for the person: which PATH entry is theirs to remove is
+    // their call, and `doctor --fix` says so instead of deleting it.
+    problems.push({
+      id: 'bubblewrap-rejected',
+      message: state.bwrapRejected,
+      manual: BWRAP_REFUSAL_FIX,
+    })
+    return problems
   }
 
   if (state.bwrapPath === null) {
@@ -95,6 +161,12 @@ export function diagnose(state: MachineState): Problem[] {
   }
 
   if (!state.bwrapWorks) {
+    // The error bubblewrap itself prints when a user namespace is refused
+    // (`bwrap: setting up uid map: Permission denied`): recognised here so the
+    // AppArmor restriction behind it is named even when the sysctl cannot be
+    // read, or the parser that could load the profile is not installed.
+    const uidMapDenied = /setting up uid map/i.test(state.bwrapDetail)
+      || (/permission denied/i.test(state.bwrapDetail) && /user namespace|uid map|unshare/i.test(state.bwrapDetail))
     if (state.apparmorRestrictsUserns === '1' && state.hasApparmorParser) {
       const path = state.bwrapPath
       problems.push({
@@ -112,6 +184,18 @@ export function diagnose(state: MachineState): Problem[] {
       problems.push({ id: 'bubblewrap-userns-clone', message: 'the kernel does not allow unprivileged user namespaces (kernel.unprivileged_userns_clone=0)', fix: sysctlFix('Allow unprivileged user namespaces', 'kernel.unprivileged_userns_clone', '1') })
     } else if (state.maxUserNamespaces === '0') {
       problems.push({ id: 'bubblewrap-max-userns', message: 'user namespaces are switched off (user.max_user_namespaces=0)', fix: sysctlFix('Allow user namespaces', 'user.max_user_namespaces', '15000') })
+    } else if (state.apparmorRestrictsUserns === '1') {
+      problems.push({
+        id: 'bubblewrap-apparmor',
+        message: 'AppArmor stops programs from making the user namespace bubblewrap needs (kernel.apparmor_restrict_unprivileged_userns=1)',
+        manual: `Write the narrow profile ${PROFILE_PATH} for ${state.bwrapPath} only (its whole content is:\n${bwrapProfile(state.bwrapPath)}), then load it with \`sudo apparmor_parser -r ${PROFILE_PATH}\` (install the \`apparmor-parser\` package first if that command is missing), then run \`vajra doctor --fix\` again. Setting \`kernel.apparmor_restrict_unprivileged_userns=0\` also works, but it is broader than Vajra needs.`,
+      })
+    } else if (uidMapDenied) {
+      problems.push({
+        id: 'bubblewrap-userns-denied',
+        message: `bubblewrap cannot make a user namespace (${state.bwrapDetail})`,
+        manual: 'Something refused bubblewrap a user namespace just now. On Ubuntu 24.04 and later this is usually AppArmor: check `cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns` — if it is 1, `vajra doctor --fix` offers a narrow AppArmor profile that allows only bubblewrap (setting that sysctl to 0 also works, but is broader). If it is 0 or absent, the block is likely the container or seccomp policy around this process: run `bwrap --ro-bind / / true` in an ordinary shell here and see whether it works there.',
+      })
     } else {
       problems.push({ id: 'bubblewrap-unknown', message: state.bwrapDetail, manual: 'Vajra does not recognise this cause. Run `bwrap --ro-bind / / true` and read what it says; the usual causes are a container that blocks user namespaces, or a security policy other than AppArmor.' })
     }
@@ -135,13 +219,18 @@ export function readState(env: NodeJS.ProcessEnv = process.env): Omit<MachineSta
     }
   }
   const pathValue = env.PATH ?? ''
+  const distro = parseOsRelease(read('/etc/os-release'))
   const manager = (['apt-get', 'dnf', 'pacman', 'zypper'] as const).find(name => findExecutable(name, pathValue) !== null)
+  // These three are Linux kernel settings with no macOS equivalent, so they
+  // stay as direct reads: `read` already turns a missing file into null, which
+  // is the "not applicable here" answer the diagnosis below expects.
   return {
     apparmorRestrictsUserns: read('/proc/sys/kernel/apparmor_restrict_unprivileged_userns'),
     unprivilegedUsernsClone: read('/proc/sys/kernel/unprivileged_userns_clone'),
     maxUserNamespaces: read('/proc/sys/user/max_user_namespaces'),
     hasApparmorParser: findExecutable('apparmor_parser', `${pathValue}:/sbin:/usr/sbin`) !== null && existsSync('/etc/apparmor.d'),
     packageManager: manager === undefined ? null : manager === 'apt-get' ? 'apt' : manager,
+    ...(distro === null ? {} : { distro }),
   }
 }
 

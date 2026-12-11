@@ -1,15 +1,35 @@
-import {
-  scanProject as nativeScanProject,
-  defaultPermissions as nativeDefaultPermissions,
-  loadPermissions as nativeLoadPermissions,
-  permissionsFor as nativePermissionsFor,
-  runCommandAsyncTimeout as nativeRunCommandAsyncTimeout,
-  loadEnvFile as nativeLoadEnvFile,
-  redact as nativeRedact,
-} from '@codekalakaars/vajra-native'
+import { createRequire } from 'node:module'
+import type * as Native from '@codekalakaars/vajra-native'
+import type { TraceSupervisor, TraceOptions, SandboxCapabilities, SandboxResult } from '@codekalakaars/vajra-native'
 
-// Re-exported as they are: the addon's own types describe them exactly.
-export { sandboxCapabilities, applySandbox, applySeccomp, type SandboxCapabilities, type SandboxResult } from '@codekalakaars/vajra-native'
+export type { SandboxCapabilities, SandboxResult, TraceOptions, TraceSupervisor }
+
+/**
+ * The native addon, loaded the first time one of its functions is called and not when this module is
+ * imported. The addon exists for Linux only (Landlock and seccomp are Linux kernel features); on macOS
+ * the confinement is Seatbelt, which needs no addon, and importing this package must still work there.
+ * Calling an addon function on a platform without the addon throws the loader's own clear message.
+ */
+const load = createRequire(import.meta.url)
+let addon: typeof Native | undefined
+function native(): typeof Native {
+  addon ??= load('@codekalakaars/vajra-native') as typeof Native
+  return addon
+}
+
+export const sandboxCapabilities: typeof Native.sandboxCapabilities = (...args) => native().sandboxCapabilities(...args)
+export const applySandbox: typeof Native.applySandbox = (...args) => native().applySandbox(...args)
+export const applySeccomp: typeof Native.applySeccomp = (...args) => native().applySeccomp(...args)
+export const traceSocketpair: typeof Native.traceSocketpair = (...args) => native().traceSocketpair(...args)
+export const closeFd: typeof Native.closeFd = (...args) => native().closeFd(...args)
+export const markFdsCloexec: typeof Native.markFdsCloexec = (...args) => native().markFdsCloexec(...args)
+export const installTraceFilter: typeof Native.installTraceFilter = (...args) => native().installTraceFilter(...args)
+
+/** The trace supervisor's typed door: one JSON event string per callback. */
+export function startTraceSupervisor(socketFd: number, options: TraceOptions, callback: (json: string) => void): TraceSupervisor {
+  return native().startTraceSupervisor(socketFd, options, callback)
+}
+
 import type { PermissionsConfig, ProjectFileEntry } from './types.js'
 
 /** Shape returned by the native `loadEnvFile` / consumed by `redact`. */
@@ -42,19 +62,19 @@ export function isMaskedName(name: string): boolean {
 }
 
 export function scanProject(projectDir: string): ProjectFileEntry[] {
-  return nativeScanProject(projectDir)
+  return native().scanProject(projectDir)
 }
 
 export function defaultPermissions(): PermissionsConfig {
-  return nativeDefaultPermissions()
+  return native().defaultPermissions()
 }
 
 export function loadPermissions(projectDir: string): PermissionsConfig | null {
-  return nativeLoadPermissions(projectDir)
+  return native().loadPermissions(projectDir)
 }
 
 export function permissionsFor(config: PermissionsConfig, path: string) {
-  return nativePermissionsFor(config, path)
+  return native().permissionsFor(config, path)
 }
 
 export function runCommandAsyncTimeout(
@@ -63,13 +83,13 @@ export function runCommandAsyncTimeout(
   cwd: string | undefined,
   timeoutMs: number,
 ): Promise<{ stdout: string; stderr: string; code: number }> {
-  return nativeRunCommandAsyncTimeout(command, args, cwd, timeoutMs)
+  return native().runCommandAsyncTimeout(command, args, cwd, timeoutMs)
 }
 
 export function loadEnvFile(path: string): EnvVar[] {
-  return nativeLoadEnvFile(path)
+  return native().loadEnvFile(path)
 }
 
 export function redact(text: string, secrets: EnvVar[]): string {
-  return nativeRedact(text, secrets)
+  return native().redact(text, secrets)
 }

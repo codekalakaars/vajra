@@ -1,0 +1,23 @@
+name: macOS probe
+
+# Measures how Seatbelt (sandbox-exec) behaves on GitHub's macOS runners. It changes nothing, publishes
+# nothing and needs no secret; its output is the evidence the macOS backend is built from.
+# Paused with the rest of the macOS work: manual runs only.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-26, macos-15-intel]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Probe Seatbelt
+        run: bash scripts/macos/probe.sh 2>&1

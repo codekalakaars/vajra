@@ -59,9 +59,40 @@ test('a listing has folders first, the rights of each entry, and why something c
   assert.equal(entries.find(e => e.name === 'a').rights.write, true)
   assert.match(entries.find(e => e.name === '.vajra.json').locked, /policy file/)
   assert.match(entries.find(e => e.name === 'link').locked, /symbolic link/)
-  assert.match(entries.find(e => e.name === 'node_modules').locked, /read and run only/)
+  assert.equal(entries.find(e => e.name === 'node_modules').locked, null)
   assert.equal(entries.find(e => e.name === 'b.txt').locked, null)
   assert.throws(() => listFolder(root, 'link', config), RightsError, 'a symlink is not a folder to list')
+})
+
+test('the skipped folder itself can be edited, but its contents stay locked', (t) => {
+  const root = project(t, ['node_modules/p/i.js', 'target/build/file.o', '.git/config'])
+  const { config } = loadProjectPolicy(root)
+  const top = listFolder(root, '', config)
+  assert.equal(top.find(e => e.name === 'node_modules').locked, null)
+  assert.equal(top.find(e => e.name === 'target').locked, null)
+  assert.match(top.find(e => e.name === 'node_modules').createLocked, /create is not supported/)
+  assert.match(top.find(e => e.name === '.git').locked, /stay read-only/)
+  assert.match(listFolder(root, 'node_modules', config)[0].locked, /inside node_modules/)
+  assert.match(listFolder(root, 'target', config)[0].locked, /inside target/)
+  assert.match(listFolder(root, '.git', config)[0].locked, /stay read-only/)
+  saveRights(root, 'node_modules', true, all(true, true, true))
+  assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf-8')).paths, { 'node_modules/': { write: true, delete: true } })
+})
+
+test('a deep allowed dependency-folder rule can be reached through locked ancestors', (t) => {
+  const folder = 'a/b/c/d/e/f/g/h/i/node_modules'
+  const root = project(t, [`${folder}/p/i.js`], { version: 1, paths: { [`${folder}/`]: { write: true } } })
+  const { config } = loadProjectPolicy(root)
+  let rel = ''
+  for (const part of 'a/b/c/d/e/f/g/h/i'.split('/')) {
+    const entry = listFolder(root, rel, config).find(item => item.name === part)
+    assert.ok(entry, `${part} is listed under ${rel}`)
+    if (entry.locked) assert.equal(entry.expandable, true)
+    rel = entry.path
+  }
+  const dependencyFolder = listFolder(root, rel, config).find(item => item.name === 'node_modules')
+  assert.equal(dependencyFolder.locked, null)
+  assert.equal(dependencyFolder.createLocked !== null, true)
 })
 
 test('saving writes the rule to .vajra.json and keeps the rest of the file', (t) => {
@@ -74,7 +105,10 @@ test('saving writes the rule to .vajra.json and keeps the rest of the file', (t)
 
 test('hiding a file writes read: false', (t) => {
   const root = project(t, ['secret.txt'])
-  saveRights(root, 'secret.txt', false, all(false))
+  // Under the balanced base the root allows create, and a name cannot be
+  // hidden inside a create folder; the review base is the read-only one
+  // this hiding rule was written against.
+  saveRights(root, 'secret.txt', false, all(false), 'review')
   assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf-8')).paths, { 'secret.txt': { read: false } })
 })
 
@@ -111,10 +145,11 @@ test('the root can be given create and nothing else', (t) => {
   assert.throws(() => saveRights(project(t, []), '', true, all(true, false, true)), RightsError)
   const root = project(t, ['a.txt'])
   saveRights(root, '', true, all(true, false, false, true))
-  assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf-8')), { version: 1, paths: {}, default: { create: true } })
+  // With no file, the edit starts from the balanced base, filtered env included.
+  assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf-8')), { version: 1, default: { create: true }, env: { mode: 'filtered' }, network: { mode: 'restricted', presets: [] }, paths: {} })
   assert.deepEqual(loadProjectPolicy(root).create, [''])
   saveRights(root, '', true, all(true))
-  assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf-8')), { version: 1, paths: {} })
+  assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf-8')), { version: 1, env: { mode: 'filtered' }, network: { mode: 'restricted', presets: [] }, paths: {} })
 })
 
 test('create on a folder is written, shows in the listing, and is not inherited by what is inside', (t) => {
@@ -122,7 +157,8 @@ test('create on a folder is written, shows in the listing, and is not inherited 
   saveRights(root, 'src', true, all(true, false, false, true))
   assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf-8')).paths, { 'src/': { create: true } })
   const loaded = loadProjectPolicy(root)
-  assert.deepEqual(loaded.create, ['src/'])
+  // The balanced base also carries root create, so both folders allow it.
+  assert.deepEqual(loaded.create, ['', 'src/'])
   const entries = listFolder(root, '', loaded.config, new Set(loaded.create))
   assert.deepEqual(entries.find(e => e.name === 'src').rights, all(true, false, false, true))
   const inside = listFolder(root, 'src', loaded.config, new Set(loaded.create))

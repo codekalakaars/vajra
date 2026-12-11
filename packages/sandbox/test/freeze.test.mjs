@@ -14,7 +14,10 @@ function state(pid) {
   return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[0]
 }
 
-async function until(check, ms = 3000) {
+// 10 s, not 3 s: delivering SIGSTOP to a whole tree is normally immediate,
+// but the bound is a failure bound, not a timing assumption, and it should
+// not be the thing that fails the test on a loaded machine.
+async function until(check, ms = 10000) {
   const end = Date.now() + ms
   while (Date.now() < end) {
     if (check()) return true

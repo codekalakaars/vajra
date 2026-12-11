@@ -1,4 +1,5 @@
 import { basename, delimiter, dirname, isAbsolute, resolve } from 'node:path'
+import { TOOLCHAIN_HOME_NAMES } from '../ecosystems/index.js'
 import { POLICY_FILE } from './project-policy.js'
 
 /** What a path is on this machine, after following symlinks; `null` when it does not exist. */
@@ -52,7 +53,25 @@ export interface GuardPolicy {
 const DEVICES = ['/dev/tty', '/dev/zero', '/dev/full', '/dev/ptmx', '/dev/pts']
 
 /** Read-only places a tool commonly needs beyond /usr, /bin, /lib and /etc, which the addon grants itself. */
-const SYSTEM_READ = ['/opt', '/run/systemd/resolve']
+const SYSTEM_READ = ['/opt']
+
+/**
+ * The files DNS is configured in. `/etc/resolv.conf` is often a symlink into
+ * `/run/systemd/resolve`, and that directory also holds systemd-resolved's varlink
+ * sockets (`io.systemd.Resolve`, world-readable). Grant the configuration files,
+ * never the directory: the sockets are not DNS and must not appear in the shell.
+ */
+function dnsReadPaths(probe: PolicyInput['probe']): string[] {
+  const paths = new Set<string>()
+  const resolv = probe('/etc/resolv.conf')
+  // A plain /etc/resolv.conf is already covered by the read-only /etc grant.
+  if (resolv && !resolv.real.startsWith('/etc/')) paths.add(resolv.real)
+  for (const name of ['resolv.conf', 'stub-resolv.conf']) {
+    const found = probe(`/run/systemd/resolve/${name}`)
+    if (found && !found.isDir) paths.add(found.real)
+  }
+  return [...paths]
+}
 
 /**
  * Tool managers that live directly under the home directory and are safe to open
@@ -60,7 +79,9 @@ const SYSTEM_READ = ['/opt', '/run/systemd/resolve']
  * install. The list is explicit, not "anything under home": `~/.cargo` holds a
  * registry token and `~/.local` holds keyrings, and neither is on it.
  */
-const TOOLCHAIN_HOMES = new Set(['.pyenv', '.nvm', '.rbenv', '.nodenv', '.goenv', '.asdf', '.volta', '.fnm', '.rustup', '.sdkman'])
+// The names come from the ecosystem table (plus the generic asdf manager), so
+// adding an ecosystem's toolchain home is one row there, not a second list here.
+const TOOLCHAIN_HOMES = new Set(TOOLCHAIN_HOME_NAMES)
 
 /** Directories whose programs sit beside the files they load. */
 const LAUNCHER_DIRS = new Set(['bin', 'shims'])
@@ -113,11 +134,22 @@ export function buildGuardPolicy(input: PolicyInput): GuardPolicy {
   const summary: string[] = [`project   ${input.projectDir}  (rights from ${POLICY_FILE}, see below)`, `temp      ${input.tmpDir}  (private to this run, removed at exit)`]
 
   const runDirs = [input.commandDir, ...(input.agentCommandDirs ?? [])].filter((dir): dir is string => !!dir && dir !== '/' && dir !== input.home)
-  for (const path of [...pathGrants(input), ...runDirs, ...SYSTEM_READ]) {
+  for (const path of [...pathGrants(input), ...runDirs, ...SYSTEM_READ, ...dnsReadPaths(input.probe)]) {
     const found = input.probe(path)
     if (found) readExecute.add(found.real)
   }
+  // Rustup proxies live in ~/.cargo/bin, whose parent must stay closed because it can hold credentials.
+  // Rustup needs its separate settings and installed toolchains, so grant only that named home read-only.
   if (input.home) {
+    const rustupHome = input.probe(`${input.home}/.rustup`)
+    if (rustupHome?.isDir && basename(rustupHome.real) === '.rustup' && rustupHome.real !== '/') {
+      readExecute.add(rustupHome.real)
+      summary.push(`read+run  ${rustupHome.real} (rustup settings and toolchains; read-only)`)
+    }
+  }
+  if (input.home) {
+    // These grants name the real paths git reads; inside the view the config files among them are
+    // backed by scrubbed copies (see view/scrubbed-git-config.ts), so the grant list is unchanged.
     for (const path of [`${input.home}/.gitconfig`, `${input.home}/.config/git`]) {
       const found = input.probe(path)
       if (found) readExecute.add(found.real)

@@ -1,0 +1,846 @@
+.TH VAJRA 1 "" "vajra 0.0.1" "User Commands"
+.SH NAME
+\fBvajra\fR \- Confine a shell so an AI coding agent running inside it cannot go haywire
+.SH SYNOPSIS
+.nf
+\fBvajra\fR [options] [command]
+\fBvajra\fR \fBrun\fR [options] \-\- \fIcommand\fR [args...]
+\fBvajra\fR \fIagent\fR [args...]
+.fi
+.SH DESCRIPTION
+Vajra confines a shell so an AI coding agent running inside it cannot act outside a policy. With no command, vajra opens an interactive shell confined to the current project. vajra run runs one command confined, with only its own agent state, and inherits its stdin, stdout and stderr unchanged, so stdout carries exactly the command's output and Vajra's own messages go to stderr only. vajra <agent> is shorthand for vajra run \-\-agent <agent> \-\- <binary>, and everything after the agent name is passed to the agent unchanged; Vajra's own flags go before the agent name, or before \-\- on vajra run.
+Inside the project, rights come only from .vajra.json; with no policy file a built\-in balanced or review (read\-only) preset is used in memory. Balanced is read\-only except its source folders, output folders and manifests such as package.json, which are writable, plus create at the root. Rules the kernel cannot express exactly are refused at startup, never loosened, and a guard that cannot be enforced refuses to run rather than degrading silently (unless VAJRA_ALLOW_DEGRADED=1 is set knowingly).
+.SH COMMANDS
+.SS vajra
+.TP
+.B vajra [options]
+Confine a shell so an AI coding agent running inside it cannot go haywire
+Subcommands: doctor, why, config, init, wrappers, activity, bugreport, status, stop, restart, undo, trust, ui, opencode\-broker, completion, manpage, run, claude, opencode, codex.
+.PP
+Options:
+.TP
+.B \-V, \-\-version
+output the version number
+.TP
+.B \-\-open
+Open the control page in a browser (it is not opened automatically)
+.TP
+.B \-\-no\-browser
+Do not open the control page in a browser; the default now, kept for existing scripts
+.TP
+.B \-\-allow\-unscrubbed\-git\-config
+Show git config unscrubbed (credentials readable inside)
+.TP
+.B \-\-agent <list>
+Plain shell only: which agents' state to grant, as one name or a comma\-separated list such as claude,codex, plus all or none (default: the agents installed on this machine, or all when none is detected: claude, opencode, codex, all, none)
+.TP
+.B \-\-verbose
+Print the detailed startup lines instead of one quiet status line
+.TP
+.B \-\-headless
+No control page or browser, no restart loop; one status line on stderr, and the command runs once
+.TP
+.B \-\-summary
+Print the short session\-end summary (files changed, hosts refused) even when headless; interactive runs print it by default
+.TP
+.B \-\-project <path>
+Project root instead of the current directory
+.TP
+.B \-\-name <label>
+Name this session (1 to 40 printable characters): shown in status, the activity record and the shell prompt, and accepted by stop and activity show in place of the id; without it the name is derived as <agent\-or\-shell>@<project folder>
+.TP
+.B \-\-preset <name>
+In\-memory policy when the project has no .vajra.json: balanced (the vajra init proposal; the default with no .vajra.json) or review (read\-only)
+Choices: balanced, review.
+.TP
+.B \-\-no\-notice
+Do not install the per\-agent launcher shims; the agent argv is exactly what was passed
+.TP
+.B \-\-network <mode>
+This run only: open (no network restriction) or restricted (the default: only the agent's model API and the registries of what the project uses)
+Choices: open, restricted.
+.TP
+.B \-\-allow\-loopback <port>
+Restricted network: let the shell reach this port on the host's 127.0.0.1, or [::1]:<port> for the host's ::1 (repeatable)
+.TP
+.B \-\-allow\-parent\-loopback
+Restricted network: also let the shell reach the loopback ports (127.0.0.1 and ::1, in the family each was found on) the program that started Vajra listens on (for example T3 Code's MCP endpoint)
+.TP
+.B \-\-stop\-with\-parent
+End the session when the program that started Vajra exits, however it exits (implied by \-\-allow\-parent\-loopback; for a host that owns the session's lifetime)
+.TP
+.B \-\-publish <port>
+Restricted network: let the host reach a server the shell runs on this 127.0.0.1 port, at the same port (repeatable)
+.TP
+.B \-\-learn\-network
+Record which hosts the program uses: every host on port 443 is allowed through the proxy and listed at the end, so you can build a restricted allowlist
+.TP
+.B \-\-learn
+File learning run: run confined exactly as usual (nothing is loosened), record the file paths the command tried to use outside the current rights, and print proposed .vajra.json rights with their evidence at the end. Secret\-looking paths are reported touched, never proposed. Nothing is written unless \-\-learn\-write or a yes answer at a terminal
+.TP
+.B \-\-learn\-write
+With \-\-learn, write the proposed rights to .vajra.json at the end (the previous file is kept in policy history, so vajra undo can revert) instead of only printing them
+.TP
+.B \-\-max\-processes <n>
+Stop the session when its process tree grows past n processes (0 turns the process limit, polling and kernel alike, off)
+.TP
+.B \-\-max\-disk <size>
+Stop the session when it has written more than this much (for example 2G) under the project and its tool cache; 0 turns the default\-on disk cap off
+.TP
+.B \-\-max\-memory <size>
+Warn, then stop the heaviest branch (and finally the session) when the session's memory stays past this size (for example 4G) for the overload grace period
+.TP
+.B \-\-max\-cpu <cores>
+Warn, then stop the heaviest branch (and finally the session) when the session uses more than this many cores for the overload grace period
+.TP
+.B \-\-overload\-grace <seconds>
+How long an overload must last before Vajra stops what causes it (default 60)
+.TP
+.B \-\-no\-overload\-guard
+Turn off overload protection (on by default: it warns when the machine is overloaded and stops what causes it if it lasts)
+.TP
+.B \-\-cgroup\-dir <path>
+Enforce this session's \-\-max\-processes, \-\-max\-memory and \-\-max\-cpu limits with cgroup2 under this delegated parent directory (a writable slice whose subtree_control enables the controllers those limits need; `vajra doctor` reports what this machine offers); refuses to start (125) if they cannot be applied. The polling guards still apply, and disk growth has no cgroup equivalent
+.TP
+.B \-\-no\-cgroup
+Turn off automatic kernel (cgroup2) limits for this run: no session cgroup is created and the polling guards are the only bound (cannot be combined with \-\-cgroup\-dir)
+.TP
+.B \-\-trace
+Record which commands the session runs and which files it writes, so settings can be tuned from what the agent really did (off by default: each file write costs about 0.2 ms; denied attempts are marked with the deciding rule)
+.TP
+.B \-\-no\-trace
+Do not record commands or file operations: turn off the recording an interactive session does by default
+.TP
+.B \-\-trace\-exec
+Record only which commands the session runs (no file operations and no denied\-file verdicts); off for headless runs unless asked
+.TP
+.B \-\-trace\-reads
+With \-\-trace, also record files read (much more output; implies \-\-trace)
+.TP
+.B \-\-allow\-home\-project
+Allow the project to be the home directory itself (prints a warning)
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra doctor
+.TP
+.B vajra doctor [options]
+Check whether this machine can run Vajra, end to end
+.PP
+Options:
+.TP
+.B \-\-fix
+Show what is wrong and offer to run the commands that fix it (asks before each; may use sudo)
+.TP
+.B \-\-json
+Print every row as JSON for scripts (cannot be combined with \-\-fix)
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra why
+.TP
+.B vajra why [options] <target>
+Say what a confined agent could do with one path or one host, and which rule decided it, without starting a session
+.PP
+Arguments:
+.TP
+.I <target>
+A path (relative to the current directory, absolute, or ~/...) or a host:port such as api.example.com:443
+.PP
+Options:
+.TP
+.B \-\-agent <list>
+Answer for these agents' launch instead of a plain shell, one name or a comma\-separated list: claude, opencode, codex, all or none
+.TP
+.B \-\-network <mode>
+Answer for this run only: open or restricted, replacing every other source
+Choices: open, restricted.
+.TP
+.B \-\-json
+Print the answer as JSON with stable keys
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra config
+.TP
+.B vajra config
+See and change the user\-level per\-agent configuration ($XDG_CONFIG_HOME/vajra/config.json)
+Subcommands: path, show, validate, set, unset.
+.PP
+Options:
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra config path
+.TP
+.B vajra config path
+Print the user configuration path
+.PP
+Options:
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra config show
+.TP
+.B vajra config show [options]
+Show the effective settings for one agent (or the default section) after merging, with sources; never prints variable values
+.PP
+Options:
+.TP
+.B \-\-agent <name>
+claude, opencode, codex, or default
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra config validate
+.TP
+.B vajra config validate
+Check the user configuration the way startup would; exit 0 when valid or absent, 125 when refused
+.PP
+Options:
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra config set
+.TP
+.B vajra config set <section> <key> <value>
+Set one whitelisted key for an agent or the default section, atomically
+.PP
+Arguments:
+.TP
+.I <section>
+default, claude, opencode or codex
+.TP
+.I <key>
+one of preset, network.mode, network.preset, network.allow, env.mode, env.allow, env.deny, grants.read, grants.write, overload.maxMemory, overload.maxCpu, overload.graceSeconds, overload.enabled, limits.maxDisk, limits.maxProcesses
+.TP
+.I <value>
+the value; preset/allow entries are added to, not replaced
+.PP
+Options:
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra config unset
+.TP
+.B vajra config unset <section> <key> [value]
+Remove one key (or one list entry when a value is given) for an agent or the default section
+.PP
+Arguments:
+.TP
+.I <section>
+default, claude, opencode or codex
+.TP
+.I <key>
+one of preset, network.mode, network.preset, network.allow, env.mode, env.allow, env.deny, grants.read, grants.write, overload.maxMemory, overload.maxCpu, overload.graceSeconds, overload.enabled, limits.maxDisk, limits.maxProcesses, git
+.TP
+.I [value]
+for list keys, the entry to remove; omit to remove the whole list
+.PP
+Options:
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra init
+.TP
+.B vajra init [options]
+Propose and optionally write a project policy
+.PP
+Options:
+.TP
+.B \-\-yes
+Write without asking (required when there is no terminal)
+.TP
+.B \-\-print
+Print the proposal without writing
+.TP
+.B \-\-force
+Replace an existing .vajra.json
+.TP
+.B \-\-git <mode>
+Git access mode (only supported value: commit)
+.TP
+.B \-\-create\-output\-dirs
+Create missing output folders for detected ecosystems
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra wrappers
+.TP
+.B vajra wrappers
+Generate, check and remove wrapper scripts that confine the agents T3 Code starts (Claude; OpenCode goes through opencode\-broker)
+Subcommands: install, check, remove, print.
+.PP
+Options:
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra wrappers install
+.TP
+.B vajra wrappers install [options]
+Write wrapper scripts under \-\-dir for T3 Code's Claude provider
+.PP
+Options:
+.TP
+.B \-\-dir <path>
+Directory to write wrappers under (default: $XDG_DATA_HOME/vajra/wrappers, else ~/.local/share/vajra/wrappers)
+.TP
+.B \-\-agent <name>
+Agent to generate a wrapper for (repeatable; default: every supported agent found on PATH)
+.TP
+.B \-\-force
+Replace an existing file at the wrapper path even if it is not a Vajra wrapper (a symbolic link is still refused)
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra wrappers check
+.TP
+.B vajra wrappers check [options]
+Run each wrapper with \-\-version and compare its stdout with the real binary's
+.PP
+Options:
+.TP
+.B \-\-dir <path>
+Directory holding the wrappers (default: $XDG_DATA_HOME/vajra/wrappers, else ~/.local/share/vajra/wrappers)
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra wrappers remove
+.TP
+.B vajra wrappers remove [options]
+Remove only Vajra wrapper files under \-\-dir, and the empty directories created for them
+.PP
+Options:
+.TP
+.B \-\-dir <path>
+Directory holding the wrappers (default: $XDG_DATA_HOME/vajra/wrappers, else ~/.local/share/vajra/wrappers)
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra wrappers print
+.TP
+.B vajra wrappers print [options]
+Print the exact T3 Code settings steps for using the wrappers
+.PP
+Options:
+.TP
+.B \-\-dir <path>
+Directory the wrapper paths should name (default: $XDG_DATA_HOME/vajra/wrappers, else ~/.local/share/vajra/wrappers)
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra activity
+.TP
+.B vajra activity
+Show what each agent session did: the files it changed, the commands it ran, the hosts it reached, and settings to consider
+Subcommands: list, show, suggest, export, tail, prune.
+.PP
+Options:
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra activity list
+.TP
+.B vajra activity list
+List recorded sessions, newest first
+.PP
+Options:
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra activity show
+.TP
+.B vajra activity show [options] [session]
+Summarise one session: changes, commands, file operations, hosts, and suggested settings
+.PP
+Arguments:
+.TP
+.I [session]
+a session id or its name (either may be a unique prefix), or "last"
+Default: last.
+.PP
+Options:
+.TP
+.B \-\-json
+Print the summary as JSON
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra activity suggest
+.TP
+.B vajra activity suggest [session]
+Print only the settings suggested by one session
+.PP
+Arguments:
+.TP
+.I [session]
+a session id or its name (either may be a unique prefix), or "last"
+Default: last.
+.PP
+Options:
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra activity export
+.TP
+.B vajra activity export [options] <session>
+Write a shareable report of one session, as Markdown (default) or JSON, to stdout or to a private file
+.PP
+Arguments:
+.TP
+.I <session>
+a session id or its name (either may be a unique prefix), or "last"
+.PP
+Options:
+.TP
+.B \-\-format <format>
+Output format: md (a readable Markdown report) or json (one stable object)
+Choices: md, json.
+Default: md.
+.TP
+.B \-\-output <file>
+Write to this file (mode 0600) instead of stdout
+.TP
+.B \-\-force
+With \-\-output, replace the file if it already exists
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra activity tail
+.TP
+.B vajra activity tail [session]
+Follow a session's events as they happen, until it ends
+.PP
+Arguments:
+.TP
+.I [session]
+a session id or its name (either may be a unique prefix), or "last"
+Default: last.
+.PP
+Options:
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra activity prune
+.TP
+.B vajra activity prune [options]
+Remove old recorded sessions so the activity record cannot grow without limit; running sessions are never removed
+.PP
+Options:
+.TP
+.B \-\-keep <n>
+Keep at most this many sessions (default: 200)
+.TP
+.B \-\-older\-than <days>d
+Remove sessions ended more than this long ago (for example 30d; default: 30d)
+.TP
+.B \-\-max\-size <size>
+Keep the total size of all sessions under this size (for example 500M; default: 500M)
+.TP
+.B \-\-dry\-run
+Print what would be removed and remove nothing
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra bugreport
+.TP
+.B vajra bugreport [options]
+Write a privacy\-scrubbed Markdown bug report (versions, doctor rows, effective policy and limits, and one sanitised session summary) to a private file to attach to a GitHub issue
+.PP
+Options:
+.TP
+.B \-\-session <session>
+Include this session (a session id, a session name, a unique prefix of either, or "last") instead of the last recorded session when one exists
+.TP
+.B \-\-output <file>
+Write the report to this file (mode 0600; refuses to overwrite an existing file or follow a link) instead of a vajra\-bugreport\-<timestamp>.md file in the current directory
+.TP
+.B \-\-json
+Print the output path as JSON ({path, sessionIncluded, truncated}) instead of the reminder lines; the file is still Markdown
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra status
+.TP
+.B vajra status [options]
+List the confined sessions running now, cross\-checked against /proc
+.PP
+Options:
+.TP
+.B \-\-json
+Print the running sessions as JSON
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra stop
+.TP
+.B vajra stop [options] <session>
+Stop a confined session by signalling its outer vajra process
+.PP
+Arguments:
+.TP
+.I <session>
+a session id or its name (either may be a unique prefix), or "all"
+.PP
+Options:
+.TP
+.B \-\-force
+After SIGTERM and the wait, send SIGKILL to a session that is still running
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra restart
+.TP
+.B vajra restart [session]
+Ask a running confined session to restart now, picking up the rules on disk and resuming its agent
+.PP
+Arguments:
+.TP
+.I [session]
+a session id or unique prefix; omitted means the one running session in this project
+.PP
+Options:
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra undo
+.TP
+.B vajra undo [options]
+List the saved copies of .vajra.json from control\-page edits, or restore one of them
+.PP
+Options:
+.TP
+.B \-\-list
+List the saved copies, newest first, and restore nothing
+.TP
+.B \-\-steps <n>
+Restore the copy <n> steps back (default: 1)
+.TP
+.B \-\-yes
+Restore without asking (required when there is no terminal)
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra trust
+.TP
+.B vajra trust [options]
+Review and trust this project's .vajra.json when it asks for more than the built\-in protections allow, or revoke or list that trust
+.PP
+Options:
+.TP
+.B \-\-revoke
+Remove the trust recorded for this project
+.TP
+.B \-\-list
+List the projects whose .vajra.json is trusted
+.TP
+.B \-\-yes
+Trust without asking (required when there is no terminal); the keys are still printed
+.TP
+.B \-\-agent <list>
+Judge the keys for this agent's launch instead of a plain shell: claude, opencode, codex, all or none
+.TP
+.B \-\-project <dir>
+The project (default: the current directory)
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra ui
+.TP
+.B vajra ui [options]
+Serve a local dashboard over every confined session: what each did, with buttons to stop or restart one, allow a refused host, and apply a pending change; stays up until Ctrl\-C
+.PP
+Options:
+.TP
+.B \-\-port <n>
+Listen on this loopback port instead of a free one (1 to 65535)
+.TP
+.B \-\-open
+Open the dashboard in a browser (the address is printed either way)
+.TP
+.B \-\-new
+Start a second dashboard even when one is already running (it is not recorded, so vajra status and a later vajra ui still find the first)
+.TP
+.B \-\-stop
+Stop the running dashboard recorded in the state directory, and exit
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra opencode\-broker
+.TP
+.B vajra opencode\-broker [options]
+Broker for OpenCode: one confined opencode serve child per directory, routed by the request directory (for T3 Code per\-thread confinement)
+.PP
+Options:
+.TP
+.B \-\-listen <host:port>
+Loopback address to listen on
+Default: 127.0.0.1:0.
+.TP
+.B \-\-root <dir>
+A directory every request directory must lie inside; repeatable, at least one required
+.TP
+.B \-\-idle\-timeout <seconds>
+Reap a child this long after its last request; 0 disables
+Default: 300.
+.TP
+.B \-\-allow\-loopback <port>
+Let every confined child reach this port on the host's 127.0.0.1, or [::1]:<port> for the host's ::1, for example the port of the T3 Code server whose MCP endpoint the thread needs (repeatable)
+.TP
+.B \-\-password\-env <name>
+Environment variable holding the broker password (the value T3 Code sends as its server password)
+Default: OPENCODE_PASSWORD.
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra completion
+.TP
+.B vajra completion [shell]
+Print a shell completion script for bash, zsh or fish
+.PP
+Arguments:
+.TP
+.I [shell]
+the shell: bash, zsh, fish
+.PP
+Options:
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra manpage
+.TP
+.B vajra manpage
+Print this manual page (roff) on stdout
+.PP
+Options:
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra run
+.TP
+.B vajra run [options] \-\- <command...>
+Run one command confined to this project, with only its own agent state
+.PP
+Arguments:
+.TP
+.I <command...>
+The command and its arguments. Put them after \-\- so Vajra options stay Vajra's
+.PP
+Options:
+.TP
+.B \-\-open
+Open the control page in a browser (it is not opened automatically)
+.TP
+.B \-\-no\-browser
+Do not open the control page in a browser; the default now, kept for existing scripts
+.TP
+.B \-\-allow\-unscrubbed\-git\-config
+Show git config files to the shell unscrubbed; credentials in them become readable in the shell
+.TP
+.B \-\-agent <list>
+Which agents' state to grant, one name or a comma\-separated list such as claude,codex, plus all or none: claude, opencode, codex, all, none (default: the command's own name, or none)
+.TP
+.B \-\-verbose
+Print the detailed startup lines instead of one quiet status line
+.TP
+.B \-\-headless
+No control page or browser, no restart loop; one status line on stderr, and the command runs once
+.TP
+.B \-\-summary
+Print the short session\-end summary (files changed, hosts refused) even when headless; interactive runs print it by default
+.TP
+.B \-\-project <path>
+Project root instead of the current directory
+.TP
+.B \-\-name <label>
+Name this session (1 to 40 printable characters): shown in status, the activity record and the shell prompt, and accepted by stop and activity show in place of the id; without it the name is derived as <agent\-or\-shell>@<project folder>
+.TP
+.B \-\-preset <name>
+In\-memory policy when the project has no .vajra.json: balanced (the vajra init proposal; the default with no .vajra.json) or review (read\-only)
+Choices: balanced, review.
+.TP
+.B \-\-no\-notice
+Do not install the per\-agent launcher shims; the agent argv is exactly what was passed
+.TP
+.B \-\-network <mode>
+This run only: open (no network restriction) or restricted (the default: only the agent's model API and the registries of what the project uses)
+Choices: open, restricted.
+.TP
+.B \-\-allow\-loopback <port>
+Restricted network: let the shell reach this port on the host's 127.0.0.1, or [::1]:<port> for the host's ::1 (repeatable)
+.TP
+.B \-\-allow\-parent\-loopback
+Restricted network: also let the shell reach the loopback ports (127.0.0.1 and ::1, in the family each was found on) the program that started Vajra listens on (for example T3 Code's MCP endpoint)
+.TP
+.B \-\-stop\-with\-parent
+End the session when the program that started Vajra exits, however it exits (implied by \-\-allow\-parent\-loopback; for a host that owns the session's lifetime)
+.TP
+.B \-\-publish <port>
+Restricted network: let the host reach a server the shell runs on this 127.0.0.1 port, at the same port (repeatable)
+.TP
+.B \-\-learn\-network
+Record which hosts the program uses: every host on port 443 is allowed through the proxy and listed at the end, so you can build a restricted allowlist
+.TP
+.B \-\-learn
+File learning run: run confined exactly as usual (nothing is loosened), record the file paths the command tried to use outside the current rights, and print proposed .vajra.json rights with their evidence at the end. Secret\-looking paths are reported touched, never proposed. Nothing is written unless \-\-learn\-write or a yes answer at a terminal
+.TP
+.B \-\-learn\-write
+With \-\-learn, write the proposed rights to .vajra.json at the end (the previous file is kept in policy history, so vajra undo can revert) instead of only printing them
+.TP
+.B \-\-max\-processes <n>
+Stop the session when its process tree grows past n processes (0 turns the process limit, polling and kernel alike, off)
+.TP
+.B \-\-max\-disk <size>
+Stop the session when it has written more than this much (for example 2G) under the project and its tool cache; 0 turns the default\-on disk cap off
+.TP
+.B \-\-max\-memory <size>
+Warn, then stop the heaviest branch (and finally the session) when the session's memory stays past this size (for example 4G) for the overload grace period
+.TP
+.B \-\-max\-cpu <cores>
+Warn, then stop the heaviest branch (and finally the session) when the session uses more than this many cores for the overload grace period
+.TP
+.B \-\-overload\-grace <seconds>
+How long an overload must last before Vajra stops what causes it (default 60)
+.TP
+.B \-\-no\-overload\-guard
+Turn off overload protection (on by default: it warns when the machine is overloaded and stops what causes it if it lasts)
+.TP
+.B \-\-cgroup\-dir <path>
+Enforce this session's \-\-max\-processes, \-\-max\-memory and \-\-max\-cpu limits with cgroup2 under this delegated parent directory (a writable slice whose subtree_control enables the controllers those limits need; `vajra doctor` reports what this machine offers); refuses to start (125) if they cannot be applied. The polling guards still apply, and disk growth has no cgroup equivalent
+.TP
+.B \-\-no\-cgroup
+Turn off automatic kernel (cgroup2) limits for this run: no session cgroup is created and the polling guards are the only bound (cannot be combined with \-\-cgroup\-dir)
+.TP
+.B \-\-trace
+Record which commands the session runs and which files it writes, so settings can be tuned from what the agent really did (off by default: each file write costs about 0.2 ms; denied attempts are marked with the deciding rule)
+.TP
+.B \-\-no\-trace
+Do not record commands or file operations: turn off the recording an interactive session does by default
+.TP
+.B \-\-trace\-exec
+Record only which commands the session runs (no file operations and no denied\-file verdicts); off for headless runs unless asked
+.TP
+.B \-\-trace\-reads
+With \-\-trace, also record files read (much more output; implies \-\-trace)
+.TP
+.B \-\-allow\-home\-project
+Allow the project to be the home directory itself (prints a warning)
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra claude
+.TP
+.B vajra claude [args...]
+Run claude confined to this project, with only claude's own state
+.PP
+Arguments:
+.TP
+.I [args...]
+Arguments for claude, passed through unchanged
+.PP
+Options:
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra opencode
+.TP
+.B vajra opencode [args...]
+Run opencode confined to this project, with only opencode's own state
+.PP
+Arguments:
+.TP
+.I [args...]
+Arguments for opencode, passed through unchanged
+.PP
+Options:
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra codex
+.TP
+.B vajra codex [args...]
+Run codex confined to this project, with only codex's own state
+.PP
+Arguments:
+.TP
+.I [args...]
+Arguments for codex, passed through unchanged
+.PP
+Options:
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SH AGENTS
+Vajra knows these coding agents. Each profile names only that agent's own state directories, never a shared parent such as ~/.local, ~/.config or ~/.cache, which hold other programs' secrets. A direct run (vajra <agent>) or \-\-agent <list> grants only the named agents' state (one name or a comma\-separated list such as claude,codex); \-\-agent all grants every agent's existing state and creates nothing; \-\-agent none grants no agent state. The plain vajra shell takes the same \-\-agent list; with no choice it grants the agents installed on this machine (a binary on PATH or an existing state directory), or every agent when none is detected.
+.TP
+.B claude
+Binary: claude. Network presets: anthropic. Environment variable patterns kept in filtered mode: ANTHROPIC_*, CLAUDE_*.
+its install directory stays read\-only, so it cannot rewrite itself. ~/.claude.json is updated in place, without the lock and temp file Claude would put in your home directory, which stays closed: run one session at a time
+.TP
+.B opencode
+Binary: opencode. Network presets: opencode\-go. Environment variable patterns kept in filtered mode: OPENCODE_*, XDG_*.
+its config directory is read\-only: an agent that could edit it could change its own permissions or add plugins
+.TP
+.B codex
+Binary: codex. Network presets: openai, chatgpt. Environment variable patterns kept in filtered mode: OPENAI_*, CODEX_*.
+it also applies a sandbox of its own, which stacks inside this one
+.SH EXIT STATUS
+For vajra run and the direct agent commands, the exit code is the confined command's own, except as listed here. Other subcommands report their own outcome through 0, 1 and 125.
+.TP
+.B 0
+Success. Help and version output also exit 0.
+.TP
+.B 1
+A general failure: vajra doctor found a problem, vajra init had no terminal and no \-\-yes or the proposal was refused, a wrappers check or install was refused, vajra activity could not complete, vajra why answered refused or hidden, or an unexpected error stopped the command.
+.TP
+.B 124
+A session limit was reached: \-\-max\-processes or \-\-max\-disk stopped the session (SIGTERM, then SIGKILL after 3 seconds).
+.TP
+.B 125
+A usage error or a setup refusal: an unknown option or command, a missing command or argument, an invalid option value, no such project, a refused project (the home directory itself, a parent of home, /, or a system directory), a policy or user configuration Vajra cannot enforce or parse, or any other reason Vajra would not start. Nothing is started.
+.TP
+.B 126
+The command was found but could not be executed.
+.TP
+.B 127
+The command was not found.
+.TP
+.B 128+n
+The confined command was killed by signal n (for example 130 for SIGINT and 143 for SIGTERM).
+.SH ENVIRONMENT
+.TP
+.B VAJRA_HEADLESS
+When set to 1 in the environment of the vajra command, the same as \-\-headless: no control page or browser, no restart loop, one status line on stderr, and the command runs once. The \-\-headless flag itself also counts; any other value is ignored.
+.TP
+.B VAJRA_ALLOW_DEGRADED
+When set to 1, run anyway on a kernel whose Landlock ABI is older than ABI 3 (Linux 6.2), with a DEGRADED SANDBOX warning naming what is not enforced. A kernel with no Landlock at all is refused even with this set. Never read from the policy file.
+.TP
+.B VAJRA_BWRAP
+An absolute path pinning the one bubblewrap program to use, validated exactly like every resolved candidate (never inside the project, owned by root or by you, not group/world\-writable, no ancestor directory writable by others) and read only from the environment of the outer vajra process, never from .vajra.json or any project file and never passed into the confined shell. When unset, bubblewrap is resolved from the system locations (/usr/bin, /bin, /usr/local/bin, /run/current\-system/sw/bin, /usr/sbin, /home/linuxbrew/.linuxbrew/bin) and then PATH, with those same refusals; a refused pin refuses the launch (125) instead of falling back.
+.TP
+.B VAJRA_PRESET
+Not read. A preset never comes from the environment: use \-\-preset on the command line, or the preset key in your user configuration. A project .vajra.json always wins over both.
+.TP
+.B XDG_CONFIG_HOME
+When set to an absolute path, the user configuration is $XDG_CONFIG_HOME/vajra/config.json; otherwise ~/.config/vajra/config.json. A relative value is ignored.
+.TP
+.B XDG_STATE_HOME
+When set to an absolute path, session activity records are kept under $XDG_STATE_HOME/vajra/activity; otherwise ~/.local/state/vajra/activity. A relative value is ignored.
+.TP
+.B XDG_DATA_HOME
+When set to an absolute path, the default directory for vajra wrappers is $XDG_DATA_HOME/vajra/wrappers; otherwise ~/.local/share/vajra/wrappers. A relative value is ignored.
+.SH FILES
+.TP
+.I <project>/.vajra.json
+The project policy: the rights a confined shell has inside this project. Written by vajra init, or by saving rules in the control page. Stays read\-only and undeletable inside the shell.
+.TP
+.I $XDG_CONFIG_HOME/vajra/config.json (else ~/.config/vajra/config.json)
+Your user\-level configuration: per\-agent preset, network, environment and grants, acting as a floor over a project .vajra.json. See vajra config.
+.TP
+.I $XDG_STATE_HOME/vajra/activity (else ~/.local/state/vajra/activity)
+The session activity record, private to you (directories mode 0700, files mode 0600) and unreachable from the confined shell. See vajra activity.
+.TP
+.I $XDG_DATA_HOME/vajra/wrappers (else ~/.local/share/vajra/wrappers)
+The default directory holding the wrapper scripts written by vajra wrappers install.
+.SH SEE ALSO
+Documentation in this repository, by path relative to the repository root: docs/cli.md, docs/project\-policy.md, docs/user\-config.md, docs/activity.md, docs/agents.md, docs/quickstart.md, docs/support.md, docs/threat\-model.md.

@@ -9,9 +9,16 @@ Vajra is a CLI that confines a shell so an AI coding agent running inside it can
 | The `vajra` command and its options | `packages/vajra/src/cli/` |
 | What the guard allows, and how it launches the command | `packages/vajra/src/guard/` (`policy.ts`: the rules; `project-policy.ts`: the `.vajra.json` rights; `agents.ts`: the claude, opencode and codex profiles) |
 | The `.vajra.json` format, and why some policies are refused | `docs/project-policy.md` (keep it in step with `project-policy.ts`) |
+| The threat model, the layer for each attack, and the test that proves it | `docs/threat-model.md` (keep every security claim backed by a test or by code) |
 | What exists in the shell (bubblewrap mounts built from `.vajra.json`) | `packages/vajra/src/view/` (`plan.ts`: the mounts; `launch.ts`: the bubblewrap command line) |
 | The control page (rights per path, saved to `.vajra.json`) and the restart that applies them | `packages/vajra/src/panel/` (`rights.ts`: the edits; `server.ts`: the loopback server; `page.ts`: the page) and `packages/vajra/src/session/resume.ts` (finding the running agent, its resume option) |
 | The notice to the agent inside the shell, and the launchers that deliver it | `packages/vajra/src/session/notice.ts` (add an agent's launcher only after checking, with the agent itself, how it takes instructions) |
+| The per-project package manager cache and its environment variables | `packages/vajra/src/session/caches.ts` |
+| The user-level configuration (`~/.config/vajra/config.json`: per-agent preset, network, env, grants) and its floor over a project's `.vajra.json` | `packages/vajra/src/guard/user-config.ts` and `packages/vajra/src/cli/config.ts` (`docs/user-config.md`) |
+| What a project's `.vajra.json` may not loosen without the developer's consent (the floor, the consent record, `vajra trust` and the prompt) | `packages/vajra/src/guard/project-floor.ts` (what is looser, per key), `guard/project-trust.ts` (the record: SHA-256 of the file per project, in the state directory), `cli/trust.ts` and `cli/consent.ts` (the command and the prompt), applied in `loadLaunchPolicy` (`cli/session-launch.ts`); tests in `test/project-trust.test.mjs`, and harnesses that need a permissive file record consent with `test/support/trust.mjs` (`docs/user-config.md`) |
+| The session activity record (files changed, hosts reached) and `vajra activity` | `packages/vajra/src/activity/` and `packages/vajra/src/cli/activity.ts` (`docs/activity.md`); recorded text is untrusted and printed through `activity/sanitize.ts` |
+| Confining T3 Code: wrapper scripts and the per-thread OpenCode broker | `packages/vajra/src/cli/wrappers.ts`, `cli/opencode-broker*.ts` (`docs/t3-integration.md`, `docs/t3-opencode-per-thread.md`, `docs/t3-whole-app.md`) |
+| The supported ecosystems (caches, outputs, registry presets) | `packages/vajra/src/ecosystems/index.ts` (`docs/ecosystems.md`); `vajra init` follows this table |
 | File rules, the policy file, secret masking, change history, process freezing | `packages/sandbox/src/` |
 | Landlock, seccomp (`seccomp.rs`), running a command with a deadline, paths, env, redaction (Rust) | `packages/native/src/` |
 
@@ -23,16 +30,17 @@ pnpm build:all     # builds everything, including the Rust addon (needs a Rust t
 pnpm test:all      # every package's tests
 ```
 
-Tests import from `dist/`, so **build before testing**. To run one package: `pnpm --filter @codekalakaars/vajra-sandbox test`. To run one file: `node --test packages/sandbox/test/<name>.test.mjs`.
+Tests import from `dist/`, so **build before testing**. Run the whole suite with `packages/vajra/scripts/run-suite.sh`, never with a bare `node --test`: several worktrees can be working at once, and the script takes a machine-wide lock so full runs queue instead of piling up (five at once took a 12-core machine to a load of 52 and made timing tests fail for no reason). The script's idle watchdog (no output for `VAJRA_SUITE_IDLE_TIMEOUT` seconds, default 600) names the hung test file, dumps its process tree, terminates only that run's process group and exits 124; see `docs/testing.md`. Never rebuild while a suite runs. To run one package: `pnpm --filter @codekalakaars/vajra-sandbox test`. To run one file: `node --test packages/sandbox/test/<name>.test.mjs`.
 
 ## Rules
 
 - The guard denies by default: a new grant needs a reason, and nothing under the home directory is granted without being named. A test in `packages/vajra/test/guard.test.mjs` (run through `test/support/guard-cli.mjs`, since the public command has no `guard`) shows each denial against the real kernel; `guard-project-policy.test.mjs` does the same for each right in `.vajra.json`.
 - Rights inside the project come only from `.vajra.json` (`guard/project-policy.ts`). A profile or `--allow-*` grant inside the project is dropped with a note, because the kernel adds rights up and would override the file. Rules the kernel cannot express exactly are refused at startup, never loosened.
 - An agent profile names only that agent's own directories, never a shared parent (`~/.local`, `~/.config`, `~/.cache`). Check where a new agent keeps its state with the agent itself (for example `opencode debug paths`) or `strace`, not from memory.
-- The view, Landlock and seccomp are separate layers and none stands in for another: a path hidden by the view must also be denied by Landlock, and a new seccomp rule needs a test that fails without the filter (see the `seccomp:` tests in `guard.test.mjs`).
+- The view, Landlock and seccomp are separate layers with distinct jobs. In the shell, the view enforces `read: false` by removing those paths, and Landlock does not narrow read for them: Landlock grants add up, so narrowing read would make files created during the session unreadable. When the guard runs without the view, Landlock still narrows read. A new seccomp rule needs a test that fails without the filter (see the `seccomp:` tests in `guard.test.mjs`).
 - The control page is the only way rules change while Vajra is running, and it must stay unreachable from the shell: loopback only, a token on every API call, Host and Origin checks, and file names put on the page as text, never as HTML.
-- Linux only. Confinement is the product: do not add a fallback that looks like a sandbox and is not one. The sandbox needs kernel 5.13+ (Landlock).
+- Linux only. Confinement is the product: do not add a fallback that looks like a sandbox and is not one. The sandbox needs Landlock ABI 3 (Linux 6.2+) to enforce every right. A kernel with an older ABI is refused unless the developer sets `VAJRA_ALLOW_DEGRADED=1`, and a kernel with no Landlock is always refused (`packages/vajra/src/guard/enforcement.ts`).
 - A guard that cannot be enforced must say so and refuse, never degrade silently.
+- Do not claim a layer protects something unless a test or the code shows it. `docs/threat-model.md` is the list; add a row and a test when a claim changes. `node scripts/check-docs.mjs` (from `packages/vajra`; `test/docs-check.test.mjs` runs it in the suite) checks doc links, paths, flags and those rows: fix what it reports rather than deleting the claim.
 - Comments explain *why*, in plain sentences. Input is validated by hand; no new dependencies without a reason.
 - Never commit unless asked.
