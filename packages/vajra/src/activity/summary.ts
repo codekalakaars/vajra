@@ -1,5 +1,6 @@
 import { basename } from 'node:path'
 import type { ActivityEvent, FileOp, Zone } from './events.js'
+import { networkAllowCommand } from '../guard/network-policy.js'
 
 /** What a session's events add up to, in the shape the `vajra activity` commands print. */
 
@@ -108,15 +109,15 @@ export function suggest(summary: Summary, agent: string | null, network: 'open' 
   const denied = summary.hosts.filter(host => host.denied > 0)
   for (const host of denied) {
     out.push({
-      why: `${host.host}:${host.port} was refused ${host.denied} time${host.denied === 1 ? '' : 's'}. If the agent needs it, allow exactly that host; if not, leave it denied.`,
-      command: `vajra config set ${who} network.allow ${host.host}:${host.port}`,
+      why: `${host.host}:${host.port} was refused ${host.denied} time${host.denied === 1 ? '' : 's'}. If the agent needs it, add exactly that host (the command adds it to the restricted default); if not, leave it denied.`,
+      command: networkAllowCommand(who, `${host.host}:${host.port}`),
     })
   }
   const reached = summary.hosts.filter(host => host.allowed > 0)
   if (network === 'learning' && reached.length > 0) {
     out.push({
       why: `This was a learning run: ${reached.length === 1 ? 'this host is' : `these ${reached.length} hosts are`} what the agent used. Restrict it to exactly ${reached.length === 1 ? 'it' : 'them'} once you have reviewed the list.`,
-      command: reached.map(host => `vajra config set ${who} network.allow ${host.host}:${host.port}`).join('\n'),
+      command: reached.map(host => networkAllowCommand(who, `${host.host}:${host.port}`)).join('\n'),
     })
   }
   if (network === 'open') {

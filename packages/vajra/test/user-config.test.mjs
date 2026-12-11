@@ -334,7 +334,9 @@ test('per-agent separation: one file gives claude, opencode and agy different ne
   const opencode = fx.run(['run', '--headless', '--agent', 'opencode', '--', 'opencode'], { env: vars })
   assert.equal(opencode.status, 0, opencode.stderr)
   assert.match(opencode.stdout, /CLAUDE_ONLY_VAR=\[unset\] OPENCODE_ONLY_VAR=\[o\] AGY_ONLY_VAR=\[unset\]/)
-  assert.match(opencode.stderr, /network: restricted to registry\.npmjs\.org:443; config: opencode/)
+  // Changed expectation, deliberately: OpenCode's user `network.allow` now adds the registry host
+  // to the built-in default (its own model hosts) instead of replacing it.
+  assert.match(opencode.stderr, /network: restricted to models\.opencode\.ai:443, opencode\.ai:443, registry\.npmjs\.org:443; config: opencode/)
 
   // agy and antigravity are the same agent: by --agent alias, by the direct
   // command spelling, and by basename inference on `vajra run`.
@@ -503,7 +505,11 @@ test('config set/show/unset round trip: adds, sources, atomic private file, unre
   assert.equal(out.status, 0, out.stderr)
   assert.match(out.stdout, /not present/)
   assert.match(out.stdout, /preset: balanced \(source: built-in\)/)
-  assert.match(out.stdout, /network\.mode: open \(source: built-in\)/)
+  // Changed expectation, deliberately: with nothing set a session gets the restricted built-in
+  // default, so `show` says so (it used to print the wrong `open (built-in)`).
+  assert.match(out.stdout, /network\.mode: restricted \(built-in default\) \(source: built-in\)/)
+  assert.match(out.stdout, /network\.built-in-hosts: api\.anthropic\.com:443/)
+  assert.match(out.stdout, /network\.effective-hosts: api\.anthropic\.com:443, platform\.claude\.com:443/)
   assert.match(out.stdout, /env\.mode: filtered \(source: built-in\)/)
   out = fx.run(['config', 'show', '--agent', 'claude'], { env: { MY_SECRET_VALUE: 'sentinel-value-never-printed' } })
   assert.doesNotMatch(out.stdout, /sentinel-value-never-printed/)

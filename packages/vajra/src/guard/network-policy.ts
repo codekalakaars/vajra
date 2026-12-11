@@ -96,6 +96,21 @@ export interface NetworkPolicy {
 
 const NETWORK_KEYS = new Set(['mode', 'presets', 'allow'])
 
+/** The one command that adds a host to the restricted network for good, in the user's own configuration. */
+export function networkAllowCommand(agent: string, target: string): string {
+  return `vajra config set ${agent} network.allow ${target}`
+}
+
+/**
+ * The one hint text for adding a refused host, shared by the first-denial
+ * line, `vajra why` and the activity suggestions, so every place says the
+ * same thing: the command *adds* the host to the restricted default, which
+ * the agent keeps (its model API is not lost by running it).
+ */
+export function networkAllowHint(agent: string, target: string): string {
+  return `to add ${target}: ${networkAllowCommand(agent, target)} (adds the host to the restricted default); for this run only: --network open`
+}
+
 /** The effective, sorted, de-duplicated list a later task prints or applies. */
 export function effectiveAllowList(network: Pick<NetworkPolicy, 'presets' | 'allow'>): string[] {
   const entries = new Set<string>()

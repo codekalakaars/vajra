@@ -1,7 +1,11 @@
 import { Command } from 'commander'
 import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { NETWORK_PRESETS } from '../guard/network-policy.js'
+import { effectiveAllowList, NETWORK_PRESETS } from '../guard/network-policy.js'
+import { AGENTS } from '../guard/agents.js'
+import { effectiveUserNetwork } from '../guard/default-network.js'
+import { detectEcosystemPresets } from './init-proposal.js'
+import { resolveProject } from './project-root.js'
 import { PolicyFileError } from '../guard/policy-error.js'
 import {
   canonicalUserHome,
@@ -317,15 +321,36 @@ function showLines(config: UserConfig | null, env: Readonly<Record<string, strin
   const effective = config === null ? null : effectiveUserSettings(config, agent === 'default' ? null : agent)
   lines.push(`agent: ${agent === 'default' ? '(default)' : agent}`)
   const from = (source: string | undefined): string => (source === undefined ? 'built-in' : source)
-  // Built-in defaults are the balanced preset's own settings: balanced,
-  // open networking, and the filtered env the balanced proposal carries.
+  // Built-in defaults are the balanced preset's own settings: balanced, the
+  // restricted default network below, and the filtered env it carries.
   const preset = effective?.preset ?? 'balanced'
   lines.push(`preset: ${preset} (source: ${from(effective?.presetSource)})`)
   if (effective?.git !== undefined) lines.push(`git: ${effective.git} (source: ${from(effective.gitSource)})`)
   else lines.push(`git: read-only (source: built-in)`)
-  lines.push(`network.mode: ${effective?.network?.mode ?? 'open'} (source: ${from(effective?.networkModeSource)})`)
-  lines.push(`network.presets: ${effective?.network !== undefined && effective.network.presets.length > 0 ? effective.network.presets.join(', ') : 'none'} (source: ${from(effective?.networkPresetsSource)})`)
-  lines.push(`network.allow: ${effective?.network !== undefined && effective.network.allow.length > 0 ? effective.network.allow.join(', ') : 'none'} (source: ${from(effective?.networkAllowSource)})`)
+  // What a session would run: with nothing set the network is the restricted built-in default, and a
+  // user's `network.allow` entries add to it (an explicit preset list still defines the base). The
+  // built-in hosts are the agent's presets plus the ecosystems detected in the current project — the
+  // same default a launch in this directory would get — shown separately from the user's added hosts.
+  const userNetwork = effective?.network
+  const agentPresets = agent === 'default' ? AGENTS.flatMap(profile => [...profile.networkPresets]) : [...(AGENTS.find(profile => profile.name === agent)?.networkPresets ?? [])]
+  let ecosystemPresets: string[] = []
+  try {
+    ecosystemPresets = detectEcosystemPresets(resolveProject().projectRoot).filter((name): name is string => name !== undefined)
+  } catch { /* not in a project directory: the agent presets are the built-in default here */ }
+  const builtInPresets = [...new Set([...agentPresets, ...ecosystemPresets])]
+  const builtInBase = userNetwork === undefined || (userNetwork.mode === 'restricted' && userNetwork.presets.length === 0)
+  const resolvedNetwork = effectiveUserNetwork(userNetwork ?? { mode: 'restricted', presets: [], allow: [], effective: [] }, () => builtInPresets)!
+  const builtInHosts = builtInBase && resolvedNetwork.mode === 'restricted' ? effectiveAllowList({ presets: builtInPresets, allow: [] }) : []
+  if (userNetwork === undefined) {
+    lines.push(`network.mode: restricted (built-in default) (source: built-in)`)
+  } else {
+    lines.push(`network.mode: ${resolvedNetwork.mode} (source: ${from(effective?.networkModeSource)})`)
+  }
+  const presetsSource = userNetwork !== undefined && userNetwork.presets.length > 0 ? from(effective?.networkPresetsSource) : 'built-in'
+  lines.push(`network.presets: ${resolvedNetwork.presets.length > 0 ? resolvedNetwork.presets.join(', ') : 'none'} (source: ${presetsSource})`)
+  lines.push(`network.allow: ${userNetwork !== undefined && userNetwork.allow.length > 0 ? userNetwork.allow.join(', ') : 'none'} (source: ${from(effective?.networkAllowSource)})`)
+  lines.push(`network.built-in-hosts: ${builtInHosts.length > 0 ? builtInHosts.join(', ') : 'none'} (source: built-in)`)
+  lines.push(`network.effective-hosts: ${resolvedNetwork.mode === 'open' ? 'all hosts (open network)' : resolvedNetwork.effective.length > 0 ? resolvedNetwork.effective.join(', ') : 'none (restricted: no hosts allowed)'}`)
   const envDefault = preset === 'review' ? 'passthrough' : 'filtered'
   lines.push(`env.mode: ${effective?.env?.mode ?? envDefault} (source: ${from(effective?.envModeSource)})`)
   lines.push(`env.allow: ${effective?.env !== undefined && effective.env.allow.length > 0 ? effective.env.allow.join(', ') : 'none'} (source: ${from(effective?.envAllowSource)})`)

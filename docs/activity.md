@@ -95,7 +95,7 @@ Limits that follow from how it works: a file written and then restored, or creat
 - an **open** network → how to run once with `--learn-network` to find out what the agent needs;
 - the **folders the agent changed** → which folders need write rights.
 
-A `network.allow` command sets your own list, which **replaces** the default one. After a denial, set the agent's own preset as well (`vajra config set claude network.preset anthropic`), or the agent can no longer reach its model API; see [Your network setting replaces the default](user-config.md#your-network-setting-replaces-the-default). After a learning run the commands name every host the run used, which is the point.
+A `network.allow` command **adds** the host to the restricted default list — the agent keeps its model API and the project's registries — so after a denial the one command is the whole remedy; see [Your `network.allow` adds to the default](user-config.md#your-networkallow-adds-to-the-default). After a learning run the commands name every host the run used, which is the point; running them all adds exactly those hosts.
 
 For an open run of a named agent the suggestion prints `vajra <agent> --learn-network`. The flag has to come first, `vajra --learn-network <agent>`; after the name it would go to the agent.
 

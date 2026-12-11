@@ -118,9 +118,6 @@ are built and verified (see [docs/releasing.md](docs/releasing.md)) but no
   root.** When the root has `create` and any rule lacks `delete` (a
   manifest such as `package.json`), no directory can be removed, also
   inside folders with `write` and `delete`. This is a bug.
-- `vajra config set <agent> network.allow <host>` sets a list that
-  replaces the default one: name the agent's own preset as well, or the
-  agent cannot reach its API.
 - **Linux only**: glibc on x86-64 and aarch64, kernel 6.2 or later with
   Landlock ABI 3. **macOS is not supported** (macOS work is paused), and
   neither are Windows nor musl systems; on an unsupported platform the

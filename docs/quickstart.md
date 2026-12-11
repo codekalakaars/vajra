@@ -103,19 +103,18 @@ control page, press **Allow** next to the refused host, then **Apply and restart
 shell**; that adds the host and saves the list in `.vajra.json`.
 
 To allow a host in every project, for one agent, use your own configuration.
-Your network setting **replaces** the default list, so name the agent's own
-preset and your registry as well as the new host:
+The command **adds** the host to the default list — Claude keeps its own API
+and the project's registries:
 
 ```bash
-vajra config set claude network.preset anthropic
-vajra config set claude network.preset npm
 vajra config set claude network.allow example.com:443
 ```
 
-(replace `example.com` with the host Vajra named). The command a refusal prints
-is only the last of these three: on its own it would leave Claude unable to reach
-its own API. A project with a saved policy gets only the hosts that are in both
-lists, so add the host to its `.vajra.json` too.
+(replace `example.com` with the host Vajra named; that is the whole command a
+refusal prints). Only if you set your own `network.presets` list does that list
+become the base instead of the default. A project whose saved `.vajra.json`
+names its own network — that file states the project's complete list — gets
+only the hosts in both lists, so add the host to its `.vajra.json` too.
 
 To check before starting a session whether a path or a host would be allowed and
 which rule decides it, run `vajra why <path>` or `vajra why <host>:<port>` (add

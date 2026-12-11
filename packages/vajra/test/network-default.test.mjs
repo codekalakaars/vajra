@@ -8,7 +8,9 @@ import { pathToFileURL } from 'node:url'
 
 /**
  * The network nobody configured is restricted: the agent's own model API and the registries of the ecosystems found in the
- * project, exact hosts only. A project file, the user's configuration and `--network` each replace it.
+ * project, exact hosts only. A project file's own network and `--network` replace it; the user's
+ * `network.allow` adds to it, an explicit user preset list defines the base, and an explicit user
+ * `open` opens.
  */
 
 const dist = join(import.meta.dirname, '..', 'dist')
@@ -90,14 +92,16 @@ test('--network open and --network restricted are this run only and beat the fil
   assert.deepEqual(closed.effective, ['api.anthropic.com:443', 'platform.claude.com:443', 'registry.npmjs.org:443'])
 })
 
-test('the user\'s own network setting replaces the default, and still floors a project file', t => {
+test('the user\'s network.allow adds to the default (an explicit open still opens), and still floors a project file', t => {
   const fx = fixture(t)
   fx.writeConfig({ version: 1, default: { network: { mode: 'open' } } })
   assert.equal(fx.resolve({ command: ['claude'], agent: 'claude' }).mode, 'open', 'a developer who chose open gets open without a project file')
   writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1 }))
   assert.equal(fx.resolve({ command: ['claude'], agent: 'claude' }).mode, 'open', 'and for a file that took no position')
   fx.writeConfig({ version: 1, agents: { claude: { network: { mode: 'restricted', allow: ['mine.example:443'] } } } })
-  assert.deepEqual(fx.resolve({ command: ['claude'], agent: 'claude' }).effective, ['mine.example:443'])
+  // Changed expectation, deliberately: `allow` adds to the built-in default instead of replacing
+  // it, so Claude keeps its model API and the project's registry alongside the added host.
+  assert.deepEqual(fx.resolve({ command: ['claude'], agent: 'claude' }).effective, ['api.anthropic.com:443', 'mine.example:443', 'platform.claude.com:443', 'registry.npmjs.org:443'])
   writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, network: { mode: 'open' } }))
   assert.equal(fx.resolve({ command: ['claude'], agent: 'claude' }).mode, 'restricted', 'a project cannot open what the user restricted')
 })
@@ -125,7 +129,7 @@ except Exception as e:
   assert.doesNotMatch(result.stdout, /REACHED/)
   assert.match(result.stderr, /network: restricted to registry\.npmjs\.org:443/)
   assert.match(result.stderr, /network denied example\.com:443/)
-  assert.match(result.stderr, /to allow example\.com:443 for good: vajra config set <agent> network\.allow example\.com:443; for this run only: --network open/)
+  assert.match(result.stderr, /to add example\.com:443: vajra config set <agent> network\.allow example\.com:443 \(adds the host to the restricted default\); for this run only: --network open/)
 })
 
 test('--network open runs on the host network and says so, loudly', { skip }, t => {

@@ -4,7 +4,7 @@ import { Command, Option } from 'commander'
 import { AGENTS, type AgentProfile } from '../guard/agents.js'
 import { POLICY_FILE } from '../guard/project-policy.js'
 import { plantedPolicyAwaitsCheck } from '../guard/policy-trust.js'
-import { NETWORK_PRESETS } from '../guard/network-policy.js'
+import { NETWORK_PRESETS, networkAllowHint } from '../guard/network-policy.js'
 import { safe } from '../activity/sanitize.js'
 import { ScrubbedConfigStore } from '../view/scrubbed-git-config.js'
 import { planView, type ViewPlan } from '../view/plan.js'
@@ -447,7 +447,7 @@ function judgeHost(givenTarget: string, host: string, port: number, ctx: JudgeCo
 
   if (!network.effective.includes(target)) {
     // The same advice the proxy prints at the first refusal, with the agent named when one was chosen.
-    const hint = `to allow ${target} for good: vajra config set ${ctx.agentName !== null && ctx.agentName !== 'all' && ctx.agentName !== 'none' ? ctx.agentName : '<agent>'} network.allow ${target}; for this run only: --network open`
+    const hint = networkAllowHint(ctx.agentName !== null && ctx.agentName !== 'all' && ctx.agentName !== 'none' ? ctx.agentName : '<agent>', target)
     return {
       ...base, networkMode: 'restricted', allowed: false,
       rule: 'not in the restricted allowlist (deny by default)', source: 'not-granted', hint,
@@ -459,6 +459,15 @@ function judgeHost(givenTarget: string, host: string, port: number, ctx: JudgeCo
   const userPresets = user?.network?.presets ?? []
   const projectAllow = stringList(rawNetwork?.allow).includes(target)
   const projectPresets = stringList(rawNetwork?.presets)
+
+  if (userAllow) {
+    const who = user?.networkAllowSource ?? 'your configuration'
+    return {
+      ...base, networkMode: 'restricted', allowed: true,
+      rule: `added by your configuration (network.allow): ${safe(who)} lists ${safe(target)}, added to the restricted default${projectAllow ? '; .vajra.json also lists it' : ''}`,
+      source: 'user-config', hint: null,
+    }
+  }
 
   if (network.allow.includes(target)) {
     if (userAllow && projectAllow) {
