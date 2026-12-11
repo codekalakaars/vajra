@@ -42,7 +42,10 @@ export function sessionSummaryLines(finished: FinishedActivity): string[] {
     parts.push(`${refused.length} host${refused.length === 1 ? '' : 's'} refused (${shown(refused.map(host => `${host.host}:${host.port}`))})`)
   }
   parts.push('see vajra activity show last')
-  const lines = [`vajra: session: ${parts.join('; ')}`]
+  // The name is recorded text like the file and host names below: shown
+  // through preview()/displaySafe, so a hostile one cannot forge a line.
+  const label = finished.name ? ` ${preview(finished.name)}` : ''
+  const lines = [`vajra: session${label}: ${parts.join('; ')}`]
 
   // After a run that succeeded, the refusals did not stop it: an agent's telemetry or an optional service is the
   // usual case, and suggesting to open one would only widen the allowlist for nothing. Say that instead.

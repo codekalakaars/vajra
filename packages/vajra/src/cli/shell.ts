@@ -9,6 +9,7 @@ import { finishActivity, getOrStartActivityLog, recordNet } from '../activity/se
 import { redactArgv } from '../activity/events.js'
 import { sessionSummaryLines } from '../activity/session-summary.js'
 import { safe } from '../activity/sanitize.js'
+import { defaultSessionName } from '../activity/name.js'
 import { displayLine } from './display.js'
 import { startGuardrails, type Limits } from '../session/guardrails.js'
 import { setPanelBaseNetwork } from '../panel/rights.js'
@@ -48,6 +49,8 @@ export interface SessionRunOptions {
   summary?: boolean
   /** `--project <path>`: the project root instead of the current directory. */
   project?: string
+  /** `--name <label>`: this session's name; derived as <agent-or-shell>@<folder> when omitted. */
+  name?: string
   /** `--preset <balanced|review>`: an in-memory policy when the project has no `.vajra.json`. Omitted means balanced. */
   preset?: 'balanced' | 'review'
   /** `--no-notice`: no per-agent launcher shims. */
@@ -193,6 +196,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         ...(options.headless ? { headless: true } : {}),
         ...(options.verbose ? { verbose: true } : {}),
         ...(options.preset !== undefined ? { preset: options.preset } : {}),
+        ...(options.name !== undefined ? { sessionName: options.name } : {}),
         ...(options.noNotice ? { noNotice: true } : {}),
         ...(options.learnNetwork ? { learnNetwork: true } : {}),
         ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
@@ -643,6 +647,7 @@ function startRecording(projectRoot: string, request: SessionRequest, options: S
   }
   timingMeasure('activity-baseline', () => getOrStartActivityLog({
     project: projectRoot,
+    name: options.name ?? defaultSessionName(request.kind === 'command' ? (named ?? request.agent ?? null) : null, projectRoot),
     agent: named,
     policy: policyLine,
     network,

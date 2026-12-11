@@ -43,6 +43,9 @@ Print the short session\-end summary (files changed, hosts refused) even when he
 .B \-\-project <path>
 Project root instead of the current directory
 .TP
+.B \-\-name <label>
+Name this session (1 to 40 printable characters): shown in status, the activity record and the shell prompt, and accepted by stop and activity show in place of the id; without it the name is derived as <agent\-or\-shell>@<project folder>
+.TP
 .B \-\-preset <name>
 In\-memory policy when the project has no .vajra.json: balanced (the vajra init proposal; the default with no .vajra.json) or review (read\-only)
 Choices: balanced, review.
@@ -320,7 +323,7 @@ Summarise one session: changes, commands, file operations, hosts, and suggested 
 Arguments:
 .TP
 .I [session]
-a session id, a unique prefix of one, or "last"
+a session id or its name (either may be a unique prefix), or "last"
 Default: last.
 .PP
 Options:
@@ -338,7 +341,7 @@ Print only the settings suggested by one session
 Arguments:
 .TP
 .I [session]
-a session id, a unique prefix of one, or "last"
+a session id or its name (either may be a unique prefix), or "last"
 Default: last.
 .PP
 Options:
@@ -353,7 +356,7 @@ Write a shareable report of one session, as Markdown (default) or JSON, to stdou
 Arguments:
 .TP
 .I <session>
-a session id, a unique prefix of one, or "last"
+a session id or its name (either may be a unique prefix), or "last"
 .PP
 Options:
 .TP
@@ -378,7 +381,7 @@ Follow a session's events as they happen, until it ends
 Arguments:
 .TP
 .I [session]
-a session id, a unique prefix of one, or "last"
+a session id or its name (either may be a unique prefix), or "last"
 Default: last.
 .PP
 Options:
@@ -426,7 +429,7 @@ Stop a confined session by signalling its outer vajra process
 Arguments:
 .TP
 .I <session>
-a session id (or unique prefix), or "all"
+a session id or its name (either may be a unique prefix), or "all"
 .PP
 Options:
 .TP
@@ -549,6 +552,9 @@ Print the short session\-end summary (files changed, hosts refused) even when he
 .TP
 .B \-\-project <path>
 Project root instead of the current directory
+.TP
+.B \-\-name <label>
+Name this session (1 to 40 printable characters): shown in status, the activity record and the shell prompt, and accepted by stop and activity show in place of the id; without it the name is derived as <agent\-or\-shell>@<project folder>
 .TP
 .B \-\-preset <name>
 In\-memory policy when the project has no .vajra.json: balanced (the vajra init proposal; the default with no .vajra.json) or review (read\-only)

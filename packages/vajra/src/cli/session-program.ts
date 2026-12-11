@@ -4,6 +4,7 @@ import { parseLoopbackEndpoint, parsePort, type LoopbackEndpoint } from '../netw
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readFileSync } from 'node:fs'
+import { parseSessionName } from '../activity/name.js'
 import { AGENTS, type AgentName } from '../guard/agents.js'
 import { COMPLETION_USAGE } from './completion.js'
 
@@ -61,6 +62,7 @@ export interface CliSessionOptions {
   headless?: boolean
   summary?: boolean
   project?: string
+  name?: string
   preset?: 'balanced' | 'review'
   notice?: boolean
   allowHomeProject?: boolean
@@ -90,6 +92,9 @@ export function addSessionOptions<T extends Command>(command: T): T {
     .option('--headless', 'No control page or browser, no restart loop; one status line on stderr, and the command runs once')
     .option('--summary', 'Print the short session-end summary (files changed, hosts refused) even when headless; interactive runs print it by default')
     .option('--project <path>', 'Project root instead of the current directory')
+    .addOption(new Option('--name <label>', 'Name this session (1 to 40 printable characters): shown in status, the activity record and the shell prompt, and accepted by stop and activity show in place of the id; without it the name is derived as <agent-or-shell>@<project folder>').argParser((value: string) => {
+      try { return parseSessionName(value) } catch (error) { throw new InvalidArgumentError(error instanceof Error ? error.message : String(error)) }
+    }))
     .addOption(new Option('--preset <name>', 'In-memory policy when the project has no .vajra.json: balanced (the vajra init proposal; the default with no .vajra.json) or review (read-only)').choices(['balanced', 'review']))
     .option('--no-notice', 'Do not install the per-agent launcher shims; the agent argv is exactly what was passed')
     .addOption(new Option('--network <mode>', 'This run only: open (no network restriction) or restricted (the default: only the agent\'s model API and the registries of what the project uses)').choices(['open', 'restricted']))
@@ -121,6 +126,7 @@ export function sessionOptions(options: CliSessionOptions) {
     ...(options.headless ? { headless: true } : {}),
     ...(options.summary ? { summary: true } : {}),
     ...(options.project !== undefined ? { project: options.project } : {}),
+    ...(options.name !== undefined ? { name: options.name } : {}),
     ...(options.preset !== undefined ? { preset: options.preset } : {}),
     ...(options.notice === false ? { noNotice: true } : {}),
     ...(options.allowHomeProject ? { allowHomeProject: true } : {}),
@@ -257,7 +263,7 @@ export function buildSessionProgram(): Command {
 }
 
 /** Root options that take the following token as their value (see `addSessionOptions`). */
-const VALUE_OPTIONS = new Set(['--project', '--preset', '--network', '--allow-loopback', '--publish', '--max-processes', '--max-disk'])
+const VALUE_OPTIONS = new Set(['--project', '--preset', '--network', '--allow-loopback', '--publish', '--max-processes', '--max-disk', '--name'])
 
 /** Words that start a session rather than name another subcommand. */
 const SESSION_WORDS = new Set(['run', ...AGENTS.map(agent => agent.name), 'agy'])

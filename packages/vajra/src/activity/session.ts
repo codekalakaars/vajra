@@ -68,6 +68,8 @@ export function changesSince(base: SnapshotResult, project: string): { op: 'crea
 export interface FinishedActivity {
   summary: Summary
   agent: string | null
+  /** The session's stored name, for the session-end summary; absent when the record has none. */
+  name?: string | null
   network: SessionMeta['network']
   /** The command's exit code, when there was one; the summary suggests opening a host only after a failure. */
   exitCode?: number | null
@@ -81,6 +83,7 @@ export function finishActivity(exitCode: number | null): FinishedActivity | null
   // network mode suggest() was given by `vajra activity`, and re-reading the
   // finished meta.json just to get them would be a second source of truth.
   const agent = current.agent
+  const name = current.name ?? null
   const network = current.network
   for (const { event, count } of netCounts.values()) if (count > 1) current.append({ ...event, count, tally: true })
   let changes: { op: 'created' | 'modified' | 'deleted'; path: string }[] = []
@@ -99,7 +102,7 @@ export function finishActivity(exitCode: number | null): FinishedActivity | null
   const events: ActivityEvent[] = []
   for (const { event, count } of netCounts.values()) events.push(count > 1 ? { ...event, t: 0, count, tally: true } : { ...event, t: 0 })
   for (const change of changes) events.push({ kind: 'change', t: 0, op: change.op, path: change.path })
-  return { summary: summarize(events), agent, network, exitCode }
+  return { summary: summarize(events), agent, name, network, exitCode }
 }
 
 export { loadBaseline }

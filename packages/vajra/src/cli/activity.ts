@@ -8,6 +8,7 @@ import { formatSize, parseAgeDays, parseKeepCount, parseRetentionSize, type Rete
 import { diffSnapshots, loadBaseline, snapshotTree } from '../activity/changes.js'
 import { summarize, suggest, type Summary } from '../activity/summary.js'
 import { sessionExport, writeSessionExport, type ExportFormat } from '../activity/export.js'
+import { sessionDisplayName } from '../activity/name.js'
 import type { ActivityEvent } from '../activity/events.js'
 
 /**
@@ -82,9 +83,9 @@ function printList(): void {
     out('No recorded sessions yet. Run an agent with vajra, then run: vajra activity')
     return
   }
-  out('ID                        STATE         AGE   AGENT        PROJECT')
+  out('ID                        STATE         AGE   AGENT        PROJECT  NAME')
   for (const session of sessions.slice(0, 30)) {
-    out(`${session.meta.id.padEnd(25)} ${state(session).padEnd(13)} ${ago(Date.now() - session.meta.startedAt).padEnd(5)} ${(session.meta.agent ?? '-').padEnd(12)} ${session.meta.project}`)
+    out(`${session.meta.id.padEnd(25)} ${state(session).padEnd(13)} ${ago(Date.now() - session.meta.startedAt).padEnd(5)} ${(session.meta.agent ?? '-').padEnd(12)} ${session.meta.project}  ${sessionDisplayName(session.meta) ?? '-'}`)
   }
   if (sessions.length > 30) out(`… ${sessions.length - 30} older sessions not shown`)
   // The total is over every recorded session, not only the ones listed
@@ -105,7 +106,7 @@ function printShow(loaded: Loaded): void {
   const { session, summary } = loaded
   const meta = session.meta
   out(`Session ${meta.id}  (${state(session)})`)
-  out(`  agent ${meta.agent ?? 'none chosen'} · project ${meta.project}`)
+  out(`  name ${sessionDisplayName(meta) ?? '-'} · agent ${meta.agent ?? 'none chosen'} · project ${meta.project}`)
   out(`  started ${ago(Date.now() - meta.startedAt)} ago, ${duration(session)} long · policy ${meta.policy} · network ${meta.network}`)
   out(`  recorded: ${recorded(session)}`)
   for (const note of summary.notes) out(`  note: ${note}`)
@@ -262,19 +263,19 @@ export function activityCommand(): Command {
     .action(() => { printList() })))
   command.addCommand(strict(new Command('show')
     .description('Summarise one session: changes, commands, file operations, hosts, and suggested settings')
-    .argument('[session]', 'a session id, a unique prefix of one, or "last"', 'last')
+    .argument('[session]', 'a session id or its name (either may be a unique prefix), or "last"', 'last')
     .option('--json', 'Print the summary as JSON')
     .action((selector: string, options: { json?: boolean }) => {
       try {
         const loaded = load(selector)
         if (options.json) {
-          console.log(JSON.stringify({ meta: loaded.session.meta, running: loaded.session.running, summary: loaded.summary, suggestions: suggest(loaded.summary, loaded.session.meta.agent, loaded.session.meta.network) }, null, 2))
+          console.log(JSON.stringify({ meta: { ...loaded.session.meta, name: sessionDisplayName(loaded.session.meta) }, running: loaded.session.running, summary: loaded.summary, suggestions: suggest(loaded.summary, loaded.session.meta.agent, loaded.session.meta.network) }, null, 2))
         } else printShow(loaded)
       } catch (error) { fail(error instanceof Error ? error.message : String(error)) }
     })))
   command.addCommand(strict(new Command('suggest')
     .description('Print only the settings suggested by one session')
-    .argument('[session]', 'a session id, a unique prefix of one, or "last"', 'last')
+    .argument('[session]', 'a session id or its name (either may be a unique prefix), or "last"', 'last')
     .action((selector: string) => {
       try {
         const loaded = load(selector)
@@ -288,7 +289,7 @@ export function activityCommand(): Command {
     })))
   command.addCommand(strict(new Command('export')
     .description('Write a shareable report of one session, as Markdown (default) or JSON, to stdout or to a private file')
-    .argument('<session>', 'a session id, a unique prefix of one, or "last"')
+    .argument('<session>', 'a session id or its name (either may be a unique prefix), or "last"')
     .addOption(new Option('--format <format>', 'Output format: md (a readable Markdown report) or json (one stable object)').choices(['md', 'json']).default('md'))
     .option('--output <file>', 'Write to this file (mode 0600) instead of stdout')
     .option('--force', 'With --output, replace the file if it already exists')
@@ -312,7 +313,7 @@ export function activityCommand(): Command {
     })))
   command.addCommand(strict(new Command('tail')
     .description('Follow a session\'s events as they happen, until it ends')
-    .argument('[session]', 'a session id, a unique prefix of one, or "last"', 'last')
+    .argument('[session]', 'a session id or its name (either may be a unique prefix), or "last"', 'last')
     .action(async (selector: string) => {
       try { await tail(selector) } catch (error) { fail(error instanceof Error ? error.message : String(error)) }
     })))

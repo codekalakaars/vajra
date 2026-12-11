@@ -4,6 +4,7 @@ import { StringDecoder } from 'node:string_decoder'
 import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import type { ActivityEvent, NewActivityEvent, SessionMeta } from './events.js'
+import { cleanSessionName, sessionDisplayName } from './name.js'
 import { defaultRetentionPolicy, planPrune, removeSessionDir, type PruneResult, type RetentionPolicy } from './retention.js'
 import { processExists } from '../platform/processes.js'
 
@@ -86,7 +87,12 @@ export class ActivityLog {
     chmodSync(dir, 0o700)
     // The start time is taken here, where pid is set, so every recorder path stamps it the same way.
     const procStartTime = procStartTimeFor(process.pid)
-    const full: SessionMeta = { version: 1, id, pid: process.pid, startedAt: nextStart(), ...meta, ...(procStartTime !== null ? { procStartTime } : {}) }
+    // The name is stored in its cleaned form (or not at all): `--name` already
+    // validated it, and a name arriving any other way must not put controls
+    // into the record the listings print from.
+    const cleanedName = cleanSessionName(meta.name)
+    const full: SessionMeta = { version: 1, id, pid: process.pid, startedAt: nextStart(), ...meta, ...(cleanedName === undefined ? {} : { name: cleanedName }), ...(procStartTime !== null ? { procStartTime } : {}) }
+    if (cleanedName === undefined) delete full.name
     writeAtomic(join(dir, 'meta.json'), JSON.stringify(full))
     const fd = openSync(join(dir, 'events.jsonl'), 'a', 0o600)
     return new ActivityLog(dir, full, fd)
@@ -100,6 +106,10 @@ export class ActivityLog {
   // of re-reading meta.json from disk after the log has been closed.
   get agent(): string | null {
     return this.meta.agent
+  }
+
+  get name(): string | undefined {
+    return this.meta.name
   }
 
   get network(): SessionMeta['network'] {
@@ -230,15 +240,30 @@ export function listSessions(root = activityRoot()): StoredSession[] {
   return sessions.sort((a, b) => b.meta.startedAt - a.meta.startedAt)
 }
 
-/** Find one session by full id, unique prefix, or `last`. */
+/**
+ * Find one session by full id, unique id prefix, exact or unique-prefix name,
+ * or `last`. An exact name wins over a prefix of anything, and an ambiguous
+ * selector (id or name) is an error listing the candidate sessions, so a
+ * mistyped prefix can never silently pick one of several.
+ */
 export function findSession(selector: string, root = activityRoot()): StoredSession {
   const sessions = listSessions(root)
   if (sessions.length === 0) throw new Error('no recorded sessions yet')
   if (selector === 'last') return sessions[0] as StoredSession
-  const matches = sessions.filter(session => session.meta.id.startsWith(selector))
-  if (matches.length === 1) return matches[0] as StoredSession
-  if (matches.length === 0) throw new Error(`no session matches "${selector}"; run vajra activity to list them`)
-  throw new Error(`"${selector}" matches ${matches.length} sessions; give more of the id`)
+  const describe = (session: StoredSession): string => {
+    const name = sessionDisplayName(session.meta)
+    return name === null ? session.meta.id : `${session.meta.id} (${name})`
+  }
+  const exactNames = sessions.filter(session => sessionDisplayName(session.meta) === selector)
+  if (exactNames.length === 1) return exactNames[0] as StoredSession
+  if (exactNames.length > 1) throw new Error(`"${selector}" matches ${exactNames.length} sessions by name: ${exactNames.map(describe).join(', ')}; give a session id instead`)
+  const idMatches = sessions.filter(session => session.meta.id.startsWith(selector))
+  if (idMatches.length === 1) return idMatches[0] as StoredSession
+  if (idMatches.length > 1) throw new Error(`"${selector}" matches ${idMatches.length} sessions: ${idMatches.map(describe).join(', ')}; give more of the id`)
+  const nameMatches = sessions.filter(session => sessionDisplayName(session.meta)?.startsWith(selector) ?? false)
+  if (nameMatches.length === 1) return nameMatches[0] as StoredSession
+  if (nameMatches.length > 1) throw new Error(`"${selector}" matches ${nameMatches.length} sessions by name: ${nameMatches.map(describe).join(', ')}; give more of the name or a session id`)
+  throw new Error(`no session matches "${selector}"; run vajra activity to list them`)
 }
 
 /**
