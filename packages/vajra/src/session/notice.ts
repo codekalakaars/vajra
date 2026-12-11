@@ -35,6 +35,12 @@ export interface NoticeInput {
    * Open mode (or no key) adds nothing: the notice must not claim a restriction that is not there.
    */
   network?: { mode: 'open' | 'restricted'; allow: readonly string[] }
+  /**
+   * The agents this session granted state to. Only their launchers are written: a shell
+   * scoped to Claude need not put a Codex launcher in front of a Codex it cannot log in.
+   * Omitted means every launcher, as before.
+   */
+  agents?: readonly string[]
 }
 
 /** A path as a quoted word, so a name with a newline or an instruction in it cannot pass for part of the notice. */
@@ -195,7 +201,8 @@ export function writeNotice(dir: string, input: NoticeInput): void {
   writeFileSync(join(dir, 'notice.md'), notice, { mode: 0o444 })
   writeFileSync(join(dir, 'codex-instructions'), tomlString(notice), { mode: 0o444 })
   writeFileSync(join(dir, 'blocked.txt'), BLOCKED_MESSAGE, { mode: 0o444 })
-  const scripts = { ...LAUNCHERS, ...Object.fromEntries(BLOCKED_COMMANDS.map(command => [command, blocker(command)])) }
+  const launchers = input.agents === undefined ? LAUNCHERS : Object.fromEntries(Object.entries(LAUNCHERS).filter(([name]) => input.agents!.includes(name)))
+  const scripts = { ...launchers, ...Object.fromEntries(BLOCKED_COMMANDS.map(command => [command, blocker(command)])) }
   for (const [name, script] of Object.entries(scripts)) {
     const file = join(dir, name)
     writeFileSync(file, script)

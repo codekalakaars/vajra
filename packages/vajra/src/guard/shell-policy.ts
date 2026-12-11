@@ -23,11 +23,11 @@ export interface ShellGuardPolicy extends GuardPolicy {
 
 /**
  * Build the grants for one confined session. `command` is the argv started inside the view:
- * `null` means the person's interactive shell, which gets every agent profile because the agent
- * is chosen only after the sandbox is applied. A direct command resolves its own profile (or the
- * `--agent` choice), so only that agent's state is granted and the other agents' directories are
- * not in the view at all. A command that is not a known agent gets none; `--agent all` is the
- * explicit way to ask for every existing profile.
+ * `null` means the person's interactive shell, which gets the profiles `--agent` chose for it
+ * (a list, `all`, `none`), or with no choice the agents installed on this machine. A direct
+ * command resolves its own profile (or the `--agent` choice), so only that agent's state is
+ * granted and the other agents' directories are not in the view at all. A command that is not
+ * a known agent gets none; `--agent all` is the explicit way to ask for every existing profile.
  */
 export function buildShellGuardPolicy(projectDir: string, cacheDir: string, tmpDir: string, env: NodeJS.ProcessEnv, launcherDirs: readonly string[] = [], runtimeDirs: readonly string[] = [], command: readonly string[] | null = null, agent?: string, linkedGitPaths: readonly string[] = [], extraGrants: { read?: readonly string[]; write?: readonly string[] } = {}, linkedWritableGitPaths: readonly string[] = []): ShellGuardPolicy {
   const home = env.HOME ?? homedir()
@@ -35,7 +35,9 @@ export function buildShellGuardPolicy(projectDir: string, cacheDir: string, tmpD
   const launchers = new Set(launcherDirs)
   const realPathValue = pathValue.split(delimiter).filter(dir => !launchers.has(dir)).join(delimiter)
   const shell = env.SHELL || '/bin/sh'
-  const profiles = resolveAgents(command ?? [], agent, command === null)
+  // Detection reads the PATH without this session's own launcher directory: the launchers
+  // are named claude/codex/opencode, and finding one must not count as the agent installed.
+  const profiles = resolveAgents(command ?? [], agent, command === null, { env: { ...env, PATH: realPathValue }, home, projectRoot: projectDir })
   const run = command ?? [shell]
   const executable = findExecutable(run[0] as string, realPathValue) ?? findExecutable(run[0] as string, pathValue)
   const commandDirs = profiles.flatMap(profile => profile.commands)

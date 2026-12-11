@@ -1,9 +1,9 @@
 import { spawnSync } from 'node:child_process'
-import { accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, closeSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, closeSync, readdirSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, parse as parsePath } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { AGENTS } from '../guard/agents.js'
+import { AGENTS, executablesOnPath, pathInsideDir } from '../guard/agents.js'
 import { findExecutable } from '../guard/launch.js'
 import { activityRoot, listSessions } from '../activity/log.js'
 import { resolveProject } from './project-root.js'
@@ -181,32 +181,9 @@ function currentProjectRoot(): string | null {
   }
 }
 
-/** Every executable file the name leads to on PATH, in order (absolute entries only: an empty or relative entry would mean the current directory). */
-function executablesOnPath(name: string, pathValue: string): string[] {
-  const out: string[] = []
-  for (const dir of pathValue.split(':')) {
-    if (!dir.startsWith('/')) continue
-    const candidate = join(dir, name)
-    if (isExecutable(candidate) && !out.includes(candidate)) out.push(candidate)
-  }
-  return out
-}
-
-/** True when the path, or the file it finally leads to, is inside the project: a symbolic link out of a PATH directory into the repository counts. */
+/** True when the path is inside the project (see `pathInsideDir` in guard/agents.ts, shared with the shell's installed-agent detection). */
 function insideProject(path: string, projectRoot: string | null): boolean {
-  if (projectRoot === null) return false
-  const inside = (candidate: string): boolean => candidate === projectRoot || candidate.startsWith(`${projectRoot}/`)
-  if (inside(path)) return true
-  try { return inside(realpathSync(path)) } catch { return false }
-}
-
-function isExecutable(path: string): boolean {
-  try {
-    accessSync(path, constants.X_OK)
-    return statSync(path).isFile()
-  } catch {
-    return false
-  }
+  return projectRoot !== null && pathInsideDir(path, projectRoot)
 }
 
 /**

@@ -198,7 +198,7 @@ test('an agent profile opens that agent\'s own state and nothing beside it', { s
   assert.notEqual(crossed.status, 0, "opencode's profile must not open claude's state")
 })
 
-test('a bare guard is a shell that can use every agent\'s own directories, and nothing else of theirs', { skip }, t => {
+test('a bare guard is a shell that can use the installed agents\' own directories, and nothing else of theirs', { skip }, t => {
   const { root, project } = world(t)
   const home = join(root, 'home')
   for (const dir of ['.claude', '.local/share/opencode', '.ssh']) mkdirSync(join(home, dir), { recursive: true })

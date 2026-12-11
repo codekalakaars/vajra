@@ -11,7 +11,7 @@ This page lists the commands, options and exit codes of the `vajra` CLI. The pol
 | `vajra run -- <command> [args...]` | Run one command confined to the current project |
 | `vajra init` | Propose a project policy, and optionally write `.vajra.json` |
 | `vajra doctor` | Check whether this machine can run Vajra |
-| `vajra why [--agent <id>] [--network open\|restricted] [--json] <path\|host:port>` | Say what a confined agent could do with one path or one host, and which rule decided it, without starting a session |
+| `vajra why [--agent <list>] [--network open\|restricted] [--json] <path\|host:port>` | Say what a confined agent could do with one path or one host, and which rule decided it, without starting a session |
 | `vajra config path\|show\|validate\|set\|unset` | See and change your user-level per-agent configuration (`$XDG_CONFIG_HOME/vajra/config.json`, else `~/.config/vajra/config.json`); see [user-config.md](user-config.md) |
 | `vajra activity list\|show\|suggest\|tail\|export\|prune` | Show what recorded sessions did: files changed, hosts reached, and (with `--trace`) commands and file operations; export one session as a shareable Markdown or JSON report; and prune old recorded sessions so the record stays bounded; see [activity.md](activity.md) |
 | `vajra status [--json]` | List the confined sessions running now (one row per session, cross-checked against `/proc`), or nothing if there are none |
@@ -73,15 +73,15 @@ These options work on `vajra`, on `vajra run` (before the `--`), and before an a
 
 Startup output, interactive runs: by default Vajra prints one status line on stderr naming the project, the policy in use (`.vajra.json`, or for the in-memory default `balanced (not saved; run vajra init to save it)`, or `review (read-only, not saved)`), the writable paths, how many paths are hidden and their names, the env mode and the network mode (`network: open` when open), plus the one control-page line — and then only warnings that matter: a degraded sandbox, the cross-agent warning, secret-passthrough and kept-by-`allow` env lines, Git audit findings and protected-config notes, ignored overrides and an ignored `--preset`. When your user configuration contributed settings to the session, the status line ends with `config: <agent>` (or `config: default`), in headless mode too. If a project's `.vajra.json` tried to loosen your `network` or `env` floor, one extra line says so (`vajra: ignored .vajra.json network: it is looser than your configuration for claude`); see [user-config.md](user-config.md). `--verbose` prints the detailed lines listed in its option row instead. Headless mode prints its own one status line either way, as its row describes.
 
-Agent state selection:
+Agent state selection (`--agent` takes one name, a comma-separated list such as `claude,codex`, `all`, or `none`; a bad name exits 125 naming the valid choices):
 
-- `--agent <name>` grants only that agent's state.
-- `--agent all` grants every agent's existing state. It prints the same cross-agent warning as the plain `vajra` shell and creates nothing.
+- `--agent <name>` grants only that agent's state; a list grants exactly those agents'.
+- `--agent all` grants every agent's existing state. It prints the cross-agent warning and creates nothing.
 - `--agent none` grants no agent state.
 - Without `--agent`, a command whose basename is `claude`, `opencode`, `codex`, `agy` or `antigravity` gets that agent's profile.
 - A command whose basename is a shell (`sh`, `bash`, `zsh`, `dash`, `fish`, `ksh`), or any other command, gets no agent state.
 
-The plain `vajra` shell is the exception: it is opened before an agent is chosen, so it grants every agent's existing state at once and prints the warning that one agent can read another's login. It creates nothing. The paths each profile grants are in [agents.md](agents.md).
+The plain `vajra` shell takes the same `--agent` list (`vajra --agent claude,codex`). With no `--agent` it grants the agents installed on this machine — a binary on `PATH` (never one supplied by the project), or a state directory that already exists, the detection `vajra doctor` reports — falling back to every agent when none is detected, so it works with no tweaking. The startup lines name the scope (`agents: claude, codex (not granted: opencode, antigravity); change with --agent …`, folded into the one quiet status line as `agents: claude, codex`), and `vajra why` prints the same line. Two or more granted agents can read each other's login, and the shell warns about that and points at the direct form. It creates nothing. The paths each profile grants are in [agents.md](agents.md).
 
 A direct run creates the missing state directories only when it resolves exactly one agent: `vajra <agent>`, `--agent <name>`, or a command recognised by its basename. `--agent all`, `--agent none`, a shell command and any other command create nothing. It also makes the empty read-only config directory an agent makes itself at every start (OpenCode's `~/.config/opencode`: its `mkdir -p` would fail on the read-only home), which the view keeps read-only. It uses mode 0700, below the real home. It never creates a file such as `~/.claude.json`, refuses a symbolic link or a path outside home, and prints one line naming what it made. The plain shell does not do this, because it does not know which agent will start.
 
@@ -94,7 +94,7 @@ The confined environment is built once in the outer Vajra process from the devel
 - Passthrough mode (the default when a policy file omits the `env` key): if any variable still passed to the shell looks secret, one line such as `vajra: env: passing through 2 secret-looking variables: MY_TOKEN, NPM_TOKEN (values are not shown); see docs/project-policy.md to filter them`. Nothing is printed when none do. `deny` entries are removed in this mode too. The balanced default used when a project has no `.vajra.json`, and the proposal `vajra init --yes` writes, both set `"env": {"mode": "filtered"}`, so a fresh project filters by default and this line does not appear there; it still appears for a project whose own file sets passthrough (or omits `env`).
 - Filtered mode: `vajra: env: filtered; kept K of M variables`, where `M` is the developer's original variable count. That counts line is printed in headless mode and with `--verbose`; the quiet interactive status line folds it into `env: filtered` instead. If `allow` kept anything secret-looking, a second line follows: `vajra: env: secret-looking variables kept by allow: MY_TOKEN`, and that one is a warning kept in every mode.
 
-In filtered mode the chosen agent decides which agent variables are kept, exactly as it decides agent state: `vajra <agent>` and an inferred `vajra run -- <agent>` keep only that agent's variables, `--agent all` and the plain `vajra` shell keep the union of all four, and `--agent none` keeps none. Restricted-network proxy variables and the per-project cache variables keep the values Vajra computes in filtered mode.
+In filtered mode the granted agents decide which agent variables are kept, exactly as they decide agent state: `vajra <agent>` and an inferred `vajra run -- <agent>` keep only that agent's variables, a list keeps the union of its agents, `--agent all` keeps all four, `--agent none` keeps none, and the plain `vajra` shell keeps its granted (chosen or installed) agents'. Restricted-network proxy variables and the per-project cache variables keep the values Vajra computes in filtered mode.
 
 ### Startup timings (`VAJRA_TIMING=1`)
 
@@ -116,7 +116,7 @@ Before anything is created, Vajra checks that Landlock can enforce every right: 
 vajra run [options] -- <command> [args...]
 ```
 
-The options are the ones in the table above, plus `--agent <name|all|none>`.
+The options are the ones in the table above, plus `--agent <list|all|none>` (one name or a comma-separated list, as under Agent state selection above).
 
 The command inherits stdin, stdout and stderr, so pipes and a non-interactive run work, and an interactive agent keeps the terminal when there is one. Vajra writes its own messages to stderr only; stdout carries the command's output. The exit code is the command's own, except:
 
@@ -244,13 +244,13 @@ Every row is `ok`, a `problem` (✘, with the cause and the exact fix named unde
 ## `vajra why`
 
 ```
-vajra why [--agent <id>] [--network open|restricted] [--json] <path>
-vajra why [--agent <id>] [--network open|restricted] [--json] <host>:<port>
+vajra why [--agent <list>] [--network open|restricted] [--json] <path>
+vajra why [--agent <list>] [--network open|restricted] [--json] <host>:<port>
 ```
 
 `vajra why` answers, without starting a session, what a confined agent would be allowed to do with one path or one host in the current project, and which rule decided it. The policy is resolved exactly as a real launch resolves it (`loadLaunchPolicy`: `.vajra.json`, your user configuration, the agent profile and the default restricted network). The argument is read as a host when it matches `host:port` and is not an existing path, so a file actually named that way is still answered as a path.
 
-For a path it prints whether the path is visible in the shell, readable and writable — or hidden/masked — and the deciding rule: the `.vajra.json` entry (directly or by inheritance from a folder), a secret mask (`read: false` on a secret-looking name, which removes the name from the view entirely), an agent profile grant for that agent's own directories, a user-config grant, a system default (for example `/usr` read-only), or `not granted (deny by default)`. Project paths are judged with the same view plan and project rights the launcher uses, so the answer matches what a session would start with. Paths outside the project are judged by a separate list of rules, which is wrong in two known cases: with `~/.local/bin` (or another `bin` folder one level below home) on `PATH` it calls everything beside that folder readable, although a session does not contain it, and it calls `~/.rustup` not granted, although a session can read it. The directory removal bug in the README's [Known gaps](../README.md#known-gaps) is not reflected either. `--agent <id>` answers for that agent's launch (`claude`, `opencode`, `codex`, `antigravity`/`agy`, `all`, or `none`) instead of a plain shell, which grants every profile.
+For a path it prints whether the path is visible in the shell, readable and writable — or hidden/masked — and the deciding rule: the `.vajra.json` entry (directly or by inheritance from a folder), a secret mask (`read: false` on a secret-looking name, which removes the name from the view entirely), an agent profile grant for that agent's own directories, a user-config grant, a system default (for example `/usr` read-only), or `not granted (deny by default)`. Project paths are judged with the same view plan and project rights the launcher uses, so the answer matches what a session would start with. Paths outside the project are judged by a separate list of rules, which is wrong in two known cases: with `~/.local/bin` (or another `bin` folder one level below home) on `PATH` it calls everything beside that folder readable, although a session does not contain it, and it calls `~/.rustup` not granted, although a session can read it. The directory removal bug in the README's [Known gaps](../README.md#known-gaps) is not reflected either. `--agent <list>` answers for those agents' launch (`claude`, `opencode`, `codex`, `antigravity`/`agy`, a comma-separated list of them, `all`, or `none`) instead of a plain shell, which grants the installed agents (every agent when none is detected). Either way the printed answer ends with the scope line (`agents: … (not granted: …); change with --agent …`).
 
 For a host it prints `allowed` or `refused` under the resolved network and the preset, project entry or user-configuration entry that allowed it. A refusal also prints the line a session denial already uses — `vajra config set <agent> network.allow <host>:<port>`. That command alone replaces the default list; see [Your network setting replaces the default](user-config.md#your-network-setting-replaces-the-default). `--network open|restricted` answers for that mode for this question only, replacing every other source, exactly as it does for a run.
 

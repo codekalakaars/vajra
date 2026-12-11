@@ -144,7 +144,7 @@ function argumentSignatureFor(argument: Command['registeredArguments'][number]):
 
 function agentsSection(lines: string[]): void {
   lines.push('.SH AGENTS')
-  para(lines, 'Vajra knows these coding agents. Each profile names only that agent\'s own state directories, never a shared parent such as ~/.local, ~/.config or ~/.cache, which hold other programs\' secrets. A direct run (vajra <agent>) or --agent <name> grants only the named agent\'s state; --agent all grants every agent\'s existing state and creates nothing; --agent none grants no agent state. The plain vajra shell grants every agent\'s existing state, because it is opened before an agent is chosen.')
+  para(lines, 'Vajra knows these coding agents. Each profile names only that agent\'s own state directories, never a shared parent such as ~/.local, ~/.config or ~/.cache, which hold other programs\' secrets. A direct run (vajra <agent>) or --agent <list> grants only the named agents\' state (one name or a comma-separated list such as claude,codex); --agent all grants every agent\'s existing state and creates nothing; --agent none grants no agent state. The plain vajra shell takes the same --agent list; with no choice it grants the agents installed on this machine (a binary on PATH or an existing state directory), or every agent when none is detected.')
   for (const agent of AGENTS) {
     lines.push('.TP')
     lines.push(`.B ${esc(agent.name)}`)

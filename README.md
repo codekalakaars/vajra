@@ -60,6 +60,8 @@ vajra                       # a confined shell in this project
 vajra run -- make test      # one command, confined
 ```
 
+The shell grants the agents installed on this machine (a binary on `PATH`, or an existing state directory; every agent when none is detected), so only their logins and model hosts are reachable inside it. Scope it yourself with a list, `vajra --agent claude,codex`, or `--agent all` / `--agent none`; the startup line names who is granted and who is not.
+
 `vajra init` looks at the folders and manifests in the project, prints the proposed rights and risks, and writes `.vajra.json` only after you agree. `--print` shows the proposal without writing; `--yes` writes without asking (required when there is no terminal); `--force` replaces an existing policy; `--create-output-dirs` creates the missing build output folders of the detected ecosystems (dependency folders and tool caches such as `node_modules/` and `.venv/` are left to the tool that makes them); `--git commit` enables the opt-in Git commit mode.
 
 `vajra claude`, `vajra opencode` and `vajra codex` are shorthand for `vajra run --agent <name> -- <name> ...`, and `vajra antigravity` / `vajra agy` are the same shorthand for Antigravity's `agy` binary (`--agent agy` is an alias for `--agent antigravity`). Vajra's own flags go before the agent name (`vajra --open claude`); everything after the name belongs to the agent and passes through unchanged.
@@ -72,7 +74,7 @@ The full command reference, including `vajra run`, exit codes and restart behavi
 
 `vajra status` lists the confined sessions running now, and `vajra stop <session>` (or `vajra stop all`) ends one, after checking in `/proc` that the recorded process is still that session.
 
-`vajra run` infers an agent only from a known agent's basename (`claude`, `opencode`, `codex`, `agy` or `antigravity`); a shell or any other command gets no agent state. `vajra run --agent all -- ...` grants every agent's existing state to a directly started command, prints the cross-agent warning, and creates nothing.
+`vajra run` infers an agent only from a known agent's basename (`claude`, `opencode`, `codex`, `agy` or `antigravity`); a shell or any other command gets no agent state. `--agent` takes a comma-separated list on both `vajra run` and the plain shell (`--agent claude,codex` grants only those two). `vajra run --agent all -- ...` grants every agent's existing state to a directly started command, prints the cross-agent warning, and creates nothing.
 
 ## Running Vajra from another program
 
@@ -318,7 +320,7 @@ A cache is deliberately not shared between projects. A tool that ignores its var
 
 - **`Permission denied` or `Read-only file system` in the project.** That is the policy working. Open the control page and tick the right, or edit `.vajra.json` and restart the session. Each operation needs a specific right; see [docs/rights-matrix.md](docs/rights-matrix.md).
 - **A path outside the project is needed.** Paths outside the project cannot be granted from the control page. Name only project paths in `.vajra.json`.
-- **A new agent fails on a fresh home.** A direct run (`vajra claude`) creates that agent's missing state directories. The plain `vajra` shell cannot know which agent will start, so it grants only directories that already exist; run the agent once outside Vajra first, or use the direct form.
+- **A new agent fails on a fresh home.** A direct run (`vajra claude`) creates that agent's missing state directories. The plain `vajra` shell creates none and grants only directories that already exist; run the agent once outside Vajra first, or use the direct form.
 - **A tool ignores the proxy variables.** It has no route in restricted mode and fails closed. Configure the tool's own proxy setting, or add the host it needs and set the tool's proxy explicitly.
 - **A Git write fails.** In read-only mode all Git writes fail. In commit mode, configuration-changing commands still fail. Run the command outside the shell.
 - **A build tool cannot remove its output folder.** Give the folder `write` and `delete` for its contents, or place it under a disposable parent with `delete`, or change the tool to clear contents in place.
@@ -327,7 +329,7 @@ A cache is deliberately not shared between projects. A tool that ignores its var
 ## Known gaps
 
 - **Your own `network` setting replaces the default list.** `vajra config set <agent> network.allow <host>`, the command a refusal prints, leaves the agent with only that host, its own API refused, unless its preset is named as well. See [Allow one more host](#allow-one-more-host).
-- **The plain `vajra` shell grants every supported agent's existing state at once**, so one agent can read another agent's login. `vajra run --agent all -- ...` does the same for a directly started command. Use `vajra claude`, `vajra opencode`, `vajra codex` or `vajra agy`, or `--agent none` when the command will not start another agent. A `vajra run` command that is not itself one of those agents gets no agent state.
+- **A shell granted more than one agent lets one read another's login.** The plain `vajra` shell grants the installed agents by default (every agent when none is detected), or exactly your `--agent <list>`. `vajra run --agent all -- ...` does the same for a directly started command. Use `vajra claude`, `vajra opencode`, `vajra codex` or `vajra agy`, a one-agent list, or `--agent none` when the command will not start another agent. A `vajra run` command that is not itself one of those agents gets no agent state.
 - **A policy file that omits `env` passes the environment through unchanged**, including any tokens exported in your shell, with a warning naming secret-looking variables. The balanced default with no `.vajra.json`, the proposal `vajra init --yes` writes, and any explicit filtered `env` mode drop everything except the base set, the chosen agent's own variables, `allow` matches and Vajra's own variables; see [docs/project-policy.md](docs/project-policy.md).
 - **Open mode shares the host network, and is no longer the default.** A confined agent can send the project, or anything it can read, to any reachable host. Restricted mode closes the direct route, but every allowed TLS host remains an outbound data channel, and the proxy cannot judge whether a request is appropriate.
 - **Open mode isolates abstract Unix sockets only on Linux 6.12 or later** (Landlock ABI 6). On an older kernel a host service listening on one can be reachable. Restricted mode isolates them on every kernel, but a pathname socket inside a granted directory (the project, `TMPDIR`, or agent state) remains reachable in either mode. Keep sockets with authority over the host out of granted directories.

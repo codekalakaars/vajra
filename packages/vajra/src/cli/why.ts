@@ -1,7 +1,7 @@
 import { lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { Command, Option } from 'commander'
-import { AGENTS, type AgentProfile } from '../guard/agents.js'
+import { AGENTS, UnknownAgentError, agentScopeLine, resolveAgents, type AgentProfile } from '../guard/agents.js'
 import { POLICY_FILE } from '../guard/project-policy.js'
 import { plantedPolicyAwaitsCheck } from '../guard/policy-trust.js'
 import { NETWORK_PRESETS } from '../guard/network-policy.js'
@@ -32,7 +32,7 @@ export const WHY_EXIT_ALLOWED = 0
 export const WHY_EXIT_REFUSED = 1
 export const WHY_EXIT_USAGE = 125
 
-const USAGE = 'Usage: vajra why [--agent <id>] [--network open|restricted] [--json] <path|host:port>'
+const USAGE = 'Usage: vajra why [--agent <list>] [--network open|restricted] [--json] <path|host:port>'
 
 type NetworkModeChoice = 'open' | 'restricted'
 
@@ -200,7 +200,7 @@ interface JudgeContext {
   resolution: LaunchPolicyResolution
   projectRoot: string
   home: string
-  /** The profiles a launch with this `--agent` would grant (all for a plain shell). */
+  /** The profiles a launch with this `--agent` would grant (the installed agents for a plain shell). */
   profiles: readonly AgentProfile[]
   agentName: string | null
   cliNetwork: NetworkModeChoice | undefined
@@ -447,7 +447,7 @@ function judgeHost(givenTarget: string, host: string, port: number, ctx: JudgeCo
 
   if (!network.effective.includes(target)) {
     // The same advice the proxy prints at the first refusal, with the agent named when one was chosen.
-    const hint = `to allow ${target} for good: vajra config set ${ctx.agentName !== null && ctx.agentName !== 'all' && ctx.agentName !== 'none' ? ctx.agentName : '<agent>'} network.allow ${target}; for this run only: --network open`
+    const hint = `to allow ${target} for good: vajra config set ${ctx.agentName !== null && ctx.agentName !== 'all' && ctx.agentName !== 'none' && !ctx.agentName.includes(',') ? ctx.agentName : '<agent>'} network.allow ${target}; for this run only: --network open`
     return {
       ...base, networkMode: 'restricted', allowed: false,
       rule: 'not in the restricted allowlist (deny by default)', source: 'not-granted', hint,
@@ -533,18 +533,20 @@ function judgeHost(givenTarget: string, host: string, port: number, ctx: JudgeCo
   }
 }
 
-function printPath(answer: PathAnswer): void {
+function printPath(answer: PathAnswer, agents: string): void {
   const verdict = answer.hidden && answer.masked ? 'hidden (masked)'
     : answer.hidden ? 'not granted (deny by default)'
       : answer.allowed ? [answer.visible ? 'visible' : null, answer.readable ? 'readable' : null, answer.writable ? 'writable' : null].filter(Boolean).join(', ')
         : 'visible'
   console.log(`${safe(answer.target)}: ${verdict}`)
   console.log(`  rule: ${safe(answer.rule)}`)
+  console.log(`  ${safe(agents)}`)
 }
 
-function printHost(answer: HostAnswer): void {
+function printHost(answer: HostAnswer, agents: string): void {
   console.log(`${safe(answer.target)}: ${answer.allowed ? 'allowed' : 'refused'}`)
   console.log(`  rule: ${safe(answer.rule)}`)
+  console.log(`  ${safe(agents)}`)
   if (answer.hint !== null) console.log(`  hint: ${safe(answer.hint)}`)
 }
 
@@ -578,22 +580,20 @@ function runWhy(target: string, options: WhyOptions): number {
   }
 
   // `--agent` names the launch this answers for, exactly as `vajra <agent>`
-  // and `vajra run --agent <name>` resolve it. No `--agent` is the plain
-  // shell, which grants every profile.
+  // and `vajra run --agent <list>` resolve it. No `--agent` is the plain
+  // shell, which grants the installed agents (all of them when none is detected).
   let command: string[] | undefined
   let agentName: string | null = null
   if (options.agent !== undefined) {
-    if (options.agent === 'all' || options.agent === 'none') {
-      command = ['true']
-      agentName = options.agent
-    } else {
-      const profile = AGENTS.find(agent => agent.name === (options.agent === 'agy' ? 'antigravity' : options.agent))
-      if (profile === undefined) {
-        return usageError(`--agent ${options.agent}: expected ${AGENTS.map(agent => agent.name).join(', ')}, all or none`)
-      }
-      command = [profile.commands[0] as string]
-      agentName = profile.name
+    let profiles: AgentProfile[]
+    try {
+      profiles = resolveAgents(['true'], options.agent, false)
+    } catch (error) {
+      if (!(error instanceof UnknownAgentError)) throw error
+      return usageError(error.message)
     }
+    command = ['true']
+    agentName = profiles.length === 1 ? profiles[0]!.name : profiles.length === AGENTS.length ? 'all' : profiles.length === 0 ? 'none' : profiles.map(profile => profile.name).join(',')
   }
 
   // This command moves nothing, so a policy file a confined command wrote is still in place; say that the answer below
@@ -611,13 +611,13 @@ function runWhy(target: string, options: WhyOptions): number {
   } catch (error) {
     return usageError(error instanceof Error ? error.message : String(error))
   }
-  if (options.agent !== undefined && agentName === null && options.agent !== 'all' && options.agent !== 'none') {
-    agentName = options.agent
-  }
-  const profiles: readonly AgentProfile[] = resolution.direct ? resolution.chosen : [...AGENTS]
-  if (agentName === null && resolution.direct && resolution.chosen.length === 1) {
+  // The resolution's profiles are the answer's scope either way: a direct launch's chosen
+  // agents, or a plain shell's chosen/installed ones.
+  const profiles: readonly AgentProfile[] = resolution.chosen
+  if (agentName === null && resolution.chosen.length === 1) {
     agentName = resolution.chosen[0]!.name
   }
+  const agentsLine = agentScopeLine(profiles)
   const ctx: JudgeContext = { resolution, projectRoot, home: resolution.home, profiles, agentName, cliNetwork: options.network }
 
   const expanded = expandTilde(target, resolution.home)
@@ -634,7 +634,7 @@ function runWhy(target: string, options: WhyOptions): number {
       if (hostTarget !== null) {
         const answer = judgeHost(target, hostTarget.host, hostTarget.port, ctx)
         if (options.json === true) console.log(JSON.stringify(answer, null, 2))
-        else printHost(answer)
+        else printHost(answer, agentsLine)
         return answer.allowed ? WHY_EXIT_ALLOWED : WHY_EXIT_REFUSED
       }
     }
@@ -642,7 +642,7 @@ function runWhy(target: string, options: WhyOptions): number {
     const shown = resolvedSpelling(absolute)
     const answer = judgePath(target, absolute, shown, ctx)
     if (options.json === true) console.log(JSON.stringify(answer, null, 2))
-    else printPath(answer)
+    else printPath(answer, agentsLine)
     return answer.allowed ? WHY_EXIT_ALLOWED : WHY_EXIT_REFUSED
   } catch (error) {
     return usageError(error instanceof Error ? error.message : String(error))
@@ -654,7 +654,7 @@ export function whyCommand(): Command {
     .description('Say what a confined agent could do with one path or one host, and which rule decided it, without starting a session')
     .allowExcessArguments(false)
     .argument('<target>', 'A path (relative to the current directory, absolute, or ~/...) or a host:port such as api.example.com:443')
-    .option('--agent <id>', `Answer for this agent's launch instead of a plain shell: ${AGENTS.map(agent => agent.name).join(', ')}, all or none`)
+    .option('--agent <list>', `Answer for these agents' launch instead of a plain shell, one name or a comma-separated list: ${AGENTS.map(agent => agent.name).join(', ')}, all or none`)
     .addOption(new Option('--network <mode>', 'Answer for this run only: open or restricted, replacing every other source').choices(['open', 'restricted']))
     .option('--json', 'Print the answer as JSON with stable keys')
     .addHelpText('after', `\nExit codes:\n  0  allowed or visible\n  1  refused or hidden\n  125  usage error, or a policy a launch would refuse\n\n${USAGE}\n`)

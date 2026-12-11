@@ -29,7 +29,7 @@ export interface GuardOptions {
   command: string[]
   allowRead: string[]
   allowWrite: string[]
-  /** `--agent`: a profile name, `all`, `none`, or undefined: the interactive shell gets every profile, another command its own name or none. */
+  /** `--agent`: a profile name or comma-separated list, `all`, `none`, or undefined: the interactive shell gets the installed agents, another command its own name or none. */
   agent?: string
   /** Rules given on the command line: `--write`, `--delete` and `--deny-read`, added to the project's policy for this run. */
   policy?: PolicyChanges
@@ -184,7 +184,8 @@ export async function runGuarded(options: GuardOptions): Promise<number> {
 
   let profiles: ReturnType<typeof resolveAgents>
   try {
-    profiles = resolveAgents(command, options.agent, options.command.length === 0)
+    // As in shell-policy.ts: installed-agent detection looks past this session's launchers.
+    profiles = resolveAgents(command, options.agent, options.command.length === 0, { env: { ...env, PATH: realPathValue }, home: env.HOME ?? homedir(), projectRoot: project.real })
   } catch (err) {
     if (!(err instanceof UnknownAgentError)) throw err
     write(`vajra: ${err.message}`)

@@ -35,7 +35,7 @@ function readPackageVersion(): string {
 const known = AGENTS.map(agent => agent.name).join(', ')
 
 export const RUN_USAGE = 'Usage: vajra run [options] -- <command> [args...]'
-export const WHY_USAGE = 'Usage: vajra why [--agent <id>] [--network open|restricted] [--json] <path|host:port>'
+export const WHY_USAGE = 'Usage: vajra why [--agent <list>] [--network open|restricted] [--json] <path|host:port>'
 export const ROOT_USAGE = 'Usage: vajra [options] [command]'
 
 /**
@@ -62,6 +62,8 @@ export interface CliSessionOptions {
   summary?: boolean
   project?: string
   preset?: 'balanced' | 'review'
+  /** `--agent <list>`: the agents whose state this session is granted (a name or comma-separated list, `all`, or `none`). */
+  agent?: string
   notice?: boolean
   allowHomeProject?: boolean
   allowUnscrubbedGitConfig?: boolean
@@ -122,6 +124,7 @@ export function sessionOptions(options: CliSessionOptions) {
     ...(options.summary ? { summary: true } : {}),
     ...(options.project !== undefined ? { project: options.project } : {}),
     ...(options.preset !== undefined ? { preset: options.preset } : {}),
+    ...(options.agent !== undefined ? { agent: options.agent } : {}),
     ...(options.notice === false ? { noNotice: true } : {}),
     ...(options.allowHomeProject ? { allowHomeProject: true } : {}),
     ...(options.learnNetwork ? { learnNetwork: true } : {}),
@@ -159,6 +162,7 @@ export function baseProgram(): Command {
     .option('--open', 'Open the control page in a browser (it is not opened automatically)')
     .option('--no-browser', 'Do not open the control page in a browser; the default now, kept for existing scripts')
     .option('--allow-unscrubbed-git-config', 'Show git config unscrubbed (credentials readable inside)')
+    .option('--agent <list>', `Plain shell only: which agents' state to grant, as one name or a comma-separated list such as claude,codex, plus all or none (default: the agents installed on this machine, or all when none is detected: ${known}, all, none)`)
 
   return addSessionOptions(program)
 }
@@ -177,7 +181,7 @@ export function addSessionCommands(program: Command): void {
       .option('--open', 'Open the control page in a browser (it is not opened automatically)')
       .option('--no-browser', 'Do not open the control page in a browser; the default now, kept for existing scripts')
       .option('--allow-unscrubbed-git-config', 'Show git config files to the shell unscrubbed; credentials in them become readable in the shell')
-      .option('--agent <name>', `Which agent's state to grant: ${known}, all, or none (default: the command's own name, or none)`)
+      .option('--agent <list>', `Which agents' state to grant, one name or a comma-separated list such as claude,codex, plus all or none: ${known}, all, none (default: the command's own name, or none)`)
       .addHelpText(
         'after',
         `
@@ -194,14 +198,17 @@ export function addSessionCommands(program: Command): void {
   Examples:
     vajra run -- make test
     vajra run --agent claude -- claude --model opus
+    vajra run --agent claude,codex -- sh -c 'claude --version && codex --version'
     vajra run --agent all -- sh -c 'claude --version && opencode --version'
     vajra run --no-browser --agent none -- sh -c 'ls'
 
-  A named --agent grants only that agent's own directories. The other agents' state directories
-  do not exist in the view at all. Without --agent, a command named claude, opencode, codex or
-  agy is recognised by name; anything else, including a shell, gets no agent state. --agent all grants
-  every agent's existing state to the command, prints the same cross-agent warning as the plain
-  shell, and creates nothing.
+  A named --agent grants only those agents' own directories (a comma-separated list grants
+  several). The other agents' state directories do not exist in the view at all. Without
+  --agent, a command named claude, opencode, codex or agy is recognised by name; anything
+  else, including a shell, gets no agent state. --agent all grants every agent's existing
+  state to the command, prints the same cross-agent warning as the plain shell, and creates
+  nothing. The plain \`vajra\` shell takes the same --agent list; with none it grants the
+  agents installed on this machine (all of them when none is detected).
   `,
       )
       .action(async (command: string[], options: CliSessionOptions & { agent?: string }) => {
@@ -257,7 +264,7 @@ export function buildSessionProgram(): Command {
 }
 
 /** Root options that take the following token as their value (see `addSessionOptions`). */
-const VALUE_OPTIONS = new Set(['--project', '--preset', '--network', '--allow-loopback', '--publish', '--max-processes', '--max-disk'])
+const VALUE_OPTIONS = new Set(['--project', '--preset', '--network', '--allow-loopback', '--publish', '--max-processes', '--max-disk', '--agent'])
 
 /** Words that start a session rather than name another subcommand. */
 const SESSION_WORDS = new Set(['run', ...AGENTS.map(agent => agent.name), 'agy'])

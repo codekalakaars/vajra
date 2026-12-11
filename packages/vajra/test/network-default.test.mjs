@@ -57,9 +57,12 @@ test('no file: restricted to the chosen agent\'s model API and the project\'s re
   assert.deepEqual(none.effective, ['registry.npmjs.org:443'])
   const codex = fx.resolve({ command: ['codex'], agent: 'codex' })
   assert.deepEqual(codex.effective, ['api.openai.com:443', 'auth.openai.com:443', 'chatgpt.com:443', 'registry.npmjs.org:443'])
-  // A shell grants every agent's state before one is chosen, so it gets every agent's model host.
-  const shell = fx.resolve({})
+  // A shell granted every agent gets every agent's model host; a list narrows it the same way.
+  const shell = fx.resolve({ agent: 'all' })
   for (const host of ['api.anthropic.com:443', 'api.openai.com:443', 'registry.npmjs.org:443']) assert.ok(shell.effective.includes(host), host)
+  const two = fx.resolve({ agent: 'claude,codex' })
+  assert.ok(two.effective.includes('api.anthropic.com:443') && two.effective.includes('api.openai.com:443'), 'both listed agents keep their hosts')
+  assert.ok(!two.effective.includes('models.opencode.ai:443'), 'an unlisted agent contributes no host')
 })
 
 test('a project with nothing recognisable gets no registry, only the agent', t => {

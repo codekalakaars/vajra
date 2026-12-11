@@ -48,6 +48,8 @@ export interface SessionRunOptions {
   project?: string
   /** `--preset <balanced|review>`: an in-memory policy when the project has no `.vajra.json`. Omitted means balanced. */
   preset?: 'balanced' | 'review'
+  /** `--agent <list>`: the agents this session is granted (plain shell only; `run` carries it on the request). */
+  agent?: string
   /** `--no-notice`: no per-agent launcher shims. */
   noNotice?: boolean
   /** `--allow-home-project`: accept a project that is exactly `$HOME`. */
@@ -126,7 +128,7 @@ interface Session {
 
 /** What one session starts: the person's shell, or one command. */
 type SessionRequest =
-  | { kind: 'shell'; resume: string[] | null; allowUnscrubbedGitConfig?: boolean }
+  | { kind: 'shell'; resume: string[] | null; agent?: string; allowUnscrubbedGitConfig?: boolean }
   | { kind: 'command'; command: string[]; agent?: string; allowUnscrubbedGitConfig?: boolean }
 
 /** An agent killed mid-screen can leave the terminal in a full-screen or raw mode. */
@@ -154,6 +156,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
     ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
     ...(options.preset !== undefined ? { preset: options.preset } : {}),
     ...(request.kind === 'command' ? { command: request.command, ...(request.agent !== undefined ? { agent: request.agent } : {}) } : {}),
+    ...(request.kind === 'shell' && request.agent !== undefined ? { agent: request.agent } : {}),
   }))
   const policy = resolution.policy
   // The control page's first edit must start from the network this session really has, except for a one-run `--network`:
@@ -184,6 +187,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         resolution,
         ...(request.kind === 'command' ? { command: request.command } : {}),
         ...(request.kind === 'command' && request.agent !== undefined ? { agent: request.agent } : {}),
+        ...(request.kind === 'shell' && request.agent !== undefined ? { agent: request.agent } : {}),
         ...(request.allowUnscrubbedGitConfig ? { allowUnscrubbedGitConfig: true } : {}),
         ...(network.current === null ? {} : { network: network.current }),
         ...(options.headless ? { headless: true } : {}),
@@ -476,7 +480,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
       const droppedNote = ended.droppedFlags?.length ? ` without ${ended.droppedFlags.map(flag => displaySafe(flag)).join(', ')} (not carried over)` : ''
       if (next.kind === 'shell') {
         process.stderr.write(`vajra: rules changed, restarting the shell${droppedNote}\n`)
-        next = { kind: 'shell', resume: ended.resume, ...(next.allowUnscrubbedGitConfig ? { allowUnscrubbedGitConfig: true } : {}) }
+        next = { kind: 'shell', resume: ended.resume, ...(next.agent !== undefined ? { agent: next.agent } : {}), ...(next.allowUnscrubbedGitConfig ? { allowUnscrubbedGitConfig: true } : {}) }
       } else {
         const known = agentOf(ended.command ?? [])
         process.stderr.write(`vajra: rules changed, restarting ${known ? `agent ${known}` : 'the command'}${known ? droppedNote : ''}\n`)
@@ -541,7 +545,7 @@ export function learnedReport(hosts: readonly string[]): string[] {
 /** `vajra`: the interactive shell, unchanged, with the same setup refusals (125) as `vajra run`. */
 export async function runProtectedShell(options: SessionRunOptions = {}): Promise<void> {
   try {
-    process.exitCode = await runSession({ kind: 'shell', resume: null, ...(options.allowUnscrubbedGitConfig ? { allowUnscrubbedGitConfig: true } : {}) }, options)
+    process.exitCode = await runSession({ kind: 'shell', resume: null, ...(options.agent !== undefined ? { agent: options.agent } : {}), ...(options.allowUnscrubbedGitConfig ? { allowUnscrubbedGitConfig: true } : {}) }, options)
   } catch (error) {
     process.stderr.write(`vajra: ${error instanceof Error ? error.message : String(error)}\n`)
     process.exitCode = 125

@@ -31,6 +31,9 @@ Do not open the control page in a browser; the default now, kept for existing sc
 .B \-\-allow\-unscrubbed\-git\-config
 Show git config unscrubbed (credentials readable inside)
 .TP
+.B \-\-agent <list>
+Plain shell only: which agents' state to grant, as one name or a comma\-separated list such as claude,codex, plus all or none (default: the agents installed on this machine, or all when none is detected: claude, opencode, codex, antigravity, all, none)
+.TP
 .B \-\-verbose
 Print the detailed startup lines instead of one quiet status line
 .TP
@@ -113,8 +116,8 @@ A path (relative to the current directory, absolute, or ~/...) or a host:port su
 .PP
 Options:
 .TP
-.B \-\-agent <id>
-Answer for this agent's launch instead of a plain shell: claude, opencode, codex, antigravity, all or none
+.B \-\-agent <list>
+Answer for these agents' launch instead of a plain shell, one name or a comma\-separated list: claude, opencode, codex, antigravity, all or none
 .TP
 .B \-\-network <mode>
 Answer for this run only: open or restricted, replacing every other source
@@ -506,8 +509,8 @@ Do not open the control page in a browser; the default now, kept for existing sc
 .B \-\-allow\-unscrubbed\-git\-config
 Show git config files to the shell unscrubbed; credentials in them become readable in the shell
 .TP
-.B \-\-agent <name>
-Which agent's state to grant: claude, opencode, codex, antigravity, all, or none (default: the command's own name, or none)
+.B \-\-agent <list>
+Which agents' state to grant, one name or a comma\-separated list such as claude,codex, plus all or none: claude, opencode, codex, antigravity, all, none (default: the command's own name, or none)
 .TP
 .B \-\-verbose
 Print the detailed startup lines instead of one quiet status line
@@ -635,7 +638,7 @@ Options:
 .B \-h, \-\-help
 Print help for this command and exit.
 .SH AGENTS
-Vajra knows these coding agents. Each profile names only that agent's own state directories, never a shared parent such as ~/.local, ~/.config or ~/.cache, which hold other programs' secrets. A direct run (vajra <agent>) or \-\-agent <name> grants only the named agent's state; \-\-agent all grants every agent's existing state and creates nothing; \-\-agent none grants no agent state. The plain vajra shell grants every agent's existing state, because it is opened before an agent is chosen.
+Vajra knows these coding agents. Each profile names only that agent's own state directories, never a shared parent such as ~/.local, ~/.config or ~/.cache, which hold other programs' secrets. A direct run (vajra <agent>) or \-\-agent <list> grants only the named agents' state (one name or a comma\-separated list such as claude,codex); \-\-agent all grants every agent's existing state and creates nothing; \-\-agent none grants no agent state. The plain vajra shell takes the same \-\-agent list; with no choice it grants the agents installed on this machine (a binary on PATH or an existing state directory), or every agent when none is detected.
 .TP
 .B claude
 Binary: claude. Network presets: anthropic. Environment variable patterns kept in filtered mode: ANTHROPIC_*, CLAUDE_*.
