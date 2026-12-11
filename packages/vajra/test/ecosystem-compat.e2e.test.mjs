@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { trustPolicyFile } from './support/trust.mjs'
 
 /**
  * Ordinary Go and Python workflows inside a confined session, restricted to
@@ -284,6 +285,9 @@ for (const case_ of CASES) {
     timeout: 600_000,
   }, async t => {
     const { home, project, tmp } = fixture(t, case_)
+    // The file names the preset's hosts and omits `env`: applied only for a developer who trusted it (guard/project-trust.ts),
+    // recorded here the way `vajra trust --yes` records it.
+    trustPolicyFile(project, vajraEnv(home, tmp))
     const cacheDir = projectCacheDir(project, home)
     const script = [
       case_.script,
