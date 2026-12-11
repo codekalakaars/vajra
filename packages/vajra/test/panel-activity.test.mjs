@@ -174,7 +174,7 @@ test('commands are empty unless tracing was on, and notes and hosts still show',
   assert.equal(body.hosts[0].target, 'api.example:443')
   assert.deepEqual(body.notes, ['hosts only'])
   const script = renderPage('abc').match(/<script nonce="abc">([\s\S]*)<\/script>/)[1]
-  assert.match(script, /not recorded: this session was not started with --trace/)
+  assert.match(script, /Commands were not recorded for this session: it ran headless or with --no-trace/)
 })
 
 test('hostile names come back as plain JSON strings and are never put on the page as HTML', async (t) => {

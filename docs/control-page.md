@@ -44,7 +44,7 @@ Edits made on the page wait until the shell is up. The page address is printed b
 
 ## Session activity on the page
 
-The Session activity section shows what the running session has done so far, refreshed every few seconds from `GET /api/activity` (which has the same token, Host and Origin checks as every other API call): the hosts it reached and was refused, with counts, the project files created, modified and deleted so far (computed now against the session's stored baseline, as `vajra activity show` does for a running session), the commands it ran when the session was started with `--trace`, and the record's notes. When no activity record is running, the section says so.
+The Session activity section shows what the running session has done so far, refreshed every few seconds from `GET /api/activity` (which has the same token, Host and Origin checks as every other API call): the hosts it reached and was refused, with counts, the project files created, modified and deleted so far (computed now against the session's stored baseline, as `vajra activity show` does for a running session), the commands it ran (recorded by default for an interactive session; not for a headless one or with `--no-trace`), and the record's notes. When no activity record is running, the section says so.
 
 A refused host that is a valid lowercase DNS name on port 443 gets the same one-click **Allow** button as a Network denial, through the same endpoint, which re-checks it against the running proxy's denial log and validates it with the policy parser before writing `.vajra.json`; like an Allow in the Network section it is live: no restart, the agent's next attempt works. A refused host the parser cannot accept gets an explanation instead of a button.
 

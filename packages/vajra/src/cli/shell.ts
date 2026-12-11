@@ -411,9 +411,9 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
   process.once('exit', () => network.closeSync())
   // The policy a restart of the current session would run, and what that means for the running one. Never throws:
   // a policy that cannot be resolved is a restart reason (the restart reports the real problem).
-  const checkChange = (): { report: ChangeReport; pending: NetworkPolicy | null } => {
+  const checkChange = (): { report: ChangeReport; pending: NetworkPolicy | null; pendingText: string } => {
     const session = current
-    if (session === undefined) return { report: { kind: 'restart', reasons: ['no session is running'], added: [] }, pending: null }
+    if (session === undefined) return { report: { kind: 'restart', reasons: ['no session is running'], added: [] }, pending: null, pendingText: '' }
     try {
       const request = session.request
       const next = loadLaunchPolicy(projectRoot, {
@@ -421,17 +421,19 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
         ...(options.preset !== undefined ? { preset: options.preset } : {}),
         ...(request.kind === 'command' ? { command: request.command, ...(request.agent !== undefined ? { agent: request.agent } : {}) } : {}),
       }).policy.network
+      // The text that is classified is the text that is recorded as applied: a file edited a moment later is a new change.
+      const pendingText = policyText(projectRoot)
       const report = classifyChange({
         appliedText: session.applied,
         appliedBaseline: () => presetPolicyObject(projectRoot, options.preset),
-        pendingText: policyText(projectRoot),
+        pendingText,
         appliedNetwork: session.network,
         pendingNetwork: next,
         liveAllowed: options.learnNetwork !== true,
       })
-      return { report, pending: next }
+      return { report, pending: next, pendingText }
     } catch {
-      return { report: { kind: 'restart', reasons: ['the policy could not be resolved'], added: [] }, pending: null }
+      return { report: { kind: 'restart', reasons: ['the policy could not be resolved'], added: [] }, pending: null, pendingText: '' }
     }
   }
 
@@ -454,7 +456,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
       const checked = checkChange()
       if (session === undefined || checked.report.kind !== 'live' || checked.pending === null) return false
       if (!network.addAllow(checked.report.added)) return false
-      session.applied = policyText(projectRoot)
+      session.applied = checked.pendingText
       recordPolicyApplied(session.applied)
       session.network = checked.pending
       if (checked.report.added.length > 0) currentActivityLog()?.note(`network allowlist extended while the session ran (no restart): ${checked.report.added.join(', ')}`)

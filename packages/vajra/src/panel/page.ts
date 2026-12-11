@@ -226,7 +226,7 @@ export function renderPage(nonce: string): string {
       if (!commandLines.length) line(activityBody, 'None recorded yet.');
       commandLines.forEach(function (commandLine) { line(activityBody, '$ ' + commandLine); });
     } else {
-      line(activityBody, 'Commands are not recorded: this session was not started with --trace.');
+      line(activityBody, 'Commands were not recorded for this session: it ran headless or with --no-trace, or the tracer could not start here.');
     }
     if (data.notes && data.notes.length) {
       line(activityBody, 'Notes');

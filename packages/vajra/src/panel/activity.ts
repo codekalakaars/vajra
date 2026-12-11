@@ -68,7 +68,7 @@ export type PanelActivity =
       sessionId: string
       agent: string | null
       network: SessionMeta['network']
-      /** Commands are recorded only for a `--trace` session; false means "not looked", not "none ran". */
+      /** Commands are recorded for an interactive session by default (and with `--trace-exec` or `--trace`); false means "not looked", not "none ran". */
       traced: boolean
       sources: SessionMeta['sources']
       hosts: PanelActivityHost[]

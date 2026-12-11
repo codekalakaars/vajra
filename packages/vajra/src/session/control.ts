@@ -1,6 +1,7 @@
-import { chmodSync, lstatSync, mkdirSync, realpathSync } from 'node:fs'
+import { chmodSync, lstatSync, mkdirSync, readdirSync, realpathSync, unlinkSync } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { activityRoot } from '../activity/log.js'
+import { processExists } from '../platform/processes.js'
 
 /**
  * Where a running session's control socket lives, for the dashboard to find it.
@@ -23,6 +24,23 @@ export function controlSocketPath(pid: number, env: NodeJS.ProcessEnv = process.
   return Buffer.byteLength(path) <= MAX_SOCKET_PATH ? path : null
 }
 
+/**
+ * Remove the sockets that sessions which no longer exist left behind (a SIGKILLed session cannot unlink its own).
+ * Only a real socket named `<pid>.sock` whose pid is gone is removed, with a link never followed.
+ */
+function sweepDeadSockets(dir: string): void {
+  let names: string[]
+  try { names = readdirSync(dir) } catch { return }
+  for (const name of names) {
+    const match = /^(\d{1,10})\.sock$/.exec(name)
+    if (match === null || processExists(Number(match[1]))) continue
+    const path = join(dir, name)
+    try {
+      if (lstatSync(path).isSocket()) unlinkSync(path)
+    } catch { /* gone already, or not ours to remove */ }
+  }
+}
+
 /** Make the control directory private, or say why that cannot be done. A directory that is not ours, not a directory, or a link is refused. */
 export function prepareControlDir(env: NodeJS.ProcessEnv = process.env): string | null {
   const dir = controlDir(env)
@@ -32,6 +50,7 @@ export function prepareControlDir(env: NodeJS.ProcessEnv = process.env): string 
     if (!info.isDirectory() || info.isSymbolicLink()) return null
     if (typeof process.getuid === 'function' && info.uid !== process.getuid()) return null
     if ((info.mode & 0o077) !== 0) chmodSync(dir, 0o700)
+    sweepDeadSockets(dir)
     return dir
   } catch {
     return null
