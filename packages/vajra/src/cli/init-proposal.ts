@@ -4,7 +4,7 @@ import { ECOSYSTEMS } from '../ecosystems/index.js'
 import { AGENTS } from '../guard/agents.js'
 import { defaultNetwork, type DefaultNetwork } from '../guard/default-network.js'
 import { findExecutable } from '../guard/launch.js'
-import { NETWORK_PRESETS } from '../guard/network-policy.js'
+import { NETWORK_PRESETS, networkAllowCommand } from '../guard/network-policy.js'
 
 export interface InitProposal {
   policy: { version: 1; default: { create?: true }; env: { mode: 'filtered' }; network: DefaultNetwork; paths: Record<string, Record<string, boolean>>; git?: 'commit' }
@@ -390,7 +390,7 @@ export function detectProject(root: string, options: { agentPresets?: readonly s
   // here, exact hosts only. The control page and `vajra config` add more; nothing else gets through.
   const network = defaultNetwork(options.agentPresets ?? installedAgentPresets(), detectedEcosystems.map(ecosystem => ecosystem.preset))
   const hosts = [...new Set(network.presets.flatMap(name => NETWORK_PRESETS[name] ?? []))].sort()
-  risks.push(`The network is restricted (network.mode "restricted"): ${hosts.length > 0 ? `only ${hosts.join(', ')} can be reached` : 'no host can be reached'}. A host the agent needs and is denied is named when it is refused; add it with: vajra config set <agent> network.allow <host>:443`)
+  risks.push(`The network is restricted (network.mode "restricted"): ${hosts.length > 0 ? `only ${hosts.join(', ')} can be reached` : 'no host can be reached'}. A host the agent needs and is denied is named when it is refused; add it with: ${networkAllowCommand('<agent>', '<host>:443')} (adds the host to the restricted default)`)
   const add = (path: string, isDir: boolean, why: string) => {
     if (path === '.vajra.json') return
     try {

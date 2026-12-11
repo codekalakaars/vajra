@@ -1,4 +1,4 @@
-import { NETWORK_PRESETS } from './network-policy.js'
+import { effectiveAllowList, NETWORK_PRESETS, type NetworkPolicy } from './network-policy.js'
 
 /**
  * The network a session gets when nothing says otherwise: restricted, to the hosts that are needed to
@@ -6,8 +6,11 @@ import { NETWORK_PRESETS } from './network-policy.js'
  * in docs/agent-hosts.md) and the package registries of the ecosystems found in the project. Everything
  * else is refused by the proxy with a line naming the host, so the developer decides, once, what to add.
  *
- * It applies only where no one wrote a `network` key: a project file, the user's configuration, or the
- * command line each replace it. It is never an allowlist of the whole internet: a preset names exact hosts.
+ * A project file's own `network` key and `--network` each replace it. The user's configuration is
+ * different: its `network.allow` entries *add* to this default (see `effectiveUserNetwork` below),
+ * while an explicit user `network.mode: open` opens the network and explicit user `network.presets`
+ * define the base the allow entries are added to. It is never an allowlist of the whole internet: a
+ * preset names exact hosts.
  */
 export interface DefaultNetwork {
   mode: 'restricted'
@@ -23,4 +26,23 @@ export function defaultNetwork(agentPresets: readonly string[], ecosystemPresets
     presets.push(name)
   }
   return { mode: 'restricted', presets }
+}
+
+/**
+ * The user configuration's network, resolved against the built-in default.
+ * `allow` entries are added to the effective default list (the agent's
+ * presets plus the detected ecosystems' registries, supplied lazily as
+ * `builtInPresets` so a launch that never needs the default never detects
+ * the project for it); an explicit `presets` list in the user configuration
+ * still defines the base, to which the allow entries are added, and an
+ * explicit `open` mode still opens. This is the list a project file is
+ * floored against, so the floor is computed on the resulting effective
+ * list rather than on the user's raw entries alone.
+ */
+export function effectiveUserNetwork(user: NetworkPolicy | undefined, builtInPresets: () => readonly string[]): NetworkPolicy | undefined {
+  if (user === undefined) return undefined
+  if (user.mode === 'open') return { mode: 'open', presets: [], allow: [], effective: [] }
+  const presets = user.presets.length > 0 ? [...user.presets] : [...builtInPresets()]
+  const allow = [...user.allow]
+  return { mode: 'restricted', presets, allow, effective: effectiveAllowList({ presets, allow }) }
 }

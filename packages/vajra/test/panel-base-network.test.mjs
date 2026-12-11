@@ -59,7 +59,10 @@ test('the user\'s standing network is what a flag-free first edit starts from', 
   const fx = fixture(t)
   mkdirSync(join(fx.config, 'vajra'), { recursive: true, mode: 0o700 })
   writeFileSync(join(fx.config, 'vajra', 'config.json'), JSON.stringify({ version: 1, agents: { claude: { network: { mode: 'restricted', allow: ['mine.example:443'] } } } }), { mode: 0o600 })
-  assert.deepEqual(fx.firstEdit({ command: ['claude'], agent: 'claude', networkMode: 'open' }), { mode: 'restricted', allow: ['mine.example:443'] })
+  // Changed expectation, deliberately: the user's allow-only standing network now resolves to the
+  // built-in default presets plus the added host, and that effective list is the standing network
+  // a first page edit writes.
+  assert.deepEqual(fx.firstEdit({ command: ['claude'], agent: 'claude', networkMode: 'open' }), { mode: 'restricted', presets: ['anthropic', 'npm'], allow: ['mine.example:443'] })
   assert.ok(existsSync(join(fx.project, '.vajra.json')))
 })
 

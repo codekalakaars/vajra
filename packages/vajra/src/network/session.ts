@@ -12,6 +12,7 @@ import {
   type Resolver,
 } from './proxy.js'
 import type { LoopbackEndpoint } from './forward.js'
+import { networkAllowHint } from '../guard/network-policy.js'
 
 /**
  * The host half of restricted networking: a private runtime directory, the egress proxy
@@ -190,7 +191,7 @@ export async function startNetworkSession(options: NetworkSessionOptions): Promi
     // is where a developer needs to learn how to let a host through, or how to turn the restriction off.
     if (!hinted && kind === 'denied' && decision.host !== '') {
       hinted = true
-      write(`vajra: to allow ${decision.host}:${decision.port} for good: vajra config set ${options.agent ?? '<agent>'} network.allow ${decision.host}:${decision.port}; for this run only: --network open\n`)
+      write(`vajra: ${networkAllowHint(options.agent ?? '<agent>', `${decision.host}:${decision.port}`)}\n`)
     }
   }
 

@@ -8,7 +8,7 @@ import { loadProjectPolicy, POLICY_FILE, type ProjectPolicy } from '../guard/pro
 import { effectiveUserSettings, floorEnv, floorNetwork, loadUserConfig, userConfigPath, validateGrantsForSession, type EffectiveUserSettings, type UserConfig } from '../guard/user-config.js'
 import { detectEcosystemPresets, detectProject, type InitProposal } from './init-proposal.js'
 import { timingMeasure } from '../timing.js'
-import { defaultNetwork } from '../guard/default-network.js'
+import { defaultNetwork, effectiveUserNetwork } from '../guard/default-network.js'
 import { AGENTS, resolveAgents, relativeOverrideNotes } from '../guard/agents.js'
 import { buildConfinedEnv } from '../guard/env-policy.js'
 import { createAgentState } from '../session/agent-state.js'
@@ -298,7 +298,12 @@ export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balan
   }
   let defaultNetCache: ReturnType<typeof defaultNetwork> | undefined
   const defaultNet = (): ReturnType<typeof defaultNetwork> => (defaultNetCache ??= defaultNetwork(agentPresets, ecosystemPresets()))
-  const userNetwork = user?.network === undefined ? undefined : { mode: user.network.mode, ...(user.network.presets.length > 0 ? { presets: [...user.network.presets] } : {}), ...(user.network.allow.length > 0 ? { allow: [...user.network.allow] } : {}) }
+  // The user's `network.allow` adds to the built-in default (the agent's presets plus the detected
+  // ecosystems'); an explicit user preset list still defines the base, and an explicit open mode still
+  // opens. `userEffective` is that resolved list — the raw form `userNetwork` hands the loader, and the
+  // policy the project floor below is computed on.
+  const userEffective = effectiveUserNetwork(user?.network, () => defaultNet().presets)
+  const userNetwork = userEffective === undefined ? undefined : { mode: userEffective.mode, ...(userEffective.presets.length > 0 ? { presets: [...userEffective.presets] } : {}), ...(userEffective.allow.length > 0 ? { allow: [...userEffective.allow] } : {}) }
   // `--network` is the developer at the terminal, for this run only: it replaces every other source, the
   // user's file included, and is never read from a project file or the environment.
   const cliNetwork = options.networkMode === 'open' ? { mode: 'open' } : undefined
@@ -323,7 +328,7 @@ export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balan
     // is for what a project file says, so it is not applied to the flag's own network; before this, with no project file the
     // flag's open network counted as "the project's" and was floored back to the user's restricted one, silently.
     const networkFloor = user?.network !== undefined && basePolicy.networkExplicit && cliNetwork === undefined
-      ? floorNetwork(basePolicy.network, user.network)
+      ? floorNetwork(basePolicy.network, userEffective)
       : { effective: basePolicy.network, ignored: false }
     const envFloor = user?.env !== undefined ? floorEnv(basePolicy.env, user.env) : { effective: basePolicy.env, ignored: false }
     // The project file's own `git` wins when it writes one; an omitted key is

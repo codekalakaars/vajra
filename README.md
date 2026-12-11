@@ -176,21 +176,19 @@ With `--trace`, Vajra also records which commands the session ran and which file
 
 ## Network
 
-The network is **restricted by default**. With no setting anywhere, a run can reach exactly two kinds of host: the agent's own model API (`api.anthropic.com` for Claude, `api.openai.com` for Codex, and so on; the hosts measured in [docs/agent-hosts.md](docs/agent-hosts.md)) and the package registries of the ecosystems found in the project (`registry.npmjs.org` for a Node project). Everything else, including every direct connection and every other host, is refused, and the first refusal names the host and prints how to open the network for one run (`--network open`) and a `vajra config set <agent> network.allow host:443` command. Read [Allow one more host](#allow-one-more-host) before using that command: on its own it replaces the default list instead of adding to it. A project's `.vajra.json`, your own configuration (`vajra config`) and `--network` each replace the default, with one guard: your configuration is a floor for `network` and `env`, so a project file can make them stricter than yours but never looser (see [docs/user-config.md](docs/user-config.md)); a `.vajra.json` that says nothing about the network gets the restricted default. The quiet status line says `network: restricted to <hosts>`.
+The network is **restricted by default**. With no setting anywhere, a run can reach exactly two kinds of host: the agent's own model API (`api.anthropic.com` for Claude, `api.openai.com` for Codex, and so on; the hosts measured in [docs/agent-hosts.md](docs/agent-hosts.md)) and the package registries of the ecosystems found in the project (`registry.npmjs.org` for a Node project). Everything else, including every direct connection and every other host, is refused, and the first refusal names the host and prints how to open the network for one run (`--network open`) and a `vajra config set <agent> network.allow host:443` command, which **adds** that host to the default list (see [Allow one more host](#allow-one-more-host)). A project's own `.vajra.json` network states that project's complete list and `--network` replaces the default for one run; your own configuration (`vajra config`) adds its `network.allow` hosts to the default (an explicit preset list defines the base, an explicit `open` opens). One guard applies throughout: your configuration is a floor for `network` and `env`, computed on the resulting effective list, so a project file can make them stricter than yours but never looser (see [docs/user-config.md](docs/user-config.md)); a `.vajra.json` that says nothing about the network gets the restricted default (plus your added hosts). The quiet status line says `network: restricted to <hosts>`.
 
 ### Allow one more host
 
 The simplest way is the **Allow** button on the control page, next to the refused host. It adds that one host to the list the session is running with and saves it in the project's `.vajra.json`.
 
-To allow a host in every project, use your own configuration, and name everything the agent needs, because your `network` setting replaces the default list. For Claude in Node projects:
+To allow a host in every project, use your own configuration. `network.allow` **adds** the host to the default list, so Claude keeps its own API and the project's registries:
 
 ```bash
-vajra config set claude network.preset anthropic        # Claude's own API; without this it is refused
-vajra config set claude network.preset npm              # the registry your projects use
-vajra config set claude network.allow example.com:443   # the host you want to add
+vajra config set claude network.allow example.com:443   # the host you want to add, on top of the default
 ```
 
-`vajra why --agent claude api.anthropic.com:443` checks the result. A project whose own `.vajra.json` names a network (the file `vajra init` writes does) gets only the hosts that are in both lists, so add the host there too.
+Only an explicit `network.presets` list of your own defines a different base (`vajra config set claude network.preset npm` would make npm, plus your allow entries, the whole list). `vajra why --agent claude api.anthropic.com:443` checks the result, and `vajra config show --agent claude` prints the effective hosts with your additions shown separately from the built-in ones. A project's own `.vajra.json` network is different — it states that project's complete list — so a project whose file names a network (the file `vajra init` writes does) gets only the hosts that are in both lists; add the host there too.
 
 To name the hosts yourself in the policy file:
 
@@ -236,7 +234,7 @@ In filtered mode only a base set (such as `PATH`, `HOME`, `TERM` and every `LC_*
 
 Your preferences per agent live in one file of your own, outside every project: `$XDG_CONFIG_HOME/vajra/config.json` (else `~/.config/vajra/config.json`). Claude can run restricted with a review preset while OpenCode runs balanced with its own extra hosts, and `agy` keeps its own environment rules — in every project, on every launch path (`vajra claude`, `vajra run --agent …`, the T3 wrappers included). A project's `.vajra.json` still decides rights inside that project, and it can make `network`/`env` stricter than your settings, but never looser: a cloned repo cannot switch your protections off. See [docs/user-config.md](docs/user-config.md) for the floor's exact rules, grants, and refusals.
 
-Claude restricted, with the review preset and only Anthropic's hosts; OpenCode balanced, with its own hosts and the npm registry. A `network` setting replaces the default list, so each one names the agent's own preset:
+Claude restricted, with the review preset and only Anthropic's hosts; OpenCode balanced, with its own hosts and the npm registry. Each one names an explicit `network.presets` list, which defines the base its `network.allow` entries would be added to:
 
 ```json
 {
@@ -326,7 +324,6 @@ A cache is deliberately not shared between projects. A tool that ignores its var
 
 ## Known gaps
 
-- **Your own `network` setting replaces the default list.** `vajra config set <agent> network.allow <host>`, the command a refusal prints, leaves the agent with only that host, its own API refused, unless its preset is named as well. See [Allow one more host](#allow-one-more-host).
 - **The plain `vajra` shell grants every supported agent's existing state at once**, so one agent can read another agent's login. `vajra run --agent all -- ...` does the same for a directly started command. Use `vajra claude`, `vajra opencode`, `vajra codex` or `vajra agy`, or `--agent none` when the command will not start another agent. A `vajra run` command that is not itself one of those agents gets no agent state.
 - **A policy file that omits `env` passes the environment through unchanged**, including any tokens exported in your shell, with a warning naming secret-looking variables. The balanced default with no `.vajra.json`, the proposal `vajra init --yes` writes, and any explicit filtered `env` mode drop everything except the base set, the chosen agent's own variables, `allow` matches and Vajra's own variables; see [docs/project-policy.md](docs/project-policy.md).
 - **Open mode shares the host network, and is no longer the default.** A confined agent can send the project, or anything it can read, to any reachable host. Restricted mode closes the direct route, but every allowed TLS host remains an outbound data channel, and the proxy cannot judge whether a request is appropriate.
