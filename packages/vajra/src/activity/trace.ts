@@ -18,6 +18,9 @@ export interface TraceZones {
   agentState: readonly string[]
   toolCache: readonly string[]
   granted: readonly string[]
+  /** `--learn`: the user grants split by right, so a write attempt at a read-only grant is still learned. */
+  grantRead?: readonly string[]
+  grantWrite?: readonly string[]
 }
 
 const SYSTEM_PREFIXES = ['/usr', '/lib', '/lib64', '/bin', '/sbin', '/etc', '/proc', '/sys', '/dev', '/tmp']
@@ -58,6 +61,13 @@ export interface StartTracingOptions {
   init: SessionInit
   /** The supervisor gave up mid-session. Pending calls fail with ENOSYS, so end the session. */
   onFatal?: (text: string) => void
+  /**
+   * `--learn`: a file/exec event sink that runs even when no activity log could
+   * be started (the log is a record; learning is the run's whole purpose, so it
+   * must not depend on the record's directory being usable).
+   */
+  onFileEvent?: (event: { op: string; path: string; path2?: string; inView?: boolean }) => void
+  onExecEvent?: (event: { argv: string[]; cwd?: string }) => void
 }
 
 /** Start recording exec and file events for one confined launch. */
@@ -105,9 +115,8 @@ function record(json: string, options: StartTracingOptions, log: ReturnType<type
     options.onFatal?.(text)
     return
   }
-  if (log === null) return
   if (raw.kind === 'note') {
-    if (typeof raw.text === 'string') {
+    if (log !== null && typeof raw.text === 'string') {
       // The guard could not install the filter (an old kernel, a refused
       // handshake): the session runs untraced (the guard already said so on
       // stderr), and the record must not claim a source that never recorded.
@@ -120,11 +129,13 @@ function record(json: string, options: StartTracingOptions, log: ReturnType<type
     if (!Array.isArray(raw.argv) || !raw.argv.every(word => typeof word === 'string')) return
     const pid = raw.pid
     if (typeof pid !== 'number') return
-    log.append({
+    const argv = redactArgv(raw.argv as string[])
+    options.onExecEvent?.({ argv, ...(typeof raw.cwd === 'string' ? { cwd: raw.cwd } : {}) })
+    log?.append({
       kind: 'exec',
       pid,
       ...(typeof raw.ppid === 'number' ? { ppid: raw.ppid } : {}),
-      argv: redactArgv(raw.argv as string[]),
+      argv,
       ...(typeof raw.cwd === 'string' ? { cwd: raw.cwd } : {}),
     })
     return
@@ -134,7 +145,13 @@ function record(json: string, options: StartTracingOptions, log: ReturnType<type
     if (typeof op !== 'string' || !(FILE_OPS as readonly string[]).includes(op)) return
     if (typeof raw.path !== 'string' || raw.path === '') return
     const pid = typeof raw.pid === 'number' ? raw.pid : undefined
-    log.append({
+    options.onFileEvent?.({
+      op,
+      path: raw.path,
+      ...(typeof raw.path2 === 'string' ? { path2: raw.path2 } : {}),
+      ...(typeof raw.inView === 'boolean' ? { inView: raw.inView } : {}),
+    })
+    log?.append({
       kind: 'file',
       op: op as FileOp,
       path: raw.path,

@@ -124,6 +124,13 @@ export interface SessionLaunchOptions {
    */
   learnNetwork?: boolean
   /**
+   * `--learn`: a file-learning run. It changes nothing about confinement (same
+   * view, same Landlock rules); it only forces full file tracing so the shell
+   * can propose rights from the attempts at the end, and says so loudly. The
+   * caller forces `trace`/`traceReads` for it. Command-line flag only.
+   */
+  learn?: boolean
+  /**
    * The argv to start inside the view instead of the person's interactive shell. A direct
    * command resolves only its own agent profile, so the view contains only its state.
    */
@@ -773,6 +780,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   if (resume) messages.push(`vajra: resuming ${resume[0]}\n`)
   // The restricted banner is printed by shell-inner after the relay is listening and the
   // guard has been applied, so a failed setup never looks like a restricted shell.
+  if (options.learn === true) messages.push('vajra: warning: LEARNING RUN (--learn): file attempts are being recorded to propose policy rights at the end. Confinement is unchanged — nothing is loosened by learning, and this is not a weaker sandbox. Nothing will be written unless you ask with --learn-write or answer yes at the end.\n')
   if (learning) messages.push('vajra: warning: network learning: every host on port 443 is allowed and recorded; this is not a restricted network\n')
   else if (restricted) messages.push('vajra: denied hosts can be allowed on the control page\n')
   else if (options.networkMode === 'open') messages.push('vajra: warning: --network open: the network is not restricted for this run\n')
@@ -927,6 +935,8 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
         agentState: grantPolicy.agentState.flatMap(state => state.paths),
         toolCache: [cacheDir, tmpDir],
         granted: [...resolution.grantRead, ...resolution.grantWrite],
+        grantRead: [...resolution.grantRead],
+        grantWrite: [...resolution.grantWrite],
       },
     }),
     ...(inbound === undefined ? {} : { inbound }),
