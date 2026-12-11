@@ -153,6 +153,19 @@ export const ECOSYSTEMS: readonly Ecosystem[] = [
       { variable: 'GOCACHE', folder: 'go-build' },
       // https://pkg.go.dev/cmd/go#hdr-Compile_and_install_packages (GOMODCACHE)
       { variable: 'GOMODCACHE', folder: 'go-mod' },
+      // GOPATH (default ~/go) is not a cache, but the go command keeps the
+      // checksum-database lookup state under GOPATH/pkg/sumdb and fails module
+      // verification when that directory cannot be created: with the default,
+      // `go mod tidy`/`go mod download` die with "open
+      // <home>/go/pkg/sumdb/sum.golang.org/latest: no such file or directory"
+      // because the home directory is denied inside the shell (measured by
+      // test/ecosystem-compat.e2e.test.mjs; the same commands succeed outside
+      // Vajra). Pointing GOPATH at the project cache leaves GOMODCACHE, set
+      // above, as the module cache; it also relocates the default install
+      // target (GOPATH/bin) there, so `go install` stays out of the denied
+      // home too. Paths-only, like the other variables here.
+      // https://pkg.go.dev/cmd/go#hdr-Build_and_installation_commands (GOPATH)
+      { variable: 'GOPATH', folder: 'gopath' },
       // `go test` builds the test binary in a temporary work directory and
       // executes it from there; the shell's /tmp is a noexec view tmpfs, so
       // the default TMPDIR fails with "fork/exec ...: permission denied".

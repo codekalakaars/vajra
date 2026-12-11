@@ -155,6 +155,10 @@ test('the environment names each tool and keeps HOME and XDG_CACHE_HOME alone', 
     UV_CACHE_DIR: '/cache/uv',
     GOCACHE: '/cache/go-build',
     GOMODCACHE: '/cache/go-mod',
+    // GOPATH joins the set so the go command can keep its sumdb lookup state
+    // (GOPATH/pkg/sumdb) in the project cache instead of the denied home
+    // directory; see the Go row in src/ecosystems/index.ts.
+    GOPATH: '/cache/gopath',
     // GOTMPDIR joins the set so `go test` can execute its test binary from
     // the project cache instead of the noexec view /tmp (see the Go row in
     // src/ecosystems/index.ts and test/stack-workflows.test.mjs).

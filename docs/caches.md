@@ -26,6 +26,7 @@ from that table.
 | uv | `UV_CACHE_DIR` | `uv` |
 | go | `GOCACHE` | `go-build` |
 | go modules | `GOMODCACHE` | `go-mod` |
+| go workspace | `GOPATH` | `gopath` |
 | go test binaries | `GOTMPDIR` | `go-tmp` |
 | Cargo | `CARGO_HOME` | `cargo` |
 | Maven | `MAVEN_OPTS=-Dmaven.repo.local=<cache>/m2/repository` | `m2` |
