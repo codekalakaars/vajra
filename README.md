@@ -19,7 +19,11 @@ no `npm install -g @codekalakaars/vajra` today, and nothing in this
 repository publishes automatically. When they are published, that command
 will install the CLI and the prebuilt native addon for your machine, with
 no Rust toolchain or source checkout needed; see
-[docs/releasing.md](docs/releasing.md).
+[docs/releasing.md](docs/releasing.md). The packaging step already writes
+`SHA256SUMS` and a CycloneDX SBOM beside the tarballs, so a release can be
+verified against its checksums after publication; how that works is in
+[SECURITY.md](SECURITY.md) and
+[docs/releasing.md#checksums-sbom-and-reproducibility](docs/releasing.md#checksums-sbom-and-reproducibility).
 
 Install from a checkout instead:
 
