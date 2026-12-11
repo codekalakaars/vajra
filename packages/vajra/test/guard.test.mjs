@@ -311,6 +311,7 @@ const SYS = {
     settimeofday: 164, clock_settime: 227, clock_adjtime: 305, adjtimex: 159,
     sethostname: 170, setdomainname: 171,
     iopl: 172, ioperm: 173, modify_ldt: 154,
+    kcmp: 312, pidfd_open: 434, pidfd_send_signal: 424, pidfd_getfd: 438,
     ioctl: 16, clone: 56, clone3: 435, renameat2: 316,
   },
   arm64: {
@@ -325,6 +326,7 @@ const SYS = {
     reboot: 142, swapon: 224, swapoff: 225, acct: 89,
     settimeofday: 170, clock_settime: 112, clock_adjtime: 266, adjtimex: 171,
     sethostname: 161, setdomainname: 162,
+    kcmp: 272, pidfd_open: 434, pidfd_send_signal: 424, pidfd_getfd: 438,
     ioctl: 29, clone: 220, clone3: 435, renameat2: 276,
   },
 }
@@ -449,6 +451,123 @@ test('seccomp: a command cannot type into the terminal it shares with the person
   assert.equal(sh(project, rawCall(syscalls.ioctl, '0, 0x5412, 0')).stdout, '1')
   const plain = spawnSync('sh', ['-c', rawCall(syscalls.ioctl, '0, 0x5412, 0')], { encoding: 'utf-8' })
   assert.equal(plain.stdout, '25', 'control: without the filter the call reaches the terminal check')
+})
+
+// The rest of seccomp.rs's deny list, exercised on the real kernel. Arguments are null or bad
+// descriptors, so a call that slipped past the filter fails harmlessly instead of doing the thing.
+// Several of these (fsmount, fspick, settimeofday, swapon, the x86 port calls, userfaultfd on a
+// kernel with vm.unprivileged_userfaultfd=0) also answer EPERM to an unprivileged caller without
+// the filter; for those the filter's part is the deny list the Rust unit tests pin, exactly as
+// the open_by_handle_at row in docs/threat-model.md says. The others answer a different errno
+// without the filter (EINVAL, EFAULT, EBADF, ESRCH, or success), so EPERM here is the filter's.
+test('seccomp: the rest of the deny list is refused on the real kernel', { skip: rawCalls }, (t) => {
+  const { project } = world(t)
+  const EPERM = '1'
+  // process_vm_* and kcmp name this process: perl reads `$$` in a syscall argument list as a
+  // dereference, so the pid goes through a variable (a 0 pid would be ESRCH, not the outcome
+  // the kernel gives a real self-call).
+  const selfCall = (number, rest) => `perl -e 'my $p = $$; my $r = syscall(${number}, $p, ${rest}); print $r < 0 ? $!+0 : "ok"'`
+  const raw = (name, args) => [name, rawCall(syscalls[name], args)]
+  const cases = [
+    ['process_vm_readv', selfCall(syscalls.process_vm_readv, '0, 0, 0, 0')],
+    ['process_vm_writev', selfCall(syscalls.process_vm_writev, '0, 0, 0, 0')],
+    raw('perf_event_open', '0, 0, -1, -1, 0'),
+    raw('userfaultfd', '0'),
+    raw('umount2', '0, 0'),
+    raw('pivot_root', '0, 0, 0, 0'),
+    raw('chroot', '0'),
+    raw('setns', '-1, 0'),
+    raw('open_tree', '-1, 0, 0'),
+    raw('move_mount', '-1, 0, -1, 0, 0'),
+    raw('fsopen', '0, 0'),
+    raw('fsconfig', '-1, 0, 0, 0, 0'),
+    raw('fsmount', '-1, 0, 0'),
+    raw('fspick', '-1, 0, 0, 0'),
+    raw('mount_setattr', '-1, 0, 0, 0'),
+    raw('keyctl', '1, 0, 0, 0, 0'),
+    raw('add_key', '0, 0, 0, 0'),
+    raw('request_key', '0, 0, 0, 0'),
+    raw('reboot', '0xfee1dead, 672274793, 0, 0'),
+    raw('swapon', '0, 0'),
+    raw('swapoff', '0'),
+    raw('acct', '0'),
+    raw('settimeofday', '0, 0'),
+    raw('clock_settime', '0, 0'),
+    raw('clock_adjtime', '0, 0'),
+    raw('adjtimex', '0'),
+    raw('sethostname', '0, 1'),
+    raw('setdomainname', '0, 1'),
+  ]
+  if (syscalls.iopl !== undefined) cases.push(raw('iopl', '3'), raw('ioperm', '0, 1, 1'), raw('modify_ldt', '0, 0, 0'))
+  for (const [name, script] of cases) {
+    assert.equal(sh(project, script).stdout, EPERM, name)
+  }
+})
+
+// kcmp compares another process's kernel objects and a pidfd can be made to hand back a
+// descriptor (pidfd_getfd) or deliver a signal to a process by number (pidfd_send_signal):
+// the same reaching-into-other-processes family as ptrace and process_vm_*, so the filter
+// refuses all of them. Without the filter: kcmp of a process against itself is 0, pidfd_open
+// of a missing pid is ESRCH (3), and pidfd_getfd / pidfd_send_signal on a bad descriptor is EBADF (9).
+test('seccomp: kcmp and the pidfd calls are refused', { skip: rawCalls }, (t) => {
+  const { project } = world(t)
+  const EPERM = '1'
+  const kcmpSelf = `perl -e 'my $p = $$; my $r = syscall(${syscalls.kcmp}, $p, $p, 1, 0, 0); print $r < 0 ? $!+0 : "ok"'`
+  assert.equal(sh(project, kcmpSelf).stdout, EPERM, 'kcmp')
+  assert.equal(sh(project, rawCall(syscalls.pidfd_open, '999999999, 0')).stdout, EPERM, 'pidfd_open')
+  assert.equal(sh(project, rawCall(syscalls.pidfd_getfd, '-1, 0, 0')).stdout, EPERM, 'pidfd_getfd')
+  assert.equal(sh(project, rawCall(syscalls.pidfd_send_signal, '-1, 0, 0, 0')).stdout, EPERM, 'pidfd_send_signal')
+})
+
+// clone3 takes its flags from a struct in memory, which the filter cannot read, so it answers
+// ENOSYS and libc falls back to clone, whose namespace flags the filter does check. Without
+// the filter a null struct with size 0 is EINVAL (22).
+test('seccomp: clone3 is refused with ENOSYS, so the checked clone path is the one used', { skip: rawCalls }, (t) => {
+  const { project } = world(t)
+  assert.equal(sh(project, rawCall(syscalls.clone3, '0, 0')).stdout, '38', 'clone3')
+  const plain = spawnSync('sh', ['-c', rawCall(syscalls.clone3, '0, 0')], { encoding: 'utf-8' })
+  assert.equal(plain.stdout, '22', 'control: without the filter clone3 reaches the kernel')
+})
+
+// A netlink socket talks to the kernel's own subsystems (routes, uevents, generic netlink)
+// and a packet or raw socket bypasses the transport rules: none of them is a TCP connection
+// to an allowlisted host, which is the only network act a confined command has. The filter
+// refuses socket() for AF_NETLINK and AF_PACKET and for a SOCK_RAW type in any family. Raw
+// and packet sockets also need CAP_NET_RAW, which an unprivileged caller lacks, so the kernel
+// refuses those two with or without the filter here; netlink needs no capability and is the
+// distinguishing case (it succeeds without the filter). Ordinary stream and datagram sockets
+// still work. The syscall's domain and type are its first two arguments, which the filter can
+// read; the numbers are AF_NETLINK 16, AF_PACKET 17 and SOCK_RAW 3 on both architectures.
+const hasPython = spawnSync('python3', ['-c', ''], { encoding: 'utf-8' }).status === 0
+test('seccomp: netlink, packet and raw sockets are refused, ordinary ones are not', { skip: rawCalls || !hasPython }, (t) => {
+  const { project } = world(t)
+  writeFileSync(join(project, 'probe.py'), `
+import socket
+for label, fam, typ, proto in [
+  ('netlink', 16, 3, 0),
+  ('packet', 17, 3, 0),
+  ('raw4', 2, 3, 1),
+  ('raw6', 10, 3, 58),
+  ('tcp', 2, 1, 6),
+  ('udp', 2, 2, 0),
+  ('unix', 1, 1, 0),
+]:
+    try:
+        socket.socket(fam, typ, proto).close()
+        print(label, 0)
+    except OSError as e:
+        print(label, e.errno)
+`)
+  const result = sh(project, 'python3 probe.py')
+  assert.equal(result.status, 0, result.stderr)
+  const seen = new Map(result.stdout.trim().split('\n').map(line => line.split(' ')))
+  assert.equal(seen.get('netlink'), '1', 'AF_NETLINK is refused with EPERM')
+  assert.equal(seen.get('packet'), '1', 'AF_PACKET is refused with EPERM')
+  assert.equal(seen.get('raw4'), '1', 'an IPv4 raw socket is refused with EPERM')
+  assert.equal(seen.get('raw6'), '1', 'an IPv6 raw socket is refused with EPERM')
+  assert.equal(seen.get('tcp'), '0', 'a TCP socket still works')
+  assert.equal(seen.get('udp'), '0', 'a UDP socket still works')
+  assert.equal(seen.get('unix'), '0', 'a Unix socket still works')
 })
 
 test('a symbolic link can be made in a writable place, and it opens nothing the link\'s target does not already allow', (t) => {
