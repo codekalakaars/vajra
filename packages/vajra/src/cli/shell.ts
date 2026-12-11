@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { isAbsolute, join, relative, sep } from 'node:path'
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { constants as signalConstants } from 'node:os'
 import { currentCapabilities, judgeEnforcement } from '../guard/enforcement.js'
@@ -8,6 +8,7 @@ import { NetworkSessionManager } from '../network/session.js'
 import { finishActivity, getOrStartActivityLog, recordNet, recordOverload, recordPolicyApplied } from '../activity/session.js'
 import { redactArgv } from '../activity/events.js'
 import { sessionSummaryLines } from '../activity/session-summary.js'
+import { changeScopeForPolicy } from '../activity/scope.js'
 import { safe } from '../activity/sanitize.js'
 import { defaultSessionName } from '../activity/name.js'
 import { displayLine } from './display.js'
@@ -902,6 +903,7 @@ function startRecording(projectRoot: string, request: SessionRequest, options: S
   let network: 'open' | 'restricted' | 'learning' = 'open'
   let allowlistSize: number | null = null
   let named: string | null = null
+  let walkScope: ReturnType<typeof changeScopeForPolicy>
   // Commands and file operations are real records only when the tracer is on; otherwise the lists are empty because nothing looked.
   const traceMode = traceModeFor(options, isHeadless(options.headless))
   try {
@@ -918,6 +920,18 @@ function startRecording(projectRoot: string, request: SessionRequest, options: S
     network = options.learnNetwork ? 'learning' : loaded.policy.network.mode === 'restricted' ? 'restricted' : 'open'
     allowlistSize = network === 'restricted' ? loaded.policy.network.effective.length : null
     if (loaded.chosen.length === 1) named = loaded.chosen[0]?.name ?? null
+    // The baseline walk covers only what this session could write (see
+    // activity/scope.ts); rights inside the project come only from the
+    // policy file, and a user-config write grant inside it is refused at
+    // launch, so the extra roots here are a belt-and-braces for a grant
+    // spelled inside the project by any future path.
+    const extraRoots: string[] = []
+    for (const grant of loaded.grantWrite) {
+      if (!isAbsolute(grant)) continue
+      const rel = relative(projectRoot, grant)
+      if (rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`)) extraRoots.push(rel.split(sep).join('/'))
+    }
+    walkScope = changeScopeForPolicy(loaded.policy, extraRoots)
   } catch {
     // The launch below reports a real policy problem properly; the record just says unknown.
   }
@@ -931,5 +945,5 @@ function startRecording(projectRoot: string, request: SessionRequest, options: S
     command: request.kind === 'command' ? redactArgv(request.command) : null,
     headless: isHeadless(options.headless),
     allowlistSize,
-  }))
+  }, undefined, walkScope === undefined ? {} : { scope: walkScope }))
 }

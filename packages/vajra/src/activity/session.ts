@@ -1,7 +1,7 @@
 import { policyHash } from '../session/drift.js'
 import { join } from 'node:path'
 import { ActivityLog } from './log.js'
-import { diffSnapshots, loadBaseline, saveBaseline, snapshotTree, type SnapshotResult } from './changes.js'
+import { activityWalkLimits, changesBetween, loadBaseline, saveBaseline, snapshotForBaseline, snapshotTree, type SnapshotLimits, type SnapshotResult, type SnapshotScope } from './changes.js'
 import type { ActivityEvent, NetEvent, SessionMeta } from './events.js'
 import { summarize, type Summary } from './summary.js'
 
@@ -23,11 +23,19 @@ export function currentActivityLog(): ActivityLog | null {
   return current
 }
 
+/** How the baseline walk is bounded and scoped when a session starts its recording. */
+export interface ActivityWalkOptions {
+  /** Walk only what the session could write (see `activity/scope.ts`); absent, the whole tree, as before. */
+  scope?: SnapshotScope
+  /** Entry and time budget for the walk; absent, `VAJRA_ACTIVITY_WALK_MS` or the default. */
+  limits?: SnapshotLimits
+}
+
 /**
  * Start the recording, or return the running one. Recording is a convenience for the developer and must
  * never stop a session, so a failure to make the directory is one stderr line and `null`, not an error.
  */
-export function getOrStartActivityLog(init: SessionInit, write: (line: string) => void = line => process.stderr.write(line)): ActivityLog | null {
+export function getOrStartActivityLog(init: SessionInit, write: (line: string) => void = line => process.stderr.write(line), walk?: ActivityWalkOptions): ActivityLog | null {
   if (current !== null) return current
   if (finished) return null
   try {
@@ -38,9 +46,10 @@ export function getOrStartActivityLog(init: SessionInit, write: (line: string) =
   }
   projectRoot = init.project
   if (init.sources.changes) {
-    baseline = snapshotTree(init.project)
+    baseline = snapshotTree(init.project, walk?.limits ?? activityWalkLimits(), walk?.scope)
     try { saveBaseline(join(current.dir, 'baseline.json'), baseline) } catch { /* a live diff from another process then has no baseline */ }
     if (baseline.truncated) current.note('the project is large: the before/after comparison covers only part of it')
+    else if (walk?.scope !== undefined) current.note('the before/after comparison covers only the parts of the project this session could write, so a very large project stays fast to compare')
   }
   if (init.network === 'open') current.note('network is open, so the hosts the agent reached are not observed; use --learn-network or a restricted network to record them')
   return current
@@ -72,7 +81,7 @@ export function recordNet(decision: { host: string; port: number; outcome: 'allo
 
 /** The project's changes since the session started, from the stored baseline. Works from another process too. */
 export function changesSince(base: SnapshotResult, project: string): { op: 'created' | 'modified' | 'deleted'; path: string }[] {
-  return diffSnapshots(base.files, snapshotTree(project).files)
+  return changesBetween(base, snapshotForBaseline(project, base))
 }
 
 /** What finishing already computed, handed to the session-end summary so it does not walk the project or re-read the log. */
@@ -101,9 +110,10 @@ export function finishActivity(exitCode: number | null): FinishedActivity | null
   if (baseline !== null && projectRoot !== null) {
     // This is the one project walk of the session end. Keep its result: the
     // summary below is built from it rather than walking the tree again.
-    changes = changesSince(baseline, projectRoot)
+    const after = snapshotForBaseline(projectRoot, baseline)
+    changes = changesBetween(baseline, after)
     for (const change of changes) current.append({ kind: 'change', op: change.op, path: change.path })
-    if (baseline.truncated) current.note('the before/after comparison was partial: the project is large')
+    if (baseline.truncated || after.truncated) current.note('the before/after comparison was partial: the project is large')
   }
   current.end(exitCode)
   current = null

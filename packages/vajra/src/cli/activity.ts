@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { activityRoot, findSession, listSessions, pruneActivity, readEvents, type StoredSession } from '../activity/log.js'
 import { formatSize, parseAgeDays, parseKeepCount, parseRetentionSize, type RetentionPolicy } from '../activity/retention.js'
-import { diffSnapshots, loadBaseline, snapshotTree } from '../activity/changes.js'
+import { changesBetween, loadBaseline, snapshotForBaseline } from '../activity/changes.js'
 import { summarize, suggest, type Summary } from '../activity/summary.js'
 import { sessionExport, writeSessionExport, type ExportFormat } from '../activity/export.js'
 import { sessionDisplayName } from '../activity/name.js'
@@ -66,7 +66,7 @@ function load(selector: string): Loaded {
     const baseline = loadBaseline(join(session.dir, 'baseline.json'))
     if (baseline !== null && (session.running || session.meta.endedAt === undefined)) {
       live = true
-      for (const change of diffSnapshots(baseline.files, snapshotTree(session.meta.project).files)) events.push({ kind: 'change', t: Date.now(), op: change.op, path: change.path })
+      for (const change of changesBetween(baseline, snapshotForBaseline(session.meta.project, baseline))) events.push({ kind: 'change', t: Date.now(), op: change.op, path: change.path })
     }
   }
   return { session, events, summary: summarize(events), live }

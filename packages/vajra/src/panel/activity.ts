@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 import { currentActivityLog } from '../activity/session.js'
 import { readEvents, type ActivityLog } from '../activity/log.js'
-import { diffSnapshots, loadBaseline, snapshotTree } from '../activity/changes.js'
+import { changesBetween, loadBaseline, snapshotForBaseline } from '../activity/changes.js'
 import { summarize, type Summary } from '../activity/summary.js'
 import type { ActivityEvent, SessionMeta } from '../activity/events.js'
 import { offerableTargets } from './network.js'
@@ -297,8 +297,8 @@ export function loadRunningActivity(projectRoot: string, log: ActivityLog | null
     try {
       const baseline = loadBaseline(join(log.dir, 'baseline.json'))
       if (baseline !== null) {
-        const current = snapshotTree(projectRoot)
-        for (const change of diffSnapshots(baseline.files, current.files)) {
+        const current = snapshotForBaseline(projectRoot, baseline)
+        for (const change of changesBetween(baseline, current)) {
           events.push({ kind: 'change', t: now, op: change.op, path: change.path })
         }
         if (baseline.truncated || current.truncated) {
