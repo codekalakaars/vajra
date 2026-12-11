@@ -241,6 +241,28 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
   const loopbackPorts = dedupeLoopbackEndpoints([...(options.loopbackPorts ?? []), ...(options.parentLoopback ? parentLoopbackPorts() : [])])
   return (async (): Promise<Session> => {
     try {
+      // The session limits for this run, resolved and their disk baseline started before anything
+      // else: a flag wins over the floored file settings, and a field no file set takes the built-in
+      // default — the disk cap from the free space on the project's filesystem right now, so the
+      // half-free invariant is about the space present at this start. The free space at this start
+      // is sampled once: the built-in disk cap is sized from it, and the session's registry record
+      // carries it so the aggregate cap can be sized from the smallest free space any live session
+      // started with. The baseline `du` starts here too, as a child process, so it walks the tree
+      // while this process does its synchronous startup work (the view, the activity baseline)
+      // instead of adding its whole walk to the wait for the command to start — on a 150,000-file
+      // tree that walk is a few hundred milliseconds. It is awaited before the spawn below, so it
+      // still predates every byte the confined command can write; when the cap is off there is
+      // nothing to count from, so no `du` runs at all.
+      const freeAtStartBytes = freeDiskBytes(projectRoot)
+      const resolvedLimits = resolveEffectiveLimits({
+        ...(options.limits !== undefined ? { flag: options.limits } : {}),
+        configured: resolution.limits,
+        configuredSources: resolution.limitSources,
+        freeBytes: freeAtStartBytes,
+      })
+      const diskBaselinePromise: Promise<number | null | undefined> = resolvedLimits.maxDiskBytes === null
+        ? Promise.resolve(undefined)
+        : diskUsage(writableRootsFor(projectRoot))
       // Fail closed before anything starts: a restricted policy without a working
       // namespace or proxy must refuse, never fall back to the shared network.
       if (options.learnNetwork) {
@@ -311,26 +333,14 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
           throw new Error(`vajra: --publish ${port}: the host port cannot be opened (${error instanceof Error ? error.message : String(error)})`)
         }
       }
-      // The session limits for this run: a flag wins over the floored file settings, and a field
-      // no file set takes the built-in default — the disk cap from the free space on the project's
-      // filesystem right now, so the half-free invariant is about the space present at this start.
-      // The free space at this start, sampled once: the built-in disk cap is sized from it, and
-      // the session's registry record carries it so the aggregate cap can be sized from the
-      // smallest free space any live session started with.
-      const freeAtStartBytes = freeDiskBytes(projectRoot)
-      const resolvedLimits = resolveEffectiveLimits({
-        ...(options.limits !== undefined ? { flag: options.limits } : {}),
-        configured: resolution.limits,
-        configuredSources: resolution.limitSources,
-        freeBytes: freeAtStartBytes,
-      })
-      // The disk baseline is measured before the confined command starts, so growth written in
-      // its first seconds counts. It is the one `du` every capped session pays at startup (the
-      // guard then re-measures on the disk poll); when the cap is off there is nothing to count
-      // from, so no `du` runs at all.
-      const diskBaselineBytes = resolvedLimits.maxDiskBytes === null
-        ? undefined
-        : await diskUsage(writableRootsFor(projectRoot))
+      // The baseline measurement started above finishes here, before the spawn: growth written in
+      // the command's first seconds still counts. A measurement that failed (null) is no baseline,
+      // not a zero one: the guard then takes its baseline at its first successful poll, and says so.
+      const measuredBaseline = await diskBaselinePromise
+      const diskBaselineBytes = measuredBaseline ?? undefined
+      if (resolvedLimits.maxDiskBytes !== null && measuredBaseline === null) {
+        process.stderr.write('vajra: warning: the disk usage before this session could not be measured, so the disk growth cap counts from the first successful measurement instead\n')
+      }
       const child: ChildProcess = spawn(launch.command, launch.args, { stdio: launch.traceSocket === undefined ? 'inherit' : ['inherit', 'inherit', 'inherit', launch.traceSocket.innerFd], env: launch.env })
       childPid = child.pid ?? 0
       timingMark('command-started')
