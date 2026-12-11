@@ -119,8 +119,8 @@ status` (2000 files; the 150,000-file measurement under "Can anything…"
 below shows what happens at larger counts). A `pnpm -r build` inside the
 sandbox was attempted and fails for an unrelated reason (the throwaway HOME
 has no pnpm store or cargo home), so it is not used as a measurement.
-Defaults follow the costs: exec + write-ish file operations with
-`--trace` and by default interactively, reads off unless `--trace-reads`.
+Defaults follow the costs: commands by default interactively, file writes
+only with `--trace`, reads only with `--trace-reads`.
 
 ### Recording is on by default for interactive sessions
 
@@ -143,14 +143,15 @@ noise on work where execs are not the whole job — which is the common case
 for an agent session, dominated by the agent process itself, its model
 calls and its long-running tools. The pure-spawn loop is the worst case by
 construction and sits around the 10% line; everything else is well under
-it. Recording commands began as this exec-only interactive default; it is
-now the full trace (exec plus write-ish file operations, the same mode as
-`--trace`) that an interactive session gets by default (`vajra`,
-`vajra <agent>`, `vajra run`), with `--no-trace` to turn it off and
-`--trace-exec` for commands only. Write-ish operations are the smaller,
-denial-prone share of file work (reads stay behind `--trace-reads`, for
-the cost measured below), and the policy evaluation of each traced
-attempt (next section) makes a denied write visible without asking.
+it. Recording commands is the interactive default (`vajra`, `vajra <agent>`,
+`vajra run`), with `--no-trace` to turn it off; file writes are `--trace`.
+They were briefly part of the default and were taken back out: a create-heavy
+workload pays a notification per file write, measured at about 0.2 ms each
+(30,000 small files written by one Node process: 1.4–1.9 s with
+`--trace-exec`, about 8 s with `--trace`), which an `npm install` of a large
+tree would feel as seconds on every session. The policy evaluation of each
+traced attempt (next section) makes a denied write visible when you ask for
+it.
 Headless runs stay off unless `--trace`, `--trace-exec` or `--trace-reads`
 is given, so wrappers that run headless see no change. Each exec event already carries `pid` and (when read from
 `/proc/<pid>/stat`) `ppid`, which is what attribution to the agent process
@@ -237,11 +238,10 @@ half of it the supervisor round trip, half the TypeScript recording — a
 run that dropped file events in TS before appending took ~4.5–7.7 s in two
 further samples). Notifying *every* read open by default would add seconds
 to minutes on open-heavy work (a full-tree scan reads 150,000 files), which
-is why plain read opens stay behind `--trace-reads`: the interactive
-default traces exec plus write-ish file operations, and a denied read is
-listed in sessions that trace reads. Denied writes, creates, deletes and
-hidden-path write attempts are therefore visible by default; denied reads
-are visible with `--trace-reads`. The evaluation itself is lexical and
+is why plain read opens stay behind `--trace-reads`, and file writes
+behind `--trace`: the interactive default traces commands only. Denied
+writes, creates, deletes and hidden-path write attempts are visible with
+`--trace`; denied reads with `--trace-reads`. The evaluation itself is lexical and
 bounded (small lists, no filesystem access), and the number of distinct
 denied paths whose verdict is recorded is capped per session, with a note
 in the record when the cap is hit — past it, attempts are still recorded

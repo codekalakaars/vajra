@@ -166,7 +166,7 @@ export function addSessionOptions<T extends Command>(command: T): T {
     }))
     .option('--no-overload-guard', 'Turn off overload protection (on by default: it warns when the machine is overloaded and stops what causes it if it lasts)')
     .option('--cgroup-dir <path>', 'Enforce this session\'s --max-processes, --max-memory and --max-cpu limits with cgroup2 under this delegated parent directory (a writable slice whose subtree_control enables cpu, memory and pids; `vajra doctor` reports what this machine offers); refuses to start (125) if they cannot be applied. The polling guards still apply, and disk growth has no cgroup equivalent')
-    .option('--trace', 'Record which commands the session runs and which files it writes, so settings can be tuned from what the agent really did (the interactive default; denied attempts are marked with the deciding rule)')
+    .option('--trace', 'Record which commands the session runs and which files it writes, so settings can be tuned from what the agent really did (off by default: each file write costs about 0.2 ms; denied attempts are marked with the deciding rule)')
     .option('--no-trace', 'Do not record commands or file operations: turn off the recording an interactive session does by default')
     .option('--trace-exec', 'Record only which commands the session runs (no file operations and no denied-file verdicts); off for headless runs unless asked')
     .option('--trace-reads', 'With --trace, also record files read (much more output; implies --trace)')

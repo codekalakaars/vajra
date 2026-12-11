@@ -112,10 +112,9 @@ are built and verified (see [docs/releasing.md](docs/releasing.md)) but no
   shell grants the agents installed on the machine (or exactly
   `--agent claude,codex`) instead of every agent's login and API hosts;
   `vajra config set <agent> network.allow <host>` adds to the default list
-  instead of replacing it; commands a session runs and the files it writes
-  are recorded by default, with denied attempts marked by the policy
-  evaluation that judged them (`--no-trace` turns recording off,
-  `--trace-exec` narrows it to commands);
+  instead of replacing it; commands a session runs are recorded by default (`--no-trace` turns
+  recording off; `--trace` adds the files it writes, with denied attempts
+  marked by the policy evaluation that judged them);
   while an agent runs on a terminal, network denial lines are not printed
   onto its screen (the summary, the page and the dashboard carry them); and a
   session refuses to start when Vajra's state directory is inside the
@@ -185,9 +184,9 @@ are built and verified (see [docs/releasing.md](docs/releasing.md)) but no
   the end-of-session summary, grouped by path with the deciding rule and
   a one-line fix — Vajra's policy evaluation of each attempt (hidden in
   the view, or refused for lack of the right), not an observed kernel
-  verdict — and the interactive trace default now includes write-ish
-  file operations alongside commands (`--trace-exec` narrows it back,
-  `--trace-reads` adds reads).
+  verdict — with `--trace` (commands plus file writes; `--trace-reads` adds reads).
+  File operations are not traced by default: each costs about 0.2 ms, which
+  a 30,000-file install feels as several seconds.
 - **T3 Code support** (experimental, outside the 0.1.0 support promise):
   `vajra wrappers install` writes the wrapper script T3's Claude provider
   can use as its binary path (`vajra wrappers check` verifies it), a loopback broker

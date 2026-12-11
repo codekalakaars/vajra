@@ -75,7 +75,7 @@ function recorded(home) {
 
 const execEvents = events => events.filter(e => e.kind === 'exec')
 
-test('trace default: an interactive run records exec and file events without --trace', { skip }, t => {
+test('trace default: an interactive run records the commands it ran, not file operations, without --trace', { skip }, t => {
   const { home, project } = world(t)
   const result = run({ home, project }, [], {}, 'echo hi; ls; touch box/new.txt; echo x >> ro.txt; echo after')
   assert.equal(result.status, 0, result.stderr)
@@ -83,15 +83,24 @@ test('trace default: an interactive run records exec and file events without --t
 
   const { meta, events } = recorded(home)
   assert.equal(meta.sources.exec, true, 'the record says exec was recorded')
-  assert.equal(meta.sources.files, true, 'the interactive default records file operations too')
+  assert.equal(meta.sources.files, false, 'file operations cost a notification each, so they are asked for with --trace')
   const execs = execEvents(events)
   assert.ok(execs.some(e => /sh$/.test(e.argv[0] ?? '')), 'the sh exec is recorded')
   assert.ok(execs.some(e => e.argv[0] === 'ls'), 'what the session ran is recorded without a flag')
+  assert.equal(events.filter(e => e.kind === 'file').length, 0, 'no file operation is recorded by default')
+})
+
+test('trace default: --trace records file writes, with the policy verdict on the denied one', { skip }, t => {
+  const { home, project } = world(t)
+  const result = run({ home, project }, ['--trace'], {}, 'echo hi; ls; touch box/new.txt; echo x >> ro.txt; echo after')
+  assert.equal(result.status, 0, result.stderr)
+  const { meta, events } = recorded(home)
+  assert.equal(meta.sources.files, true)
   const created = events.find(e => e.kind === 'file' && e.op === 'create' && e.path === join(project, 'box', 'new.txt'))
-  assert.ok(created, 'a write in a writable folder records a file event by default')
+  assert.ok(created, 'a write in a writable folder records a file event')
   assert.equal(created.denied, undefined, 'an allowed write carries no verdict')
   const denied = events.find(e => e.kind === 'file' && e.path === join(project, 'ro.txt'))
-  assert.ok(denied, 'the denied write to a read-only file is recorded by default')
+  assert.ok(denied, 'the denied write to a read-only file is recorded')
   assert.equal(denied.denied?.kind, 'refused')
   assert.match(denied.denied?.rule ?? '', /default gives readable/)
   assert.match(denied.denied?.fix ?? '', /vajra why/)

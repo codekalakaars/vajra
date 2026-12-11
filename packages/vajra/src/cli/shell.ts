@@ -129,15 +129,15 @@ export interface SessionRunOptions {
 export type TraceMode = 'off' | 'exec' | 'full' | 'reads'
 
 /**
- * The tracing a session gets. Interactive sessions record commands and
- * write-ish file operations by default, so a denied write is visible in the
- * record (with the policy evaluation of activity/file-denials.ts) without
- * asking; plain read opens stay behind `--trace-reads` because notifying
- * every one costs measured tenths of a millisecond each (see
- * docs/activity-trace.md). Headless ones stay off unless tracing was asked
- * for, so the T3 wrappers are unchanged. `--trace-reads` implies the full
- * trace, `--trace` is exec plus file operations, `--trace-exec` is commands
- * only, and `--no-trace` (`trace: false`) turns the default off.
+ * The tracing a session gets. Interactive sessions record the commands they
+ * run by default; recording file operations (and with it the policy verdict
+ * on every denied write) is `--trace`. Notifying each file write costs about
+ * 0.2 ms, which a create-heavy install (tens of thousands of files) feels as
+ * several seconds, so that is a choice rather than a tax on every session
+ * (measured in docs/activity-trace.md). Headless ones stay off unless tracing
+ * was asked for, so the T3 wrappers are unchanged. `--trace-reads` implies
+ * the full trace, `--trace` is exec plus file writes, `--trace-exec` is
+ * commands only, and `--no-trace` (`trace: false`) turns the default off.
  */
 export function traceModeFor(options: SessionRunOptions, headless: boolean): TraceMode {
   // A learning run is its trace: reads included, even headless, and even over
@@ -147,7 +147,7 @@ export function traceModeFor(options: SessionRunOptions, headless: boolean): Tra
   if (options.trace === true) return 'full'
   if (options.traceExecOnly === true) return 'exec'
   if (options.trace === false) return 'off'
-  return headless ? 'off' : 'full'
+  return headless ? 'off' : 'exec'
 }
 
 /** How long a session gets to stop after its parent is gone, before it is killed: the same 5 s a host gives an agent. */
