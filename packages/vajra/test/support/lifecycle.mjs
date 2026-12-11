@@ -1,10 +1,11 @@
 import { spawn } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync, lstatSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync, lstatSync } from 'node:fs'
 import { connect, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
+import { removeTree } from './remove-tree.mjs'
 
 /**
  * Helpers for the lifecycle tests: a throwaway project, home, runtime directory and activity record per
@@ -42,10 +43,34 @@ export function fixture(t, { prefix = 'vajra-life-' } = {}) {
   // Unset, not emptied: nothing a test starts may inherit a display from the developer's session.
   for (const name of ['DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'VAJRA_HEADLESS', 'VAJRA_PRESET']) delete env[name]
   const fx = { root, ...dirs, env }
-  t.after(() => {
-    // A test that failed halfway must not leave the fixture's processes behind.
-    for (const proc of related(root)) { try { process.kill(proc.pid, 'SIGKILL') } catch { /* gone */ } }
-    rmSync(root, { recursive: true, force: true })
+  // One cleanup hook, and it stops the fixture's processes before it removes
+  // anything: hooks run in registration order and a throwing hook skips the
+  // rest, so separate kill/rm hooks can orphan processes (and then the rm
+  // failure hides the leak). Killing is asynchronous, so wait until the
+  // snapshotted processes are actually gone (matched by pid and start time,
+  // so a recycled pid is never signalled), then remove with retries for the
+  // ENOTEMPTY/EBUSY a dying process can still cause. Every step is attempted
+  // even if an earlier one failed; failures are reported together at the end.
+  t.after(async () => {
+    const errors = []
+    try {
+      const targets = related(root)
+      for (const proc of targets) { try { process.kill(proc.pid, 'SIGKILL') } catch { /* gone */ } }
+      const deadline = Date.now() + 10_000
+      while (Date.now() < deadline && stillAlive(targets).length > 0) await delay(25)
+      const survivors = stillAlive(targets)
+      if (survivors.length > 0) {
+        errors.push(`still alive after SIGKILL: ${survivors.map(p => `${p.pid} ${p.cmd}`).join('; ')}`)
+      }
+    } catch (e) {
+      errors.push(`killing fixture processes: ${e instanceof Error ? e.message : String(e)}`)
+    }
+    try {
+      await removeTree(root)
+    } catch (e) {
+      errors.push(`removing ${root}: ${e instanceof Error ? e.message : String(e)}`)
+    }
+    if (errors.length > 0) throw new Error(`fixture cleanup failed: ${errors.join('; ')}`)
   })
   return fx
 }
