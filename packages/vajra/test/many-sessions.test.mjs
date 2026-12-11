@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
+import { trustPolicyFile } from './support/trust.mjs'
 
 /**
  * Many sessions at once: the headline use is running several confined
@@ -348,7 +349,6 @@ test('3. a policy edit through one session\'s control socket is seen by its sibl
 const ASKER = `
 import net from 'node:net'
 import { writeFileSync, appendFileSync } from 'node:fs'
-import { trustPolicyFile } from './support/trust.mjs'
 const proxy = new URL(process.env.HTTPS_PROXY)
 appendFileSync('src/runs', 'x\\n')
 const ask = () => new Promise(resolve => {

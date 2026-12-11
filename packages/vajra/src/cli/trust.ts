@@ -66,6 +66,11 @@ async function runTrust(options: TrustOptions): Promise<number> {
     }
     return listTrusted()
   }
+  // Consent is the developer's, given outside the sandbox: a session's own view of the state directory is not the real one,
+  // so a record made from inside would mean nothing, and saying so is better than pretending it was recorded.
+  if (process.env.VAJRA_GUARD !== undefined && process.env.VAJRA_GUARD !== '') {
+    return fail('run this outside the Vajra session: trusting a project file is for the developer, and the state directory it is recorded in is not reachable from inside')
+  }
   if (options.revoke === true && (options.yes === true || options.agent !== undefined)) {
     usageError('--revoke cannot be combined with --yes or --agent: it removes the trust record for the project', USAGE)
     return 125

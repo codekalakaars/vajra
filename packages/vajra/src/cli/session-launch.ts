@@ -531,6 +531,14 @@ export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balan
     innerOverride = mergedTop
   }
 
+  // The inner guard (inside the view) is handed the policy the outer process judged, not told to read the file again: a file
+  // that changed in the moments between the consent check and the guard's own read (a `git pull` in another terminal)
+  // would otherwise be applied without it. An argument is limited to about 128 KiB, so a file larger than that is the one
+  // case left to be read again, which the view pins read-only for the whole session.
+  if (!changed && basePolicy.fromFile && innerOverride === undefined) {
+    const handed = JSON.stringify(baseTop)
+    if (handed.length < 100_000) innerOverride = baseTop
+  }
   const dropped = floorResult !== null && !trusted && floorResult.loose.length > 0
   const guardOff = floorResult?.guardOff === true
   const trustCommand = trustCommandFor(projectRoot, agentName)

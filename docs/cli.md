@@ -183,6 +183,8 @@ The proposal includes a restricted network: `"network": {"mode": "restricted", "
 | `--git commit` | Add `"git": "commit"`; the only accepted value |
 | `--create-output-dirs` | Create the missing build output folders of the detected ecosystems |
 
+`vajra init` records the file it writes as trusted for this project (see [`vajra trust`](#vajra-trust)), so a proposal that asks for something looser than the defaults, such as `--git commit`, starts without a question: you asked for it. The proposal itself is restricted and filtered, so it asks nothing.
+
 Without `--force`, an existing `.vajra.json` is kept; Vajra prints the differences (a changed `network` key is not among them) and exits 0. Answering no, and `--print`, also exit 0. Without a terminal and without `--yes`, nothing is written and the command exits 1.
 
 The generated policy sets `"env": {"mode": "filtered"}`, so secret-looking host variables do not reach the confined shell unless the file is edited afterwards; it hides detected `.env` and `.env.*` files (not `.env.example`, `.env.sample` or `.env.template`), `secrets/` and `.secrets/` folders and root `*.pem`/`*.key` files with `"read": false`. When a hidden name is inside a folder the proposal would otherwise make writable, that folder is left read-only, because a hidden name cannot live inside a writable folder. When a secret is at the project root, the proposal does not give the root `create`.
@@ -313,6 +315,8 @@ For a host it prints `allowed` or `refused` under the resolved network and the p
 | 0 | allowed, or the path is visible |
 | 1 | refused, or the path is hidden |
 | 125 | a usage error (missing or extra argument, unknown `--agent`, invalid `--network` or `host:port`), or a policy a launch would refuse |
+
+When the current project's `.vajra.json` has keys that are looser than the defaults (or than your configuration) and you have not trusted that exact file, the answer is from the policy a start would run, which leaves those keys out, and `vajra why` says so on stderr with the same one line a start prints (`vajra: ignored .vajra.json network, env: looser than the built-in defaults; …: vajra trust`).
 
 ## `vajra config`
 

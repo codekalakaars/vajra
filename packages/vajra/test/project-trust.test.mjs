@@ -506,6 +506,65 @@ test('a forged trust record cannot be made from inside a session, and a file the
   assert.equal(fx.probe().stdout, 'token=[]\n')
 })
 
+test('the inner guard is handed the policy that was judged, so a file changed after the consent check is never read again', { skip }, async t => {
+  const fx = fixture(t)
+  const { loadLaunchPolicy } = await imp('cli', 'session-launch.js')
+  const saved = { ...process.env }
+  Object.assign(process.env, { HOME: fx.home, XDG_STATE_HOME: fx.state, XDG_CONFIG_HOME: join(fx.root, 'c') })
+  t.after(() => {
+    for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key]
+    Object.assign(process.env, saved)
+  })
+  const strict = { version: 1, env: { mode: 'filtered' }, network: { mode: 'restricted', presets: ['npm'] }, paths: { 'src/': { write: true } } }
+  mkdirSync(join(fx.project, 'src'), { recursive: true })
+  fx.writePolicy(strict)
+  const resolution = loadLaunchPolicy(fx.project, { command: ['true'], agent: 'none' })
+  assert.deepEqual(resolution.innerOverride, strict, 'a file that needed no change is passed on as it was read')
+  fx.writePolicy(LOOSE)
+  const dropped = loadLaunchPolicy(fx.project, { command: ['true'], agent: 'none' })
+  assert.equal(dropped.consent.dropped, true)
+  assert.equal(dropped.innerOverride.network.mode, 'restricted', 'a dropped key is dropped for the inner guard too')
+  assert.equal(dropped.innerOverride.env.mode, 'filtered')
+})
+
+/** Run a control-page save in a child process, with the environment a session's outer process has. */
+function panelSave(fx, script) {
+  const source = `
+    const { loadLaunchPolicy } = await import(${JSON.stringify(pathToFileURL(join(dist, 'cli', 'session-launch.js')).href)})
+    const rights = await import(${JSON.stringify(pathToFileURL(join(dist, 'panel', 'rights.js')).href)})
+    // A running session has judged the file it started from (which notes a text that asked for nothing looser).
+    loadLaunchPolicy(${JSON.stringify(fx.project)}, { command: ['true'], agent: 'none' })
+    ${script}
+  `
+  return spawnSync(process.execPath, ['--input-type=module', '-e', source], { cwd: fx.project, env: fx.env, encoding: 'utf-8', timeout: 60_000 })
+}
+
+test('a control-page save by the developer is recorded as trusted when it builds on a file that asked for nothing looser, and not when it builds on an untrusted looser one', { skip }, t => {
+  const fx = fixture(t)
+  assert.equal(spawnSync('git', ['init', '-q', '.'], { cwd: fx.project, env: fx.env }).status, 0)
+  mkdirSync(join(fx.project, 'src'), { recursive: true })
+  const touch = ['run', '--no-browser', '--headless', '--agent', 'none', '--', 'sh', '-c', 'touch .git/page-probe && echo wrote || echo refused']
+
+  // A cloned file no looser than the floor: the developer switches on commit mode on the page.
+  fx.writePolicy({ version: 1, env: { mode: 'filtered' } })
+  const saved = panelSave(fx, `rights.saveGitMode(${JSON.stringify(fx.project)}, 'commit')`)
+  assert.equal(saved.status, 0, saved.stderr)
+  assert.equal(JSON.parse(readFileSync(fx.policyPath, 'utf-8')).git, 'commit')
+  const applied = fx.run(touch)
+  assert.equal(applied.stdout, 'wrote\n', applied.stderr)
+  assert.deepEqual(ignoredLines(applied.stderr), [])
+
+  // A cloned file with looser keys the developer never agreed to: a harmless-looking page edit does not launder them.
+  rmSync(join(fx.project, '.git', 'page-probe'), { force: true })
+  fx.writePolicy(LOOSE)
+  const edited = panelSave(fx, `rights.saveRights(${JSON.stringify(fx.project)}, 'src/', true, { read: true, write: true, delete: false, create: false })`)
+  assert.equal(edited.status, 0, edited.stderr)
+  assert.equal(JSON.parse(readFileSync(fx.policyPath, 'utf-8')).env.mode, 'passthrough', 'the edit kept the file\'s own keys')
+  const after = fx.probe()
+  assert.equal(after.stdout, 'token=[]\n', 'still not trusted: the sentinel does not reach the command')
+  assert.equal(ignoredLines(after.stderr).length, 1, after.stderr)
+})
+
 test('the trust check runs again on a restart: the launch resolution reads the file and the record every time', { skip }, async t => {
   const fx = fixture(t)
   const { loadLaunchPolicy } = await imp('cli', 'session-launch.js')
@@ -563,6 +622,12 @@ test('`vajra trust` with no .vajra.json, or one that asks for nothing extra, has
     const result = fx.run(args)
     assert.equal(result.status, 125, args.join(' '))
   }
+  // Consent is given outside the sandbox: from inside a session (the guard sets VAJRA_GUARD) it is refused.
+  fx.writePolicy(LOOSE)
+  const inside = fx.run(['trust', '--yes'], { env: { VAJRA_GUARD: '1' } })
+  assert.equal(inside.status, 1)
+  assert.match(inside.stderr, /run this outside the Vajra session/)
+  assert.match(fx.run(['trust', '--list']).stdout, /No project has a trusted/)
 })
 
 // ---------------------------------------------------------------------------------------------- a terminal

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
+import { trustPolicyFile } from './support/trust.mjs'
 
 /**
  * The dashboard acting on a real session through its private control socket: it sees what the session was refused,
@@ -24,7 +25,6 @@ const skip = view.works && netns.works ? false : `bubblewrap or a private networ
 const ASKER = `
 import net from 'node:net'
 import { writeFileSync, appendFileSync } from 'node:fs'
-import { trustPolicyFile } from './support/trust.mjs'
 const proxy = new URL(process.env.HTTPS_PROXY)
 appendFileSync('src/runs', 'x\\n')
 const ask = () => new Promise(resolve => {
