@@ -71,7 +71,7 @@ Typical default kernels as of 2026-12-11, to give a sense of the boundary (this 
 Vajra **refuses**. It prints why, before it creates a proxy, a cache or an agent state folder, and exits with 125:
 
 ```
-vajra: will not run: this kernel has Landlock ABI 2, and Vajra needs ABI 3 (Linux 6.2 or later) to enforce every right. kernel supports Landlock ABI 2 only: truncate restrictions are not enforced. On this kernel a read-only project is not truly read-only, so Vajra refuses instead of running a weaker sandbox. Upgrade the kernel, or set VAJRA_ALLOW_DEGRADED=1 to run anyway knowing that. `vajra doctor` shows the details.
+vajra: will not run: this kernel has Landlock ABI 2, and Vajra needs ABI 3 (Linux 6.2 or later) to enforce every right. kernel supports Landlock ABI 2 only: truncate restrictions are not enforced. On this kernel a read-only project is not truly read-only, so Vajra refuses instead of running a weaker sandbox. Upgrade the kernel, or set VAJRA_ALLOW_DEGRADED=1 to run anyway knowing that. `vajra doctor` shows the steps for your distribution.
 ```
 
 The refusal applies to the plain `vajra` shell, `vajra run`, the direct agent commands (which are shorthand for `vajra run`), and the guard itself; `packages/vajra/test/enforcement.test.mjs` exercises the `vajra run`, plain-shell and guard paths. A kernel with no Landlock at all (the `unsupported` state) is refused with no way around it, because there is nothing to enforce.

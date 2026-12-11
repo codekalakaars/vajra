@@ -143,3 +143,31 @@ test('a problem with no fix to run is explained, and no question is asked', asyn
   assert.equal(manual.log.asked, 0)
   assert.ok(manual.log.lines.some(line => line.includes('to do yourself')))
 })
+
+const { kernelUpgradeAdvice, parseOsRelease } = await import(pathToFileURL(join(import.meta.dirname, '..', 'dist', 'cli', 'doctor-fix.js')).href)
+
+test('os-release is read for the distribution id and version, quotes and case ignored, junk refused', () => {
+  assert.deepEqual(parseOsRelease('NAME="Ubuntu"\nID=ubuntu\nVERSION_ID="22.04"\n'), { id: 'ubuntu', versionId: '22.04' })
+  assert.deepEqual(parseOsRelease('ID="Debian"\nVERSION_ID=\'12\'\n'), { id: 'debian', versionId: '12' })
+  assert.equal(parseOsRelease(null), null)
+  assert.equal(parseOsRelease('NAME=nothing useful\n'), null)
+})
+
+test('kernel advice names the distribution\'s own route, and falls back to a general sentence', () => {
+  assert.match(kernelUpgradeAdvice({ id: 'ubuntu', versionId: '22.04' }), /linux-generic-hwe-22\.04/)
+  assert.match(kernelUpgradeAdvice({ id: 'ubuntu', versionId: '20.04' }), /upgrade to Ubuntu 22\.04/)
+  assert.match(kernelUpgradeAdvice({ id: 'debian', versionId: '12' }), /bookworm-backports/)
+  assert.match(kernelUpgradeAdvice({ id: 'debian', versionId: '11' }), /upgrade to Debian 12/)
+  assert.match(kernelUpgradeAdvice({ id: 'rocky', versionId: '9.4' }), /older than 6\.2/)
+  assert.match(kernelUpgradeAdvice({ id: 'arch', versionId: '' }), /Linux 6\.2 or later/)
+  assert.match(kernelUpgradeAdvice(undefined), /Linux 6\.2 or later/)
+})
+
+test('the Landlock problem carries the advice for this machine\'s distribution, and never offers an automatic fix', () => {
+  const partial = diagnose(machine({ landlockEnforced: false, landlockPartial: true, landlockDetail: 'ABI 1', distro: { id: 'ubuntu', versionId: '22.04' } }))
+  assert.match(partial[0].manual, /linux-generic-hwe-22\.04/)
+  assert.equal(partial[0].fix, undefined, 'replacing a kernel is the person\'s decision')
+  const none = diagnose(machine({ landlockEnforced: false, landlockDetail: 'off', distro: { id: 'debian', versionId: '12' } }))
+  assert.match(none[0].manual, /bookworm-backports/)
+  assert.match(none[0].manual, /cat \/sys\/kernel\/security\/lsm/)
+})

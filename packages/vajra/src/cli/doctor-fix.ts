@@ -26,6 +26,8 @@ export interface MachineState {
   maxUserNamespaces: string | null
   hasApparmorParser: boolean
   packageManager: PackageManager | null
+  /** `ID` and `VERSION_ID` from /etc/os-release, so kernel advice can name this distribution's own route. Absent when unknown. */
+  distro?: { id: string; versionId: string }
 }
 
 export type PackageManager = 'apt' | 'dnf' | 'pacman' | 'zypper'
@@ -76,6 +78,45 @@ function sysctlFix(title: string, key: string, value: string): Fix {
   }
 }
 
+
+/** Parse the `ID` and `VERSION_ID` of an os-release file. Quotes are stripped; anything unreadable is null. */
+export function parseOsRelease(text: string | null): { id: string; versionId: string } | null {
+  if (text === null) return null
+  const value = (key: string): string => {
+    const line = text.split('\n').find(entry => entry.startsWith(`${key}=`))
+    return line === undefined ? '' : line.slice(key.length + 1).trim().replace(/^["']|["']$/g, '').toLowerCase()
+  }
+  const id = value('ID')
+  return id === '' ? null : { id, versionId: value('VERSION_ID') }
+}
+
+/**
+ * What to do about a kernel that is too old (or has no Landlock), in this distribution's own words.
+ * Never run for the person: replacing a kernel is theirs to decide, so this is advice only. The
+ * commands are the distributions' documented routes to a newer kernel, not something Vajra tests.
+ */
+export function kernelUpgradeAdvice(distro: { id: string; versionId: string } | undefined): string {
+  const generic = 'Upgrade the kernel to Linux 6.2 or later (a newer HWE or backports kernel on most distributions).'
+  if (distro === undefined) return generic
+  const like = (...ids: string[]): boolean => ids.includes(distro.id)
+  if (like('ubuntu') && distro.versionId === '22.04') {
+    return 'On Ubuntu 22.04 install the HWE kernel and reboot: `sudo apt install --install-recommends linux-generic-hwe-22.04` (6.5 or later).'
+  }
+  if (like('ubuntu') && /^(18|20)\./.test(distro.versionId)) {
+    return `Ubuntu ${distro.versionId} has no supported kernel of 6.2 or later: upgrade to Ubuntu 22.04 (and its HWE kernel) or newer.`
+  }
+  if (like('debian') && distro.versionId === '12') {
+    return 'On Debian 12 install a backports kernel and reboot: enable bookworm-backports, then `sudo apt install -t bookworm-backports linux-image-amd64` (`linux-image-arm64` on arm64).'
+  }
+  if (like('debian') && /^(10|11)$/.test(distro.versionId)) {
+    return `Debian ${distro.versionId} has no kernel of 6.2 or later: upgrade to Debian 12 (with a backports kernel) or 13.`
+  }
+  if (like('rhel', 'rocky', 'almalinux', 'centos', 'ol') && /^[789]/.test(distro.versionId)) {
+    return `Release ${distro.versionId} of this distribution ships a kernel older than 6.2: use a newer kernel from a source you trust (for example ELRepo's kernel-ml) or move to release 10 or later.`
+  }
+  return generic
+}
+
 /** Work out what is wrong, in the order it has to be fixed. An empty list means the machine is ready. */
 export function diagnose(state: MachineState): Problem[] {
   const problems: Problem[] = []
@@ -84,13 +125,13 @@ export function diagnose(state: MachineState): Problem[] {
     problems.push({
       id: 'landlock',
       message: `file access is only partly confined: ${state.landlockDetail}`,
-      manual: 'Vajra needs Landlock ABI 3, which first shipped in Linux 6.2; on an older ABI a read-only project can still be truncated, so Vajra refuses to run. Upgrade the kernel (a newer HWE or backports kernel on most distributions). To run anyway, knowing the sandbox is weaker, set VAJRA_ALLOW_DEGRADED=1. Vajra cannot change the kernel for you.',
+      manual: `Vajra needs Landlock ABI 3, which first shipped in Linux 6.2; on an older ABI a read-only project can still be truncated, so Vajra refuses to run. ${kernelUpgradeAdvice(state.distro)} To run anyway, knowing the sandbox is weaker, set VAJRA_ALLOW_DEGRADED=1. Vajra cannot change the kernel for you.`,
     })
   } else if (!state.landlockEnforced) {
     problems.push({
       id: 'landlock',
       message: `file access cannot be confined: ${state.landlockDetail}`,
-      manual: 'Landlock needs Linux 5.13 or newer (Vajra needs 6.2 or newer for every right) with "landlock" in the active security modules. Check `cat /sys/kernel/security/lsm`; if it is missing, add `lsm=landlock,<the others listed>` to the kernel command line and reboot. Vajra cannot change this for you.',
+      manual: `Landlock needs Linux 5.13 or newer (Vajra needs 6.2 or newer for every right) with "landlock" in the active security modules. Check \`cat /sys/kernel/security/lsm\`; if "landlock" is missing on a kernel that has it, add \`lsm=landlock,<the others listed>\` to the kernel command line and reboot; if the kernel is older, ${kernelUpgradeAdvice(state.distro)} Vajra cannot change this for you.`,
     })
   }
 
@@ -161,6 +202,7 @@ export function readState(env: NodeJS.ProcessEnv = process.env): Omit<MachineSta
     }
   }
   const pathValue = env.PATH ?? ''
+  const distro = parseOsRelease(read('/etc/os-release'))
   const manager = (['apt-get', 'dnf', 'pacman', 'zypper'] as const).find(name => findExecutable(name, pathValue) !== null)
   // These three are Linux kernel settings with no macOS equivalent, so they
   // stay as direct reads: `read` already turns a missing file into null, which
@@ -171,6 +213,7 @@ export function readState(env: NodeJS.ProcessEnv = process.env): Omit<MachineSta
     maxUserNamespaces: read('/proc/sys/user/max_user_namespaces'),
     hasApparmorParser: findExecutable('apparmor_parser', `${pathValue}:/sbin:/usr/sbin`) !== null && existsSync('/etc/apparmor.d'),
     packageManager: manager === undefined ? null : manager === 'apt-get' ? 'apt' : manager,
+    ...(distro === null ? {} : { distro }),
   }
 }
 
