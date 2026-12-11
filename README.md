@@ -4,7 +4,9 @@ Vajra is a Linux command line tool that confines a shell. An AI coding agent run
 
 Vajra starts the shell (or one command) inside three layers: a bubblewrap view that contains only allowlisted paths, Landlock rules from the project policy file, and a seccomp filter that closes escape system calls. With no `.vajra.json`, the balanced policy `vajra init --yes` would write applies in memory (nothing is written; `--preset review` gives a read-only project instead), and the home directory stays closed. If a layer cannot be enforced, Vajra refuses to start.
 
-**New here?** Start with the [one-page quick start](docs/quickstart.md): install from a checkout, `vajra doctor`, a first confined run, and what the status line means.
+Each session serves a local control page where a refused host can be allowed live and rights can be edited for the next restart; `vajra ui` serves one dashboard over every session, and `vajra restart`, `vajra status` and `vajra stop` act on a running session from any terminal. Interactive sessions record the commands they run by default (`--no-trace` turns that off; if the tracer cannot start, the session runs untraced and says so), and every session has a name — `--name`, else `<agent-or-shell>@<project folder>`.
+
+**New here?** Start with the [one-page quick start](docs/quickstart.md): install from a checkout, `vajra doctor`, a first confined run, what the status line and control page mean, allowing a refused host, and restarting a session.
 
 ## Requirements
 
@@ -13,7 +15,7 @@ Vajra starts the shell (or one command) inside three layers: a bubblewrap view t
 - Node 22 or later to run the installed command. Building from source additionally needs pnpm and a Rust toolchain for the native addon.
 - No root to install or build. On Ubuntu 24.04 and later, allowing `bwrap` to make user namespaces may need one `sudo` step; see below.
 
-`vajra doctor` reports each requirement. `vajra doctor --fix` shows the exact commands for a missing piece, asks before running anything (some use `sudo`), and checks again afterwards. It never changes the machine without a yes.
+`vajra doctor` reports each requirement, whether command recording can start here, which agents the plain `vajra` shell would grant, and whether the dashboard's control directory can hold a session socket. The recording and dashboard rows are `info` when they cannot — sessions then run unrecorded, or uncontrollable from the dashboard, with confinement unchanged — and never fail doctor. `vajra doctor --fix` shows the exact commands for a missing piece, asks before running anything (some use `sudo`), and checks again afterwards. It never changes the machine without a yes.
 
 **Ubuntu 24.04 and later** set `kernel.apparmor_restrict_unprivileged_userns=1`. `bwrap` then fails with `setting up uid map: Permission denied`. `vajra doctor --fix` offers the narrow fix: an AppArmor profile that allows only `bwrap` to make user namespaces. The same profile can be written by hand as `/etc/apparmor.d/vajra-bwrap`:
 
@@ -49,8 +51,9 @@ That builds the native addon and every package, then installs a launcher at `~/.
 
 ```bash
 cd ~/my-project
-vajra init                  # inspect the proposal; answer y to write .vajra.json
+vajra doctor                # check this machine can confine, and what the shell would grant
 vajra claude                # or: vajra opencode, vajra codex, vajra agy
+vajra init                  # inspect the proposal; answer y to write .vajra.json, when you want it saved
 ```
 
 For a shell instead of one agent:
@@ -66,13 +69,13 @@ The shell grants the agents installed on this machine (a binary on `PATH`, or an
 
 `vajra claude`, `vajra opencode` and `vajra codex` are shorthand for `vajra run --agent <name> -- <name> ...`, and `vajra antigravity` / `vajra agy` are the same shorthand for Antigravity's `agy` binary (`--agent agy` is an alias for `--agent antigravity`). Vajra's own flags go before the agent name (`vajra --open claude`); everything after the name belongs to the agent and passes through unchanged.
 
-A run starts quietly: one status line on stderr naming the project, the policy in use, what is writable, how many paths are hidden and their names, the env mode and the network mode, plus warnings that matter and the control-page address on its own line. No browser is opened for you — add `--open` for that (`--no-browser` is still accepted and is the default now) — and `--verbose` prints the detailed startup lines instead.
+A run starts quietly: one status line on stderr naming the project, the policy in use, what is writable, how many paths are hidden and their names, the env mode and the network mode, plus warnings that matter and the control-page address on its own line. No browser is opened for you — add `--open` for that (`--no-browser` is still accepted and is the default now) — and `--verbose` prints the detailed startup lines instead. The session's name (see `--name` above) is shown by `vajra status`, in the activity record and in the shell prompt.
 
 `vajra why <path>` or `vajra why <host>:<port>` says, without starting anything, what a confined agent may do with that path or host and which rule decided it (`--agent claude` for one agent's view; exit 0 allowed, 1 refused). It is the quickest answer to "why was that refused?".
 
 The full command reference, including `vajra run`, exit codes and restart behaviour, is in [docs/cli.md](docs/cli.md), and as a man page: `man packages/vajra/man/vajra.1` from a checkout, or `vajra manpage | man -l -`. Shell completion for bash, zsh and fish: `vajra completion bash` (see [Shell completion](docs/cli.md#shell-completion)).
 
-`vajra status` lists the confined sessions running now, and `vajra stop <session>` (or `vajra stop all`) ends one, after checking in `/proc` that the recorded process is still that session. `vajra ui` serves one local dashboard over all of them at once (see [docs/dashboard.md](docs/dashboard.md)).
+`vajra restart` asks a running session to restart from any terminal, picking up `.vajra.json` and resuming its agent; `vajra status` lists the confined sessions running now, with a `rules changed` marker when the file on disk has moved on, and `vajra stop <session>` (or `vajra stop all`) ends one, after checking in `/proc` that the recorded process is still that session. `vajra ui` serves one local dashboard over all of them at once, where a refused host can be allowed live, a session restarted and one stopped (see [docs/dashboard.md](docs/dashboard.md)). Interactive sessions record the commands they run by default; `--no-trace` turns that off, and headless runs stay off unless `--trace-exec` or `--trace` is given.
 
 `vajra run` infers an agent only from a known agent's basename (`claude`, `opencode`, `codex`, `agy` or `antigravity`); a shell or any other command gets no agent state. `--agent` takes a comma-separated list on both `vajra run` and the plain shell (`--agent claude,codex` grants only those two). `vajra run --agent all -- ...` grants every agent's existing state to a directly started command, prints the cross-agent warning, and creates nothing.
 

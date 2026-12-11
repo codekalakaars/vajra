@@ -10,16 +10,19 @@ import { diagnose, guideFixes, readState, runCommand, type MachineState, type Pr
 import {
   checkActivity,
   checkAgents,
+  checkDashboardDir,
+  checkShellAgents,
   checkWrappers,
   doctorOneLine,
   landlockFeatures,
   landlockFeatureSummary,
+  probeCommandRecording,
   probeRestrictedNetwork,
   type DoctorRow,
 } from './doctor-checks.js'
 
-export { checkActivity, checkAgents, checkWrappers, doctorOneLine, landlockFeatures, landlockFeatureSummary, probeRestrictedNetwork } from './doctor-checks.js'
-export type { DoctorRow, DoctorRowStatus, LandlockFeature, RestrictedProbeOptions } from './doctor-checks.js'
+export { checkActivity, checkAgents, checkDashboardDir, checkShellAgents, checkWrappers, doctorOneLine, landlockFeatures, landlockFeatureSummary, probeCommandRecording, probeRestrictedNetwork } from './doctor-checks.js'
+export type { CommandRecordingProbeOptions, DashboardDirCheckOptions, DoctorRow, DoctorRowStatus, LandlockFeature, RestrictedProbeOptions, ShellAgentsCheckOptions } from './doctor-checks.js'
 
 export const DOCTOR_EXIT_ENFORCED = 0
 export const DOCTOR_EXIT_UNENFORCED = 1
@@ -280,11 +283,21 @@ export function doctorCommand(): Command {
           bwrapPath: view.path,
           netns,
         })
+        // Command recording degrades quietly to untraced sessions, so its row
+        // is info at worst; the dashboard directory is the state-dir row the
+        // dashboard needs private and short enough for a socket path.
+        const recording = await probeCommandRecording({
+          env: process.env,
+          bwrapPath: view.path,
+        })
         const extraRows: DoctorRow[] = [
           restricted,
+          recording,
           ...checkAgents({ env: process.env }),
+          checkShellAgents({ env: process.env }),
           ...checkWrappers({ env: process.env }),
           checkActivity({ env: process.env }),
+          checkDashboardDir({ env: process.env }),
         ]
         const checklist = renderChecklist(caps, release(), view, problems, netns, color, config, { rows: extraRows })
         return { checklist, problems }
