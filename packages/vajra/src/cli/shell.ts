@@ -112,7 +112,7 @@ export interface SessionRunOptions {
   overload?: { enabled?: boolean; limits: Partial<OverloadLimits> }
   /** `--trace` (true) / `--no-trace` (false): record commands and files, or record nothing. Unset is the default in `traceModeFor`. */
   trace?: boolean
-  /** `--trace-exec`: record only commands. Also the interactive default when nothing about tracing was named. */
+  /** `--trace-exec`: record only commands (no file operations, so no file-denial verdicts). */
   traceExecOnly?: boolean
   /** `--trace-reads`: record read opens too. Implies `--trace`; off by default because reads are the expensive half. */
   traceReads?: boolean
@@ -128,10 +128,15 @@ export interface SessionRunOptions {
 export type TraceMode = 'off' | 'exec' | 'full' | 'reads'
 
 /**
- * The tracing a session gets. Interactive sessions record commands by default (exec-only is the cheap
- * half; see bench-trace.mjs), headless ones stay off unless tracing was asked for, so the T3 wrappers
- * are unchanged. `--trace-reads` implies the full trace, `--trace` is exec plus file operations, and
- * `--no-trace` (`trace: false`) turns the default off.
+ * The tracing a session gets. Interactive sessions record commands and
+ * write-ish file operations by default, so a denied write is visible in the
+ * record (with the policy evaluation of activity/file-denials.ts) without
+ * asking; plain read opens stay behind `--trace-reads` because notifying
+ * every one costs measured tenths of a millisecond each (see
+ * docs/activity-trace.md). Headless ones stay off unless tracing was asked
+ * for, so the T3 wrappers are unchanged. `--trace-reads` implies the full
+ * trace, `--trace` is exec plus file operations, `--trace-exec` is commands
+ * only, and `--no-trace` (`trace: false`) turns the default off.
  */
 export function traceModeFor(options: SessionRunOptions, headless: boolean): TraceMode {
   // A learning run is its trace: reads included, even headless, and even over
@@ -141,7 +146,7 @@ export function traceModeFor(options: SessionRunOptions, headless: boolean): Tra
   if (options.trace === true) return 'full'
   if (options.traceExecOnly === true) return 'exec'
   if (options.trace === false) return 'off'
-  return headless ? 'off' : 'exec'
+  return headless ? 'off' : 'full'
 }
 
 /** How long a session gets to stop after its parent is gone, before it is killed: the same 5 s a host gives an agent. */

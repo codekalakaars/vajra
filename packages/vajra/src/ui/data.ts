@@ -86,6 +86,11 @@ export interface UiFileAttempt {
   zone: string
   byOp: Partial<Record<string, string[]>>
   notInView: string[]
+  /**
+   * Attempts Vajra's policy evaluation denied (see activity/file-denials.ts),
+   * grouped by path and operation. Bounded like the path lists beside it.
+   */
+  denied: { path: string; op: string; kind: string; rule: string; fix: string; count: number }[]
   omitted: number
 }
 
@@ -390,8 +395,18 @@ export function getUiSession(selector: string): UiSessionDetail {
       }
       const notInView = boundedList(attempt.notInView.map(path => String(path)), MAX_FILE_OP_PATHS)
       omitted += notInView.omitted
+      const deniedEntries = Array.isArray(attempt.denied) ? attempt.denied : []
+      const denied = deniedEntries.slice(0, MAX_FILE_OP_PATHS).map(entry => ({
+        path: boundedString(String(entry.path ?? '')),
+        op: boundedString(String(entry.op ?? '')),
+        kind: boundedString(String(entry.kind ?? '')),
+        rule: boundedString(String(entry.rule ?? '')),
+        fix: boundedString(String(entry.fix ?? '')),
+        count: count(entry.count),
+      }))
+      omitted += Math.max(0, deniedEntries.length - denied.length)
       fileOperationsOmitted += omitted
-      fileOperations.push({ zone: boundedString(String(attempt.zone ?? '')), byOp, notInView: notInView.kept, omitted })
+      fileOperations.push({ zone: boundedString(String(attempt.zone ?? '')), byOp, notInView: notInView.kept, denied, omitted })
     }
     fileOperationsOmitted += Math.max(0, summary.attempts.length - fileOperations.length)
   }

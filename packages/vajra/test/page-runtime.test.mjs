@@ -470,7 +470,7 @@ function uiDetail(summaryOverrides = {}, overrides = {}) {
         { name: 'git', count: 1, lastSeenAt: null, lastSeenAgo: '2m ago', lines: ['git status'], omittedLines: 0, parents: null, omittedParents: 0 },
       ],
     },
-    fileOperations: [{ zone: 'project', byOp: { write: ['a.txt'] }, notInView: ['secret.txt'], omitted: 0 }],
+    fileOperations: [{ zone: 'project', byOp: { write: ['a.txt'] }, notInView: ['secret.txt'], denied: [{ path: 'ro.txt', op: 'write', kind: 'refused', rule: 'the file default gives readable', fix: 'add "write": true to "ro.txt"; check: vajra why ro.txt', count: 2 }], omitted: 0 }],
     notes: ['halfway there'],
     timeline: [
       { kind: 'file', t: null, ago: 'so far', text: 'created new.txt' },
@@ -605,6 +605,8 @@ test('dashboard: one running session renders timeline, overview, commands, netwo
   assert.match(h.visibleText(), /\+ new\.txt/)
   assert.match(h.visibleText(), /File operations attempted \(traced\)/)
   assert.match(h.visibleText(), /not in view: secret\.txt/)
+  assert.match(h.visibleText(), /denied by policy evaluation: write ro\.txt \(refused, ×2\)/)
+  assert.match(h.visibleText(), /fix: add "write": true to "ro\.txt"/)
 
   await clickTab(h, 'Notes')
   assert.match(h.visibleText(), /halfway there/)

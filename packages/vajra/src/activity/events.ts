@@ -47,6 +47,13 @@ export interface FileEvent {
   zone: Zone
   /** False when the path does not exist in the confined view, so the attempt failed with ENOENT. */
   inView?: boolean
+  /**
+   * Vajra's policy evaluation of this attempt (see activity/file-denials.ts):
+   * present only when the session's own policy would deny the operation.
+   * This is an evaluation of the recorded attempt, not an observed kernel
+   * verdict — the tracer cannot learn Landlock's answer.
+   */
+  denied?: { kind: 'hidden' | 'refused'; rule: string; fix: string }
 }
 
 export interface NetEvent {

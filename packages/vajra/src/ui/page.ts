@@ -431,6 +431,10 @@ export function renderUiPage(nonce: string): string {
           attempt.byOp[op].forEach(function (path) { line(into, '  ' + op + ' ' + path, 'mono'); });
         });
         attempt.notInView.forEach(function (path) { line(into, '  not in view: ' + path, 'mono'); });
+        (attempt.denied || []).forEach(function (denied) {
+          line(into, '  denied by policy evaluation: ' + denied.op + ' ' + denied.path + ' (' + denied.kind + (denied.count > 1 ? ', ×' + denied.count : '') + ') — ' + denied.rule, 'mono');
+          line(into, '    fix: ' + denied.fix, 'muted');
+        });
       });
     }
   }

@@ -5,7 +5,7 @@ import { redactArgv, type ActivityEvent } from './events.js'
 import { findSession, readEvents, type StoredSession } from './log.js'
 import { safe } from './sanitize.js'
 import { sessionDisplayName } from './name.js'
-import { summarize, type Summary } from './summary.js'
+import { deniedFileAttempts, summarize, type Summary } from './summary.js'
 
 /**
  * A shareable export of one recorded session (`vajra activity export`).
@@ -312,12 +312,26 @@ function renderMarkdown(loaded: LoadedExport, now = Date.now()): string {
     if (operations.length === 0) {
       lines.push('No file operations were recorded.', '')
     } else {
-      lines.push('| Time | Operation | Path | Destination | Zone | In view |', '| --- | --- | --- | --- | --- | --- |')
+      lines.push('| Time | Operation | Path | Destination | Zone | In view | Policy evaluation |', '| --- | --- | --- | --- | --- | --- | --- |')
       for (const event of operations) {
         if (event.kind !== 'file') continue
         const time = typeof event.t === 'number' && Number.isFinite(event.t) ? new Date(event.t).toISOString() : ''
         const inView = event.inView === false ? 'no' : event.inView === true ? 'yes' : '—'
-        lines.push(`| ${mdInline(time)} | ${mdInline(event.op)} | ${mdInline(event.path)} | ${mdInline(event.path2 ?? '')} | ${mdInline(event.zone)} | ${inView} |`)
+        const verdict = event.denied ? `denied: ${event.denied.kind}` : '—'
+        lines.push(`| ${mdInline(time)} | ${mdInline(event.op)} | ${mdInline(event.path)} | ${mdInline(event.path2 ?? '')} | ${mdInline(event.zone)} | ${inView} | ${mdInline(verdict)} |`)
+      }
+      lines.push('')
+    }
+    // The grouped denials, with the deciding rule and fix for each path,
+    // named as Vajra's policy evaluation: the kernel's verdict is not
+    // observed (see docs/activity-trace.md).
+    const denied = deniedFileAttempts(summary)
+    if (meta.sources.files && denied.length > 0) {
+      lines.push(`## File attempts denied by policy evaluation (${denied.length})`, '')
+      lines.push('Vajra evaluated each traced attempt against the policy the session ran; the kernel\'s verdict is not observed. `hidden` means the path does not exist in the shell (ENOENT); `refused` means the policy gives no right for the operation.', '')
+      lines.push('| Operation | Path | Kind | Times | Rule | Fix |', '| --- | --- | --- | --- | --- | --- |')
+      for (const entry of denied) {
+        lines.push(`| ${mdInline(entry.op)} | ${mdInline(entry.path)} | ${mdInline(entry.kind)} | ${entry.count} | ${mdInline(entry.rule)} | ${mdInline(entry.fix)} |`)
       }
       lines.push('')
     }

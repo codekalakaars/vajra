@@ -103,13 +103,13 @@ Turn off overload protection (on by default: it warns when the machine is overlo
 Enforce this session's \-\-max\-processes, \-\-max\-memory and \-\-max\-cpu limits with cgroup2 under this delegated parent directory (a writable slice whose subtree_control enables cpu, memory and pids; `vajra doctor` reports what this machine offers); refuses to start (125) if they cannot be applied. The polling guards still apply, and disk growth has no cgroup equivalent
 .TP
 .B \-\-trace
-Record which commands the session runs and which files it writes, so settings can be tuned from what the agent really did
+Record which commands the session runs and which files it writes, so settings can be tuned from what the agent really did (the interactive default; denied attempts are marked with the deciding rule)
 .TP
 .B \-\-no\-trace
-Do not record commands: turn off the exec recording an interactive session does by default
+Do not record commands or file operations: turn off the recording an interactive session does by default
 .TP
 .B \-\-trace\-exec
-Record only which commands the session runs (no file operations); the default for interactive sessions, and off for headless ones unless asked
+Record only which commands the session runs (no file operations and no denied\-file verdicts); off for headless runs unless asked
 .TP
 .B \-\-trace\-reads
 With \-\-trace, also record files read (much more output; implies \-\-trace)
@@ -664,13 +664,13 @@ Turn off overload protection (on by default: it warns when the machine is overlo
 Enforce this session's \-\-max\-processes, \-\-max\-memory and \-\-max\-cpu limits with cgroup2 under this delegated parent directory (a writable slice whose subtree_control enables cpu, memory and pids; `vajra doctor` reports what this machine offers); refuses to start (125) if they cannot be applied. The polling guards still apply, and disk growth has no cgroup equivalent
 .TP
 .B \-\-trace
-Record which commands the session runs and which files it writes, so settings can be tuned from what the agent really did
+Record which commands the session runs and which files it writes, so settings can be tuned from what the agent really did (the interactive default; denied attempts are marked with the deciding rule)
 .TP
 .B \-\-no\-trace
-Do not record commands: turn off the exec recording an interactive session does by default
+Do not record commands or file operations: turn off the recording an interactive session does by default
 .TP
 .B \-\-trace\-exec
-Record only which commands the session runs (no file operations); the default for interactive sessions, and off for headless ones unless asked
+Record only which commands the session runs (no file operations and no denied\-file verdicts); off for headless runs unless asked
 .TP
 .B \-\-trace\-reads
 With \-\-trace, also record files read (much more output; implies \-\-trace)

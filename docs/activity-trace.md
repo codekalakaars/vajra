@@ -95,8 +95,8 @@ where only the `*at` forms exist):
   `truncate`.
 - reads: every `open`/`openat`/`openat2`, only with `--trace-reads`.
 - exec-only: just `execve`/`execveat`, nothing else — the mode behind
-  `--trace-exec` and the interactive default. No file syscall notifies, so
-  file work costs no round trip at all.
+  `--trace-exec`. No file syscall notifies, so file work costs no round
+  trip at all.
 
 Ops: `create` when `O_CREAT` and the path did not exist in the view at
 notification time, `write` otherwise; `delete`/`rmdir` (by `AT_REMOVEDIR`),
@@ -115,12 +115,14 @@ So: roughly **+1.5 ms per exec** (the worst case; an exec-heavy synthetic
 loop doubles, real agent work is dominated by long-running processes and
 reads, which are not notified by default), about **+13% on a write-heavy
 shell loop**, and **no measurable cost on read-mostly work** like `git
-status`. A `pnpm -r build` inside the sandbox was attempted and fails for an
-unrelated reason (the throwaway HOME has no pnpm store or cargo home), so it
-is not used as a measurement. Defaults follow the costs: exec + write-ish on
-with `--trace`, reads off unless `--trace-reads`.
+status` (2000 files; the 150,000-file measurement under "Can anything…"
+below shows what happens at larger counts). A `pnpm -r build` inside the
+sandbox was attempted and fails for an unrelated reason (the throwaway HOME
+has no pnpm store or cargo home), so it is not used as a measurement.
+Defaults follow the costs: exec + write-ish file operations with
+`--trace` and by default interactively, reads off unless `--trace-reads`.
 
-### Exec-only tracing is the interactive default
+### Recording is on by default for interactive sessions
 
 `packages/vajra/scripts/bench-trace.mjs` compares no tracing with exec-only
 tracing over the same workloads (15 runs each plus a warm-up, modes
@@ -141,12 +143,16 @@ noise on work where execs are not the whole job — which is the common case
 for an agent session, dominated by the agent process itself, its model
 calls and its long-running tools. The pure-spawn loop is the worst case by
 construction and sits around the 10% line; everything else is well under
-it. That is why recording commands is now on by default for interactive
-sessions (`vajra`, `vajra <agent>`, `vajra run`), with `--no-trace` to turn
-it off. `--trace` still means exec plus file operations, `--trace-reads`
-still adds reads, and headless runs stay off unless `--trace`,
-`--trace-exec` or `--trace-reads` is given, so wrappers that run headless
-see no change. Each exec event already carries `pid` and (when read from
+it. Recording commands began as this exec-only interactive default; it is
+now the full trace (exec plus write-ish file operations, the same mode as
+`--trace`) that an interactive session gets by default (`vajra`,
+`vajra <agent>`, `vajra run`), with `--no-trace` to turn it off and
+`--trace-exec` for commands only. Write-ish operations are the smaller,
+denial-prone share of file work (reads stay behind `--trace-reads`, for
+the cost measured below), and the policy evaluation of each traced
+attempt (next section) makes a denied write visible without asking.
+Headless runs stay off unless `--trace`, `--trace-exec` or `--trace-reads`
+is given, so wrappers that run headless see no change. Each exec event already carries `pid` and (when read from
 `/proc/<pid>/stat`) `ppid`, which is what attribution to the agent process
 and its descendants is built from; no separate depth field is recorded,
 because the supervisor does not know which pid is the agent and processes
@@ -178,3 +184,65 @@ previously hung 8/8 now exit cleanly in ~200 ms each.
   notified syscalls fail with `ENOSYS`. The supervisor reports a fatal note
   first, and the outer process ends the session (SIGTERM to the confined
   command) rather than letting it limp on with failing execs and opens.
+
+## Can anything tell Vajra that a file attempt was denied?
+
+Network denials are observed exactly (the proxy answers them). File denials
+are not: the notification above fires at syscall *entry*, the supervisor
+answers `CONTINUE`, and Landlock plus the view then decide. No part of that
+reports the verdict back. This section records what was checked for a way to
+learn it, on the development machine (kernel `6.8.0-136-generic`, x86_64,
+Landlock ABI 4), and the design chosen from the evidence.
+
+| Candidate | What the machine said | Verdict |
+|---|---|---|
+| Landlock audit logging (ABI 7) | `landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION)` returns 4 here. The audit-logging flags on `landlock_restrict_self` need ABI 7 (kernel 6.13+; `/usr/include/linux/landlock.h` on this machine has no logging flags at all). Where they exist, records go to the system audit subsystem, not to Vajra's private record, and receiving them needs audit privilege Vajra does not assume. | Not available here, not portable to the kernels Vajra supports. |
+| Seccomp exit notification | Seccomp filters run at entry. `SECCOMP_RET_TRACE` notifies a *ptrace* tracer before the call executes; seeing the exit value needs ptrace syscall-exit stops on every syscall of every process in the tree — the `strace` cost model, plus the pid-namespace problem above (outer pids do not name inner processes). | Rejected: cost and complexity for an observation feature. |
+| Supervisor emulation (answer `errno` instead of `CONTINUE`) | The verdict would be the supervisor's own entry-time evaluation. The arguments are rewritable while the process is stopped (the TOCTOU caveat above), so it can false-deny a call the kernel would have allowed; and it duplicates the TypeScript policy model in Rust. Landlock would still check the real path, so confinement would not break — but a wrong denial breaks the agent, which is the failure being surfaced. | Rejected. |
+| eBPF on the host | `/proc/sys/kernel/unprivileged_bpf_disabled` is `2` and the shell has no capabilities (`CapEff: 0`); a minimal `BPF_PROG_LOAD` returned `-1`/`EPERM`. Inside the shell `bpf` is also on the seccomp deny list. The outer process runs as the same unprivileged user, so it cannot load tracepoint programs either without privileges Vajra does not have. | Rejected. |
+| fanotify / inotify on the host | `fanotify_init(FAN_CLASS_NOTIF)` returned `EPERM` here. inotify works unprivileged, but `IN_OPEN` fires only after a *successful* open — a denied open produces nothing to correlate. | Rejected. |
+| `LD_PRELOAD` shim reporting `EACCES` | Only libc wrappers are seen: static binaries, Go programs and direct `syscall()` calls bypass it. At best a hint, at worst a false "no denials". | Rejected as a source of truth. |
+| Evaluate the policy after the attempt | Deterministic, uses the same view plan and project rights as `vajra why`, needs no privilege and no extra kernel feature. It answers "would this path be denied, and by which rule", not "the kernel said EACCES". | **Chosen.** |
+
+The chosen design: when the outer recorder writes a traced file event, it
+evaluates that path and operation against a snapshot of the session's own
+launch inputs (the view's hidden and protected lists, the project policy's
+rights and `create` folders, and the grant roots the launch built) — the
+same inputs `vajra why` judges from, computed once at launch, never
+re-walked per path. A lexical check per event replaces the view-plan walk
+`vajra why` does for one path, which would be far too slow per file event.
+The verdict is stored on the event as `hidden` (the view removes the name,
+so the attempt fails with `ENOENT`) or `refused` (the name exists in the
+view but the policy gives no right for this operation, so Landlock or the
+read-only mount refuses it), with the deciding rule and a one-line fix.
+Every surface that shows it says it is Vajra's policy evaluation of the
+attempt, because that is what it is; the kernel's verdict is still not
+observed, and a path the evaluation calls allowed may still fail for a
+reason the model does not cover (a symlink the lexical check cannot follow,
+a file created mid-session under a rule for names that existed at launch,
+`io_uring` — already refused by the deny filter — or descriptors passed
+between processes).
+
+Cost, measured on this machine with a 150,000-file project (throwaway
+HOME, confined `python3` loops, median of 3; the ~3.5 s floor is Vajra's
+startup plus the before/after snapshot of that tree, paid in every mode):
+
+| Workload | Tracing off | `--trace-exec` | `--trace` | `--trace-reads` |
+|---|---|---|---|---|
+| Read 30,000 files | 3.62 s | 3.39 s | 3.32 s | 9.17 s |
+| Create 20,000 files | 3.90 s | 3.87 s | 12.19 s | 12.31 s |
+
+So a notified file operation costs roughly 0.2 ms per read open (about
+half of it the supervisor round trip, half the TypeScript recording — a
+run that dropped file events in TS before appending took ~4.5–7.7 s in two
+further samples). Notifying *every* read open by default would add seconds
+to minutes on open-heavy work (a full-tree scan reads 150,000 files), which
+is why plain read opens stay behind `--trace-reads`: the interactive
+default traces exec plus write-ish file operations, and a denied read is
+listed in sessions that trace reads. Denied writes, creates, deletes and
+hidden-path write attempts are therefore visible by default; denied reads
+are visible with `--trace-reads`. The evaluation itself is lexical and
+bounded (small lists, no filesystem access), and the number of distinct
+denied paths whose verdict is recorded is capped per session, with a note
+in the record when the cap is hit — past it, attempts are still recorded
+as plain attempts.
