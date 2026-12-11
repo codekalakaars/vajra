@@ -20,6 +20,8 @@ A box that does not apply, such as Delete or Create on a file, is disabled. Crea
 
 Changing a box writes `.vajra.json` through a temporary file and an atomic rename, then checks the result with the same policy parser and view planner used at startup. If the result could not start, the old text is put back and the page shows the reason. A change to rights, git access or the environment never touches the running session; it takes effect after **Apply and restart shell**. A host added to the network allowlist is different, as the next section describes.
 
+Before an edit replaces the file, the text it replaces is saved under `$XDG_STATE_HOME/vajra/policy-history/<project>/` (else `~/.local/state/vajra/policy-history/<project>/`), mode `0600` in a `0700` directory the shell cannot see, keeping the newest 20 copies; a copy equal to the newest is not saved again, and a failure to save is best effort — one warning, and the edit still applies. `vajra undo --list` shows the saved copies with what each would change, and `vajra undo [--steps <n>] [--yes]` restores one through the same validate-before-keep path, leaving a copy that cannot start refused and the file unchanged; the restore saves the current text first, so it is itself undoable. Undoing does not touch a running session: `vajra restart` applies the restored rules to it. See the `vajra undo` section of [cli.md](cli.md).
+
 The Git access selector switches between read-only and commit mode through the same validate-before-keep path.
 
 ## The Network section
