@@ -260,6 +260,32 @@ test('trace: denied file attempts carry the policy verdict, and activity show an
   assert.doesNotMatch(exported.stdout, /\x1b/, 'the export escapes the hostile name too')
 })
 
+test('trace: verdicts stop at the distinct-denied cap and the record says so', { skip }, t => {
+  const { home, project } = world(t)
+  // 1005 distinct denied creates at the read-only project root: the first
+  // 1000 distinct denied paths carry a verdict, the rest are plain attempts.
+  const script = `python3 -c "
+import time
+for i in range(1005):
+    try:
+        open(f'ro{i}.txt', 'w')
+    except OSError:
+        pass
+    time.sleep(0.002)
+print('done')
+"`
+  const result = runTraced({ home, project }, script)
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /done/)
+  const { events } = recorded(home)
+  const attempts = events.filter(e => e.kind === 'file' && /ro\d+\.txt$/.test(e.path))
+  const marked = new Set(attempts.filter(e => e.denied).map(e => e.path))
+  assert.equal(marked.size, 1000, `expected 1000 marked paths, saw ${marked.size} of ${attempts.length} attempts`)
+  assert.ok(attempts.length > 1000, 'attempts past the cap are still recorded as plain attempts')
+  const note = events.find(e => e.kind === 'note' && /cap of 1000 distinct denied paths/.test(e.text))
+  assert.ok(note, 'the record says when the cap is hit')
+})
+
 test('trace: the deny filter still denies, and denied execs are recorded', { skip: skip || rawCalls }, t => {
   const { home, project } = world(t)
   const EPERM = '1'
