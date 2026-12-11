@@ -7,11 +7,14 @@ body:
       value: |
         Thanks for taking the time to fill out this bug report!
 
+        **Security vulnerability?** Do not file a public issue — report it
+        privately instead (see SECURITY.md).
+
   - type: input
     id: version
     attributes:
       label: Version
-      description: What version of Vajra are you running?
+      description: What version of Vajra are you running (`vajra --version`), or the commit if built from a checkout?
       placeholder: e.g., 0.1.0
     validations:
       required: true
@@ -20,19 +23,22 @@ body:
     id: os
     attributes:
       label: Operating System
-      description: What OS and architecture are you on? (Linux only)
-      placeholder: e.g., Ubuntu 24.04 (x64), Debian 12 (arm64)
+      description: What OS, kernel and architecture are you on? (Linux only)
+      placeholder: e.g., Ubuntu 24.04, kernel 6.8, x64
     validations:
       required: true
 
-  - type: input
-    id: runtime
+  - type: textarea
+    id: doctor
     attributes:
-      label: Node and Rust versions
-      description: Output of `node --version` and `rustc --version`.
-      placeholder: e.g., v22.11.0 / rustc 1.83.0
+      label: "`vajra doctor --json` output"
+      description: |
+        Paste the output of `vajra doctor --json`, with secrets stripped:
+        remove tokens, passwords, email addresses and your home directory
+        path (replace it with `$HOME`). Never paste real credentials.
+      render: json
     validations:
-      required: true
+      required: false
 
   - type: dropdown
     id: area
@@ -40,8 +46,15 @@ body:
       label: Area
       description: Which part of the project?
       options:
-        - Native core (file / process / env / path)
-        - Build or packaging (napi, loader, typings)
+        - CLI / commands / --help
+        - Policy (.vajra.json) or user configuration
+        - Confinement (view, Landlock, seccomp)
+        - Network (restricted mode, proxy, loopback)
+        - doctor / init / why
+        - Control page or dashboard
+        - Activity record
+        - Build or packaging (npm install, native addon)
+        - Docs
         - Not sure
     validations:
       required: true
@@ -50,10 +63,10 @@ body:
     id: steps
     attributes:
       label: Steps to Reproduce
-      description: How can we reproduce this bug?
+      description: The exact `vajra` command you ran and what happened.
       placeholder: |
-        1. `pnpm install && pnpm build`
-        2. `node -e "require('./').listFiles('.', true)"`
+        1. `cd ~/my-project`
+        2. `vajra run -- make test`
         3. See error...
     validations:
       required: true
@@ -70,13 +83,6 @@ body:
     id: actual
     attributes:
       label: Actual Behavior
-      description: What actually happened?
+      description: What actually happened? Paste the full `vajra:` error lines (values redacted).
     validations:
       required: true
-
-  - type: textarea
-    id: logs
-    attributes:
-      label: Logs / Stack Trace
-      description: Paste any relevant logs or error output.
-      render: shell

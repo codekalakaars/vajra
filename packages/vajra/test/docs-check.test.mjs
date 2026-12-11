@@ -20,6 +20,7 @@ function fixture(t, files) {
   put('README.md', '# Vajra\n\nSee [the commands](docs/cli.md#commands), run `--verbose`, or read `packages/vajra/src/kept.ts`.\n\n```bash\nvajra doctor\n```\n')
   put('docs/cli.md', '# Command reference\n\n## Commands\n\n`--verbose` prints more.\n')
   put('docs/quickstart.md', '# Quick start\n\n```bash\nvajra doctor\nvajra --network open claude\n```\n')
+  put('docs/README.md', '# Documentation\n\n| Document | What it is |\n|----------|------------|\n| [cli.md](cli.md) | commands |\n| [quickstart.md](quickstart.md) | start |\n| [threat-model.md](threat-model.md) | threats |\n')
   put('docs/threat-model.md', '# Threat model\n\n| Attack | Layer | Test |\n|--------|-------|------|\n| Read a secret | Landlock | `packages/vajra/test/kept.test.mjs` |\n| Connect a socket in a granted folder | not stopped: Landlock does not mediate it | not tested as a prevention |\n')
   put('packages/vajra/src/kept.ts', 'export {}\n')
   put('packages/vajra/test/kept.test.mjs', '')
@@ -90,6 +91,31 @@ test('docs checker: an unknown vajra command in a bash block fails', (t) => {
   const findings = findingsFor(t, { 'docs/quickstart.md': '# Quick start\n\n```bash\nvajra frobnicate\n```\n' })
   assert.equal(findings.length, 1, findings.join('\n'))
   assert.match(findings[0], /frobnicate/)
+})
+
+test('docs checker: a docs page missing from the index fails', (t) => {
+  const findings = findingsFor(t, {
+    'docs/README.md': '# Documentation\n\n| Document | What it is |\n|----------|------------|\n| [cli.md](cli.md) | commands |\n| [quickstart.md](quickstart.md) | start |\n',
+  })
+  assert.ok(findings.some(f => /docs\/README\.md:1: .*docs\/threat-model\.md/.test(f)), findings.join('\n'))
+})
+
+test('docs checker: a flag in a command\'s real --help but not in its cli.md section fails', (t) => {
+  const root = fixture(t, {
+    'docs/cli.md': '# Command reference\n\n## Commands\n\n`--verbose` prints more.\n\n## `vajra doctor`\n\n`--fix` repairs.\n',
+  })
+  const helpByCommand = [{ args: ['doctor'], flags: new Set(['--fix', '--json']), subs: [] }]
+  const flags = new Set(['--verbose', '--fix', '--json'])
+  const { findings } = checkDocs(root, { knownFlags: flags, helpByCommand })
+  assert.ok(findings.some(f => /--json/.test(f) && /vajra doctor --help/.test(f)), findings.join('\n'))
+  assert.equal(findings.filter(f => /--fix/.test(f) && /--help/.test(f)).length, 0, findings.join('\n'))
+})
+
+test('docs checker: a subcommand in real --help but not named in cli.md fails', (t) => {
+  const root = fixture(t, {})
+  const helpByCommand = [{ args: [], flags: new Set(), subs: ['doctor', 'frobnicate'] }]
+  const { findings } = checkDocs(root, { knownFlags: new Set(['--verbose']), helpByCommand })
+  assert.ok(findings.some(f => /subcommand 'frobnicate'/.test(f)), findings.join('\n'))
 })
 
 test('docs checker: the real tree has no findings', () => {

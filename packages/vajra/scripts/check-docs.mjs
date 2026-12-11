@@ -166,14 +166,17 @@ function helpCommands(text) {
   return commands
 }
 
-/** Every `--flag` any vajra command or subcommand accepts, from real `--help`. */
-export function collectCliFlags(cliPath = defaultCli) {
+/**
+ * Real `--help` for every command path: `[{ args, flags, subs }]` from
+ * actually spawning the built CLI. This is what check (f) compares
+ * docs/cli.md against, command by command.
+ */
+export function collectCliHelp(cliPath = defaultCli) {
   const env = { ...process.env }
   delete env.DISPLAY
   delete env.WAYLAND_DISPLAY
   delete env.XAUTHORITY
-  const flags = new Set()
-  const commands = new Set(KNOWN_COMMANDS)
+  const out = []
   const queue = [[]]
   const seen = new Set([''])
   while (queue.length) {
@@ -181,13 +184,24 @@ export function collectCliFlags(cliPath = defaultCli) {
     const run = spawnSync(process.execPath, [cliPath, ...args, '--help'], { encoding: utf8, env, timeout: 30000 })
     const text = `${run.stdout ?? ''}${run.stderr ?? ''}`
     if (run.status !== 0 && !text.includes('Usage:')) continue
-    for (const flag of helpFlags(text)) flags.add(flag)
-    for (const sub of helpCommands(text)) {
-      commands.add(sub)
+    const subs = helpCommands(text)
+    out.push({ args, flags: helpFlags(text), subs })
+    for (const sub of subs) {
       const next = [...args, sub]
       const key = next.join(' ')
       if (!seen.has(key)) { seen.add(key); queue.push(next) }
     }
+  }
+  return out
+}
+
+/** Every `--flag` any vajra command or subcommand accepts, from real `--help`. */
+export function collectCliFlags(cliPath = defaultCli) {
+  const flags = new Set()
+  const commands = new Set(KNOWN_COMMANDS)
+  for (const entry of collectCliHelp(cliPath)) {
+    for (const flag of entry.flags) flags.add(flag)
+    for (const sub of entry.subs) commands.add(sub)
   }
   return { flags, commands }
 }
@@ -243,6 +257,9 @@ function splitSegments(line) {
  * and docs/). Options, used by the unit tests on a fixture tree:
  *   knownFlags  a Set of flags, instead of reading the built CLI's --help
  *   knownCommands  a Set of command words for the bash-example check
+ *   helpByCommand  [{args, flags, subs}] real --help per command, instead of
+ *                  spawning the built CLI (check (f)); when given without
+ *                  knownFlags, knownFlags is their union
  *   cliPath     where the built CLI is, for the flag and command lists
  * Returns { findings, untestedAllowed }.
  */
@@ -363,15 +380,21 @@ export function checkDocs(root, options = {}) {
   // real --help output, or are another program's flag (allow-list above).
   const flagFiles = scope.filter(f => f.name === 'README.md' || f.name === 'docs/cli.md')
   let knownFlags = options.knownFlags
+  // Per-command real --help, for check (f). Tests pass it in directly; the
+  // default collects it by spawning the built CLI once, here.
+  let helpByCommand = options.helpByCommand
   // The bash-example check uses the static command list: it is the same list
   // collectCliFlags builds, without spawning the CLI for every fixture tree.
   const knownCommands = options.knownCommands ?? KNOWN_COMMANDS
-  if (!knownFlags) {
+  if (!knownFlags && !helpByCommand) {
     if (!existsSync(options.cliPath ?? defaultCli)) {
       at('docs/cli.md', 1, `cannot read CLI help: ${(options.cliPath ?? defaultCli)} does not exist (build the vajra package first)`)
     } else {
-      knownFlags = collectCliFlags(options.cliPath ?? defaultCli).flags
+      helpByCommand = collectCliHelp(options.cliPath ?? defaultCli)
     }
+  }
+  if (!knownFlags && helpByCommand) {
+    knownFlags = new Set(helpByCommand.flatMap(e => [...e.flags]))
   }
   if (knownFlags) {
     for (const file of flagFiles) {
@@ -426,6 +449,80 @@ export function checkDocs(root, options = {}) {
         }
       }
     })
+  }
+
+  // (f) Real `--help` matches docs/cli.md command by command: every long
+  // flag a command's --help offers (besides --help/--version, which the
+  // intro prose covers) is named in that command's cli.md section, and
+  // every subcommand --help lists is named somewhere in cli.md. Headings
+  // map to commands: `## \`vajra run\`` covers `run`, the "running under
+  // another program" options table and the "`vajra` and the direct agent
+  // commands" section cover the top level, `run` and the agent shortcuts,
+  // and a nested command (config set, activity prune, ...) is covered by
+  // its parent command's section. A command with no section of its own
+  // (completion) falls back to the whole page.
+  const cliFile = scope.find(f => f.name === 'docs/cli.md')
+  if (helpByCommand && cliFile) {
+    const sections = [] // { keys:Set<string>, line, text }
+    let current = null
+    cliFile.lines.forEach((line, index) => {
+      const heading = /^#{1,6}\s+(.*)$/.exec(line)
+      if (heading) {
+        const keys = new Set()
+        const named = [...heading[1].matchAll(/`vajra(?:\s+([a-z][a-z0-9-]*))?`/g)].map(m => m[1] ?? '')
+        if (/running under another program/i.test(heading[1])) {
+          for (const k of ['', 'run', 'claude', 'opencode', 'codex']) keys.add(k)
+        } else if (named.length) {
+          for (const k of named) {
+            keys.add(k)
+            if (k === '') for (const a of ['claude', 'opencode', 'codex']) keys.add(a)
+          }
+        }
+        current = { keys, line: index + 1, text: '' }
+        sections.push(current)
+      }
+      if (current) current.text += `${line}\n`
+    })
+    const wholeCli = cliFile.lines.join('\n')
+    const sectionFor = (key) => {
+      const own = sections.filter(s => s.keys.has(key))
+      if (key === 'run') return [...sections.filter(s => s.keys.has('')), ...own]
+      return own
+    }
+    for (const entry of helpByCommand) {
+      const args = entry.args ?? []
+      const label = args.length ? `vajra ${args.join(' ')}` : 'vajra'
+      const key = args[0] ?? ''
+      const applicable = sectionFor(key)
+      const text = applicable.length ? applicable.map(s => s.text).join('\n') : wholeCli
+      const atLine = applicable.length ? Math.min(...applicable.map(s => s.line)) : 1
+      for (const flag of entry.flags ?? []) {
+        if (flag === '--help' || flag === '--version') continue
+        if (!text.includes(flag)) {
+          at('docs/cli.md', atLine, `flag '${flag}' from '${label} --help' is not documented in the cli.md section for ${label}`)
+        }
+      }
+      for (const sub of entry.subs ?? []) {
+        if (!new RegExp(`\\b${sub}\\b`).test(wholeCli)) {
+          at('docs/cli.md', atLine, `subcommand '${sub}' from '${label} --help' is not named in docs/cli.md`)
+        }
+      }
+    }
+  }
+
+  // (g) The documentation index lists every page in docs/. Links resolving
+  // is check (a); this is completeness: a new page nobody can find from
+  // docs/README.md fails here.
+  const indexFile = scope.find(f => f.name === 'docs/README.md')
+  if (indexFile) {
+    const indexText = indexFile.lines.join('\n')
+    for (const file of scope) {
+      if (!file.name.startsWith('docs/') || file.name === 'docs/README.md') continue
+      const base = file.name.slice('docs/'.length)
+      if (!indexText.includes(`(${base}`) && !indexText.includes(`(${base}#`)) {
+        at('docs/README.md', 1, `documentation index does not list docs/${base}`)
+      }
+    }
   }
 
   return { findings, untestedAllowed }

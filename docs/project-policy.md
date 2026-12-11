@@ -181,4 +181,4 @@ Saving `.vajra.json` through the control page (and `vajra init --force`) first s
 
 ## Changing the design
 
-The options for output folders, and what each would cost, are in [output-folders.md](output-folders.md); the open gaps are in the README under "Known gaps". In `vajra`, `"read": false` already hides the name, through the bubblewrap view. A separate `"hidden"` key is not needed, and the view cannot hide a name inside a writable folder. Record a change to the format here before making it.
+The options for output folders, and what each would cost, are in [output-folders.md](output-folders.md); the residual risks are in [threat-model.md](threat-model.md#residual-risks). In `vajra`, `"read": false` already hides the name, through the bubblewrap view. A separate `"hidden"` key is not needed, and the view cannot hide a name inside a writable folder. Record a change to the format here before making it.

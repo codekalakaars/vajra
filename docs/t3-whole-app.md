@@ -1,5 +1,11 @@
 # Confining T3 Code as a whole, so every agent it starts is inside one sandbox
 
+> **Status: experimental.** The T3 Code integration is paused and is **not
+> part of the 0.1.0 CLI support promise** (see
+> [support.md](support.md#support-promise-for-010)). It may change or be
+> removed without notice; this document is kept as the record of the work.
+> The design in this note is not built.
+
 Can the whole T3 Code server run inside one Vajra sandbox, so that Claude,
 Codex (`app-server`) and OpenCode (`serve`) — including the two
 shared-server providers a per-thread wrapper cannot confine

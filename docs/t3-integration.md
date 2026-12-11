@@ -1,5 +1,10 @@
 # Putting Vajra in front of the agents T3 Code starts
 
+> **Status: experimental.** The T3 Code integration is paused and is **not
+> part of the 0.1.0 CLI support promise** (see
+> [support.md](support.md#support-promise-for-010)). It may change or be
+> removed without notice; this document is kept as the record of the work.
+
 Can Vajra be placed in front of the Claude, Codex and OpenCode processes that
 T3 Code launches, with as little change to T3 Code as possible? This document
 answers that from the T3 Code source code, and from running Vajra itself on
