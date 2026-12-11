@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { findExecutable } from '../guard/launch.js'
+import { BWRAP_REFUSAL_FIX } from '../view/bwrap-resolution.js'
 
 /**
  * `vajra doctor --fix`: say what is wrong, show the exact commands that would fix it,
@@ -18,6 +19,8 @@ export interface MachineState {
   bwrapPath: string | null
   bwrapWorks: boolean
   bwrapDetail: string
+  /** The shared refusal text when candidates were found but every one was refused (see view/bwrap-resolution.ts), or null when bwrap is simply absent or trusted. */
+  bwrapRejected?: string | null
   /** `kernel.apparmor_restrict_unprivileged_userns`, or null when the kernel has no such setting. */
   apparmorRestrictsUserns: string | null
   /** `kernel.unprivileged_userns_clone` (Debian), or null. */
@@ -45,7 +48,7 @@ export interface Fix {
 }
 
 export interface Problem {
-  id: 'landlock' | 'bubblewrap-missing' | 'bubblewrap-apparmor' | 'bubblewrap-userns-denied' | 'bubblewrap-userns-clone' | 'bubblewrap-max-userns' | 'bubblewrap-unknown'
+  id: 'landlock' | 'bubblewrap-missing' | 'bubblewrap-rejected' | 'bubblewrap-apparmor' | 'bubblewrap-userns-denied' | 'bubblewrap-userns-clone' | 'bubblewrap-max-userns' | 'bubblewrap-unknown'
   message: string
   /** Present when the commands can be run for the person; absent when they have to act themselves. */
   fix?: Fix
@@ -133,6 +136,20 @@ export function diagnose(state: MachineState): Problem[] {
       message: `file access cannot be confined: ${state.landlockDetail}`,
       manual: `Landlock needs Linux 5.13 or newer (Vajra needs 6.2 or newer for every right) with "landlock" in the active security modules. Check \`cat /sys/kernel/security/lsm\`; if "landlock" is missing on a kernel that has it, add \`lsm=landlock,<the others listed>\` to the kernel command line and reboot; if the kernel is older, ${kernelUpgradeAdvice(state.distro)} Vajra cannot change this for you.`,
     })
+  }
+
+  if (state.bwrapPath === null && state.bwrapRejected) {
+    // Candidates exist but none is trusted (inside the project, wrong owner,
+    // writable, or under a writable ancestor): installing over them is one
+    // remedy and removing the refused PATH entry (or the pin) is the other.
+    // Neither is run for the person: which PATH entry is theirs to remove is
+    // their call, and `doctor --fix` says so instead of deleting it.
+    problems.push({
+      id: 'bubblewrap-rejected',
+      message: state.bwrapRejected,
+      manual: BWRAP_REFUSAL_FIX,
+    })
+    return problems
   }
 
   if (state.bwrapPath === null) {

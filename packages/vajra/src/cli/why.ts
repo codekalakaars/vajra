@@ -18,6 +18,7 @@ import { buildShellGuardPolicy, existingShellGrantPaths } from '../guard/shell-p
 import { SHIM_DIR } from '../session/notice.js'
 import { detectLinkedWorktree } from '../view/linked-worktree.js'
 import { containingNodeModules, loadLaunchPolicy, resolvedPackageRoot, type LaunchPolicyResolution } from './session-launch.js'
+import { bwrapRefusalMessage, resolveBubblewrap } from '../view/bwrap-resolution.js'
 
 /**
  * `vajra why <path|host:port>`: what a confined agent would be allowed to do
@@ -744,6 +745,18 @@ function runWhy(target: string, options: WhyOptions): number {
     projectRoot = resolveProject({}).projectRoot
   } catch (error) {
     return usageError(error instanceof Error ? error.message : String(error))
+  }
+
+  // The answer must not describe a session that cannot start as this
+  // project would start it: when the only `bwrap` candidates resolution
+  // finds are refused (inside this project, wrongly owned, writable), a
+  // launch here refuses at 125 naming them, so `why` refuses the same way
+  // (its usage exit is also 125, for "a policy a launch would refuse").
+  // No candidate at all is not this case: `why` still answers policy
+  // questions on a machine with no bubblewrap installed.
+  const bwrap = resolveBubblewrap({ env: process.env, projectRoot })
+  if (bwrap.path === null && bwrap.rejected.length > 0) {
+    return usageError(bwrapRefusalMessage(bwrap))
   }
 
   // `--agent` names the launch this answers for, exactly as `vajra <agent>`

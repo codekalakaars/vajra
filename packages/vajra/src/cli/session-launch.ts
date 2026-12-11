@@ -23,6 +23,7 @@ import { SHIM_DIR, refreshNotice, writeNotice, type NoticeInput } from '../sessi
 import type { NetworkSession } from '../network/session.js'
 import { dedupeLoopbackEndpoints, type LoopbackEndpoint } from '../network/forward.js'
 import { bubblewrapArgs, SANDBOX_EGRESS_SOCKET } from '../view/launch.js'
+import { BWRAP_ENV, resolveBwrapForLaunch } from '../view/bwrap-resolution.js'
 import { detectLinkedWorktree, LinkedWorktreeError } from '../view/linked-worktree.js'
 import { planView, type ViewPlan } from '../view/plan.js'
 import { ScrubbedConfigStore, type ScrubbedConfigMount } from '../view/scrubbed-git-config.js'
@@ -507,6 +508,12 @@ export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balan
 }
 
 export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: string[] | null, options: SessionLaunchOptions = {}): SessionLaunch {
+  // Verify what will be exec'd, at the exec point: `shell.ts` passes the
+  // resolved absolute real path from its probe, and it is re-opened and
+  // `fstat`-ed here against this project (a bare name handed in by a test
+  // harness is resolved safely here instead). A candidate swapped or
+  // planted since resolution refuses the launch rather than being run.
+  const verifiedBwrapPath = resolveBwrapForLaunch(bwrapPath, { projectRoot, env: process.env })
   // The policy actually running, resolved once: the project file when there
   // is one, else the preset (command line, then user config, then the
   // balanced default), with the user config's network/env floor applied.
@@ -557,6 +564,11 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   // handed to the confined process is `shellEnv` below, built once here so a
   // shell, a direct command and the test harness all see the same result.
   const developerEnv = { ...process.env }
+  // The bwrap pin is the outer process's alone: it names a host program the
+  // confined shell must not be handed (in filtered mode the env builder
+  // already drops a developer-supplied `VAJRA_*` value; in passthrough this
+  // removal is what keeps it out).
+  delete developerEnv[BWRAP_ENV]
   // The inner guard checks the kernel again where the rules are applied, in an environment that the policy's `env` filter may
   // have trimmed. So when the developer knowingly accepted a partly enforced kernel, the outer process hands that decision down
   // as one of Vajra's own variables, which `deny` cannot remove, instead of hoping the original variable survives filtering.
@@ -957,7 +969,8 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   }
 
   return {
-    command: bwrapPath,
+    // The verified absolute real path, never the caller's spelling: nothing downstream re-resolves it through PATH.
+    command: verifiedBwrapPath,
     args,
     env: shellEnv,
     view,

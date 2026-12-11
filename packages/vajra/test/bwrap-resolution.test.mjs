@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -38,6 +39,27 @@ function fixture(t) {
 
 /** The real system `bwrap`, resolved with no PATH and no project, or null when this machine has none to delegate to. */
 const realBwrap = resolveBubblewrap({ env: { PATH: '' } }).path
+const cli = join(dist, 'cli', 'index.js')
+const sessionSkip = (() => { const view = probeBubblewrap(); return view.works ? false : `bubblewrap cannot build the view here: ${view.detail}` })()
+
+/** A child environment with a throwaway HOME/state under the fixture root; display variables removed, as every test that spawns Vajra does. */
+function childEnv(fx, extra = {}) {
+  const env = {
+    ...process.env,
+    HOME: fx.home,
+    XDG_CONFIG_HOME: join(fx.root, 'config'),
+    XDG_DATA_HOME: join(fx.root, 'data'),
+    XDG_STATE_HOME: join(fx.root, 'state'),
+    SHELL: '/bin/bash',
+    ...extra,
+  }
+  delete env.DISPLAY
+  delete env.WAYLAND_DISPLAY
+  delete env.XAUTHORITY
+  delete env.VAJRA_GUARD
+  if (!('VAJRA_BWRAP' in extra)) delete env.VAJRA_BWRAP
+  return env
+}
 
 test('a repo-local bwrap first on PATH is skipped and the system one is used instead', t => {
   const fx = fixture(t)
@@ -213,4 +235,199 @@ test('no candidate anywhere says not installed (and names the system locations)'
   assert.match(status.detail, /is not installed/)
   assert.match(status.detail, /\/usr\/bin\/bwrap/)
   assert.deepEqual(status.rejected, [])
+})
+
+test('a real confined session still works with a repo-local bwrap first on PATH, and execs the resolved system path', { skip: sessionSkip }, t => {
+  const fx = fixture(t)
+  const evilMarker = join(fx.root, 'evil-ran')
+  const secondMarker = join(fx.root, 'second-ran')
+  const evilDir = join(fx.project, 'node_modules', '.bin')
+  fx.script(evilDir, `echo ran > '${evilMarker}'\nexit 0`)
+  // Second on PATH: a valid user-owned fake that does nothing. If resolution
+  // fell through PATH order after skipping the repository's, this is the
+  // program that would run and the command below would never execute.
+  const secondDir = join(fx.root, 'second-bin')
+  fx.script(secondDir, `echo ran > '${secondMarker}'\nexit 0`)
+  writeFileSync(join(fx.project, 'a.txt'), 'inside\n')
+
+  const result = spawnSync(process.execPath, [cli, 'run', '--headless', '--network', 'open', '--project', fx.project, '--', 'sh', '-c', 'echo confined-ok'], {
+    cwd: fx.project,
+    env: childEnv(fx, { PATH: `${evilDir}:${secondDir}:/usr/bin:/bin` }),
+    encoding: 'utf-8',
+    timeout: 60_000,
+  })
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /confined-ok/, 'the real confined command ran')
+  assert.equal(existsSync(evilMarker), false, 'the repo-local bwrap was never exec\'d')
+  assert.equal(existsSync(secondMarker), false, 'the resolved system path was exec\'d, not the next PATH entry')
+})
+
+test('a launch whose only bubblewrap is refused exits 125, names the path and the fix, and runs nothing', t => {
+  const fx = fixture(t)
+  const marker = join(fx.root, 'evil-ran')
+  const evilDir = join(fx.project, 'node_modules', '.bin')
+  const evil = fx.script(evilDir, `echo ran > '${marker}'\nexit 0`)
+  const userDir = join(fx.root, 'user-bin')
+  fx.script(userDir, 'echo user')
+
+  // The pin names the repository's own bwrap: validated like any candidate
+  // (inside the project), it refuses instead of falling back to PATH.
+  const result = spawnSync(process.execPath, [cli, 'run', '--headless', '--network', 'open', '--project', fx.project, '--', 'true'], {
+    cwd: fx.project,
+    env: childEnv(fx, { PATH: `${evilDir}:${userDir}:/usr/bin:/bin`, VAJRA_BWRAP: evil }),
+    encoding: 'utf-8',
+    timeout: 60_000,
+  })
+  assert.equal(result.status, 125, result.stderr)
+  assert.match(result.stderr, /no trusted bubblewrap/)
+  assert.match(result.stderr, new RegExp(evil.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), 'the refusal names the refused path')
+  assert.match(result.stderr, /inside the project/)
+  assert.match(result.stderr, /distribution's package manager/)
+  assert.match(result.stderr, /remove the refused PATH entry|unset VAJRA_BWRAP/)
+  assert.equal(existsSync(marker), false, 'the refused bwrap was never exec\'d')
+})
+
+test('prepareLaunch execs only the verified absolute path and refuses a repo-local candidate', t => {
+  const fx = fixture(t)
+  const marker = join(fx.root, 'evil-ran')
+  const evilDir = join(fx.project, 'node_modules', '.bin')
+  const evil = fx.script(evilDir, `echo ran > '${marker}'\nexit 0`)
+  const userDir = join(fx.root, 'user-bin')
+  const user = fx.script(userDir, 'echo user')
+  const launcher = join(fx.root, 'launch.mjs')
+  writeFileSync(launcher, `
+import { prepareLaunch } from ${JSON.stringify(pathToFileURL(join(dist, 'cli', 'session-launch.js')).href)}
+try {
+  const launch = prepareLaunch(process.argv[2], process.argv[3], null, { networkMode: 'open' })
+  console.log(launch.command)
+  launch.cleanup()
+} catch (error) {
+  console.error(error instanceof Error ? error.message : String(error))
+  process.exit(42)
+}
+`)
+  const run = bwrapPath => spawnSync(process.execPath, [launcher, fx.project, bwrapPath], {
+    cwd: fx.project,
+    env: childEnv(fx, { PATH: `${userDir}:/usr/bin:/bin` }),
+    encoding: 'utf-8',
+    timeout: 60_000,
+  })
+  const refused = run(evil)
+  assert.equal(refused.status, 42, refused.stderr)
+  assert.match(refused.stderr, /no trusted bubblewrap/)
+  assert.match(refused.stderr, /inside the project/)
+  assert.equal(existsSync(marker), false)
+
+  const accepted = run(user)
+  assert.equal(accepted.status, 0, accepted.stderr)
+  assert.equal(accepted.stdout.trim(), realpathSync(user), 'the launch command is the verified absolute real path')
+  assert.equal(accepted.stdout.trim().includes('\n'), false, 'and it is one absolute path, nothing with a bare name in it')
+})
+
+test('doctor probes refuse a repo-local bwrap instead of running it, with the fix on the row', async t => {
+  const fx = fixture(t)
+  const marker = join(fx.root, 'evil-ran')
+  const evilDir = join(fx.project, 'node_modules', '.bin')
+  const evil = fx.script(evilDir, `echo ran > '${marker}'\nexit 0`)
+  const { probeRestrictedNetwork, probeCommandRecording } = await import(pathToFileURL(join(dist, 'cli', 'doctor-checks.js')).href)
+  const env = { PATH: evilDir, HOME: fx.home }
+
+  const restricted = await probeRestrictedNetwork({ env, projectRoot: fx.project, systemPaths: [] })
+  assert.equal(restricted.status, 'problem')
+  assert.match(restricted.detail, /no trusted bubblewrap/)
+  assert.match(restricted.detail, new RegExp(evil.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+  assert.match(restricted.fix, /distribution's package manager/)
+  assert.match(restricted.fix, /remove the refused PATH entry/)
+
+  const recording = await probeCommandRecording({ env, projectRoot: fx.project, systemPaths: [] })
+  assert.equal(recording.status, 'info')
+  assert.match(recording.detail, /no trusted bubblewrap/)
+  assert.equal(existsSync(marker), false, 'no doctor probe exec\'d the refused candidate')
+})
+
+test('doctor diagnoses a rejected bubblewrap and the Bubblewrap row does not call it "not installed"', async t => {
+  const fx = fixture(t)
+  const evilDir = join(fx.project, 'tools')
+  const evil = fx.script(evilDir, 'echo evil')
+  const resolution = resolveBubblewrap({ env: { PATH: evilDir }, projectRoot: fx.project, systemPaths: [] })
+  const refusal = bwrapRefusalMessage(resolution)
+  const { diagnose } = await import(pathToFileURL(join(dist, 'cli', 'doctor-fix.js')).href)
+  const problems = diagnose({
+    landlockEnforced: true,
+    landlockDetail: 'enforced',
+    bwrapPath: null,
+    bwrapWorks: false,
+    bwrapDetail: refusal,
+    bwrapRejected: refusal,
+    apparmorRestrictsUserns: null,
+    unprivilegedUsernsClone: null,
+    maxUserNamespaces: null,
+    hasApparmorParser: false,
+    packageManager: null,
+  })
+  const rejected = problems.find(problem => problem.id === 'bubblewrap-rejected')
+  assert.ok(rejected !== undefined, 'the diagnosis names the rejection, not a missing install')
+  assert.match(rejected.manual, /distribution's package manager/)
+  assert.match(rejected.manual, /remove the refused PATH entry/)
+
+  const { renderChecklist } = await import(pathToFileURL(join(dist, 'cli', 'doctor.js')).href)
+  const caps = { platform: 'linux', filesystem: 'enforced', mechanism: 'landlock', abi: 4, details: 'Landlock ABI 4' }
+  const view = { path: null, works: false, detail: refusal, reason: resolution.rejected[0].reason, rejected: resolution.rejected, identity: null, source: null }
+  const netns = { works: false, detail: `cannot create a network namespace: ${refusal}`, reason: resolution.rejected[0].reason }
+  const checklist = renderChecklist(caps, '6.8.0', view, problems, netns)
+  const row = checklist.rows.find(item => item.id === 'bubblewrap')
+  assert.match(row.text, /only untrusted candidates found/)
+  assert.doesNotMatch(row.text, /not installed/)
+  assert.match(row.fix, /distribution's package manager/)
+  assert.equal(row.data.rejected[0].candidate, evil)
+  assert.equal(checklist.ready, false)
+})
+
+test('bugreport gathers the bubblewrap version from the resolved path only, and reports a refusal without running it', async t => {
+  const fx = fixture(t)
+  const marker = join(fx.root, 'evil-ran')
+  const evilDir = join(fx.project, 'node_modules', '.bin')
+  const evil = fx.script(evilDir, `echo ran > '${marker}'\necho 'bubblewrap 9.9'`)
+  const { bubblewrapVersion } = await import(pathToFileURL(join(dist, 'cli', 'bugreport.js')).href)
+
+  const refused = bubblewrapVersion({ PATH: evilDir, HOME: fx.home }, { projectRoot: fx.project, systemPaths: [] })
+  assert.equal(refused.version, null)
+  assert.equal(refused.path, null)
+  assert.match(refused.note, /no trusted bubblewrap/)
+  assert.match(refused.note, new RegExp(evil.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+  assert.equal(existsSync(marker), false, '--version was not run on the refused candidate')
+
+  const found = bubblewrapVersion({ PATH: '/usr/bin:/bin', HOME: fx.home }, { projectRoot: fx.project })
+  if (realBwrap !== null) {
+    assert.match(found.version ?? '', /bubblewrap/i, 'the system candidate\'s version is gathered as a hint')
+    assert.equal(found.path, realBwrap)
+  }
+})
+
+test('vajra why refuses like a launch when the only bubblewrap is a refused one, and answers normally otherwise', t => {
+  const fx = fixture(t)
+  const marker = join(fx.root, 'evil-ran')
+  const evilDir = join(fx.project, 'node_modules', '.bin')
+  const evil = fx.script(evilDir, `echo ran > '${marker}'\nexit 0`)
+  writeFileSync(join(fx.project, 'a.txt'), 'inside\n')
+
+  const refused = spawnSync(process.execPath, [cli, 'why', 'a.txt'], {
+    cwd: fx.project,
+    env: childEnv(fx, { PATH: `${evilDir}:/usr/bin:/bin`, VAJRA_BWRAP: evil }),
+    encoding: 'utf-8',
+    timeout: 60_000,
+  })
+  assert.equal(refused.status, 125, refused.stderr)
+  assert.match(refused.stderr, /no trusted bubblewrap/)
+  assert.match(refused.stderr, /inside the project/)
+  assert.equal(existsSync(marker), false)
+
+  const answered = spawnSync(process.execPath, [cli, 'why', 'a.txt'], {
+    cwd: fx.project,
+    env: childEnv(fx, { PATH: '/usr/bin:/bin' }),
+    encoding: 'utf-8',
+    timeout: 60_000,
+  })
+  assert.equal(answered.status, 0, answered.stderr)
+  assert.match(answered.stdout, /visible/)
 })

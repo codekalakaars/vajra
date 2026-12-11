@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process'
 import { cpus } from 'node:os'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, closeSync, readdirSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { basename, dirname, join, parse as parsePath } from 'node:path'
+import { basename, dirname, isAbsolute, join, parse as parsePath } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { AGENTS, defaultShellAgents, detectInstalledAgents, executablesOnPath, pathInsideDir, type AgentProfile } from '../guard/agents.js'
 import { controlDir } from '../session/control.js'
@@ -12,7 +12,7 @@ import { formatOverloadSize } from '../guard/overload-policy.js'
 import { resolveEffectiveLimits } from '../guard/limits-policy.js'
 import { freeDiskBytes } from '../session/guardrails.js'
 import { formatSize } from '../activity/retention.js'
-import { findExecutable } from '../guard/launch.js'
+import { BWRAP_ENV, BWRAP_REFUSAL_FIX, bwrapRefusalMessage, resolveBubblewrap, verifyBwrapExecutable } from '../view/bwrap-resolution.js'
 import { activityRoot, listSessions, uncreatableAncestor } from '../activity/log.js'
 import { resolveProject } from './project-root.js'
 import { startNetworkSession, type NetworkSession } from '../network/session.js'
@@ -1044,8 +1044,14 @@ export interface RestrictedRunResult {
 
 export interface RestrictedProbeOptions {
   env?: Readonly<Record<string, string | undefined>>
-  /** Bubblewrap path already found by the caller; null means not installed. Unset means look it up. */
+  /** Bubblewrap path already resolved by the caller; null means none resolved. Unset means resolve it here, safely (see view/bwrap-resolution.ts). */
   bwrapPath?: string | null
+  /** The shared refusal text when resolution found candidates but refused every one; shown instead of "not installed". */
+  bwrapRejection?: string | null
+  /** The project whose own `bwrap` must not be run when resolving here; defaults to the current project (see `checkAgents`). */
+  projectRoot?: string | null
+  /** Test seam: the system candidate paths resolution tries before `PATH`. */
+  systemPaths?: readonly string[]
   /** Namespace result already probed by the caller; unset means probe it here. */
   netns?: { works: boolean; detail: string; reason: string | null }
   /** Injectable namespace probe for tests. */
@@ -1063,10 +1069,49 @@ export interface RestrictedProbeOptions {
   indexJs?: string
 }
 
+/**
+ * The bubblewrap a probe will use: the caller's resolved path when given,
+ * else a fresh safe resolution against the project (so a repository's own
+ * `bwrap` first on PATH is refused or skipped here exactly as at a launch).
+ * `rejection` is the shared refusal text when candidates were found but
+ * every one was refused, so the row can say that instead of "not installed".
+ */
+function resolveProbeBwrap(options: RestrictedProbeOptions | CommandRecordingProbeOptions): { bwrapPath: string | null; rejection: string | null } {
+  if (options.bwrapPath !== undefined) {
+    return { bwrapPath: options.bwrapPath, rejection: options.bwrapRejection ?? null }
+  }
+  const env = options.env ?? process.env
+  const resolution = resolveBubblewrap({
+    env,
+    projectRoot: options.projectRoot !== undefined ? options.projectRoot : currentProjectRoot(),
+    ...(options.systemPaths !== undefined ? { systemPaths: options.systemPaths } : {}),
+  })
+  return {
+    bwrapPath: resolution.path,
+    rejection: resolution.path === null && resolution.rejected.length > 0 ? bwrapRefusalMessage(resolution) : null,
+  }
+}
+
+/** Pin the resolved absolute path into a throwaway subprocess's environment, so it execs the file judged here and never re-resolves through PATH (where the current project's `bwrap` would no longer be "inside" its throwaway project). */
+function pinnedBwrapEnv(bwrapPath: string | null): Record<string, string> {
+  return bwrapPath !== null && isAbsolute(bwrapPath) ? { [BWRAP_ENV]: bwrapPath } : {}
+}
+
 function probeNamespaceDefault(bwrapPath: string, env: NodeJS.ProcessEnv): { works: boolean; detail: string; reason: string | null } {
   // Same arguments as view/launch.ts probeNetworkNamespace, spawned here so
-  // the display variables rule applies to this process too.
-  const tried = spawnSync(bwrapPath, ['--ro-bind', '/', '/', '--unshare-net', '--dev', '/dev', '--proc', '/proc', 'true'], {
+  // the display variables rule applies to this process too. The path is the
+  // caller's resolved absolute one; re-verify that exact file (`fstat`)
+  // before exec'ing it, as the launch probe does.
+  let path = bwrapPath
+  if (isAbsolute(bwrapPath)) {
+    try {
+      path = verifyBwrapExecutable(bwrapPath, { env }).path
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      return { works: false, detail: `cannot create a network namespace: ${reason}`, reason }
+    }
+  }
+  const tried = spawnSync(path, ['--ro-bind', '/', '/', '--unshare-net', '--dev', '/dev', '--proc', '/proc', 'true'], {
     encoding: 'utf-8',
     timeout: 10_000,
     env,
@@ -1079,6 +1124,7 @@ function probeNamespaceDefault(bwrapPath: string, env: NodeJS.ProcessEnv): { wor
 
 function restrictedFix(cause: string, socketPathTooLong = false): string {
   const text = cause.toLowerCase()
+  if (/no trusted bubblewrap|was refused/.test(text)) return BWRAP_REFUSAL_FIX
   // A too-long Unix socket path surfaces as EINVAL from bind on Linux, not
   // as a "name too long" message, so the length itself is evidence too.
   if (socketPathTooLong || /socket path|enametoolong|name too long|file name too long|too long/.test(text)) {
@@ -1121,11 +1167,9 @@ export async function probeRestrictedNetwork(options: RestrictedProbeOptions = {
     data: { probe: 'vajra run --network restricted -- true (throwaway project)' },
   })
 
-  const bwrapPath = options.bwrapPath !== undefined
-    ? options.bwrapPath
-    : findExecutable('bwrap', env.PATH ?? '')
+  const { bwrapPath, rejection } = resolveProbeBwrap(options)
   if (bwrapPath === null) {
-    return fail('bubblewrap (bwrap) is not installed, so no network namespace can be created')
+    return fail(rejection ?? 'bubblewrap (bwrap) is not installed, so no network namespace can be created')
   }
   const netns = options.netns
     ?? (options.probeNamespace !== undefined
@@ -1174,6 +1218,8 @@ export async function probeRestrictedNetwork(options: RestrictedProbeOptions = {
       XDG_STATE_HOME: join(root, 'state'),
       XDG_RUNTIME_DIR: runtime,
       TMPDIR: root,
+      // Pin the resolved bubblewrap for the throwaway run (see pinnedBwrapEnv).
+      ...pinnedBwrapEnv(bwrapPath),
     }
     const run = options.run ?? (({ project: proj, env: runEnvironment, timeoutMs: limit }: { project: string; env: NodeJS.ProcessEnv; timeoutMs: number }): RestrictedRunResult => {
       const indexJs = options.indexJs ?? join(dirname(fileURLToPath(import.meta.url)), 'index.js')
@@ -1223,8 +1269,14 @@ export async function probeRestrictedNetwork(options: RestrictedProbeOptions = {
 
 export interface CommandRecordingProbeOptions {
   env?: Readonly<Record<string, string | undefined>>
-  /** Bubblewrap path already found by the caller; null means not installed. Unset means look it up. */
+  /** Bubblewrap path already resolved by the caller; null means none resolved. Unset means resolve it here, safely (see view/bwrap-resolution.ts). */
   bwrapPath?: string | null
+  /** The shared refusal text when resolution found candidates but refused every one; shown instead of "not installed". */
+  bwrapRejection?: string | null
+  /** The project whose own `bwrap` must not be run when resolving here; defaults to the current project (see `checkAgents`). */
+  projectRoot?: string | null
+  /** Test seam: the system candidate paths resolution tries before `PATH`. */
+  systemPaths?: readonly string[]
   /** Injectable traced-run starter for tests; the default spawns this build's `vajra run` in a throwaway project. */
   run?: (input: { project: string; env: NodeJS.ProcessEnv; timeoutMs: number }) => RestrictedRunResult
   timeoutMs?: number
@@ -1260,11 +1312,9 @@ export async function probeCommandRecording(options: CommandRecordingProbeOption
     fix: 'confinement is unchanged; start sessions with --no-trace to turn the note off',
     data: { probe: RECORDING_PROBE, tracingAvailable: false },
   })
-  const bwrapPath = options.bwrapPath !== undefined
-    ? options.bwrapPath
-    : findExecutable('bwrap', env.PATH ?? '')
+  const { bwrapPath, rejection } = resolveProbeBwrap(options)
   if (bwrapPath === null) {
-    return unavailable('bubblewrap (bwrap) is not installed, so no confined run can start tracing')
+    return unavailable(rejection ?? 'bubblewrap (bwrap) is not installed, so no confined run can start tracing')
   }
   const parent = options.tmpRoot ?? tmpdir()
   let root: string
@@ -1288,6 +1338,8 @@ export async function probeCommandRecording(options: CommandRecordingProbeOption
       XDG_STATE_HOME: join(root, 'state'),
       XDG_RUNTIME_DIR: runtime,
       TMPDIR: root,
+      // Pin the resolved bubblewrap for the throwaway run (see pinnedBwrapEnv).
+      ...pinnedBwrapEnv(bwrapPath),
     }
     const run = options.run ?? (({ project: proj, env: runEnvironment, timeoutMs: limit }: { project: string; env: NodeJS.ProcessEnv; timeoutMs: number }): RestrictedRunResult => {
       const indexJs = options.indexJs ?? join(dirname(fileURLToPath(import.meta.url)), 'index.js')

@@ -13,7 +13,7 @@ import { activityRoot, listSessions } from '../activity/log.js'
 import { probeCgroup, type CgroupProbe } from '../session/cgroup.js'
 import { resolveEffectiveLimits } from '../guard/limits-policy.js'
 import { freeDiskBytes } from '../session/guardrails.js'
-import { findExecutable } from '../guard/launch.js'
+import { bwrapRefusalMessage, resolveBubblewrap } from '../view/bwrap-resolution.js'
 import { formatSize } from '../activity/retention.js'
 import { userConfigPath } from '../guard/user-config.js'
 import { resolveProject, canonicalHome } from './project-root.js'
@@ -334,10 +334,34 @@ export interface BubblewrapVersion {
   note: string | null
 }
 
-/** `bwrap --version`, first line only, with display variables removed and a short deadline, like the doctor probes. */
-export function bubblewrapVersion(env: NodeJS.ProcessEnv): BubblewrapVersion {
-  const path = findExecutable('bwrap', env.PATH ?? '')
-  if (path === null) return { version: null, path: null, note: 'bwrap was not found on PATH' }
+export interface BubblewrapVersionOptions {
+  /** The project the report is gathered in, when known: a candidate inside it is refused, never run even for `--version`. */
+  projectRoot?: string | null
+  /** The directory gathering happens in, when `projectRoot` is not given; the current project is resolved from it as `vajra why` resolves its own. */
+  cwd?: string
+  /** Test seam: the system candidate paths resolution tries before `PATH`. */
+  systemPaths?: readonly string[]
+}
+
+/**
+ * `bwrap --version`, first line only, with display variables removed and a
+ * short deadline, like the doctor probes. The program run is the one
+ * resolved safely (`view/bwrap-resolution.ts`) — a repository's own `bwrap`
+ * first on PATH is refused or skipped for the system one, and a refusal is
+ * reported as a note naming the candidate, never executed to ask its version.
+ */
+export function bubblewrapVersion(env: NodeJS.ProcessEnv, options: BubblewrapVersionOptions = {}): BubblewrapVersion {
+  const resolution = resolveBubblewrap({
+    env,
+    projectRoot: options.projectRoot !== undefined ? options.projectRoot : (() => { try { return resolveProject({ env, ...(options.cwd !== undefined ? { cwd: options.cwd } : {}) }).projectRoot } catch { return null } })(),
+    ...(options.systemPaths !== undefined ? { systemPaths: options.systemPaths } : {}),
+  })
+  const path = resolution.path
+  if (path === null) {
+    return resolution.rejected.length > 0
+      ? { version: null, path: null, note: bwrapRefusalMessage(resolution) }
+      : { version: null, path: null, note: 'bwrap was not found on PATH or in the system locations' }
+  }
   const run = spawnSync(path, ['--version'], { encoding: 'utf-8', timeout: 5_000, input: '', env: sanitizedEnv(env) })
   if (run.error !== undefined) return { version: null, path, note: `bwrap --version could not be run (${doctorOneLine(run.error.message, 120)})` }
   if (run.status !== 0) return { version: null, path, note: `bwrap --version exited ${run.status ?? 'with an error'}` }
@@ -452,7 +476,7 @@ export async function buildBugreport(options: BugreportBuildOptions = {}): Promi
     lines.push(`- Landlock ABI: could not be gathered (${noteLine(error)})`)
   }
   try {
-    const bwrap = (options.bubblewrap ?? (() => bubblewrapVersion(env)))()
+    const bwrap = (options.bubblewrap ?? (() => bubblewrapVersion(env, { cwd })))()
     lines.push(bwrap.version !== null
       ? `- Bubblewrap version: ${bwrap.version}${bwrap.path !== null ? ` (${bwrap.path})` : ''}`
       : `- Bubblewrap version: could not be gathered (${bwrap.note ?? 'no version line'})`)
