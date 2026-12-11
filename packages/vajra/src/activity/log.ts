@@ -230,6 +230,13 @@ export class ActivityLog {
     return this.meta.overload === undefined ? undefined : { ...this.meta.overload }
   }
 
+  /** Whether kernel cgroup limits are active for this session, for `vajra status`; moved by each (re)start. */
+  setCgroup(info: NonNullable<SessionMeta['cgroup']>): void {
+    if (this.fd === null) return
+    this.meta.cgroup = info
+    try { writeAtomic(join(this.dir, 'meta.json'), JSON.stringify(this.meta)) } catch { /* see end() */ }
+  }
+
   setOverload(level: 'ok' | 'warning' | 'critical', why: string, actsAt?: number | null): void {
     if (this.fd === null) return
     if (level === 'ok') { if (this.meta.overload === undefined) return; delete this.meta.overload }

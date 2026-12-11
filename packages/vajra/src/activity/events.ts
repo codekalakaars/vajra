@@ -121,6 +121,23 @@ export interface SessionMeta {
   policyHash?: string
   /** The worst overload level now (`warning` or `critical`) and why; absent while the session is fine. */
   overload?: { level: 'warning' | 'critical'; why: string; /** Epoch ms when the guard will next act, when known. */ actsAt?: number }
+  /**
+   * Whether kernel (cgroup2) limits are active for this session, and how that was decided: an
+   * automatic discovery, a named `--cgroup-dir`, or off (`--no-cgroup`). Absent in older records.
+   * `vajra status` reads this, so a record is judged defensively there like every other field.
+   */
+  cgroup?: {
+    mode: 'auto' | 'explicit' | 'off'
+    active: boolean
+    /** Host path of the session cgroup, when active. */
+    path?: string
+    /** The parent it was created under (the named one, or the auto-discovered one). */
+    parentDir?: string
+    /** Why kernel limits are not active, one line, when inactive. */
+    reason?: string
+    /** The `pids.max` applied, when active and a process limit is enforced. */
+    maxProcesses?: number
+  }
 }
 
 const MAX_ARGS = 64

@@ -345,7 +345,9 @@ test('--max-processes 0 is accepted and turns the process limit off', { skip }, 
 test('a configured process limit stops a fork at once with 124', { skip }, t => {
   const fx = fixture(t)
   fx.writeProject({ version: 1, limits: { maxProcesses: 30 } })
-  const result = fx.run(['run', '--headless', '--agent', 'none', '--', 'sh', '-c', 'for i in $(seq 1 150); do sleep 20 & done; wait'])
+  // --no-cgroup pins the polling path this test is about; with an automatic kernel limit the
+  // same fork flood is refused in the kernel instead (see cgroup.test.mjs).
+  const result = fx.run(['run', '--headless', '--no-cgroup', '--agent', 'none', '--', 'sh', '-c', 'for i in $(seq 1 150); do sleep 20 & done; wait'])
   assert.equal(result.status, 124, result.stderr)
   assert.match(result.stderr, /limit reached: the session has \d+ processes, over the limit of 30; to allow more, raise --max-processes <n> for one run, or limits\.maxProcesses in your configuration or \.vajra\.json; stopping the session/)
 })

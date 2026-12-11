@@ -5,14 +5,15 @@ import { constants as signalConstants } from 'node:os'
 import { currentCapabilities, judgeEnforcement } from '../guard/enforcement.js'
 import type { NetworkPolicy } from '../guard/network-policy.js'
 import { NetworkSessionManager } from '../network/session.js'
-import { finishActivity, getOrStartActivityLog, recordNet, recordOverload, recordPolicyApplied } from '../activity/session.js'
+import { finishActivity, getOrStartActivityLog, recordCgroup, recordCgroupLimitHit, recordNet, recordOverload, recordPolicyApplied } from '../activity/session.js'
+import type { SessionMeta } from '../activity/events.js'
 import { redactArgv } from '../activity/events.js'
 import { sessionSummaryLines } from '../activity/session-summary.js'
 import { changeScopeForPolicy } from '../activity/scope.js'
 import { safe } from '../activity/sanitize.js'
 import { defaultSessionName } from '../activity/name.js'
 import { displayLine } from './display.js'
-import { diskUsage, freeDiskBytes, startGuardrails, type Limits } from '../session/guardrails.js'
+import { diskUsage, freeDiskBytes, pollingLimits, startGuardrails, type Limits } from '../session/guardrails.js'
 import { createDiskGrowthPublisher } from '../session/disk-registry.js'
 import { resolveEffectiveLimits, type ResolvedLimits } from '../guard/limits-policy.js'
 import { setPanelBaseNetwork } from '../panel/rights.js'
@@ -37,11 +38,11 @@ import { auditGitState, formatGitAudit } from '../session/git-audit.js'
 import { probeBubblewrap, requireNetworkNamespace } from '../view/launch.js'
 import { POLICY_FILE } from '../guard/project-policy.js'
 import { beginNoPolicySession, enclosingPolicyWarnings, liveMarkerExists, rejectPlantedPolicy, type NoPolicySession } from '../guard/policy-trust.js'
-import { loadLaunchPolicy, prepareLaunch, type LaunchPolicyResolution } from './session-launch.js'
+import { loadLaunchPolicy, prepareLaunch, type LaunchPolicyResolution, type SessionLaunch } from './session-launch.js'
 import { timingMark, timingMeasure, timingMeasureAsync } from '../timing.js'
 import { classifyChange, type ChangeReport } from '../session/change.js'
 import { startOverloadGuard } from '../session/overload-guard.js'
-import type { OverloadLimits } from '../session/overload.js'
+import { DEFAULT_LIMITS, type OverloadLimits } from '../session/overload.js'
 import type { OverloadSettings } from '../guard/overload-policy.js'
 import { protectedChain } from '../session/protected.js'
 import { controlSocketPath, prepareControlDir, removePanelRecord, stateInsideProject, writePanelRecord } from '../session/control.js'
@@ -49,7 +50,8 @@ import { restartPreview } from '../session/preview.js'
 import { closeFd } from '@codekalakaars/vajra-sandbox'
 import { startTracing } from '../activity/trace.js'
 import { canonicalHome, homeProjectWarning, resolveProject } from './project-root.js'
-import type { CgroupLimits } from '../session/cgroup.js'
+import { availableParallelism } from 'node:os'
+import { cgroupLimitHitText, defaultProcessCapTasks, type CgroupLimits, type CgroupMode } from '../session/cgroup.js'
 import { displaySafe } from './display.js'
 
 /** The caller-facing choices shared by `vajra`, `vajra run` and `vajra <agent>`. */
@@ -119,10 +121,17 @@ export interface SessionRunOptions {
   traceReads?: boolean
   /**
    * `--cgroup-dir <path>`: enforce this session's effective process, memory and CPU limits with
-   * cgroup2 under this delegated parent directory, in addition to the polling guards. Absent, no
-   * cgroup is created; present but not applicable, the session refuses to start (125).
+   * cgroup2 under this named delegated parent directory, in addition to the polling guards, and
+   * refuse to start (125) when it cannot be applied (`explicit` mode below).
    */
   cgroupDir?: string
+  /**
+   * How kernel cgroup limits are decided for this run: `auto` (the default — discover a delegated
+   * user-owned parent, degrade to the polling guards with the reason recorded when there is none),
+   * `explicit` (a `--cgroup-dir` parent must work), or `off` (`--no-cgroup`). `off` together with
+   * a `--cgroup-dir` is a refusal (125): the flags contradict each other.
+   */
+  cgroupMode?: CgroupMode
 }
 
 /** How much of a session is traced: nothing, commands only, commands and file writes, or those plus reads. */
@@ -207,6 +216,10 @@ interface Session {
   startedAt?: number
   /** Rewrites the in-shell notice after a live Allow, when the session has one for a restricted network. */
   refreshNotice?: (allow: readonly string[]) => void
+  /** The session cgroup this start created, when kernel limits are active (`pidsMaxEvents` is filled in at teardown). */
+  cgroup?: SessionLaunch['cgroup']
+  /** Why automatic kernel limits are not active for this start, when they are not. */
+  cgroupUnavailable?: SessionLaunch['cgroupUnavailable']
   finished: Promise<Ended>
   requestRestart: () => Promise<void>
   /** `--learn`: the trace zones this start ran with, for the end-of-run proposal. */
@@ -236,6 +249,24 @@ function resetTerminal(): void {
 /** The directories whose growth the disk cap counts: the project and its per-project tool cache. */
 function writableRootsFor(projectRoot: string): string[] {
   return [projectRoot, projectCacheDir(projectRoot, process.env.HOME ?? '')]
+}
+
+/** What `vajra status` reads about this start's kernel limits: active (with the cgroup path and any `pids.max`), unavailable auto (with the reason), or off. */
+function cgroupMetaForLaunch(launch: SessionLaunch, mode: CgroupMode): NonNullable<SessionMeta['cgroup']> {
+  if (launch.cgroup !== undefined) {
+    return {
+      mode: launch.cgroup.mode, active: true, path: launch.cgroup.path, parentDir: launch.cgroup.parentDir,
+      ...(launch.cgroup.limits.maxProcesses !== undefined ? { maxProcesses: launch.cgroup.limits.maxProcesses } : {}),
+    }
+  }
+  if (launch.cgroupUnavailable !== undefined) {
+    return {
+      mode: 'auto', active: false, reason: launch.cgroupUnavailable.reason,
+      ...(launch.cgroupUnavailable.parentDir !== null ? { parentDir: launch.cgroupUnavailable.parentDir } : {}),
+    }
+  }
+  if (mode === 'off') return { mode: 'off', active: false, reason: 'kernel cgroup limits are off for this session (--no-cgroup)' }
+  return { mode, active: false, reason: 'kernel limits are not active for this session' }
 }
 
 /** A proxy decision, in the shape the activity record keeps. */
@@ -311,23 +342,31 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         await network.close()
       }
       const traceMode = traceModeFor(options, options.headless)
-      // `--cgroup-dir`: the same effective limits the polling guards below will run with, resolved
-      // here because the cgroup must exist (and be configured) before prepareLaunch builds the view
-      // that binds it. A flag wins per field; a configured memory/CPU limit counts only while overload
-      // protection is on, exactly as the poller merge below treats it. Disk is not mapped: cgroup2 has
-      // no growth cap (see `session/cgroup.ts`).
-      const cgroupLimits: CgroupLimits | undefined = ((): CgroupLimits | undefined => {
-        if (options.cgroupDir === undefined) return undefined
-        const overloadOn = (options.overload?.enabled ?? resolution.overload.enabled) !== false
-        const maxMemoryBytes = options.overload?.limits.maxMemoryBytes ?? (overloadOn ? resolution.overload.maxMemoryBytes : undefined)
-        const maxCpuCores = options.overload?.limits.maxCpuCores ?? (overloadOn ? resolution.overload.maxCpuCores : undefined)
-        const maxProcesses = options.limits?.maxProcesses ?? resolution.limits.maxProcesses
-        return {
-          ...(maxProcesses !== undefined ? { maxProcesses } : {}),
-          ...(maxMemoryBytes !== undefined ? { maxMemoryBytes } : {}),
-          ...(maxCpuCores !== undefined ? { maxCpuCores } : {}),
-        }
-      })()
+      // Kernel limits for this start, resolved here because the cgroup must exist (and be
+      // configured) before prepareLaunch builds the view that binds it. The mode is `explicit`
+      // with a `--cgroup-dir`, `off` with `--no-cgroup`, otherwise the automatic default. The
+      // effective limits are the ones the polling guards run with (a flag wins per field over the
+      // floored files; a configured memory/CPU limit counts only while overload protection is on,
+      // exactly as the poller merge below treats it), with one addition: when this start would
+      // run under a cgroup (auto or explicit) and the developer set no process limit, the kernel
+      // gets the built-in default process cap instead (`defaultProcessCapTasks`) — bounded in the
+      // kernel from the first fork, where the polling overload thresholds are the slower
+      // backstop. `0` (`--max-processes 0` / `limits.maxProcesses: 0`) turns even that default
+      // off. Memory and CPU get no invented default: a legitimate build may use many GiB and
+      // every core, so `memory.max`/`cpu.max` are written only for a limit actually set (see
+      // docs/overload.md). Disk is not mapped: cgroup2 has no growth cap (see `session/cgroup.ts`).
+      const cgroupMode: CgroupMode = options.cgroupMode ?? (options.cgroupDir !== undefined ? 'explicit' : 'auto')
+      const overloadOn = (options.overload?.enabled ?? resolution.overload.enabled) !== false
+      const kernelMaxProcesses = resolvedLimits.maxProcessesDisabled
+        ? undefined
+        : resolvedLimits.maxProcesses ?? (cgroupMode === 'off' ? undefined : defaultProcessCapTasks(availableParallelism()))
+      const configuredMaxMemoryBytes = options.overload?.limits.maxMemoryBytes ?? (overloadOn ? resolution.overload.maxMemoryBytes : undefined)
+      const configuredMaxCpuCores = options.overload?.limits.maxCpuCores ?? (overloadOn ? resolution.overload.maxCpuCores : undefined)
+      const cgroupLimits: CgroupLimits = {
+        ...(kernelMaxProcesses !== undefined ? { maxProcesses: kernelMaxProcesses } : {}),
+        ...(configuredMaxMemoryBytes !== undefined ? { maxMemoryBytes: configuredMaxMemoryBytes } : {}),
+        ...(configuredMaxCpuCores !== undefined ? { maxCpuCores: configuredMaxCpuCores } : {}),
+      }
       const launch = timingMeasure('prepare-launch', () => prepareLaunch(projectRoot, bwrap, request.kind === 'shell' ? request.resume : null, {
         // The resolution above, computed for this same session start: prepareLaunch
         // reuses it instead of resolving the policy (and detecting the project) again.
@@ -348,12 +387,19 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         ...(loopbackPorts.length > 0 ? { loopbackPorts } : {}),
         ...(options.publishPorts !== undefined && options.publishPorts.length > 0 ? { publishPorts: options.publishPorts } : {}),
         ...(traceMode === 'off' ? {} : { trace: true, ...(traceMode === 'reads' ? { traceReads: true } : {}), ...(traceMode === 'exec' ? { traceExecOnly: true } : {}) }),
-        ...(options.cgroupDir !== undefined ? { cgroupDir: options.cgroupDir, cgroupLimits: cgroupLimits ?? {} } : {}),
+        cgroup: { mode: cgroupMode, limits: cgroupLimits, ...(options.cgroupDir !== undefined ? { parentDir: options.cgroupDir } : {}) },
         workingDir: options.workingDir,
       }))
       for (const line of launch.messages) process.stderr.write(displayLine(line))
       // Only now: a launch that was refused above created nothing, so it leaves no record either.
       startRecording(projectRoot, request, options, resolution)
+      // Kernel-limit state for `vajra status` and the record, at every (re)start: whether a
+      // cgroup is active, or — automatic only, never printed over a running agent — why it is not,
+      // with the fix. One quiet note: the polling guards are unchanged either way.
+      recordCgroup(cgroupMetaForLaunch(launch, cgroupMode))
+      if (launch.cgroupUnavailable !== undefined) {
+        currentActivityLog()?.note(`kernel limits are not active (auto unavailable): ${launch.cgroupUnavailable.reason}`)
+      }
       if (options.learn === true) currentActivityLog()?.note('learning run (--learn): file attempts are being recorded for an end-of-run proposal; confinement is unchanged')
 
       // `--publish`: the host side of each published port, listening on the host's 127.0.0.1 and carrying each
@@ -469,7 +515,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         if (!(await waitGone(child.pid, 3000))) child.kill('SIGKILL')
       }
 
-      return { pid: child.pid ?? 0, request, applied, network: policy.network, ...(launch.refreshNotice === undefined ? {} : { refreshNotice: launch.refreshNotice }), overload: resolution.overload, resolvedLimits, ...(diskBaselineBytes !== undefined ? { diskBaselineBytes } : {}), freeAtStartBytes, startedAt: Date.now(), finished, requestRestart, ...(launch.traceZones !== undefined ? { learnZones: launch.traceZones } : {}), learnTracing: traceHandle !== null }
+      return { pid: child.pid ?? 0, request, applied, network: policy.network, ...(launch.refreshNotice === undefined ? {} : { refreshNotice: launch.refreshNotice }), overload: resolution.overload, resolvedLimits, ...(diskBaselineBytes !== undefined ? { diskBaselineBytes } : {}), freeAtStartBytes, startedAt: Date.now(), finished, requestRestart, ...(launch.traceZones !== undefined ? { learnZones: launch.traceZones } : {}), learnTracing: traceHandle !== null, ...(launch.cgroup === undefined ? {} : { cgroup: launch.cgroup }), ...(launch.cgroupUnavailable === undefined ? {} : { cgroupUnavailable: launch.cgroupUnavailable }) }
     } catch (error) {
       // A setup refusal leaves no helper behind, even when the failure was after the
       // proxy started but before the session did.
@@ -510,6 +556,11 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
   // nothing about why. The guard sets VAJRA_GUARD for everything it runs, so its presence names the situation.
   if (process.env.VAJRA_GUARD !== undefined && process.env.VAJRA_GUARD !== '') {
     throw new Error(`already inside a Vajra session (VAJRA_GUARD is set, to ${displaySafe(process.env.VAJRA_GUARD)}). A session cannot start another one; run vajra from outside it. If you did not start this from a Vajra shell, the variable is left over in your environment: unset it`)
+  }
+  // `--no-cgroup` with `--cgroup-dir` contradicts itself (off against a named, mandatory parent):
+  // refuse before anything is created rather than let one silently win.
+  if (options.cgroupMode === 'off' && options.cgroupDir !== undefined) {
+    throw new Error('--no-cgroup and --cgroup-dir cannot be used together: --no-cgroup turns kernel limits off, --cgroup-dir forces them on under a named parent')
   }
   // The project refusal comes before anything is created, in every mode:
   // `--project` names it, else the current directory is the project, and
@@ -790,13 +841,35 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
       if (diskGrowth !== undefined && !diskGrowth.publish(0)) {
         process.stderr.write('vajra: warning: this session cannot publish to the disk-growth registry in the state directory, so the aggregate disk cap cannot count it; its own disk cap still applies\n')
       }
+      // The kernel-limit hit line for this start, when its cgroup enforces a process limit: the
+      // source is the developer's own limit when they set one, the built-in auto default otherwise.
+      const startedSession = current
+      const kernelHitText = (): string | null => {
+        const applied = startedSession.cgroup?.limits.maxProcesses
+        if (applied === undefined) return null
+        return cgroupLimitHitText({ maxProcesses: applied, source: startedSession.resolvedLimits.maxProcesses !== null ? 'user' : 'built-in default' })
+      }
       // The resolved limits are always watched: the disk cap is on by default (its baseline was
       // measured before the command started, in startSession), and the guard no-ops only when
-      // the cap was turned off and no process limit was set.
+      // the cap was turned off and no process limit was set. When the kernel already enforces
+      // this start's process limit, the poller's own immediate process stop stands down (the two
+      // count differently and disagree about what crossing means — see `pollingLimits`); the
+      // kernel limit, its `pids.events` watcher and the overload guard bound processes instead.
       const stopWatch = startGuardrails({
         rootPid: current.pid,
-        limits: current.resolvedLimits.limits,
+        limits: pollingLimits(current.resolvedLimits.limits, current.cgroup?.limits.maxProcesses),
         writableRoots: writableRootsFor(projectRoot),
+        ...(current.cgroup !== undefined && current.cgroup.limits.maxProcesses !== undefined ? {
+          cgroupPids: {
+            path: current.cgroup.path,
+            onHit: () => {
+              const text = kernelHitText()
+              if (text !== null && recordCgroupLimitHit(text) && (headless || process.stderr.isTTY !== true)) {
+                process.stderr.write(displayLine(`vajra: ${text}`))
+              }
+            },
+          },
+        } : {}),
         ...(current.diskBaselineBytes !== undefined ? { diskBaselineBytes: current.diskBaselineBytes } : {}),
         ...(diskGrowth !== undefined ? { diskGrowth } : {}),
         onAggregateWarning: warning => {
@@ -829,6 +902,11 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
           ...(current.overload.maxMemoryBytes !== undefined ? { maxMemoryBytes: current.overload.maxMemoryBytes } : {}),
           ...(current.overload.maxCpuCores !== undefined ? { maxCpuCores: current.overload.maxCpuCores } : {}),
           ...(current.overload.graceSeconds !== undefined ? { graceMs: current.overload.graceSeconds * 1000 } : {}),
+          // A developer-raised process limit raises the overload guard's hard process threshold
+          // with it: acting at the built-in 3000 against a session explicitly allowed more would
+          // contradict the setting they raised. A lower limit leaves the threshold alone (the
+          // kernel/polling limit binds first). The warning threshold stays as it is.
+          ...(current.resolvedLimits.maxProcesses !== null ? { processesHard: Math.max(DEFAULT_LIMITS.processesHard, current.resolvedLimits.maxProcesses) } : {}),
           ...(options.overload?.limits ?? {}),
         },
         protectedPids: () => protectedChain(current?.pid ?? 0),
@@ -850,6 +928,13 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
         },
       })
       const ended = await current.finished
+      // The launch read the cgroup's `pids.events` at teardown (before removing it): a hit the
+      // watcher's polls missed — a short session at the cap — is recorded and summarised here,
+      // while the record is still open. The kernel limit never stopped this session by itself.
+      if ((current.cgroup?.pidsMaxEvents ?? 0) > 0) {
+        const text = kernelHitText()
+        if (text !== null) recordCgroupLimitHit(text)
+      }
       stopOverload()
       stopWatch()
       lastCode = breached ? 124 : ended.code

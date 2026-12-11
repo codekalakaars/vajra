@@ -29,7 +29,7 @@ import { ScrubbedConfigStore, type ScrubbedConfigMount } from '../view/scrubbed-
 import { traceSocketpair } from '@codekalakaars/vajra-sandbox'
 import type { TraceZones } from '../activity/trace.js'
 import { cleanSessionName, defaultSessionName } from '../activity/name.js'
-import { createSessionCgroup, cpuMaxValue, SANDBOX_CGROUP_DIR, type CgroupLimits } from '../session/cgroup.js'
+import { cpuMaxValue, parsePidsEvents, resolveSessionCgroup, SANDBOX_CGROUP_DIR, type CgroupLimits, type CgroupMode, type CreatedCgroup } from '../session/cgroup.js'
 
 /**
  * The installed directory of a package this build loads, found the way
@@ -105,8 +105,10 @@ export interface SessionLaunch {
   traceSocket?: { outerFd: number; innerFd: number }
   /** `--publish`: the host directory holding the shell's inbound sockets, for the outer process's host listeners. */
   inbound?: { dir: string; ports: number[] }
-  /** `--cgroup-dir`: the session cgroup created for this launch (host path and leaf name), when one was asked for. */
-  cgroup?: { path: string; name: string }
+  /** The session cgroup created for this launch (host path and leaf name), when kernel limits are active. `pidsMaxEvents` is filled in by cleanup (see there). */
+  cgroup?: { path: string; name: string; parentDir: string; mode: 'auto' | 'explicit'; limits: CgroupLimits; pidsMaxEvents?: number }
+  /** Automatic kernel limits were unavailable for this launch: the session runs on the polling guards, and this says why (recorded, never a refusal). */
+  cgroupUnavailable?: { mode: 'auto'; reason: string; parentDir: string | null }
   /** `--trace`: the session's known places, for classifying recorded paths. */
   traceZones?: TraceZones
   /** Restricted network only: rewrite the notice with a longer allowlist after a live Allow, so an agent launched later is told the truth. */
@@ -189,13 +191,14 @@ export interface SessionLaunchOptions {
    */
   resolution?: LaunchPolicyResolution
   /**
-   * `--cgroup-dir <path>`: enforce this session's effective process/memory/CPU limits with cgroup2
-   * under this delegated parent directory (see `session/cgroup.ts`). Absent, no cgroup is created and
-   * nothing changes; present but not applicable, the launch refuses instead of running without it.
+   * Kernel limits with cgroup2 (see `session/cgroup.ts`): `explicit` enforces the effective limits
+   * under `parentDir` (the `--cgroup-dir` parent) and refuses the launch when they cannot be
+   * applied; `auto` (what the real CLI passes by default) discovers a delegated user-owned parent
+   * and degrades to the polling guards, with `cgroupUnavailable` saying why, when there is none;
+   * `off` (`--no-cgroup`) creates nothing. Absent — the test harness's launches — no cgroup is
+   * created and nothing changes, exactly as before this option existed.
    */
-  cgroupDir?: string
-  /** The effective limits to write into that cgroup, resolved by the caller (a flag wins over both files). */
-  cgroupLimits?: CgroupLimits
+  cgroup?: { mode: CgroupMode; parentDir?: string; limits: CgroupLimits }
   /** `--trace`: record exec and file syscalls through the seccomp supervisor. */
   trace?: boolean
   /** `--trace` with reads recorded too; off by default because reads are the expensive half. */
@@ -787,15 +790,10 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   else if (restricted) messages.push('vajra: denied hosts can be allowed on the control page\n')
   else if (options.networkMode === 'open') messages.push('vajra: warning: --network open: the network is not restricted for this run\n')
   else messages.push('vajra: network: NOT restricted\n')
-  if (options.cgroupDir !== undefined) {
-    const cgroupLimits = options.cgroupLimits ?? {}
-    const parts = [
-      ...(cgroupLimits.maxProcesses !== undefined ? [`pids.max ${cgroupLimits.maxProcesses}`] : []),
-      ...(cgroupLimits.maxCpuCores !== undefined ? [`cpu.max ${cpuMaxValue(cgroupLimits.maxCpuCores)}`] : []),
-      ...(cgroupLimits.maxMemoryBytes !== undefined ? [`memory.max ${cgroupLimits.maxMemoryBytes} bytes (swap off)`] : []),
-    ]
-    messages.push(`vajra: cgroup: kernel limits under ${options.cgroupDir} (${parts.length > 0 ? parts.join(', ') : 'no process, memory or CPU limit set to enforce'}); the polling guards still apply\n`)
-  }
+  // The cgroup line is built at creation time below, where the outcome is known: an explicit
+  // parent has always been named at startup, while an automatic one is named only in the detailed
+  // (non-quiet) startup — in quiet mode the record and `vajra status` carry it, so the one status
+  // line stays one line. An unavailable automatic cgroup is never a startup line at all.
   // "Type exit" is advice for an interactive shell; a direct command ends on its own.
   if (!direct) messages.push('vajra: Type exit to leave.\n')
 
@@ -908,12 +906,45 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   // If Vajra is killed (SIGKILL cannot be caught) these would stay behind: a helper removes them when this process is gone.
   const forgetKilled = removeIfKilled([shims, tmpSource, homeStage, ...(scrubStore.directory ? [scrubStore.directory] : [])])
 
-  // `--cgroup-dir`: the session cgroup is created last, here, so every failure above leaves nothing
+  // The session cgroup is created last, here, so every failure above leaves nothing
   // behind in the delegated parent, and a failure here removes its own half-made directory before
   // throwing (see `createSessionCgroup`). Its bound path rides as one trailing inner argv slot
   // (argv 22), appended after the policy-file slot so older launches keep their positions.
-  const createdCgroup = options.cgroupDir === undefined ? undefined : createSessionCgroup({ parentDir: options.cgroupDir, limits: options.cgroupLimits ?? {} })
-  if (createdCgroup !== undefined) inner.push(JSON.stringify({ dir: SANDBOX_CGROUP_DIR, name: createdCgroup.name }))
+  // `explicit` throws out of the launch (the caller's 125); `auto` degrades to the polling guards
+  // with `cgroupUnavailable` carrying the reason for the record.
+  let createdCgroup: CreatedCgroup | undefined
+  let cgroupUnavailable: SessionLaunch['cgroupUnavailable']
+  const launchCgroup: SessionLaunch['cgroup'] = ((): SessionLaunch['cgroup'] => {
+    const cgroupOptions = options.cgroup
+    if (cgroupOptions === undefined || cgroupOptions.mode === 'off') return undefined
+    const mode: 'auto' | 'explicit' = cgroupOptions.mode
+    const resolution = resolveSessionCgroup({
+      mode,
+      ...(cgroupOptions.parentDir !== undefined ? { parentDir: cgroupOptions.parentDir } : {}),
+      limits: cgroupOptions.limits,
+    })
+    if (resolution.created === undefined) {
+      if (resolution.mode === 'auto') {
+        cgroupUnavailable = { mode: 'auto', reason: resolution.reason ?? 'kernel limits are not active for this session', parentDir: resolution.parentDir }
+      }
+      return undefined
+    }
+    createdCgroup = resolution.created
+    inner.push(JSON.stringify({ dir: SANDBOX_CGROUP_DIR, name: createdCgroup.name }))
+    const parts = [
+      ...(cgroupOptions.limits.maxProcesses !== undefined ? [`pids.max ${cgroupOptions.limits.maxProcesses}`] : []),
+      ...(cgroupOptions.limits.maxCpuCores !== undefined ? [`cpu.max ${cpuMaxValue(cgroupOptions.limits.maxCpuCores)}`] : []),
+      ...(cgroupOptions.limits.maxMemoryBytes !== undefined ? [`memory.max ${cgroupOptions.limits.maxMemoryBytes} bytes (swap off)`] : []),
+    ]
+    const line = `vajra: cgroup: kernel limits under ${createdCgroup.parentDir} (${mode}; ${parts.length > 0 ? parts.join(', ') : 'no process, memory or CPU limit set to enforce'}); the polling guards still apply\n`
+    if (mode === 'explicit' || !quiet) {
+      // Quiet mode's messages are [status, ...kept]: an explicitly asked-for cgroup keeps its
+      // startup line right after the status, exactly as before; an automatic one is detailed-only.
+      if (quiet) messages.splice(1, 0, line)
+      else messages.push(line)
+    }
+    return { path: createdCgroup.path, name: createdCgroup.name, parentDir: createdCgroup.parentDir, mode, limits: cgroupOptions.limits }
+  })()
   let args: string[]
   try {
     // The linked worktree's paths are granted to Landlock above, but bound by the view plan's own
@@ -969,7 +1000,8 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
       },
     }),
     ...(inbound === undefined ? {} : { inbound }),
-    ...(createdCgroup === undefined ? {} : { cgroup: { path: createdCgroup.path, name: createdCgroup.name } }),
+    ...(launchCgroup === undefined ? {} : { cgroup: launchCgroup }),
+    ...(cgroupUnavailable === undefined ? {} : { cgroupUnavailable }),
     messages,
     // After a host is allowed live, the notice a later agent launch reads names it too.
     ...(noticeBase !== null && restricted && !learning ? { refreshNotice: (allow: readonly string[]) => refreshNotice(shims, { ...noticeBase, network: { mode: 'restricted' as const, allow } }) } : {}),
@@ -981,7 +1013,14 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
       forgetKilled()
       // The cgroup goes last in its own retrying cleanup: by now the confined process has exited, so
       // it is empty (or holds only a process moving out during teardown, which the cleanup moves on).
-      if (createdCgroup !== undefined && !createdCgroup.cleanup()) process.stderr.write(`vajra: warning: could not remove the session cgroup ${displaySafe(createdCgroup.path)}\n`)
+      // Before it goes, read its `pids.events` one last time onto the launch record: a short
+      // session can hit the kernel process limit and end between the guardrail watcher's polls,
+      // and this is the last chance to learn it — the shell turns it into the recorded hit.
+      if (createdCgroup !== undefined) {
+        const events = parsePidsEvents(((): string | null => { try { return readFileSync(join(createdCgroup.path, 'pids.events'), 'utf-8') } catch { return null } })())
+        if (events !== null && launchCgroup !== undefined) launchCgroup.pidsMaxEvents = events
+        if (!createdCgroup.cleanup()) process.stderr.write(`vajra: warning: could not remove the session cgroup ${displaySafe(createdCgroup.path)}\n`)
+      }
     },
   }
 }

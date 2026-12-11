@@ -107,6 +107,8 @@ export interface CliSessionOptions {
   maxDisk?: number
   /** `--cgroup-dir <path>`: delegated cgroup2 parent under which this session's kernel limits are enforced. */
   cgroupDir?: string
+  /** Commander sets this to false for `--no-cgroup`: kernel limits are off for this run. */
+  cgroup?: boolean
   trace?: boolean
   traceExec?: boolean
   traceReads?: boolean
@@ -167,7 +169,8 @@ export function addSessionOptions<T extends Command>(command: T): T {
       return seconds
     }))
     .option('--no-overload-guard', 'Turn off overload protection (on by default: it warns when the machine is overloaded and stops what causes it if it lasts)')
-    .option('--cgroup-dir <path>', 'Enforce this session\'s --max-processes, --max-memory and --max-cpu limits with cgroup2 under this delegated parent directory (a writable slice whose subtree_control enables cpu, memory and pids; `vajra doctor` reports what this machine offers); refuses to start (125) if they cannot be applied. The polling guards still apply, and disk growth has no cgroup equivalent')
+    .option('--cgroup-dir <path>', 'Enforce this session\'s --max-processes, --max-memory and --max-cpu limits with cgroup2 under this delegated parent directory (a writable slice whose subtree_control enables the controllers those limits need; `vajra doctor` reports what this machine offers); refuses to start (125) if they cannot be applied. The polling guards still apply, and disk growth has no cgroup equivalent')
+    .option('--no-cgroup', 'Turn off automatic kernel (cgroup2) limits for this run: no session cgroup is created and the polling guards are the only bound (cannot be combined with --cgroup-dir)')
     .option('--trace', 'Record which commands the session runs and which files it writes, so settings can be tuned from what the agent really did (off by default: each file write costs about 0.2 ms; denied attempts are marked with the deciding rule)')
     .option('--no-trace', 'Do not record commands or file operations: turn off the recording an interactive session does by default')
     .option('--trace-exec', 'Record only which commands the session runs (no file operations and no denied-file verdicts); off for headless runs unless asked')
@@ -220,6 +223,10 @@ export function sessionOptions(options: CliSessionOptions) {
     ...(options.traceReads ? { traceReads: true } : {}),
     ...(options.allowUnscrubbedGitConfig ? { allowUnscrubbedGitConfig: true } : {}),
     ...(options.cgroupDir !== undefined ? { cgroupDir: options.cgroupDir } : {}),
+    // Only `--no-cgroup` names the mode (there is no positive flag): without it the automatic
+    // discovery runs, and a `--cgroup-dir` makes it explicit and strict. Both together are
+    // refused in shell.ts (125).
+    ...(options.cgroup === false ? { cgroupMode: 'off' as const } : {}),
   }
 }
 
