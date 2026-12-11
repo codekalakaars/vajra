@@ -186,6 +186,16 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
     ...(request.kind === 'shell' && request.agent !== undefined ? { agent: request.agent } : {}),
   }))
   const policy = resolution.policy
+  // A line printed onto a terminal an agent is drawing on lands in the middle of its screen, and a full-screen agent does
+  // not repaint it away. While a known agent runs on a terminal the proxy's denial lines are therefore not printed: they
+  // are in the activity record, the control page and the dashboard show them live, and the summary at the end names the
+  // hosts that were refused. Everywhere else (a plain shell, a pipe, headless) the line is printed as before.
+  let childPid = 0
+  const knownAgent = request.kind === 'command' ? agentOf(request.command) : null
+  const terminalWrite = (line: string): void => {
+    if (!options.headless && process.stderr.isTTY === true && (knownAgent !== null || (childPid > 0 && findAgent(childPid) !== null))) return
+    process.stderr.write(displayLine(line))
+  }
   // The control page's first edit must start from the network this session really has, except for a one-run `--network`:
   // that is not a setting, and writing it into `.vajra.json` would keep the network open (or closed) after the run.
   setPanelBaseNetwork(resolution.standingNetwork)
@@ -200,11 +210,11 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         // Learning replaces the policy's own network mode for this run: the proxy lets every host on
         // port 443 through and records it, still inside a namespace with no other route out.
         timingMeasure('netns-probe', () => requireNetworkNamespace(bwrap))
-        await timingMeasureAsync('network-start', () => network.restart({ allow: [], learn: true, loopbackPorts, onDecision: recordDecision, write: line => process.stderr.write(displayLine(line)) }))
+        await timingMeasureAsync('network-start', () => network.restart({ allow: [], learn: true, loopbackPorts, onDecision: recordDecision, write: terminalWrite }))
       } else if (policy.network.mode === 'restricted') {
         timingMeasure('netns-probe', () => requireNetworkNamespace(bwrap))
         const named = resolution.chosen.length === 1 ? resolution.chosen[0]?.name : undefined
-        await timingMeasureAsync('network-start', () => network.restart({ allow: policy.network.effective, loopbackPorts, onDecision: recordDecision, write: line => process.stderr.write(displayLine(line)), ...(named !== undefined ? { agent: named } : {}) }))
+        await timingMeasureAsync('network-start', () => network.restart({ allow: policy.network.effective, loopbackPorts, onDecision: recordDecision, write: terminalWrite, ...(named !== undefined ? { agent: named } : {}) }))
       } else {
         await network.close()
       }
@@ -247,6 +257,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         }
       }
       const child: ChildProcess = spawn(launch.command, launch.args, { stdio: launch.traceSocket === undefined ? 'inherit' : ['inherit', 'inherit', 'inherit', launch.traceSocket.innerFd], env: launch.env })
+      childPid = child.pid ?? 0
       timingMark('command-started')
       // `--trace`: the supervisor thread (outer end) starts receiving once the
       // inner guard hands it the listener; it must be started before the guard
@@ -420,9 +431,6 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
     }
   }
 
-  // Where the dashboard reaches this session; null when there is no private directory or the path is too long.
-  const controlSocket = headless || prepareControlDir() === null ? null : controlSocketPath(process.pid)
-
   // Headless starts no control page at all: no listener, no browser attempt,
   // no token URL, and no restart loop below. The caller owns the lifecycle.
   // The server module is loaded only here, when a page will actually run.
@@ -449,8 +457,6 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
       return true
     },
     ready: () => current !== undefined,
-    // The dashboard acts on this session through a private socket in the state directory (see session/control.ts).
-    ...(controlSocket !== null ? { controlSocket } : {}),
     preview: () => (current ? restartPreview(current.pid, current.request.kind === 'shell' ? { kind: 'shell' } : { kind: 'command', command: current.request.command }) : null),
     // A snapshot: the page gets the running session's policy and denial log, never the
     // proxy or the session, so it has no way to control the socket or the allowlist.
@@ -531,6 +537,12 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
       current = await startSession(projectRoot, bubblewrap.path, next, network, { ...options, headless, workingDir: resolved.workingDir })
       // The record keeps the rules this start is running, so status and the dashboard can say when the file has moved on.
       recordPolicyApplied(current.applied)
+      // The dashboard acts on this session through a private socket in the state directory (session/control.ts). It is made
+      // only now that the session has started: the launch above refuses an unsafe state directory first and creates nothing.
+      if (panel !== null) {
+        const socket = prepareControlDir() === null ? null : controlSocketPath(process.pid)
+        if (socket !== null) await panel.listenControl(socket).catch(() => {})
+      }
       if (pendingSignal !== null) {
         const early = pendingSignal
         pendingSignal = null

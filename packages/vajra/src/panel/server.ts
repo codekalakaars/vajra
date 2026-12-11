@@ -86,6 +86,8 @@ export interface Panel {
   token: string
   /** Where to send the browser: the token is in the fragment, which the browser never sends over HTTP. */
   browserUrl: string
+  /** Start answering the page API on a private Unix socket (see `PanelOptions.controlSocket`). Safe to call once the shell is up. */
+  listenControl: (socketPath: string) => Promise<void>
   close: () => Promise<void>
 }
 
@@ -277,40 +279,49 @@ export async function startPanel(options: PanelOptions): Promise<Panel> {
   port = (server.address() as { port: number }).port
 
   let control: Server | null = null
-  const socketPath = options.controlSocket
-  if (socketPath !== undefined) {
+  let socketPath: string | undefined
+  const listenControl = async (path: string): Promise<void> => {
+    if (control !== null) return
     try {
-      const existing = lstatSync(socketPath)
-      if (!existing.isSocket()) {
-        await new Promise<void>(resolve => server.close(() => resolve()))
-        throw new Error(`refusing to use ${socketPath} as the control socket: it exists and is not a socket`)
+      try {
+        const existing = lstatSync(path)
+        if (!existing.isSocket()) throw new Error(`refusing to use ${path} as the control socket: it exists and is not a socket`)
+        unlinkSync(path)
+      } catch (error) {
+        if (error instanceof Error && error.message.startsWith('refusing')) throw error
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
       }
-      unlinkSync(socketPath)
+      const listener = createServer((req, res) => {
+        void handle(req, res, true).catch(() => {
+          if (!res.headersSent) send(res, 500, { error: 'internal error' })
+        })
+      })
+      await new Promise<void>((resolve, reject) => {
+        listener.once('error', reject)
+        listener.listen(path, resolve)
+      })
+      chmodSync(path, 0o600)
+      control = listener
+      socketPath = path
     } catch (error) {
       if (error instanceof Error && error.message.startsWith('refusing')) throw error
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { server.close(); throw error }
-    }
-    control = createServer((req, res) => {
-      void handle(req, res, true).catch(() => {
-        if (!res.headersSent) send(res, 500, { error: 'internal error' })
-      })
-    })
-    try {
-      await new Promise<void>((resolve, reject) => {
-        control!.once('error', reject)
-        control!.listen(socketPath, resolve)
-      })
-      chmodSync(socketPath, 0o600)
-    } catch (error) {
       // No control socket is a lost convenience, not a lost session: the page itself still works.
-      control = null
       process.stderr.write(`vajra: warning: the dashboard cannot control this session (${error instanceof Error ? error.message : String(error)})\n`)
+    }
+  }
+  if (options.controlSocket !== undefined) {
+    try {
+      await listenControl(options.controlSocket)
+    } catch (error) {
+      await new Promise<void>(resolve => server.close(() => resolve()))
+      throw error
     }
   }
   return {
     port,
     token,
     browserUrl: `http://127.0.0.1:${port}/#token=${token}`,
+    listenControl,
     close: async () => {
       if (control !== null && socketPath !== undefined) {
         control.closeAllConnections()

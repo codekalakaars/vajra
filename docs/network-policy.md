@@ -208,6 +208,10 @@ Known limits of the default:
 - `agy` is the weakest preset: the host measured before sign-in and the token endpoint are in it, its model API is not, so a signed-in `agy` needs a host added.
 - The loopback inside a restricted shell is its own. A host service the shell needs is named with `--allow-loopback <port>` (or `--allow-parent-loopback` for the caller's own ports, as the T3 wrappers do), and a server the shell runs that the host needs is named with `--publish <port>` (as the OpenCode broker does for its children). Nothing else crosses: see "Loopback forwarding" below.
 
+### Where a refusal is shown
+
+The first refusal of a host prints `vajra: network denied <host>:443 (...)` and, once, how to allow it. On a terminal with a known agent running (`vajra claude`, or an agent started in the plain shell), those lines are **not** printed: a line written onto a screen an agent is drawing lands in the middle of it, and a full-screen agent does not repaint it away. The refusals are still recorded; the control page and the dashboard show them live, with an Allow button that works at once; and the summary at the end of the session names the hosts that were refused. With no terminal (a pipe, a log, `--headless`), or in a plain shell with no agent running, the lines are printed as they happen. The test is `packages/vajra/test/terminal-denials.test.mjs`, on a real pty.
+
 ## Loopback forwarding
 
 A restricted shell's `127.0.0.1` is private. Two directions can be opened, each for exact ports only:
