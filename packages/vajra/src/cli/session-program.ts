@@ -142,6 +142,19 @@ export function addSessionOptions<T extends Command>(command: T): T {
     .option('--allow-home-project', 'Allow the project to be the home directory itself (prints a warning)') as T
 }
 
+/**
+ * `vajra --project X run -- cmd`: session options given on the root before `run` apply to it as well. They used to be
+ * parsed and then dropped, so a project path named there was ignored and the command ran in the wrong project. When an
+ * option is given both before and after `run`, the one nearer the command wins; an option nobody gave keeps its default.
+ */
+function withRootOptions(root: Command, command: Command): CliSessionOptions {
+  const merged: Record<string, unknown> = { ...root.opts() }
+  for (const [key, value] of Object.entries(command.opts())) {
+    if (command.getOptionValueSource(key) === 'cli' || root.getOptionValueSource(key) !== 'cli') merged[key] = value
+  }
+  return merged as unknown as CliSessionOptions
+}
+
 export function sessionOptions(options: CliSessionOptions) {
   return {
     browser: options.browser,
@@ -243,8 +256,9 @@ export function addSessionCommands(program: Command): void {
   agents installed on this machine (all of them when none is detected).
   `,
       )
-      .action(async (command: string[], options: CliSessionOptions & { agent?: string }) => {
+      .action(async (command: string[], _own: CliSessionOptions & { agent?: string }, self: Command) => {
         const { runCommand } = await import('./shell.js')
+        const options = withRootOptions(program, self) as CliSessionOptions & { agent?: string }
         process.exitCode = await runCommand({ ...sessionOptions(options), command, ...(options.agent !== undefined ? { agent: options.agent } : {}) })
       }),
     )),

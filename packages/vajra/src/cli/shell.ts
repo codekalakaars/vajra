@@ -378,6 +378,11 @@ async function openBrowser(url: string): Promise<boolean> {
 async function runSession(request: SessionRequest, options: SessionRunOptions): Promise<number> {
   timingMark('session-start')
   const headless = isHeadless(options.headless)
+  // A session cannot start another: the inner one would build its view inside the first and fail with an error that says
+  // nothing about why. The guard sets VAJRA_GUARD for everything it runs, so its presence names the situation.
+  if (process.env.VAJRA_GUARD !== undefined && process.env.VAJRA_GUARD !== '') {
+    throw new Error(`already inside a Vajra session (VAJRA_GUARD is set, to ${displaySafe(process.env.VAJRA_GUARD)}). A session cannot start another one; run vajra from outside it. If you did not start this from a Vajra shell, the variable is left over in your environment: unset it`)
+  }
   // The project refusal comes before anything is created, in every mode:
   // `--project` names it, else the current directory is the project, and
   // home itself (or a parent, `/`, a system directory) is refused either way.

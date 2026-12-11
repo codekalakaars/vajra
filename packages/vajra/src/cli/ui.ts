@@ -27,7 +27,7 @@ async function openBrowser(url: string): Promise<boolean> {
 
 export function uiCommand(): Command {
   return new Command('ui')
-    .description('Serve a local dashboard over every confined session (read-only, plus a verified stop); stays up until Ctrl-C')
+    .description('Serve a local dashboard over every confined session: what each did, with buttons to stop or restart one, allow a refused host, and apply a pending change; stays up until Ctrl-C')
     .allowExcessArguments(false)
     .option('--port <n>', 'Listen on this loopback port instead of a free one (1 to 65535)', (value: string) => {
       try { return parsePort(value, '--port') } catch (error) { throw new InvalidArgumentError(error instanceof Error ? error.message : String(error)) }
