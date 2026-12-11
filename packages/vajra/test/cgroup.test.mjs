@@ -18,7 +18,7 @@ import { pathToFileURL } from 'node:url'
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
-const { probeCgroup, createSessionCgroup, cleanupCgroupTree, joinSessionCgroup, cpuMaxValue, parseCgroupMount, parseSelfCgroup, SESSION_CGROUP_NAME } = await import(pathToFileURL(join(dist, 'session', 'cgroup.js')).href)
+const { probeCgroup, createSessionCgroup, cleanupCgroupTree, joinSessionCgroup, cpuMaxValue, parseCgroupMount, parseSelfCgroup, isSessionCgroupPath, SESSION_CGROUP_NAME } = await import(pathToFileURL(join(dist, 'session', 'cgroup.js')).href)
 const { checkCgroup } = await import(pathToFileURL(join(dist, 'cli', 'doctor-checks.js')).href)
 
 const MOUNT = '/sys/fs/cgroup'
@@ -122,6 +122,19 @@ test('the probe names why there is no usable parent: no mount, an unwritable or 
   const outside = probeCgroup({ fs, mounts: MOUNTS, selfCgroup: '0::/x\n', parentDir: '/tmp/somewhere' })
   assert.equal(outside.available, false)
   assert.match(outside.reason, /not under the cgroup2 mount/)
+})
+
+// The dead-man helper removes only paths this accepts, so the check must judge the path the
+// kernel would resolve, not its spelling: a name that climbs out of the mount with `..` is
+// not a session cgroup even though it starts with the mount's prefix.
+test('only a real session cgroup path under the mount is recognised, whatever its spelling', () => {
+  assert.equal(isSessionCgroupPath(`${MOUNT}/user.slice/vajra-123-deadbeef`), true)
+  assert.equal(isSessionCgroupPath(`${MOUNT}/vajra-123-deadbeef`), true)
+  assert.equal(isSessionCgroupPath(`${MOUNT}/user.slice/../../etc/vajra-123-deadbeef`), false, 'a spelling that climbs out of the mount')
+  assert.equal(isSessionCgroupPath(`${MOUNT}x/vajra-123-deadbeef`), false, 'a sibling of the mount')
+  assert.equal(isSessionCgroupPath('/tmp/vajra-123-deadbeef'), false, 'outside the mount entirely')
+  assert.equal(isSessionCgroupPath(`${MOUNT}/user.slice/other-123-deadbeef`), false, 'not a vajra session name')
+  assert.equal(isSessionCgroupPath('vajra-123-deadbeef'), false, 'a relative path')
 })
 
 test('cpu.max formatting: a limit in cores becomes a quota over a 100ms period', () => {
