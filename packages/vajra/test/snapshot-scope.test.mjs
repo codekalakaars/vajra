@@ -14,7 +14,8 @@ import { pathToFileURL } from 'node:url'
 
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
-const { snapshotTree, snapshotForBaseline, changesBetween, diffSnapshots, saveBaseline, loadBaseline, activityWalkLimits, DEFAULT_LIMITS } = await import(pathToFileURL(join(dist, 'activity', 'changes.js')).href)
+const { snapshotTree, snapshotForBaseline, changesBetween, diffSnapshots, saveBaseline, loadBaseline, activityWalkLimits, scopeCoversPath, DEFAULT_LIMITS } = await import(pathToFileURL(join(dist, 'activity', 'changes.js')).href)
+const { getOrStartActivityLog, finishActivity } = await import(pathToFileURL(join(dist, 'activity', 'session.js')).href)
 const { changeScopeForPolicy } = await import(pathToFileURL(join(dist, 'activity', 'scope.js')).href)
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
 const view = probeBubblewrap()
@@ -173,6 +174,18 @@ test('changeScopeForPolicy names the files and folders the policy lets a session
   assert.equal(changeScopeForPolicy(writableDefault), undefined, 'a writable default walks the whole tree')
 })
 
+test('scopeCoversPath names folder roots, file roots and create-folder children', () => {
+  const scope = { roots: ['src/', 'package.json'], createFolders: [''] }
+  assert.equal(scopeCoversPath(scope, 'src/a/b.js'), true)
+  assert.equal(scopeCoversPath(scope, 'src/'), true)
+  assert.equal(scopeCoversPath(scope, 'package.json'), true)
+  assert.equal(scopeCoversPath(scope, 'rootnew.txt'), true, 'a direct file in the root create folder')
+  assert.equal(scopeCoversPath(scope, 'node_modules/'), true, 'a summarised folder that is a direct child of a create folder')
+  assert.equal(scopeCoversPath(scope, 'docs/note.md'), false, 'a file inside an existing subfolder of a create folder is not covered')
+  assert.equal(scopeCoversPath({ roots: [], createFolders: [] }, 'src/a.js'), false)
+  assert.equal(scopeCoversPath({ roots: ['/'], createFolders: [] }, 'src/a.js'), true, 'a root naming the project covers everything')
+})
+
 test('a real session records creations under a root create right, through the scoped walk', { skip: skipReal }, t => {
   const root = tmpProject(t)
   const project = join(root, 'project')
@@ -198,3 +211,66 @@ test('a real session records creations under a root create right, through the sc
   })
   assert.ok(sessionDir !== undefined, 'the stored baseline carries its scope')
 })
+
+test('a restart that widens write rights stamps the newly writable parts at the restart and keeps earlier changes', t => {
+  // The recording is a process singleton, so this is the last test in the
+  // file: it starts the one recording and finishes it.
+  const root = tmpProject(t)
+  const project = join(root, 'project')
+  mkdirSync(join(project, 'src'), { recursive: true })
+  mkdirSync(join(project, 'docs'), { recursive: true })
+  writeFileSync(join(project, 'src', 'a.js'), 'one\n')
+  writeFileSync(join(project, 'docs', 'note.md'), 'before\n')
+  const home = join(root, 'home')
+  mkdirSync(home, { recursive: true })
+  const previousHome = process.env.HOME
+  const previousState = process.env.XDG_STATE_HOME
+  process.env.HOME = home
+  process.env.XDG_STATE_HOME = join(home, 'state')
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.HOME; else process.env.HOME = previousHome
+    if (previousState === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = previousState
+  })
+  const init = {
+    project,
+    agent: null,
+    policy: 'balanced',
+    network: 'open',
+    sources: { net: false, exec: false, files: false, changes: true },
+    command: null,
+    headless: true,
+  }
+  const log = getOrStartActivityLog(init, () => {}, { scope: { roots: ['src/'], createFolders: [''] } })
+  assert.ok(log !== null)
+
+  // First leg: the session changes a file it may write.
+  writeFileSync(join(project, 'src', 'a.js'), 'two\n')
+
+  // Restart with docs/ now writable: entering the recording again with the
+  // wider scope stamps docs/ as it stands at the restart.
+  const again = getOrStartActivityLog(init, () => {}, { scope: { roots: ['src/', 'docs/'], createFolders: [''] } })
+  assert.equal(again, log)
+
+  // Second leg: both files change, and a new file appears in the newly
+  // writable folder.
+  writeFileSync(join(project, 'src', 'a.js'), 'three\n')
+  writeFileSync(join(project, 'docs', 'note.md'), 'after restart\n')
+  writeFileSync(join(project, 'docs', 'new.md'), 'new\n')
+
+  const finished = finishActivity(0)
+  assert.ok(finished !== null)
+  const changes = readEventsForRescopeTest(log.dir)
+  const byPath = new Map(changes.map(change => [change.path, change.op]))
+  assert.equal(byPath.get('src/a.js'), 'modified', 'the first leg\'s change is still there')
+  assert.equal(byPath.get('docs/note.md'), 'modified', 'a change in the newly writable folder is compared from the restart')
+  assert.equal(byPath.get('docs/new.md'), 'created')
+})
+
+function readEventsForRescopeTest(dir) {
+  return readFileSync(join(dir, 'events.jsonl'), 'utf-8')
+    .split('\n')
+    .filter(Boolean)
+    .map(line => JSON.parse(line))
+    .filter(event => event.kind === 'change')
+    .map(event => ({ op: event.op, path: event.path }))
+}

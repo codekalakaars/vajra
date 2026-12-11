@@ -252,6 +252,24 @@ export function snapshotTree(root: string, limits: SnapshotLimits = DEFAULT_LIMI
 }
 
 /**
+ * Whether a snapshot path (a file, or a summarised folder with its trailing
+ * `/`) is inside what a scope covers: under a folder root, named by a file
+ * root, or a direct child of a create folder. Used when a restart widens
+ * the policy: paths the new scope covers that the old one did not are
+ * stamped fresh at the restart, so changes there are compared from the
+ * restart on (the session could not have changed them before it).
+ */
+export function scopeCoversPath(scope: SnapshotScope, path: string): boolean {
+  const clean = path.endsWith('/') ? path.slice(0, -1) : path
+  for (const root of scope.roots) {
+    const name = scopeName(root)
+    if (name === '' || clean === name || clean.startsWith(`${name}/`)) return true
+  }
+  const parent = clean.includes('/') ? clean.slice(0, clean.lastIndexOf('/')) : ''
+  return scope.createFolders.some(folder => scopeName(folder) === parent)
+}
+
+/**
  * The snapshot to diff a stored baseline against: the same scope the
  * baseline was taken under (so a scoped baseline is never diffed against a
  * whole-tree walk, which would report every unscanned file as created), with

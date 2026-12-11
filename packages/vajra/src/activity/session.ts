@@ -1,7 +1,7 @@
 import { policyHash } from '../session/drift.js'
 import { join } from 'node:path'
 import { ActivityLog } from './log.js'
-import { activityWalkLimits, changesBetween, loadBaseline, saveBaseline, snapshotForBaseline, snapshotTree, type SnapshotLimits, type SnapshotResult, type SnapshotScope } from './changes.js'
+import { activityWalkLimits, changesBetween, loadBaseline, saveBaseline, scopeCoversPath, snapshotForBaseline, snapshotTree, type SnapshotLimits, type SnapshotResult, type SnapshotScope } from './changes.js'
 import type { ActivityEvent, NetEvent, SessionMeta } from './events.js'
 import { summarize, type Summary } from './summary.js'
 
@@ -32,11 +32,53 @@ export interface ActivityWalkOptions {
 }
 
 /**
+ * Merge a restarted session's wider scope into the stored baseline: paths
+ * the new scope covers that the old one did not are stamped as they are at
+ * the restart, and the baseline's scope becomes the union of the two.
+ * Returns true when the union is wider than the old scope (so the stored
+ * baseline and the record note should follow).
+ */
+function rescopeBaseline(baseline: SnapshotResult, scope: SnapshotScope, limits: SnapshotLimits, root: string): boolean {
+  const oldScope = baseline.scope as SnapshotScope
+  const roots = [...new Set([...oldScope.roots, ...scope.roots])]
+  const createFolders = [...new Set([...oldScope.createFolders, ...scope.createFolders])]
+  if (roots.length === oldScope.roots.length && createFolders.length === oldScope.createFolders.length) return false
+  const now = snapshotTree(root, limits, scope)
+  for (const [path, stamp] of Object.entries(now.files)) {
+    if (scopeCoversPath(scope, path) && !scopeCoversPath(oldScope, path)) baseline.files[path] = stamp
+  }
+  baseline.scope = {
+    roots,
+    createFolders,
+    createDirs: [...new Set([...(oldScope.createDirs ?? []), ...(now.scope?.createDirs ?? [])])],
+  }
+  if (now.truncated) baseline.truncated = true
+  return true
+}
+
+/**
  * Start the recording, or return the running one. Recording is a convenience for the developer and must
  * never stop a session, so a failure to make the directory is one stderr line and `null`, not an error.
  */
 export function getOrStartActivityLog(init: SessionInit, write: (line: string) => void = line => process.stderr.write(line), walk?: ActivityWalkOptions): ActivityLog | null {
-  if (current !== null) return current
+  if (current !== null) {
+    // A restart re-enters here with the new policy's scope. If it widened
+    // what the session could write, the newly writable parts are stamped
+    // now — before the restarted command runs, and after the previous one
+    // ended, so no session write is on either side of the stamp — and
+    // merged into the baseline under the union scope. A narrower policy
+    // keeps the wider scope: recording more than the new policy allows
+    // can only add host-side changes the record already counted, never
+    // lose a session change. A whole-tree baseline needs neither.
+    if (baseline !== null && baseline.scope !== undefined && walk?.scope !== undefined && projectRoot !== null) {
+      const widened = rescopeBaseline(baseline, walk.scope, walk.limits ?? activityWalkLimits(), projectRoot)
+      if (widened) {
+        try { saveBaseline(join(current.dir, 'baseline.json'), baseline) } catch { /* the in-memory baseline still diffs correctly at the end */ }
+        current.note('the session restarted with wider write rights: the before/after comparison now also covers the newly writable parts, from the restart')
+      }
+    }
+    return current
+  }
   if (finished) return null
   try {
     current = ActivityLog.start(init)
