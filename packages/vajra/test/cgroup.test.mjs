@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { cpus, tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -220,6 +220,10 @@ test('the doctor cgroup row is ok when available and info (never a problem) when
   assert.equal(available.id, 'cgroup')
   assert.equal(available.status, 'ok')
   assert.equal(available.data.parentDir, SLICE)
+  assert.match(available.text, new RegExp(`^auto: active \\(${SLICE.replaceAll('/', '\\/')}\\)`))
+  assert.equal(available.data.mode, 'auto')
+  assert.equal(available.data.active, true)
+  assert.equal(available.data.defaultMaxProcesses, defaultProcessCapTasks(cpus().length))
 
   const unavailable = checkCgroup({
     probe: {
@@ -228,8 +232,11 @@ test('the doctor cgroup row is ok when available and info (never a problem) when
     },
   })
   assert.equal(unavailable.status, 'info')
-  assert.match(unavailable.text, /unavailable/)
+  assert.match(unavailable.text, /^auto: unavailable \(no writable cgroup parent was found; fix: /)
+  assert.match(unavailable.text, /--cgroup-dir/)
   assert.equal(unavailable.data.available, false)
+  assert.equal(unavailable.data.mode, 'auto')
+  assert.equal(unavailable.data.active, false)
 })
 
 test('the built-in process cap is the overload hard threshold, scaled by cores, and pids.events parses', () => {

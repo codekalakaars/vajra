@@ -3,7 +3,7 @@ import { Command } from 'commander'
 import { request as httpRequest } from 'node:http'
 import { findSession, listSessions, readEvents, type StoredSession } from '../activity/log.js'
 import { sessionDisplayName } from '../activity/name.js'
-import { redactArgv } from '../activity/events.js'
+import { redactArgv, redactEmbeddedSecrets } from '../activity/events.js'
 import { safe } from '../activity/sanitize.js'
 import { summarize } from '../activity/summary.js'
 import { shortNetworkReason } from '../guard/network-policy.js'
@@ -75,6 +75,36 @@ interface StatusView {
   controlPage: string | null
   /** Hosts this running session was refused (or that failed), with counts and the first refusal's reason; empty while running clean, for ended/stale sessions, and when nothing was recorded. */
   refusedHosts: RefusedHostView[]
+  /** Whether kernel (cgroup2) limits are active for this session, from its record; null in older records. */
+  cgroup: CgroupView | null
+}
+
+interface CgroupView {
+  mode: 'auto' | 'explicit' | 'off'
+  active: boolean
+  path: string | null
+  parentDir: string | null
+  reason: string | null
+  maxProcesses: number | null
+}
+
+/** A recorded cgroup state, judged defensively like every other recorded field: anything misshapen is null, never trusted text. */
+function cgroupViewOf(raw: unknown): CgroupView | null {
+  if (typeof raw !== 'object' || raw === null) return null
+  const record = raw as Record<string, unknown>
+  if (record.mode !== 'auto' && record.mode !== 'explicit' && record.mode !== 'off') return null
+  if (typeof record.active !== 'boolean') return null
+  // Recorded text is untrusted and printed through the sanitizer like every other field here;
+  // the reason and paths also get secret-shaped values redacted, as a recorded argv does.
+  const shown = (value: unknown): string | null => typeof value === 'string' ? redactEmbeddedSecrets(safe(value)) : null
+  return {
+    mode: record.mode,
+    active: record.active,
+    path: shown(record.path),
+    parentDir: shown(record.parentDir),
+    reason: shown(record.reason),
+    maxProcesses: typeof record.maxProcesses === 'number' && Number.isInteger(record.maxProcesses) && record.maxProcesses > 0 ? record.maxProcesses : null,
+  }
 }
 
 interface RefusedHostView {
@@ -113,6 +143,7 @@ function viewOf(session: StoredSession, now: number): StatusView {
     overload: meta.overload !== undefined && (meta.overload.level === 'warning' || meta.overload.level === 'critical') ? { level: meta.overload.level, why: safe(String(meta.overload.why ?? '')) } : null,
     controlPage: null,
     refusedHosts: [],
+    cgroup: cgroupViewOf(meta.cgroup),
   }
 }
 
@@ -211,6 +242,11 @@ async function printStatus(json: boolean): Promise<void> {
     // in seconds, neither printed at the session's own startup or over its agent.
     for (const view of views) {
       const label = view.name ?? view.id
+      if (view.cgroup !== null) {
+        out(view.cgroup.active
+          ? `kernel limits ${label}: active (${view.cgroup.mode}${view.cgroup.maxProcesses !== null ? `, pids.max ${view.cgroup.maxProcesses}` : ''})${view.cgroup.path !== null ? ` at ${view.cgroup.path}` : ''}`
+          : `kernel limits ${label}: not active (${view.cgroup.mode === 'off' ? 'off (--no-cgroup)' : view.cgroup.reason ?? 'unavailable'})`)
+      }
       if (view.controlPage !== null) out(`control page ${label}: ${view.controlPage}`)
       for (const refused of view.refusedHosts) {
         const bits = [refused.denied > 0 ? `denied ×${refused.denied}` : '', refused.failed > 0 ? `failed ×${refused.failed}` : ''].filter(bit => bit !== '').join(', ')
