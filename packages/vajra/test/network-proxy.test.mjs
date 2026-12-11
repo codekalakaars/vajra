@@ -666,3 +666,31 @@ test('decisions are reported without console output', async t => {
     reason: 'Denied other.example:443; add it to the network allowlist in .vajra.json to permit it.',
   }])
 })
+
+// A running shell's allowlist can grow without a restart: the proxy is on the host, and the shell has no way to reach
+// this method, so an edit approved on the control page takes effect on the next connection. Only additions are live;
+// a removal needs the restart (a tunnel that is already open is not ours to cut quietly).
+test('addAllow lets the next CONNECT through, adds nothing else, and ignores a malformed entry', async t => {
+  const upstream = await echoServer(t)
+  const { proxy: instance, socketPath } = await proxy(t, { connector: () => net.connect({ host: '127.0.0.1', port: upstream.port }) })
+
+  const refuse = async host => {
+    const client = await openClient(socketPath)
+    const read = reader(client)
+    client.write(`CONNECT ${host}:443 HTTP/1.1\r\n\r\n`)
+    const head = await read.readHeader()
+    client.destroy()
+    return head
+  }
+  assert.match(await refuse('later.example'), /^HTTP\/1\.1 403/)
+
+  instance.addAllow(['later.example:443', 'not a host', '*:443', ''])
+  const client = await openClient(socketPath)
+  const read = reader(client)
+  client.write('CONNECT later.example:443 HTTP/1.1\r\n\r\n')
+  assert.match(await read.readHeader(), /^HTTP\/1\.1 200 Connection Established\r\n/)
+  client.destroy()
+
+  assert.match(await refuse('other.example'), /^HTTP\/1\.1 403/, 'only the named host was added')
+  assert.match(await refuse('anything.example'), /^HTTP\/1\.1 403/, 'a wildcard entry is not accepted')
+})

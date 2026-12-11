@@ -41,7 +41,7 @@ export function renderPage(nonce: string): string {
 </style></head>
 <body>
 <header><h1>Vajra</h1><span id="project"></span></header>
-<div id="banner" hidden><span id="message"></span><button id="apply" hidden>Apply and restart shell</button></div>
+<div id="banner" hidden><span id="message"></span><div id="detail" class="tag"></div><button id="apply" hidden>Apply and restart shell</button></div>
 <main>
   <section id="git-control"><label for="git-mode"><strong>Git access</strong></label>
     <select id="git-mode"><option value="read-only">Read only</option><option value="commit">Allow commits</option></select>
@@ -49,7 +49,7 @@ export function renderPage(nonce: string): string {
   </section>
   <section id="network-control"><strong>Network</strong>
     <div id="network-mode">Loading...</div>
-    <div class="tag">Changing this list does not affect the running shell. It takes effect after "Apply and restart shell".</div>
+    <div class="tag">A host you allow here works on the agent's next attempt: no restart. Removing a host or switching the mode takes effect after "Apply and restart shell".</div>
     <div id="network-applied"></div>
     <div id="network-pending"></div>
     <button id="network-mode-toggle" type="button"></button>
@@ -93,7 +93,14 @@ export function renderPage(nonce: string): string {
       return res.json().then(function (data) { if (!res.ok) throw new Error(data.error || res.statusText); return data; });
     });
   }
-  function show(text, isError) { banner.hidden = false; banner.className = isError ? 'error' : ''; message.textContent = text; apply.hidden = true; }
+  var detail = document.getElementById('detail');
+  var liveNote = '', liveUntil = 0;
+  function show(text, isError) { banner.hidden = false; banner.className = isError ? 'error' : ''; message.textContent = text; detail.textContent = ''; apply.hidden = true; }
+  // What an Allow did, in the banner for a few seconds: "live" means the running shell can use it now, with no restart.
+  function allowed(host, result) {
+    if (result && result.live) { liveNote = 'Allowed ' + host + ' now, with no restart. Ask the agent to try again.'; liveUntil = Date.now() + 8000; poll(); }
+    else if (result) { liveNote = ''; poll(); }
+  }
 
   // Every value here (a host from a CONNECT request, a policy entry) is written with textContent.
   function line(into, text) {
@@ -134,7 +141,7 @@ export function renderPage(nonce: string): string {
         var allow = document.createElement('button'); allow.type = 'button'; allow.textContent = 'Allow ' + denial.target;
         allow.onclick = function () {
           allow.disabled = true;
-          api('/api/network/allow-denied', { host: denial.target }).then(pollNetwork, function (error) { show(error.message, true); }).then(function () { allow.disabled = false; });
+          api('/api/network/allow-denied', { host: denial.target }).then(function (result) { allowed(denial.target, result); return pollNetwork(); }, function (error) { show(error.message, true); }).then(function () { allow.disabled = false; });
         };
         row.appendChild(allow);
       } else {
@@ -193,7 +200,7 @@ export function renderPage(nonce: string): string {
         var allow = document.createElement('button'); allow.type = 'button'; allow.textContent = 'Allow ' + host.target;
         allow.onclick = function () {
           allow.disabled = true;
-          api('/api/network/allow-denied', { host: host.target }).then(function () { return pollNetwork().then(pollActivity); }, function (error) { show(error.message, true); }).then(function () { allow.disabled = false; });
+          api('/api/network/allow-denied', { host: host.target }).then(function (result) { allowed(host.target, result); return pollNetwork().then(pollActivity); }, function (error) { show(error.message, true); }).then(function () { allow.disabled = false; });
         };
         row.appendChild(allow);
       } else if (host.denied > 0) {
@@ -299,10 +306,29 @@ export function renderPage(nonce: string): string {
       document.getElementById('project').textContent = status.project;
       gitMode.value = status.git;
       if (status.problem) { show('The rules cannot be used: ' + status.problem, true); return; }
-      if (!status.pending) { banner.hidden = true; return; }
+      var change = status.change || { kind: status.pending ? 'restart' : 'none', reasons: [], added: [] };
+      if (change.kind === 'none') {
+        if (liveNote && Date.now() < liveUntil) { banner.hidden = false; banner.className = ''; message.textContent = liveNote; detail.textContent = ''; apply.hidden = true; return; }
+        banner.hidden = true; return;
+      }
       banner.hidden = false; banner.className = '';
-      message.textContent = 'Rules changed. The shell is still using the old ones.' + (status.agent ? ' ' + status.agent + ' will be resumed.' : '');
-      apply.hidden = false; apply.disabled = false;
+      detail.textContent = '';
+      if (change.kind === 'live') {
+        message.textContent = 'A network change has not reached the running shell yet. It does not need a restart.';
+        apply.textContent = 'Apply now'; apply.hidden = false; apply.disabled = false;
+        return;
+      }
+      message.textContent = 'Rules changed. The shell is still using the old ones.';
+      // Everything below is text from the server and from process names: written with textContent only.
+      var parts = [];
+      if (change.reasons && change.reasons.length) parts.push('Why a restart: ' + change.reasons.join('; ') + '.');
+      var preview = status.preview;
+      if (preview && preview.agent) parts.push('Restart resumes ' + preview.agent + (preview.resume ? ' with: ' + preview.resume : '') + '.');
+      if (preview && preview.dropped && preview.dropped.length) parts.push('Not carried over: ' + preview.dropped.join(', ') + '.');
+      if (preview && preview.others && preview.others.length) parts.push('These will end and are not resumed: ' + preview.others.join(', ') + '.');
+      else if (preview) parts.push('Nothing else is running in the shell.');
+      detail.textContent = parts.join(' ');
+      apply.textContent = 'Apply and restart shell'; apply.hidden = false; apply.disabled = false;
     }, function () { show('Vajra has ended, or this page lost its session. Close it and use the new address vajra prints.', true); });
   }
 
@@ -324,15 +350,20 @@ export function renderPage(nonce: string): string {
     var host = networkAddHost.value.trim();
     if (!host) return;
     networkAdd.disabled = true;
-    api('/api/network/allow', { host: host }).then(function () {
+    api('/api/network/allow', { host: host }).then(function (result) {
       networkAddHost.value = '';
+      allowed(host, result);
       return pollNetwork();
     }, function (error) { show(error.message, true); }).then(function () { networkAdd.disabled = false; });
   };
 
   apply.onclick = function () {
-    apply.disabled = true; message.textContent = 'Restarting the shell...';
-    api('/api/apply', {}).then(function () { setTimeout(function () { poll(); pollNetwork(); pollActivity(); }, 1500); }, function (error) { show(error.message, true); });
+    apply.disabled = true;
+    api('/api/apply', {}).then(function (result) {
+      if (result && result.restarted === false) { if (result.live) { liveNote = 'Applied now, with no restart.'; liveUntil = Date.now() + 8000; } poll(); pollNetwork(); return; }
+      message.textContent = 'Restarting the shell...'; detail.textContent = '';
+      setTimeout(function () { poll(); pollNetwork(); pollActivity(); }, 1500);
+    }, function (error) { show(error.message, true); });
   };
 
   refresh(); poll(); pollNetwork(); pollActivity();

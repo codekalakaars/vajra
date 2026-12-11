@@ -3,6 +3,8 @@ import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { PolicyFileError } from '../guard/project-policy.js'
 import type { NetworkPolicy } from '../guard/network-policy.js'
 import type { NetworkDenial } from '../network/session.js'
+import type { ChangeReport } from '../session/change.js'
+import type { RestartPreview } from '../session/preview.js'
 import { renderPage } from './page.js'
 import { boundPanelActivity, loadRunningActivity, type PanelActivity } from './activity.js'
 import { modeConfirmation, offerableTargets, saveNetworkAllow, saveNetworkMode, summariseDenials } from './network.js'
@@ -42,6 +44,24 @@ export interface PanelOptions {
   agent: () => string | null
   /** Called when the person asks to apply the rules. */
   onApply: () => void
+  /**
+   * What the pending change needs from the running session: nothing, a live network addition, or a restart. Omitted
+   * means any difference from the applied text needs a restart, which is what every page did before live edits.
+   */
+  change?: () => ChangeReport
+  /**
+   * Apply a live-able change to the running session now and say whether it did. Called after an Allow, so a host the
+   * developer approves works on the agent's next attempt with no restart. False means nothing was applied (the change
+   * needs a restart, or there is nothing running).
+   */
+  applyLive?: () => boolean
+  /** What a restart would do, for the confirmation: the agent resumed and the other processes that would end. */
+  preview?: () => RestartPreview | null
+  /**
+   * False until the shell is up. The page address is printed before the shell starts, and a policy file rewritten
+   * while the view is still being laid down is not the file the view pinned, so the start refuses it. Edits wait.
+   */
+  ready?: () => boolean
   /** Read-only view of the running shell's network state and denials, or null when unavailable. */
   network?: () => PanelNetwork | null
   /**
@@ -63,6 +83,11 @@ export interface Panel {
 }
 
 const MAX_BODY = 8 * 1024
+
+/** Without a classifier every difference needs the restart, as before live edits. */
+function fallbackChange(pending: boolean): ChangeReport {
+  return pending ? { kind: 'restart', reasons: ['the rules changed'], added: [] } : { kind: 'none', reasons: [], added: [] }
+}
 
 function send(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
   const text = typeof body === 'string' ? body : JSON.stringify(body)
@@ -137,11 +162,15 @@ export async function startPanel(options: PanelOptions): Promise<Panel> {
     if (!hasToken(req)) return send(res, 401, { error: 'missing or wrong token' })
 
     try {
+      if (req.method === 'POST' && options.ready?.() === false) {
+        return send(res, 409, { error: 'the shell is still starting; try again in a moment' })
+      }
       if (req.method === 'GET' && url.pathname === '/api/status') {
         const problem = policyProblem(options.projectRoot, options.preset)
         let git: 'read-only' | 'commit' = 'read-only'
         try { git = loadPanelPolicy(options.projectRoot, options.preset).git } catch { /* problem carries the policy error */ }
-        return send(res, 200, { project: options.projectRoot, git, pending: policyText(options.projectRoot) !== options.appliedPolicy(), agent: options.agent(), problem })
+        const change = options.change?.() ?? fallbackChange(policyText(options.projectRoot) !== options.appliedPolicy())
+        return send(res, 200, { project: options.projectRoot, git, pending: change.kind !== 'none', change, preview: change.kind === 'restart' ? options.preview?.() ?? null : null, agent: options.agent(), problem })
       }
       if (req.method === 'GET' && url.pathname === '/api/list') {
         const rel = cleanRelative(url.searchParams.get('path') ?? '')
@@ -189,7 +218,7 @@ export async function startPanel(options: PanelOptions): Promise<Panel> {
         // The typed "add a host" box. The parser is the only authority; the shell start check follows the write.
         const body = await readJson(req)
         const network = saveNetworkAllow(options.projectRoot, body.host, options.preset)
-        return send(res, 200, { ok: true, network })
+        return send(res, 200, { ok: true, network, live: options.applyLive?.() ?? false })
       }
       if (req.method === 'POST' && url.pathname === '/api/network/allow-denied') {
         // One-click allow: the entry must be in the running proxy's denial log as a policy
@@ -202,7 +231,7 @@ export async function startPanel(options: PanelOptions): Promise<Panel> {
           throw new RightsError(`this host was not denied to the running shell, so it cannot be allowed from the denial list: ${typeof entry === 'string' ? JSON.stringify(entry) : 'no host'}. Use "add a host" for a host that was not denied`)
         }
         const network = saveNetworkAllow(options.projectRoot, entry, options.preset)
-        return send(res, 200, { ok: true, network })
+        return send(res, 200, { ok: true, network, live: options.applyLive?.() ?? false })
       }
       if (req.method === 'POST' && url.pathname === '/api/network/mode') {
         const body = await readJson(req)
@@ -213,7 +242,11 @@ export async function startPanel(options: PanelOptions): Promise<Panel> {
         await readJson(req)
         const problem = policyProblem(options.projectRoot, options.preset)
         if (problem !== null) return send(res, 409, { error: `the rules cannot be used, so the shell was not restarted: ${problem}` })
-        send(res, 202, { ok: true })
+        const change = options.change?.() ?? fallbackChange(true)
+        // Nothing to do, or only an allowlist that grew: say so and leave the shell running.
+        if (change.kind === 'none') return send(res, 200, { ok: true, restarted: false })
+        if (change.kind === 'live' && options.applyLive?.() === true) return send(res, 200, { ok: true, restarted: false, live: true })
+        send(res, 202, { ok: true, restarted: true })
         options.onApply()
         return
       }

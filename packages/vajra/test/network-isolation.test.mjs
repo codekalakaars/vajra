@@ -334,3 +334,49 @@ test('a restart removes the old socket and applies only the new allowlist', { sk
   assert.equal(existsSync(second.socketPath), false)
   assert.equal(existsSync(dirname(second.socketPath)), false)
 })
+
+// The point of a live allow: the shell that was refused a host keeps running and is let through on its next attempt,
+// with no restart. The proxy is on the host, so the host extends it; the shell never touches it.
+test('restricted: a host added to the running proxy is reachable from the same shell, and only that host', { skip }, async t => {
+  const echo = await hostEcho(t)
+  const root = project(t, { mode: 'restricted', allow: ['allowed.test:443'] }, { default: { create: true } })
+  const { startEgressProxy } = await import(pathToFileURL(join(dist, 'network', 'proxy.js')).href)
+  let handle = null
+  const command = writeScript(root, 'later.mjs', `
+import net from 'node:net'
+import { writeFileSync, existsSync } from 'node:fs'
+const proxy = new URL(process.env.HTTPS_PROXY)
+const ask = target => new Promise(resolve => {
+  const socket = net.connect(Number(proxy.port), proxy.hostname)
+  let header = ''
+  socket.setTimeout(4000, () => { socket.destroy(); resolve('timeout') })
+  socket.on('connect', () => socket.write('CONNECT ' + target + ' HTTP/1.1\\r\\nHost: ' + target + '\\r\\n\\r\\n'))
+  socket.on('data', chunk => { header += chunk.toString('latin1'); if (header.includes('\\r\\n\\r\\n')) { socket.destroy(); resolve(header.split('\\r\\n')[0]) } })
+  socket.on('error', error => resolve('error:' + error.code))
+})
+console.log('before:' + await ask('later.test:443'))
+writeFileSync('asked-once', 'x')
+// Wait for the host to extend the proxy, then ask again from this same process.
+for (let i = 0; i < 100 && !existsSync('extended'); i++) await new Promise(r => setTimeout(r, 100))
+console.log('after:' + await ask('later.test:443'))
+console.log('other:' + await ask('other.test:443'))
+`)
+  const seen = { resolved: [] }
+  const run = runInViewAsync(root, command, bwrap, {
+    resolver: async host => { seen.resolved.push(host); return [PUBLIC_LOOKALIKE] },
+    connector: () => connect({ host: '127.0.0.1', port: echo.port }),
+    startProxy: async options => { handle = await startEgressProxy(options); return handle },
+  })
+  // The shell's first ask is refused; only then does the host extend the running proxy.
+  for (let i = 0; i < 200 && !existsSync(join(root, 'asked-once')); i++) await new Promise(r => setTimeout(r, 50))
+  assert.ok(existsSync(join(root, 'asked-once')), 'the shell asked once')
+  assert.ok(handle, 'the proxy handle was captured')
+  handle.addAllow(['later.test:443'])
+  writeFileSync(join(root, 'extended'), 'x')
+  const result = await run
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /before:HTTP\/1\.1 403/)
+  assert.match(result.stdout, /after:HTTP\/1\.1 200 Connection Established/)
+  assert.match(result.stdout, /other:HTTP\/1\.1 403/, 'nothing but the named host was added')
+  assert.deepEqual(seen.resolved, ['later.test'], 'only the added host was ever resolved')
+})

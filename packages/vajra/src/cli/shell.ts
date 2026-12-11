@@ -16,7 +16,7 @@ import { dedupeLoopbackEndpoints, inboundSocketName, startPublishedPort, type Fo
 import { parentLoopbackPorts } from '../network/parent-loopback.js'
 import { currentActivityLog } from '../activity/session.js'
 import { projectCacheDir } from '../session/caches.js'
-import { policyText } from '../panel/rights.js'
+import { policyText, presetPolicyObject } from '../panel/rights.js'
 // The control page server is imported lazily below: a headless run never starts it,
 // and loading its module graph for every T3 Code turn would be pure startup cost.
 import { agentOf, findAgent, findCommand, findShellInnerPid, planRestart, resumeCommand, type RunningAgent } from '../session/resume.js'
@@ -27,6 +27,8 @@ import { POLICY_FILE } from '../guard/project-policy.js'
 import { beginNoPolicySession, enclosingPolicyWarnings, rejectPlantedPolicy, type NoPolicySession } from '../guard/policy-trust.js'
 import { loadLaunchPolicy, prepareLaunch, type LaunchPolicyResolution } from './session-launch.js'
 import { timingMark, timingMeasure, timingMeasureAsync } from '../timing.js'
+import { classifyChange, type ChangeReport } from '../session/change.js'
+import { restartPreview } from '../session/preview.js'
 import { closeFd } from '@codekalakaars/vajra-sandbox'
 import { startTracing } from '../activity/trace.js'
 import { canonicalHome, homeProjectWarning, resolveProject } from './project-root.js'
@@ -116,9 +118,11 @@ interface Ended {
 
 interface Session {
   pid: number
-  /** The policy text this session was started from. */
+  /** What this session was started to run; a restart check resolves the policy for the same request. */
+  request: SessionRequest
+  /** The policy text this session is running: the one it started from, moved forward by each live network edit. */
   applied: string
-  /** The validated network policy this session was started from, for the control page's applied list. */
+  /** The validated network policy this session is running, for the control page's applied list; also moved by a live edit. */
   network: NetworkPolicy
   finished: Promise<Ended>
   requestRestart: () => Promise<void>
@@ -298,7 +302,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         if (!(await waitGone(child.pid, 3000))) child.kill('SIGKILL')
       }
 
-      return { pid: child.pid ?? 0, applied, network: policy.network, finished, requestRestart }
+      return { pid: child.pid ?? 0, request, applied, network: policy.network, finished, requestRestart }
     } catch (error) {
       // A setup refusal leaves no helper behind, even when the failure was after the
       // proxy started but before the session did.
@@ -360,6 +364,32 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
   const network = new NetworkSessionManager()
   // Whatever ends this process, the socket and private directory do not survive it.
   process.once('exit', () => network.closeSync())
+  // The policy a restart of the current session would run, and what that means for the running one. Never throws:
+  // a policy that cannot be resolved is a restart reason (the restart reports the real problem).
+  const checkChange = (): { report: ChangeReport; pending: NetworkPolicy | null } => {
+    const session = current
+    if (session === undefined) return { report: { kind: 'restart', reasons: ['no session is running'], added: [] }, pending: null }
+    try {
+      const request = session.request
+      const next = loadLaunchPolicy(projectRoot, {
+        ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
+        ...(options.preset !== undefined ? { preset: options.preset } : {}),
+        ...(request.kind === 'command' ? { command: request.command, ...(request.agent !== undefined ? { agent: request.agent } : {}) } : {}),
+      }).policy.network
+      const report = classifyChange({
+        appliedText: session.applied,
+        appliedBaseline: () => presetPolicyObject(projectRoot, options.preset),
+        pendingText: policyText(projectRoot),
+        appliedNetwork: session.network,
+        pendingNetwork: next,
+        liveAllowed: options.learnNetwork !== true,
+      })
+      return { report, pending: next }
+    } catch {
+      return { report: { kind: 'restart', reasons: ['the policy could not be resolved'], added: [] }, pending: null }
+    }
+  }
+
   // Headless starts no control page at all: no listener, no browser attempt,
   // no token URL, and no restart loop below. The caller owns the lifecycle.
   // The server module is loaded only here, when a page will actually run.
@@ -371,6 +401,21 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
     appliedPolicy: () => current?.applied ?? '',
     agent: () => (current ? findAgent(current.pid)?.name ?? null : null),
     onApply: () => { void current?.requestRestart() },
+    // What a change needs: nothing, a host added to the running proxy, or a restart. Resolved the way a restart would
+    // resolve it (same preset, command, agent and network mode), so a live edit never differs from what the restart runs.
+    change: () => checkChange().report,
+    applyLive: () => {
+      const session = current
+      const checked = checkChange()
+      if (session === undefined || checked.report.kind !== 'live' || checked.pending === null) return false
+      if (!network.addAllow(checked.report.added)) return false
+      session.applied = policyText(projectRoot)
+      session.network = checked.pending
+      if (checked.report.added.length > 0) currentActivityLog()?.note(`network allowlist extended while the session ran (no restart): ${checked.report.added.join(', ')}`)
+      return true
+    },
+    ready: () => current !== undefined,
+    preview: () => (current ? restartPreview(current.pid, current.request.kind === 'shell' ? { kind: 'shell' } : { kind: 'command', command: current.request.command }) : null),
     // A snapshot: the page gets the running session's policy and denial log, never the
     // proxy or the session, so it has no way to control the socket or the allowlist.
     network: () => current === undefined

@@ -48,6 +48,8 @@ export interface NetworkSession {
   readonly learning: boolean
   /** The distinct `host:port` targets a learning session let through, in the order first seen. */
   readonly learned: readonly string[]
+  /** Allow more exact entries from the next connection on, with no restart (see EgressProxy.addAllow). `allow` follows. */
+  addAllow(entries: readonly string[]): void
   close(): Promise<void>
   /** Synchronous best-effort teardown for an `exit` handler. */
   closeSync(): void
@@ -227,9 +229,15 @@ export async function startNetworkSession(options: NetworkSessionOptions): Promi
     forgetKilled()
   }
 
+  const effective = [...options.allow]
   return {
     socketPath,
-    allow: [...options.allow],
+    get allow(): readonly string[] { return [...effective] },
+    addAllow(entries: readonly string[]): void {
+      if (closed) return
+      proxy.addAllow(entries)
+      for (const entry of entries) if (!effective.includes(entry)) effective.push(entry)
+    },
     denials,
     learning: options.learn === true,
     get learned(): readonly string[] { return [...learned] },
@@ -267,6 +275,13 @@ export class NetworkSessionManager {
     if (this.session !== null) await this.close()
     this.session = await startNetworkSession(options.learn === true ? { ...options, learned: this.learnedHosts } : options)
     return this.session
+  }
+
+  /** Allow more entries on the running session with no restart. False when no session is running. */
+  addAllow(entries: readonly string[]): boolean {
+    if (this.session === null) return false
+    this.session.addAllow(entries)
+    return true
   }
 
   async restart(options: NetworkSessionOptions): Promise<NetworkSession> {

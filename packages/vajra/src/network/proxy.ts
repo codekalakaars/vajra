@@ -76,6 +76,13 @@ export interface ProxyStats {
 export interface EgressProxy {
   readonly socketPath: string
   readonly stats: ProxyStats
+  /**
+   * Allow more exact `host:port` entries from the next connection on. For an edit the developer approved while a
+   * shell runs, so it does not have to restart. Additions only: tunnels already open are untouched, and a removal
+   * still needs a new proxy. The shell cannot call this; only the process that started the proxy holds the handle.
+   * An entry that is not a lowercase DNS name on an allowed port is ignored, as the policy parser would refuse it.
+   */
+  addAllow(entries: readonly string[]): void
   close(): Promise<void>
 }
 
@@ -716,6 +723,12 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
   return {
     socketPath: options.socketPath,
     stats,
+    addAllow(entries: readonly string[]): void {
+      for (const entry of entries) {
+        const match = typeof entry === 'string' ? /^((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?):([0-9]{1,5})$/.exec(entry) : null
+        if (match !== null && ALLOWED_PORTS.includes(Number(match[2]))) allow.add(entry)
+      }
+    },
     async close(): Promise<void> {
       closing = true
       const closed = new Promise<void>(resolve => server.close(() => resolve()))

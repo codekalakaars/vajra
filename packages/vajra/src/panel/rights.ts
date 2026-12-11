@@ -197,6 +197,11 @@ export function readPanelPolicyObject(projectRoot: string, preset: PanelPreset |
   const judged = checkedPolicyText(projectRoot)
   if (judged !== null) return JSON.parse(judged) as Record<string, unknown>
   if (existsSync(file)) return readPolicyObject(file)
+  return presetPolicyObject(projectRoot, preset)
+}
+
+/** The policy a session with no `.vajra.json` runs from memory: what the first edit on the page starts from, and what a restart check compares against. */
+export function presetPolicyObject(projectRoot: string, preset: PanelPreset | undefined = undefined): Record<string, unknown> {
   return preset === 'review' ? { version: 1, ...(runningNetwork !== null ? { network: JSON.parse(JSON.stringify(runningNetwork)) } : {}) } : balancedPolicyObject(projectRoot)
 }
 
