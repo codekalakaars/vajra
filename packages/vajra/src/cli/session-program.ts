@@ -248,6 +248,7 @@ const USAGES: Readonly<Record<string, string>> = {
   'activity tail': 'Usage: vajra activity tail [session]',
   'activity export': 'Usage: vajra activity export <session> [--format md|json] [--output <file>] [--force]',
   'activity prune': 'Usage: vajra activity prune [--keep <n>] [--older-than <days>d] [--max-size <size>] [--dry-run]',
+  bugreport: 'Usage: vajra bugreport [--session <session>] [--output <file>] [--json]',
   status: 'Usage: vajra status [--json]',
   stop: 'Usage: vajra stop <session|all> [--force]',
   restart: 'Usage: vajra restart [session]',
@@ -259,7 +260,7 @@ const USAGES: Readonly<Record<string, string>> = {
 
 /** Options anywhere in the tree that take the following token as their value, so a value
  * is never mistaken for the command word that follows it (`--project x status`). */
-const ANY_VALUE_OPTIONS = new Set(['--project', '--preset', '--network', '--allow-loopback', '--publish', '--max-processes', '--max-disk', '--max-memory', '--max-cpu', '--overload-grace', '--cgroup-dir', '--name', '--agent', '--dir', '--format', '--output', '--keep', '--older-than', '--max-size', '--steps', '--port', '--listen', '--root', '--idle-timeout', '--password-env', '--git'])
+const ANY_VALUE_OPTIONS = new Set(['--project', '--preset', '--network', '--allow-loopback', '--publish', '--max-processes', '--max-disk', '--max-memory', '--max-cpu', '--overload-grace', '--cgroup-dir', '--name', '--agent', '--dir', '--format', '--output', '--keep', '--older-than', '--max-size', '--steps', '--port', '--listen', '--root', '--idle-timeout', '--password-env', '--git', '--session'])
 
 /** The usage line that belongs to a Commander failure: the named command's own, else the root's. */
 export function usageFor(argv: string[]): string {

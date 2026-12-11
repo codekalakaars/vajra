@@ -254,6 +254,104 @@ async function confirm(question: string): Promise<boolean> {
   }
 }
 
+/** Everything one doctor gathering produced, for `vajra doctor` and for `vajra bugreport`, which reuses the same rows. */
+export interface DoctorReportData {
+  checklist: Checklist
+  problems: Problem[]
+  caps: SandboxCapabilities
+  kernel: string
+}
+
+export interface CollectDoctorOptions {
+  /** Colour the checklist lines; the structured rows are the same either way. */
+  color?: boolean
+  /**
+   * Run the probes that start a session: the Restricted and Recording rows (each a
+   * throwaway confined `true`) and the T3 wrappers row (verifying a wrapper runs it).
+   * The default is true, which is what `vajra doctor` itself does. A caller that must
+   * never start a session (`vajra bugreport`) passes false: those rows then come back
+   * as `info` rows saying they were skipped here, with their ids unchanged, instead
+   * of being measured.
+   */
+  sessionProbes?: boolean
+}
+
+/** One skipped session-probe row: same id and name as the measured row, honestly marked. */
+function skippedSessionProbeRow(id: string, name: string, why: string): DoctorRow {
+  return {
+    id,
+    name,
+    status: 'info',
+    text: `skipped here: ${why} would start a session, and this caller must not start one; run \`vajra doctor\` for this row`,
+    detail: null,
+    fix: null,
+    data: { skipped: true },
+  }
+}
+
+/**
+ * Gather the whole doctor report once: the kernel/bubblewrap floor, the
+ * setup rows below it and the `--fix` problems. This is the one gathering
+ * `vajra doctor` runs; `vajra bugreport` calls it too (with
+ * `sessionProbes: false`, so embedding the rows in a support bundle starts
+ * no session) instead of shelling out to this command.
+ */
+export async function collectDoctorReport(options: CollectDoctorOptions = {}): Promise<DoctorReportData> {
+  const caps = currentCapabilities()
+  const kernel = release()
+  const view = probeBubblewrap()
+  const netns: NetworkNamespaceStatus = view.path === null
+    ? { works: false, detail: 'cannot create a network namespace: bubblewrap is not installed', reason: null }
+    : probeNetworkNamespace(view.path)
+  const configPath = userConfigPath(process.env)
+  let config: { ok: boolean; text: string }
+  try {
+    config = loadUserConfig(configPath, process.env) === null
+      ? { ok: true, text: `${configPath} not present` }
+      : { ok: true, text: `${configPath} valid` }
+  } catch (error) {
+    config = { ok: false, text: error instanceof Error ? error.message : String(error) }
+  }
+  const problems = diagnose(gatherState())
+  // The setup rows come after the floor: restricted networking first,
+  // because it is the default every session now starts with, then the
+  // agents, wrappers and activity record a developer looks at daily.
+  const sessionProbes = options.sessionProbes ?? true
+  const restricted = sessionProbes
+    ? await probeRestrictedNetwork({
+        env: process.env,
+        bwrapPath: view.path,
+        netns,
+      })
+    : skippedSessionProbeRow('restricted-network', 'Restricted', 'probing restricted networking')
+  // Command recording degrades quietly to untraced sessions, so its row
+  // is info at worst; the dashboard directory is the state-dir row the
+  // dashboard needs private and short enough for a socket path.
+  const recording = sessionProbes
+    ? await probeCommandRecording({
+        env: process.env,
+        bwrapPath: view.path,
+      })
+    : skippedSessionProbeRow('command-recording', 'Recording', 'probing command recording')
+  const userRow = checkUser({ env: process.env })
+  const extraRows: DoctorRow[] = [
+    ...(userRow === null ? [] : [userRow]),
+    restricted,
+    recording,
+    checkOverload({ env: process.env }),
+    checkCgroup(),
+    ...checkAgents({ env: process.env }),
+    checkShellAgents({ env: process.env }),
+    ...(sessionProbes
+      ? checkWrappers({ env: process.env })
+      : [skippedSessionProbeRow('wrappers', 'T3 wrappers', 'verifying a wrapper')]),
+    checkActivity({ env: process.env }),
+    checkDashboardDir({ env: process.env }),
+  ]
+  const checklist = renderChecklist(caps, kernel, view, problems, netns, options.color ?? false, config, { rows: extraRows })
+  return { checklist, problems, caps, kernel }
+}
+
 /**
  * `vajra doctor`: report whether this machine can run Vajra and what a
  * developer depending on it day to day would hit — the restricted network
@@ -277,64 +375,17 @@ export function doctorCommand(): Command {
         return
       }
       const color = Boolean(process.stdout.isTTY) && process.env.NO_COLOR === undefined && !options.json
-      const caps = currentCapabilities()
-      const show = async (): Promise<{ checklist: Checklist; problems: Problem[] }> => {
-        const view = probeBubblewrap()
-        const netns: NetworkNamespaceStatus = view.path === null
-          ? { works: false, detail: 'cannot create a network namespace: bubblewrap is not installed', reason: null }
-          : probeNetworkNamespace(view.path)
-        const configPath = userConfigPath(process.env)
-        let config: { ok: boolean; text: string }
-        try {
-          config = loadUserConfig(configPath, process.env) === null
-            ? { ok: true, text: `${configPath} not present` }
-            : { ok: true, text: `${configPath} valid` }
-        } catch (error) {
-          config = { ok: false, text: error instanceof Error ? error.message : String(error) }
-        }
-        const problems = diagnose(gatherState())
-        // The setup rows come after the floor: restricted networking first,
-        // because it is the default every session now starts with, then the
-        // agents, wrappers and activity record a developer looks at daily.
-        const restricted = await probeRestrictedNetwork({
-          env: process.env,
-          bwrapPath: view.path,
-          netns,
-        })
-        // Command recording degrades quietly to untraced sessions, so its row
-        // is info at worst; the dashboard directory is the state-dir row the
-        // dashboard needs private and short enough for a socket path.
-        const recording = await probeCommandRecording({
-          env: process.env,
-          bwrapPath: view.path,
-        })
-        const userRow = checkUser({ env: process.env })
-        const extraRows: DoctorRow[] = [
-          ...(userRow === null ? [] : [userRow]),
-          restricted,
-          recording,
-          checkOverload({ env: process.env }),
-          checkCgroup(),
-          ...checkAgents({ env: process.env }),
-          checkShellAgents({ env: process.env }),
-          ...checkWrappers({ env: process.env }),
-          checkActivity({ env: process.env }),
-          checkDashboardDir({ env: process.env }),
-        ]
-        const checklist = renderChecklist(caps, release(), view, problems, netns, color, config, { rows: extraRows })
-        return { checklist, problems }
-      }
-      const first = await show()
+      const first = await collectDoctorReport({ color })
       if (options.json) {
         // Stable shape for scripts: see docs/cli.md. Rows always carry
         // id/name/status/text/detail/fix/data; detail and fix are null when
         // absent rather than missing, so a consumer never has to guess.
         const report = {
           ready: first.checklist.ready,
-          enforced: caps.filesystem === 'enforced',
-          kernel: release(),
-          platform: caps.platform,
-          landlockAbi: caps.abi ?? null,
+          enforced: first.caps.filesystem === 'enforced',
+          kernel: first.kernel,
+          platform: first.caps.platform,
+          landlockAbi: first.caps.abi ?? null,
           rows: first.checklist.rows,
           problems: first.problems.map(problem => ({
             id: problem.id,

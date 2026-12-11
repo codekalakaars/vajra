@@ -29,14 +29,17 @@ body:
       required: true
 
   - type: textarea
-    id: doctor
+    id: bugreport
     attributes:
-      label: "`vajra doctor --json` output"
+      label: "`vajra bugreport` output"
       description: |
-        Paste the output of `vajra doctor --json`, with secrets stripped:
-        remove tokens, passwords, email addresses and your home directory
-        path (replace it with `$HOME`). Never paste real credentials.
-      render: json
+        Run `vajra bugreport` and attach (or paste) the Markdown file it
+        writes — it includes the `vajra doctor` rows, your versions, the
+        effective policy source and limits, and, when a session is
+        recorded, a sanitised summary of the last one. **Read the file
+        first** and remove anything private to you before sharing it;
+        never paste real credentials. If the command fails, paste the
+        `vajra:` error lines instead, with values redacted.
     validations:
       required: false
 

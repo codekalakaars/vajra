@@ -266,6 +266,31 @@ Every row is `ok`, a `problem` (✘, with the cause and the exact fix named unde
 
 `status` is one of `ok`, `problem`, `info`. `ready` is true exactly when no row is a `problem` and the kernel/bubblewrap `problems` list (the `--fix` repairs, each with a `fix` title or a `manual` instruction, the other being `null`) is empty. Row `data` by id: `kernel` `{kernel, platform}`; `landlock` `{abi, filesystem}`; `sockets` `{abi, features}` (each `{abi, feature, used, note}`); `bubblewrap` `{path}`; `network` `{works}`; `config` `{ok}`; `restricted-network` `{probe}`; `command-recording` `{probe, tracingAvailable}` (`tracingAvailable` is false on the `info` row); `overload-guard` `{enabled, graceSeconds, graceMs, loadWarnPerCore, loadHardPerCore, memoryWarnFreeFraction, memoryHardFreeFraction, processesWarn, processesHard, maxMemory, maxMemoryBytes, maxCpuCores, source, sources}`; `cgroup` `{available, mountPath, parentDir, ownCgroupDir, controllers, subtreeControllers, missingControllers}`; `agents.<name>` `{agent, binary, installed, path, version, stateDir, stateExists}` (`path`/`version` are `null` when not installed); `agents.shell` `{granted, installed, notInstalled, fallback}` (profile names; `fallback` is true when no agent was detected and every agent is granted); `wrappers` `{dir, wrappers: []}` when none exist, else `wrappers.<agent>` `{dir, path, agent, realBinary}`; `activity` `{path, exists, mode, symlink, sessions}` (`mode` is the three-digit octal string, or `null` when absent or a link); `dashboard-dir` `{path, dir, exists, mode, symlink, socketPath, socketPathBytes, socketLimitBytes, fits}`. The exit code is the same as without `--json`.
 
+## `vajra bugreport`
+
+```
+vajra bugreport [--session <session>] [--output <file>] [--json]
+```
+
+`vajra bugreport` writes one Markdown support bundle to read, trim and attach to a GitHub issue. By default the file is `vajra-bugreport-<timestamp>.md` in the current directory; `--output <file>` names another path (its directory must exist). The file is created mode `0600` and refuses to overwrite an existing file or write through a symbolic link. On success the command prints the file's path and three reminder lines — read the file first, remove anything private to you, then attach it to the issue. With `--json` it prints one JSON object instead (`{"path": ..., "sessionIncluded": ..., "truncated": ...}`); the file is still Markdown.
+
+The report holds, in order:
+
+- **System** — the Vajra version, the Node version, the kernel release, the distro (`/etc/os-release` `ID` and `VERSION_ID` only), the architecture, the Landlock ABI, the bubblewrap version (the first line of `bwrap --version`, with where it was found), and whether cgroup v2 delegation is available here (`yes` or `no`).
+- **Doctor** — the same rows `vajra doctor --json` prints (status, text, detail, fix and the structured `data`), gathered by the same collector, plus the doctor problems. The three rows whose probe would start a session — Restricted, Recording and the T3 wrappers verification — are `info` rows marked skipped, because gathering a bundle must start no session; run `vajra doctor` for those rows. Everything else (the kernel floor, bubblewrap and namespace probes, each agent's `--version`, the overload guard, cgroups, the activity and dashboard directories) is measured as doctor measures it.
+- **Policy and limits** — for the current project: the effective policy source (`.vajra.json`, or the in-memory preset when there is no file, naming a user-configuration preset when that is where it came from), the top-level keys a `.vajra.json` writes, the effective network, git and environment modes, any configuration-floor notes, the effective disk growth limit and session process limit with the source of each (flag values never apply here, so `project`, `user config` or `built-in defaults`, or `disabled`), and the effective overload guard (on or off, session memory and CPU limits, grace). Policy values themselves are never included.
+- **Session** — the session named by `--session <session>` (an id, a name, a unique prefix of either, or `last`), or the last recorded session when none is named and one exists: the same sanitised Markdown `vajra activity export` renders — header with agent, command, policy source and exit code, files changed, hosts reached and refused, traced commands redacted, denied file attempts with their deciding rule, and notes. The summary is capped at 65536 bytes and the whole report at 262144 bytes; a cut says so in the file where it happens.
+
+Privacy is applied to the whole finished text, not part by part: the project path becomes `<project>`, the home directory becomes `~`, the user and host names become placeholders, values of environment variables whose names look private (and other long generated-looking environment values) are replaced wherever they appear, private-looking values collected from the policy file are replaced too, well-known credential shapes and `name=value` pairs keep only their names, passwords inside URLs are removed, and terminal escapes become visible `\xNN` text. No file contents and no environment values are included. Read the file before sharing it anyway, and remove anything private to you.
+
+A part that cannot be gathered — no bubblewrap on `PATH`, no `/etc/os-release`, a project directory Vajra would refuse, an unreadable activity record, an unknown `--session` — becomes a plain one-line note in the file naming what is missing, and the command still writes the report and exits 0. It works with no recorded session and no state directory, and it starts no session.
+
+| Exit code | Meaning |
+|-----------|---------|
+| 0 | the report was written (parts that could not be gathered are notes in the file) |
+| 1 | the report file could not be written (it exists, is a symbolic link, or its directory is not writable) |
+| 125 | bad options (an unknown option, an empty `--session` or `--output` value, an extra argument) |
+
 ## `vajra why`
 
 ```

@@ -42,7 +42,7 @@ export const OTHER_PROGRAM_FLAGS = new Set([
 // The words that may follow `vajra` in a bash example: every subcommand, the
 // hidden manpage command, `help`, and the agent shortcuts.
 export const KNOWN_COMMANDS = new Set([
-  'doctor', 'why', 'init', 'config', 'wrappers', 'activity', 'status', 'stop',
+  'doctor', 'why', 'init', 'config', 'wrappers', 'activity', 'bugreport', 'status', 'stop',
   'restart', 'undo', 'ui', 'completion', 'manpage', 'run', 'opencode-broker',
   'help', 'claude', 'opencode', 'codex',
 ])
@@ -54,7 +54,7 @@ const VALUE_FLAGS = new Set([
   '--publish', '--max-processes', '--max-disk', '--max-memory', '--max-cpu',
   '--overload-grace', '--cgroup-dir', '--listen', '--root', '--port', '--password-env',
   '--idle-timeout', '--dir', '--format', '--output', '--keep', '--max-size',
-  '--older-than', '--steps', '--git',
+  '--older-than', '--steps', '--git', '--session',
 ])
 
 const utf8 = 'utf-8'

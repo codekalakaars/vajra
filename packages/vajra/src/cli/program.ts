@@ -4,6 +4,7 @@ import { initCommand } from './init.js'
 import { opencodeBrokerCommand } from './opencode-broker.js'
 import { wrappersCommand } from './wrappers.js'
 import { activityCommand } from './activity.js'
+import { bugreportCommand } from './bugreport.js'
 import { whyCommand } from './why.js'
 import { completionCommand } from './completion.js'
 import { manpageCommand } from './manpage.js'
@@ -41,6 +42,7 @@ Start here:
   vajra why src/app.ts         what a confined agent may do with a path, and which rule decided
   vajra why example.com:443    the same for a host
   vajra activity show last     what the last session changed and which hosts it reached
+  vajra bugreport              write a privacy-scrubbed support bundle to attach to a GitHub issue
 
 With no .vajra.json the balanced default applies: the project's source and output folders and
 its manifests (package.json and the like) are writable, the root can create new names, existing
@@ -53,6 +55,7 @@ and the package registries the project uses. Docs: docs/quickstart.md in the Vaj
   program.addCommand(strict(initCommand()))
   program.addCommand(strict(wrappersCommand()))
   program.addCommand(strict(activityCommand()))
+  program.addCommand(strict(bugreportCommand()))
   program.addCommand(strict(statusCommand()))
   program.addCommand(strict(stopCommand()))
   program.addCommand(strict(restartCommand()))
