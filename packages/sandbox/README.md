@@ -2,7 +2,7 @@
 
 The policy and the guards a confined shell is built from. The native addon (`packages/native`) does the confining with Landlock; this package decides what to confine and keeps the records around it.
 
-**Not the CLI's policy file.** The `vajra` CLI reads `.vajra.json` at the project root, with its own format (see `docs/project-policy.md`). The glob rules and `.vajra-sandbox.json` below are this package's API. Nothing in the `vajra` CLI calls them yet.
+**Not the CLI's policy file.** The `vajra` CLI reads `.vajra.json` at the project root, with its own format (see `docs/project-policy.md`). The glob rules and `.vajra-sandbox.json` below are this package's API; the CLI does not use that file format. It does use this package's platform check, sandbox capabilities, trace helpers and process helpers.
 
 **Linux only.** Landlock is a Linux kernel feature; `platform-guard` refuses to start anywhere else.
 
@@ -17,6 +17,8 @@ The policy and the guards a confined shell is built from. The native addon (`pac
 | `native.ts` | The addon wrapper: capabilities, Landlock, seccomp, secret masking, and process helpers |
 | `change-history.ts` | The original of each file before it is modified, so changes can be rolled back |
 | `freeze.ts` | Freeze and thaw a process and everything it started (`SIGSTOP` and `SIGCONT` down the tree) |
+| `processes.ts` | Process existence and start-time checks (the liveness rule `vajra status`/`stop` use) |
+| `virtual-fs.ts` | `VirtualFileSystem`: an in-process mediated view for library callers (see below; the CLI shell does not use it) |
 | `types.ts` | Permission and file-entry shapes |
 
 ## Example
