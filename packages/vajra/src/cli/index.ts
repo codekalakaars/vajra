@@ -53,6 +53,7 @@ const LAZY_COMMANDS: Readonly<Record<string, () => Promise<ReturnType<typeof imp
   init: async () => (await import('./init.js')).initCommand(),
   wrappers: async () => (await import('./wrappers.js')).wrappersCommand(),
   activity: async () => (await import('./activity.js')).activityCommand(),
+  bugreport: async () => (await import('./bugreport.js')).bugreportCommand(),
   status: async () => (await import('./status.js')).statusCommand(),
   stop: async () => (await import('./status.js')).stopCommand(),
   restart: async () => (await import('./restart.js')).restartCommand(),

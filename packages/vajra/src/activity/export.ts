@@ -67,8 +67,8 @@ function usableEvents(events: readonly ActivityEvent[]): ActivityEvent[] {
  * Throws the same errors `findSession` throws for an unknown or ambiguous
  * selector; the caller turns those into exit 1.
  */
-export function loadForExport(selector: string): LoadedExport {
-  const session = findSession(selector)
+export function loadForExport(selector: string, root?: string): LoadedExport {
+  const session = root === undefined ? findSession(selector) : findSession(selector, root)
   const events = usableEvents(readEvents(session.dir))
   let live = false
   if (session.meta.sources.changes && !events.some(event => event.kind === 'change')) {
@@ -351,9 +351,9 @@ export function renderExport(loaded: LoadedExport, format: ExportFormat, now = D
   return format === 'json' ? `${JSON.stringify(exportObject(loaded, now), null, 2)}\n` : renderMarkdown(loaded, now)
 }
 
-/** Load, redact and render one session. Throws for an unknown or ambiguous selector. */
-export function sessionExport(selector: string, format: ExportFormat, now = Date.now()): string {
-  return renderExport(loadForExport(selector), format, now)
+/** Load, redact and render one session. Throws for an unknown or ambiguous selector. `root` is the activity directory to read, for a caller that resolved its own environment. */
+export function sessionExport(selector: string, format: ExportFormat, now = Date.now(), root?: string): string {
+  return renderExport(loadForExport(selector, root), format, now)
 }
 
 /**

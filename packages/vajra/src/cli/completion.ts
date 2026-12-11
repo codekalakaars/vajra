@@ -31,7 +31,7 @@ export interface CompletionCommandSpec {
 }
 
 /** Flags whose value is a path, so completion offers files instead of nothing. */
-const FILE_VALUE_FLAGS = new Set(['--project', '--dir', '--root'])
+const FILE_VALUE_FLAGS = new Set(['--project', '--dir', '--root', '--output'])
 
 /** Agent names. */
 const agentNames = (): string[] => AGENTS.map(agent => agent.name)
