@@ -243,7 +243,13 @@ test('a project inside the home directory works with no flag, and --allow-home-p
   assert.equal(plain.stdout, 'x\n')
   assert.doesNotMatch(plain.stderr, /allow-home-project/)
 
-  const allowed = fx.run(['run', '--headless', '--allow-home-project', '--agent', 'none', '--', 'sh', '-c', 'pwd'], { cwd: fx.home })
+  // With the project being the home directory, the default state directory (under home) is inside it, where the shell
+  // could read Vajra's record: that is refused, and a state directory elsewhere is the way through.
+  const refused = fx.run(['run', '--headless', '--allow-home-project', '--agent', 'none', '--', 'sh', '-c', 'pwd'], { cwd: fx.home })
+  assert.equal(refused.status, 125, refused.stderr)
+  assert.match(refused.stderr, /state directory is inside the project/)
+  const elsewhere = join(fx.root, 'state-elsewhere')
+  const allowed = fx.run(['run', '--headless', '--allow-home-project', '--agent', 'none', '--', 'sh', '-c', 'pwd'], { cwd: fx.home, env: { XDG_STATE_HOME: elsewhere } })
   assert.equal(allowed.status, 0, allowed.stderr)
   assert.equal(allowed.stdout.trim(), fx.home)
   assert.match(allowed.stderr, /warning: --allow-home-project/)

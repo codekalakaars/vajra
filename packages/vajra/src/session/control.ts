@@ -1,5 +1,5 @@
-import { chmodSync, lstatSync, mkdirSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { chmodSync, lstatSync, mkdirSync, realpathSync } from 'node:fs'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import { activityRoot } from '../activity/log.js'
 
 /**
@@ -36,4 +36,33 @@ export function prepareControlDir(env: NodeJS.ProcessEnv = process.env): string 
   } catch {
     return null
   }
+}
+
+/** The real path of a path that may not exist yet: its nearest existing ancestor, resolved, with the rest put back. */
+function realPathAnywhere(path: string): string {
+  let existing = resolve(path)
+  const rest: string[] = []
+  for (;;) {
+    try {
+      return join(realpathSync(existing), ...rest.reverse())
+    } catch {
+      const parent = dirname(existing)
+      if (parent === existing) return resolve(path)
+      rest.push(existing.slice(parent.length + 1))
+      existing = parent
+    }
+  }
+}
+
+/**
+ * Whether Vajra's state directory (the activity record, the policy-trust markers, the control sockets) lies inside the
+ * project. The shell is hidden from that state only because it is outside what the view shows; inside the project it is
+ * visible, and the shell could read the record, add its own hash to the trusted list, or talk to a session's control
+ * socket to allow a host it was just refused. A link that leads into the project counts as inside it.
+ */
+export function stateInsideProject(projectRoot: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  const state = realPathAnywhere(dirname(activityRoot(env)))
+  const project = realPathAnywhere(projectRoot)
+  const rel = relative(project, state)
+  return rel === '' || (!rel.startsWith(`..${sep}`) && rel !== '..' && !rel.startsWith(sep) && resolve(project, rel) === state)
 }

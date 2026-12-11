@@ -29,7 +29,7 @@ import { beginNoPolicySession, enclosingPolicyWarnings, rejectPlantedPolicy, typ
 import { loadLaunchPolicy, prepareLaunch, type LaunchPolicyResolution } from './session-launch.js'
 import { timingMark, timingMeasure, timingMeasureAsync } from '../timing.js'
 import { classifyChange, type ChangeReport } from '../session/change.js'
-import { controlSocketPath, prepareControlDir } from '../session/control.js'
+import { controlSocketPath, prepareControlDir, stateInsideProject } from '../session/control.js'
 import { restartPreview } from '../session/preview.js'
 import { closeFd } from '@codekalakaars/vajra-sandbox'
 import { startTracing } from '../activity/trace.js'
@@ -382,6 +382,10 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
   })
   const projectRoot = resolved.projectRoot
   if (resolved.allowedHomeProject) process.stderr.write(homeProjectWarning(projectRoot))
+  // Vajra's own state is hidden from the shell only by being outside what the view shows (see stateInsideProject).
+  if (stateInsideProject(projectRoot)) {
+    throw new Error('the state directory is inside the project, where the confined shell could read Vajra\'s record and reach a session\'s control socket to allow its own hosts. Set XDG_STATE_HOME to a folder outside the project (the default, under your home, is fine)')
+  }
 
   // First of all, before a proxy, a cache or a state directory exists: a kernel that enforces Landlock only
   // partly is a refusal unless the developer opted in by name, and then the weaker sandbox is announced.
