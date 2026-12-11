@@ -124,6 +124,11 @@ const SECRET_NAME = /(?:token|secret|passw(?:or)?d|passwd|api[-_]?key|apikey|aut
 const EMBEDDED_PAIR = /((?:token|secret|passw(?:or)?d|passwd|api[-_]?key|apikey|access[-_]?key|private[-_]?key|authorization|credential|bearer|cookie)[A-Za-z0-9_.-]{0,64}["']?\s{0,8}[:=]\s{0,8})("[^"]*"|'[^']*'|[^\s"',}\]]+)/gi
 const KEY_SHAPE = /(?:sk-[A-Za-z0-9_-]{8,}|gh[pos]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]{8,}|xox[abprs]-[A-Za-z0-9-]{8,}|npm_[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{12,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*)/g
 
+/** Redact secret-looking values embedded in a longer piece of text (a note, a name), leaving the rest readable. */
+export function redactEmbeddedSecrets(text: string): string {
+  return redactEmbedded(text)
+}
+
 function redactEmbedded(arg: string): string {
   return arg
     .replace(EMBEDDED_PAIR, (whole, name: string, value: string) => /^["']?(?:\d+|true|false|null)["']?$/i.test(value) ? whole : `${name}<redacted>`)
