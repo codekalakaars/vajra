@@ -91,7 +91,16 @@ export function renderUiPage(nonce: string): string {
   var sessions = [];
   var selectedId = null;
   var activeTab = 'overview';
+  var tabChosen = false;
   var confirmStopFor = null;
+  // Timeline filter state lives here, not in the rebuilt DOM, so the 2-second
+  // poll (and toggling a chip) keeps what the user picked while the page is open.
+  var timelineKinds = { cmd: true, net: true, file: true, note: true };
+  var timelineFilter = '';
+  var timelineFilterActive = false;
+  // Null prototype: a program really can be named __proto__ or constructor.
+  var expandedPrograms = Object.create(null);
+  var lastDetail = null;
 
   function api(path, body) {
     return fetch(path, {
@@ -258,14 +267,99 @@ export function renderUiPage(nonce: string): string {
     if (detail.truncated) line(into, 'Some of this session is not shown because the list is long; run vajra activity show for the full record.', 'muted');
   }
 
-  function renderCommands(into, detail) {
-    if (!detail.commands) { line(into, 'Commands are not recorded: this session was not started with --trace.'); return; }
-    line(into, detail.commands.total + ' commands run (' + detail.commands.lines.length + ' distinct shown)');
-    if (detail.commands.programs.length) {
-      line(into, detail.commands.programs.map(function (p) { return p.name + ' ×' + p.count; }).join('   '), 'muted');
+  var TIMELINE_KINDS = ['cmd', 'net', 'file', 'note'];
+
+  function renderTimeline(into, detail) {
+    var chips = el('div', 'rowline');
+    TIMELINE_KINDS.forEach(function (kind) {
+      var chip = el('button', timelineKinds[kind] ? '' : 'secondary', kind);
+      chip.type = 'button';
+      chip.setAttribute('aria-pressed', timelineKinds[kind] ? 'true' : 'false');
+      chip.onclick = function () {
+        timelineKinds[kind] = !timelineKinds[kind];
+        timelineFilterActive = false;
+        if (lastDetail) renderDetail(lastDetail); else pollDetail();
+      };
+      chips.appendChild(chip);
+    });
+    into.appendChild(chips);
+    var boxRow = el('div', 'rowline');
+    var box = document.createElement('input');
+    box.type = 'search';
+    box.value = timelineFilter;
+    box.placeholder = 'Search this timeline';
+    box.setAttribute('aria-label', 'Search the timeline text');
+    boxRow.appendChild(box);
+    into.appendChild(boxRow);
+    box.oninput = function () {
+      timelineFilter = box.value;
+      timelineFilterActive = true;
+      if (lastDetail) renderDetail(lastDetail); else pollDetail();
+    };
+    if (timelineFilterActive) {
+      // The poll rebuilt the box under the user's hands: put the caret back
+      // where it was once this render is attached, then stop claiming focus.
+      Promise.resolve().then(function () {
+        box.focus();
+        if (box.setSelectionRange) box.setSelectionRange(box.value.length, box.value.length);
+        timelineFilterActive = false;
+      });
     }
-    if (!detail.commands.lines.length) line(into, 'None recorded yet.');
-    detail.commands.lines.forEach(function (commandLine) { line(into, '$ ' + commandLine, 'mono'); });
+    if (!detail.commands) {
+      line(into, 'Commands were not recorded for this session \\u2014 it predates exec recording by default, so this timeline has no command rows.', 'muted');
+    }
+    var needle = timelineFilter.trim().toLowerCase();
+    var rows = (detail.timeline || []).filter(function (row) {
+      return timelineKinds[row.kind] && (!needle || row.text.toLowerCase().indexOf(needle) >= 0);
+    });
+    if (!rows.length) {
+      line(into, detail.timeline && detail.timeline.length ? 'Nothing matches those filters.' : 'Nothing recorded yet.');
+    }
+    var fileHeadingShown = false;
+    rows.forEach(function (row) {
+      if (row.kind === 'file' && !fileHeadingShown) {
+        fileHeadingShown = true;
+        line(into, 'Files changed so far');
+      }
+      var rowLine = el('div', 'rowline');
+      rowLine.appendChild(el('span', 'muted mono', row.ago));
+      rowLine.appendChild(el('span', 'badge', row.kind));
+      rowLine.appendChild(el('span', row.kind === 'cmd' ? 'mono' : '', row.text));
+      into.appendChild(rowLine);
+    });
+    if (detail.timelineTruncated) {
+      line(into, 'Timeline cut: showing the newest ' + (detail.timeline || []).length + ' rows; run vajra activity show for the full record.', 'muted');
+    }
+  }
+
+  function renderCommands(into, detail) {
+    if (!detail.commands) { line(into, 'Commands were not recorded for this session \\u2014 it was recorded before exec was on by default, so there are no command rows to group.'); return; }
+    line(into, detail.commands.total + ' commands run (' + detail.commands.programs.length + ' programs)');
+    if (!detail.commands.programs.length) { line(into, 'None recorded yet.'); return; }
+    detail.commands.programs.forEach(function (program) {
+      var head = el('div', 'rowline');
+      var toggle = el('button', 'secondary', (expandedPrograms[program.name] ? '\\u25be ' : '\\u25b8 ') + program.name + ' \\u00d7' + program.count);
+      toggle.type = 'button';
+      toggle.setAttribute('aria-expanded', expandedPrograms[program.name] ? 'true' : 'false');
+      toggle.onclick = function () {
+        expandedPrograms[program.name] = !expandedPrograms[program.name];
+        timelineFilterActive = false;
+        if (lastDetail) renderDetail(lastDetail); else pollDetail();
+      };
+      head.appendChild(toggle);
+      if (program.lastSeenAgo) head.appendChild(el('span', 'muted', 'last seen ' + program.lastSeenAgo));
+      // A parent is shown only when the exec events carried a ppid; the data
+      // layer sends null parents otherwise, so nothing is invented here.
+      if (program.parents) {
+        head.appendChild(el('span', 'muted', 'under ' + program.parents.join(', ') + (program.omittedParents ? ' +' + program.omittedParents + ' more' : '')));
+      }
+      into.appendChild(head);
+      if (expandedPrograms[program.name]) {
+        if (!program.lines.length) line(into, 'None recorded yet.', 'muted');
+        program.lines.forEach(function (commandLine) { line(into, '$ ' + commandLine, 'mono'); });
+        if (program.omittedLines) line(into, '+' + program.omittedLines + ' more distinct command lines not shown', 'muted');
+      }
+    });
   }
 
   function renderNetwork(into, detail) {
@@ -344,6 +438,7 @@ export function renderUiPage(nonce: string): string {
   }
 
   var TABS = [
+    ['timeline', 'Timeline', renderTimeline],
     ['overview', 'Overview', renderOverview],
     ['commands', 'Commands', renderCommands],
     ['network', 'Network', renderNetwork],
@@ -352,6 +447,7 @@ export function renderUiPage(nonce: string): string {
   ];
 
   function renderDetail(detail) {
+    lastDetail = detail;
     var detailScroll = detailEl.scrollTop;
     detailEl.replaceChildren();
     if (!detail) {
@@ -359,6 +455,8 @@ export function renderUiPage(nonce: string): string {
       return;
     }
     var session = detail.session;
+    // Until the user picks a tab, a running session opens on what it is doing.
+    if (!tabChosen) activeTab = session.state === 'running' ? 'timeline' : 'overview';
     var head = el('div'); head.id = 'detail-head';
     head.appendChild(el('h2', '', ''));
     head.children[0].id = 'detail-title';
@@ -374,7 +472,7 @@ export function renderUiPage(nonce: string): string {
     TABS.forEach(function (tab) {
       var button = el('button', 'tab' + (tab[0] === activeTab ? ' active' : ''), tab[1]);
       button.type = 'button';
-      button.onclick = function () { activeTab = tab[0]; pollDetail(); };
+      button.onclick = function () { activeTab = tab[0]; tabChosen = true; timelineFilterActive = false; pollDetail(); };
       tabs.appendChild(button);
     });
     detailEl.appendChild(tabs);
