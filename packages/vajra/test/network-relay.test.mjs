@@ -10,6 +10,7 @@ import { pathToFileURL } from 'node:url'
 
 const dist = join(import.meta.dirname, '..', 'dist')
 const { startRelay } = await import(pathToFileURL(join(dist, 'network', 'relay.js')).href)
+const { startOutwardForward } = await import(pathToFileURL(join(dist, 'network', 'forward.js')).href)
 
 /** A throwaway 0700 directory holding the upstream Unix socket. */
 function fixture(t) {
@@ -75,6 +76,22 @@ function onceData(socket) {
     socket.once('error', reject)
   })
 }
+
+test('a relay started after a named loopback forwarder is given a different port', async t => {
+  const { upstreamPath } = fixture(t)
+  // shell-inner binds the --allow-loopback ports before the relay for this reason: the relay's port
+  // is OS-chosen (listen 0), so started first it can be assigned exactly a named port, and that
+  // port's forwarder then fails EADDRINUSE inside the namespace and refuses the whole session.
+  // Bound first, the named port wins and the OS gives the relay a port that is not already bound.
+  const probe = await startRelay({ socketPath: upstreamPath })
+  const named = probe.port
+  await probe.close()
+  const forwarder = await startOutwardForward(named, upstreamPath, 4)
+  t.after(() => forwarder.close())
+  const relay = await startRelay({ socketPath: upstreamPath })
+  t.after(() => relay.close())
+  assert.notEqual(relay.port, named, 'the relay must not take the named loopback port')
+})
 
 test('the relay forwards bytes in both directions', async t => {
   const { upstreamPath } = fixture(t)
