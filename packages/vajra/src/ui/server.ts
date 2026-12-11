@@ -10,6 +10,7 @@ import { request as httpRequest } from 'node:http'
 import { controlSocketPath } from '../session/control.js'
 import { renderUiPage } from './page.js'
 import { findUiSession, getUiSession, listUiSessions } from './data.js'
+import { sessionExport, type ExportFormat } from '../activity/export.js'
 
 /**
  * The dashboard server: one loopback page over every recorded session.
@@ -289,6 +290,26 @@ function send(res: ServerResponse, status: number, body: unknown, headers: Recor
   res.end(text)
 }
 
+/**
+ * The download name for an export: built only from the session id, cut to
+ * header- and path-safe characters. Recorded text (a session name, a
+ * project path) is never used here, so a hostile name cannot inject a
+ * header line, a quote, or a path separator into `Content-Disposition`;
+ * anything outside `[A-Za-z0-9._-]` becomes `-`, runs of dots collapse (no
+ * `..` component), and the result is truncated. An id with nothing safe
+ * left falls back to `session`.
+ */
+export function exportFilename(id: string, format: ExportFormat): string {
+  const cleaned = id
+    .replace(/[^A-Za-z0-9._-]+/g, '-')
+    .replace(/\.{2,}/g, '-')
+    .replace(/^-+/, '')
+    .replace(/-+$/, '')
+    .slice(0, 80)
+  const base = cleaned === '' || cleaned === '.' ? 'session' : cleaned
+  return `vajra-session-${base}.${format === 'json' ? 'json' : 'md'}`
+}
+
 function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
     if (!/^application\/json\b/.test(req.headers['content-type'] ?? '')) return reject(new UiError(400, 'the request must be JSON'))
@@ -383,10 +404,49 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
       const stopMatch = /^\/api\/sessions\/([^/]+)\/stop$/.exec(url.pathname)
       const restartMatch = /^\/api\/sessions\/([^/]+)\/restart$/.exec(url.pathname)
       const controlMatch = /^\/api\/sessions\/([^/]+)\/control(?:\/(allow|apply))?$/.exec(url.pathname)
+      const exportMatch = /^\/api\/sessions\/([^/]+)\/export$/.exec(url.pathname)
       const detailMatch = /^\/api\/sessions\/([^/]+)$/.exec(url.pathname)
 
       if (req.method === 'GET' && url.pathname === '/api/sessions') {
         return send(res, 200, listUiSessions())
+      }
+      if (req.method === 'GET' && exportMatch !== null) {
+        // The per-session download the page's export buttons use: exactly
+        // what `vajra activity export` renders (src/activity/export.ts does
+        // the sanitising and redaction; nothing is re-implemented here),
+        // behind the same Host, Origin and token checks as every other
+        // /api/ route above. The filename comes from exportFilename, which
+        // never uses recorded text.
+        let id: string
+        try {
+          id = decodeURIComponent(exportMatch[1] as string)
+        } catch {
+          return send(res, 400, { error: 'bad session id' })
+        }
+        const formatParam = url.searchParams.get('format') ?? 'md'
+        if (formatParam !== 'md' && formatParam !== 'json') {
+          return send(res, 400, { error: '"format" must be "md" or "json"' })
+        }
+        const format: ExportFormat = formatParam
+        let session
+        try {
+          session = findUiSession(id)
+        } catch (error) {
+          if (error instanceof Error && /no session matches|no recorded sessions/.test(error.message)) {
+            return send(res, 404, { error: safe(error.message) })
+          }
+          throw error
+        }
+        const content = sessionExport(session.meta.id, format)
+        res.writeHead(200, {
+          'Content-Type': format === 'json' ? 'application/json; charset=utf-8' : 'text/markdown; charset=utf-8',
+          'Content-Disposition': `attachment; filename="${exportFilename(session.meta.id, format)}"`,
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+          'X-Frame-Options': 'DENY',
+          'Content-Security-Policy': `default-src 'none'`,
+        })
+        return res.end(content)
       }
       if (req.method === 'GET' && detailMatch !== null) {
         let id: string
