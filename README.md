@@ -107,8 +107,10 @@ Read this before trusting Vajra with an agent you do not trust:
 - **Git commit mode** lets the agent move any branch, and some hidden Git
   state is detected after the fact rather than prevented.
 - **Polling limits can overshoot.** Overload and disk checks poll, so a
-  fast fork or write burst can pass a cap before the next poll; the
-  `--cgroup-dir` kernel limits are opt-in and experimental.
+  fast fork or write burst can pass a cap before the next poll. Kernel
+  (cgroup2) process limits are automatic where the machine delegates a
+  cgroup2 subtree to this user (see `vajra doctor`), and polling-only
+  where it does not.
 - **It is a sandbox, not a virtual machine.** It runs on the same kernel
   and user account. Kernel exploits, a malicious developer, supply-chain
   attacks through installed packages, and code the agent writes that you

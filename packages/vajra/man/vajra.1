@@ -82,7 +82,7 @@ File learning run: run confined exactly as usual (nothing is loosened), record t
 With \-\-learn, write the proposed rights to .vajra.json at the end (the previous file is kept in policy history, so vajra undo can revert) instead of only printing them
 .TP
 .B \-\-max\-processes <n>
-Stop the session when its process tree grows past n processes
+Stop the session when its process tree grows past n processes (0 turns the process limit, polling and kernel alike, off)
 .TP
 .B \-\-max\-disk <size>
 Stop the session when it has written more than this much (for example 2G) under the project and its tool cache; 0 turns the default\-on disk cap off
@@ -100,7 +100,10 @@ How long an overload must last before Vajra stops what causes it (default 60)
 Turn off overload protection (on by default: it warns when the machine is overloaded and stops what causes it if it lasts)
 .TP
 .B \-\-cgroup\-dir <path>
-Enforce this session's \-\-max\-processes, \-\-max\-memory and \-\-max\-cpu limits with cgroup2 under this delegated parent directory (a writable slice whose subtree_control enables cpu, memory and pids; `vajra doctor` reports what this machine offers); refuses to start (125) if they cannot be applied. The polling guards still apply, and disk growth has no cgroup equivalent
+Enforce this session's \-\-max\-processes, \-\-max\-memory and \-\-max\-cpu limits with cgroup2 under this delegated parent directory (a writable slice whose subtree_control enables the controllers those limits need; `vajra doctor` reports what this machine offers); refuses to start (125) if they cannot be applied. The polling guards still apply, and disk growth has no cgroup equivalent
+.TP
+.B \-\-no\-cgroup
+Turn off automatic kernel (cgroup2) limits for this run: no session cgroup is created and the polling guards are the only bound (cannot be combined with \-\-cgroup\-dir)
 .TP
 .B \-\-trace
 Record which commands the session runs and which files it writes, so settings can be tuned from what the agent really did (off by default: each file write costs about 0.2 ms; denied attempts are marked with the deciding rule)
@@ -643,7 +646,7 @@ File learning run: run confined exactly as usual (nothing is loosened), record t
 With \-\-learn, write the proposed rights to .vajra.json at the end (the previous file is kept in policy history, so vajra undo can revert) instead of only printing them
 .TP
 .B \-\-max\-processes <n>
-Stop the session when its process tree grows past n processes
+Stop the session when its process tree grows past n processes (0 turns the process limit, polling and kernel alike, off)
 .TP
 .B \-\-max\-disk <size>
 Stop the session when it has written more than this much (for example 2G) under the project and its tool cache; 0 turns the default\-on disk cap off
@@ -661,7 +664,10 @@ How long an overload must last before Vajra stops what causes it (default 60)
 Turn off overload protection (on by default: it warns when the machine is overloaded and stops what causes it if it lasts)
 .TP
 .B \-\-cgroup\-dir <path>
-Enforce this session's \-\-max\-processes, \-\-max\-memory and \-\-max\-cpu limits with cgroup2 under this delegated parent directory (a writable slice whose subtree_control enables cpu, memory and pids; `vajra doctor` reports what this machine offers); refuses to start (125) if they cannot be applied. The polling guards still apply, and disk growth has no cgroup equivalent
+Enforce this session's \-\-max\-processes, \-\-max\-memory and \-\-max\-cpu limits with cgroup2 under this delegated parent directory (a writable slice whose subtree_control enables the controllers those limits need; `vajra doctor` reports what this machine offers); refuses to start (125) if they cannot be applied. The polling guards still apply, and disk growth has no cgroup equivalent
+.TP
+.B \-\-no\-cgroup
+Turn off automatic kernel (cgroup2) limits for this run: no session cgroup is created and the polling guards are the only bound (cannot be combined with \-\-cgroup\-dir)
 .TP
 .B \-\-trace
 Record which commands the session runs and which files it writes, so settings can be tuned from what the agent really did (off by default: each file write costs about 0.2 ms; denied attempts are marked with the deciding rule)

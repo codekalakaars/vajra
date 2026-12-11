@@ -22,7 +22,7 @@
 | [caches.md](caches.md) | Per-project package manager caches, the environment variables, Cargo and rustup, and build output deletion |
 | [ecosystems.md](ecosystems.md) | The declarative ecosystem table: detection files, cache redirects, build outputs, toolchain homes, registry presets with measured/documented status, the JVM proxy wiring, what was verified per ecosystem, and how the registry hosts were measured |
 | [output-folders.md](output-folders.md) | Experiments on deleting and recreating build output folders such as `dist/`, and which layer stops each operation |
-| [overload.md](overload.md) | Overload protection, the `limits` disk/process caps (per session and in total), and the opt-in `--cgroup-dir` kernel limits |
+| [overload.md](overload.md) | Overload protection, the `limits` disk/process caps (per session and in total), and the automatic (or `--cgroup-dir`) kernel limits |
 | [control-page.md](control-page.md) | The local control page: rights and network edits, restart, and its token, Host, Origin and content protections |
 | [dashboard.md](dashboard.md) | The `vajra ui` dashboard: one read-only page over every session plus a verified stop, under the control page's protections |
 | [activity.md](activity.md) | The session activity record (`vajra activity`): files changed, hosts reached, and — with `--trace` — commands and file operations; exporting a session, and retention |
