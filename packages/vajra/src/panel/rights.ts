@@ -5,6 +5,7 @@ import { loadProjectPolicy, MAX_DEPTH, NOT_WALKED, POLICY_FILE, PolicyFileError,
 import { detectProject } from '../cli/init-proposal.js'
 import { planView, ViewPolicyError } from '../view/plan.js'
 import { checkPolicyFile, replacePolicyFile } from '../guard/policy-trust.js'
+import { recordPolicyHistory, removePolicyHistoryEntry } from '../guard/policy-history.js'
 
 /**
  * What the control page shows and changes: the rights of each path in the project,
@@ -267,6 +268,27 @@ function restorePolicyFile(projectRoot: string, file: string, before: string | n
 }
 
 /**
+ * Save the text an edit is about to replace, so `vajra undo` can bring it back. Best effort (one
+ * warning, never a stopped edit; see `guard/policy-history.ts`), and skipped when the edit changes
+ * nothing. The entry name is returned so a rolled-back edit can drop the copy it just made: the
+ * file is back where it was, and a copy of it as the newest entry would make the next undo a no-op.
+ */
+function saveReplacedPolicyText(projectRoot: string, before: string | null, nextText: string): string | null {
+  if (before === null || before === nextText) return null
+  let real = projectRoot
+  try { real = realpathSync(projectRoot) } catch { /* recordPolicyHistory keys by the path it is given */ }
+  return recordPolicyHistory(real, before)
+}
+
+/** Drop a copy {@link saveReplacedPolicyText} made for an edit that did not stay. */
+function dropSavedPolicyText(projectRoot: string, name: string | null): void {
+  if (name === null) return
+  let real = projectRoot
+  try { real = realpathSync(projectRoot) } catch { return }
+  try { removePolicyHistoryEntry(real, name) } catch { /* the copy stays; it is the text already on disk */ }
+}
+
+/**
  * Write a proposed policy and keep it only if a shell start would accept it. Every control-page
  * edit goes through this: the temporary file, the atomic rename, the start check, and the restore
  * of the old text are one path, so no edit can leave a file that refuses to start.
@@ -274,9 +296,17 @@ function restorePolicyFile(projectRoot: string, file: string, before: string | n
 export function writePolicyFile(projectRoot: string, next: Record<string, unknown>, preset: PanelPreset | undefined = undefined): void {
   const file = join(projectRoot, POLICY_FILE)
   const before = priorPolicyText(projectRoot)
-  replacePolicyFile(projectRoot, policyJson(next))
+  const text = policyJson(next)
+  const saved = saveReplacedPolicyText(projectRoot, before, text)
+  try {
+    replacePolicyFile(projectRoot, text)
+  } catch (error) {
+    dropSavedPolicyText(projectRoot, saved)
+    throw error
+  }
   const problem = policyProblem(projectRoot, preset)
   if (problem === null) return
+  dropSavedPolicyText(projectRoot, saved)
   restorePolicyFile(projectRoot, file, before)
   throw new RightsError(problem)
 }
@@ -321,9 +351,17 @@ export function saveRights(projectRoot: string, rawPath: unknown, isDir: boolean
     next = { ...top, version: 1, paths: withRights(paths, config, rel, isDir, desired) }
   }
 
-  replacePolicyFile(projectRoot, policyJson(next))
+  const text = policyJson(next)
+  const saved = saveReplacedPolicyText(projectRoot, before, text)
+  try {
+    replacePolicyFile(projectRoot, text)
+  } catch (error) {
+    dropSavedPolicyText(projectRoot, saved)
+    throw error
+  }
   const problem = policyProblem(projectRoot, preset)
   if (problem === null) return
+  dropSavedPolicyText(projectRoot, saved)
   restorePolicyFile(projectRoot, file, before)
   throw new RightsError(problem)
 }
@@ -346,9 +384,17 @@ export function saveGitMode(projectRoot: string, mode: unknown, preset: PanelPre
 export function savePolicy(projectRoot: string, policy: unknown): void {
   const file = join(projectRoot, POLICY_FILE)
   const before = priorPolicyText(projectRoot)
-  replacePolicyFile(projectRoot, policyJson(policy))
+  const text = policyJson(policy)
+  const saved = saveReplacedPolicyText(projectRoot, before, text)
+  try {
+    replacePolicyFile(projectRoot, text)
+  } catch (error) {
+    dropSavedPolicyText(projectRoot, saved)
+    throw error
+  }
   const problem = policyProblem(projectRoot)
   if (problem === null) return
+  dropSavedPolicyText(projectRoot, saved)
   restorePolicyFile(projectRoot, file, before)
   throw new RightsError(problem)
 }

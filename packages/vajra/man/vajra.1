@@ -15,7 +15,7 @@ Inside the project, rights come only from .vajra.json; with no policy file a bui
 .TP
 .B vajra [options]
 Confine a shell so an AI coding agent running inside it cannot go haywire
-Subcommands: doctor, why, config, init, wrappers, activity, status, stop, restart, ui, opencode\-broker, completion, manpage, run, claude, opencode, codex, antigravity, agy.
+Subcommands: doctor, why, config, init, wrappers, activity, status, stop, restart, undo, ui, opencode\-broker, completion, manpage, run, claude, opencode, codex, antigravity, agy.
 .PP
 Options:
 .TP
@@ -458,6 +458,24 @@ Arguments:
 a session id or unique prefix; omitted means the one running session in this project
 .PP
 Options:
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra undo
+.TP
+.B vajra undo [options]
+List the saved copies of .vajra.json from control\-page edits, or restore one of them
+.PP
+Options:
+.TP
+.B \-\-list
+List the saved copies, newest first, and restore nothing
+.TP
+.B \-\-steps <n>
+Restore the copy <n> steps back (default: 1)
+.TP
+.B \-\-yes
+Restore without asking (required when there is no terminal)
 .TP
 .B \-h, \-\-help
 Print help for this command and exit.

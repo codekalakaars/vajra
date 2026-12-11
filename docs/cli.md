@@ -18,6 +18,7 @@ This page lists the commands, options and exit codes of the `vajra` CLI. The pol
 | `vajra stop <session\|all> [--force]` | Stop a running confined session by signalling its outer `vajra` process, or every running session with `all` |
 | `vajra ui [--port <n>] [--open] [--new] [--stop]` | Serve one local dashboard over every recorded session (read-only, plus a verified stop); stays up until Ctrl-C, finds the one already running instead of starting a second (unless `--new`), and `--stop` stops it; see [dashboard.md](dashboard.md) |
 | `vajra restart [session]` | Ask a running confined session to restart now, picking up the rules on disk and resuming its agent; with no argument, the one running session in this project |
+| `vajra undo [--list] [--steps <n>] [--yes]` | List the saved copies of `.vajra.json` from control-page edits, or restore one of them (see below) |
 | `vajra wrappers install\|check\|remove\|print` | Generate, check and remove the wrapper scripts T3 Code can use as a provider's binary path |
 | `vajra opencode-broker` | Broker loopback OpenCode requests to one confined `opencode serve` child per directory, for per-thread confinement behind T3 Code's external server setting |
 | `vajra completion <bash\|zsh\|fish>` | Print a shell completion script; see below |
@@ -337,6 +338,27 @@ vajra restart [session]
 Asks a running session to restart, the same restart the control page's **Apply and restart shell** does: the rules on disk are read again, the agent is resumed with its own "continue the last session" option, and the session keeps its `vajra` process. Use it after editing `.vajra.json` by hand. With no argument it means the one running session in the current project (found from the activity record, cross-checked against `/proc`); with several it lists them and asks which, and a session id or unique prefix works from any folder.
 
 It signals only a verified session, with the checks `vajra stop` makes: owned by you, still a `vajra` process, and started when the record says, so a reused pid is never signalled. A headless session has no restart loop and is refused. The signal is SIGUSR2 (SIGUSR1 is Node's debugger signal). Exit codes: 0 restart requested, 1 unknown, stale, headless, several candidates or refused, 125 usage error.
+
+## `vajra undo`
+
+```
+vajra undo [--list] [--steps <n>] [--yes]
+```
+
+Every edit on the control page saves the `.vajra.json` text it replaces first, under `$XDG_STATE_HOME/vajra/policy-history/<project>/` (else `~/.local/state/vajra/policy-history/<project>/`), mode `0600` in a `0700` directory the confined shell cannot see; only the newest 20 copies are kept, and a copy equal to the newest one is not saved again. Saving is best effort: if the history cannot be written the edit still applies, with one warning, and that edit simply cannot be undone.
+
+- `--list` prints the saved copies newest first, each with its time and a one-line summary of what restoring it would change from the file now (which top-level keys and which `paths` rules differ), and restores nothing.
+- With no `--list`, `undo` restores the copy `--steps <n>` back (default 1: the text the last edit replaced). It shows the same summary and asks for confirmation; `--yes` restores without asking, and with no terminal and no `--yes` it refuses and changes nothing, as `vajra init` does. The current text is saved as a copy first, so an undo is itself undoable.
+- The restore goes through the same validation as a page edit: the text is written back with the same temporary-file-and-rename replace, recorded as trusted (so a session that began without a policy file does not move the restored file aside as one the confined command planted), then checked with the policy loader and the view planner. A copy that can no longer start — for example one naming a folder that has since been deleted — is refused, the text that was there is put back, and the file is left unchanged.
+- The project is the current directory, refused when it is the home directory or a system directory, and a `.vajra.json` that is a symbolic link is never followed.
+
+A running session is not changed by an undo; it keeps the rules it started with until it is restarted, which `vajra restart` does from any terminal.
+
+| Exit code | Meaning |
+|-----------|---------|
+| 0 | restored, listed, or the restore was declined at the prompt |
+| 1 | nothing to restore, refused (no terminal, home or system project, a link at `.vajra.json`), or a saved copy that cannot start |
+| 125 | usage error (a bad or zero `--steps`, an unknown option, an extra argument) |
 
 ## `vajra wrappers`
 
