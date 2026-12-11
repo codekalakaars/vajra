@@ -6,12 +6,20 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { runInView } from './support/run-in-view.mjs'
+import { trustPolicyFile } from './support/trust.mjs'
 
 /**
  * The build and test workflows a developer actually runs, through the full stack: bubblewrap's view,
  * Landlock and seccomp. Each case starts from the same policy (src/ and dist/ writable), so the
  * differences are the behaviour of the guard, not the rules.
  */
+
+// Commit mode is a looser key of a project file, applied only for a file the developer trusted (guard/project-trust.ts).
+// These tests launch with `prepareLaunch` in this process, which reads its state directory from the environment, so the
+// consent is recorded in a temporary one that replaces the developer's for this file.
+const stateDir = mkdtempSync(join(tmpdir(), 'vajra-workflow-state-'))
+process.env.XDG_STATE_HOME = stateDir
+process.on('exit', () => rmSync(stateDir, { recursive: true, force: true }))
 
 const dist = join(import.meta.dirname, '..', 'dist')
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
@@ -44,6 +52,7 @@ function commitMode(root) {
   const policy = JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf-8'))
   policy.git = 'commit'
   writeFileSync(join(root, '.vajra.json'), JSON.stringify(policy))
+  trustPolicyFile(root, process.env)
 }
 
 function git(root, ...args) {
@@ -152,6 +161,7 @@ test('a writable dependency or build folder gets the startup warning', t => {
   mkdirSync(join(root, 'packages', 'app', 'node_modules'), { recursive: true })
   mkdirSync(join(root, 'target'), { recursive: true })
   writeFileSync(join(root, '.vajra.json'), JSON.stringify({ version: 1, git: 'commit', paths: { 'packages/app/node_modules/': { write: true }, 'target/': { write: true } } }))
+  trustPolicyFile(root, process.env)
   const scratchHome = mkdtempSync(join(tmpdir(), 'vajra-home-'))
   const previousEnv = { HOME: process.env.HOME, GLOBAL: process.env.GIT_CONFIG_GLOBAL, SYSTEM: process.env.GIT_CONFIG_SYSTEM }
   process.env.HOME = scratchHome
