@@ -791,6 +791,9 @@ function runWhy(target: string, options: WhyOptions): number {
   } catch (error) {
     return usageError(error instanceof Error ? error.message : String(error))
   }
+  // The answer is from the policy a launch would run, which leaves out the keys of this file that are looser than the
+  // floor until the developer trusts the file; say so, because a developer reading it may expect what the file asks for.
+  if (resolution.consent.line !== null) process.stderr.write(resolution.consent.line)
   // The resolution's profiles are the answer's scope either way: a direct launch's chosen
   // agents, or a plain shell's chosen/installed ones.
   const profiles: readonly AgentProfile[] = resolution.chosen

@@ -255,6 +255,11 @@ async function printStatus(json: boolean): Promise<void> {
       }
     }
   }
+  // The project in this directory: a `.vajra.json` whose looser keys are ignored until the developer trusts it. Before the
+  // dashboard line, which stays the last line of the listing.
+  const { untrustedLooseKeys } = await import('./consent.js')
+  const ignored = await untrustedLooseKeys()
+  if (ignored !== null) out(`project: .vajra.json keys ignored until trusted: ${ignored.keys.join(', ')} (review and apply them with: vajra trust)`)
   out(running === null ? 'dashboard: not running (start it with vajra ui)' : `dashboard: http://127.0.0.1:${running.port}/ (vajra ui)`)
 }
 

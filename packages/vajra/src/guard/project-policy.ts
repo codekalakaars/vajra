@@ -237,9 +237,18 @@ function readPolicyFile(file: string): Record<string, unknown> {
   if (statSync(file).size > 1024 * 1024) {
     throw new PolicyFileError(`${POLICY_FILE} is larger than 1 MiB; refusing to read a policy that size`)
   }
+  return parsePolicyText(readFileSync(file, 'utf-8'))
+}
+
+/**
+ * The policy object a file's text holds, checked at the top level like the loader does. The launch reads the file's
+ * bytes once (to hash them for the developer's consent, see `project-trust.ts`) and parses those same bytes, so what is
+ * judged and what is used cannot differ.
+ */
+export function parsePolicyText(text: string): Record<string, unknown> {
   let raw: unknown
   try {
-    raw = JSON.parse(readFileSync(file, 'utf-8'))
+    raw = JSON.parse(text)
   } catch (err) {
     throw new PolicyFileError(`${POLICY_FILE} is not valid JSON: ${err instanceof Error ? err.message : String(err)}`)
   }

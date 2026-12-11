@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { spawnPty, ptyAvailable } from './support/pty.mjs'
+import { trustPolicyFile } from './support/trust.mjs'
 
 /**
  * The plain confined shell and `vajra <agent>` on a real pseudo-terminal:
@@ -102,6 +103,9 @@ function fixture(t, { policy } = {}) {
     GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_CONFIG_SYSTEM: '/dev/null',
   }
+  // The policy names an open network, which applies only for a file the developer trusted; these tests are about the
+  // terminal, so the consent is recorded the way `vajra trust --yes` records it (a prompt would wait for a key here).
+  trustPolicyFile(project, env)
   const fx = { root, project, home, bin, state, env }
   t.after(() => {
     for (const proc of related(root)) { try { process.kill(proc.pid, 'SIGKILL') } catch { /* gone */ } }

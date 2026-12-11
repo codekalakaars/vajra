@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { runInView } from './support/run-in-view.mjs'
+import { trustPolicyFile } from './support/trust.mjs'
 
 const dist = join(import.meta.dirname, '..', 'dist')
 const { bubblewrapArgs, probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
@@ -190,6 +191,9 @@ test('vajra: changing a rule and applying it restarts the shell and resumes the 
   chmodSync(join(root, 'bin', 'claude'), 0o755)
 
   const env = homeEnv(root, { PATH: `${join(root, 'bin')}:${process.env.PATH}` })
+  // A hand-written file that omits `env` is passthrough, which applies only for a file the developer trusted; a prompt on
+  // this terminal would wait for a key, so the consent is recorded the way `vajra trust --yes` records it.
+  trustPolicyFile(root, env)
   const vajra = spawn('script', ['-qec', `node ${join(dist, 'cli', 'index.js')} --verbose --no-browser`, '/dev/null'], { cwd: root, env, stdio: ['pipe', 'pipe', 'pipe'] })
   t.after(() => vajra.kill('SIGKILL'))
   let output = ''
@@ -280,6 +284,9 @@ test('vajra: an agent started in the shell with options is restarted with those 
   chmodSync(join(root, 'bin', 'claude'), 0o755)
 
   const env = homeEnv(root, { PATH: `${join(root, 'bin')}:${process.env.PATH}` })
+  // A hand-written file that omits `env` is passthrough, which applies only for a file the developer trusted; a prompt on
+  // this terminal would wait for a key, so the consent is recorded the way `vajra trust --yes` records it.
+  trustPolicyFile(root, env)
   delete env.DISPLAY
   delete env.WAYLAND_DISPLAY
   delete env.XAUTHORITY

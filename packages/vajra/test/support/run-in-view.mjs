@@ -4,7 +4,7 @@
 // all three. The guard-only helper (`run-guarded.mjs`) is not enough for a workflow test, because the
 // view is what makes a path read-only before Landlock is asked.
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -14,6 +14,26 @@ const { prepareLaunch } = await import(pathToFileURL(join(dist, 'cli', 'session-
 const { auditGitState, formatGitAudit } = await import(pathToFileURL(join(dist, 'session', 'git-audit.js')).href)
 const { loadProjectPolicy } = await import(pathToFileURL(join(dist, 'guard', 'project-policy.js')).href)
 const { startNetworkSession } = await import(pathToFileURL(join(dist, 'network', 'session.js')).href)
+const { trustPolicyFile } = await import('./trust.mjs')
+
+/**
+ * These harnesses run a policy to test what it enforces, not to test consent. The developer's consent to a project's
+ * `.vajra.json` (guard/project-trust.ts) is recorded for the file as it is, in a state directory under the temporary
+ * home, the way `vajra trust --yes` records it; `options.trust: false` leaves it out for a test about consent itself.
+ */
+function enterStateDir(home, projectRoot, options) {
+  const saved = process.env.XDG_STATE_HOME
+  process.env.XDG_STATE_HOME = join(home, '.local', 'state')
+  if (options.trust !== false && projectRoot !== undefined && existsSync(join(projectRoot, '.vajra.json'))) {
+    try { trustPolicyFile(projectRoot, process.env) } catch { /* a link or an oversized file has no hash: it stays untrusted */ }
+  }
+  return saved
+}
+
+function restoreStateDir(saved) {
+  if (saved === undefined) delete process.env.XDG_STATE_HOME
+  else process.env.XDG_STATE_HOME = saved
+}
 
 /** Extra developer variables for one launch, and the launch options they imply. */
 function applyOptionEnv(options) {
@@ -82,6 +102,7 @@ export function runInView(projectRoot, command, bwrapPath = 'bwrap', options = {
   process.env.HOME = home
   process.env.GIT_CONFIG_GLOBAL = options.gitConfigGlobal ?? '/dev/null'
   process.env.GIT_CONFIG_SYSTEM = '/dev/null'
+  const savedState = enterStateDir(home, projectRoot, options)
   try {
     launch = prepareLaunch(projectRoot, bwrapPath, null, launchOptions(options, undefined, projectRoot))
     // Tests must not consult the developer's Git configuration.
@@ -95,6 +116,7 @@ export function runInView(projectRoot, command, bwrapPath = 'bwrap', options = {
     const startup = options.printLaunchMessages ? launch.messages.join('') : ''
     return { status: result.status, stdout: result.stdout ?? '', stderr: `${startup}${result.stderr ?? ''}${endAudit}` }
   } finally {
+    restoreStateDir(savedState)
     restoreOptionEnv(optionPrevious)
     if (previous.HOME === undefined) delete process.env.HOME
     else process.env.HOME = previous.HOME
@@ -130,6 +152,7 @@ export async function runInViewAsync(projectRoot, command, bwrapPath = 'bwrap', 
   process.env.HOME = home
   process.env.GIT_CONFIG_GLOBAL = options.gitConfigGlobal ?? '/dev/null'
   process.env.GIT_CONFIG_SYSTEM = '/dev/null'
+  const savedState = enterStateDir(home, projectRoot, options)
   try {
     const policy = loadProjectPolicy(projectRoot)
     if (policy.network.mode === 'restricted') {
@@ -166,6 +189,7 @@ export async function runInViewAsync(projectRoot, command, bwrapPath = 'bwrap', 
       runtimeDirectory: session === null ? null : dirname(session.socketPath),
     }
   } finally {
+    restoreStateDir(savedState)
     restoreOptionEnv(optionPrevious)
     if (previous.HOME === undefined) delete process.env.HOME
     else process.env.HOME = previous.HOME

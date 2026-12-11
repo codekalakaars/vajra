@@ -79,6 +79,16 @@ If the project has no `.vajra.json` yet, nothing is written: the balanced
 policy that `vajra init` would save applies in memory for this run
 (`--preset review` gives a read-only project instead).
 
+If the project came with a `.vajra.json` (you cloned it), Vajra applies the
+parts that are as strict as its defaults and says nothing. A part that is
+looser — an open network, the whole environment passed through, commit mode, a
+raised limit — is not applied until you agree to that exact file: on a terminal
+`vajra` lists those keys in one line each and asks
+`Apply these for this project? [y/N]`; without a terminal it drops them with one
+line that names `vajra trust`. `vajra trust` shows the same keys and records
+your yes (`vajra trust --revoke` takes it back), and any change to the file asks
+again. A project with no file, or one written by `vajra init`, never asks.
+
 ## Reading the startup lines
 
 A run prints one status line on stderr, something like:
@@ -234,6 +244,7 @@ policy above applies in memory and nothing is written.
 
 An agent cannot write its own policy: a `.vajra.json` that appears during a
 session that started without one is moved aside, with a message.
+The file `vajra init` writes is recorded as trusted for this project, so it starts without a question.
 
 ## See what happened
 

@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { trustPolicyFile } from './support/trust.mjs'
 
 /**
  * What a project file, a file name or an odd agent name cannot add to the default network. The default is exact hosts from the
@@ -26,11 +27,13 @@ function fixture(t, files = { 'package.json': '{}\n' }) {
   const config = join(root, 'config')
   for (const dir of [project, home, config]) mkdirSync(dir, { recursive: true })
   for (const [name, content] of Object.entries(files)) writeFileSync(join(project, name), content)
-  const saved = { HOME: process.env.HOME, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME }
-  Object.assign(process.env, { HOME: home, XDG_CONFIG_HOME: config })
+  const saved = { HOME: process.env.HOME, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, XDG_STATE_HOME: process.env.XDG_STATE_HOME }
+  Object.assign(process.env, { HOME: home, XDG_CONFIG_HOME: config, XDG_STATE_HOME: join(root, 'state') })
   t.after(() => { for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value } })
   const resolve = options => loadLaunchPolicy(project, options).policy.network
-  return { root, project, home, config, resolve }
+  // The developer's consent to the project's file as it is now (guard/project-trust.ts), in the state directory the resolution reads.
+  const trust = () => trustPolicyFile(project, { ...process.env })
+  return { root, project, home, config, resolve, trust }
 }
 
 const everyPresetHost = new Set(Object.values(NETWORK_PRESETS).flat())
@@ -103,6 +106,8 @@ test('--preset review and a file with no network key keep the default; an empty 
   assert.deepEqual(fx.resolve({ command: ['claude'], agent: 'claude', preset: 'review' }).effective, expected)
   // `"network": {}` is a key the project wrote: it takes a position (open, the format's own default for the key).
   writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, network: {} }))
+  assert.equal(fx.resolve({ command: ['claude'], agent: 'claude' }).mode, 'restricted', 'an open network the developer has not trusted is not applied')
+  fx.trust()
   assert.equal(fx.resolve({ command: ['claude'], agent: 'claude' }).mode, 'open')
   const run = spawnSync('node', [cli, 'run', '--no-browser', '--headless', '--agent', 'none', '--', 'true'], { cwd: fx.project, env: { ...process.env, DISPLAY: '', WAYLAND_DISPLAY: '', XDG_STATE_HOME: join(fx.root, 'state'), XDG_RUNTIME_DIR: '' }, encoding: 'utf-8', timeout: 60_000 })
   assert.match(run.stderr, /network: open/, 'the line a developer reads says it')

@@ -5,6 +5,7 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { trustPolicyFile } from './support/trust.mjs'
 
 /**
  * A line printed onto a terminal that an agent is drawing on lands in the middle of its screen. While a known agent
@@ -46,6 +47,9 @@ function fixture(t) {
   chmodSync(join(bin, 'claude'), 0o755)
   const env = { ...process.env, HOME: home, XDG_STATE_HOME: join(root, 'state'), XDG_CONFIG_HOME: '', XDG_CACHE_HOME: '', XDG_DATA_HOME: '', XDG_RUNTIME_DIR: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', PATH: `${bin}:${process.env.PATH}`, DISPLAY: '', WAYLAND_DISPLAY: '', XAUTHORITY: '', TERM: 'xterm' }
   delete env.VAJRA_HEADLESS
+  // The policy names a host beyond the default list, which applies only for a file the developer trusted; this test is about
+  // the live session, so the consent is recorded the way `vajra trust --yes` records it.
+  trustPolicyFile(project, env)
   mkdirSync(join(home, '.claude'), { recursive: true })
   // `script` gives the command a real terminal; -e passes its exit code, -q is quiet, -c is the command.
   const onTty = command => spawnSync('script', ['-qefc', command, '/dev/null'], { cwd: project, env, encoding: 'utf-8', timeout: 90_000 })

@@ -43,7 +43,7 @@ export const OTHER_PROGRAM_FLAGS = new Set([
 // hidden manpage command, `help`, and the agent shortcuts.
 export const KNOWN_COMMANDS = new Set([
   'doctor', 'why', 'init', 'config', 'wrappers', 'activity', 'bugreport', 'status', 'stop',
-  'restart', 'undo', 'ui', 'completion', 'manpage', 'run', 'opencode-broker',
+  'restart', 'undo', 'trust', 'ui', 'completion', 'manpage', 'run', 'opencode-broker',
   'help', 'claude', 'opencode', 'codex',
 ])
 

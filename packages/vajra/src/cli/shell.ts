@@ -39,6 +39,7 @@ import { probeBubblewrap, requireNetworkNamespace } from '../view/launch.js'
 import { POLICY_FILE } from '../guard/project-policy.js'
 import { beginNoPolicySession, enclosingPolicyWarnings, liveMarkerExists, rejectPlantedPolicy, type NoPolicySession } from '../guard/policy-trust.js'
 import { loadLaunchPolicy, prepareLaunch, type LaunchPolicyResolution, type SessionLaunch } from './session-launch.js'
+import { askProjectConsent, canAsk } from './consent.js'
 import { timingMark, timingMeasure, timingMeasureAsync } from '../timing.js'
 import { classifyChange, type ChangeReport } from '../session/change.js'
 import { startOverloadGuard } from '../session/overload-guard.js'
@@ -780,6 +781,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
   }
 
   let lastCode: number | null = null
+  let declinedConsent: string | null = null
   try {
     let next: SessionRequest = request
     for (;;) {
@@ -797,6 +799,24 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
         if (moved !== null) process.stderr.write(moved)
       }
       if (noPolicy === null && !existsSync(join(projectRoot, POLICY_FILE))) noPolicy = beginNoPolicySession(projectRoot)
+      // The keys of this project's file that are looser than the built-in protections (or than the developer's own
+      // configuration) apply only if the developer trusted this exact file (guard/project-trust.ts). On a terminal, ask
+      // once, here, before anything starts; a restart asks again only if the file changed since a no. Everywhere else the
+      // launch below simply drops them and says how to trust the file. The answer is recorded for the file's exact bytes,
+      // so the launch (which reads the file again) applies it only if the file is still the one that was shown.
+      if (canAsk(headless)) {
+        try {
+          const asked = loadLaunchPolicy(projectRoot, {
+            ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
+            ...(options.preset !== undefined ? { preset: options.preset } : {}),
+            ...(next.kind === 'command' ? { command: next.command, ...(next.agent !== undefined ? { agent: next.agent } : {}) } : {}),
+            ...(next.kind === 'shell' && next.agent !== undefined ? { agent: next.agent } : {}),
+          }).consent
+          if (asked.dropped && asked.fileHash !== null && asked.fileHash !== declinedConsent) {
+            if (!(await askProjectConsent(asked, process.env.HOME))) declinedConsent = asked.fileHash
+          }
+        } catch { /* a policy that cannot be loaded is reported by the start below, in its own words */ }
+      }
       current = await startSession(projectRoot, bubblewrap.path, next, network, { ...options, headless, workingDir: resolved.workingDir, ...(learnCollector !== null ? { learnCollector } : {}) })
       learnSessionStarted = true
       // The record keeps the rules this start is running, so status and the dashboard can say when the file has moved on.

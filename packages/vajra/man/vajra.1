@@ -15,7 +15,7 @@ Inside the project, rights come only from .vajra.json; with no policy file a bui
 .TP
 .B vajra [options]
 Confine a shell so an AI coding agent running inside it cannot go haywire
-Subcommands: doctor, why, config, init, wrappers, activity, bugreport, status, stop, restart, undo, ui, opencode\-broker, completion, manpage, run, claude, opencode, codex.
+Subcommands: doctor, why, config, init, wrappers, activity, bugreport, status, stop, restart, undo, trust, ui, opencode\-broker, completion, manpage, run, claude, opencode, codex.
 .PP
 Options:
 .TP
@@ -518,6 +518,30 @@ Restore the copy <n> steps back (default: 1)
 .TP
 .B \-\-yes
 Restore without asking (required when there is no terminal)
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra trust
+.TP
+.B vajra trust [options]
+Review and trust this project's .vajra.json when it asks for more than the built\-in protections allow, or revoke or list that trust
+.PP
+Options:
+.TP
+.B \-\-revoke
+Remove the trust recorded for this project
+.TP
+.B \-\-list
+List the projects whose .vajra.json is trusted
+.TP
+.B \-\-yes
+Trust without asking (required when there is no terminal); the keys are still printed
+.TP
+.B \-\-agent <list>
+Judge the keys for this agent's launch instead of a plain shell: claude, opencode, codex, all or none
+.TP
+.B \-\-project <dir>
+The project (default: the current directory)
 .TP
 .B \-h, \-\-help
 Print help for this command and exit.

@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { trustPolicyFile } from './support/trust.mjs'
 
 /**
  * The control page's first edit writes `.vajra.json` from the session that is running. A one-run `--network open` is not a
@@ -23,8 +24,8 @@ function fixture(t) {
   const config = join(root, 'config')
   for (const dir of [project, home, config]) mkdirSync(dir, { recursive: true })
   writeFileSync(join(project, 'package.json'), '{}\n')
-  const saved = { HOME: process.env.HOME, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME }
-  Object.assign(process.env, { HOME: home, XDG_CONFIG_HOME: config })
+  const saved = { HOME: process.env.HOME, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, XDG_STATE_HOME: process.env.XDG_STATE_HOME }
+  Object.assign(process.env, { HOME: home, XDG_CONFIG_HOME: config, XDG_STATE_HOME: join(root, 'state') })
   t.after(() => { for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value }; setPanelBaseNetwork(null) })
   const firstEdit = options => {
     const resolution = loadLaunchPolicy(project, options)
@@ -32,7 +33,9 @@ function fixture(t) {
     saveGitMode(project, 'read-only')
     return JSON.parse(readFileSync(join(project, '.vajra.json'), 'utf-8')).network
   }
-  return { project, config, firstEdit }
+  // The developer's consent to the project's file as it is now (guard/project-trust.ts), in the state directory the resolution reads.
+  const trust = () => trustPolicyFile(project, { ...process.env })
+  return { project, config, firstEdit, trust }
 }
 
 test('a first edit on the control page after --network open writes the standing default, not the open network of this run', t => {
@@ -50,6 +53,7 @@ test('with no --network the first edit writes exactly the running network', t =>
 test('--network restricted does not make the page write the default over a project that chose open in its own file', t => {
   const fx = fixture(t)
   writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, network: { mode: 'open' } }))
+  fx.trust()
   const resolution = loadLaunchPolicy(fx.project, { command: ['claude'], agent: 'claude', networkMode: 'restricted' })
   assert.equal(resolution.policy.network.mode, 'restricted', 'this run is closed')
   assert.equal(resolution.standingNetwork.mode, 'open', 'the file still says what it said')
@@ -75,7 +79,8 @@ test('--network open replaces the user\'s restricted setting for this run, with 
   assert.deepEqual(run().floorLines, [])
   writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1 }))
   assert.equal(run().policy.network.mode, 'open', 'a project file with no network key')
-  writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, network: { mode: 'open' } }))
+  // Filtered env, so the file asks for nothing else that is looser than the floor and the only line that could appear is about the network.
+  writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, env: { mode: 'filtered' }, network: { mode: 'open' } }))
   assert.equal(run().policy.network.mode, 'open', 'a project file that says open')
   assert.deepEqual(run().floorLines, [], 'and no line claims the project\'s network was ignored, since the flag decided')
   // Without the flag the user's setting still floors the project.

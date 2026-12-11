@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
+import { trustPolicyFile } from './support/trust.mjs'
 
 /**
  * Many sessions at once: the headline use is running several confined
@@ -95,7 +96,7 @@ function fixture(t) {
     mkdirSync(join(dir, 'src'), { recursive: true })
     mkdirSync(join(dir, 'docs'), { recursive: true })
     writeFileSync(join(dir, 'package.json'), '{}\n')
-    if (policy !== undefined) writeFileSync(join(dir, '.vajra.json'), JSON.stringify(policy))
+    if (policy !== undefined) { writeFileSync(join(dir, '.vajra.json'), JSON.stringify(policy)); trustPolicyFile(dir, env) }
     return dir
   }
   const vajraSync = (args, cwd) => spawnSync(process.execPath, [cli, ...args], { cwd, env, encoding: 'utf-8', timeout: 120_000 })
