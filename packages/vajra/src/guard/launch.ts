@@ -73,7 +73,7 @@ export interface GuardOptions {
    * listener to the outer supervisor; a failure here is one stderr line and an
    * untraced run, never a weaker sandbox.
    */
-  trace?: { socketFd: number; traceReads?: boolean }
+  trace?: { socketFd: number; traceReads?: boolean; execOnly?: boolean }
 }
 
 function probe(path: string): PathProbe | null {
@@ -265,7 +265,7 @@ export async function runGuarded(options: GuardOptions): Promise<number> {
     applySeccomp()
     if (options.trace !== undefined) {
       try {
-        installTraceFilter(options.trace.socketFd, options.trace.traceReads ?? false)
+        installTraceFilter(options.trace.socketFd, options.trace.traceReads ?? false, options.trace.execOnly ?? false)
       } catch (error) {
         // Observation only: a trace that cannot start costs one line, and the
         // deny filter above is untouched either way (ERRNO outranks USER_NOTIF).
@@ -281,10 +281,12 @@ export async function runGuarded(options: GuardOptions): Promise<number> {
     options.onSandboxApplied?.()
 
     return await new Promise<number>(done => {
+      // The test-only trace-failure simulation is for this guard process, not evidence for the command.
+      const { VAJRA_TEST_TRACE_FAIL: _traceFailSimulated, ...spawnEnv } = env
       const child = spawn(executable, command.slice(1), {
         cwd: options.cwd ?? project.real,
         stdio: 'inherit',
-        env: { ...env, TMPDIR: tmpDir, TMP: tmpDir, TEMP: tmpDir, VAJRA_GUARD: project.real },
+        env: { ...spawnEnv, TMPDIR: tmpDir, TMP: tmpDir, TEMP: tmpDir, VAJRA_GUARD: project.real },
       })
       // The terminal sends Ctrl-C to the whole foreground group, so the command gets
       // it itself; the guard must outlive it to report how it ended and clean up.

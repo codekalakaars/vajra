@@ -173,9 +173,10 @@ export declare function closeFd(fd: number): void
  * caller is told either way, and a failure datagram goes to the supervisor
  * so it can record why there is no trace.
  */
-export declare function installTraceFilter(socketFd: number, traceReads: boolean): void
+export declare function installTraceFilter(socketFd: number, traceReads: boolean, execOnly: boolean): void
 export interface TraceOptions {
   traceReads?: boolean
+  execOnly?: boolean
 }
 /**
  * Start the supervisor on the outer end of the trace socketpair. It runs on

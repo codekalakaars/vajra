@@ -51,6 +51,8 @@ export interface StartTracingOptions {
   /** The outer end of the trace socketpair, from `prepareLaunch`. */
   socketFd: number
   traceReads?: boolean
+  /** Exec-only: record commands and no file operations (the cheap default). */
+  execOnly?: boolean
   zones: TraceZones
   /** Meta for the log `getOrStartActivityLog` may create; ignored when one is already running. */
   init: SessionInit
@@ -63,7 +65,7 @@ export function startTracing(options: StartTracingOptions): TraceHandle | null {
   const log = currentActivityLog() ?? getOrStartActivityLog(options.init)
   let handle: TraceSupervisor
   try {
-    handle = startTraceSupervisor(options.socketFd, { traceReads: options.traceReads ?? false }, json => {
+    handle = startTraceSupervisor(options.socketFd, { traceReads: options.traceReads ?? false, execOnly: options.execOnly ?? false }, json => {
       // The supervisor's callback is fatal-strategy: an exception escaping
       // into it can take the process down, and recording must never do that.
       try {
@@ -73,6 +75,8 @@ export function startTracing(options: StartTracingOptions): TraceHandle | null {
   } catch (error) {
     // Close our end so a guard waiting on the handshake fails fast and runs untraced.
     closeFd(options.socketFd)
+    // The record was started claiming this source; take the claim back, since nothing will be recorded.
+    log?.setSources({ exec: false, files: false })
     process.stderr.write(`vajra: tracing could not start (${error instanceof Error ? error.message : String(error)}); continuing without tracing\n`)
     return null
   }
@@ -103,7 +107,13 @@ function record(json: string, options: StartTracingOptions, log: ReturnType<type
   }
   if (log === null) return
   if (raw.kind === 'note') {
-    if (typeof raw.text === 'string') log.note(raw.text)
+    if (typeof raw.text === 'string') {
+      // The guard could not install the filter (an old kernel, a refused
+      // handshake): the session runs untraced (the guard already said so on
+      // stderr), and the record must not claim a source that never recorded.
+      if (raw.text.startsWith('tracing could not start')) log.setSources({ exec: false, files: false })
+      log.note(raw.text)
+    }
     return
   }
   if (raw.kind === 'exec') {

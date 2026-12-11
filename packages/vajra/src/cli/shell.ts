@@ -78,10 +78,29 @@ export interface SessionRunOptions {
   learnNetwork?: boolean
   /** `--max-processes` and `--max-disk`: stop the session when it crosses a limit. Off unless given. */
   limits?: Limits
-  /** `--trace`: record the commands the session runs and the files it writes, via seccomp user notification. */
+  /** `--trace` (true) / `--no-trace` (false): record commands and files, or record nothing. Unset is the default in `traceModeFor`. */
   trace?: boolean
+  /** `--trace-exec`: record only commands. Also the interactive default when nothing about tracing was named. */
+  traceExecOnly?: boolean
   /** `--trace-reads`: record read opens too. Implies `--trace`; off by default because reads are the expensive half. */
   traceReads?: boolean
+}
+
+/** How much of a session is traced: nothing, commands only, commands and file writes, or those plus reads. */
+export type TraceMode = 'off' | 'exec' | 'full' | 'reads'
+
+/**
+ * The tracing a session gets. Interactive sessions record commands by default (exec-only is the cheap
+ * half; see bench-trace.mjs), headless ones stay off unless tracing was asked for, so the T3 wrappers
+ * are unchanged. `--trace-reads` implies the full trace, `--trace` is exec plus file operations, and
+ * `--no-trace` (`trace: false`) turns the default off.
+ */
+export function traceModeFor(options: SessionRunOptions, headless: boolean): TraceMode {
+  if (options.traceReads === true) return 'reads'
+  if (options.trace === true) return 'full'
+  if (options.traceExecOnly === true) return 'exec'
+  if (options.trace === false) return 'off'
+  return headless ? 'off' : 'exec'
 }
 
 /** How long a session gets to stop after its parent is gone, before it is killed: the same 5 s a host gives an agent. */
@@ -188,6 +207,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
       } else {
         await network.close()
       }
+      const traceMode = traceModeFor(options, options.headless)
       const launch = timingMeasure('prepare-launch', () => prepareLaunch(projectRoot, bwrap, request.kind === 'shell' ? request.resume : null, {
         // The resolution above, computed for this same session start: prepareLaunch
         // reuses it instead of resolving the policy (and detecting the project) again.
@@ -206,7 +226,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
         ...(loopbackPorts.length > 0 ? { loopbackPorts } : {}),
         ...(options.publishPorts !== undefined && options.publishPorts.length > 0 ? { publishPorts: options.publishPorts } : {}),
-        ...(options.trace === true || options.traceReads === true ? { trace: true, ...(options.traceReads === true ? { traceReads: true } : {}) } : {}),
+        ...(traceMode === 'off' ? {} : { trace: true, ...(traceMode === 'reads' ? { traceReads: true } : {}), ...(traceMode === 'exec' ? { traceExecOnly: true } : {}) }),
         workingDir: options.workingDir,
       }))
       for (const line of launch.messages) process.stderr.write(displayLine(line))
@@ -236,13 +256,14 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         traceHandle = startTracing({
           socketFd: launch.traceSocket.outerFd,
           traceReads: options.traceReads === true,
+          execOnly: traceMode === 'exec',
           zones: launch.traceZones,
           init: {
             project: projectRoot,
             agent: request.kind === 'command' ? agentOf(request.command) : null,
             policy: applied,
             network: options.learnNetwork ? 'learning' : policy.network.mode,
-            sources: { net: options.learnNetwork === true || policy.network.mode !== 'open', exec: true, files: true, changes: true },
+            sources: { net: options.learnNetwork === true || policy.network.mode !== 'open', exec: true, files: traceMode !== 'exec', changes: true },
           },
           // A dead supervisor leaves pending calls failing with ENOSYS; end the session cleanly instead.
           onFatal: () => { try { child.kill('SIGTERM') } catch { /* already gone */ } },
@@ -634,7 +655,7 @@ function startRecording(projectRoot: string, request: SessionRequest, options: S
   let allowlistSize: number | null = null
   let named: string | null = null
   // Commands and file operations are real records only when the tracer is on; otherwise the lists are empty because nothing looked.
-  const traced = options.trace === true || options.traceReads === true
+  const traceMode = traceModeFor(options, isHeadless(options.headless))
   try {
     const agent = request.kind === 'command' ? request.agent : undefined
     // The session's own resolution, when the caller has it: recording names the policy and
@@ -658,7 +679,7 @@ function startRecording(projectRoot: string, request: SessionRequest, options: S
     agent: named,
     policy: policyLine,
     network,
-    sources: { net: network !== 'open', exec: traced, files: traced, changes: true },
+    sources: { net: network !== 'open', exec: traceMode !== 'off', files: traceMode === 'full' || traceMode === 'reads', changes: true },
     command: request.kind === 'command' ? redactArgv(request.command) : null,
     headless: isHeadless(options.headless),
     allowlistSize,

@@ -178,6 +178,8 @@ export interface SessionLaunchOptions {
   trace?: boolean
   /** `--trace` with reads recorded too; off by default because reads are the expensive half. */
   traceReads?: boolean
+  /** Exec-only tracing (`--trace-exec`, and the interactive default): record commands, no file operations. */
+  traceExecOnly?: boolean
 }
 
 /** Everything `prepareLaunch` and the shell's network-session decision need about the policy actually running. */
@@ -633,11 +635,11 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     chmodSync(dir, 0o700)
     inbound = { dir, ports: [...new Set(options.publishPorts)] }
   }
-  // The session name as data for the inner guard's prompt (argv 19): the
+  // The session name as data for the inner guard's prompt (argv 19; the exec-only trace flag is argv 20): the
   // explicit `--name`, else the same derived default the record stores. It is
   // an argv word, never shell code, and the inner guard escapes it for PS1.
   const effectiveSessionName = cleanSessionName(options.sessionName) ?? defaultSessionName(direct ? (chosen.length === 1 ? chosen[0]?.name ?? null : null) : null, projectRoot)
-  const inner = [nodeBinary, join(dirname(fileURLToPath(import.meta.url)), 'shell-inner.js'), projectRoot, JSON.stringify(view.hidden), JSON.stringify(resume ?? []), cacheDir, tmpDir, JSON.stringify(grantPolicy), restricted ? SANDBOX_EGRESS_SOCKET : '', JSON.stringify(learning ? ['*:443'] : restricted ? [...(options.network?.allow ?? [])] : []), JSON.stringify(direct ? options.command : []), resolution.innerOverride === undefined ? '' : JSON.stringify(resolution.innerOverride), workingDir, options.headless ? '1' : '', quiet ? '1' : '', traceSocket === undefined ? '' : '3', options.traceReads === true ? '1' : '', JSON.stringify(restricted ? [...loopbackPorts] : []), JSON.stringify(inbound === undefined ? [] : inbound.ports), JSON.stringify(effectiveSessionName)]
+  const inner = [nodeBinary, join(dirname(fileURLToPath(import.meta.url)), 'shell-inner.js'), projectRoot, JSON.stringify(view.hidden), JSON.stringify(resume ?? []), cacheDir, tmpDir, JSON.stringify(grantPolicy), restricted ? SANDBOX_EGRESS_SOCKET : '', JSON.stringify(learning ? ['*:443'] : restricted ? [...(options.network?.allow ?? [])] : []), JSON.stringify(direct ? options.command : []), resolution.innerOverride === undefined ? '' : JSON.stringify(resolution.innerOverride), workingDir, options.headless ? '1' : '', quiet ? '1' : '', traceSocket === undefined ? '' : '3', options.traceReads === true ? '1' : '', JSON.stringify(restricted ? [...loopbackPorts] : []), JSON.stringify(inbound === undefined ? [] : inbound.ports), JSON.stringify(effectiveSessionName), options.traceExecOnly === true ? '1' : '']
   // The granted profiles decide both: their directories are writable in the view, and the
   // other agents' state is not even in it. More than one granted agent can read each other's
   // state, so that — not merely being a shell — earns the cross-agent warning.

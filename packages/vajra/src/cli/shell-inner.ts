@@ -87,6 +87,8 @@ const sessionName = ((): string => {
   } catch { /* fall through to the derived default */ }
   return defaultSessionName(null, projectDir ?? '')
 })()
+// Exec-only tracing (argv 20, appended after the session name so older launches keep their positions).
+const traceExecOnly = process.argv[20] === '1'
 if (!projectDir) {
   process.stderr.write('vajra: the view was started without a project\n')
   process.exit(2)
@@ -273,7 +275,7 @@ process.exitCode = await (async (): Promise<number> => {
       env: { ...env, ...networkEnv, ...cacheEnvForLaunch, ...jvmEnv, ...(direct ? {} : { PS1: sessionPrompt(sessionName) }) },
       write: line => process.stderr.write(`${line}\n`),
       ...(relay === null ? {} : { onSandboxApplied: networkBanner }),
-      ...(traceSocketFd === '' ? {} : { trace: { socketFd: Number(traceSocketFd), traceReads } }),
+      ...(traceSocketFd === '' ? {} : { trace: { socketFd: Number(traceSocketFd), traceReads, ...(traceExecOnly ? { execOnly: true } : {}) } }),
     })
   } finally {
     // The relay belongs to this process; closing it here releases the loopback port as
