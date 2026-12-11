@@ -319,9 +319,12 @@ export function cleanupCgroupTree(path: string, fs: CgroupFs = nodeCgroupFs, opt
 
 /** Whether a path is a session cgroup Vajra made: under the cgroup2 mount with a `vajra-<pid>-<hex>` name. */
 export function isSessionCgroupPath(path: string): boolean {
-  return isAbsolute(path)
-    && SESSION_CGROUP_NAME.test(basename(path))
-    && isUnderMount(dirname(path), CGROUP_MOUNT)
+  if (!isAbsolute(path)) return false
+  // Judge the resolved path, not its spelling: `/sys/fs/cgroup/../../etc/vajra-…` starts with
+  // the mount's prefix but names a directory outside it, and the dead-man helper acts on this.
+  const resolved = resolve(path)
+  return SESSION_CGROUP_NAME.test(basename(resolved))
+    && isUnderMount(dirname(resolved), CGROUP_MOUNT)
 }
 
 // ---------------------------------------------------------------------------
