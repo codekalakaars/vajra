@@ -6,6 +6,8 @@ import { basename, dirname, join, parse as parsePath, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomFillSync } from 'node:crypto'
 import { AGENTS } from '../guard/agents.js'
+import { briefSafe } from './display.js'
+import { usageError } from './session-program.js'
 
 /**
  * `vajra wrappers`: small scripts T3 Code can use as a provider's binary path,
@@ -474,7 +476,31 @@ function printLines(lines: readonly string[]): void {
 }
 
 function errLine(message: string): void {
-  process.stderr.write(`vajra: wrappers: ${message}\n`)
+  process.stderr.write(`vajra: wrappers: ${briefSafe(message, 1000)}\n`)
+}
+
+/** The `--dir` to act on, or null after refusing it. An empty value is a usage error (125):
+ * `resolve(cwd, '')` would silently make the current directory the wrapper directory. */
+function dirOption(raw: string | undefined): string | null {
+  if (raw === '') {
+    process.stderr.write('vajra: wrappers: --dir needs a directory path, not an empty string\n')
+    process.exitCode = 125
+    return null
+  }
+  return resolveWrappersDir(raw)
+}
+
+/** True (after refusing at 1) when an existing `--dir` is not a directory, so install/check/
+ * remove name that instead of a raw ENOTDIR from a mkdir underneath it. */
+function refuseFileDir(dir: string): boolean {
+  try {
+    if (!statSync(dir).isDirectory()) {
+      errLine(`--dir ${dir}: not a directory; choose a directory, or omit --dir for the default directory`)
+      process.exitCode = 1
+      return true
+    }
+  } catch { /* absent: the callers already handle a missing directory */ }
+  return false
 }
 
 interface InstallOptions { dir?: string; agent?: string[]; force?: boolean }
@@ -483,11 +509,15 @@ interface DirOptions { dir?: string }
 interface PlannedWrapper { def: WrapperAgentDef; target: string; realBinary: string }
 
 function runInstall(options: InstallOptions): void {
-  const dir = resolveWrappersDir(options.dir)
+  const dir = dirOption(options.dir)
+  if (dir === null || refuseFileDir(dir)) return
   // With no --agent, every supported agent that is installed gets a wrapper; naming one asks for exactly it.
   const explicit = options.agent !== undefined && options.agent.length > 0
   const requested = [...new Set(explicit ? options.agent : WRAPPER_AGENTS.filter(candidate => candidate.id !== 'antigravity' || antigravityAvailable()).map(candidate => candidate.id))]
   const problems: string[] = []
+  // A name that is no agent at all is a usage error (125); a known agent a wrapper cannot
+  // serve (codex, opencode, an unavailable profile) stays the documented refusal (1).
+  let sawUnknownAgent = false
   const defs: WrapperAgentDef[] = []
   for (const name of requested) {
     const refused = REFUSED_WRAPPER_AGENTS[name]
@@ -497,7 +527,8 @@ function runInstall(options: InstallOptions): void {
     }
     const def = WRAPPER_AGENTS.find(candidate => candidate.id === name)
     if (def === undefined) {
-      problems.push(`unknown agent '${name}' (expected ${WRAPPER_AGENTS.map(candidate => candidate.id).join(' or ')})`)
+      sawUnknownAgent = true
+      problems.push(`unknown agent '${name}' (expected ${WRAPPER_AGENTS.map(candidate => candidate.id).join(' or ')}, or agy for antigravity)`)
       continue
     }
     if (def.id === 'antigravity' && !antigravityAvailable()) {
@@ -508,7 +539,7 @@ function runInstall(options: InstallOptions): void {
   }
   if (problems.length > 0) {
     for (const problem of problems) errLine(problem)
-    process.exitCode = 1
+    process.exitCode = sawUnknownAgent ? 125 : 1
     return
   }
 
@@ -560,7 +591,7 @@ function runInstall(options: InstallOptions): void {
       writeWrapperAtomic(item.target, wrapperScriptContent(launcherTokens, item.def, item.realBinary))
     }
   } catch (error) {
-    errLine(error instanceof Error ? error.message : String(error))
+    errLine(`could not write wrappers under ${dir}: ${error instanceof Error ? error.message : String(error)}`)
     process.exitCode = 1
     return
   }
@@ -600,7 +631,8 @@ function reportStderr(stderr: string): void {
 }
 
 function runCheck(options: DirOptions): void {
-  const dir = resolveWrappersDir(options.dir)
+  const dir = dirOption(options.dir)
+  if (dir === null || refuseFileDir(dir)) return
   const wrappers = discoverForCheck(dir)
   if (wrappers.length === 0) {
     errLine(`no wrappers found in ${dir}. Run 'vajra wrappers install' first.`)
@@ -715,7 +747,8 @@ function runCheck(options: DirOptions): void {
 }
 
 function runRemove(options: DirOptions): void {
-  const dir = resolveWrappersDir(options.dir)
+  const dir = dirOption(options.dir)
+  if (dir === null || refuseFileDir(dir)) return
   if (!pathExists(dir)) {
     console.log(`vajra wrappers: nothing to remove in ${dir} (no such directory)`)
     return
@@ -754,16 +787,22 @@ function runRemove(options: DirOptions): void {
 }
 
 function runPrint(options: DirOptions): void {
-  printLines(wrapperPrintLines(resolveWrappersDir(options.dir)))
+  const dir = dirOption(options.dir)
+  if (dir === null) return
+  printLines(wrapperPrintLines(dir))
 }
 
 /** Make one command reject what it does not understand the way cli/index.ts does. */
 function strict(command: Command): Command {
-  return command.exitOverride().configureOutput({ writeErr: () => {} })
+  return command.exitOverride().configureOutput({ writeErr: () => {} }).allowExcessArguments(false)
 }
 
 function collectAgent(value: string, previous: string[]): string[] {
-  return [...previous, ...value.split(',').map(part => part.trim()).filter(part => part !== '')]
+  // `agy` is the antigravity binary's name, accepted as its alias everywhere else
+  // `--agent` is read (and in the completions), so it is one here too. An empty part is
+  // kept, not filtered: `--agent ''` used to collect to no agent at all and install every
+  // wrapper, silently ignoring the empty value.
+  return [...previous, ...value.split(',').map(part => { const trimmed = part.trim(); return trimmed === 'agy' ? 'antigravity' : trimmed })]
 }
 
 const WRAPPERS_USAGE = 'Usage: vajra wrappers <install|check|remove|print> [options]'
@@ -777,6 +816,10 @@ export function wrappersCommand(): Command {
   const command = strict(new Command('wrappers'))
     .description('Generate, check and remove wrapper scripts that confine the agents T3 Code starts (Claude and Antigravity; OpenCode goes through opencode-broker)')
     .addHelpText('after', `\n${WRAPPERS_USAGE}\n\nCodex and OpenCode get no wrapper: T3 Code runs one shared server per provider instance in its own working directory and hands threads their directories later, so a wrapper cannot confine them per thread.\n`)
+    .action((_options: unknown, self: Command) => {
+      if (self.args.length > 0) usageError(`unknown command '${self.args[0]}'`, WRAPPERS_USAGE)
+      else usageError('a subcommand is required: install, check, remove or print', WRAPPERS_USAGE)
+    })
   command.addCommand(strict(new Command('install')
     .description('Write wrapper scripts under --dir for T3 Code\'s Claude (and Antigravity, when this build has its profile) provider')
     .option('--dir <path>', 'Directory to write wrappers under (default: $XDG_DATA_HOME/vajra/wrappers, else ~/.local/share/vajra/wrappers)')

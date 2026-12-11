@@ -1,6 +1,6 @@
 import { Command, InvalidArgumentError, Option } from 'commander'
 import { closeSync, fstatSync, lstatSync, openSync, readSync } from 'node:fs'
-import { displaySafe } from './display.js'
+import { briefSafe, displaySafe } from './display.js'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { activityRoot, findSession, listSessions, pruneActivity, readEvents, type StoredSession } from '../activity/log.js'
@@ -211,8 +211,14 @@ async function tail(selector: string): Promise<void> {
 }
 
 function fail(message: string): void {
-  process.stderr.write(`vajra: activity: ${displaySafe(message)}\n`)
+  process.stderr.write(`vajra: activity: ${briefSafe(message)}\n`)
   process.exitCode = 1
+}
+
+/** An empty selector names no session at all: a usage error (125 via the top-level handler),
+ * not the looked-but-not-found 1 an unknown session gets. */
+function requireSelector(selector: string): void {
+  if (selector.trim() === '') throw new InvalidArgumentError('a session id, a session name or "last" is required')
 }
 
 interface PruneOptions {
@@ -253,11 +259,16 @@ function printPrune(options: PruneOptions): void {
 }
 
 export function activityCommand(): Command {
-  const strict = (command: Command): Command => command.exitOverride().configureOutput({ writeErr: () => {} })
+  const strict = (command: Command): Command => command.exitOverride().configureOutput({ writeErr: () => {} }).allowExcessArguments(false)
   const command = strict(new Command('activity'))
     .description('Show what each agent session did: the files it changed, the commands it ran, the hosts it reached, and settings to consider')
     .addHelpText('after', `\n${USAGE}\n\nRecords are kept under $XDG_STATE_HOME/vajra/activity (else ~/.local/state/vajra/activity), private to you and unreachable from the confined shell.\n`)
-    .action(() => { printList() })
+    .action((_options: unknown, self: Command) => {
+      // Bare `activity` lists (its documented default), but a word that is no subcommand
+      // is an unknown command, not a request for the list.
+      if (self.args.length > 0) throw new InvalidArgumentError(`unknown command '${self.args[0]}'`)
+      printList()
+    })
   command.addCommand(strict(new Command('list')
     .description('List recorded sessions, newest first')
     .action(() => { printList() })))
@@ -266,6 +277,7 @@ export function activityCommand(): Command {
     .argument('[session]', 'a session id or its name (either may be a unique prefix), or "last"', 'last')
     .option('--json', 'Print the summary as JSON')
     .action((selector: string, options: { json?: boolean }) => {
+      requireSelector(selector)
       try {
         const loaded = load(selector)
         if (options.json) {
@@ -277,6 +289,7 @@ export function activityCommand(): Command {
     .description('Print only the settings suggested by one session')
     .argument('[session]', 'a session id or its name (either may be a unique prefix), or "last"', 'last')
     .action((selector: string) => {
+      requireSelector(selector)
       try {
         const loaded = load(selector)
         const suggestions = suggest(loaded.summary, loaded.session.meta.agent, loaded.session.meta.network)
@@ -299,6 +312,7 @@ export function activityCommand(): Command {
       // handler print it that way, where fail() below would exit 1.
       // Commander leaves a second positional untouched here, so it is
       // refused explicitly rather than silently exporting the first session.
+      requireSelector(selector)
       if (command.args.length > 1) throw new InvalidArgumentError(`too many arguments: ${command.args.slice(1).join(' ')}`)
       if (options.force === true && options.output === undefined) throw new InvalidArgumentError('--force needs --output <file>: there is nothing to overwrite on stdout')
       if (options.output === '') throw new InvalidArgumentError('give --output <file> a file to write')
@@ -314,8 +328,11 @@ export function activityCommand(): Command {
   command.addCommand(strict(new Command('tail')
     .description('Follow a session\'s events as they happen, until it ends')
     .argument('[session]', 'a session id or its name (either may be a unique prefix), or "last"', 'last')
-    .action(async (selector: string) => {
-      try { await tail(selector) } catch (error) { fail(error instanceof Error ? error.message : String(error)) }
+    .action((selector: string) => {
+      // Synchronous up to the throw, so an empty selector reaches the top-level usage
+      // handler (125) rather than this action's own looked-but-not-found failure (1).
+      requireSelector(selector)
+      return tail(selector).catch((error: unknown) => fail(error instanceof Error ? error.message : String(error)))
     })))
   const parsed = (parse: (value: string) => number) => (value: string): number => {
     try { return parse(value) } catch (error) { throw new InvalidArgumentError(error instanceof Error ? error.message : String(error)) }

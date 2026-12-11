@@ -27,6 +27,15 @@ export function displaySafe(value: unknown): string {
 }
 
 /**
+ * A refusal message that may echo a caller's argument: terminal-safe (above) and bounded, so a
+ * 100 KiB argument cannot flood the terminal back. The cut is marked, never silent.
+ */
+export function briefSafe(value: unknown, max = 500): string {
+  const text = displaySafe(value)
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text
+}
+
+/**
  * One line of Vajra's own output that may carry names from the project (folder and file names, host names).
  * The trailing newline is Vajra's; everything before it is shown with controls made visible, an embedded
  * newline included, so a hostile file name can neither move the cursor nor forge a second `vajra:` line.

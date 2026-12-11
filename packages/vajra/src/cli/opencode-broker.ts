@@ -3,6 +3,7 @@ import { realpathSync, statSync } from 'node:fs'
 import { OpencodeBroker, parseBrokerListen, BrokerRefusal } from './opencode-broker-proxy.js'
 import { isSystemDir } from './project-root.js'
 import { parseLoopbackEndpoint, type LoopbackEndpoint } from '../network/forward.js'
+import { briefSafe } from './display.js'
 
 /**
  * `vajra opencode-broker`: a loopback proxy in front of one confined
@@ -32,7 +33,7 @@ function collectValue(value: string, previous: string[] = []): string[] {
 }
 
 function refusal(message: string): number {
-  process.stderr.write(`vajra: opencode-broker: ${message}\n`)
+  process.stderr.write(`vajra: opencode-broker: ${briefSafe(message, 1000)}\n`)
   return 125
 }
 
@@ -54,14 +55,13 @@ function canonicalRoot(value: string): string {
 }
 
 export async function runOpencodeBroker(options: BrokerCliOptions): Promise<number> {
+  // Pure value validation first (listen shape, password-env name, idle timeout, loopback
+  // ports), then the filesystem (roots) and the environment (the password itself): a bad
+  // value must be named for what it is, not masked by whichever unrelated setup check
+  // happened to run first.
   let listen: { host: string; port: number }
-  let roots: string[]
   try {
     listen = parseBrokerListen(options.listen)
-    if (!options.root || options.root.length === 0) {
-      return refusal('at least one --root <dir> is required: only directories under a root may be given a child sandbox')
-    }
-    roots = options.root.map(canonicalRoot)
   } catch (e) {
     if (e instanceof BrokerRefusal) return refusal(e.message)
     throw e
@@ -70,9 +70,10 @@ export async function runOpencodeBroker(options: BrokerCliOptions): Promise<numb
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(options.passwordEnv)) {
     return refusal(`--password-env ${options.passwordEnv}: not a valid environment variable name`)
   }
-  const password = process.env[options.passwordEnv]
-  if (!password) {
-    return refusal(`environment variable ${options.passwordEnv} is not set or is empty; the broker refuses to run without a password (set it, then set the same value as the server password in T3 Code)`)
+
+  const idleSeconds = Number(options.idleTimeout)
+  if (!Number.isFinite(idleSeconds) || idleSeconds < 0) {
+    return refusal(`--idle-timeout ${options.idleTimeout}: expected a non-negative number of seconds (0 disables reaping)`)
   }
 
   // Each child keeps the restricted network, so it cannot reach T3 Code's own MCP endpoint (a port on the
@@ -86,9 +87,20 @@ export async function runOpencodeBroker(options: BrokerCliOptions): Promise<numb
     if (allowLoopback[allowLoopback.length - 1]?.port === listen.port) return refusal(`--allow-loopback ${text}: that is the broker's own listen port; a child must not reach the broker`)
   }
 
-  const idleSeconds = Number(options.idleTimeout)
-  if (!Number.isFinite(idleSeconds) || idleSeconds < 0) {
-    return refusal(`--idle-timeout ${options.idleTimeout}: expected a non-negative number of seconds (0 disables reaping)`)
+  let roots: string[]
+  try {
+    if (!options.root || options.root.length === 0) {
+      return refusal('at least one --root <dir> is required: only directories under a root may be given a child sandbox')
+    }
+    roots = options.root.map(canonicalRoot)
+  } catch (e) {
+    if (e instanceof BrokerRefusal) return refusal(e.message)
+    throw e
+  }
+
+  const password = process.env[options.passwordEnv]
+  if (!password) {
+    return refusal(`environment variable ${options.passwordEnv} is not set or is empty; the broker refuses to run without a password (set it, then set the same value as the server password in T3 Code)`)
   }
 
   const broker = new OpencodeBroker({
@@ -134,6 +146,7 @@ export async function runOpencodeBroker(options: BrokerCliOptions): Promise<numb
 export function opencodeBrokerCommand(): Command {
   return new Command('opencode-broker')
     .description('Broker for OpenCode: one confined opencode serve child per directory, routed by the request directory (for T3 Code per-thread confinement)')
+    .allowExcessArguments(false)
     .option('--listen <host:port>', 'Loopback address to listen on', '127.0.0.1:0')
     .option('--root <dir>', 'A directory every request directory must lie inside; repeatable, at least one required', collectRoot, [])
     .option('--idle-timeout <seconds>', 'Reap a child this long after its last request; 0 disables', '300')

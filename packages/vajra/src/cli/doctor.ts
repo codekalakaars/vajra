@@ -250,12 +250,13 @@ async function confirm(question: string): Promise<boolean> {
 export function doctorCommand(): Command {
   return new Command('doctor')
     .description('Check whether this machine can run Vajra, end to end')
+    .allowExcessArguments(false)
     .option('--fix', 'Show what is wrong and offer to run the commands that fix it (asks before each; may use sudo)')
     .option('--json', 'Print every row as JSON for scripts (cannot be combined with --fix)')
     .addHelpText('after', '\nExit codes:\n  0  Vajra can run here (with --fix: and nothing is left to fix)\n  1  it cannot or a check row is a problem\n  125  bad options (--json with --fix)\n')
     .action(async (options: { fix?: boolean; json?: boolean }) => {
       if (options.json && options.fix) {
-        process.stderr.write('vajra doctor: --json and --fix cannot be combined; --fix is interactive and --json is for scripts\n')
+        process.stderr.write('vajra: doctor: --json and --fix cannot be combined; --fix is interactive and --json is for scripts\n')
         process.exitCode = DOCTOR_EXIT_USAGE
         return
       }

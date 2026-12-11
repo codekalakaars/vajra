@@ -2,6 +2,7 @@ import { Command } from 'commander'
 import { realpathSync } from 'node:fs'
 import { findSession, listSessions } from '../activity/log.js'
 import { safe } from '../activity/sanitize.js'
+import { briefSafe } from './display.js'
 import { processLive, restartSession } from './session-control.js'
 
 /**
@@ -13,7 +14,7 @@ import { processLive, restartSession } from './session-control.js'
 const USAGE = 'Usage: vajra restart [session]'
 
 function fail(message: string): void {
-  process.stderr.write(`vajra: ${safe(message)}\n`)
+  process.stderr.write(`vajra: ${briefSafe(message)}\n`)
   process.exitCode = 1
 }
 
@@ -28,6 +29,11 @@ export function restartCommand(): Command {
     .argument('[session]', 'a session id or unique prefix; omitted means the one running session in this project')
     .addHelpText('after', `\n${USAGE}\n\nExit codes: 0 restart requested, 1 unknown, stale, headless, several candidates or refused, 125 usage error.\n`)
     .action((id: string | undefined) => {
+      if (id !== undefined && id.trim() === '') {
+        process.stderr.write('vajra: restart: a session id or name is required (or omit it for this project\'s one running session)\n')
+        process.exitCode = 125
+        return
+      }
       if (id !== undefined) {
         let found
         try { found = findSession(id) } catch (error) { return fail(error instanceof Error ? error.message : String(error)) }

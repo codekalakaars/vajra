@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { Command, InvalidArgumentError } from 'commander'
 import { parsePort } from '../network/forward.js'
 import { dashboardBrowserUrl, runningDashboard, startUiServer, stopRunningDashboard } from '../ui/server.js'
+import { usageError } from './session-program.js'
 
 /**
  * `vajra ui`: one dashboard over every recorded session, where each
@@ -37,6 +38,10 @@ export function uiCommand(): Command {
     .option('--stop', 'Stop the running dashboard recorded in the state directory, and exit')
     .addHelpText('after', `\n${UI_USAGE}\n\nPrints one line, "vajra: dashboard: http://127.0.0.1:<port>/#<token>". The token is in the page address's fragment; stop the dashboard with Ctrl-C or \`vajra ui --stop\`. While one is running, another \`vajra ui\` prints its address and starts nothing (unless --new is given).\n`)
     .action(async (options: { port?: number; open?: boolean; new?: boolean; stop?: boolean }) => {
+      if (options.stop === true && (options.open === true || options.new === true || options.port !== undefined)) {
+        usageError('--stop cannot be combined with --open, --new or --port: it only stops the running dashboard', UI_USAGE)
+        return
+      }
       if (options.stop === true) {
         const { stopped, record } = await stopRunningDashboard()
         if (!stopped) {

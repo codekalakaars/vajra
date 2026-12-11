@@ -1,5 +1,5 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { Command } from 'commander'
 import { loadProjectPolicy, POLICY_FILE, PolicyFileError } from '../guard/project-policy.js'
@@ -7,12 +7,16 @@ import { planView, ViewPolicyError } from '../view/plan.js'
 import { savePolicy } from '../panel/rights.js'
 import { detectProject, isOptionalOutput } from './init-proposal.js'
 import { usageError } from './session-program.js'
+import { resolveProject } from './project-root.js'
+
+const INIT_USAGE = 'Usage: vajra init [--yes] [--print] [--force] [--git <mode>] [--create-output-dirs]'
 
 const gitRisk = 'Commit mode lets Git update its index, objects, refs, logs and commit state, while config, hooks and selected metadata stay read-only. Vajra audits some risky Git state after the shell ends; it cannot prevent a new commondir redirect or executable rebase todo from being used by a developer Git command before the next start. Use this only if you accept those risks.'
 
 export function initCommand(): Command {
   return new Command('init')
     .description('Propose and optionally write a project policy')
+    .allowExcessArguments(false)
     .option('--yes', 'Write without asking (required when there is no terminal)')
     .option('--print', 'Print the proposal without writing')
     .option('--force', 'Replace an existing .vajra.json')
@@ -20,11 +24,24 @@ export function initCommand(): Command {
     .option('--create-output-dirs', 'Create missing output folders for detected ecosystems')
     .addHelpText('after', '\nThe proposal is checked with the same policy and view checks used at shell startup.\n')
     .action(async (options: { yes?: boolean; print?: boolean; force?: boolean; git?: string; createOutputDirs?: boolean }) => {
-      const root = resolve(process.cwd())
       if (options.git !== undefined && options.git !== 'commit') {
         // A bad flag value is a usage error (125), like every other invalid option value;
         // throwing here would reach main's catch-all and exit 1.
-        usageError('--git accepts only commit', 'Usage: vajra init [--yes] [--print] [--force] [--git <mode>] [--create-output-dirs]')
+        usageError('--git accepts only commit', INIT_USAGE)
+        return
+      }
+      // `--print` writes nothing, so `--yes` beside it would be silently ignored.
+      if (options.print === true && options.yes === true) {
+        usageError('--print cannot be combined with --yes: --print writes nothing', INIT_USAGE)
+        return
+      }
+      // The project refusals a session gets (home itself, `/`, a system directory) apply
+      // here too: proposing — let alone writing — a policy for one of those is wrong-way use.
+      let root: string
+      try {
+        root = resolveProject({}).projectRoot
+      } catch (error) {
+        usageError(error instanceof Error ? error.message : String(error), INIT_USAGE)
         return
       }
       const proposal = detectProject(root)

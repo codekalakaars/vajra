@@ -94,6 +94,9 @@ export function resolveProject(options: ProjectResolutionOptions = {}): Resolved
     throw new Error(`current directory does not exist: ${cwdRaw}`)
   }
   const given = options.project
+  // An empty `--project ''` is not the current directory: `resolve(cwd, '')` would silently
+  // make it so, running (and recording) in a project nobody named.
+  if (given === '') throw new Error('--project needs a path, not an empty string')
   const candidate = given === undefined ? cwd : resolve(cwdRaw, given)
   let projectRoot: string
   try {

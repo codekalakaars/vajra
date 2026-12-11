@@ -245,7 +245,16 @@ function isRunning(meta: SessionMeta): boolean {
 /** Every recorded session, newest first. Unreadable or foreign entries are skipped, never fatal. */
 export function listSessions(root = activityRoot()): StoredSession[] {
   let names: string[]
-  try { names = readdirSync(root) } catch { return [] }
+  try {
+    names = readdirSync(root)
+  } catch (error) {
+    // A missing record is an empty record (a fresh machine). Anything else — the activity
+    // directory is a file, or may not be read — is a broken record being reported as an
+    // empty one, which would send `status` and `activity` confidently wrong.
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT') return []
+    throw new Error(`the activity directory ${root} cannot be read (${error instanceof Error ? error.message : String(error)}); check XDG_STATE_HOME and the directory's permissions`)
+  }
   const sessions: StoredSession[] = []
   for (const name of names) {
     if (!/^\d{8}-\d{6}-[0-9a-f]{4}$/.test(name)) continue

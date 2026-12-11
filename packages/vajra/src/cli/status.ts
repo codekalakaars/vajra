@@ -4,6 +4,7 @@ import { findSession, listSessions, type StoredSession } from '../activity/log.j
 import { sessionDisplayName } from '../activity/name.js'
 import { redactArgv } from '../activity/events.js'
 import { safe } from '../activity/sanitize.js'
+import { briefSafe } from './display.js'
 import { processLive, stopSession } from './session-control.js'
 import { runningDashboard } from '../ui/server.js'
 
@@ -29,7 +30,7 @@ function out(line = ''): void {
 }
 
 function fail(message: string): void {
-  process.stderr.write(`vajra: ${safe(message)}\n`)
+  process.stderr.write(`vajra: ${briefSafe(message)}\n`)
 }
 
 // The verified-stop helpers live in session-control.ts, shared with the dashboard.
@@ -147,6 +148,11 @@ async function stopOne(session: StoredSession, force: boolean): Promise<boolean>
 }
 
 async function runStop(selector: string, force: boolean): Promise<void> {
+  if (selector.trim() === '') {
+    process.stderr.write('vajra: stop: a session id, a session name or "all" is required\n')
+    process.exitCode = 125
+    return
+  }
   if (selector === 'all') {
     const sessions = currentSessions()
     if (sessions.length === 0) {

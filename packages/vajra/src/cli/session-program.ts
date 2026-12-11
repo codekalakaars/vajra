@@ -5,8 +5,9 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readFileSync } from 'node:fs'
 import { parseSessionName } from '../activity/name.js'
-import { AGENTS, type AgentName } from '../guard/agents.js'
+import { AGENTS, resolveAgents, type AgentName } from '../guard/agents.js'
 import { COMPLETION_USAGE } from './completion.js'
+import { briefSafe } from './display.js'
 
 /**
  * The session half of the `vajra` command tree: the root command's own options,
@@ -49,10 +50,30 @@ export function strict(command: Command): Command {
   return command.exitOverride().configureOutput({ writeErr: () => {} })
 }
 
-/** Print a usage error the way every Vajra setup refusal is printed, and set its exit code. */
+/** Print a usage error the way every Vajra setup refusal is printed, and set its exit code. The
+ * message may echo the caller's own argument, so it is made terminal-safe and bounded here, in
+ * the one place every usage error passes through: a control character or a 100 KiB argument in
+ * a refusal must not be handed back whole. */
 export function usageError(message: string, usage: string): void {
-  process.stderr.write(`vajra: ${message}\n${usage}\n`)
+  process.stderr.write(`vajra: ${briefSafe(message)}\n${usage}\n`)
   process.exitCode = 125
+}
+
+/**
+ * Validate a `--agent` choice before a session starts anything. `resolveAgents` is the same
+ * check a launch runs, but a launch runs it after the control page and the no-policy record
+ * already exist, so a bad name used to create state on its way to refusing. Checking here, in
+ * the parser that read the flag, refuses before either exists.
+ */
+function agentChoiceOk(choice: string | undefined, usage: string): boolean {
+  if (choice === undefined) return true
+  try {
+    resolveAgents([], choice, false)
+    return true
+  } catch (error) {
+    usageError(error instanceof Error ? error.message : String(error), usage)
+    return false
+  }
 }
 
 export interface CliSessionOptions {
@@ -187,12 +208,62 @@ export function sessionOptions(options: CliSessionOptions) {
   }
 }
 
-/** The usage line that belongs to a Commander failure: `run` if it was named, else the whole command. */
+/** Every command's usage line, keyed by its command words. One table, so a failure under
+ * `vajra config set` says so instead of always blaming the root command. The lines mirror
+ * each command's own `Usage:` text (and `manpage` renders the same tree). */
+const USAGES: Readonly<Record<string, string>> = {
+  run: RUN_USAGE,
+  why: WHY_USAGE,
+  completion: COMPLETION_USAGE,
+  init: 'Usage: vajra init [--yes] [--print] [--force] [--git <mode>] [--create-output-dirs]',
+  doctor: 'Usage: vajra doctor [--fix] [--json]',
+  config: 'Usage: vajra config <path|show|validate|set|unset> [options]',
+  'config path': 'Usage: vajra config path',
+  'config show': 'Usage: vajra config show [--agent <name>]',
+  'config validate': 'Usage: vajra config validate',
+  'config set': 'Usage: vajra config set <section> <key> <value>',
+  'config unset': 'Usage: vajra config unset <section> <key> [value]',
+  wrappers: 'Usage: vajra wrappers <install|check|remove|print> [options]',
+  'wrappers install': 'Usage: vajra wrappers install [--dir <path>] [--agent <name>] [--force]',
+  'wrappers check': 'Usage: vajra wrappers check [--dir <path>]',
+  'wrappers remove': 'Usage: vajra wrappers remove [--dir <path>]',
+  'wrappers print': 'Usage: vajra wrappers print [--dir <path>]',
+  activity: 'Usage: vajra activity [list | show [id|last] | suggest [id|last] | tail [id|last] | export <id|last> [--format md|json] [--output <file>] [--force] | prune [--keep <n>] [--older-than <days>d] [--max-size <size>] [--dry-run]]',
+  'activity list': 'Usage: vajra activity list',
+  'activity show': 'Usage: vajra activity show [session] [--json]',
+  'activity suggest': 'Usage: vajra activity suggest [session]',
+  'activity tail': 'Usage: vajra activity tail [session]',
+  'activity export': 'Usage: vajra activity export <session> [--format md|json] [--output <file>] [--force]',
+  'activity prune': 'Usage: vajra activity prune [--keep <n>] [--older-than <days>d] [--max-size <size>] [--dry-run]',
+  status: 'Usage: vajra status [--json]',
+  stop: 'Usage: vajra stop <session|all> [--force]',
+  restart: 'Usage: vajra restart [session]',
+  undo: 'Usage: vajra undo [--list] [--steps <n>] [--yes]',
+  ui: 'Usage: vajra ui [--port <n>] [--open] [--new] [--stop]',
+  'opencode-broker': 'Usage: vajra opencode-broker [--listen <host:port>] [--root <dir>] [--idle-timeout <seconds>] [--allow-loopback <port>] [--password-env <name>]',
+  manpage: 'Usage: vajra manpage',
+}
+
+/** Options anywhere in the tree that take the following token as their value, so a value
+ * is never mistaken for the command word that follows it (`--project x status`). */
+const ANY_VALUE_OPTIONS = new Set(['--project', '--preset', '--network', '--allow-loopback', '--publish', '--max-processes', '--max-disk', '--max-memory', '--max-cpu', '--overload-grace', '--name', '--agent', '--dir', '--format', '--output', '--keep', '--older-than', '--max-size', '--steps', '--port', '--listen', '--root', '--idle-timeout', '--password-env', '--git'])
+
+/** The usage line that belongs to a Commander failure: the named command's own, else the root's. */
 export function usageFor(argv: string[]): string {
-  const firstWord = argv.find(token => !token.startsWith('-'))
-  if (firstWord === 'run') return RUN_USAGE
-  if (firstWord === 'why') return WHY_USAGE
-  if (firstWord === 'completion') return COMPLETION_USAGE
+  const words: string[] = []
+  for (let i = 0; i < argv.length && words.length < 2; i += 1) {
+    const token = argv[i] as string
+    if (token === '--') break
+    if (token.startsWith('--')) {
+      if (!token.includes('=') && ANY_VALUE_OPTIONS.has(token)) i += 1
+      continue
+    }
+    if (token.startsWith('-')) continue
+    words.push(token)
+  }
+  const [first, second] = words
+  if (first !== undefined && second !== undefined && USAGES[`${first} ${second}`] !== undefined) return USAGES[`${first} ${second}`] as string
+  if (first !== undefined && USAGES[first] !== undefined) return USAGES[first] as string
   return ROOT_USAGE
 }
 
@@ -259,8 +330,9 @@ export function addSessionCommands(program: Command): void {
   `,
       )
       .action(async (command: string[], _own: CliSessionOptions & { agent?: string }, self: Command) => {
-        const { runCommand } = await import('./shell.js')
         const options = withRootOptions(program, self) as CliSessionOptions & { agent?: string }
+        if (!agentChoiceOk(options.agent, RUN_USAGE)) return
+        const { runCommand } = await import('./shell.js')
         process.exitCode = await runCommand({ ...sessionOptions(options), command, ...(options.agent !== undefined ? { agent: options.agent } : {}) })
       }),
     )),
@@ -280,6 +352,9 @@ export function addSessionCommands(program: Command): void {
       .allowUnknownOption(true)
       .passThroughOptions()
       .action(async (args: string[]) => {
+        // A root `--agent` before the agent name is validated here too: the shorthand's own
+        // agent overrides it, but a bad spelling must not pass silently.
+        if (!agentChoiceOk((program.opts() as CliSessionOptions).agent, ROOT_USAGE)) return
         const { runCommand } = await import('./shell.js')
         process.exitCode = await runCommand({ ...sessionOptions(program.opts() as CliSessionOptions), command: [binary, ...args], agent: name })
       }),
@@ -299,6 +374,7 @@ export function addSessionCommands(program: Command): void {
       usageError(`unknown command '${command.args[0]}'`, ROOT_USAGE)
       return
     }
+    if (!agentChoiceOk(options.agent, ROOT_USAGE)) return
     const { runProtectedShell } = await import('./shell.js')
     await runProtectedShell(sessionOptions(options))
   })
