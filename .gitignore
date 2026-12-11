@@ -24,6 +24,7 @@ vendor/
 
 # Packaged npm tarballs and their staging area (scripts/package.sh)
 dist-packages/
+*.tgz
 
 # Env
 .env

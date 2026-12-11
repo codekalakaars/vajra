@@ -24,11 +24,18 @@ Not in scope:
 
 ## Reporting a Vulnerability
 
-Email **codekalakaars@gmail.com**. Do not file a public issue.
+Report it privately through GitHub: in this repository's **Security** tab,
+choose **Report a vulnerability** (private vulnerability reporting,
+<https://github.com/codekalakaars/vajra/security/advisories/new>). Do not
+file a public issue.
 
 You should receive a response within **6 business days**.
 
-Please include the Vajra version or commit, the kernel and distribution, whether restricted networking was on, the policy file if it matters, and the smallest reproduction you can make. Do not include real credentials.
+Please include the Vajra version or commit, the kernel and distribution,
+whether restricted networking was on, the policy file if it matters, the
+output of `vajra doctor --json` with any secrets, tokens and home-directory
+paths stripped out, and the smallest reproduction you can make. Do not
+include real credentials.
 
 ## Disclaimer
 
