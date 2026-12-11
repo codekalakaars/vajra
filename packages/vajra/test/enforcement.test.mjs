@@ -76,8 +76,9 @@ test('simulation can only lower the ABI, never raise it', () => {
 })
 
 // Runs the real CLI in a fresh home and project, so "nothing was created" is a statement about this run only.
-function launch(extraEnv, args = ['run', '--no-browser', '--agent', 'none', '--', 'echo', 'ran']) {
+function launch(t, extraEnv, args = ['run', '--no-browser', '--agent', 'none', '--', 'echo', 'ran']) {
   const scratch = mkdtempSync(join(tmpdir(), 'vajra-floor-'))
+  t.after(() => rmSync(scratch, { recursive: true, force: true }))
   const home = join(scratch, 'home')
   const project = join(scratch, 'project')
   mkdirSync(home)
@@ -93,23 +94,23 @@ function launch(extraEnv, args = ['run', '--no-browser', '--agent', 'none', '--'
   return { ...result, home, entries: readdirSync(home) }
 }
 
-test('vajra run on a partly enforced kernel refuses with exit 125 before anything is created', () => {
-  const run = launch({ [SIMULATE_ABI]: '2' })
+test('vajra run on a partly enforced kernel refuses with exit 125 before anything is created', t => {
+  const run = launch(t, { [SIMULATE_ABI]: '2' })
   assert.equal(run.status, 125, run.stderr)
   assert.equal(run.stdout, '')
   assert.match(run.stderr, /vajra: will not run: this kernel has Landlock ABI 2/)
   assert.deepEqual(run.entries, [], 'no cache, agent state or other directory may exist after a refusal')
 })
 
-test('the plain vajra shell refuses the same way', () => {
-  const run = launch({ [SIMULATE_ABI]: '1' }, ['--no-browser'])
+test('the plain vajra shell refuses the same way', t => {
+  const run = launch(t, { [SIMULATE_ABI]: '1' }, ['--no-browser'])
   assert.notEqual(run.status, 0)
   assert.match(run.stderr, /will not run: this kernel has Landlock ABI 1/)
   assert.deepEqual(run.entries, [])
 })
 
-test('with the opt-in the command runs, and the degraded sandbox is announced exactly once', () => {
-  const run = launch({ [SIMULATE_ABI]: '2', [ALLOW_DEGRADED]: '1' })
+test('with the opt-in the command runs, and the degraded sandbox is announced exactly once', t => {
+  const run = launch(t, { [SIMULATE_ABI]: '2', [ALLOW_DEGRADED]: '1' })
   assert.equal(run.status, 0, run.stderr)
   assert.equal(run.stdout.trim(), 'ran')
   const warnings = run.stderr.split('\n').filter(line => line.includes('DEGRADED SANDBOX'))
@@ -117,8 +118,9 @@ test('with the opt-in the command runs, and the degraded sandbox is announced ex
   assert.match(warnings[0], /^vajra: warning: DEGRADED SANDBOX/)
 })
 
-test('the opt-in survives a filtered environment, which the inner guard would otherwise not see', () => {
+test('the opt-in survives a filtered environment, which the inner guard would otherwise not see', t => {
   const scratch = mkdtempSync(join(tmpdir(), 'vajra-floor-env-'))
+  t.after(() => rmSync(scratch, { recursive: true, force: true }))
   const project = join(scratch, 'project')
   mkdirSync(join(scratch, 'home'))
   mkdirSync(project)
@@ -134,22 +136,23 @@ test('the opt-in survives a filtered environment, which the inner guard would ot
   assert.equal(run.stdout.trim(), 'ran')
 })
 
-test('simulated absence of Landlock is refused even with the opt-in', () => {
-  const run = launch({ [SIMULATE_ABI]: '0', [ALLOW_DEGRADED]: '1' })
+test('simulated absence of Landlock is refused even with the opt-in', t => {
+  const run = launch(t, { [SIMULATE_ABI]: '0', [ALLOW_DEGRADED]: '1' })
   assert.equal(run.status, 125, run.stderr)
   assert.match(run.stderr, /cannot confine file access/)
   assert.deepEqual(run.entries, [])
 })
 
-test('a fully capable kernel is unaffected', () => {
-  const run = launch({})
+test('a fully capable kernel is unaffected', t => {
+  const run = launch(t, {})
   assert.equal(run.status, 0, run.stderr)
   assert.equal(run.stdout.trim(), 'ran')
   assert.ok(!run.stderr.includes('DEGRADED'))
 })
 
-test('the guard applied on its own refuses a partly enforced kernel too', () => {
+test('the guard applied on its own refuses a partly enforced kernel too', t => {
   const project = mkdtempSync(join(tmpdir(), 'vajra-floor-guard-'))
+  t.after(() => rmSync(project, { recursive: true, force: true }))
   spawnSync('git', ['init', '-q', project])
   writeFileSync(join(project, '.vajra.json'), JSON.stringify({ version: 1 }))
   const base = { PATH: process.env.PATH, HOME: project, TERM: 'xterm', LANG: 'C.UTF-8', [SIMULATE_ABI]: '2' }

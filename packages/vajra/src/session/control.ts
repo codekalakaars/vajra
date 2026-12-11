@@ -1,5 +1,6 @@
 import { chmodSync, lstatSync, mkdirSync, readdirSync, realpathSync, unlinkSync } from 'node:fs'
-import { dirname, join, relative, resolve, sep } from 'node:path'
+import { homedir } from 'node:os'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { activityRoot } from '../activity/log.js'
 import { processExists } from '../platform/processes.js'
 
@@ -41,9 +42,17 @@ function sweepDeadSockets(dir: string): void {
   }
 }
 
-/** Make the control directory private, or say why that cannot be done. A directory that is not ours, not a directory, or a link is refused. */
+/**
+ * Make the control directory private, or say why that cannot be done. A directory that is not ours, not a directory, or a link is refused.
+ *
+ * Existing components below HOME (or below an absolute XDG_STATE_HOME) are checked before
+ * anything is made: `mkdirSync(recursive)` would otherwise follow a planted link such as
+ * `~/.local` and create the socket directory outside HOME, before the launch that would
+ * have refused the run. A refusal here only loses the dashboard socket; the session works.
+ */
 export function prepareControlDir(env: NodeJS.ProcessEnv = process.env): string | null {
   const dir = controlDir(env)
+  if (!existingComponentsAreRealDirs(dir, env)) return null
   try {
     mkdirSync(dir, { recursive: true, mode: 0o700 })
     const info = lstatSync(dir)
@@ -84,4 +93,20 @@ export function stateInsideProject(projectRoot: string, env: NodeJS.ProcessEnv =
   const project = realPathAnywhere(projectRoot)
   const rel = relative(project, state)
   return rel === '' || (!rel.startsWith(`..${sep}`) && rel !== '..' && !rel.startsWith(sep) && resolve(project, rel) === state)
+}
+
+/** Every existing component from HOME (or an absolute XDG_STATE_HOME) down to `dir` is a real directory owned by this user. */
+function existingComponentsAreRealDirs(dir: string, env: NodeJS.ProcessEnv): boolean {
+  const xdg = env.XDG_STATE_HOME
+  const root = xdg !== undefined && isAbsolute(xdg) ? xdg : (env.HOME ?? homedir())
+  if (dir !== root && !dir.startsWith(`${root}${sep}`)) return false
+  const uid = typeof process.getuid === 'function' ? process.getuid() : undefined
+  let current = root
+  for (const part of dir.slice(root.length).split(sep).filter(Boolean)) {
+    current = join(current, part)
+    let info
+    try { info = lstatSync(current) } catch { continue }
+    if (info.isSymbolicLink() || !info.isDirectory() || (uid !== undefined && info.uid !== uid)) return false
+  }
+  return true
 }
