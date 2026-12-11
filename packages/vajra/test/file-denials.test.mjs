@@ -89,6 +89,11 @@ test('file denials: project rights refuse by the deciding entry or the default',
   assert.match(deleteRo.fix, /add "delete": true/)
   const renameIntoRo = evaluate('/proj/box/a.txt', 'rename', '/proj/ro.txt')
   assert.equal(renameIntoRo.kind, 'refused', 'a rename whose destination cannot be written is denied at the destination')
+  const renameFromRo = evaluate('/proj/ro.txt', 'rename', '/proj/box/b.txt')
+  assert.equal(renameFromRo.kind, 'refused', 'a rename whose source folder gives no delete is denied at the source')
+  assert.match(renameFromRo.fix, /"delete": true/)
+  const renameHiddenSource = evaluate('/proj/hidden/s.txt', 'rename', '/proj/box/b.txt')
+  assert.equal(renameHiddenSource.kind, 'hidden')
 })
 
 test('file denials: the policy file and protected git metadata stay refused', () => {

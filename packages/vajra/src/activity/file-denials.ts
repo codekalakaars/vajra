@@ -344,16 +344,19 @@ export function createFileDenialEvaluator(snapshot: DenialSnapshot): DenialEvalu
     const rel = projectRelative(snapshot.project, path)
     if (rel !== null) {
       if (op === 'rename') {
-        // A rename is denied when the source is hidden or the destination
-        // cannot be landed in; the destination is judged as a create there.
+        // A rename needs both sides: removing the source name and landing
+        // the destination. The destination is judged as a create there;
+        // when it is allowed, a refused source still denies the rename.
         const source = projectDenial(path, rel, 'delete')
         if (source !== null && source.kind === 'hidden') return source
         if (path2 !== undefined) {
           const destRel = projectRelative(snapshot.project, path2)
-          if (destRel !== null) return projectDenial(path2, destRel, 'create')
-          return outsideDenial(path2, 'create', inView)
+          const dest = destRel !== null
+            ? projectDenial(path2, destRel, 'create')
+            : outsideDenial(path2, 'create', inView)
+          return dest ?? source
         }
-        return source === null ? null : source
+        return source
       }
       return projectDenial(path, rel, op)
     }
@@ -363,6 +366,7 @@ export function createFileDenialEvaluator(snapshot: DenialSnapshot): DenialEvalu
         const dest = projectDenial(path2, destRel, 'create')
         if (dest !== null) return dest
       }
+      return outsideDenial(path, 'delete', inView)
     }
     return outsideDenial(path, op, inView)
   }
