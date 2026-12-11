@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -7,10 +8,16 @@ import { runInView } from './support/run-in-view.mjs'
 
 const dist = join(import.meta.dirname, '..', 'dist')
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
+const { projectCacheDir } = await import(pathToFileURL(join(dist, 'session', 'caches.js')).href)
 const view = probeBubblewrap()
 const skip = view.works ? false : `bubblewrap cannot build the view here: ${view.detail}`
 const bwrap = view.path ?? 'bwrap'
 const base = existsSync('/var/tmp') ? '/var/tmp' : '/tmp'
+
+const python = (() => {
+  const found = spawnSync('python3', ['-c', 'print(1)'], { encoding: 'utf-8' })
+  return found.status === 0 ? found.stdout.trim() === '1' : false
+})()
 
 function fixture(t, paths, files = {}) {
   const root = realpathSync(mkdtempSync(join(base, 'vajra-refer-')))
@@ -96,6 +103,46 @@ test('a create folder cannot move out or replace a file that existed at launch',
   assert.notEqual(replace.status, 0)
   assert.equal(readFileSync(join(project, 'drop', 'existing'), 'utf-8'), 'pinned\n')
   assert.equal(existsSync(join(project, 'src', 'out', 'replacement')), true)
+})
+
+// The per-project tool caches, the private TMPDIR and agent state directories are granted
+// read-write as whole paths, not through a project's own folder rules, and they need the
+// same move between subfolders a writable project folder has: tools stage a download
+// beside its destination and rename it into a subfolder (measured: cabal downloads a
+// package tarball to a temporary name in its CABAL_DIR cache root and renames it to
+// <package>/<version>/<package>.tar.gz, and without the move right that rename failed
+// with EXDEV, so cabal fell through to its plain-HTTP mirrors). `mv` alone cannot prove
+// the right, because it falls back to copy-and-remove when rename is refused; a raw
+// rename (and a hard link, which has no fallback) is the operation under test.
+test('a tool cache or TMPDIR can move and hard-link between its subfolders, but not in or out of a read-only folder', { skip: skip || (python ? false : 'python3 is not installed') }, t => {
+  const { project, home } = fixture(t, { 'src/': { write: true, delete: true } }, {
+    'ro/keep': 'keep\n',
+    'rename.py': 'import os, sys\nos.rename(sys.argv[1], sys.argv[2])\n',
+  })
+  const cabalDir = join(projectCacheDir(project, home), 'cabal')
+  const moved = runInView(project, [
+    'mkdir -p "$CABAL_DIR/sub" "$TMPDIR/sub"',
+    'echo cache > "$CABAL_DIR/staged.txt"',
+    'python3 rename.py "$CABAL_DIR/staged.txt" "$CABAL_DIR/sub/moved.txt"',
+    'ln "$CABAL_DIR/sub/moved.txt" "$CABAL_DIR/linked.txt"',
+    'echo tmp > "$TMPDIR/staged.txt"',
+    'python3 rename.py "$TMPDIR/staged.txt" "$TMPDIR/sub/moved.txt"',
+    'cat "$CABAL_DIR/sub/moved.txt" "$CABAL_DIR/linked.txt" "$TMPDIR/sub/moved.txt"',
+  ].join(' && '), bwrap, { home })
+  assert.equal(moved.status, 0, moved.stderr)
+  assert.equal(moved.stdout, 'cache\ncache\ntmp\n')
+  assert.equal(existsSync(join(cabalDir, 'staged.txt')), false)
+  assert.equal(readFileSync(join(cabalDir, 'sub', 'moved.txt'), 'utf-8'), 'cache\n')
+
+  const out = runInView(project, 'python3 rename.py "$CABAL_DIR/sub/moved.txt" ro/stolen.txt', bwrap, { home })
+  assert.notEqual(out.status, 0, 'a cache file must not move into a read-only folder')
+  assert.equal(existsSync(join(cabalDir, 'sub', 'moved.txt')), true)
+  assert.equal(existsSync(join(project, 'ro', 'stolen.txt')), false)
+
+  const into = runInView(project, 'python3 rename.py ro/keep "$CABAL_DIR/sub/kept.txt"', bwrap, { home })
+  assert.notEqual(into.status, 0, 'a read-only project file must not move into the cache')
+  assert.equal(readFileSync(join(project, 'ro', 'keep'), 'utf-8'), 'keep\n')
+  assert.equal(existsSync(join(cabalDir, 'sub', 'kept.txt')), false)
 })
 
 test('the policy file cannot be moved, linked, or replaced', { skip }, t => {
