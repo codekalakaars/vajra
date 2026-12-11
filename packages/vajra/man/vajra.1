@@ -75,6 +75,12 @@ Restricted network: let the host reach a server the shell runs on this 127.0.0.1
 .B \-\-learn\-network
 Record which hosts the program uses: every host on port 443 is allowed through the proxy and listed at the end, so you can build a restricted allowlist
 .TP
+.B \-\-learn
+File learning run: run confined exactly as usual (nothing is loosened), record the file paths the command tried to use outside the current rights, and print proposed .vajra.json rights with their evidence at the end. Secret\-looking paths are reported touched, never proposed. Nothing is written unless \-\-learn\-write or a yes answer at a terminal
+.TP
+.B \-\-learn\-write
+With \-\-learn, write the proposed rights to .vajra.json at the end (the previous file is kept in policy history, so vajra undo can revert) instead of only printing them
+.TP
 .B \-\-max\-processes <n>
 Stop the session when its process tree grows past n processes
 .TP
@@ -629,6 +635,12 @@ Restricted network: let the host reach a server the shell runs on this 127.0.0.1
 .TP
 .B \-\-learn\-network
 Record which hosts the program uses: every host on port 443 is allowed through the proxy and listed at the end, so you can build a restricted allowlist
+.TP
+.B \-\-learn
+File learning run: run confined exactly as usual (nothing is loosened), record the file paths the command tried to use outside the current rights, and print proposed .vajra.json rights with their evidence at the end. Secret\-looking paths are reported touched, never proposed. Nothing is written unless \-\-learn\-write or a yes answer at a terminal
+.TP
+.B \-\-learn\-write
+With \-\-learn, write the proposed rights to .vajra.json at the end (the previous file is kept in policy history, so vajra undo can revert) instead of only printing them
 .TP
 .B \-\-max\-processes <n>
 Stop the session when its process tree grows past n processes
