@@ -16,6 +16,7 @@ This page lists the commands, options and exit codes of the `vajra` CLI. The pol
 | `vajra activity list\|show\|suggest\|tail\|export\|prune` | Show what recorded sessions did: files changed, hosts reached, and (with `--trace`) commands and file operations; export one session as a shareable Markdown or JSON report; and prune old recorded sessions so the record stays bounded; see [activity.md](activity.md) |
 | `vajra status [--json]` | List the confined sessions running now (one row per session, cross-checked against `/proc`), or nothing if there are none |
 | `vajra stop <session\|all> [--force]` | Stop a running confined session by signalling its outer `vajra` process, or every running session with `all` |
+| `vajra ui [--port <n>] [--open]` | Serve one local dashboard over every recorded session (read-only, plus a verified stop); stays up until Ctrl-C; see [dashboard.md](dashboard.md) |
 | `vajra wrappers install\|check\|remove\|print` | Generate, check and remove the wrapper scripts T3 Code can use as a provider's binary path |
 | `vajra opencode-broker` | Broker loopback OpenCode requests to one confined `opencode serve` child per directory, for per-thread confinement behind T3 Code's external server setting |
 | `vajra completion <bash\|zsh\|fish>` | Print a shell completion script; see below |
@@ -308,6 +309,14 @@ Before signalling anything, `stop` verifies from `/proc` that the recorded pid i
 | 0 | the session stopped (or, with `all`, every listed session stopped) |
 | 1 | no session to stop, an unknown or stale session, a refusal (not your process, not a vajra process, a reused pid), or the session was still running after the wait; nothing is signalled on a refusal |
 | 125 | a usage error (missing or extra argument, unknown option) |
+
+## `vajra ui`
+
+```
+vajra ui [--port <n>] [--open]
+```
+
+`vajra ui` serves one local dashboard page over every recorded session — running and stale first, then recent ended ones, at most 100 — where each session otherwise serves only its own control page. It listens on `127.0.0.1` (a free port, or `--port <n>`), prints `vajra: dashboard: http://127.0.0.1:<port>/#<token>` (the token is in the fragment and is sent as a Bearer token on every API call, with the same Host, Origin, CSP, `no-store`/`nosniff` and 8 KiB JSON-body protections as the control page; see [dashboard.md](dashboard.md)), optionally opens it in a browser with `--open`, and stays up until Ctrl-C. The left list filters by project, agent or name; the right detail shows Overview, Commands, Network, Files and Notes tabs refreshed every 2 seconds, with a copyable `vajra config set <agent> network.allow <host>:443` line for each refused host. Its one write is a **Stop session** button (with in-page confirmation) that reuses `vajra stop`'s verified stop; it never changes policy. With no sessions it shows an empty-state message. Exit codes: 0 on Ctrl-C, 1 when the port cannot be taken, 125 for a usage error (bad `--port`, unknown option, extra argument).
 
 ## `vajra wrappers`
 

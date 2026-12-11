@@ -1,0 +1,185 @@
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { safe } from '../activity/sanitize.js'
+import { stopSession } from '../cli/session-control.js'
+import { renderUiPage } from './page.js'
+import { findUiSession, getUiSession, listUiSessions } from './data.js'
+
+/**
+ * The dashboard server: one loopback page over every recorded session.
+ * It copies the control page's protections (`panel/server.ts`,
+ * `docs/control-page.md`) because the same threat reaches it: a confined
+ * session in open network mode shares the host network and can reach
+ * this port, and everything it recorded is untrusted text the page
+ * displays. Loopback only, a random token in the URL fragment sent as a
+ * Bearer token on every API call, exact Host and Origin checks, a CSP
+ * that allows only this page's nonce'd script, `no-store`/`nosniff`,
+ * and JSON bodies of at most 8 KiB.
+ *
+ * Read-only apart from stopping a session, which goes through the same
+ * verified stop `vajra stop` uses. The dashboard never changes policy.
+ */
+
+export interface UiServerOptions {
+  /** Port to listen on; 0 (the default) chooses a free one. */
+  port?: number
+}
+
+export interface UiServer {
+  port: number
+  token: string
+  /** Where to send the browser: the token is in the fragment, which the browser never sends over HTTP. */
+  browserUrl: string
+  close: () => Promise<void>
+}
+
+const MAX_BODY = 8 * 1024
+
+/** An error that maps to a client status, with the message safe to show (recorded text passes through `safe`). */
+class UiError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message)
+  }
+}
+
+function send(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
+  const text = typeof body === 'string' ? body : JSON.stringify(body)
+  res.writeHead(status, {
+    'Content-Type': typeof body === 'string' ? 'text/html; charset=utf-8' : 'application/json',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    ...headers,
+  })
+  res.end(text)
+}
+
+function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+  return new Promise((resolve, reject) => {
+    if (!/^application\/json\b/.test(req.headers['content-type'] ?? '')) return reject(new UiError(400, 'the request must be JSON'))
+    let size = 0
+    const chunks: Buffer[] = []
+    req.on('data', (chunk: Buffer) => {
+      size += chunk.length
+      if (size > MAX_BODY) {
+        // Keep reading and throw the rest away, so the reply can still be sent instead of the connection dropping.
+        if (size - chunk.length <= MAX_BODY) reject(new UiError(400, 'the request is too large'))
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => {
+      try {
+        const value: unknown = JSON.parse(Buffer.concat(chunks).toString('utf-8') || '{}')
+        if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error('not an object')
+        resolve(value as Record<string, unknown>)
+      } catch {
+        reject(new UiError(400, 'the request is not valid JSON'))
+      }
+    })
+    req.on('error', reject)
+  })
+}
+
+export async function startUiServer(options: UiServerOptions = {}): Promise<UiServer> {
+  const token = randomBytes(32).toString('base64url')
+  const expected = Buffer.from(`Bearer ${token}`)
+  const wantedPort = options.port ?? 0
+  let port = wantedPort
+
+  const sameOrigin = (req: IncomingMessage): boolean => {
+    if (req.headers.host !== `127.0.0.1:${port}`) return false
+    const origin = req.headers.origin
+    return origin === undefined || origin === `http://127.0.0.1:${port}`
+  }
+  const hasToken = (req: IncomingMessage): boolean => {
+    const given = Buffer.from(req.headers.authorization ?? '')
+    return given.length === expected.length && timingSafeEqual(given, expected)
+  }
+
+  const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    if (!sameOrigin(req)) return send(res, 403, { error: 'wrong host or origin' })
+    const url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`)
+
+    if (req.method === 'GET' && url.pathname === '/') {
+      const nonce = randomBytes(16).toString('base64')
+      return send(res, 200, renderUiPage(nonce), {
+        'Content-Security-Policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+      })
+    }
+    if (!url.pathname.startsWith('/api/')) return send(res, 404, { error: 'not found' })
+    if (!hasToken(req)) return send(res, 401, { error: 'missing or wrong token' })
+
+    try {
+      const stopMatch = /^\/api\/sessions\/([^/]+)\/stop$/.exec(url.pathname)
+      const detailMatch = /^\/api\/sessions\/([^/]+)$/.exec(url.pathname)
+
+      if (req.method === 'GET' && url.pathname === '/api/sessions') {
+        return send(res, 200, listUiSessions())
+      }
+      if (req.method === 'GET' && detailMatch !== null) {
+        let id: string
+        try {
+          id = decodeURIComponent(detailMatch[1] as string)
+        } catch {
+          return send(res, 400, { error: 'bad session id' })
+        }
+        try {
+          return send(res, 200, getUiSession(id))
+        } catch (error) {
+          if (error instanceof Error && /no session matches|no recorded sessions/.test(error.message)) {
+            return send(res, 404, { error: safe(error.message) })
+          }
+          throw error
+        }
+      }
+      if (req.method === 'POST' && stopMatch !== null) {
+        let id: string
+        try {
+          id = decodeURIComponent(stopMatch[1] as string)
+        } catch {
+          return send(res, 400, { error: 'bad session id' })
+        }
+        const body = await readJson(req)
+        const force = body.force === undefined ? false : body.force
+        if (typeof force !== 'boolean') throw new UiError(400, '"force" must be true or false')
+        let session
+        try {
+          session = findUiSession(id)
+        } catch (error) {
+          if (error instanceof Error && /no session matches|no recorded sessions/.test(error.message)) {
+            return send(res, 404, { error: safe(error.message) })
+          }
+          throw error
+        }
+        const result = await stopSession(session, force)
+        if (!result.ok) return send(res, 409, { error: safe(result.message) })
+        return send(res, 200, { ok: true, message: safe(result.message) })
+      }
+      return send(res, 404, { error: 'not found' })
+    } catch (error) {
+      if (error instanceof UiError) return send(res, error.status, { error: safe(error.message) })
+      return send(res, 500, { error: 'internal error' })
+    }
+  }
+
+  const server: Server = createServer((req, res) => {
+    void handle(req, res).catch(() => {
+      if (!res.headersSent) send(res, 500, { error: 'internal error' })
+    })
+  })
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(wantedPort, '127.0.0.1', resolve)
+  })
+  port = (server.address() as { port: number }).port
+  return {
+    port,
+    token,
+    browserUrl: `http://127.0.0.1:${port}/#${token}`,
+    close: () => new Promise<void>(resolve => {
+      server.closeAllConnections()
+      server.close(() => resolve())
+    }),
+  }
+}

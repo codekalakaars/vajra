@@ -1,0 +1,44 @@
+# The dashboard (`vajra ui`)
+
+Each confined session serves its own control page on a random port, so several sessions cannot be watched together. `vajra ui` serves one local page over all of them: every session in the activity record, running first, with what it did so far.
+
+```bash
+vajra ui                  # a free loopback port
+vajra ui --port 4319      # this loopback port instead
+vajra ui --open           # also try to open it in a browser
+```
+
+It prints one line and stays up until Ctrl-C (SIGINT, SIGTERM or SIGHUP):
+
+```
+vajra: dashboard: http://127.0.0.1:<port>/#<token>
+```
+
+The token is in the page address's fragment, which the browser does not send over HTTP; the page script sends it as a Bearer token on every API call. With `--open` the address is printed either way, plus one line saying the browser was opened when that worked. A port already in use is refused with exit 1 and nothing is served; a bad `--port`, an unknown option or an extra argument is a usage error (125).
+
+## What it shows
+
+The page has a session list on the left (running and stale sessions first, then recent ended ones, at most 100) and a detail view on the right with five tabs: **Overview** (state, agent, project, name when the record has one, start/end, network mode and allowlist size, pid, headless, command, policy, what was recorded), **Commands** (the traced command lines and programs, when the session was started with `--trace`), **Network** (hosts reached and refused, with counts), **Files** (project files created, modified and deleted — computed now against the stored baseline for a running session, exactly as `vajra activity show` does — plus traced file operations), and **Notes**. A filter box narrows the list by project, agent or name. The page refreshes every 2 seconds without losing the selection or the scroll position, works with no sessions at all (an empty-state message), and is readable at phone width, in light or dark mode following `prefers-color-scheme`. It makes no request anywhere but this server.
+
+Everything is bounded as the control page bounds one session: at most 100 sessions and 100 hosts, 100 files per change kind, 100 command lines, 50 notes, and any one name or line cut at 1024 characters; the detail response says when something was not shown. An untraced session reports its commands and file operations as not looked, not as empty.
+
+A refused host shows a copyable `vajra config set <agent> network.allow <host>:443` line with a Copy button. Copying is all the dashboard does with it: it never edits a policy, and it never changes a session's rules. Remember that one `network.allow` replaces the agent's whole list, so name its preset too (see [README](../README.md#allow-one-more-host)); `vajra why <host>:443` checks the result.
+
+## Stopping a session
+
+A running or stale session's detail has a **Stop session** button, which asks for confirmation in the page before doing anything. Confirming sends SIGTERM to the session's outer `vajra` process through the same verified stop `vajra stop` uses: from `/proc`, the recorded pid must still be that session's own vajra process, owned by you, started at the recorded time — a reused pid, another user's process, or a record from before start times were kept is refused and nothing is signalled. A stale or already-ended session is reported, not signalled. There is no other write: the dashboard never changes policy, files, or rules.
+
+## The protections
+
+The dashboard copies the control page's ([control-page.md](control-page.md)):
+
+- It listens on `127.0.0.1` only.
+- A random token per dashboard run, in the printed address's fragment, sent as a Bearer token on every API call; calls without it (or with the wrong one) are refused.
+- A `Host` other than `127.0.0.1:<port>` is refused, and a present `Origin` must be exactly `http://127.0.0.1:<port>`.
+- The page's Content Security Policy allows only its own script by nonce and requests back to the same server. Responses are `no-store`, `nosniff` and `X-Frame-Options: DENY`.
+- Request bodies must be JSON and are limited to 8 KiB.
+- Everything recorded is untrusted — it comes from inside the confined shell — so names, hosts and command lines travel only as JSON strings, are bounded and made terminal-safe (with secret-looking values redacted) before they leave, and are written on the page with `textContent`, never as HTML.
+
+The API is `GET /api/sessions`, `GET /api/sessions/<id>` and `POST /api/sessions/<id>/stop` (an optional `{"force": true}` body asks for SIGKILL after the SIGTERM wait, as `vajra stop --force` does; the page's button does not use it). An unknown session is 404; a stop that is refused, stale, already ended, or still running after the wait is 409 with the reason.
+
+The server code is in [`packages/vajra/src/ui/server.ts`](../packages/vajra/src/ui/server.ts), the bounded data in [`data.ts`](../packages/vajra/src/ui/data.ts), the page in [`page.ts`](../packages/vajra/src/ui/page.ts), and the command in [`src/cli/ui.ts`](../packages/vajra/src/cli/ui.ts); the verified stop is shared with `vajra stop` in [`src/cli/session-control.ts`](../packages/vajra/src/cli/session-control.ts). The tests are [`ui.test.mjs`](../packages/vajra/test/ui.test.mjs).

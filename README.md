@@ -70,7 +70,7 @@ A run starts quietly: one status line on stderr naming the project, the policy i
 
 The full command reference, including `vajra run`, exit codes and restart behaviour, is in [docs/cli.md](docs/cli.md), and as a man page: `man packages/vajra/man/vajra.1` from a checkout, or `vajra manpage | man -l -`. Shell completion for bash, zsh and fish: `vajra completion bash` (see [Shell completion](docs/cli.md#shell-completion)).
 
-`vajra status` lists the confined sessions running now, and `vajra stop <session>` (or `vajra stop all`) ends one, after checking in `/proc` that the recorded process is still that session.
+`vajra status` lists the confined sessions running now, and `vajra stop <session>` (or `vajra stop all`) ends one, after checking in `/proc` that the recorded process is still that session. `vajra ui` serves one local dashboard over all of them at once (see [docs/dashboard.md](docs/dashboard.md)).
 
 `vajra run` infers an agent only from a known agent's basename (`claude`, `opencode`, `codex`, `agy` or `antigravity`); a shell or any other command gets no agent state. `vajra run --agent all -- ...` grants every agent's existing state to a directly started command, prints the cross-agent warning, and creates nothing.
 
