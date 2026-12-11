@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import { chmodSync, lstatSync, unlinkSync } from 'node:fs'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { PolicyFileError } from '../guard/project-policy.js'
 import type { NetworkPolicy } from '../guard/network-policy.js'
@@ -57,6 +58,12 @@ export interface PanelOptions {
   applyLive?: () => boolean
   /** What a restart would do, for the confirmation: the agent resumed and the other processes that would end. */
   preview?: () => RestartPreview | null
+  /**
+   * A Unix socket path for the same API with no token: the file's permissions are the authority. It is for the dashboard
+   * (`vajra ui`) to act on this session, and it lives in the 0700 state directory the shell cannot see; the caller makes
+   * that directory. A stale socket from an earlier life of the same pid is replaced; any other file there is refused.
+   */
+  controlSocket?: string
   /**
    * False until the shell is up. The page address is printed before the shell starts, and a policy file rewritten
    * while the view is still being laid down is not the file the view pinned, so the start refuses it. Edits wait.
@@ -148,8 +155,9 @@ export async function startPanel(options: PanelOptions): Promise<Panel> {
     return given.length === expected.length && timingSafeEqual(given, expected)
   }
 
-  const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
-    if (!sameOrigin(req)) return send(res, 403, { error: 'wrong host or origin' })
+  // `trusted` is a request that came in on the control socket: the socket's permissions already decided who may talk to it.
+  const handle = async (req: IncomingMessage, res: ServerResponse, trusted = false): Promise<void> => {
+    if (!trusted && !sameOrigin(req)) return send(res, 403, { error: 'wrong host or origin' })
     const url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`)
 
     if (req.method === 'GET' && url.pathname === '/') {
@@ -159,7 +167,7 @@ export async function startPanel(options: PanelOptions): Promise<Panel> {
       })
     }
     if (!url.pathname.startsWith('/api/')) return send(res, 404, { error: 'not found' })
-    if (!hasToken(req)) return send(res, 401, { error: 'missing or wrong token' })
+    if (!trusted && !hasToken(req)) return send(res, 401, { error: 'missing or wrong token' })
 
     try {
       if (req.method === 'POST' && options.ready?.() === false) {
@@ -267,13 +275,52 @@ export async function startPanel(options: PanelOptions): Promise<Panel> {
     server.listen(0, '127.0.0.1', resolve)
   })
   port = (server.address() as { port: number }).port
+
+  let control: Server | null = null
+  const socketPath = options.controlSocket
+  if (socketPath !== undefined) {
+    try {
+      const existing = lstatSync(socketPath)
+      if (!existing.isSocket()) {
+        await new Promise<void>(resolve => server.close(() => resolve()))
+        throw new Error(`refusing to use ${socketPath} as the control socket: it exists and is not a socket`)
+      }
+      unlinkSync(socketPath)
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith('refusing')) throw error
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { server.close(); throw error }
+    }
+    control = createServer((req, res) => {
+      void handle(req, res, true).catch(() => {
+        if (!res.headersSent) send(res, 500, { error: 'internal error' })
+      })
+    })
+    try {
+      await new Promise<void>((resolve, reject) => {
+        control!.once('error', reject)
+        control!.listen(socketPath, resolve)
+      })
+      chmodSync(socketPath, 0o600)
+    } catch (error) {
+      // No control socket is a lost convenience, not a lost session: the page itself still works.
+      control = null
+      process.stderr.write(`vajra: warning: the dashboard cannot control this session (${error instanceof Error ? error.message : String(error)})\n`)
+    }
+  }
   return {
     port,
     token,
     browserUrl: `http://127.0.0.1:${port}/#token=${token}`,
-    close: () => new Promise<void>(resolve => {
-      server.closeAllConnections()
-      server.close(() => resolve())
-    }),
+    close: async () => {
+      if (control !== null && socketPath !== undefined) {
+        control.closeAllConnections()
+        await new Promise<void>(resolve => control!.close(() => resolve()))
+        try { unlinkSync(socketPath) } catch { /* already gone */ }
+      }
+      await new Promise<void>(resolve => {
+        server.closeAllConnections()
+        server.close(() => resolve())
+      })
+    },
   }
 }

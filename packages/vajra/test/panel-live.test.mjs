@@ -155,3 +155,71 @@ test('edits wait until the shell is up: a write while it is starting is refused,
   up = true
   assert.equal((await post()).status, 200)
 })
+
+// ---- the private control socket --------------------------------------------------------------------------------------
+// The dashboard acts on a session through a Unix socket in the 0700 state directory: the file's permissions are the
+// authority there, because the shell cannot see that directory. The TCP page keeps its token, Host and Origin checks.
+
+test('the control socket answers the page API without a token, is mode 0600, and is removed on close', async t => {
+  const { request } = await import('node:http')
+  const { lstatSync, existsSync } = await import('node:fs')
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-panel-sock-')))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  mkdirSync(join(root, 'src'))
+  writeFileSync(join(root, '.vajra.json'), JSON.stringify({ version: 1, network: { mode: 'restricted', allow: ['old.example:443'] } }))
+  const sock = join(root, 'control.sock')
+  const calls = { applyLive: 0 }
+  const server = await startPanel({
+    projectRoot: root, appliedPolicy: () => '', agent: () => 'claude', onApply: () => {},
+    change: () => live, applyLive: () => { calls.applyLive++; return true },
+    controlSocket: sock,
+  })
+  let closed = false
+  t.after(async () => { if (!closed) await server.close() })
+  assert.equal(lstatSync(sock).isSocket(), true)
+  assert.equal(lstatSync(sock).mode & 0o777, 0o600)
+
+  const viaSocket = (path, body) => new Promise((resolve, reject) => {
+    const req = request({ socketPath: sock, path, method: body === undefined ? 'GET' : 'POST', headers: body === undefined ? {} : { 'Content-Type': 'application/json' } }, res => {
+      let text = ''
+      res.on('data', chunk => { text += chunk })
+      res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(text) }))
+    })
+    req.on('error', reject)
+    if (body !== undefined) req.write(JSON.stringify(body))
+    req.end()
+  })
+  const status = await viaSocket('/api/status')
+  assert.equal(status.status, 200)
+  assert.equal(status.body.change.kind, 'live')
+  const allowed = await viaSocket('/api/network/allow', { host: 'new.example:443' })
+  assert.equal(allowed.status, 200)
+  assert.equal(allowed.body.live, true)
+  assert.equal(calls.applyLive, 1)
+
+  // The same API on the TCP port still needs its token.
+  const noToken = await fetch(`http://127.0.0.1:${server.port}/api/status`)
+  assert.equal(noToken.status, 401)
+
+  await server.close()
+  closed = true
+  assert.equal(existsSync(sock), false, 'the socket is removed when the page closes')
+})
+
+test('the control socket path is not taken over: a stale socket is replaced, anything else is refused', async t => {
+  const { createServer } = await import('node:net')
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-panel-sock-')))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  mkdirSync(join(root, 'src'))
+  writeFileSync(join(root, '.vajra.json'), JSON.stringify({ version: 1 }))
+  const stale = join(root, 'stale.sock')
+  const leftover = createServer()
+  await new Promise(resolve => leftover.listen(stale, resolve))
+  // The listener is gone with its process, but the file stays: simulate by unreferencing and closing without unlink.
+  leftover.close()
+  writeFileSync(join(root, 'regular'), 'x')
+  const base = { projectRoot: root, appliedPolicy: () => '', agent: () => null, onApply: () => {} }
+  const ok = await startPanel({ ...base, controlSocket: stale })
+  await ok.close()
+  await assert.rejects(startPanel({ ...base, controlSocket: join(root, 'regular') }), /not a socket/)
+})
