@@ -214,6 +214,21 @@ export function createFileDenialEvaluator(snapshot: DenialSnapshot): DenialEvalu
     return creatableFolders.includes(parent)
   }
 
+  /**
+   * The one-line remedy in the project: the right to add, spelled the way
+   * `.vajra.json` holds it — an existing entry when one decided, a folder
+   * entry for a path in a folder, the path's own entry at the root (a
+   * root-level entry is never the empty key), and a `create` default when
+   * the denied operation was making a new name at the root.
+   */
+  const entryFix = (rel: string, needed: 'read' | 'write' | 'delete', ruleKey: string | null, op: FileOp): string => {
+    if (ruleKey !== null) return `add "${needed}": true to "${ruleKey}" in .vajra.json`
+    const folder = dirname(rel)
+    if (op === 'create' && folder === '.') return `allow new names at the project root with "create": true in the .vajra.json default`
+    if (folder !== '.') return `add a "${folder}/": { "${needed}": true } entry to .vajra.json`
+    return `add a "${rel}": { "${needed}": true } entry to .vajra.json`
+  }
+
   const projectDenial = (path: string, rel: string, op: FileOp): FileDenial | null => {
     if (rel !== '') {
       const hiddenEntry = hiddenSorted.find(entry => rel === entry || rel.startsWith(`${entry}/`))
@@ -227,10 +242,7 @@ export function createFileDenialEvaluator(snapshot: DenialSnapshot): DenialEvalu
         : snapshot.fromFile
           ? `no entry in .vajra.json names "${rel}", so the file's default gives ${rightWords(rights)}`
           : `no .vajra.json here, so the ${snapshot.preset} default policy (in memory, nothing written) gives ${rightWords(rights)}`
-      const right = rights.ruleKey !== null
-        ? `add "read": true to "${rights.ruleKey}" in .vajra.json`
-        : `add a "${dirname(rel) === '.' ? '' : `${dirname(rel)}/`}": { "read": true } entry to .vajra.json`
-      return finish({ kind: 'refused', rule, fix: `${right}; check: vajra why ${path}` })
+      return finish({ kind: 'refused', rule, fix: `${entryFix(rel, 'read', rights.ruleKey, op)}; check: vajra why ${path}` })
     }
 
     // Everything below changes the project: write-ish operations.
@@ -281,11 +293,7 @@ export function createFileDenialEvaluator(snapshot: DenialSnapshot): DenialEvalu
       : snapshot.fromFile
         ? `no entry in .vajra.json names "${rel}", so the file's default gives ${rightWords(rights)}`
         : `no .vajra.json here, so the ${snapshot.preset} default policy (in memory, nothing written) gives ${rightWords(rights)}`
-    const folder = dirname(rel) === '.' ? '' : `${dirname(rel)}/`
-    const right = rights.ruleKey !== null
-      ? `add "${needed}": true to "${rights.ruleKey}" in .vajra.json`
-      : `add a "${folder}": { "${needed}": true } entry to .vajra.json`
-    return finish({ kind: 'refused', rule, fix: `${right}; check: vajra why ${path}` })
+    return finish({ kind: 'refused', rule, fix: `${entryFix(rel, needed, rights.ruleKey, op)}; check: vajra why ${path}` })
   }
 
   const outsideDenial = (path: string, op: FileOp, inView: boolean | undefined): FileDenial | null => {

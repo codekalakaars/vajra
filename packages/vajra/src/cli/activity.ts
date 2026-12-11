@@ -137,6 +137,18 @@ function printShow(loaded: Loaded): void {
       // The paths are named in every zone, capped as the outside/system ones
       // always were: a count alone cannot say which file a refusal was about.
       for (const [op, paths] of Object.entries(attempt.byOp)) for (const path of (paths ?? []).slice(0, 6)) out(`    ${op} ${path}`)
+      if (attempt.denied.length > 0) {
+        // The verdicts are Vajra's policy evaluation of the recorded
+        // attempts, and the heading says so: the tracer cannot observe
+        // Landlock's answer (see docs/activity-trace.md).
+        out(`    denied by policy evaluation (the kernel's verdict is not observed):`)
+        for (const entry of attempt.denied.slice(0, 6)) {
+          const how = entry.kind === 'hidden' ? 'hidden: does not exist in the shell (ENOENT)' : 'refused by the policy'
+          out(`      ${entry.op} ${entry.path}${entry.count > 1 ? ` ×${entry.count}` : ''} — ${how}: ${entry.rule}`)
+          out(`        fix: ${entry.fix}`)
+        }
+        if (attempt.denied.length > 6) out(`      … ${attempt.denied.length - 6} more denied paths (use --json for everything)`)
+      }
     }
   }
 
@@ -164,7 +176,7 @@ function describe(event: ActivityEvent): string {
   const time = new Date(event.t).toTimeString().slice(0, 8)
   switch (event.kind) {
     case 'exec': return `${time} exec   ${event.argv.join(' ')}`
-    case 'file': return `${time} file   ${event.op} ${event.path}${event.path2 ? ` -> ${event.path2}` : ''} [${event.zone}${event.inView === false ? ', not in view' : ''}]`
+    case 'file': return `${time} file   ${event.op} ${event.path}${event.path2 ? ` -> ${event.path2}` : ''} [${event.zone}${event.inView === false ? ', not in view' : ''}${event.denied ? `, policy-denied (${event.denied.kind})` : ''}]`
     case 'net': return `${time} net    ${event.outcome} ${event.host}:${event.port}${event.count ? ` ×${event.count}` : ''}${event.reason && event.outcome !== 'allowed' ? ` (${event.reason.replace(/\n/g, ' ').slice(0, 80)})` : ''}`
     case 'change': return `${time} change ${event.op} ${event.path}`
     case 'note': return `${time} note   ${event.text}`

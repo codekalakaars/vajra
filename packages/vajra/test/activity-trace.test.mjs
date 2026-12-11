@@ -181,6 +181,85 @@ test('trace: reads are recorded only with --trace-reads', { skip }, t => {
   assert.equal(hidden.inView, false)
 })
 
+test('trace: denied file attempts carry the policy verdict, and activity show and export group them', { skip }, t => {
+  const { home, project } = world(t)
+  writeFileSync(join(project, 'ro.txt'), 'pinned\n')
+  writeFileSync(join(home, '.bash_history'), 'history\n')
+  const script = [
+    'cd box',
+    'cat a.txt',
+    'echo x >> a.txt',
+    'cat ../hidden/s.txt || true',
+    'echo y > ../ro.txt || true',
+    `cat ${join(home, '.bash_history')} || true`,
+    `python3 -c "open('../ro-'+chr(27)+'bad'+chr(10)+'x.txt','w')" || true`,
+    'echo done',
+  ].join('\n')
+  const result = runTraced({ home, project }, script, ['--trace-reads'])
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /done/)
+  assert.equal(readFileSync(join(project, 'ro.txt'), 'utf-8'), 'pinned\n', 'the denied write did not land')
+  assert.match(readFileSync(join(project, 'box', 'a.txt'), 'utf-8'), /hello\nx\n/, 'the allowed write landed')
+
+  const { events } = recorded(home)
+  const box = join(project, 'box')
+  const allowedRead = fileEvent(events, 'read', join(box, 'a.txt'))
+  assert.ok(allowedRead, 'the allowed read is traced with --trace-reads')
+  assert.equal(allowedRead.denied, undefined, 'an allowed read carries no verdict')
+  const allowedWrite = fileEvent(events, 'write', join(box, 'a.txt'))
+  assert.ok(allowedWrite, 'the allowed write is traced')
+  assert.equal(allowedWrite.denied, undefined, 'an allowed write carries no verdict')
+
+  const hiddenRead = fileEvent(events, 'read', join(project, 'hidden', 's.txt'))
+  assert.ok(hiddenRead, 'the hidden read attempt is traced')
+  assert.equal(hiddenRead.inView, false)
+  assert.equal(hiddenRead.denied?.kind, 'hidden', 'a hidden path is an ENOENT denial, not a permission error')
+  assert.match(hiddenRead.denied?.rule ?? '', /read: false/)
+  assert.match(hiddenRead.denied?.fix ?? '', /vajra why/)
+
+  const deniedWrite = fileEvent(events, 'write', join(project, 'ro.txt'))
+  assert.ok(deniedWrite, 'the denied write is traced')
+  assert.equal(deniedWrite.denied?.kind, 'refused')
+  assert.match(deniedWrite.denied?.rule ?? '', /default gives readable/)
+  assert.match(deniedWrite.denied?.fix ?? '', /"write": true/)
+
+  const homeRead = fileEvent(events, 'read', join(home, '.bash_history'))
+  assert.ok(homeRead, 'the attempt on an ungranted home path is traced')
+  assert.equal(homeRead.denied?.kind, 'hidden', 'an ungranted home path does not exist in the view')
+  assert.match(homeRead.denied?.rule ?? '', /not granted \(deny by default\)/)
+
+  const hostile = events.find(e => e.kind === 'file' && e.path.includes('bad') && e.path.includes('\n'))
+  assert.ok(hostile, 'the hostile-named denied write is traced with its exact name in the record')
+  assert.equal(hostile.denied?.kind, 'refused')
+
+  // The grouped surfaces: text show, JSON show, and the Markdown export.
+  const activityEnv = { ...process.env, HOME: home }
+  delete activityEnv.DISPLAY
+  delete activityEnv.WAYLAND_DISPLAY
+  delete activityEnv.XAUTHORITY
+  delete activityEnv.VAJRA_HEADLESS
+  const show = spawnSync(process.execPath, [cli, 'activity', 'show', 'last'], { cwd: project, encoding: 'utf-8', env: activityEnv, timeout: 120_000 })
+  assert.equal(show.status, 0, show.stderr)
+  assert.match(show.stdout, /denied by policy evaluation \(the kernel's verdict is not observed\)/)
+  assert.match(show.stdout, /read .*hidden\/s\.txt.*hidden: does not exist in the shell \(ENOENT\)/)
+  assert.match(show.stdout, /write .*ro\.txt.*refused by the policy/)
+  assert.doesNotMatch(show.stdout, /\x1b/, 'no raw ESC reaches the terminal from a hostile path')
+  assert.match(show.stdout, /ro-\\x1bbad\\x0ax\.txt/, 'the hostile name is shown with visible markers')
+
+  const showJson = spawnSync(process.execPath, [cli, 'activity', 'show', 'last', '--json'], { cwd: project, encoding: 'utf-8', env: activityEnv, timeout: 120_000 })
+  assert.equal(showJson.status, 0, showJson.stderr)
+  const parsed = JSON.parse(showJson.stdout)
+  const deniedPaths = parsed.summary.attempts.flatMap(attempt => attempt.denied.map(entry => `${entry.op} ${entry.path} ${entry.kind}`))
+  assert.ok(deniedPaths.some(line => line.includes('hidden/s.txt hidden')), deniedPaths.join('\n'))
+  assert.ok(deniedPaths.some(line => line.includes('ro.txt refused')), deniedPaths.join('\n'))
+
+  const exported = spawnSync(process.execPath, [cli, 'activity', 'export', 'last'], { cwd: project, encoding: 'utf-8', env: activityEnv, timeout: 120_000 })
+  assert.equal(exported.status, 0, exported.stderr)
+  assert.match(exported.stdout, /## File attempts denied by policy evaluation/)
+  assert.match(exported.stdout, /the kernel's verdict is not observed/)
+  assert.doesNotMatch(exported.stdout, /\x1b/, 'the export escapes the hostile name too')
+})
+
 test('trace: the deny filter still denies, and denied execs are recorded', { skip: skip || rawCalls }, t => {
   const { home, project } = world(t)
   const EPERM = '1'
