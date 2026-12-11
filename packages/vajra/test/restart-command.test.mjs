@@ -68,6 +68,21 @@ test('restart asks the one running session in this project to restart, and the c
   assert.equal(session.child.exitCode, null, 'the same vajra process carried on')
 })
 
+// From inside the shell there is no host pid to signal: the view's pid namespace shows only
+// namespace pids (measured: 1 is bwrap itself, 2 the inner guard, then the command), so a
+// SIGUSR2 sent from within reaches one of those and the host session never restarts — the
+// command simply runs to its end, once.
+test('a SIGUSR2 sent from inside the shell does not restart the session', { skip }, async t => {
+  const fx = fixture(t)
+  const session = fx.start([], 'echo x >> src/runs; ls /proc > src/procs; kill -USR2 1 2>>src/procs; echo after >> src/procs')
+  await fx.waitFor(() => session.child.exitCode !== null || session.child.signalCode !== null, 'the confined command to end')
+  await delay(500)
+  assert.equal(fx.runs(), 1, 'the command ran once: no restart reached the host session')
+  assert.doesNotMatch(session.stderr(), /restarting the command/)
+  const procs = readFileSync(join(fx.project, 'src', 'procs'), 'utf-8')
+  assert.doesNotMatch(procs, new RegExp(`^${session.child.pid}$`, 'm'), 'the host vajra pid is not visible inside')
+})
+
 test('restart by session id works from another folder, and picks up what is on disk', { skip }, async t => {
   const fx = fixture(t)
   const session = fx.start([], 'echo x >> src/runs; sleep 60')
