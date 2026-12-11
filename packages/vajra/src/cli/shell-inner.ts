@@ -14,7 +14,7 @@ import { cacheEnvironment } from '../session/caches.js'
 import { SHIM_DIR } from '../session/notice.js'
 import { startWith } from '../session/resume.js'
 import { timingMark, timingMeasureAsync } from '../timing.js'
-import { cleanSessionName, defaultSessionName, sessionPrompt } from '../activity/name.js'
+import { cleanSessionName, defaultSessionName, sessionBashPromptCommand, sessionPrompt } from '../activity/name.js'
 
 timingMark('inner-imports')
 
@@ -248,6 +248,24 @@ const { VAJRA_TEST_COMMAND: testCommand, ...inheritedEnv } = process.env
 const HOST_SESSION_POINTERS = ['XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', 'SSH_AUTH_SOCK']
 const env = Object.fromEntries(Object.entries(inheritedEnv).filter(([name]) => !HOST_SESSION_POINTERS.includes(name)))
 const direct = directCommand.length > 0
+// Before each prompt, a bash shell is put back on the main screen with its
+// cursor shown: a full-screen program killed mid-screen (SIGKILL) cannot
+// restore the terminal itself, and the prompt would otherwise be drawn on
+// its dead alternate screen with the cursor hidden. The escapes are a no-op
+// when no alternate screen is active, and readline re-enables bracketed
+// paste for the line being edited right after. A developer's own
+// PROMPT_COMMAND, when the environment carried one, runs first and is kept:
+// only the prompt re-assertion is skipped then, so their prompt tool is not
+// fought. Only on a real terminal: escapes in a pipe would be pure noise.
+const promptCommand = ((): string | undefined => {
+  if (direct || basename(shell) !== 'bash') return undefined
+  const parts: string[] = []
+  const existing = env.PROMPT_COMMAND
+  if (existing !== undefined && existing !== '') parts.push(existing)
+  else parts.push(sessionBashPromptCommand(sessionName))
+  if (process.stdout.isTTY === true) parts.push(`printf '\\033[?1049l\\033[?25h\\033[?2004l\\033[?1000l\\033[?1006l\\033[m'`)
+  return parts.join('; ')
+})()
 const command = testCommand !== undefined
   ? ['sh', '-c', testCommand]
   : direct
@@ -272,7 +290,7 @@ process.exitCode = await (async (): Promise<number> => {
       ...(presetPolicy === undefined ? {} : { policyOverride: presetPolicy }),
       ...(workingDir === undefined ? {} : { cwd: workingDir }),
       ...(headless ? { headless: true } : {}),
-      env: { ...env, ...networkEnv, ...cacheEnvForLaunch, ...jvmEnv, ...(direct ? {} : { PS1: sessionPrompt(sessionName) }) },
+      env: { ...env, ...networkEnv, ...cacheEnvForLaunch, ...jvmEnv, ...(direct ? {} : { PS1: sessionPrompt(sessionName) }), ...(promptCommand === undefined ? {} : { PROMPT_COMMAND: promptCommand }) },
       write: line => process.stderr.write(`${line}\n`),
       ...(relay === null ? {} : { onSandboxApplied: networkBanner }),
       ...(traceSocketFd === '' ? {} : { trace: { socketFd: Number(traceSocketFd), traceReads, ...(traceExecOnly ? { execOnly: true } : {}) } }),
