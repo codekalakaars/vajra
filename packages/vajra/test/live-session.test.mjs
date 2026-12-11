@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -37,15 +37,25 @@ async function session(t) {
     await delay(200)
     rmSync(root, { recursive: true, force: true })
   })
+  // Startup prints no token address any more: the address is on demand from
+  // `vajra status`, which is also what a developer in another terminal runs.
   let address = null
-  for (let i = 0; i < 200 && address === null; i++) {
-    address = /vajra: control page: (http:\/\/127\.0\.0\.1:(\d+)\/#token=([A-Za-z0-9_-]+))/.exec(stderr)
-    if (address === null) await delay(50)
+  const deadline = Date.now() + 30_000
+  while (address === null && Date.now() < deadline) {
+    assert.doesNotMatch(stderr, /#token=/, 'no token URL was printed at startup')
+    const listed = spawnSync(process.execPath, [cli, 'status', '--json'], { cwd: project, env, encoding: 'utf-8', timeout: 15_000 })
+    try {
+      const views = JSON.parse(listed.stdout).sessions ?? []
+      const page = views.find(view => typeof view.controlPage === 'string')?.controlPage
+      const match = page === undefined ? null : /127\.0\.0\.1:(\d+)\/#token=([A-Za-z0-9_-]+)/.exec(page)
+      if (match !== null) address = match
+    } catch { /* status not ready yet */ }
+    if (address === null) await delay(200)
   }
-  assert.ok(address, `no control page address:\n${stderr}`)
-  const base = `http://127.0.0.1:${address[2]}`
+  assert.ok(address, `no control page address from vajra status:\n${stderr}`)
+  const base = `http://127.0.0.1:${address[1]}`
   const call = async (path, body) => {
-    const res = await fetch(base + path, { method: body === undefined ? 'GET' : 'POST', headers: { Authorization: `Bearer ${address[3]}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
+    const res = await fetch(base + path, { method: body === undefined ? 'GET' : 'POST', headers: { Authorization: `Bearer ${address[2]}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
     return { status: res.status, body: await res.json() }
   }
   const safeCall = async (path, body) => { try { return await call(path, body) } catch (error) { throw new Error(`${path} failed: ${error.cause?.code ?? error.message}\n--- session stderr ---\n${stderr}`) } }

@@ -262,7 +262,7 @@ test('the size bound holds for a huge record, however large the stored strings a
 test('Allow on a refused activity host goes through the existing network allow, and the next session would have it', async (t) => {
   const denials = [{ host: 'denied.example', port: 443, reason: 'Denied denied.example:443', at: 1 }]
   const activity = activityFromEvents([
-    { kind: 'net', t: 1, host: 'denied.example', port: 443, outcome: 'denied' },
+    { kind: 'net', t: 1, host: 'denied.example', port: 443, outcome: 'denied', reason: 'Denied denied.example:443; add it to the network allowlist in .vajra.json to permit it.' },
     { kind: 'net', t: 2, host: 'api.example', port: 443, outcome: 'allowed' },
   ])
   const { call, root } = await panel(t, { denials, activity: () => activity })
@@ -270,6 +270,8 @@ test('Allow on a refused activity host goes through the existing network allow, 
   const refused = body.hosts.find(h => h.target === 'denied.example:443')
   assert.equal(refused.denied, 1)
   assert.equal(refused.offerable, true)
+  assert.match(refused.reason, /add it to the network allowlist/, 'the activity host carries the refusal reason in full')
+  assert.equal(body.hosts.find(h => h.target === 'api.example:443').reason, null, 'an allowed-only host carries none')
 
   // The page script builds this exact call for an offerable refused host.
   const script = renderPage('abc').match(/<script nonce="abc">([\s\S]*)<\/script>/)[1]

@@ -18,6 +18,8 @@ export interface HostSummary {
   allowed: number
   denied: number
   failed: number
+  /** The first refusal's own reason, in the proxy's full words, when the host was refused or failed; absent for a host only allowed. */
+  reason?: string
 }
 
 export interface FileAttemptSummary {
@@ -61,6 +63,9 @@ export function summarize(events: readonly ActivityEvent[]): Summary {
       // so the tally replaces rather than adds to that one.
       if (event.tally === true) host[event.outcome] = Math.max(host[event.outcome], event.count ?? 0)
       else host[event.outcome] += 1
+      // The first refusal's reason is the one the summary and listings shorten onto their
+      // one line; later sightings of the same target carry the same words.
+      if (host.reason === undefined && event.outcome !== 'allowed' && typeof event.reason === 'string' && event.reason !== '') host.reason = event.reason
     } else if (event.kind === 'change') {
       changes[event.op].push(event.path)
     } else if (event.kind === 'file') {

@@ -71,7 +71,7 @@ test('interactive: two files written and a host refused prints the summary and o
   const fx = fixture(t)
   const run = fx.vajra(['run', '--no-browser', '--agent', 'none', '--', 'sh', '-c', writesAndRefusal])
   assert.equal(run.status, 7, run.stderr)
-  assert.match(run.stderr, /vajra: session shell@project: 2 files changed \(README\.md, src\/one\.txt\); 1 host refused \(refused\.example:443\); see vajra activity show last/)
+  assert.match(run.stderr, /vajra: session shell@project: 2 files changed \(README\.md, src\/one\.txt\); 1 host refused \(refused\.example:443 — not in the allowlist\); see vajra activity show last/)
   const suggestionLines = run.stderr.split('\n').filter(line => line.startsWith('vajra: suggestion:'))
   assert.equal(suggestionLines.length, 1, run.stderr)
   assert.match(suggestionLines[0], /vajra config set \S+ network\.allow refused\.example:443/)
@@ -97,7 +97,7 @@ test('headless: nothing extra without --summary, and the summary with it', { ski
   // is refused again: the summary prints both, and the exit code is the
   // command's own either way.
   assert.equal(forced.status, 7, forced.stderr)
-  assert.match(forced.stderr, /vajra: session shell@project: .*1 host refused \(refused\.example:443\); see vajra activity show last/)
+  assert.match(forced.stderr, /vajra: session shell@project: .*1 host refused \(refused\.example:443 — not in the allowlist\); see vajra activity show last/)
   assert.match(forced.stderr, /vajra: suggestion: vajra config set \S+ network\.allow refused\.example:443/)
 })
 
@@ -112,6 +112,23 @@ test('a hostile file name cannot forge a line of the summary', { skip }, t => {
   assert.doesNotMatch(run.stderr, /\x1b/, 'no raw ESC reached the terminal')
   assert.doesNotMatch(run.stderr, /^forged\.txt$/m)
   assert.doesNotMatch(run.stderr, /^vajra: forged/m)
+})
+
+test('the summary line names the reason when every refused host shares it, and not when they differ', () => {
+  const one = sessionSummaryLines({
+    summary: summarize([{ kind: 'net', t: 1, host: 'one.example', port: 443, outcome: 'denied', reason: 'Denied one.example:443; add it to the network allowlist in .vajra.json to permit it.' }]),
+    agent: null, network: 'restricted', exitCode: 1,
+  })
+  assert.match(one[0], /1 host refused \(one\.example:443 — not in the allowlist\)/, one.join('\n'))
+
+  const mixed = sessionSummaryLines({
+    summary: summarize([
+      { kind: 'net', t: 1, host: 'one.example', port: 443, outcome: 'denied', reason: 'Denied one.example:443; add it to the network allowlist in .vajra.json to permit it.' },
+      { kind: 'net', t: 2, host: 'two.example', port: 443, outcome: 'denied', reason: 'Could not resolve two.example.' },
+    ]),
+    agent: null, network: 'restricted', exitCode: 1,
+  })
+  assert.match(mixed[0], /2 hosts refused \(one\.example:443, two\.example:443\)/, mixed.join('\n'))
 })
 
 test('the formatter prints nothing for an empty session and stays within four sanitised lines', () => {

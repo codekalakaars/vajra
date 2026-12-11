@@ -21,7 +21,7 @@ import { policyText, presetPolicyObject } from '../panel/rights.js'
 // The control page server is imported lazily below: a headless run never starts it,
 // and loading its module graph for every T3 Code turn would be pure startup cost.
 import { agentOf, findAgent, findCommand, findShellInnerPid, planRestart, resumeCommand, type RunningAgent } from '../session/resume.js'
-import { waitGone } from '../platform/processes.js'
+import { procStartTime, waitGone } from '../platform/processes.js'
 import { auditGitState, formatGitAudit } from '../session/git-audit.js'
 import { probeBubblewrap, requireNetworkNamespace } from '../view/launch.js'
 import { POLICY_FILE } from '../guard/project-policy.js'
@@ -33,7 +33,7 @@ import { startOverloadGuard } from '../session/overload-guard.js'
 import type { OverloadLimits } from '../session/overload.js'
 import type { OverloadSettings } from '../guard/overload-policy.js'
 import { protectedChain } from '../session/protected.js'
-import { controlSocketPath, prepareControlDir, stateInsideProject } from '../session/control.js'
+import { controlSocketPath, prepareControlDir, removePanelRecord, stateInsideProject, writePanelRecord } from '../session/control.js'
 import { restartPreview } from '../session/preview.js'
 import { closeFd } from '@codekalakaars/vajra-sandbox'
 import { startTracing } from '../activity/trace.js'
@@ -44,7 +44,7 @@ import { displaySafe } from './display.js'
 export interface SessionRunOptions {
   /** `--no-browser`, kept accepted: it is the default now, so it changes nothing. */
   browser?: boolean
-  /** `--open`: open the control page in a browser instead of only printing its address. */
+  /** `--open`: open the control page in a browser; by default no browser opens and no address is printed. */
   open?: boolean
   /** `--verbose`: the detailed startup lines instead of one quiet status line. No effect when headless. */
   verbose?: boolean
@@ -493,6 +493,15 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
       ? null
       : { applied: current.network, denials: network.current?.denials ?? [] },
   })
+  // The page runs but its token URL is no longer printed at startup, so the
+  // session leaves its address in a private record `vajra status` reads on
+  // demand (see session/control.ts). Written only now that the page is
+  // listening, and best effort: a record that cannot be written loses only
+  // that on-demand address, never the session.
+  if (panel !== null) {
+    const started = procStartTime(process.pid)
+    if (started !== null) writePanelRecord({ pid: process.pid, port: panel.port, token: panel.token, procStartTime: started })
+  }
 
   // The terminal sends Ctrl-C to the whole foreground group, so the confined process gets it itself.
   // Headless has no terminal: a parent signalling this process must reach the
@@ -569,10 +578,16 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
       // No browser opens itself: only `--open` asks for one, and
       // `--no-browser` (the default now) still turns that ask off, so
       // scripts written against the old default keep working unchanged.
-      const opened = options.open === true && options.browser !== false && await openBrowser(panel.browserUrl)
-      process.stderr.write(opened
-        ? 'vajra: control page opened in your browser\n'
-        : `vajra: control page: ${panel.browserUrl}\n`)
+      // By default nothing about the page is printed at all: its token
+      // address used to scroll past on every start, in terminal logs and
+      // copied output alike. The page is there on demand instead —
+      // `vajra status` shows its address for a running session — and this
+      // startup prints the address only when `--open` was asked for and
+      // the opener could not open it.
+      const asked = options.open === true && options.browser !== false
+      const opened = asked && await openBrowser(panel.browserUrl)
+      if (opened) process.stderr.write('vajra: control page opened in your browser\n')
+      else if (asked) process.stderr.write(`vajra: control page: ${panel.browserUrl}\n`)
     }
 
     let next: SessionRequest = request
@@ -677,7 +692,10 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
     process.removeListener('SIGUSR2', onRestartRequest)
     if (parentWatch !== null) clearInterval(parentWatch)
     await network.close()
-    if (panel !== null) await panel.close()
+    if (panel !== null) {
+      removePanelRecord(process.pid, panel.token)
+      await panel.close()
+    }
     // Every exit path, not only a restart: an agent that ended, was killed
     // mid-screen, or was stopped by SIGTERM/SIGHUP may have left the
     // alternate screen, a hidden cursor and raw mode behind, and Vajra's

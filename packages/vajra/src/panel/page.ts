@@ -214,6 +214,9 @@ export function renderPage(nonce: string): string {
       if (host.denied) bits.push('refused ' + host.denied + ' times');
       if (host.failed) bits.push('failed ' + host.failed + ' times');
       var counts = document.createElement('span'); counts.className = 'tag'; counts.textContent = bits.join(' \\u00b7 '); row.appendChild(counts);
+      if (host.reason && (host.denied || host.failed)) {
+        var why = document.createElement('span'); why.className = 'tag'; why.textContent = host.reason; row.appendChild(why);
+      }
       if (host.denied > 0 && host.offerable) {
         var allow = document.createElement('button'); allow.type = 'button'; allow.textContent = 'Allow ' + host.target;
         allow.onclick = function () {

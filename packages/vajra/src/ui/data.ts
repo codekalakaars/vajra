@@ -76,6 +76,8 @@ export interface UiHost {
   allowed: number
   denied: number
   failed: number
+  /** The first refusal's reason, bounded; null when the host was only allowed. */
+  reason: string | null
   /** True only for a refused, valid DNS name on port 443 the policy could accept. */
   offerable: boolean
 }
@@ -292,6 +294,7 @@ export function getUiSession(selector: string): UiSessionDetail {
       allowed: count(host.allowed),
       denied: count(host.denied),
       failed: count(host.failed),
+      reason: typeof host.reason === 'string' && host.reason !== '' ? boundedString(host.reason) : null,
       offerable: offerable.has(`${typeof host.host === 'string' ? host.host : ''}:${port}`) && target === `${name}:${port}`,
     }
   })

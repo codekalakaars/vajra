@@ -1,4 +1,5 @@
 import { displaySafe } from '../cli/display.js'
+import { shortNetworkReason } from '../guard/network-policy.js'
 import type { FinishedActivity } from './session.js'
 import { suggest } from './summary.js'
 
@@ -39,7 +40,12 @@ export function sessionSummaryLines(finished: FinishedActivity): string[] {
     parts.push(`${changed.length} file${changed.length === 1 ? '' : 's'} changed (${shown(changed)})`)
   }
   if (refused.length > 0) {
-    parts.push(`${refused.length} host${refused.length === 1 ? '' : 's'} refused (${shown(refused.map(host => `${host.host}:${host.port}`))})`)
+    // The reason rides on the same line when every refused host shares the
+    // first one's, so the line says what and why together; mixed reasons
+    // keep the line to the hosts and leave each reason to the record.
+    const reasons = new Set(refused.map(host => host.reason === undefined ? '' : shortNetworkReason(host.reason)))
+    const reason = reasons.size === 1 && refused[0]?.reason !== undefined ? ` — ${preview([...reasons][0] ?? '')}` : ''
+    parts.push(`${refused.length} host${refused.length === 1 ? '' : 's'} refused (${shown(refused.map(host => `${host.host}:${host.port}`))}${reason})`)
   }
   parts.push('see vajra activity show last')
   // The name is recorded text like the file and host names below: shown

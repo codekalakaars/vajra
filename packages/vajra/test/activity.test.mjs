@@ -105,6 +105,30 @@ test('tail prints a finished session\'s events and returns', t => {
   assert.match(tailed.stdout, /net    denied bad\.example:443/)
 })
 
+test('activity show names the path of a traced project file attempt and the reason a host was refused', t => {
+  const fx = fixture(t)
+  const log = ActivityLog.start({ project: fx.project, agent: null, policy: 'balanced', network: 'restricted', sources: { net: true, exec: false, files: true, changes: false } }, join(fx.state, 'vajra', 'activity'))
+  log.append({ kind: 'file', op: 'write', path: join(fx.project, 'a.txt'), zone: 'project', inView: true })
+  log.append({ kind: 'net', host: 'bad.example', port: 443, outcome: 'denied', reason: 'Denied bad.example:443; add it to the network allowlist in .vajra.json to permit it.' })
+  log.end(0)
+  const shown = fx.vajra(['activity', 'show', 'last'])
+  assert.equal(shown.status, 0, shown.stderr)
+  assert.match(shown.stdout, /project\s+write 1/)
+  assert.match(shown.stdout, new RegExp(`write ${join(fx.project, 'a.txt').replaceAll('/', '\\/')}`), 'the attempted path itself is named, not only counted')
+  assert.match(shown.stdout, /bad\.example:443\s+DENIED ×1 \(not in the allowlist\)/, 'the hosts line carries the reason in one line')
+})
+
+test('a traced session that tries to write a read-only file is named by path in activity show', { skip }, t => {
+  const fx = fixture(t)
+  writeFileSync(join(fx.project, 'a.txt'), 'inside\n')
+  const run = fx.vajra(['run', '--headless', '--trace', '--network', 'open', '--agent', 'none', '--', 'sh', '-c', 'echo pwn > a.txt 2>/dev/null; true'])
+  assert.equal(run.status, 0, run.stderr)
+  const shown = fx.vajra(['activity', 'show', 'last'])
+  assert.equal(shown.status, 0, shown.stderr)
+  assert.match(shown.stdout, /project\s+write 1/)
+  assert.match(shown.stdout, /write .*[/\\]a\.txt/, 'the read-only path that was attempted is named')
+})
+
 test('summaries count commands, hosts and attempts, and tallies replace repeats', () => {
   const events = [
     { kind: 'exec', t: 1, pid: 2, argv: ['/usr/bin/git', 'status'] },

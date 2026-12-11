@@ -82,11 +82,9 @@ policy that `vajra init` would save applies in memory for this run
 
 ## Reading the startup lines
 
-A run prints the control-page address and one status line on stderr,
-something like:
+A run prints one status line on stderr, something like:
 
 ```text
-vajra: control page: http://127.0.0.1:<port>/#token=…
 vajra: /path/to/project: balanced (not saved; run vajra init to save it); writable package.json, src; create in .; 0 hidden; env: filtered; network: restricted to api.anthropic.com:443, platform.claude.com:443, registry.npmjs.org:443
 ```
 
@@ -94,10 +92,12 @@ vajra: /path/to/project: balanced (not saved; run vajra init to save it); writab
 Read it as:
 
 - **control page** — this session's own local page, for changing rights and
-  allowing refused hosts while Vajra runs (below). The token is in the
-  address's fragment. No browser is opened for you; add `--open` if you want
-  one, and `--verbose` for the detailed startup lines instead of the one
-  status line.
+  allowing refused hosts while Vajra runs (below). Nothing about it is
+  printed at startup and no browser is opened for you: run `vajra status`
+  in another terminal and it shows the page's address (token included) for
+  each running session, or add `--open` to open it in a browser at start.
+  `--verbose` prints the detailed startup lines instead of the one status
+  line.
 - **the policy named after the project** — `balanced (not saved; …)` when no
   `.vajra.json` exists yet, or the file name when one is in use.
 - **writable / create** — the project paths the agent may change, and where
@@ -211,7 +211,10 @@ With no argument it means the one running session in the current project;
 with several, it names them and asks you to name one. A headless session has
 no restart loop and is refused. `vajra status` lists the sessions running
 now, cross-checked against `/proc`, with a `rules changed` marker when the
-file on disk differs from the rules the session started with. `vajra stop`
+file on disk differs from the rules the session started with; under the
+rows it also shows each running session's control-page address and any host
+it was refused, with the reason — the on-demand place for both, since
+neither is printed over a running agent's screen. `vajra stop`
 signals a session only after checking in `/proc` that the recorded process
 is still that session's own `vajra` process. The dashboard's Restart and Stop
 buttons do the same two things.
