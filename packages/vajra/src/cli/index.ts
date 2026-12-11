@@ -3,6 +3,11 @@
 // Must stay the first import: it runs before the native addon is loaded, so an
 // unsupported platform gets the real reason rather than a loader error.
 import '@codekalakaars/vajra-sandbox/platform-guard'
+// Second, before everything else loads: enabling Node's compile cache here
+// (in a validated 0700 state directory, or not at all) is what lets the
+// imports below reuse compiled code. It creates nothing without a HOME or
+// an absolute XDG_STATE_HOME, and never refuses a command.
+import '../compile-cache.js'
 import { CommanderError } from 'commander'
 import { realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
