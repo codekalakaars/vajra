@@ -11,6 +11,9 @@ import { setTimeout as delay } from 'node:timers/promises'
  * Overload protection in a real confined session. A real memory hog is started under a small limit with a short grace:
  * the guard warns, then stops the hog's branch and leaves the session (and its shell) alone; with nothing but the hog to
  * stop, it stops the session with exit 124. A quiet session, and one with the guard off, record nothing.
+ * The `--max-memory` runs pass `--no-cgroup`: they pin the polling guard's warn-then-act path,
+ * which an automatic kernel `memory.max` (a hard cap, OOM-killing the hog at allocation) would
+ * pre-empt where cgroup2 delegation exists — that layer is cgroup.test.mjs's subject.
  */
 
 const dist = join(import.meta.dirname, '..', 'dist')
@@ -57,7 +60,7 @@ function fixture(t) {
 test('a memory hog is warned about, then its branch is stopped, and the session carries on', { skip }, t => {
   const fx = fixture(t)
   // The shell starts the hog as a child and waits for it. The guard samples every 2 s; grace 3 s.
-  const result = fx.run(['run', '--headless', '--agent', 'none', '--max-memory', '300M', '--overload-grace', '3', '--', 'sh', '-c', 'node hog.cjs & wait; echo shell-still-here'])
+  const result = fx.run(['run', '--headless', '--no-cgroup', '--agent', 'none', '--max-memory', '300M', '--overload-grace', '3', '--', 'sh', '-c', 'node hog.cjs & wait; echo shell-still-here'])
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /shell-still-here/, 'the shell was spared')
   assert.match(result.stderr, /vajra: overload: the session uses \d+ MiB of memory, against a limit of 300 MiB/)
@@ -71,7 +74,7 @@ test('a memory hog is warned about, then its branch is stopped, and the session 
 
 test('with nothing but the hog to stop, the session is stopped with exit 124', { skip }, t => {
   const fx = fixture(t)
-  const result = fx.run(['run', '--headless', '--agent', 'none', '--max-memory', '300M', '--overload-grace', '3', '--', 'node', 'hog.cjs'])
+  const result = fx.run(['run', '--headless', '--no-cgroup', '--agent', 'none', '--max-memory', '300M', '--overload-grace', '3', '--', 'node', 'hog.cjs'])
   assert.equal(result.status, 124, result.stderr)
   assert.match(result.stderr, /stopping the session/)
   assert.equal(fx.record().meta.exitCode, 124)
@@ -80,7 +83,7 @@ test('with nothing but the hog to stop, the session is stopped with exit 124', {
 test('status and the dashboard list show the level while it lasts', { skip }, async t => {
   const fx = fixture(t)
   // A long grace: it warns and keeps warning, and nothing is stopped.
-  const session = fx.start(['run', '--headless', '--agent', 'none', '--max-memory', '300M', '--overload-grace', '600', '--', 'sh', '-c', 'node hog.cjs & wait'])
+  const session = fx.start(['run', '--headless', '--no-cgroup', '--agent', 'none', '--max-memory', '300M', '--overload-grace', '600', '--', 'sh', '-c', 'node hog.cjs & wait'])
   let status
   for (let i = 0; i < 200; i++) {
     status = JSON.parse(fx.run(['status', '--json']).stdout).sessions[0]

@@ -102,18 +102,28 @@ are built and verified (see [docs/releasing.md](docs/releasing.md)) but no
   `--max-disk 0` or `"maxDisk": "0"` turns it off. `limits.maxDisk` and
   `limits.maxProcesses` in your user configuration (as a floor) and in
   `.vajra.json`, plus `--max-disk`/`--max-processes` on the command line,
-  set the caps field by field; the process cap stays opt-in. Across
+  set the caps field by field; the polling process cap stays opt-in (the
+  overload guard's staged thresholds are the polling default), and
+  `--max-processes 0` / `limits.maxProcesses: 0` turns the process limit off
+  entirely. Across
   concurrent capped sessions there is also an aggregate disk cap: when
   their growth together crosses it, only the largest-growing session is
   stopped (124) and the others are warned in their record and in
   `vajra status`; a session with its cap off neither publishes nor counts.
-- **Kernel limits behind `--cgroup-dir`**: an opt-in cgroup2 parent makes
-  the kernel enforce a session's effective process, memory and CPU limits
-  (`pids.max`, `cpu.max`, `memory.max` with swap off) inside the view,
-  fail-closed — a parent that cannot take a limit refuses the start (125)
-  naming the cause. Disk has no cgroup equivalent and no cross-session
-  total is imposed; the polling guards still run. `vajra doctor`'s Cgroups
-  row reports what the machine offers (info when unusable, never a failure).
+- **Kernel limits, automatic where the machine allows**: a delegated,
+  writable, user-owned cgroup2 parent (discovered automatically, as
+  `--no-cgroup` turns it off) makes the kernel enforce a session's process
+  limit — yours, or a built-in default cap scaled by cores — inside the
+  view, with memory and CPU limits enforced the same way when you set them
+  (`memory.max` with swap off); no memory or CPU cap is invented by
+  default. Where no parent is available the session runs on the polling
+  guards alone, with the reason recorded in its activity record, in
+  `vajra status`, and in `vajra doctor`'s Cgroups row (`auto: active` /
+  `auto: unavailable`). `--cgroup-dir <path>` still names a parent
+  explicitly and fail-closed (125 when a limit cannot be applied). A fork
+  refused at `pids.max` is recorded and summarised by name. Disk has no
+  cgroup equivalent and no cross-session total is imposed; the polling
+  guards still run.
 - **Quiet startup, denials named**: no control-page address is printed and
   no browser opened at startup (`--open` still opens it; `--verbose` shows
   the detailed lines). `vajra status` shows each running session's control
@@ -312,8 +322,9 @@ are built and verified (see [docs/releasing.md](docs/releasing.md)) but no
 - Node 22 or later is required to run the installed command; building
   from source additionally needs pnpm and a Rust toolchain.
 - The disk and overload caps are polling checks, so they can overshoot
-  within one poll; `--cgroup-dir` kernel limits are opt-in, need a
-  delegated cgroup2 parent, and bound no disk growth.
+  within one poll; the automatic cgroup2 kernel limits need a delegated
+  cgroup2 parent (polling-only where there is none) and bound no disk
+  growth.
 - T3 Code wrappers and the OpenCode broker are experimental and paused,
   outside the 0.1.0 support promise (see [docs/support.md](docs/support.md)).
 - See "What it does not protect against" in the README and the residual

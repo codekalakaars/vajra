@@ -107,6 +107,8 @@ export interface CliSessionOptions {
   maxDisk?: number
   /** `--cgroup-dir <path>`: delegated cgroup2 parent under which this session's kernel limits are enforced. */
   cgroupDir?: string
+  /** Commander sets this to false for `--no-cgroup`: kernel limits are off for this run. */
+  cgroup?: boolean
   trace?: boolean
   traceExec?: boolean
   traceReads?: boolean
@@ -142,7 +144,9 @@ export function addSessionOptions<T extends Command>(command: T): T {
     .option('--learn-network', 'Record which hosts the program uses: every host on port 443 is allowed through the proxy and listed at the end, so you can build a restricted allowlist')
     .option('--learn', 'File learning run: run confined exactly as usual (nothing is loosened), record the file paths the command tried to use outside the current rights, and print proposed .vajra.json rights with their evidence at the end. Secret-looking paths are reported touched, never proposed. Nothing is written unless --learn-write or a yes answer at a terminal')
     .option('--learn-write', 'With --learn, write the proposed rights to .vajra.json at the end (the previous file is kept in policy history, so vajra undo can revert) instead of only printing them')
-    .addOption(new Option('--max-processes <n>', 'Stop the session when its process tree grows past n processes').argParser((value: string) => {
+    .addOption(new Option('--max-processes <n>', 'Stop the session when its process tree grows past n processes (0 turns the process limit, polling and kernel alike, off)').argParser((value: string) => {
+      // `0` is the explicit off switch, as for `--max-disk 0`: `parseCount` refuses it everywhere else.
+      if (/^0\s*$/.test(value.trim())) return 0
       try { return parseCount(value, '--max-processes') } catch (error) { throw new InvalidArgumentError(error instanceof Error ? error.message : String(error)) }
     }))
     .addOption(new Option('--max-disk <size>', 'Stop the session when it has written more than this much (for example 2G) under the project and its tool cache; 0 turns the default-on disk cap off').argParser((value: string) => {
@@ -165,7 +169,8 @@ export function addSessionOptions<T extends Command>(command: T): T {
       return seconds
     }))
     .option('--no-overload-guard', 'Turn off overload protection (on by default: it warns when the machine is overloaded and stops what causes it if it lasts)')
-    .option('--cgroup-dir <path>', 'Enforce this session\'s --max-processes, --max-memory and --max-cpu limits with cgroup2 under this delegated parent directory (a writable slice whose subtree_control enables cpu, memory and pids; `vajra doctor` reports what this machine offers); refuses to start (125) if they cannot be applied. The polling guards still apply, and disk growth has no cgroup equivalent')
+    .option('--cgroup-dir <path>', 'Enforce this session\'s --max-processes, --max-memory and --max-cpu limits with cgroup2 under this delegated parent directory (a writable slice whose subtree_control enables the controllers those limits need; `vajra doctor` reports what this machine offers); refuses to start (125) if they cannot be applied. The polling guards still apply, and disk growth has no cgroup equivalent')
+    .option('--no-cgroup', 'Turn off automatic kernel (cgroup2) limits for this run: no session cgroup is created and the polling guards are the only bound (cannot be combined with --cgroup-dir)')
     .option('--trace', 'Record which commands the session runs and which files it writes, so settings can be tuned from what the agent really did (off by default: each file write costs about 0.2 ms; denied attempts are marked with the deciding rule)')
     .option('--no-trace', 'Do not record commands or file operations: turn off the recording an interactive session does by default')
     .option('--trace-exec', 'Record only which commands the session runs (no file operations and no denied-file verdicts); off for headless runs unless asked')
@@ -218,6 +223,10 @@ export function sessionOptions(options: CliSessionOptions) {
     ...(options.traceReads ? { traceReads: true } : {}),
     ...(options.allowUnscrubbedGitConfig ? { allowUnscrubbedGitConfig: true } : {}),
     ...(options.cgroupDir !== undefined ? { cgroupDir: options.cgroupDir } : {}),
+    // Only `--no-cgroup` names the mode (there is no positive flag): without it the automatic
+    // discovery runs, and a `--cgroup-dir` makes it explicit and strict. Both together are
+    // refused in shell.ts (125).
+    ...(options.cgroup === false ? { cgroupMode: 'off' as const } : {}),
   }
 }
 

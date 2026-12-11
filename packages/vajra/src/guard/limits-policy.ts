@@ -8,13 +8,15 @@ import { describeValue, PolicyFileError } from './policy-error.js'
  *
  * `maxDisk` is a size string (`2G`, `500M`, a byte count, or `0`) for the bytes
  * a session may add under its writable roots, and `maxProcesses` a whole
- * number of processes of at least 1. These are the same shapes the
+ * number of processes of at least 1, or `0`. These are the same shapes the
  * `--max-disk` and `--max-processes` flags take, so a flag and a file value
  * can be compared field by field. The disk cap is on by default (see
  * `defaultDiskCapBytes` in `session/guardrails.ts`); `0` turns it off
- * explicitly, from either file, and a flag of `0` wins over both files.
- * `maxProcesses` has no default: the overload guard's machine-wide process
- * checks already cover processes, so this stays opt-in. Validated by hand
+ * explicitly, from either file, and a flag of `0` wins over both files. The
+ * polling process limit has no default (the overload guard's staged process
+ * checks are the polling default; see docs/overload.md), and `0` turns off
+ * both that explicit polling limit and the built-in kernel process cap a
+ * cgroup session would otherwise get. Validated by hand
  * like the other keys: a bad value is a refusal naming the file and the key,
  * never a quietly ignored setting.
  */
@@ -23,7 +25,7 @@ export interface LimitsSettings {
   maxDisk?: string
   /** The same limit in bytes: a positive number, or 0 when the cap is explicitly off. */
   maxDiskBytes?: number
-  /** The session process-tree limit, when set (a whole number of at least 1). */
+  /** The session process-tree limit, when set (a whole number of at least 1, or 0 for explicitly off). */
   maxProcesses?: number
 }
 
@@ -76,8 +78,8 @@ export function parseLimitsPolicy(value: unknown, path: string, where: string): 
   }
   const maxProcesses = record.maxProcesses
   if (maxProcesses !== undefined) {
-    if (typeof maxProcesses !== 'number' || !Number.isInteger(maxProcesses) || maxProcesses < 1) {
-      fail(`.maxProcesses must be a whole number of at least 1, not ${describeValue(maxProcesses)}`)
+    if (typeof maxProcesses !== 'number' || !Number.isInteger(maxProcesses) || maxProcesses < 0) {
+      fail(`.maxProcesses must be a whole number of at least 1, or 0 to turn the process limit off, not ${describeValue(maxProcesses)}`)
     }
     out.maxProcesses = maxProcesses
   }
@@ -103,11 +105,16 @@ function diskRank(bytes: number): number {
   return bytes === 0 ? Infinity : bytes
 }
 
+/** The process limit as a number to compare: explicitly off (`0`) is looser than any finite limit, exactly as for disk. */
+export function processLimitRank(count: number): number {
+  return count === 0 ? Infinity : count
+}
+
 /**
  * The limits floor. The user's configuration is a floor the project file
  * cannot loosen: a project may tighten a limit (a smaller disk cap or process
- * limit) but never raise one above the user's, and never turn a finite disk
- * cap the user set off. Turning the cap off is the loosest setting there is,
+ * limit) but never raise one above the user's, and never turn a finite cap
+ * the user set off. Turning a cap off is the loosest setting there is,
  * so a project's `0` against a user's finite cap is dropped to the user's,
  * while a user's own `0` stands unless the project tightens it with a finite
  * cap (a tightening, like a project turning overload protection back on
@@ -129,7 +136,7 @@ export function floorLimits(project: LimitsSettings, user: LimitsSettings | unde
     effective.maxDiskBytes = user.maxDiskBytes
     effective.maxDisk = user.maxDisk
   }
-  if (project.maxProcesses !== undefined && user?.maxProcesses !== undefined && project.maxProcesses > user.maxProcesses) {
+  if (project.maxProcesses !== undefined && user?.maxProcesses !== undefined && processLimitRank(project.maxProcesses) > processLimitRank(user.maxProcesses)) {
     effective.maxProcesses = user.maxProcesses
     ignored = true
   } else if (project.maxProcesses === undefined && user?.maxProcesses !== undefined) {
@@ -152,9 +159,11 @@ export interface ResolvedLimits {
   maxDiskSource: LimitSource
   /** True when the effective source above explicitly turned the cap off (`0`), as opposed to no limit being set. */
   maxDiskDisabled: boolean
-  /** The effective session process limit, or null when none is set. */
+  /** The effective session process limit, or null when none is set (or it is explicitly off). */
   maxProcesses: number | null
   maxProcessesSource: LimitSource
+  /** True when the effective source explicitly turned the process limit off (`0`). */
+  maxProcessesDisabled: boolean
 }
 
 /**
@@ -215,12 +224,23 @@ export function resolveEffectiveLimits(options: {
 
   let maxProcesses: number | null
   let maxProcessesSource: LimitSource
+  let maxProcessesDisabled = false
   if (options.flag?.maxProcesses !== undefined) {
-    maxProcesses = options.flag.maxProcesses
     maxProcessesSource = 'flag'
+    if (options.flag.maxProcesses === 0) {
+      maxProcesses = null
+      maxProcessesDisabled = true
+    } else {
+      maxProcesses = options.flag.maxProcesses
+    }
   } else if (configured.maxProcesses !== undefined) {
-    maxProcesses = configured.maxProcesses
     maxProcessesSource = processesConfiguredSource
+    if (configured.maxProcesses === 0) {
+      maxProcesses = null
+      maxProcessesDisabled = true
+    } else {
+      maxProcesses = configured.maxProcesses
+    }
   } else {
     maxProcesses = null
     maxProcessesSource = 'built-in defaults'
@@ -237,5 +257,6 @@ export function resolveEffectiveLimits(options: {
     maxDiskDisabled,
     maxProcesses,
     maxProcessesSource,
+    maxProcessesDisabled,
   }
 }

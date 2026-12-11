@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process'
+import { cpus } from 'node:os'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, closeSync, readdirSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, parse as parsePath } from 'node:path'
@@ -15,7 +16,7 @@ import { findExecutable } from '../guard/launch.js'
 import { activityRoot, listSessions, uncreatableAncestor } from '../activity/log.js'
 import { resolveProject } from './project-root.js'
 import { startNetworkSession, type NetworkSession } from '../network/session.js'
-import { probeCgroup, type CgroupProbe } from '../session/cgroup.js'
+import { AUTO_CGROUP_FIX, defaultProcessCapTasks, probeCgroup, type CgroupProbe } from '../session/cgroup.js'
 import {
   WRAPPER_AGENTS,
   defaultWrappersDir,
@@ -678,8 +679,8 @@ export function checkOverload(options: OverloadCheckOptions = {}): DoctorRow {
       data: {
         enabled: null, ...base, maxMemory: null, maxMemoryBytes: null, maxCpuCores: null, source: 'user config',
         maxDisk: null, maxDiskBytes: null, maxDiskSource: null, maxDiskOrigin: null, maxDiskDisabled: null,
-        maxProcesses: null, maxProcessesSource: null,
-        limits: { maxDiskBytes: null, maxDisk: null, maxDiskSource: null, maxDiskOrigin: null, maxDiskDisabled: null, maxProcesses: null, maxProcessesSource: null, diskFreeBytes: null },
+        maxProcesses: null, maxProcessesSource: null, maxProcessesDisabled: null,
+        limits: { maxDiskBytes: null, maxDisk: null, maxDiskSource: null, maxDiskOrigin: null, maxDiskDisabled: null, maxProcesses: null, maxProcessesSource: null, maxProcessesDisabled: null, diskFreeBytes: null },
       },
     })
   }
@@ -704,6 +705,7 @@ export function checkOverload(options: OverloadCheckOptions = {}): DoctorRow {
     maxDiskDisabled: resolvedLimits.maxDiskDisabled,
     maxProcesses: resolvedLimits.maxProcesses,
     maxProcessesSource: resolvedLimits.maxProcessesSource,
+    maxProcessesDisabled: resolvedLimits.maxProcessesDisabled,
     /** The free space measured in this check, which the built-in default cap is half of. */
     diskFreeBytes: freeBytes,
   }
@@ -714,7 +716,9 @@ export function checkOverload(options: OverloadCheckOptions = {}): DoctorRow {
     : resolvedLimits.maxDiskSource === 'built-in defaults'
       ? `disk growth limit ${formatSize(resolvedLimits.maxDiskBytes as number)} (source: built-in defaults; half of ${formatSize(freeBytes)} free, floored at 1 GiB)`
       : `disk growth limit ${formatSize(resolvedLimits.maxDiskBytes as number)} (source: ${resolvedLimits.maxDiskSource})`
-  const processesPhrase = `session processes ${resolvedLimits.maxProcesses ?? 'no limit'} (source: ${resolvedLimits.maxProcessesSource})`
+  const processesPhrase = resolvedLimits.maxProcessesDisabled
+    ? `session processes no limit (source: ${resolvedLimits.maxProcessesSource}; 0 disables)`
+    : `session processes ${resolvedLimits.maxProcesses ?? 'no limit'} (source: ${resolvedLimits.maxProcessesSource})`
   const fromConfig = sources !== undefined && Object.values(sources).some(value => value !== undefined)
   const sourceName = fromConfig ? 'user config' : 'built-in defaults'
   const fieldSource = (value: string | undefined): string => value !== undefined ? 'user config' : 'built-in defaults'
@@ -767,31 +771,37 @@ export interface CgroupCheckOptions {
 }
 
 /**
- * The cgroup2 row: whether this machine can enforce a session's own limits in the kernel with
- * `--cgroup-dir` — a cgroup2 mount, a writable delegated parent (this process's own cgroup, then its
- * ancestors, judged in `session/cgroup.ts`), and the cpu, memory and pids controllers enabled for a
- * child cgroup there. Unavailable is `info`, never a problem: cgroup enforcement is opt-in, the
- * polling overload guard and guardrails run either way, and nothing about a session changes. A launch
- * that asked for cgroups still verifies each limit it applies and refuses when one cannot be applied;
- * this row reports what the machine offers, not a promise for a particular parent.
+ * The cgroup2 row, in the automatic mode's terms: whether a session started here with no cgroup
+ * flag gets kernel limits — a cgroup2 mount and a delegated, writable, user-owned parent (this
+ * process's own cgroup, then its ancestors, judged in `session/cgroup.ts`) enabling the pids
+ * controller for a child cgroup there. That is the controller the built-in default cap needs;
+ * a session that also sets a memory or CPU limit needs that controller enabled too, and degrades
+ * to the polling guards (recording why) when it is not — the launches still verify each limit
+ * they apply. Unavailable is `info`, never a problem: the polling overload guard and guardrails
+ * run either way, and nothing about a session's confinement changes.
  */
 export function checkCgroup(options: CgroupCheckOptions = {}): DoctorRow {
-  const probe = options.probe ?? probeCgroup()
+  const probe = options.probe ?? probeCgroup({ neededControllers: ['pids'], requireUserOwned: true })
+  const defaultMaxProcesses = defaultProcessCapTasks(cpus().length)
   const data = {
     available: probe.available,
+    mode: 'auto',
+    active: probe.available,
     mountPath: probe.mountPath,
     parentDir: probe.parentDir,
     ownCgroupDir: probe.ownCgroupDir,
     controllers: probe.controllers,
     subtreeControllers: probe.subtreeControllers,
     missingControllers: probe.missingControllers,
+    neededControllers: probe.neededControllers ?? ['pids'],
+    defaultMaxProcesses,
   }
   if (probe.available) {
     return row({
       id: 'cgroup',
       name: 'Cgroups',
       status: 'ok',
-      text: `available: cgroup2 at ${probe.mountPath}; a child cgroup under ${probe.parentDir} can use cpu, memory, pids (pass it with --cgroup-dir)`,
+      text: `auto: active (${probe.parentDir}); cgroup2 at ${probe.mountPath} enables pids for a child cgroup there (built-in kernel process cap pids.max ${defaultMaxProcesses}; a memory or CPU limit you set applies too when its controller is enabled; --cgroup-dir <path> forces a named parent, --no-cgroup turns auto off)`,
       data,
     })
   }
@@ -799,8 +809,8 @@ export function checkCgroup(options: CgroupCheckOptions = {}): DoctorRow {
     id: 'cgroup',
     name: 'Cgroups',
     status: 'info',
-    text: `unavailable: ${doctorOneLine(probe.reason ?? 'cgroup2 cannot be used here')}`,
-    fix: 'delegate a cgroup2 slice to this user (a systemd user session usually does) and name it with --cgroup-dir; without it the polling overload guard still applies',
+    text: `auto: unavailable (${doctorOneLine(probe.reason ?? 'cgroup2 cannot be used here')}; fix: ${AUTO_CGROUP_FIX})`,
+    fix: `${AUTO_CGROUP_FIX}; without it the polling overload guard still applies`,
     data,
   })
 }

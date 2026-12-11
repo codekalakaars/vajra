@@ -115,7 +115,7 @@ test('status lists a running session and stop ends it (outer process gone)', { s
   })
   assert.ok(found, 'status --json never listed the running session')
   const [view] = listed.sessions
-  assert.deepEqual(Object.keys(view).sort(), ['age', 'ageMs', 'agent', 'allowlistSize', 'command', 'controlPage', 'headless', 'id', 'name', 'network', 'overload', 'pid', 'project', 'refusedHosts', 'rulesChanged', 'startedAt', 'state'].sort())
+  assert.deepEqual(Object.keys(view).sort(), ['age', 'ageMs', 'agent', 'allowlistSize', 'cgroup', 'command', 'controlPage', 'headless', 'id', 'name', 'network', 'overload', 'pid', 'project', 'refusedHosts', 'rulesChanged', 'startedAt', 'state'].sort())
   assert.equal(view.controlPage, null, 'a headless session has no control page to show')
   assert.deepEqual(view.refusedHosts, [], 'and no refused hosts')
   assert.equal(view.name, 'shell@project')
@@ -275,6 +275,37 @@ s.on('error', () => process.exit(0))
   assert.ok(human.stdout.includes(`control page ${view.name}: ${view.controlPage}`), human.stdout)
   assert.ok(human.stdout.includes(`refused ${view.name}: refused.test:443 (not in the allowlist) — denied ×1`), human.stdout)
   assert.equal(human.stdout.trim().split('\n').at(-1), 'dashboard: not running (start it with vajra ui)', 'the dashboard line stays last')
+})
+
+test('status shows whether kernel limits are active per session, from the record, sanitized', async t => {
+  const fx = fixture(t)
+  const pid = await gonePid(t)
+  fx.record('20260101-000004-eeee', {
+    pid,
+    cgroup: { mode: 'auto', active: true, path: '/sys/fs/cgroup/user.slice/vajra-1-abcd1234', parentDir: '/sys/fs/cgroup/user.slice', maxProcesses: 3000 },
+  })
+  fx.record('20260101-000005-ffff', {
+    pid,
+    cgroup: { mode: 'auto', active: false, reason: `no writable parent\u001b[31m\nvajra: forged --token=supersecretvalue` },
+  })
+  fx.record('20260101-000006-aaaa', {
+    pid,
+    cgroup: { mode: 'off', active: false, reason: 'kernel cgroup limits are off for this session (--no-cgroup)' },
+  })
+  fx.record('20260101-000007-bbbb', { pid, cgroup: { mode: 'sometimes', active: 'yes' } })
+  const human = fx.run(['status'])
+  assert.equal(human.status, 0, human.stderr)
+  assert.ok(!human.stdout.includes('\u001b'), 'a raw escape reached the terminal')
+  assert.ok(!human.stdout.includes('supersecretvalue'))
+  assert.match(human.stdout, /kernel limits shell@project: active \(auto, pids\.max 3000\) at \/sys\/fs\/cgroup\/user\.slice\/vajra-1-abcd1234/)
+  assert.match(human.stdout, /kernel limits shell@project: not active \(no writable parent/)
+  assert.match(human.stdout, /kernel limits shell@project: not active \(off \(--no-cgroup\)\)/)
+  const json = JSON.parse(fx.run(['status', '--json']).stdout)
+  const byId = Object.fromEntries(json.sessions.map(session => [session.id, session.cgroup]))
+  assert.deepEqual(byId['20260101-000004-eeee'], { mode: 'auto', active: true, path: '/sys/fs/cgroup/user.slice/vajra-1-abcd1234', parentDir: '/sys/fs/cgroup/user.slice', reason: null, maxProcesses: 3000 })
+  assert.equal(byId['20260101-000005-ffff'].active, false)
+  assert.ok(!byId['20260101-000005-ffff'].reason.includes('supersecretvalue'))
+  assert.equal(byId['20260101-000007-bbbb'], null, 'a misshapen recorded cgroup state is null, never trusted')
 })
 
 test('stop usage errors are 125 and an unknown session is 1', t => {

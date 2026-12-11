@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url'
 
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
-const { parseSize, parseCount, countTree, startGuardrails, diskUsage, diskPollDelayMs, DISK_POLL_MAX_MS, defaultDiskCapBytes, defaultDiskCapAt, freeDiskBytes, MIN_DEFAULT_DISK_CAP_BYTES } = await import(pathToFileURL(join(dist, 'session', 'guardrails.js')).href)
+const { parseSize, parseCount, countTree, startGuardrails, diskUsage, diskPollDelayMs, DISK_POLL_MAX_MS, defaultDiskCapBytes, defaultDiskCapAt, freeDiskBytes, MIN_DEFAULT_DISK_CAP_BYTES, pollingLimits } = await import(pathToFileURL(join(dist, 'session', 'guardrails.js')).href)
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
 const view = probeBubblewrap()
 const skip = view.works ? false : `bubblewrap cannot build the view here: ${view.detail}`
@@ -197,9 +197,41 @@ function project(t) {
   return { run }
 }
 
+test('when the kernel enforces the process limit the poller stands down, and pids.events rises are reported', async t => {
+  // The poller and pids.max count differently (host processes vs tasks, guard threads included)
+  // and disagree on what crossing means, so the poller's immediate stop must not also run.
+  assert.deepEqual(pollingLimits({ maxProcesses: 30, maxDiskBytes: 1024 }, 30), { maxDiskBytes: 1024 })
+  assert.deepEqual(pollingLimits({ maxProcesses: 30 }, undefined), { maxProcesses: 30 })
+  assert.deepEqual(pollingLimits({}, 3000), {})
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-pids-events-')))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  writeFileSync(join(dir, 'pids.events'), 'max 0\n')
+  const hits = []
+  const stop = startGuardrails({
+    rootPid: process.pid, limits: {}, writableRoots: [dir], intervalMs: 25,
+    cgroupPids: { path: dir, onHit: events => hits.push(events) },
+    onBreach: () => assert.fail('watching pids.events must never breach'),
+  })
+  const until = async predicate => {
+    const deadline = Date.now() + 10_000
+    while (!predicate() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 25))
+  }
+  writeFileSync(join(dir, 'pids.events'), 'oom_kill 1\nmax 3\n')
+  await until(() => hits.length === 1)
+  writeFileSync(join(dir, 'pids.events'), 'max 3\n')
+  await new Promise(resolve => setTimeout(resolve, 150))
+  assert.deepEqual(hits, [3], 'an unchanged counter is not a new hit')
+  writeFileSync(join(dir, 'pids.events'), 'max 9\n')
+  await until(() => hits.length === 2)
+  stop()
+  assert.deepEqual(hits, [3, 9])
+})
+
 test('a runaway fork is stopped at the process limit, with exit 124 and a clear line', { skip }, t => {
   const { run } = project(t)
-  const result = run(['--max-processes', '30', '--agent', 'none', '--', 'sh', '-c', 'for i in $(seq 1 150); do sleep 20 & done; wait'])
+  // --no-cgroup pins the polling path: with a kernel process limit active the same runaway would
+  // be refused fork by fork in the kernel and the session would carry on (see cgroup.test.mjs).
+  const result = run(['--no-cgroup', '--max-processes', '30', '--agent', 'none', '--', 'sh', '-c', 'for i in $(seq 1 150); do sleep 20 & done; wait'])
   assert.equal(result.status, 124, result.stderr)
   assert.match(result.stderr, /limit reached: the session has \d+ processes, over the limit of 30; to allow more, raise --max-processes <n> for one run, or limits\.maxProcesses in your configuration or \.vajra\.json; stopping the session/)
 })
@@ -217,7 +249,7 @@ test('a well-behaved session under generous limits is untouched, and bad values 
   assert.equal(fine.status, 0, fine.stderr)
   assert.match(fine.stdout, /fine/)
   assert.doesNotMatch(fine.stderr, /limit reached/)
-  for (const args of [['--max-disk', 'abc'], ['--max-processes', '0'], ['--max-disk', '-5G']]) {
+  for (const args of [['--max-disk', 'abc'], ['--max-processes', 'many'], ['--max-disk', '-5G']]) {
     const bad = run([...args, '--agent', 'none', '--', 'true'])
     assert.equal(bad.status, 125, `${args.join(' ')}: ${bad.stderr}`)
   }

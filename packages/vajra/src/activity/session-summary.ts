@@ -38,7 +38,18 @@ export function sessionSummaryLines(finished: FinishedActivity): string[] {
   const refused = summary.hosts.filter(host => host.denied > 0)
   const denied = deniedFileAttempts(summary)
   const deniedTotal = denied.reduce((sum, entry) => sum + entry.count, 0)
-  if (changed.length === 0 && refused.length === 0 && denied.length === 0) return []
+  // A kernel process-limit hit (forks refused with EAGAIN at pids.max) is a note in the record; it
+  // earns its place on the summary line even when nothing else happened, because the session
+  // visibly failed to fork and the remedy names the setting.
+  const limitHit = summary.notes.find(note => note.startsWith('kernel process limit hit:'))
+  const limitHitPart = (() => {
+    if (limitHit === undefined) return null
+    const match = /pids\.max (\d+)/.exec(limitHit)
+    return match === null
+      ? 'hit its kernel process limit (raise --max-processes or limits.maxProcesses)'
+      : `hit its kernel process limit (pids.max ${match[1]}; raise --max-processes or limits.maxProcesses)`
+  })()
+  if (changed.length === 0 && refused.length === 0 && denied.length === 0 && limitHitPart === null) return []
 
   const parts: string[] = []
   if (changed.length > 0) {
@@ -58,6 +69,7 @@ export function sessionSummaryLines(finished: FinishedActivity): string[] {
     // activity/file-denials.ts). Paths shown get more, in the record.
     parts.push(`${deniedTotal} denied file attempt${deniedTotal === 1 ? '' : 's'} by policy evaluation (${shown(denied.map(entry => entry.path))})`)
   }
+  if (limitHitPart !== null) parts.push(limitHitPart)
   parts.push('see vajra activity show last')
   // The name is recorded text like the file and host names below: shown
   // through preview()/displaySafe, so a hostile one cannot forge a line.

@@ -110,6 +110,27 @@ export function recordOverload(level: 'ok' | 'warning' | 'critical', why: string
   current?.setOverload(level, why, actsAt)
 }
 
+/** Whether kernel cgroup limits are active for this session, for `vajra status`; recorded at each (re)start. */
+export function recordCgroup(info: NonNullable<SessionMeta['cgroup']>): void {
+  current?.setCgroup(info)
+}
+
+let cgroupLimitNote: string | null = null
+
+/**
+ * The kernel process limit refused a fork inside the session (the session cgroup's `pids.events`
+ * `max` counter rose): record it once, as a note in the activity record, and carry it into the
+ * session-end summary built by `finishActivity`. Returns whether this call was the recording one,
+ * so the caller can also print it where printing is safe. A restart that hits the same limit again
+ * is the same fact about this session, so it is recorded once per process.
+ */
+export function recordCgroupLimitHit(text: string): boolean {
+  if (cgroupLimitNote !== null) return false
+  cgroupLimitNote = text
+  current?.note(text)
+  return true
+}
+
 /** The policy text the session is running now, so a later comparison with the file on disk can tell whether it has drifted. */
 export function recordPolicyApplied(text: string): void {
   current?.setPolicyHash(policyHash(text))
@@ -173,6 +194,9 @@ export function finishActivity(exitCode: number | null): FinishedActivity | null
   const events: ActivityEvent[] = []
   for (const { event, count } of netCounts.values()) events.push(count > 1 ? { ...event, t: 0, count, tally: true } : { ...event, t: 0 })
   for (const change of changes) events.push({ kind: 'change', t: 0, op: change.op, path: change.path })
+  // The kernel-limit hit was already noted in the log when it happened; the summary is rebuilt
+  // from in-memory events only, so it rides along here or the summary could not name it.
+  if (cgroupLimitNote !== null) events.push({ kind: 'note', t: 0, text: cgroupLimitNote })
   return { summary: summarize(events), agent, name, network, exitCode }
 }
 

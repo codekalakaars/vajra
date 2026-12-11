@@ -1,8 +1,10 @@
 import { spawn } from 'node:child_process'
-import { statfsSync } from 'node:fs'
+import { readFileSync, statfsSync } from 'node:fs'
+import { join } from 'node:path'
 import { resolveProcessLister, type ProcessListSource } from '../platform/processes.js'
 import type { AggregateDiskAssessment } from './disk-aggregate.js'
 import type { DiskGrowthPublisher } from './disk-registry.js'
+import { parsePidsEvents } from './cgroup.js'
 
 /**
  * Limits on a runaway session. Vajra decides what an agent may touch, not how much it may use; an
@@ -77,6 +79,23 @@ export interface Limits {
   maxProcesses?: number
   /** Bytes of growth under the writable roots. */
   maxDiskBytes?: number
+}
+
+/**
+ * The limits the polling guardrails may act on, given that the kernel may already enforce a
+ * process limit in the session cgroup (`kernelMaxProcesses`, the same effective number). The two
+ * count differently — the poller counts host processes in the bubblewrap-rooted tree, `pids.max`
+ * counts tasks inside the leaf, guard threads included — and they disagree about what crossing
+ * means: the poller stops the whole session at once, the kernel refuses one fork with EAGAIN and
+ * the session carries on. Running both at the same number would let the poller contradict the
+ * kernel (stopping a session the kernel merely throttled), so when the kernel enforces the process
+ * limit the poller's own process stop stands down and the kernel limit, the `pids.events` watcher
+ * below and the overload guard are the process bounds. Disk is untouched either way.
+ */
+export function pollingLimits(limits: Limits, kernelMaxProcesses?: number): Limits {
+  if (kernelMaxProcesses === undefined) return limits
+  const { maxProcesses: _kernelEnforced, ...rest } = limits
+  return rest
 }
 
 export interface Breach {
@@ -220,6 +239,13 @@ export interface GuardrailOptions {
    * this session.
    */
   onAggregateWarning?: (warning: string | null) => void
+  /**
+   * The session cgroup (host path) whose `pids.max` the kernel is enforcing, when one is active:
+   * the process poll also reads its `pids.events` and calls `onHit` when the `max` counter rises
+   * (a fork inside the session was refused with EAGAIN). The counter starts at 0 for a fresh
+   * cgroup, so any rise is this session's. Reading it here only reports; it never stops anything.
+   */
+  cgroupPids?: { path: string; onHit: (events: number) => void }
 }
 
 /** How often the process tree is counted when no interval is asked for. */
@@ -241,7 +267,7 @@ export function diskPollDelayMs(baseMs: number, lastScanMs: number): number {
 /** Start watching. Returns a function that stops the watch; the first breach stops it too. */
 export function startGuardrails(options: GuardrailOptions): () => void {
   const { limits } = options
-  if (limits.maxProcesses === undefined && limits.maxDiskBytes === undefined) return () => { options.diskGrowth?.remove() }
+  if (limits.maxProcesses === undefined && limits.maxDiskBytes === undefined && options.cgroupPids === undefined) return () => { options.diskGrowth?.remove() }
   const processInterval = options.intervalMs ?? PROCESS_POLL_MS
   const diskInterval = options.diskIntervalMs ?? options.intervalMs ?? DISK_POLL_MS
   let stopped = false
@@ -374,6 +400,26 @@ export function startGuardrails(options: GuardrailOptions): () => void {
     timer.unref()
     timers.push(timer)
     tickProcesses()
+  }
+  if (options.cgroupPids !== undefined) {
+    // Report only: a rise in the fresh cgroup's `max` counter means the kernel refused a fork.
+    // A short session can hit the limit and end between polls; the launch reads the counter one
+    // last time before removing the cgroup, so a missed rise here is still caught there.
+    const { path, onHit } = options.cgroupPids
+    let lastMax = 0
+    const tickCgroupPids = (): void => {
+      if (stopped) return
+      let events: number | null
+      try { events = parsePidsEvents(readFileSync(join(path, 'pids.events'), 'utf-8')) } catch { return }
+      if (events !== null && events > lastMax) {
+        lastMax = events
+        onHit(events)
+      }
+    }
+    const timer = setInterval(tickCgroupPids, processInterval)
+    timer.unref()
+    timers.push(timer)
+    tickCgroupPids()
   }
   if (limits.maxDiskBytes !== undefined) {
     // Publish the zero-growth record at once when the baseline was measured before the command
