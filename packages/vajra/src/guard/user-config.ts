@@ -6,7 +6,9 @@ import { describeValue, PolicyFileError } from './policy-error.js'
 import { parseNetworkPolicy, type NetworkPolicy } from './network-policy.js'
 import { parseEnvPolicy, type EnvMode, type EnvPolicy } from './env-policy.js'
 import { parseOverloadPolicy, type OverloadSettings } from './overload-policy.js'
+import { parseLimitsPolicy, type LimitsSettings } from './limits-policy.js'
 
+export { floorLimits } from './limits-policy.js'
 export { floorOverload } from './overload-policy.js'
 import { activityRoot } from '../activity/log.js'
 import { sameFile } from '../cli/project-root.js'
@@ -23,16 +25,17 @@ export { PolicyFileError }
  *     "default": { ...settings... },
  *     "agents": { "claude": { ...settings... }, ... } }
  *
- * A setting is `preset`, `network`, `env`, `grants`, `git` or `overload`, each
+ * A setting is `preset`, `network`, `env`, `grants`, `git`, `overload` or `limits`, each
  * in exactly the shape the matching `.vajra.json` key has. The merged settings
  * for one agent (`default` under `agents.<name>`) are a floor for `network`,
- * `env` and `overload` against a project's own file: see `floorNetwork`,
- * `floorEnv` and `floorOverload` (in `overload-policy.ts`).
+ * `env`, `overload` and `limits` against a project's own file: see `floorNetwork`,
+ * `floorEnv`, `floorOverload` (in `overload-policy.ts`) and `floorLimits`
+ * (in `limits-policy.ts`).
  */
 export const USER_CONFIG_AGENTS: readonly AgentName[] = AGENTS.map(agent => agent.name)
 
 const TOP_KEYS = new Set(['version', 'default', 'agents'])
-const SETTING_KEYS = new Set(['preset', 'network', 'env', 'grants', 'git', 'overload'])
+const SETTING_KEYS = new Set(['preset', 'network', 'env', 'grants', 'git', 'overload', 'limits'])
 const GRANT_KEYS = new Set(['read', 'write'])
 
 /** Directories a grant may never name: granting one would expose the system. */
@@ -71,6 +74,8 @@ export interface UserSettings {
   grants: UserGrants
   /** The section's `overload` limits, field by field; absent fields take the other section's, then the defaults. */
   overload?: OverloadSettings
+  /** The section's `limits` (disk growth cap and process limit), field by field, like `overload`. */
+  limits?: LimitsSettings
   /** True when the section named at least one setting; an empty section contributes nothing. */
   specified: boolean
 }
@@ -101,6 +106,10 @@ export interface EffectiveUserSettings {
   overload?: OverloadSettings
   /** Where each merged overload field came from (`default`, `agents.<name>`), for `config show` and doctor. */
   overloadSources?: { maxMemory?: string; maxCpu?: string; graceSeconds?: string; enabled?: string }
+  /** The merged `limits`, when either section set any field. */
+  limits?: LimitsSettings
+  /** Where each merged limits field came from (`default`, `agents.<name>`), for `config show` and doctor. */
+  limitsSources?: { maxDisk?: string; maxProcesses?: string }
   /** The `default` section named at least one setting. */
   defaultContributed: boolean
   /** This agent's section named at least one setting (false when there is no single agent). */
@@ -188,7 +197,7 @@ const emptySettings = (): UserSettings => ({
 function parseSettings(value: unknown, path: string, where: string, home: string): UserSettings {
   const record = plainObject(value, path, where)
   for (const key of Object.keys(record)) {
-    if (!SETTING_KEYS.has(key)) fail(path, `unknown key "${key}" in ${where}; known keys are preset, network, env, grants, git, overload`)
+    if (!SETTING_KEYS.has(key)) fail(path, `unknown key "${key}" in ${where}; known keys are preset, network, env, grants, git, overload, limits`)
   }
   const out = emptySettings()
   out.specified = Object.keys(record).length > 0
@@ -226,6 +235,9 @@ function parseSettings(value: unknown, path: string, where: string, home: string
   }
   if (record.overload !== undefined) {
     out.overload = parseOverloadPolicy(record.overload, path, `${where}.overload`)
+  }
+  if (record.limits !== undefined) {
+    out.limits = parseLimitsPolicy(record.limits, path, `${where}.limits`)
   }
   out.grants = parseGrants(record.grants, path, `${where}.grants`, home)
   return out
@@ -286,6 +298,14 @@ function mergeSettings(base: UserSettings, over: UserSettings | undefined): User
           ...(over.overload?.maxCpuCores !== undefined ? { maxCpuCores: over.overload.maxCpuCores } : {}),
           ...(over.overload?.graceSeconds !== undefined ? { graceSeconds: over.overload.graceSeconds } : {}),
           ...(over.overload?.enabled !== undefined ? { enabled: over.overload.enabled } : {}),
+        },
+    // Limits fields override field by field, like `overload`.
+    limits: base.limits === undefined && over.limits === undefined
+      ? undefined
+      : {
+          ...(base.limits ?? {}),
+          ...(over.limits?.maxDiskBytes !== undefined ? { maxDisk: over.limits.maxDisk, maxDiskBytes: over.limits.maxDiskBytes } : {}),
+          ...(over.limits?.maxProcesses !== undefined ? { maxProcesses: over.limits.maxProcesses } : {}),
         },
     specified: base.specified || over.specified,
   }
@@ -448,6 +468,13 @@ export function effectiveUserSettings(config: UserConfig, agent: AgentName | nul
       maxCpu: source(over?.overload?.maxCpuCores !== undefined, base.overload?.maxCpuCores !== undefined),
       graceSeconds: source(over?.overload?.graceSeconds !== undefined, base.overload?.graceSeconds !== undefined),
       enabled: source(over?.overload?.enabled !== undefined, base.overload?.enabled !== undefined),
+    }
+  }
+  if (merged.limits !== undefined && Object.keys(merged.limits).length > 0) {
+    out.limits = merged.limits
+    out.limitsSources = {
+      maxDisk: source(over?.limits?.maxDiskBytes !== undefined, base.limits?.maxDiskBytes !== undefined),
+      maxProcesses: source(over?.limits?.maxProcesses !== undefined, base.limits?.maxProcesses !== undefined),
     }
   }
   return out

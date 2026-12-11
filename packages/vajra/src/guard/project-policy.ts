@@ -6,6 +6,7 @@ import { PolicyFileError, describeValue } from './policy-error.js'
 import { parseNetworkPolicy, type NetworkPolicy } from './network-policy.js'
 import { parseEnvPolicy, type EnvPolicy } from './env-policy.js'
 import { parseOverloadPolicy, type OverloadSettings } from './overload-policy.js'
+import { parseLimitsPolicy, type LimitsSettings } from './limits-policy.js'
 
 export { PolicyFileError }
 
@@ -41,7 +42,7 @@ export const MAX_DEPTH = 8
 /** Keep this list in sync with `should_skip_dir` in packages/native/src/permissions.rs. */
 export const NOT_WALKED = new Set(['.git', 'node_modules', 'target'])
 
-const TOP_KEYS = new Set(['version', 'default', 'paths', 'git', 'network', 'env', 'overload'])
+const TOP_KEYS = new Set(['version', 'default', 'paths', 'git', 'network', 'env', 'overload', 'limits'])
 const RIGHT_KEYS = new Set(['read', 'write', 'delete', 'create'])
 
 export interface ProjectPolicy {
@@ -92,6 +93,16 @@ export interface ProjectPolicy {
   overload: OverloadSettings
   /** True when the policy wrote an `overload` key itself. */
   overloadExplicit: boolean
+  /**
+   * The validated `limits` key, as this file states it (before the user
+   * configuration's floor is applied at launch): the session's disk growth
+   * cap and process limit, in the same shape as the user configuration's.
+   * Absent fields mean the built-in default (disk) or no limit (processes);
+   * the launch resolution applies the floor.
+   */
+  limits: LimitsSettings
+  /** True when the policy wrote a `limits` key itself. */
+  limitsExplicit: boolean
 }
 
 /**
@@ -119,6 +130,7 @@ export function loadProjectPolicy(projectDir: string, changes: PolicyChanges = {
   const network = parseNetworkPolicy(top.network)
   const env = parseEnvPolicy(top.env)
   const overload = parseOverloadPolicy(top.overload, POLICY_FILE, '"overload"')
+  const limits = parseLimitsPolicy(top.limits, POLICY_FILE, '"limits"')
   const projectReal = realpathSync(projectDir)
 
   const paths: Record<string, unknown> = {}
@@ -184,7 +196,7 @@ export function loadProjectPolicy(projectDir: string, changes: PolicyChanges = {
     }
   }
   const json = policyJson(top, paths, git)
-  return { git, config, create, kernel, lines, fromFile, json, changed, network, networkExplicit: top.network !== undefined, env, overload, overloadExplicit: top.overload !== undefined }
+  return { git, config, create, kernel, lines, fromFile, json, changed, network, networkExplicit: top.network !== undefined, env, overload, overloadExplicit: top.overload !== undefined, limits, limitsExplicit: top.limits !== undefined }
 }
 
 /**
@@ -207,6 +219,8 @@ function policyJson(top: Record<string, unknown>, paths: Record<string, unknown>
       if (top.env !== undefined) out.env = top.env
     } else if (key === 'overload') {
       if (top.overload !== undefined) out.overload = top.overload
+    } else if (key === 'limits') {
+      if (top.limits !== undefined) out.limits = top.limits
     } else if (key === 'paths') {
       out.paths = paths
     }

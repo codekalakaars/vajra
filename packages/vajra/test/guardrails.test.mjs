@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url'
 
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
-const { parseSize, parseCount, countTree, startGuardrails, diskUsage } = await import(pathToFileURL(join(dist, 'session', 'guardrails.js')).href)
+const { parseSize, parseCount, countTree, startGuardrails, diskUsage, defaultDiskCapBytes, defaultDiskCapAt, freeDiskBytes, MIN_DEFAULT_DISK_CAP_BYTES } = await import(pathToFileURL(join(dist, 'session', 'guardrails.js')).href)
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
 const view = probeBubblewrap()
 const skip = view.works ? false : `bubblewrap cannot build the view here: ${view.detail}`
@@ -21,6 +21,52 @@ test('sizes and counts parse strictly', () => {
   for (const bad of ['', 'abc', '-1G', '0', '5X', '1e9', '2 G G']) assert.throws(() => parseSize(bad), /not a/, bad)
   assert.equal(parseCount('12', 'x'), 12)
   for (const bad of ['0', '-3', '1.5', 'many', '']) assert.throws(() => parseCount(bad, '--max-processes'), /whole number/, bad)
+})
+
+test('the built-in disk cap is half the free space, floored at 1 GiB', () => {
+  const GiB = 1024 ** 3
+  assert.equal(MIN_DEFAULT_DISK_CAP_BYTES, GiB)
+  // Huge free space: half of it, so one session alone can never take more than half at its start.
+  assert.equal(defaultDiskCapBytes(64 * GiB), 32 * GiB)
+  assert.equal(defaultDiskCapBytes(3 * GiB), 1536 * 1024 ** 2)
+  // Small and zero free space: the 1 GiB floor still gives a session headroom to work.
+  assert.equal(defaultDiskCapBytes(1 * GiB), GiB)
+  assert.equal(defaultDiskCapBytes(100 * 1024 ** 2), GiB)
+  assert.equal(defaultDiskCapBytes(0), GiB)
+  assert.equal(defaultDiskCapBytes(-5), GiB)
+  assert.equal(defaultDiskCapBytes(Number.NaN), GiB)
+  // The sampler is injectable, like the overload host sampler: the path is handed to it.
+  assert.equal(defaultDiskCapAt('/some/project', path => { assert.equal(path, '/some/project'); return 8 * GiB }), 4 * GiB)
+  assert.equal(defaultDiskCapAt('/some/project', () => 0), GiB)
+  // The real sampler multiplies statfs bavail by bsize, and an unreadable path is no free space.
+  const fakeStatfs = path => { assert.equal(path, '/x'); return { bavail: 1024, bsize: 4096 } }
+  assert.equal(freeDiskBytes('/x', fakeStatfs), 1024 * 4096)
+  assert.equal(freeDiskBytes('/definitely/not/here'), 0)
+  assert.ok(freeDiskBytes(tmpdir()) > 0, 'the real filesystem reports free bytes')
+})
+
+test('a supplied baseline counts growth from before the command started; without one the first poll is the baseline', async t => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-baseline-')))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  writeFileSync(join(dir, 'before'), Buffer.alloc(1024 * 1024, 1))
+  // Baseline measured before the (simulated) command runs: growth written after it counts.
+  const baseline = await diskUsage([dir])
+  const breaches = []
+  const stop = startGuardrails({ rootPid: process.pid, limits: { maxDiskBytes: 1024 * 1024 }, writableRoots: [dir], intervalMs: 25, diskBaselineBytes: baseline, onBreach: breach => breaches.push(breach) })
+  writeFileSync(join(dir, 'after'), Buffer.alloc(4 * 1024 * 1024, 2))
+  const deadline = Date.now() + 10_000
+  while (breaches.length === 0 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50))
+  stop()
+  assert.equal(breaches.length, 1, 'the breach is reported once')
+  assert.equal(breaches[0].kind, 'disk')
+  assert.match(breaches[0].message, /over the limit of 1 MiB/)
+
+  // Fallback: with no baseline supplied, growth before the first poll is the baseline, not a breach.
+  const fallbackBreaches = []
+  const stopFallback = startGuardrails({ rootPid: process.pid, limits: { maxDiskBytes: 1024 * 1024 }, writableRoots: [dir], intervalMs: 25, onBreach: breach => fallbackBreaches.push(breach) })
+  await new Promise(resolve => setTimeout(resolve, 200))
+  stopFallback()
+  assert.equal(fallbackBreaches.length, 0, 'the first poll only sets the baseline')
 })
 
 test('the process tree is counted from /proc, command names with spaces and parentheses included', t => {

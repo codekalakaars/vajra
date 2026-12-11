@@ -4,7 +4,7 @@
 
 `vajra init` can propose a starter `.vajra.json` after inspecting the current project. It prints each proposed right and its risks before asking to write; review it with `vajra init --print`. The proposal is a starting point, and absent output folders need to exist before they can have rules (`--create-output-dirs` creates common output folders for detected ecosystems). Git commit mode is included only when explicitly requested with `--git commit`.
 
-**Precedence with your user configuration.** The developer's own per-agent settings live in `$XDG_CONFIG_HOME/vajra/config.json` (see [user-config.md](user-config.md)), outside the project. For each setting the order is: this file first, then `agents.<name>`, then `default`, then the built-in balanced default — with one exception. For the `network`, `env` and `overload` keys below, the user configuration is a **floor**: this file may make them stricter (restricted instead of open, filtered instead of passthrough, a narrower allowlist, an extra `deny`, a smaller overload limit), but a looser part is ignored with one stderr line (`vajra: ignored .vajra.json network: it is looser than your configuration for claude`, likewise `env` and `overload`). A cloned repository ships its `.vajra.json`; it must not be able to switch off the developer's network, environment or overload protections by shipping a permissive file. The exact definition of "looser" for each key is in [user-config.md](user-config.md#precedence-and-the-floor).
+**Precedence with your user configuration.** The developer's own per-agent settings live in `$XDG_CONFIG_HOME/vajra/config.json` (see [user-config.md](user-config.md)), outside the project. For each setting the order is: this file first, then `agents.<name>`, then `default`, then the built-in balanced default — with one exception. For the `network`, `env`, `overload` and `limits` keys below, the user configuration is a **floor**: this file may make them stricter (restricted instead of open, filtered instead of passthrough, a narrower allowlist, an extra `deny`, a smaller overload limit, a smaller disk cap or process limit), but a looser part is ignored with one stderr line (`vajra: ignored .vajra.json network: it is looser than your configuration for claude`, likewise `env`, `overload` and `limits`). A cloned repository ships its `.vajra.json`; it must not be able to switch off the developer's network, environment or overload protections by shipping a permissive file. The exact definition of "looser" for each key is in [user-config.md](user-config.md#precedence-and-the-floor).
 
 ## The format
 
@@ -107,6 +107,22 @@ The control page keeps the `env` key and its position when it saves a rights, Gi
 - Omitted fields take the user's setting, then the defaults (the machine-relative thresholds in [overload.md](overload.md)).
 - **This file is floored by the user configuration.** It may tighten a limit — a smaller `maxMemory`/`maxCpu`, a shorter `graceSeconds` — but it may never raise a limit or lengthen the grace above the user's, and it may **never turn the guard off**: `"enabled": false` here is loosening even with no user setting (the default is on), so it is ignored with one stderr line, `vajra: ignored .vajra.json overload: …`. The developer turns the guard off with `--no-overload-guard` or their own configuration, never from a cloned file. A command-line flag wins over both files for that run.
 - The control page keeps the `overload` key and its position when it saves a rights, Git or network change, and a restart applies a changed key like any other edit.
+
+## The `limits` key
+
+`limits` is optional, and has the same shape in your user configuration (see [user-config.md](user-config.md)). It states this project's session limits for the [disk growth cap and process limit](overload.md#limits-of-your-own) — when Vajra stops the session at once:
+
+```json
+{
+  "version": 1,
+  "limits": { "maxDisk": "2G", "maxProcesses": 500 }
+}
+```
+
+- `maxDisk` is a size string (`2G`, `500M`) for the bytes a session may add under the project and its tool cache, or `"0"` to turn the cap off; `maxProcesses` is a whole number of at least 1. Any other key, value or type is refused naming `.vajra.json` and the key, and startup exits 125.
+- Omitted fields take the user's setting, then the defaults: for `maxDisk`, the built-in cap of half the free space at session start, at least 1 GiB (see [overload.md](overload.md)); for `maxProcesses`, no limit.
+- **This file is floored by the user configuration.** It may tighten a limit — a smaller `maxDisk` or `maxProcesses` — but a larger limit than the user's is dropped to the user's, and a `"maxDisk": "0"` against a finite cap of the user's is loosening (off is the loosest setting) and is dropped, each with one stderr line, `vajra: ignored .vajra.json limits: …`. The user's own `"maxDisk": "0"` stands unless this file tightens it with a finite cap. A command-line flag (`--max-disk`, `--max-processes`) wins over both files for that run, and `--max-disk 0` turns the cap off for that run.
+- The control page keeps the `limits` key and its position when it saves a rights, Git or network change, and a restart applies a changed key like any other edit.
 
 ## What each right means
 

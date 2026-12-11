@@ -100,7 +100,7 @@ exec "$HOME/.local/bin/vajra" run --headless --preset balanced --agent claude --
 
 ### Stop a runaway agent
 
-Overload protection is on by default: it warns when a session, or the machine because of it, crosses a limit, and if the overload is not cleared within a minute it stops the heaviest branch of the session's process tree, then the session (exit code 124). The defaults are relative to the machine (load above 4 per core, memory under 5% available, thousands of processes), so a long build does not trip them. `--max-memory 4G`, `--max-cpu 4`, `--overload-grace 30` and `--no-overload-guard` adjust it; `--max-processes 500` and `--max-disk 5G` stop a runaway session at once. See [docs/overload.md](docs/overload.md).
+Overload protection is on by default: it warns when a session, or the machine because of it, crosses a limit, and if the overload is not cleared within a minute it stops the heaviest branch of the session's process tree, then the session (exit code 124). The defaults are relative to the machine (load above 4 per core, memory under 5% available, thousands of processes), so a long build does not trip them. `--max-memory 4G`, `--max-cpu 4`, `--overload-grace 30` and `--no-overload-guard` adjust it; `--max-processes 500` and `--max-disk 5G` stop a runaway session at once, and the disk cap is on by default even with no flag: a session may grow by at most half the free space at its start (at least 1 GiB), unless `--max-disk 0` or a `limits` setting in a config file says otherwise. See [docs/overload.md](docs/overload.md).
 
 ### See what an agent did, then tune your settings
 

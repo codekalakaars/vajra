@@ -8,6 +8,9 @@ import { controlDir } from '../session/control.js'
 import { DEFAULT_LIMITS } from '../session/overload.js'
 import { effectiveUserSettings, loadUserConfig, userConfigPath } from '../guard/user-config.js'
 import { formatOverloadSize } from '../guard/overload-policy.js'
+import { resolveEffectiveLimits } from '../guard/limits-policy.js'
+import { freeDiskBytes } from '../session/guardrails.js'
+import { formatSize } from '../activity/retention.js'
 import { findExecutable } from '../guard/launch.js'
 import { activityRoot, listSessions } from '../activity/log.js'
 import { resolveProject } from './project-root.js'
@@ -542,6 +545,27 @@ export function checkDashboardDir(options: DashboardDirCheckOptions = {}): Docto
 
 export interface OverloadCheckOptions {
   env?: Readonly<Record<string, string | undefined>>
+  /**
+   * The directory whose filesystem the built-in disk cap is sized from;
+   * defaults to the current project, else the current directory.
+   */
+  projectRoot?: string | null
+  /** Bytes free at doctor time, standing in for reading the machine; a test seam like the host sampler. */
+  freeBytes?: number
+  /** Alias for `freeBytes`, for callers that name the sampled value by what it sizes. */
+  diskFreeBytes?: number
+  /** Injectable free-space sampler (path in, bytes free out); the default is `statfs` on the project. */
+  freeDiskSampler?: (path: string) => number
+  /** Alias for `freeDiskSampler`. */
+  diskFreeSampler?: (path: string) => number
+  /**
+   * Flag-equivalent limits to resolve over the configuration, naming the
+   * `flag` source. `vajra doctor` itself takes no such flags; this seam is
+   * for tests and for a caller that already resolved a run's flags.
+   */
+  flagLimits?: { maxDiskBytes?: number; maxProcesses?: number }
+  /** Alias for `flagLimits`. */
+  limits?: { maxDiskBytes?: number; maxProcesses?: number }
 }
 
 /**
@@ -553,6 +577,13 @@ export interface OverloadCheckOptions {
  * configuration is the developer's own choice, so it is `info`, never a
  * failure; a configuration that cannot be read is already the Config row's
  * problem, repeated here so this row never looks quietly default.
+ *
+ * The row also names the session `limits`: the effective disk growth cap —
+ * a flag's, the user configuration's, or the built-in default computed from
+ * the free space now present (half of it, at least 1 GiB; `0` in a file or
+ * flag turns it off, and is named `disabled`) — and the session process
+ * limit, which has no default. Like the overload thresholds, these are the
+ * `default` section's standing settings, not one project's floored result.
  */
 export function checkOverload(options: OverloadCheckOptions = {}): DoctorRow {
   const env = options.env ?? process.env
@@ -568,11 +599,13 @@ export function checkOverload(options: OverloadCheckOptions = {}): DoctorRow {
   }
   let overload: ReturnType<typeof effectiveUserSettings>['overload']
   let sources: ReturnType<typeof effectiveUserSettings>['overloadSources']
+  let limits: ReturnType<typeof effectiveUserSettings>['limits']
   try {
     const config = loadUserConfig(userConfigPath(env), env)
     const effective = config === null ? null : effectiveUserSettings(config, null)
     overload = effective?.overload
     sources = effective?.overloadSources
+    limits = effective?.limits
   } catch (error) {
     return row({
       id: 'overload-guard',
@@ -581,9 +614,40 @@ export function checkOverload(options: OverloadCheckOptions = {}): DoctorRow {
       text: 'the user configuration could not be read, so its overload limits cannot be known',
       detail: doctorOneLine(error instanceof Error ? error.message : String(error)),
       fix: 'fix the configuration (`vajra config validate` names the file and key), then run `vajra doctor` again',
-      data: { enabled: null, ...base, maxMemory: null, maxMemoryBytes: null, maxCpuCores: null, source: 'user config' },
+      data: {
+        enabled: null, ...base, maxMemory: null, maxMemoryBytes: null, maxCpuCores: null, source: 'user config',
+        maxDisk: null, maxDiskBytes: null, maxDiskSource: null, maxDiskOrigin: null, maxDiskDisabled: null,
+        maxProcesses: null, maxProcessesSource: null,
+        limits: { maxDiskBytes: null, maxDisk: null, maxDiskSource: null, maxDiskOrigin: null, maxDiskDisabled: null, maxProcesses: null, maxProcessesSource: null },
+      },
     })
   }
+  // The effective session limits: a flag (the seam above; doctor itself has none) over the user
+  // configuration's `default.limits`, over the built-in defaults — the disk cap sized from the
+  // free space present now, on the current project's filesystem.
+  const doctorPath = options.projectRoot ?? currentProjectRoot() ?? process.cwd()
+  const sampler = options.freeDiskSampler ?? options.diskFreeSampler ?? freeDiskBytes
+  const freeBytes = options.freeBytes ?? options.diskFreeBytes ?? sampler(doctorPath)
+  const flagLimits = options.flagLimits ?? options.limits
+  const resolvedLimits = resolveEffectiveLimits({
+    ...(flagLimits !== undefined ? { flag: flagLimits } : {}),
+    ...(limits !== undefined ? { configured: limits, configuredSource: 'user config' as const } : {}),
+    freeBytes,
+  })
+  const maxDiskSource = resolvedLimits.maxDiskDisabled ? 'disabled' : resolvedLimits.maxDiskSource
+  const limitsData = {
+    maxDiskBytes: resolvedLimits.maxDiskBytes,
+    maxDisk: resolvedLimits.maxDisk,
+    maxDiskSource,
+    maxDiskOrigin: resolvedLimits.maxDiskSource,
+    maxDiskDisabled: resolvedLimits.maxDiskDisabled,
+    maxProcesses: resolvedLimits.maxProcesses,
+    maxProcessesSource: resolvedLimits.maxProcessesSource,
+  }
+  const diskPhrase = resolvedLimits.maxDiskDisabled
+    ? `disk growth limit disabled (source: disabled; origin: ${resolvedLimits.maxDiskSource})`
+    : `disk growth limit ${formatSize(resolvedLimits.maxDiskBytes as number)} (source: ${resolvedLimits.maxDiskSource})`
+  const processesPhrase = `session processes ${resolvedLimits.maxProcesses ?? 'no limit'} (source: ${resolvedLimits.maxProcessesSource})`
   const fromConfig = sources !== undefined && Object.values(sources).some(value => value !== undefined)
   const sourceName = fromConfig ? 'user config' : 'built-in defaults'
   const fieldSource = (value: string | undefined): string => value !== undefined ? 'user config' : 'built-in defaults'
@@ -597,11 +661,15 @@ export function checkOverload(options: OverloadCheckOptions = {}): DoctorRow {
     maxMemoryBytes: overload?.maxMemoryBytes ?? null,
     maxCpuCores: overload?.maxCpuCores ?? null,
     source: sourceName,
+    ...limitsData,
+    limits: { ...limitsData },
     sources: {
       enabled: fieldSource(sources?.enabled),
       maxMemory: fieldSource(sources?.maxMemory),
       maxCpu: fieldSource(sources?.maxCpu),
       graceSeconds: fieldSource(sources?.graceSeconds),
+      maxDisk: maxDiskSource,
+      maxProcesses: resolvedLimits.maxProcessesSource,
     },
   }
   if (overload?.enabled === false) {
@@ -609,12 +677,12 @@ export function checkOverload(options: OverloadCheckOptions = {}): DoctorRow {
       id: 'overload-guard',
       name: 'Overload guard',
       status: 'info',
-      text: 'off in your configuration (the default section); sessions run without overload protection unless a flag or a project file turns it back on',
+      text: `off in your configuration (the default section); sessions run without overload protection unless a flag or a project file turns it back on; ${diskPhrase}; ${processesPhrase}`,
       fix: 'to turn it back on, run `vajra config unset default overload.enabled`',
       data,
     })
   }
-  const thresholds = `grace ${graceSeconds}s (source: ${fieldSource(sources?.graceSeconds)}); load warns at ${DEFAULT_LIMITS.loadWarn}/core, acts at ${DEFAULT_LIMITS.loadHard}/core; memory warns under ${DEFAULT_LIMITS.memoryWarnFree * 100}% available, acts under ${DEFAULT_LIMITS.memoryHardFree * 100}%; processes warn ${DEFAULT_LIMITS.processesWarn}, act ${DEFAULT_LIMITS.processesHard}; session memory ${maxMemory ?? 'no limit'} (source: ${fieldSource(sources?.maxMemory)}), session cpu ${overload?.maxCpuCores ?? 'no limit'} cores (source: ${fieldSource(sources?.maxCpu)})`
+  const thresholds = `grace ${graceSeconds}s (source: ${fieldSource(sources?.graceSeconds)}); load warns at ${DEFAULT_LIMITS.loadWarn}/core, acts at ${DEFAULT_LIMITS.loadHard}/core; memory warns under ${DEFAULT_LIMITS.memoryWarnFree * 100}% available, acts under ${DEFAULT_LIMITS.memoryHardFree * 100}%; processes warn ${DEFAULT_LIMITS.processesWarn}, act ${DEFAULT_LIMITS.processesHard}; session memory ${maxMemory ?? 'no limit'} (source: ${fieldSource(sources?.maxMemory)}), session cpu ${overload?.maxCpuCores ?? 'no limit'} cores (source: ${fieldSource(sources?.maxCpu)}); ${diskPhrase}, ${processesPhrase}`
   return row({
     id: 'overload-guard',
     name: 'Overload guard',

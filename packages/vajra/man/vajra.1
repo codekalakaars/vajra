@@ -79,7 +79,7 @@ Record which hosts the program uses: every host on port 443 is allowed through t
 Stop the session when its process tree grows past n processes
 .TP
 .B \-\-max\-disk <size>
-Stop the session when it has written more than this much (for example 2G) under the project and its tool cache
+Stop the session when it has written more than this much (for example 2G) under the project and its tool cache; 0 turns the default\-on disk cap off
 .TP
 .B \-\-max\-memory <size>
 Warn, then stop the heaviest branch (and finally the session) when the session's memory stays past this size (for example 4G) for the overload grace period
@@ -200,7 +200,7 @@ Arguments:
 default, claude, opencode or codex
 .TP
 .I <key>
-one of preset, network.mode, network.preset, network.allow, env.mode, env.allow, env.deny, grants.read, grants.write, overload.maxMemory, overload.maxCpu, overload.graceSeconds, overload.enabled
+one of preset, network.mode, network.preset, network.allow, env.mode, env.allow, env.deny, grants.read, grants.write, overload.maxMemory, overload.maxCpu, overload.graceSeconds, overload.enabled, limits.maxDisk, limits.maxProcesses
 .TP
 .I <value>
 the value; preset/allow entries are added to, not replaced
@@ -220,7 +220,7 @@ Arguments:
 default, claude, opencode or codex
 .TP
 .I <key>
-one of preset, network.mode, network.preset, network.allow, env.mode, env.allow, env.deny, grants.read, grants.write, overload.maxMemory, overload.maxCpu, overload.graceSeconds, overload.enabled, git
+one of preset, network.mode, network.preset, network.allow, env.mode, env.allow, env.deny, grants.read, grants.write, overload.maxMemory, overload.maxCpu, overload.graceSeconds, overload.enabled, limits.maxDisk, limits.maxProcesses, git
 .TP
 .I [value]
 for list keys, the entry to remove; omit to remove the whole list
@@ -631,7 +631,7 @@ Record which hosts the program uses: every host on port 443 is allowed through t
 Stop the session when its process tree grows past n processes
 .TP
 .B \-\-max\-disk <size>
-Stop the session when it has written more than this much (for example 2G) under the project and its tool cache
+Stop the session when it has written more than this much (for example 2G) under the project and its tool cache; 0 turns the default\-on disk cap off
 .TP
 .B \-\-max\-memory <size>
 Warn, then stop the heaviest branch (and finally the session) when the session's memory stays past this size (for example 4G) for the overload grace period
