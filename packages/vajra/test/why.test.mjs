@@ -77,6 +77,54 @@ test('a masked secret file is hidden, named as a secret mask, and exits 1', t =>
   assert.match(result.stdout, /\.env: hidden \(masked\)/)
   assert.match(result.stdout, /secret mask/)
   assert.match(result.stdout, /read: false/)
+  // The rule is a plain sentence naming the path and its source, and saying
+  // the shell cannot see the path at all rather than merely not reading it.
+  assert.match(result.stdout, /"\.env" looks like a secret, so \.vajra\.json hides it with read: false \(a secret mask\)\. The shell cannot see "\.env" at all — it does not exist in the shell, rather than merely being unreadable\./)
+  assert.doesNotMatch(result.stdout, /the path does not exist in the shell/)
+  const answer = JSON.parse(fx.why('--json', '.env').stdout)
+  assert.equal(answer.source, 'secret-mask')
+  assert.equal(answer.hidden, true)
+  assert.equal(answer.masked, true)
+})
+
+test('a masked secret under the balanced default is hidden, with the in-memory default in its own sentence', t => {
+  const fx = fixture({ files: { '.env': 'TOKEN=1\n' } })
+  t.after(fx.cleanup)
+  const result = fx.why('.env')
+  assert.equal(result.status, 1)
+  assert.match(result.stdout, /\.env: hidden \(masked\)/)
+  assert.match(result.stdout, /"\.env" looks like a secret, so the balanced default hides it with read: false \(a secret mask\)\. There is no \.vajra\.json here, so the balanced default is in memory only and nothing was written\. The shell cannot see "\.env" at all — it does not exist in the shell, rather than merely being unreadable\./)
+  // The old fragment put the in-memory note between the entry and its rule.
+  assert.doesNotMatch(result.stdout, /nothing written\) \(read: false\)/)
+  const answer = JSON.parse(fx.why('--json', '.env').stdout)
+  assert.equal(answer.source, 'secret-mask')
+})
+
+test('an explicit read: false on a plain name is hidden in plain sentences, without the secret wording', t => {
+  const fx = fixture({
+    policy: { version: 1, default: { read: true, write: false, delete: false }, paths: { 'notes.txt': { read: false } } },
+    files: { 'notes.txt': 'notes\n' },
+  })
+  t.after(fx.cleanup)
+  const result = fx.why('notes.txt')
+  assert.equal(result.status, 1)
+  assert.match(result.stdout, /notes\.txt: hidden \(masked\)/)
+  assert.match(result.stdout, /"notes\.txt" is hidden because \.vajra\.json sets read: false\. The shell cannot see "notes\.txt" at all — it does not exist in the shell, rather than merely being unreadable\./)
+  assert.doesNotMatch(result.stdout, /secret mask/)
+  const answer = JSON.parse(fx.why('--json', 'notes.txt').stdout)
+  assert.equal(answer.source, 'project-policy')
+})
+
+test('a path under a hidden folder names both the path and the folder entry that hides it', t => {
+  const fx = fixture({
+    policy: { version: 1, default: { read: true, write: false, delete: false }, paths: { 'vault/': { read: false } } },
+    files: { 'vault/notes.txt': 'notes\n' },
+  })
+  t.after(fx.cleanup)
+  const result = fx.why('vault/notes.txt')
+  assert.equal(result.status, 1)
+  assert.match(result.stdout, /vault\/notes\.txt: hidden \(masked\)/)
+  assert.match(result.stdout, /"vault\/notes\.txt" is hidden because \.vajra\.json sets read: false for "vault"\. The shell cannot see "vault\/notes\.txt" at all/)
 })
 
 test('a system path is visible read-only under the system default', t => {

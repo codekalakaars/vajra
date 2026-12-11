@@ -150,21 +150,31 @@ function entryWhere(fromFile: boolean, preset: string): (entry: string) => strin
 }
 
 /**
- * The rule that decided a secret-looking name inside the project is a mask,
- * not a plain read denial: `read: false` in `.vajra.json` removes the name
- * from the view entirely, which is what `vajra init` does with the secrets
- * it detects. Other hidden names get the plain wording.
+ * The rule that decided this path is hidden, in plain sentences: what the
+ * path is, where the hiding rule came from, and that the shell cannot see
+ * the path at all. A secret-looking name with `read: false` is a mask, not
+ * a plain read denial, because `read: false` in `.vajra.json` removes the
+ * name from the view entirely, which is what `vajra init` does with the
+ * secrets it detects. The source of the rule gets its own sentence when
+ * there is no `.vajra.json`, so the in-memory note never lands in the
+ * middle of the sentence it belongs to.
  */
-function hiddenRule(entry: string, rel: string, where: (entry: string) => string): { rule: string; source: string } {
-  if (secretLike(entry) || secretLike(rel)) {
-    return {
-      rule: `${where(entry)} (read: false) — secret mask: the path does not exist in the shell`,
-      source: 'secret-mask',
-    }
-  }
+function hiddenRule(entry: string, rel: string, fromFile: boolean, preset: string): { rule: string; source: string } {
+  const secret = secretLike(entry) || secretLike(rel)
+  // When the path the user asked about is under the hidden entry, name that
+  // entry too; when they are the same path, the first sentence already did.
+  const entryName = entry.endsWith('/') ? entry.slice(0, -1) : entry
+  const entryClause = rel === entryName ? '' : ` for "${safe(entry)}"`
+  const sourceName = fromFile ? '.vajra.json' : `the ${safe(preset)} default`
+  const first = secret
+    ? `"${safe(rel)}" looks like a secret, so ${sourceName} hides it with read: false${entryClause} (a secret mask).`
+    : `"${safe(rel)}" is hidden because ${sourceName} sets read: false${entryClause}.`
+  const fromDefault = fromFile
+    ? ''
+    : ` There is no .vajra.json here, so the ${safe(preset)} default is in memory only and nothing was written.`
   return {
-    rule: `${where(entry)} (read: false) hides the path: it does not exist in the shell`,
-    source: 'project-policy',
+    rule: `${first}${fromDefault} The shell cannot see "${safe(rel)}" at all — it does not exist in the shell, rather than merely being unreadable.`,
+    source: secret ? 'secret-mask' : 'project-policy',
   }
 }
 
@@ -365,7 +375,7 @@ function judgePath(givenTarget: string, absolute: string, shown: string, ctx: Ju
         .filter(entry => rel === entry || rel.startsWith(`${entry}/`))
         .sort((a, b) => b.length - a.length)[0]
       if (hiddenEntry !== undefined) {
-        const { rule, source } = hiddenRule(hiddenEntry, rel, entryWhere(policy.fromFile, resolution.effectivePreset))
+        const { rule, source } = hiddenRule(hiddenEntry, rel, policy.fromFile, resolution.effectivePreset)
         return { ...base, visible: false, readable: false, writable: false, creatable: false, hidden: true, masked: true, allowed: false, rule, source }
       }
     }
