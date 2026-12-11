@@ -171,6 +171,8 @@ export interface SessionLaunchOptions {
   trace?: boolean
   /** `--trace` with reads recorded too; off by default because reads are the expensive half. */
   traceReads?: boolean
+  /** Exec-only tracing (`--trace-exec`, and the interactive default): record commands, no file operations. */
+  traceExecOnly?: boolean
 }
 
 /** Everything `prepareLaunch` and the shell's network-session decision need about the policy actually running. */
@@ -614,7 +616,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     chmodSync(dir, 0o700)
     inbound = { dir, ports: [...new Set(options.publishPorts)] }
   }
-  const inner = [nodeBinary, join(dirname(fileURLToPath(import.meta.url)), 'shell-inner.js'), projectRoot, JSON.stringify(view.hidden), JSON.stringify(resume ?? []), cacheDir, tmpDir, JSON.stringify(grantPolicy), restricted ? SANDBOX_EGRESS_SOCKET : '', JSON.stringify(learning ? ['*:443'] : restricted ? [...(options.network?.allow ?? [])] : []), JSON.stringify(direct ? options.command : []), resolution.innerOverride === undefined ? '' : JSON.stringify(resolution.innerOverride), workingDir, options.headless ? '1' : '', quiet ? '1' : '', traceSocket === undefined ? '' : '3', options.traceReads === true ? '1' : '', JSON.stringify(restricted ? [...loopbackPorts] : []), JSON.stringify(inbound === undefined ? [] : inbound.ports)]
+  const inner = [nodeBinary, join(dirname(fileURLToPath(import.meta.url)), 'shell-inner.js'), projectRoot, JSON.stringify(view.hidden), JSON.stringify(resume ?? []), cacheDir, tmpDir, JSON.stringify(grantPolicy), restricted ? SANDBOX_EGRESS_SOCKET : '', JSON.stringify(learning ? ['*:443'] : restricted ? [...(options.network?.allow ?? [])] : []), JSON.stringify(direct ? options.command : []), resolution.innerOverride === undefined ? '' : JSON.stringify(resolution.innerOverride), workingDir, options.headless ? '1' : '', quiet ? '1' : '', traceSocket === undefined ? '' : '3', options.traceReads === true ? '1' : '', JSON.stringify(restricted ? [...loopbackPorts] : []), JSON.stringify(inbound === undefined ? [] : inbound.ports), options.traceExecOnly === true ? '1' : '']
   // A shell gets every agent's profile, so the directories each keeps its login and history in are writable too.
   // A direct command gets only its own, so the other agents' state is not even in the view. `--agent all`
   // deliberately asks for the shell's cross-agent grant on a direct command.

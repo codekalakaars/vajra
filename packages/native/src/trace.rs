@@ -105,7 +105,12 @@ const _: () = assert!(size_of::<SeccompData>() == 64);
 /// the supervisor, which cannot be expressed in BPF because openat2's flags
 /// live behind a pointer). The x86-only names do not exist in the aarch64
 /// generic table, where only the `*at` forms are available.
-fn plain_notified(trace_reads: bool) -> Vec<libc::c_long> {
+fn plain_notified(trace_reads: bool, exec_only: bool) -> Vec<libc::c_long> {
+    // Exec-only recording (the cheap default): the supervisor is told about
+    // execve/execveat and nothing else, so file operations cost no round trip.
+    if exec_only {
+        return vec![libc::SYS_execve, libc::SYS_execveat];
+    }
     let mut calls: Vec<libc::c_long> = vec![
         libc::SYS_execve,
         libc::SYS_execveat,
@@ -188,7 +193,7 @@ impl FilterBuilder {
 /// task) falls through to ALLOW here on purpose: the deny filter already
 /// killed such a task by KILL_PROCESS, which outranks everything, and the
 /// supervisor could not interpret its arguments anyway.
-pub fn build_trace_filter(trace_reads: bool) -> Vec<SockFilter> {
+pub fn build_trace_filter(trace_reads: bool, exec_only: bool) -> Vec<SockFilter> {
     let mut b = FilterBuilder::new();
     b.push(insn(BPF_LD_W_ABS, 0, 0, OFFSET_ARCH));
     b.jump(BPF_JEQ_K, false, "allow", AUDIT_ARCH);
@@ -199,7 +204,7 @@ pub fn build_trace_filter(trace_reads: bool) -> Vec<SockFilter> {
         b.jump(BPF_JGE_K, true, "allow", 0x4000_0000);
     }
 
-    if !trace_reads {
+    if !trace_reads && !exec_only {
         // open/openat are notified only when the flags argument says the call
         // may write, create, truncate or append, so plain read opens (the
         // overwhelming majority) cost no round trip at all. The access mode
@@ -230,7 +235,7 @@ pub fn build_trace_filter(trace_reads: bool) -> Vec<SockFilter> {
         }
     }
 
-    for call in plain_notified(trace_reads) {
+    for call in plain_notified(trace_reads, exec_only) {
         b.push(insn(BPF_JEQ_K, 0, 1, call as u32));
         b.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_USER_NOTIF));
     }
@@ -362,11 +367,17 @@ pub fn close_fd(fd: i32) {
 /// caller is told either way, and a failure datagram goes to the supervisor
 /// so it can record why there is no trace.
 #[napi]
-pub fn install_trace_filter(socket_fd: i32, trace_reads: bool) -> napi::Result<()> {
+pub fn install_trace_filter(socket_fd: i32, trace_reads: bool, exec_only: bool) -> napi::Result<()> {
     let fail = |reason: String| -> Error {
         let _ = send_msg_fd(socket_fd, format!("X{reason}").as_bytes(), None);
         Error::from_reason(reason)
     };
+    // Test-only: pretend the install was refused, through the same failure
+    // datagram a real refusal sends, so the degraded path is exercised on a
+    // capable kernel. It can only lose tracing, never weaken the sandbox.
+    if std::env::var("VAJRA_TEST_TRACE_FAIL").ok().as_deref() == Some("1") {
+        return Err(fail("simulated tracer failure (VAJRA_TEST_TRACE_FAIL)".into()));
+    }
     // Preflight with a dummy fd: if SCM_RIGHTS over this socket cannot work,
     // learn it now, while installing nothing is still free.
     let dummy = unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
@@ -381,7 +392,7 @@ pub fn install_trace_filter(socket_fd: i32, trace_reads: bool) -> napi::Result<(
     if let Err(e) = wait_byte(socket_fd, b'p', SETUP_TIMEOUT) {
         return Err(fail(format!("the trace supervisor did not answer: {e}")));
     }
-    let program = build_trace_filter(trace_reads);
+    let program = build_trace_filter(trace_reads, exec_only);
     let fprog = crate::seccomp::SockFprog { len: program.len() as u16, filter: program.as_ptr() };
     // Landlock already set no_new_privs; setting it again is harmless and
     // keeps this function correct if it is ever called on its own.
@@ -419,6 +430,7 @@ pub fn install_trace_filter(socket_fd: i32, trace_reads: bool) -> napi::Result<(
 #[napi(object)]
 pub struct TraceOptions {
     pub trace_reads: Option<bool>,
+    pub exec_only: Option<bool>,
 }
 
 struct Shared {
@@ -642,7 +654,7 @@ fn file_event(pid: u32, comm: &str, op: &str, path: String, path2: Option<String
 /// Build the event for one notification, or None when there is nothing to
 /// record (a read the caller did not ask for, or a target that vanished).
 /// The caller still answers the notification with CONTINUE either way.
-fn describe(listener: RawFd, notif: &SeccompNotif, trace_reads: bool) -> Option<Value> {
+fn describe(listener: RawFd, notif: &SeccompNotif, trace_reads: bool, exec_only: bool) -> Option<Value> {
     let pid = notif.pid;
     if !id_valid(listener, notif.id) {
         return None;
@@ -652,7 +664,7 @@ fn describe(listener: RawFd, notif: &SeccompNotif, trace_reads: bool) -> Option<
     if mem < 0 {
         return None;
     }
-    let result = describe_inner(notif, mem, trace_reads);
+    let result = describe_inner(notif, mem, trace_reads, exec_only);
     unsafe { libc::close(mem) };
     // The target may have been replaced while we read; an event built from a
     // dead notification's memory is not evidence about anything.
@@ -662,10 +674,8 @@ fn describe(listener: RawFd, notif: &SeccompNotif, trace_reads: bool) -> Option<
     result
 }
 
-fn describe_inner(notif: &SeccompNotif, mem: RawFd, trace_reads: bool) -> Option<Value> {
+fn describe_inner(notif: &SeccompNotif, mem: RawFd, trace_reads: bool, exec_only: bool) -> Option<Value> {
     let pid = notif.pid;
-    let comm_full = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
-    let comm = comm_full.trim().to_string();
     let args = notif.data.args;
     let nr = notif.data.nr as i64;
     let cwd = proc_link(pid, "cwd");
@@ -705,6 +715,17 @@ fn describe_inner(notif: &SeccompNotif, mem: RawFd, trace_reads: bool) -> Option
         }
         return Some(event);
     }
+
+    // Exec-only: the filter only notifies exec calls, and anything else that
+    // somehow arrives is not recorded either.
+    if exec_only {
+        return None;
+    }
+
+    // Only file events name the program by its comm, so it is read here and
+    // not for every exec (the exec-heavy loop that dominates the cost).
+    let comm_full = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+    let comm = comm_full.trim().to_string();
 
     // open group, with the flags deciding read vs write vs create.
     let open_like: Option<(i64, u64, u64, bool)> = if nr == libc::SYS_openat {
@@ -896,7 +917,7 @@ fn receive_listener(sock: RawFd, shared: &Shared) -> Setup {
     }
 }
 
-fn supervisor_thread(sock: RawFd, trace_reads: bool, tsfn: Deliver, shared: Arc<Shared>) {
+fn supervisor_thread(sock: RawFd, trace_reads: bool, exec_only: bool, tsfn: Deliver, shared: Arc<Shared>) {
     let mut dropped: usize = 0;
     let listener = match receive_listener(sock, &shared) {
         Setup::Listener(fd) => fd,
@@ -979,7 +1000,7 @@ fn supervisor_thread(sock: RawFd, trace_reads: bool, tsfn: Deliver, shared: Arc<
             continue;
         }
         consecutive_errors = 0;
-        let event = describe(listener, &notif, trace_reads);
+        let event = describe(listener, &notif, trace_reads, exec_only);
         // CONTINUE first: the confined process is stopped in the syscall, and
         // every event here is already extracted into owned data.
         respond(listener, notif.id);
@@ -1001,6 +1022,7 @@ fn supervisor_thread(sock: RawFd, trace_reads: bool, tsfn: Deliver, shared: Arc<
 #[napi]
 pub fn start_trace_supervisor(socket_fd: i32, options: TraceOptions, callback: JsFunction) -> napi::Result<TraceSupervisor> {
     let trace_reads = options.trace_reads.unwrap_or(false);
+    let exec_only = options.exec_only.unwrap_or(false);
     let tsfn: Deliver = callback.create_threadsafe_function::<String, napi::JsString, _, ErrorStrategy::Fatal>(MAX_QUEUE, |ctx| Ok(vec![ctx.env.create_string(&ctx.value)?]))?;
     let wake_fd = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
     if wake_fd < 0 {
@@ -1012,7 +1034,7 @@ pub fn start_trace_supervisor(socket_fd: i32, options: TraceOptions, callback: J
     let handle = std::thread::Builder::new()
         .name("vajra-trace".to_string())
         .spawn(move || {
-            supervisor_thread(socket_fd, trace_reads, tsfn, thread_shared);
+            supervisor_thread(socket_fd, trace_reads, exec_only, tsfn, thread_shared);
             // Release the abort-path clone so an exited thread cannot keep the
             // event loop alive through a threadsafe function nobody calls any more.
             if let Ok(mut guard) = cleanup_shared.tsfn.lock() {
@@ -1047,7 +1069,9 @@ mod tests {
     #[test]
     fn every_jump_stays_inside_the_program() {
         for trace_reads in [false, true] {
-            let program = build_trace_filter(trace_reads);
+            let program = build_trace_filter(trace_reads, false);
+            let exec_only_program = build_trace_filter(trace_reads, true);
+            assert!(exec_only_program.iter().any(|s| s.k == SECCOMP_RET_USER_NOTIF), "exec-only still notifies exec");
             assert!(program.len() <= 4096);
             let last = program.len() - 1;
             for (index, step) in program.iter().enumerate() {
@@ -1064,7 +1088,10 @@ mod tests {
 
     #[test]
     fn plain_opens_notify_only_when_reads_are_traced() {
-        let plainly = |reads: bool, number: libc::c_long| plain_notified(reads).contains(&number);
+        let plainly = |reads: bool, number: libc::c_long| plain_notified(reads, false).contains(&number);
+        // Exec-only notifies exec and nothing else, whatever reads asks for.
+        let exec_only = plain_notified(true, true);
+        assert_eq!(exec_only, vec![libc::SYS_execve, libc::SYS_execveat]);
         assert!(!plainly(false, libc::SYS_openat));
         assert!(plainly(true, libc::SYS_openat));
         assert!(plainly(false, libc::SYS_openat2));
@@ -1086,10 +1113,13 @@ mod tests {
     fn the_flags_check_is_only_there_when_reads_are_off() {
         // Without the in-BPF flags check a read-only open would notify, and
         // the common case would pay a round trip for every file opened.
-        let with = build_trace_filter(false);
+        let with = build_trace_filter(false, false);
         assert!(with.iter().any(|s| s.code == BPF_ALU_AND_K), "access-mode mask missing");
-        let without = build_trace_filter(true);
+        let without = build_trace_filter(true, false);
         assert!(!without.iter().any(|s| s.code == BPF_ALU_AND_K));
+        // Exec-only has no open check at all: no open syscall notifies.
+        let exec_only = build_trace_filter(false, true);
+        assert!(!exec_only.iter().any(|s| s.code == BPF_ALU_AND_K), "exec-only needs no flags check");
     }
 
     #[test]

@@ -78,6 +78,12 @@ Stop the session when it has written more than this much (for example 2G) under 
 .B \-\-trace
 Record which commands the session runs and which files it writes, so settings can be tuned from what the agent really did
 .TP
+.B \-\-no\-trace
+Do not record commands: turn off the exec recording an interactive session does by default
+.TP
+.B \-\-trace\-exec
+Record only which commands the session runs (no file operations); the default for interactive sessions, and off for headless ones unless asked
+.TP
 .B \-\-trace\-reads
 With \-\-trace, also record files read (much more output; implies \-\-trace)
 .TP
@@ -555,6 +561,12 @@ Stop the session when it has written more than this much (for example 2G) under 
 .TP
 .B \-\-trace
 Record which commands the session runs and which files it writes, so settings can be tuned from what the agent really did
+.TP
+.B \-\-no\-trace
+Do not record commands: turn off the exec recording an interactive session does by default
+.TP
+.B \-\-trace\-exec
+Record only which commands the session runs (no file operations); the default for interactive sessions, and off for headless ones unless asked
 .TP
 .B \-\-trace\-reads
 With \-\-trace, also record files read (much more output; implies \-\-trace)

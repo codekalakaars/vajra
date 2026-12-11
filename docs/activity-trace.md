@@ -94,6 +94,9 @@ where only the `*at` forms exist):
   `mkdir`/`mkdirat`, `rmdir`, `symlink`/`symlinkat`, `link`/`linkat`,
   `truncate`.
 - reads: every `open`/`openat`/`openat2`, only with `--trace-reads`.
+- exec-only: just `execve`/`execveat`, nothing else — the mode behind
+  `--trace-exec` and the interactive default. No file syscall notifies, so
+  file work costs no round trip at all.
 
 Ops: `create` when `O_CREAT` and the path did not exist in the view at
 notification time, `write` otherwise; `delete`/`rmdir` (by `AT_REMOVEDIR`),
@@ -116,6 +119,45 @@ status`. A `pnpm -r build` inside the sandbox was attempted and fails for an
 unrelated reason (the throwaway HOME has no pnpm store or cargo home), so it
 is not used as a measurement. Defaults follow the costs: exec + write-ish on
 with `--trace`, reads off unless `--trace-reads`.
+
+### Exec-only tracing is the interactive default
+
+`packages/vajra/scripts/bench-trace.mjs` compares no tracing with exec-only
+tracing over the same workloads (15 runs each plus a warm-up, modes
+alternating so drift hits both alike; temporary project and HOME; kernel
+`6.8.0-136-generic`). On a shared development machine the absolute times
+move with the load, but the overheads were consistent across repetitions:
+
+| Workload | `--no-trace` median / p90 | `--trace-exec` median / p90 | Median overhead |
+|---|---|---|---|
+| 500 × `/bin/true` in a shell loop | 1027 / 1274 ms | 1117 / 1432 ms | +8.7% (paired median +14.3%) |
+| `git status` + `git log`, ~2000 files | 663 / 696 ms | 665 / 689 ms | +0.3% |
+| `npm install` of a local tarball | 996 / 1117 ms | 1016 / 1212 ms | +2.0% |
+| Build-like loop writing 2000 files | 461 / 578 ms | 469 / 598 ms | +1.8% |
+
+So exec-only costs roughly **0.2 ms per exec** (the spawn loop's median
+difference over 500 execs, startup included on both sides) and is within
+noise on work where execs are not the whole job — which is the common case
+for an agent session, dominated by the agent process itself, its model
+calls and its long-running tools. The pure-spawn loop is the worst case by
+construction and sits around the 10% line; everything else is well under
+it. That is why recording commands is now on by default for interactive
+sessions (`vajra`, `vajra <agent>`, `vajra run`), with `--no-trace` to turn
+it off. `--trace` still means exec plus file operations, `--trace-reads`
+still adds reads, and headless runs stay off unless `--trace`,
+`--trace-exec` or `--trace-reads` is given, so wrappers that run headless
+see no change. Each exec event already carries `pid` and (when read from
+`/proc/<pid>/stat`) `ppid`, which is what attribution to the agent process
+and its descendants is built from; no separate depth field is recorded,
+because the supervisor does not know which pid is the agent and processes
+that fork without exec never appear in the stream.
+
+If the tracer cannot start in this default mode (an old kernel, a refused
+filter install), the session runs untraced with one stderr line, exactly
+as an explicit `--trace` always has, and the record's `sources` are
+corrected to `exec: false, files: false`: a source is claimed only when it
+really recorded. Recording is observation, so this degrades quietly and
+never refuses a session.
 
 Supervisor shutdown has one sharp edge, measured the hard way: at session end
 the listener can poll readable on hangup with an empty queue, and a blocking

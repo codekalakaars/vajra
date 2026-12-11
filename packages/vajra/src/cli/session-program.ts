@@ -74,6 +74,7 @@ export interface CliSessionOptions {
   maxProcesses?: number
   maxDisk?: number
   trace?: boolean
+  traceExec?: boolean
   traceReads?: boolean
 }
 
@@ -109,6 +110,8 @@ export function addSessionOptions<T extends Command>(command: T): T {
       try { return parseSize(value) } catch (error) { throw new InvalidArgumentError(error instanceof Error ? error.message : String(error)) }
     }))
     .option('--trace', 'Record which commands the session runs and which files it writes, so settings can be tuned from what the agent really did')
+    .option('--no-trace', 'Do not record commands: turn off the exec recording an interactive session does by default')
+    .option('--trace-exec', 'Record only which commands the session runs (no file operations); the default for interactive sessions, and off for headless ones unless asked')
     .option('--trace-reads', 'With --trace, also record files read (much more output; implies --trace)')
     .option('--allow-home-project', 'Allow the project to be the home directory itself (prints a warning)') as T
 }
@@ -131,7 +134,8 @@ export function sessionOptions(options: CliSessionOptions) {
     ...(options.stopWithParent ? { stopWithParent: true } : {}),
     ...(options.publish !== undefined && options.publish.length > 0 ? { publishPorts: options.publish } : {}),
     ...(options.maxProcesses !== undefined || options.maxDisk !== undefined ? { limits: { ...(options.maxProcesses !== undefined ? { maxProcesses: options.maxProcesses } : {}), ...(options.maxDisk !== undefined ? { maxDiskBytes: options.maxDisk } : {}) } } : {}),
-    ...(options.trace ? { trace: true } : {}),
+    ...(options.trace !== undefined ? { trace: options.trace } : {}),
+    ...(options.traceExec ? { traceExecOnly: true } : {}),
     ...(options.traceReads ? { traceReads: true } : {}),
     ...(options.allowUnscrubbedGitConfig ? { allowUnscrubbedGitConfig: true } : {}),
   }

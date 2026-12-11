@@ -144,6 +144,16 @@ export class ActivityLog {
     }
   }
 
+  /**
+   * Correct which sources were recording, after the record was started with a
+   * plan: a source is claimed only when it really recorded, so a tracer that
+   * could not start takes the claim back (and the end mark rewrites it too).
+   */
+  setSources(sources: Partial<SessionMeta['sources']>): void {
+    Object.assign(this.meta.sources, sources)
+    try { writeAtomic(join(this.dir, 'meta.json'), JSON.stringify(this.meta)) } catch { /* see end() */ }
+  }
+
   /** Update the policy line after a restart changed it. */
   setPolicy(policy: string, network: SessionMeta['network']): void {
     this.meta.policy = policy

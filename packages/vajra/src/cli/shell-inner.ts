@@ -75,6 +75,8 @@ const loopbackEndpoints: LoopbackEndpoint[] = (() => {
   } catch { return [] }
 })()
 const publishPorts = portList(process.argv[18])
+// Exec-only tracing (argv 19, appended after the publish ports so older launches keep their positions).
+const traceExecOnly = process.argv[19] === '1'
 if (!projectDir) {
   process.stderr.write('vajra: the view was started without a project\n')
   process.exit(2)
@@ -261,7 +263,7 @@ process.exitCode = await (async (): Promise<number> => {
       env: { ...env, ...networkEnv, ...cacheEnvForLaunch, ...jvmEnv, ...(direct ? {} : { PS1: 'vajra:\\w\\$ ' }) },
       write: line => process.stderr.write(`${line}\n`),
       ...(relay === null ? {} : { onSandboxApplied: networkBanner }),
-      ...(traceSocketFd === '' ? {} : { trace: { socketFd: Number(traceSocketFd), traceReads } }),
+      ...(traceSocketFd === '' ? {} : { trace: { socketFd: Number(traceSocketFd), traceReads, ...(traceExecOnly ? { execOnly: true } : {}) } }),
     })
   } finally {
     // The relay belongs to this process; closing it here releases the loopback port as

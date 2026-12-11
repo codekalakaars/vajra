@@ -172,7 +172,7 @@ Outside the project, a session can reach the system programs and libraries, the 
 
 The view, its private `HOME`, and the guarantee that it contains only paths Landlock also grants are described in [docs/view-design.md](docs/view-design.md).
 
-With `--trace`, Vajra also records which commands the session ran and which files it created, wrote, deleted or renamed (and, with `--trace-reads`, read), including denied attempts, so the settings can be tuned from what the agent really did. This is observation only: a seccomp user-notification filter watches the calls and always lets them through to the layers above, which still decide what is allowed. See [docs/activity-trace.md](docs/activity-trace.md).
+Vajra also records which commands the session ran — by default, for interactive sessions (`--no-trace` turns it off; headless runs stay off unless `--trace-exec` or `--trace` is given) — and, with `--trace`, which files it created, wrote, deleted or renamed (and, with `--trace-reads`, read), including denied attempts, so the settings can be tuned from what the agent really did. This is observation only: a seccomp user-notification filter watches the calls and always lets them through to the layers above, which still decide what is allowed. See [docs/activity-trace.md](docs/activity-trace.md).
 
 ## Network
 
@@ -334,7 +334,7 @@ A cache is deliberately not shared between projects. A tool that ignores its var
 - **Names and metadata inside granted directories are visible**, including the project, toolchains and agent state.
 - **Git commit mode has fixed costs.** Configuration-changing commands fail. Hidden state such as a new `.git/commondir` or executable rebase todos is detected after the fact, not prevented. A writable tracked `.gitattributes` can activate a filter the developer already configured, and environment variables on the developer side remain trusted.
 - **Resource limits are opt-in and polled.** `--max-processes` and `--max-disk` stop a runaway session (about every 2 seconds); CPU and memory are not capped.
-- **The activity record is partial.** `vajra activity` lists the files a session changed and, with a restricted or learning network, the hosts it reached; commands and file operations need `--trace`. Reads are not recorded unless `--trace-reads` is on.
+- **The activity record is partial.** `vajra activity` lists the files a session changed and, with a restricted or learning network, the hosts it reached; commands are recorded by default for interactive sessions (`--no-trace` turns them off; headless runs need `--trace-exec` or `--trace`), and file operations need `--trace`. Reads are not recorded unless `--trace-reads` is on.
 - **Linux only, kernel 6.2 or later.** There is no macOS or Windows backend, and the CLI refuses to run elsewhere rather than running unconfined; macOS work is paused and macOS is not supported. A kernel with an older Landlock ABI is refused too, because it cannot enforce every right; `VAJRA_ALLOW_DEGRADED=1` runs it anyway with a loud warning. Development and most testing are on Ubuntu 24.04 on x86-64, and CI also records arm64 and other runners; see [docs/support.md](docs/support.md).
 - **The same kernel and user account.** Vajra is a sandbox for an agent, not a virtual machine. Kernel exploits and a malicious developer are outside its scope.
 
