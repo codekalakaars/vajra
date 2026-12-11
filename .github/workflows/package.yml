@@ -12,6 +12,7 @@ on:
       - ".github/workflows/package.yml"
       - "scripts/package.sh"
       - "scripts/package.mjs"
+      - "scripts/supply-chain.mjs"
       - "scripts/patch-native-loader.mjs"
       - "scripts/verify-install.sh"
       - "scripts/release-check.sh"
@@ -69,18 +70,23 @@ jobs:
 
       # scripts/package.sh builds everything (with path remapping so no
       # builder paths leak into the addon), stages the four tarballs for
-      # this platform and runs its privacy grep over them.
+      # this platform, writes SHA256SUMS and the CycloneDX SBOM beside
+      # them (scripts/supply-chain.mjs), verifies the sums and runs its
+      # privacy grep over the tarballs and both files.
       - name: Build and pack
         run: bash scripts/package.sh
 
       - name: List tarballs
         shell: bash
-        run: ls -lh dist-packages/*.tgz
+        run: ls -lh dist-packages/*.tgz dist-packages/SHA256SUMS dist-packages/vajra-sbom.cyclonedx.json
 
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
-          path: dist-packages/*.tgz
+          path: |
+            dist-packages/*.tgz
+            dist-packages/SHA256SUMS
+            dist-packages/vajra-sbom.cyclonedx.json
           if-no-files-found: error
 
   # Each verify job runs on the same platform its tarballs were built

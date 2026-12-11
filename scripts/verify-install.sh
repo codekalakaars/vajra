@@ -107,6 +107,18 @@ for tarball in "${tarballs[@]}"; do echo "  $(basename "$tarball")"; done
 echo "verify-install: isolated PATH=$MINIMAL_PATH"
 echo "verify-install: tools correctly absent: cargo rustc pnpm"
 
+# When the packaging step's SHA256SUMS travelled with the tarballs
+# (scripts/package.sh writes it; the package workflow uploads it),
+# verify it before installing anything. A tarball directory built by
+# hand without one is still installable, but that absence is said
+# out loud rather than passed over.
+if [ -f "$tarball_dir/SHA256SUMS" ]; then
+  echo "verify-install: verifying SHA256SUMS in $tarball_dir ..."
+  (cd "$tarball_dir" && sha256sum -c SHA256SUMS) || fail "SHA256SUMS verification failed; refusing to install tarballs that do not match their sums"
+else
+  echo "verify-install: no SHA256SUMS in $tarball_dir; skipping checksum verification (scripts/package.sh writes one)"
+fi
+
 # --- Local install -------------------------------------------------------
 prefix="$work/prefix"
 echo "verify-install: npm install --prefix $prefix <tarballs>..."

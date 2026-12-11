@@ -199,6 +199,20 @@ are built and verified (see [docs/releasing.md](docs/releasing.md)) but no
   Rust toolchain or source checkout — verified by an install proof that
   runs with no cargo, rustc or pnpm available. `scripts/release-check.sh
   <version>` rehearses a release and cannot publish anything.
+- **Supply-chain verification material for a release**: the packaging
+  step now writes `SHA256SUMS` and a CycloneDX SBOM
+  (`vajra-sbom.cyclonedx.json`, via the dependency-free
+  `scripts/supply-chain.mjs`) beside the tarballs, greps both for
+  build-machine paths, and verifies the sums before anything is kept;
+  `scripts/release-check.sh` repeats those checks independently. A
+  manual-dispatch-only `release-rehearsal` workflow rehearses a named
+  version on both platforms (x64 on `ubuntu-22.04`, arm64) and uploads
+  the tarballs, sums and SBOM as artifacts — it has no secrets, holds
+  only `contents: read`, and cannot publish. `scripts/check-workflows.mjs`
+  enforces that no other workflow can publish at all. npm provenance
+  via trusted publishing is documented as a maintainer setup that has
+  **not** been performed; see [docs/releasing.md](docs/releasing.md) and
+  "Verifying a Release" in [SECURITY.md](SECURITY.md).
 - **Nightly end-to-end tests**: a workflow runs the opt-in tests that
   install real packages through the restricted network.
 

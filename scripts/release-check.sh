@@ -15,9 +15,13 @@
 #      nothing is restored for you: committing those bumps is the
 #      maintainer's release commit (see docs/releasing.md), and discarding
 #      them is a plain `git checkout -- <files>` (listed in the summary).
-#   4. Runs scripts/package.sh (which builds, packs and runs its own
-#      privacy grep) and then repeats that privacy grep here, so the
-#      check does not depend on trusting the earlier step.
+#   4. Runs scripts/package.sh (which builds, packs, writes
+#      SHA256SUMS and a CycloneDX SBOM, and runs its own privacy
+#      grep) and then repeats that privacy grep here over the
+#      tarballs, SHA256SUMS and the SBOM, verifies the sums with
+#      `sha256sum -c`, and checks the SBOM names the five published
+#      packages — so the check does not depend on trusting the
+#      earlier step.
 #   5. Runs scripts/verify-install.sh (tarballs install and run with no
 #      cargo, rustc or pnpm on PATH).
 #   6. Dry-runs a publish for each tarball in dependency order (platform
@@ -172,6 +176,50 @@ for tarball in "${tarballs[@]}"; do
   echo "release-check: clean: $tarball"
 done
 
+# The same grep over SHA256SUMS and the SBOM: basenames and package
+# metadata only by construction (scripts/supply-chain.mjs), checked
+# here anyway. Then the sums must verify, and the SBOM must list
+# exactly the five published packages at the candidate version.
+echo "release-check: checking SHA256SUMS and the SBOM ..."
+[ -f dist-packages/SHA256SUMS ] || fail "scripts/package.sh produced no dist-packages/SHA256SUMS"
+[ -f dist-packages/vajra-sbom.cyclonedx.json ] || fail "scripts/package.sh produced no dist-packages/vajra-sbom.cyclonedx.json"
+for sum_file in dist-packages/SHA256SUMS dist-packages/vajra-sbom.cyclonedx.json; do
+  for pattern in "${patterns[@]}"; do
+    if grep -F -l -- "$pattern" "$sum_file" >/dev/null 2>&1; then
+      echo "release-check: $sum_file contains '$pattern'; refusing:" >&2
+      fail "privacy grep found a build-machine path in $sum_file"
+    fi
+  done
+  echo "release-check: clean: $sum_file"
+done
+(cd dist-packages && sha256sum -c SHA256SUMS) || fail "SHA256SUMS does not verify against the tarballs in dist-packages/"
+node - "$VERSION" "$root" <<'NODE'
+const fs = require('node:fs')
+const path = require('node:path')
+const [version, root] = process.argv.slice(2)
+const sbom = JSON.parse(fs.readFileSync(path.join(root, 'dist-packages/vajra-sbom.cyclonedx.json'), 'utf-8'))
+if (sbom.bomFormat !== 'CycloneDX') throw new Error('release-check: SBOM is not CycloneDX')
+const expected = [
+  'packages/native-linux-x64-gnu/package.json',
+  'packages/native-linux-arm64-gnu/package.json',
+  'packages/native/package.json',
+  'packages/sandbox/package.json',
+  'packages/vajra/package.json',
+].map(file => JSON.parse(fs.readFileSync(path.join(root, file), 'utf-8')))
+  .map(pkg => `${pkg.name}@${pkg.version}`)
+  .sort()
+const actual = (sbom.components ?? []).map(component => `${component.name}@${component.version}`).sort()
+if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+  throw new Error(`release-check: SBOM components [${actual.join(', ')}] do not match the published packages [${expected.join(', ')}]`)
+}
+for (const component of sbom.components) {
+  if (component.version !== version) throw new Error(`release-check: SBOM component ${component.name} is ${component.version}, expected ${version}`)
+  if (!component.licenses?.length) throw new Error(`release-check: SBOM component ${component.name} has no license`)
+}
+console.log('release-check: SBOM lists the five published packages at this version, with licenses')
+NODE
+echo "release-check: SHA256SUMS verifies and the SBOM is clean"
+
 # --- 5. Prove the tarballs install and run ------------------------------
 echo "release-check: running scripts/verify-install.sh ..."
 bash scripts/verify-install.sh
@@ -227,4 +275,4 @@ for line in "${summary_lines[@]}"; do
 done
 echo "release-check: versions were bumped in the working tree only. Keep them in the release commit, or discard them with:"
 echo "release-check:   git checkout -- packages/vajra/package.json packages/sandbox/package.json packages/native/package.json packages/native-linux-x64-gnu/package.json packages/native-linux-arm64-gnu/package.json packages/native/Cargo.toml packages/native/Cargo.lock pnpm-lock.yaml"
-echo "release-check: tarballs are in dist-packages/ (two platforms are needed for a full release; see docs/releasing.md)"
+echo "release-check: tarballs, SHA256SUMS and vajra-sbom.cyclonedx.json are in dist-packages/ (two platforms are needed for a full release; see docs/releasing.md)"
