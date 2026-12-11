@@ -363,7 +363,7 @@ test('two sessions under their own caps but over the aggregate: the largest stop
 
   const resultA = await a.done
   assert.equal(resultA.code, 124, resultA.stderr)
-  assert.match(resultA.stderr, /limit reached: the sessions together have written \d+ MiB, over the aggregate disk-growth limit of 10 MiB across 2 sessions; this session is the largest grower and is stopped/)
+  assert.match(resultA.stderr, /limit reached: the sessions together have written \d+ MiB, over the aggregate disk-growth limit of 10 MiB across 2 sessions; this session is the largest grower and is stopped; to allow more, raise --max-disk <size>/)
   const recordedA = fx.recordedFor(projectA)
   assert.ok(recordedA !== null, 'session A has an activity record')
   assert.match(recordedA.text, /stopped by a limit: the sessions together have written \d+ MiB, over the aggregate disk-growth limit of 10 MiB across 2 sessions/)

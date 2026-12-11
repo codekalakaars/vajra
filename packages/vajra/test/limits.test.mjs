@@ -210,6 +210,9 @@ test('the doctor row names the effective disk cap and its source, and the proces
   assert.equal(plain.data.maxProcesses, null)
   assert.match(plain.text, /disk growth limit/)
   assert.match(plain.text, /source: built-in defaults/)
+  assert.match(plain.text, /half of 32 GiB free, floored at 1 GiB/, 'the built-in phrase names the free space measured for the cap')
+  assert.equal(plain.data.diskFreeBytes, 32 * GiB, 'the measured free space is in the structured data too')
+  assert.equal(plain.data.limits.diskFreeBytes, 32 * GiB)
   assert.match(plain.text, /session processes no limit/)
   // The pre-existing fields are untouched.
   assert.equal(plain.data.enabled, true)
@@ -270,8 +273,8 @@ test('a session past a configured tiny disk cap exits 124 and the breach is reco
   fx.writeProject({ version: 1, limits: { maxDisk: '10M' } })
   const breach = fx.run(['run', '--headless', '--agent', 'none', '--', 'sh', '-c', FILLER])
   assert.equal(breach.status, 124, breach.stderr)
-  assert.match(breach.stderr, /limit reached: the session has written \d+ MiB, over the limit of 10 MiB; stopping the session/)
-  assert.match(fx.recordedText(), /stopped by a limit: the session has written \d+ MiB, over the limit of 10 MiB/, 'the breach is in the activity record')
+  assert.match(breach.stderr, /limit reached: the session has written \d+ MiB, over the limit of 10 MiB; to allow more, raise --max-disk <size> for one run, or limits\.maxDisk in your configuration or \.vajra\.json \(0 turns the cap off\); stopping the session/, 'the stop line names the measured growth, the cap and how to raise it')
+  assert.match(fx.recordedText(), /stopped by a limit: the session has written \d+ MiB, over the limit of 10 MiB; to allow more, raise --max-disk/, 'the breach is in the activity record, with the same hint')
 
   fx.writeProject({ version: 1, limits: { maxDisk: '1G' } })
   const fine = fx.run(['run', '--headless', '--agent', 'none', '--', 'sh', '-c', SMALL_WRITE])
@@ -309,5 +312,5 @@ test('a configured process limit stops a fork at once with 124', { skip }, t => 
   fx.writeProject({ version: 1, limits: { maxProcesses: 30 } })
   const result = fx.run(['run', '--headless', '--agent', 'none', '--', 'sh', '-c', 'for i in $(seq 1 150); do sleep 20 & done; wait'])
   assert.equal(result.status, 124, result.stderr)
-  assert.match(result.stderr, /limit reached: the session has \d+ processes, over the limit of 30; stopping the session/)
+  assert.match(result.stderr, /limit reached: the session has \d+ processes, over the limit of 30; to allow more, raise --max-processes <n> for one run, or limits\.maxProcesses in your configuration or \.vajra\.json; stopping the session/)
 })
