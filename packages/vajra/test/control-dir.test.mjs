@@ -61,7 +61,7 @@ test('a link planted at the panel record staging name is not written through', (
   const dir = prepareControlDir(env)
   const victim = join(root, 'victim')
   writeFileSync(victim, 'keep me\n')
-  const record = { pid: 424242, port: 43111, token: 'token-for-the-test-0123456789', procStartTime: '12345' }
+  const record = { version: 1, pid: 424242, port: 43111, token: 'token-for-the-test-0123456789', procStartTime: '12345' }
   symlinkSync(victim, `${panelRecordPath(record.pid, env)}.${process.pid}.tmp`)
   assert.equal(writePanelRecord(record, env), true, 'the record is still written')
   assert.equal(readFileSync(victim, 'utf-8'), 'keep me\n', 'the link target is untouched')
