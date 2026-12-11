@@ -33,7 +33,7 @@ function fixture({ policy = null, userConfig = null, files = {}, pathEntries = [
     chmodSync(configPath, 0o600)
   }
   const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: xdg, PATH: [...pathEntries, '/usr/local/bin', '/usr/bin', '/bin'].join(':') }
-  for (const name of ['DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GEMINI_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME']) {
+  for (const name of ['DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME']) {
     delete env[name]
   }
   const why = (...args) => spawnSync(process.execPath, [cli, 'why', ...args], { cwd: project, encoding: 'utf-8', env })
@@ -244,7 +244,7 @@ test('why agrees with a real confined cat or ls for representative paths outside
   // The fixture's own PATH is fixed at creation, so this case spawns with an env naming the
   // throwaway home's two directories.
   const env = { ...process.env, HOME: fx.home, XDG_CONFIG_HOME: join(fx.root, 'xdg'), PATH: `${join(fx.home, '.local', 'bin')}:${join(fx.home, '.cargo', 'bin')}:/usr/local/bin:/usr/bin:/bin` }
-  for (const name of ['DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GEMINI_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME']) delete env[name]
+  for (const name of ['DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME']) delete env[name]
   const why = (...args) => spawnSync(process.execPath, [join(import.meta.dirname, '..', 'dist', 'cli', 'index.js'), 'why', ...args], { cwd: fx.project, encoding: 'utf-8', env })
   const run = (...args) => spawnSync(process.execPath, [join(import.meta.dirname, '..', 'dist', 'cli', 'index.js'), 'run', '--headless', '--no-browser', ...args], { cwd: fx.project, encoding: 'utf-8', env })
 

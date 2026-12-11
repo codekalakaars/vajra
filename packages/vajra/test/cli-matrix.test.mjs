@@ -150,6 +150,8 @@ test('run and the plain shell: a bad --agent refuses before anything is created'
     ['run', '--agent', 'banana', '--', 'true'], ['run', '--agent', '', '--', 'true'],
     ['run', '--agent', 'cl\u0430ude', '--', 'true'], ['run', '--agent', 'all,claude', '--', 'true'],
     ['--agent', 'banana', 'run', '--', 'true'], ['--agent', 'banana', 'claude'],
+    ['run', '--agent', 'agy', '--', 'true'], ['run', '--agent', 'antigravity', '--', 'true'],
+    ['--agent', 'agy'], ['agy'], ['antigravity'],
   ]) refuses(fx, args, 125)
   // The plain shell with a bad --agent never starts either (same payload, no command).
   refuses(fx, ['--agent', 'banana'], 125)
@@ -159,7 +161,7 @@ test('agent shorthands: vajra flags before the agent name are vajra\'s, and bad 
   const fx = fixture(t)
   for (const args of [
     ['--bogus', 'claude'], ['--network', 'banana', 'opencode'], ['--project', '/nonexistent-xyz', 'codex'],
-    ['--name', '', 'agy'], ['--preset', 'banana', 'antigravity'],
+    ['--name', '', 'claude'], ['--preset', 'banana', 'opencode'],
   ]) refuses(fx, args, 125)
 })
 
@@ -281,17 +283,14 @@ test('wrappers: a --dir that is a file refuses clearly instead of a raw ENOTDIR'
   refuses(fx, ['wrappers', 'remove', '--dir', file], 1)
 })
 
-test('wrappers install: --agent agy is the antigravity alias the completions already promise', t => {
+test('wrappers install: --agent agy and --agent antigravity are unknown agents now', t => {
   const fx = fixture(t)
-  const bin = join(fx.root, 'bin')
-  mkdirSync(bin)
-  writeFileSync(join(bin, 'agy'), '#!/bin/sh\nprintf "fake-agy 1.0.0\\n"\n', { mode: 0o755 })
-  const binVajra = join(bin, 'vajra')
-  writeFileSync(binVajra, `#!/bin/sh\nexec "${process.execPath}" "${cli}" "$@"\n`, { mode: 0o755 })
   const dir = join(fx.root, 'wrappers')
-  const result = fx.run(['wrappers', 'install', '--dir', dir, '--agent', 'agy'], { env: { PATH: `${bin}:/usr/bin:/bin` } })
-  assert.equal(result.status, 0, result.stderr)
-  assert.equal(existsSync(join(dir, 'antigravity', 'agy')), true)
+  for (const name of ['agy', 'antigravity']) {
+    const result = refuses(fx, ['wrappers', 'install', '--dir', dir, '--agent', name], 125)
+    assert.match(result.stderr, new RegExp(`unknown agent '${name}'`))
+  }
+  assert.equal(existsSync(dir), false, 'no wrapper directory is created for an unknown agent')
 })
 
 test('activity: bare is list (documented), but an unknown word or extra argument refuses', t => {

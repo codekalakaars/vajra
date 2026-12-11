@@ -164,7 +164,6 @@ test('agent profiles declare their own env variables', () => {
     claude: ['ANTHROPIC_*', 'CLAUDE_*'],
     opencode: ['OPENCODE_*', 'XDG_*'],
     codex: ['OPENAI_*', 'CODEX_*'],
-    antigravity: ['ANTIGRAVITY_*', 'AGY_*', 'GEMINI_*', 'GOOGLE_*', 'BROWSER', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'PYTHONUNBUFFERED', 'ELECTRON_RUN_AS_NODE', 'SSH_CONNECTION', 'T3CODE_THREAD_ID', 'T3_ACP_MCP_*'],
   })
 })
 

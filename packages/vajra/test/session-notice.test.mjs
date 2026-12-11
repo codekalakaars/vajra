@@ -140,13 +140,6 @@ test('the files are written read-only, with a launcher for each agent that was c
   assert.equal(SHIM_DIR, '/tmp/vajra-shims')
 })
 
-test('antigravity has no launcher, deliberately: no shim file is written for agy, so its argv is the caller\'s', (t) => {
-  const { shims } = launchers(t)
-  assert.equal(LAUNCHED_AGENTS.includes('antigravity'), false)
-  assert.equal(existsSync(join(shims, 'agy')), false, 'no agy launcher is installed')
-  assert.equal(existsSync(join(shims, 'antigravity')), false, 'no antigravity launcher is installed')
-})
-
 test('the claude launcher starts the real claude with the notice, and keeps the arguments it was given', (t) => {
   const { run } = launchers(t, 'claude')
   const out = run('claude', ['--continue', 'fix it']).stdout.split('\n')

@@ -22,18 +22,16 @@ const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launc
 const view = probeBubblewrap()
 const skip = view.works ? false : `bubblewrap cannot build the view here: ${view.detail}`
 
-const AGENTS = ['claude', 'opencode', 'codex', 'antigravity']
+const AGENTS = ['claude', 'opencode', 'codex']
 const STATE_DIR = {
   claude: '.claude',
   opencode: '.local/share/opencode',
   codex: '.codex',
-  antigravity: '.gemini/antigravity-cli',
 }
 const LOGIN = {
   claude: '.claude/login.txt',
   opencode: '.local/share/opencode/auth.json',
   codex: '.codex/auth.json',
-  antigravity: '.gemini/antigravity-cli/oauth.json',
 }
 
 function fixture(t, { state = AGENTS, binaries = [] } = {}) {
@@ -53,8 +51,8 @@ function fixture(t, { state = AGENTS, binaries = [] } = {}) {
     writeFileSync(join(home, LOGIN[name]), `${name}-login\n`)
   }
   for (const name of binaries) {
-    writeFileSync(join(bin, name === 'antigravity' ? 'agy' : name), '#!/bin/sh\necho fake\n')
-    chmodSync(join(bin, name === 'antigravity' ? 'agy' : name), 0o755)
+    writeFileSync(join(bin, name), '#!/bin/sh\necho fake\n')
+    chmodSync(join(bin, name), 0o755)
   }
   const env = {
     ...process.env,
@@ -73,7 +71,7 @@ function fixture(t, { state = AGENTS, binaries = [] } = {}) {
     GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_CONFIG_SYSTEM: '/dev/null',
   }
-  for (const name of ['DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'VAJRA_HEADLESS', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GEMINI_HOME']) delete env[name]
+  for (const name of ['DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'VAJRA_HEADLESS', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME']) delete env[name]
   const run = (args, options = {}) => spawnSync(process.execPath, [cli, ...args], {
     cwd: project,
     env: { ...env, ...(options.env ?? {}) },
@@ -95,8 +93,7 @@ test('a list of two agents grants only those two logins', { skip }, t => {
   assert.match(result.stdout, /READABLE codex/)
   assert.match(result.stdout, /CODEX-READABLE/)
   assert.match(result.stdout, /ENOENT opencode/)
-  assert.match(result.stdout, /ENOENT antigravity/)
-  assert.doesNotMatch(result.stdout, /READABLE (opencode|antigravity)/)
+  assert.doesNotMatch(result.stdout, /READABLE opencode/)
 })
 
 test('the bare shell takes the same list, and names who is not granted', { skip }, t => {
@@ -106,7 +103,6 @@ test('the bare shell takes the same list, and names who is not granted', { skip 
   assert.match(result.stdout, /READABLE claude/)
   assert.match(result.stdout, /READABLE codex/)
   assert.match(result.stdout, /ENOENT opencode/)
-  assert.match(result.stdout, /ENOENT antigravity/)
   assert.match(result.stderr, /agents: claude, codex/)
 })
 
@@ -117,7 +113,7 @@ test('one agent grants only that login', { skip }, t => {
   assert.match(result.stdout, /READABLE claude/)
   assert.match(result.stdout, /CODEX-HIDDEN/)
   assert.doesNotMatch(result.stdout, /CODEX-READABLE/)
-  for (const other of ['opencode', 'codex', 'antigravity']) assert.match(result.stdout, new RegExp(`ENOENT ${other}`))
+  for (const other of ['opencode', 'codex']) assert.match(result.stdout, new RegExp(`ENOENT ${other}`))
 })
 
 test('--agent all grants every login, and none grants none', { skip }, t => {
@@ -129,20 +125,20 @@ test('--agent all grants every login, and none grants none', { skip }, t => {
   const none = fx.run(['run', '--headless', '--agent', 'none', '--', 'sh', '-c', `ls -A "$HOME"; ${probeLogins}`])
   assert.equal(none.status, 0, none.stderr)
   for (const name of AGENTS) assert.match(none.stdout, new RegExp(`ENOENT ${name}`))
-  assert.doesNotMatch(none.stdout, /READABLE (claude|opencode|codex|antigravity)/)
+  assert.doesNotMatch(none.stdout, /READABLE (claude|opencode|codex)/)
 })
 
 test('a bad name in the list exits 125 naming the valid agents', { skip }, t => {
   const fx = fixture(t)
-  for (const choice of ['bogus', 'claude,bogus', 'claude,']) {
+  for (const choice of ['bogus', 'claude,bogus', 'claude,', 'agy']) {
     const result = fx.run(['run', '--headless', '--agent', choice, '--', 'sh', '-c', 'echo ran'])
     assert.equal(result.status, 125, `${choice}: ${result.stdout} ${result.stderr}`)
-    assert.match(result.stderr, /claude, opencode, codex, antigravity, all or none/, choice)
+    assert.match(result.stderr, /claude, opencode, codex, all or none/, choice)
     assert.equal(result.stdout, '')
   }
   const shell = fx.run(['--headless', '--agent', 'nope'], { input: 'echo ran\nexit\n' })
   assert.equal(shell.status, 125, shell.stderr)
-  assert.match(shell.stderr, /claude, opencode, codex, antigravity, all or none/)
+  assert.match(shell.stderr, /claude, opencode, codex, all or none/)
 })
 
 test('the allowed network hosts narrow with the agent list', { skip }, t => {
@@ -150,14 +146,14 @@ test('the allowed network hosts narrow with the agent list', { skip }, t => {
   const claudeOnly = fx.run(['run', '--headless', '--agent', 'claude', '--', 'true'])
   assert.equal(claudeOnly.status, 0, claudeOnly.stderr)
   assert.match(claudeOnly.stderr, /network: restricted to .*api\.anthropic\.com:443/)
-  assert.doesNotMatch(claudeOnly.stderr, /api\.openai\.com:443|chatgpt\.com:443|models\.opencode\.ai:443|play\.googleapis\.com:443/)
+  assert.doesNotMatch(claudeOnly.stderr, /api\.openai\.com:443|chatgpt\.com:443|models\.opencode\.ai:443/)
 
   const two = fx.run(['run', '--headless', '--agent', 'claude,codex', '--', 'true'])
   assert.equal(two.status, 0, two.stderr)
   assert.match(two.stderr, /api\.anthropic\.com:443/)
   assert.match(two.stderr, /api\.openai\.com:443/)
   assert.match(two.stderr, /chatgpt\.com:443/)
-  assert.doesNotMatch(two.stderr, /models\.opencode\.ai:443|play\.googleapis\.com:443/)
+  assert.doesNotMatch(two.stderr, /models\.opencode\.ai:443/)
 
   const none = fx.run(['run', '--headless', '--agent', 'none', '--', 'true'])
   assert.equal(none.status, 0, none.stderr)
@@ -171,7 +167,7 @@ test('the bare shell default is the agents installed here: fake binaries on PATH
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /in-shell/)
   assert.match(result.stderr, /agents: claude, codex/, result.stderr)
-  assert.doesNotMatch(result.stderr, /models\.opencode\.ai:443|play\.googleapis\.com:443/)
+  assert.doesNotMatch(result.stderr, /models\.opencode\.ai:443/)
   assert.match(result.stderr, /api\.anthropic\.com:443/)
   assert.match(result.stderr, /api\.openai\.com:443/)
 })
@@ -189,7 +185,7 @@ test('the bare shell default falls back to every agent when none is detected', {
   const fx = fixture(t, { state: [], binaries: [] })
   const result = fx.run(['--headless'], { input: 'echo in-shell\nexit\n' })
   assert.equal(result.status, 0, result.stderr)
-  assert.match(result.stderr, /agents: claude, opencode, codex, antigravity/, result.stderr)
+  assert.match(result.stderr, /agents: claude, opencode, codex/, result.stderr)
 })
 
 test('a directly run command with no --agent still gets no agent state from the shell default', { skip }, t => {
@@ -211,5 +207,5 @@ test('vajra why names the granted agents for a list, and refuses a bad one with 
 
   const bad = fx.run(['why', '--agent', 'claude,nope', 'a.txt'])
   assert.equal(bad.status, 125, `${bad.stdout} ${bad.stderr}`)
-  assert.match(bad.stderr, /claude, opencode, codex, antigravity, all or none/)
+  assert.match(bad.stderr, /claude, opencode, codex, all or none/)
 })

@@ -32,7 +32,7 @@ import {
 const SET_KEYS = ['preset', 'network.mode', 'network.preset', 'network.allow', 'env.mode', 'env.allow', 'env.deny', 'grants.read', 'grants.write', 'overload.maxMemory', 'overload.maxCpu', 'overload.graceSeconds', 'overload.enabled'] as const
 const UNSET_KEYS = [...SET_KEYS, 'git'] as const
 
-type SectionName = 'default' | 'claude' | 'opencode' | 'antigravity' | 'codex'
+type SectionName = 'default' | 'claude' | 'opencode' | 'codex'
 
 function refuse(message: string): void {
   // Messages here echo the caller's section, key and value: make them terminal-safe and
@@ -80,7 +80,7 @@ function readExistingRaw(path: string): Record<string, unknown> | null {
   }
 }
 
-/** The key a section is actually stored under, so a hand-written `agy` section stays the one `antigravity` edits. */
+/** The key a section is actually stored under. */
 function storedSectionKey(agents: Record<string, unknown>, section: SectionName): string {
   const found = Object.keys(agents).find(key => normalizeUserAgent(key) === section)
   return found ?? section
@@ -446,13 +446,13 @@ export function configCommand(): Command {
 
   config.addCommand(strictLeaf(new Command('show')
     .description('Show the effective settings for one agent (or the default section) after merging, with sources; never prints variable values')
-    .option('--agent <name>', 'claude, opencode, antigravity (agy), codex, or default')
+    .option('--agent <name>', 'claude, opencode, codex, or default')
     .action((options: { agent?: string }) => {
       let agent: 'default' | SectionName = 'default'
       if (options.agent !== undefined) {
         const named = sectionArg(options.agent)
         if (named === null) {
-          refuse(`--agent ${options.agent}: expected claude, opencode, antigravity, agy, codex, or default`)
+          refuse(`--agent ${options.agent}: expected claude, opencode, codex, or default`)
           return
         }
         agent = named
@@ -473,13 +473,13 @@ export function configCommand(): Command {
 
   config.addCommand(strictLeaf(new Command('set')
     .description('Set one whitelisted key for an agent or the default section, atomically')
-    .argument('<section>', 'default, claude, opencode, antigravity (agy) or codex')
+    .argument('<section>', 'default, claude, opencode or codex')
     .argument('<key>', `one of ${SET_KEYS.join(', ')}`)
     .argument('<value>', 'the value; preset/allow entries are added to, not replaced')
     .action((rawSection: string, key: string, value: string) => {
       const section = sectionArg(rawSection)
       if (section === null) {
-        refuse(`${rawSection}: expected default, claude, opencode, antigravity, agy or codex`)
+        refuse(`${rawSection}: expected default, claude, opencode or codex`)
         return
       }
       if (!(SET_KEYS as readonly string[]).includes(key)) {
@@ -493,13 +493,13 @@ export function configCommand(): Command {
 
   config.addCommand(strictLeaf(new Command('unset')
     .description('Remove one key (or one list entry when a value is given) for an agent or the default section')
-    .argument('<section>', 'default, claude, opencode, antigravity (agy) or codex')
+    .argument('<section>', 'default, claude, opencode or codex')
     .argument('<key>', `one of ${UNSET_KEYS.join(', ')}`)
     .argument('[value]', 'for list keys, the entry to remove; omit to remove the whole list')
     .action((rawSection: string, key: string, value: string | undefined) => {
       const section = sectionArg(rawSection)
       if (section === null) {
-        refuse(`${rawSection}: expected default, claude, opencode, antigravity, agy or codex`)
+        refuse(`${rawSection}: expected default, claude, opencode or codex`)
         return
       }
       if (!(UNSET_KEYS as readonly string[]).includes(key)) {

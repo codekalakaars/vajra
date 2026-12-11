@@ -33,7 +33,7 @@ export interface CompletionCommandSpec {
 /** Flags whose value is a path, so completion offers files instead of nothing. */
 const FILE_VALUE_FLAGS = new Set(['--project', '--dir', '--root'])
 
-/** Agent names, plus `agy` where it is accepted as the antigravity binary's alias. */
+/** Agent names. */
 const agentNames = (): string[] => AGENTS.map(agent => agent.name)
 
 interface Context {
@@ -80,7 +80,7 @@ function collectContexts(spec: CompletionCommandSpec): Context[] {
   const walk = (node: CompletionCommandSpec, path: string, isAgent: boolean): void => {
     contexts.push({ path, node, isAgent })
     for (const sub of node.subcommands) {
-      walk(sub, path === '' ? sub.name : `${path} ${sub.name}`, path === '' && (agentNames().includes(sub.name) || sub.name === 'agy'))
+      walk(sub, path === '' ? sub.name : `${path} ${sub.name}`, path === '' && agentNames().includes(sub.name))
     }
   }
   walk(spec, '', false)
@@ -114,9 +114,9 @@ type ValueCompletion =
 function valueCompletion(path: string, option: CompletionOptionSpec): ValueCompletion {
   if (option.choices.length > 0) return { kind: 'choices', values: [...option.choices] }
   if (option.long === '--agent') {
-    if (path === 'run') return { kind: 'choices', values: [...new Set([...agentNames(), 'agy', 'all', 'none'])] }
-    if (path === 'config show') return { kind: 'choices', values: [...new Set([...agentNames(), 'agy', 'default'])] }
-    if (path === 'wrappers install') return { kind: 'choices', values: [...new Set([...agentNames(), 'agy'])] }
+    if (path === 'run') return { kind: 'choices', values: [...new Set([...agentNames(), 'all', 'none'])] }
+    if (path === 'config show') return { kind: 'choices', values: [...new Set([...agentNames(), 'default'])] }
+    if (path === 'wrappers install') return { kind: 'choices', values: [...new Set([...agentNames()])] }
   }
   if (FILE_VALUE_FLAGS.has(option.long)) return { kind: 'files' }
   return { kind: 'none' }

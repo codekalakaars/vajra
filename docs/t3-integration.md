@@ -19,7 +19,7 @@ server process's directory is the wrong project for every thread. Section 5
 ranks the options; section 6 lists the Vajra changes that would make the
 wrapper route clean.
 
-*Update (2026-12-11): since this note was written, `vajra wrappers` gained working Claude and Antigravity wrappers, the OpenCode broker ships, headless mode exists, the network is restricted by default, loopback ports can be forwarded into and out of a restricted shell (so T3's MCP endpoint is reachable), and git — read-only and commit mode — works in linked worktrees. Codex is still not confined. The verdict above, sections 1–4 and the measurements in section 6 remain the record as measured at the time; "One-command setup" and "OpenCode per thread" in section 5, "Lifecycle" and "End-to-end check" describe what works now.*
+*Update (2026-12-11): since this note was written, `vajra wrappers` gained a working Claude wrapper, the OpenCode broker ships, headless mode exists, the network is restricted by default, loopback ports can be forwarded into and out of a restricted shell (so T3's MCP endpoint is reachable), and git — read-only and commit mode — works in linked worktrees. Codex is still not confined. The verdict above, sections 1–4 and the measurements in section 6 remain the record as measured at the time; "One-command setup" and "OpenCode per thread" in section 5, "Lifecycle" and "End-to-end check" describe what works now.*
 
 ## Sources and method
 
@@ -444,7 +444,7 @@ Pointing T3's Claude provider at a wrapper is now one command. From a
 checkout this build is installed from:
 
 ```bash
-vajra wrappers install            # a wrapper for Claude and for Antigravity, when each is on PATH; prints the T3 steps
+vajra wrappers install            # a wrapper for Claude, when it is on PATH; prints the T3 steps
 vajra wrappers check              # each wrapper's --version stdout must equal the real binary's, byte for byte
 ```
 
@@ -480,12 +480,6 @@ the project is the thread's worktree, and a project with no
 on stderr.
 
 Thread sessions started through the wrappers (or any other headless run) can be seen in one place with `vajra status` — session id, project, agent, command, age, network mode and headless flag, with a crashed session shown as `stale` — and ended with `vajra stop <session>` (or `vajra stop all`), which SIGTERMs the outer `vajra` process after verifying from `/proc` that the pid is still that session's own process.
-
-Antigravity follows the same route: this build has its `antigravity`
-profile (`--agent antigravity` is feature-detected against the profiles
-in `guard/agents.ts`; see [t3-antigravity.md](t3-antigravity.md) section
-6.1), so `vajra wrappers install` writes its wrapper too. The generated
-Antigravity wrapper is named exactly `agy`, as T3 requires.
 
 ### OpenCode per thread: the broker
 
@@ -546,7 +540,7 @@ unreachable until the broker runs again.
 
 ### (a) Wrapper-script binary path — feasible today for Claude only, with caveats
 
-*Options (a) to (c) are the original ranking, kept as the record. `vajra wrappers` now writes this script, for Antigravity too.*
+*Options (a) to (c) are the original ranking, kept as the record. `vajra wrappers` now writes this script.*
 
 Set each instance's `binaryPath` (UI, section 1) to a wrapper:
 
@@ -930,10 +924,4 @@ Limits it showed, not changed:
 - **Live end-to-end proof.** Done for Claude and for the OpenCode broker, see
   "End-to-end check" (boot, tool calls, an MCP `t3-code` call, the refused
   sentinels). Not covered there: `git status` in the thread
-  worktree, Codex (no per-thread route), Antigravity.
-
-- **Antigravity.** The fourth provider (`driverKind: antigravity`, the
-  `agy` ACP server, one process per session in the thread worktree) is
-  covered separately in [t3-antigravity.md](t3-antigravity.md). The
-  `antigravity` profile and wrapper it asks for are built; a signed-in
-  Antigravity thread through T3 has not been run.
+  worktree, Codex (no per-thread route).

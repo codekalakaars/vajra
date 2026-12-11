@@ -79,7 +79,7 @@ function fixture(t, { policy } = {}) {
     network: { mode: 'open' },
     paths: { 'out/': { write: true, delete: true } },
   }))
-  for (const name of ['claude', 'codex', 'opencode', 'agy']) {
+  for (const name of ['claude', 'codex', 'opencode']) {
     const file = join(bin, name)
     writeFileSync(file, FAKE_AGENT)
     chmodSync(file, 0o755)

@@ -29,10 +29,10 @@ A missing file is not an error. It means no user configuration, and the built-in
     "opencode": {
       "network": { "mode": "restricted", "presets": ["opencode-go"], "allow": ["registry.npmjs.org:443"] }
     },
-    "antigravity": {
-      "env": { "mode": "filtered", "allow": ["AGY_CUSTOM_VAR"] }
-    },
-    "codex": { "git": "commit" }
+    "codex": {
+      "env": { "mode": "filtered", "allow": ["CODEX_CUSTOM_VAR"] },
+      "git": "commit"
+    }
   }
 }
 ```
@@ -46,11 +46,11 @@ Each section (`default`, and one per agent) may contain the same keys a `.vajra.
 - `git` — `"commit"` to opt in, or `"read-only"`. The same refusals as a project file setting it: a real `.git` directory inside the project is required, or a validated linked-worktree pointer file (in a linked worktree the agent can then move any branch of the main repository; see [git-access.md](git-access.md#commit-mode-in-a-linked-worktree)).
 - `overload` — `{ "maxMemory": "4G", "maxCpu": 4, "graceSeconds": 60, "enabled": true }`: the session's overload limits, in the same shapes as the `--max-memory`, `--max-cpu`, `--overload-grace` and `--no-overload-guard` flags (see [overload.md](overload.md)). `maxMemory` is a size string, `maxCpu` a positive number of cores, `graceSeconds` a whole number from 1 to 3600 and `enabled` a boolean; any other value is refused naming the file and the key. It is a floor against the project file (below), and a flag on the command line wins over it field by field.
 
-`agy` and `antigravity` name the same agent; write one of them, not both — having both sections is refused. `default` applies to every launch; an agent's own section overrides it field by field (`network.presets` and `allow` lists, `env.allow`/`deny` lists and `grants` are unioned across the two).
+`default` applies to every launch; an agent's own section overrides it field by field (`network.presets` and `allow` lists, `env.allow`/`deny` lists and `grants` are unioned across the two).
 
 Unknown keys, unknown agents, wrong types, an unreadable file, or a file or directory writable by group or other are refused at startup with exit 125 and a message naming the file, the key and the reason — exactly like a bad `.vajra.json`. A file anyone can write could change your protections, which is why its permissions are checked too. `vajra config validate` runs the same checks without starting anything.
 
-This applies to every way an agent is started: `vajra <agent>`, `vajra run --agent <agent>`, a command recognised by its basename (`vajra run -- agy`), and the T3 wrappers (`vajra run --headless --no-notice --agent <agent> -- <binary>`). A plain shell or `--agent all` has no single agent, so only the `default` section applies there; `--agent none` likewise.
+This applies to every way an agent is started: `vajra <agent>`, `vajra run --agent <agent>`, a command recognised by its basename (`vajra run -- claude`), and the T3 wrappers (`vajra run --headless --no-notice --agent <agent> -- <binary>`). A plain shell or `--agent all` has no single agent, so only the `default` section applies there; `--agent none` likewise.
 
 ## Precedence, and the floor
 

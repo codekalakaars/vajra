@@ -27,9 +27,8 @@ The denial log is therefore a precise list of the hosts the agent asked for. A d
 | Claude Code | 2.1.341 | `api.anthropic.com` | `api.anthropic.com:443` | `api.anthropic.com:443` (`anthropic` preset, which also carries the documented `platform.claude.com:443` token endpoint) |
 | Codex CLI | 0.175.0 | `github.com`, `api.openai.com`, `api.github.com`, `chatgpt.com` | `api.openai.com:443` for an API-key login; `chatgpt.com:443` for a ChatGPT login (signed-in measurement below) | `api.openai.com:443` (`openai` preset) for an API-key login; the `chatgpt` preset for a ChatGPT login |
 | OpenCode | 2.5.1 | `models.opencode.ai`, `opencode.ai` | `opencode.ai:443` | `models.opencode.ai:443`, `opencode.ai:443` (`opencode-go` preset) |
-| Antigravity (`agy`) | 1.5.28 | `play.googleapis.com` | not reached (see below) | `play.googleapis.com:443` (measured startup host) and `oauth2.googleapis.com:443` (documented token endpoint for the pasted-code sign-in); the `antigravity` preset |
 
-All three agents in that first pass (Claude, Codex, OpenCode) honoured `HTTPS_PROXY`; none ignored the proxy variables. Antigravity's measured startup host below was likewise reached only through the proxy and denied by it. None of the hosts below is a *wrong* preset entry, but not every preset entry was contacted in a measured run: each preset names the host(s) the agent actually contacted, plus — where the per-agent text and `guard/network-policy.ts` label it `documented` — a token endpoint named in the installed binary that a short credential-free run could not reach (`platform.claude.com` for Claude, `auth.openai.com` for Codex, `oauth2.googleapis.com` for Antigravity). Those three are documented, not measured; do not read them as observed denials. The `opencode-go` preset now includes both hosts measured for OpenCode — the model-API host `opencode.ai` and the catalog host `models.opencode.ai` — so the earlier omission is resolved; that omission did not stop the model request, but it printed a denial line at startup (see OpenCode).
+All three agents in that first pass (Claude, Codex, OpenCode) honoured `HTTPS_PROXY`; none ignored the proxy variables. None of the hosts below is a *wrong* preset entry, but not every preset entry was contacted in a measured run: each preset names the host(s) the agent actually contacted, plus — where the per-agent text and `guard/network-policy.ts` label it `documented` — a token endpoint named in the installed binary that a short credential-free run could not reach (`platform.claude.com` for Claude, `auth.openai.com` for Codex). Those two are documented, not measured; do not read them as observed denials. The `opencode-go` preset now includes both hosts measured for OpenCode — the model-API host `opencode.ai` and the catalog host `models.opencode.ai` — so the earlier omission is resolved; that omission did not stop the model request, but it printed a denial line at startup (see OpenCode).
 
 In the per-agent tables the **host** and the fact that it was contacted are observed; the **classification** is inferred from the strings of the installed binary, and the next paragraphs repeat that split.
 
@@ -85,22 +84,6 @@ Second pass: with both hosts allowed, the run finished quickly (exit 1) with `Fr
 
 **Recommendation:** `models.opencode.ai:443` and `opencode.ai:443`, exactly the `opencode-go` preset. The catalog host is safe to omit for a model request, but the denial line will appear at startup in every session and the catalog will not refresh; the preset includes it so a session using the preset has neither. If the developer writes their own `allow` list with only `opencode.ai:443`, add `models.opencode.ai:443` if they want an up-to-date catalog without the noise. If the developer selects a provider other than OpenCode Go, add that provider's API host as the agent reports it.
 
-## Antigravity (`agy`) 1.5.28
-
-Measured later, at Vajra `aee10af` plus the Antigravity profile this document's preset landed with, on the same machine class (Linux `6.8.0-136-generic`). Antigravity could not be measured the same way as the three above, and the difference matters: its sign-in on this machine lives in the OS keyring, which the view deliberately does not contain (no session bus), so a confined run stops at `Authentication required` before any model request. The runs below therefore measure startup in a signed-out state, not a model call.
-
-Measured with `agy --version` (no host attempted) and a cheapest print prompt (`agy -p "Reply with the single word ok" --print-timeout 25s`) under `vajra run --no-browser --headless --agent antigravity`, in restricted mode with an empty allowlist, then a second pass with the one denied host allowed. The ACP startup path (`agy acp --gemini-dir <fake profile> --app-data-dir antigravity-acp`, with `GEMINI_HOME` at a throwaway profile holding no credential) was measured the same way.
-
-| Host | Step | Classification | Behaviour when denied |
-|------|------|----------------|-----------------------|
-| `play.googleapis.com:443` | startup, before sign-in | product service for startup configuration/experiments (inferred; see below) | Denied once. The run then reached the sign-in-required stop. With only this host allowed, no further host was attempted before the same stop. |
-
-**Observed:** `play.googleapis.com:443`, once, on both the `-p` run and ACP `session/new`. Nothing on `--version`. In the same confined ACP run, `initialize` answered normally and `session/new` returned `-32000 Authentication required` — the same signed-out answer as outside, so the denial did not change the outcome. The model API host was **not** reached in any of these runs: without a credential the agent stops at sign-in first. A direct run outside Vajra reaches the sign-in via the host keyring, which is exactly what the view excludes; no model request was made for this measurement either way.
-
-**Inferred, not observed here:** the binary's strings name `aicode.googleapis.com` and `cloudcode-pa.googleapis.com` (the likely model-API services), `oauth2.googleapis.com` (token exchange/refresh), `accounts.google.com` (the sign-in page the agent prints for a browser, not a host it connects to itself), and an auto-updater host under `*.run.app`. None of these was contacted in the measured runs. Since then Vajra signs `agy` in with file token storage (a URL, then a pasted code), and that exchange needs the token endpoint before any measurement can happen, so `oauth2.googleapis.com:443` is in the preset as `documented` (named in the binary), like Claude's `platform.claude.com`. The model-API hosts stay out until measured. The updater also cannot replace the binary inside the sandbox (its install directory is read-only), so its host was not pursued.
-
-**Recommendation:** `play.googleapis.com:443` (measured) and `oauth2.googleapis.com:443` (documented), exactly the `antigravity` preset, with the limit stated plainly: it is the measured startup host, not a proven sufficient allowlist for a signed-in model request. A signed-in `agy` (file-token sign-in in its granted state, e.g. through T3's profile) will attempt more hosts; Vajra prints each denial, and that host belongs in an `allow` list until it has been measured the same way.
-
 ## What this does not prove
 
 - **No credentials were used.** Hosts reached only after login (OAuth, account, subscription, usage and remote-control hosts) were not exercised. The inferred entries above are from local binary strings and are labelled as such.
@@ -150,10 +133,6 @@ mkdir -p "$SCRATCH/home/.config/opencode"
 run opencode --version
 run opencode run "say hi" </dev/null
 
-# Antigravity — signed-out startup only (its keyring sign-in is not in the view, so
-# the run stops at "Authentication required"; that stop is the measured boundary).
-run agy --version
-run agy -p "Reply with the single word ok" --print-timeout 25s </dev/null
 ```
 
 For the second pass, change the policy file to allow only the model-API host(s) you found, then repeat the request. Use a fresh `SCRATCH`/`HOME` so the run starts clean:

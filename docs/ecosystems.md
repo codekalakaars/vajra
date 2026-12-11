@@ -126,8 +126,8 @@ exported as `NETWORK_PRESET_DETAILS` for the control page.
 | `hex` | `repo.hex.pm:443` — documented, **not verified locally** (mix is not installed here); `hex.pm:443` — documented |
 | `hackage` | `hackage.haskell.org:443` — documented, **not verified locally** (cabal/stack are not installed here). Cabal's own default config names Hackage over plain HTTP, which the restricted proxy refuses (CI's real install failed on it), so a restricted session writes `$CABAL_DIR/config` naming `https://hackage.haskell.org/`, or moves a plain-HTTP Hackage URL there to HTTPS; another mirror you set is left alone |
 
-The agent presets (`opencode-go`, `anthropic`, `openai`, `chatgpt`,
-`antigravity`) are not in this table. Their model hosts are measured and their
+The agent presets (`opencode-go`, `anthropic`, `openai`, `chatgpt`)
+are not in this table. Their model hosts are measured and their
 token endpoints documented; see [agent-hosts.md](agent-hosts.md).
 
 **uv** is not measured separately: it uses the same PyPI hosts as pip, and

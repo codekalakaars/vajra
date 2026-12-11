@@ -145,7 +145,8 @@ test('config validate: every malformed shape is refused naming the file, the key
     [{ version: 2 }, /"version" must be 1/],
     [{ version: 1, bogus: true }, /unknown key "bogus"/],
     [{ version: 1, agents: { gemini: {} } }, /unknown agent "gemini"/],
-    [{ version: 1, agents: { agy: {}, antigravity: {} } }, /same agent/],
+    [{ version: 1, agents: { agy: {} } }, /unknown agent "agy"/],
+    [{ version: 1, agents: { antigravity: {} } }, /unknown agent "antigravity"/],
     [{ version: 1, agents: { claude: { bogus: 1 } } }, /unknown key "bogus" in "agents\.claude"/],
     [{ version: 1, agents: { claude: { preset: 'wide' } } }, /preset must be "balanced" or "review"/],
     [{ version: 1, agents: { claude: { network: { mode: 'sometimes' } } } }, /network\.mode/],
@@ -302,7 +303,7 @@ test('floor: a user deny survives a project that omits or replaces it', { skip }
   assert.match(result.stdout, /KEEP_ME_TOO=\[kept\]/)
 })
 
-test('per-agent separation: one file gives claude, opencode and agy different network, env and preset', { skip }, t => {
+test('per-agent separation: one file gives claude, opencode and codex different network, env and preset', { skip }, t => {
   const fx = fixture(t)
   fx.writeConfig({
     version: 1,
@@ -317,39 +318,38 @@ test('per-agent separation: one file gives claude, opencode and agy different ne
         network: { mode: 'restricted', allow: ['registry.npmjs.org:443'] },
         env: { mode: 'filtered', allow: ['OPENCODE_ONLY_VAR'] },
       },
-      antigravity: { env: { mode: 'filtered', allow: ['AGY_ONLY_VAR'] } },
+      codex: { env: { mode: 'filtered', allow: ['CODEX_ONLY_VAR'] } },
     },
   })
   fx.writeProject({ version: 1, paths: { 'src/': { write: true } } })
-  for (const name of ['claude', 'opencode', 'agy']) {
-    fx.fake(name, `#!/bin/sh\nprintf "CLAUDE_ONLY_VAR=[%s] OPENCODE_ONLY_VAR=[%s] AGY_ONLY_VAR=[%s]\\n" "\${CLAUDE_ONLY_VAR-unset}" "\${OPENCODE_ONLY_VAR-unset}" "\${AGY_ONLY_VAR-unset}"\n`)
+  for (const name of ['claude', 'opencode', 'codex']) {
+    fx.fake(name, `#!/bin/sh\nprintf "CLAUDE_ONLY_VAR=[%s] OPENCODE_ONLY_VAR=[%s] CODEX_ONLY_VAR=[%s]\\n" "\${CLAUDE_ONLY_VAR-unset}" "\${OPENCODE_ONLY_VAR-unset}" "\${CODEX_ONLY_VAR-unset}"\n`)
   }
-  const vars = { CLAUDE_ONLY_VAR: 'c', OPENCODE_ONLY_VAR: 'o', AGY_ONLY_VAR: 'a' }
+  const vars = { CLAUDE_ONLY_VAR: 'c', OPENCODE_ONLY_VAR: 'o', CODEX_ONLY_VAR: 'x' }
 
   const claude = fx.run(['run', '--headless', '--agent', 'claude', '--', 'claude'], { env: vars })
   assert.equal(claude.status, 0, claude.stderr)
-  assert.match(claude.stdout, /CLAUDE_ONLY_VAR=\[c\] OPENCODE_ONLY_VAR=\[unset\] AGY_ONLY_VAR=\[unset\]/)
+  assert.match(claude.stdout, /CLAUDE_ONLY_VAR=\[c\] OPENCODE_ONLY_VAR=\[unset\] CODEX_ONLY_VAR=\[unset\]/)
   assert.match(claude.stderr, /network: restricted to api\.anthropic\.com:443, platform\.claude\.com:443; config: claude/)
 
   const opencode = fx.run(['run', '--headless', '--agent', 'opencode', '--', 'opencode'], { env: vars })
   assert.equal(opencode.status, 0, opencode.stderr)
-  assert.match(opencode.stdout, /CLAUDE_ONLY_VAR=\[unset\] OPENCODE_ONLY_VAR=\[o\] AGY_ONLY_VAR=\[unset\]/)
+  assert.match(opencode.stdout, /CLAUDE_ONLY_VAR=\[unset\] OPENCODE_ONLY_VAR=\[o\] CODEX_ONLY_VAR=\[unset\]/)
   // Changed expectation, deliberately: OpenCode's user `network.allow` now adds the registry host
   // to the built-in default (its own model hosts) instead of replacing it.
   assert.match(opencode.stderr, /network: restricted to models\.opencode\.ai:443, opencode\.ai:443, registry\.npmjs\.org:443; config: opencode/)
 
-  // agy and antigravity are the same agent: by --agent alias, by the direct
-  // command spelling, and by basename inference on `vajra run`.
+  // Codex is the same agent by --agent, by the direct command spelling, and by
+  // basename inference on `vajra run`.
   for (const args of [
-    ['run', '--headless', '--agent', 'agy', '--', 'agy'],
-    ['--headless', 'agy'],
-    ['--headless', 'antigravity'],
-    ['run', '--headless', '--', 'agy'],
+    ['run', '--headless', '--agent', 'codex', '--', 'codex'],
+    ['--headless', 'codex'],
+    ['run', '--headless', '--', 'codex'],
   ]) {
-    const agy = fx.run(args, { env: vars })
-    assert.equal(agy.status, 0, `${args.join(' ')}\n${agy.stderr}`)
-    assert.match(agy.stdout, /AGY_ONLY_VAR=\[a\]/, args.join(' '))
-    assert.match(agy.stderr, /config: antigravity/, args.join(' '))
+    const codex = fx.run(args, { env: vars })
+    assert.equal(codex.status, 0, `${args.join(' ')}\n${codex.stderr}`)
+    assert.match(codex.stdout, /CODEX_ONLY_VAR=\[x\]/, args.join(' '))
+    assert.match(codex.stderr, /config: codex/, args.join(' '))
   }
 })
 
@@ -538,8 +538,11 @@ test('config set/show/unset round trip: adds, sources, atomic private file, unre
   assert.match(out.stdout, /env\.deny: DROP_ME/)
   assert.match(out.stdout, /preset: balanced \(source: built-in\)/)
 
+  out = show('codex')
+  assert.match(out.stdout, /agent: codex/)
   out = show('agy')
-  assert.match(out.stdout, /agent: antigravity/)
+  assert.equal(out.status, 125, out.stderr)
+  assert.match(out.stderr, /expected claude, opencode, codex, or default/)
   out = show()
   assert.match(out.stdout, /agent: \(default\)/)
   assert.match(out.stdout, /env\.mode: filtered \(source: default\)/)
@@ -561,14 +564,16 @@ test('config set/show/unset round trip: adds, sources, atomic private file, unre
   assert.match(out.stdout, /preset: balanced \(source: built-in\)/)
 })
 
-test('config set edits a hand-written agy section as the antigravity section, never a duplicate', t => {
+test('config set refuses agy and antigravity sections: they are not known agents', t => {
   const fx = fixture(t)
   fx.writeConfig({ version: 1, agents: { agy: { preset: 'balanced' } } })
-  const result = fx.run(['config', 'set', 'antigravity', 'preset', 'review'])
-  assert.equal(result.status, 0, result.stderr)
-  const saved = JSON.parse(readFileSync(fx.configFile, 'utf-8'))
-  assert.equal(saved.agents.agy.preset, 'review')
-  assert.equal(saved.agents.antigravity, undefined)
+  const before = readFileSync(fx.configFile, 'utf-8')
+  for (const section of ['agy', 'antigravity']) {
+    const result = fx.run(['config', 'set', section, 'preset', 'review'])
+    assert.equal(result.status, 125, `${section}: ${result.stdout} ${result.stderr}`)
+    assert.match(result.stderr, /expected default, claude, opencode or codex/)
+  }
+  assert.equal(readFileSync(fx.configFile, 'utf-8'), before, 'a refused set leaves the file untouched')
 })
 
 test('config set refuses off-whitelist keys, bad values and symlinks, leaving the file untouched', t => {

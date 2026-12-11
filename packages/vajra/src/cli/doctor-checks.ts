@@ -303,8 +303,8 @@ export interface ShellAgentsCheckOptions {
  * grants by default, which is the installed agents (a binary on PATH outside
  * the project, or state that already exists), or every agent when none is
  * detected — the fallback `defaultShellAgents` gives a first login somewhere
- * with no agent set up yet. Display names are the commands a person types
- * (`agy`, not the profile name `antigravity`); `data` keeps profile names.
+ * with no agent set up yet. Display names are the commands a person types;
+ * `data` keeps profile names.
  */
 export function checkShellAgents(options: ShellAgentsCheckOptions = {}): DoctorRow {
   const env = options.env ?? process.env
