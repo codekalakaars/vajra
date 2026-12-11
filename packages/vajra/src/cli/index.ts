@@ -16,7 +16,7 @@ timingMark('imports')
 
 /** Words that only print (help, version, completion, the man page) need no home directory. */
 function isPurePrint(args: readonly string[]): boolean {
-  const valueOptions = new Set(['--project', '--preset', '--network', '--allow-loopback', '--publish', '--max-processes', '--max-disk', '--max-memory', '--max-cpu', '--overload-grace', '--name', '--agent'])
+  const valueOptions = new Set(['--project', '--preset', '--network', '--allow-loopback', '--publish', '--max-processes', '--max-disk', '--max-memory', '--max-cpu', '--overload-grace', '--cgroup-dir', '--name', '--agent'])
   for (let i = 0; i < args.length; i += 1) {
     const token = args[i] as string
     if (token === '--') return false

@@ -29,6 +29,7 @@ import { ScrubbedConfigStore, type ScrubbedConfigMount } from '../view/scrubbed-
 import { traceSocketpair } from '@codekalakaars/vajra-sandbox'
 import type { TraceZones } from '../activity/trace.js'
 import { cleanSessionName, defaultSessionName } from '../activity/name.js'
+import { createSessionCgroup, cpuMaxValue, SANDBOX_CGROUP_DIR, type CgroupLimits } from '../session/cgroup.js'
 
 /**
  * The installed directory of a package this build loads, found the way
@@ -104,6 +105,8 @@ export interface SessionLaunch {
   traceSocket?: { outerFd: number; innerFd: number }
   /** `--publish`: the host directory holding the shell's inbound sockets, for the outer process's host listeners. */
   inbound?: { dir: string; ports: number[] }
+  /** `--cgroup-dir`: the session cgroup created for this launch (host path and leaf name), when one was asked for. */
+  cgroup?: { path: string; name: string }
   /** `--trace`: the session's known places, for classifying recorded paths. */
   traceZones?: TraceZones
 }
@@ -176,6 +179,14 @@ export interface SessionLaunchOptions {
    * a different command.
    */
   resolution?: LaunchPolicyResolution
+  /**
+   * `--cgroup-dir <path>`: enforce this session's effective process/memory/CPU limits with cgroup2
+   * under this delegated parent directory (see `session/cgroup.ts`). Absent, no cgroup is created and
+   * nothing changes; present but not applicable, the launch refuses instead of running without it.
+   */
+  cgroupDir?: string
+  /** The effective limits to write into that cgroup, resolved by the caller (a flag wins over both files). */
+  cgroupLimits?: CgroupLimits
   /** `--trace`: record exec and file syscalls through the seccomp supervisor. */
   trace?: boolean
   /** `--trace` with reads recorded too; off by default because reads are the expensive half. */
@@ -765,6 +776,15 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   else if (restricted) messages.push('vajra: denied hosts can be allowed on the control page\n')
   else if (options.networkMode === 'open') messages.push('vajra: warning: --network open: the network is not restricted for this run\n')
   else messages.push('vajra: network: NOT restricted\n')
+  if (options.cgroupDir !== undefined) {
+    const cgroupLimits = options.cgroupLimits ?? {}
+    const parts = [
+      ...(cgroupLimits.maxProcesses !== undefined ? [`pids.max ${cgroupLimits.maxProcesses}`] : []),
+      ...(cgroupLimits.maxCpuCores !== undefined ? [`cpu.max ${cpuMaxValue(cgroupLimits.maxCpuCores)}`] : []),
+      ...(cgroupLimits.maxMemoryBytes !== undefined ? [`memory.max ${cgroupLimits.maxMemoryBytes} bytes (swap off)`] : []),
+    ]
+    messages.push(`vajra: cgroup: kernel limits under ${options.cgroupDir} (${parts.length > 0 ? parts.join(', ') : 'no process, memory or CPU limit set to enforce'}); the polling guards still apply\n`)
+  }
   // "Type exit" is advice for an interactive shell; a direct command ends on its own.
   if (!direct) messages.push('vajra: Type exit to leave.\n')
 
@@ -813,7 +833,8 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
       || (envLines.has(line) && (options.headless === true || line.includes('secret-looking')))
       || auditMessages.includes(line)
       || view.gitWarnings.includes(line)
-      || line.startsWith('vajra: git config points at'),
+      || line.startsWith('vajra: git config points at')
+      || line.startsWith('vajra: cgroup:'),
     )
     messages.length = 0
     messages.push(status, ...kept)
@@ -873,12 +894,26 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   // If Vajra is killed (SIGKILL cannot be caught) these would stay behind: a helper removes them when this process is gone.
   const forgetKilled = removeIfKilled([shims, tmpSource, homeStage, ...(scrubStore.directory ? [scrubStore.directory] : [])])
 
-  return {
-    command: bwrapPath,
+  // `--cgroup-dir`: the session cgroup is created last, here, so every failure above leaves nothing
+  // behind in the delegated parent, and a failure here removes its own half-made directory before
+  // throwing (see `createSessionCgroup`). Its bound path rides as one trailing inner argv slot
+  // (argv 22), appended after the policy-file slot so older launches keep their positions.
+  const createdCgroup = options.cgroupDir === undefined ? undefined : createSessionCgroup({ parentDir: options.cgroupDir, limits: options.cgroupLimits ?? {} })
+  if (createdCgroup !== undefined) inner.push(JSON.stringify({ dir: SANDBOX_CGROUP_DIR, name: createdCgroup.name }))
+  let args: string[]
+  try {
     // The linked worktree's paths are granted to Landlock above, but bound by the view plan's own
     // skeleton-and-pieces mounts: as generic grants they would bind the whole common directory,
     // other worktrees included. The home staging above still reserves their placeholders.
-    args: bubblewrapArgs({ projectRoot, view, command: inner, readOnlyGrants: grants.readOnly.filter(path => path !== SHIM_DIR && !linkedGrantPaths.has(path)), readWriteGrants, viewAliases: symlinkAliases, home: { source: homeStage, dest: home }, readOnlyMounts, workingDir, ...(restricted ? { network: { socketPath: (options.network as NetworkSession).socketPath, sandboxSocketPath: SANDBOX_EGRESS_SOCKET, ...(inbound === undefined ? {} : { inboundDir: inbound.dir }) } } : {}) }),
+    args = bubblewrapArgs({ projectRoot, view, command: inner, readOnlyGrants: grants.readOnly.filter(path => path !== SHIM_DIR && !linkedGrantPaths.has(path)), readWriteGrants, viewAliases: symlinkAliases, home: { source: homeStage, dest: home }, readOnlyMounts, workingDir, ...(restricted ? { network: { socketPath: (options.network as NetworkSession).socketPath, sandboxSocketPath: SANDBOX_EGRESS_SOCKET, ...(inbound === undefined ? {} : { inboundDir: inbound.dir }) } } : {}), ...(createdCgroup === undefined ? {} : { cgroup: { source: createdCgroup.path, dest: SANDBOX_CGROUP_DIR } }) })
+  } catch (error) {
+    createdCgroup?.cleanup()
+    throw error
+  }
+
+  return {
+    command: bwrapPath,
+    args,
     env: shellEnv,
     view,
     gitAudit,
@@ -894,6 +929,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
       },
     }),
     ...(inbound === undefined ? {} : { inbound }),
+    ...(createdCgroup === undefined ? {} : { cgroup: { path: createdCgroup.path, name: createdCgroup.name } }),
     messages,
     // removeTree, not rmSync: the program can chmod 0 a directory in its private TMPDIR, and a plain rmSync then threw out
     // of the exit handler, so the Git audit and the summary after the shell never ran.
@@ -901,6 +937,9 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
       scrubStore.cleanup()
       for (const path of [shims, tmpSource, homeStage]) if (!removeTree(path)) process.stderr.write(`vajra: warning: could not remove ${displaySafe(path)}\n`)
       forgetKilled()
+      // The cgroup goes last in its own retrying cleanup: by now the confined process has exited, so
+      // it is empty (or holds only a process moving out during teardown, which the cleanup moves on).
+      if (createdCgroup !== undefined && !createdCgroup.cleanup()) process.stderr.write(`vajra: warning: could not remove the session cgroup ${displaySafe(createdCgroup.path)}\n`)
     },
   }
 }

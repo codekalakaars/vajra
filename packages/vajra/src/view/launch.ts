@@ -80,8 +80,8 @@ export function requireNetworkNamespace(bwrapPath: string, probe: (path: string)
  * network is shared unless `network` is given, in which case the shell gets a private namespace
  * whose only way out is the one bind-mounted egress proxy socket.
  */
-export function bubblewrapArgs(options: { projectRoot: string; view: ViewPlan; command: string[]; binds?: readonly string[]; readOnlyMounts?: readonly { source: string; dest: string }[]; readOnlyGrants?: readonly string[]; readWriteGrants?: readonly { source: string; dest: string }[]; viewAliases?: readonly { path: string; target: string }[]; home?: { source: string; dest: string }; network?: { socketPath: string; sandboxSocketPath: string; inboundDir?: string }; workingDir?: string }): string[] {
-  const { projectRoot, view, command, binds = [], readOnlyMounts = [], readOnlyGrants = [], readWriteGrants = [], viewAliases = [], home, network } = options
+export function bubblewrapArgs(options: { projectRoot: string; view: ViewPlan; command: string[]; binds?: readonly string[]; readOnlyMounts?: readonly { source: string; dest: string }[]; readOnlyGrants?: readonly string[]; readWriteGrants?: readonly { source: string; dest: string }[]; viewAliases?: readonly { path: string; target: string }[]; home?: { source: string; dest: string }; network?: { socketPath: string; sandboxSocketPath: string; inboundDir?: string }; cgroup?: { source: string; dest: string }; workingDir?: string }): string[] {
+  const { projectRoot, view, command, binds = [], readOnlyMounts = [], readOnlyGrants = [], readWriteGrants = [], viewAliases = [], home, network, cgroup } = options
   // The command starts in the caller's directory when that is inside the
   // project (`--project` from elsewhere lands on the project root).
   const workingDir = options.workingDir ?? projectRoot
@@ -127,6 +127,11 @@ export function bubblewrapArgs(options: { projectRoot: string; view: ViewPlan; c
     // namespace forwards loopback TCP here; nothing else is reachable from that namespace.
     ...(network ? ['--dir', socketDestination, '--ro-bind', socketSource, socketDestination] : []),
     ...(network?.inboundDir !== undefined ? ['--dir', SANDBOX_INBOUND_DIR, '--bind', network.inboundDir, SANDBOX_INBOUND_DIR] : []),
+    // `--cgroup-dir`: the session's one cgroup2 directory, bound read-write at a fixed name on the
+    // private /tmp so the inner process can join it before Landlock is applied (`session/cgroup.ts`).
+    // Landlock grants the confined command nothing there, so it can neither leave the cgroup nor make
+    // new ones; the bind alone gives it no rights the kernel layer above does not also grant.
+    ...(cgroup ? ['--dir', cgroup.dest, '--bind', cgroup.source, cgroup.dest] : []),
     // Places outside the project that the shell may write, such as an agent's own state. Landlock grants the same
     // paths, but a read-only mount refuses first, so each has to be mounted read-write here as well.
     ...binds.flatMap(path => ['--bind', path, path]),

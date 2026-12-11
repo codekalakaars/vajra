@@ -39,6 +39,7 @@ import { restartPreview } from '../session/preview.js'
 import { closeFd } from '@codekalakaars/vajra-sandbox'
 import { startTracing } from '../activity/trace.js'
 import { canonicalHome, homeProjectWarning, resolveProject } from './project-root.js'
+import type { CgroupLimits } from '../session/cgroup.js'
 import { displaySafe } from './display.js'
 
 /** The caller-facing choices shared by `vajra`, `vajra run` and `vajra <agent>`. */
@@ -96,6 +97,12 @@ export interface SessionRunOptions {
   traceExecOnly?: boolean
   /** `--trace-reads`: record read opens too. Implies `--trace`; off by default because reads are the expensive half. */
   traceReads?: boolean
+  /**
+   * `--cgroup-dir <path>`: enforce this session's effective process, memory and CPU limits with
+   * cgroup2 under this delegated parent directory, in addition to the polling guards. Absent, no
+   * cgroup is created; present but not applicable, the session refuses to start (125).
+   */
+  cgroupDir?: string
 }
 
 /** How much of a session is traced: nothing, commands only, commands and file writes, or those plus reads. */
@@ -244,6 +251,23 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         await network.close()
       }
       const traceMode = traceModeFor(options, options.headless)
+      // `--cgroup-dir`: the same effective limits the polling guards below will run with, resolved
+      // here because the cgroup must exist (and be configured) before prepareLaunch builds the view
+      // that binds it. A flag wins per field; a configured memory/CPU limit counts only while overload
+      // protection is on, exactly as the poller merge below treats it. Disk is not mapped: cgroup2 has
+      // no growth cap (see `session/cgroup.ts`).
+      const cgroupLimits: CgroupLimits | undefined = ((): CgroupLimits | undefined => {
+        if (options.cgroupDir === undefined) return undefined
+        const overloadOn = (options.overload?.enabled ?? resolution.overload.enabled) !== false
+        const maxMemoryBytes = options.overload?.limits.maxMemoryBytes ?? (overloadOn ? resolution.overload.maxMemoryBytes : undefined)
+        const maxCpuCores = options.overload?.limits.maxCpuCores ?? (overloadOn ? resolution.overload.maxCpuCores : undefined)
+        const maxProcesses = options.limits?.maxProcesses ?? resolution.limits.maxProcesses
+        return {
+          ...(maxProcesses !== undefined ? { maxProcesses } : {}),
+          ...(maxMemoryBytes !== undefined ? { maxMemoryBytes } : {}),
+          ...(maxCpuCores !== undefined ? { maxCpuCores } : {}),
+        }
+      })()
       const launch = timingMeasure('prepare-launch', () => prepareLaunch(projectRoot, bwrap, request.kind === 'shell' ? request.resume : null, {
         // The resolution above, computed for this same session start: prepareLaunch
         // reuses it instead of resolving the policy (and detecting the project) again.
@@ -263,6 +287,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         ...(loopbackPorts.length > 0 ? { loopbackPorts } : {}),
         ...(options.publishPorts !== undefined && options.publishPorts.length > 0 ? { publishPorts: options.publishPorts } : {}),
         ...(traceMode === 'off' ? {} : { trace: true, ...(traceMode === 'reads' ? { traceReads: true } : {}), ...(traceMode === 'exec' ? { traceExecOnly: true } : {}) }),
+        ...(options.cgroupDir !== undefined ? { cgroupDir: options.cgroupDir, cgroupLimits: cgroupLimits ?? {} } : {}),
         workingDir: options.workingDir,
       }))
       for (const line of launch.messages) process.stderr.write(displayLine(line))

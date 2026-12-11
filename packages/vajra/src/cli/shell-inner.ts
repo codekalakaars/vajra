@@ -15,6 +15,7 @@ import { SHIM_DIR } from '../session/notice.js'
 import { startWith } from '../session/resume.js'
 import { timingMark, timingMeasureAsync } from '../timing.js'
 import { cleanSessionName, defaultSessionName, sessionBashPromptCommand, sessionPrompt } from '../activity/name.js'
+import { joinSessionCgroup, SANDBOX_CGROUP_DIR, SESSION_CGROUP_NAME } from '../session/cgroup.js'
 
 timingMark('inner-imports')
 
@@ -92,9 +93,39 @@ const traceExecOnly = process.argv[20] === '1'
 // Whether `.vajra.json` existed when the outer process loaded the policy (argv 21, appended the same way;
 // older launches omit it and the guard falls back to probing the file as it stands).
 const policyFilePresentAtLoad = process.argv[21] === '1' ? true : process.argv[21] === '' ? false : undefined
+// The session cgroup to join (argv 22, appended last): a JSON `{dir, name}` naming the bound cgroup
+// directory inside the view and the outer process's leaf. Empty (or absent in older launches) means no
+// cgroup was asked for. A present but malformed slot refuses below rather than being skipped: the outer
+// process asked for kernel limits, and a session without them must not start as if it had them.
+const rawCgroupJoin = process.argv[22] ?? ''
+const cgroupJoin: { dir: string; name: string } | null = ((): { dir: string; name: string } | null => {
+  if (rawCgroupJoin === '') return null
+  try {
+    const parsed: unknown = JSON.parse(rawCgroupJoin)
+    if (parsed === null || typeof parsed !== 'object') return null
+    const { dir, name } = parsed as { dir?: unknown; name?: unknown }
+    if (dir !== SANDBOX_CGROUP_DIR || typeof name !== 'string' || !SESSION_CGROUP_NAME.test(name)) return null
+    return { dir, name }
+  } catch { return null }
+})()
 if (!projectDir) {
   process.stderr.write('vajra: the view was started without a project\n')
   process.exit(2)
+}
+if (rawCgroupJoin !== '' && cgroupJoin === null) {
+  process.stderr.write('vajra: cgroup: the session cgroup slot from the outer process could not be read; refusing to start\n')
+  process.exit(125)
+}
+// Join before Landlock and seccomp are applied (in `runGuarded` below): afterwards the kernel would
+// rightly refuse the write, because the confined command is granted nothing at the cgroup path. The
+// command this process then spawns inherits the membership, as do its children.
+if (cgroupJoin !== null) {
+  try {
+    joinSessionCgroup(cgroupJoin)
+  } catch (error) {
+    process.stderr.write(`vajra: cgroup: ${error instanceof Error ? error.message : String(error)}; refusing to start\n`)
+    process.exit(125)
+  }
 }
 
 // The listeners must exist before Landlock and seccomp are applied: after the guard, the
