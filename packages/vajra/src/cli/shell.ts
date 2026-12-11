@@ -25,7 +25,7 @@ import { waitGone } from '../platform/processes.js'
 import { auditGitState, formatGitAudit } from '../session/git-audit.js'
 import { probeBubblewrap, requireNetworkNamespace } from '../view/launch.js'
 import { POLICY_FILE } from '../guard/project-policy.js'
-import { beginNoPolicySession, enclosingPolicyWarnings, rejectPlantedPolicy, type NoPolicySession } from '../guard/policy-trust.js'
+import { beginNoPolicySession, enclosingPolicyWarnings, liveMarkerExists, rejectPlantedPolicy, type NoPolicySession } from '../guard/policy-trust.js'
 import { loadLaunchPolicy, prepareLaunch, type LaunchPolicyResolution } from './session-launch.js'
 import { timingMark, timingMeasure, timingMeasureAsync } from '../timing.js'
 import { classifyChange, type ChangeReport } from '../session/change.js'
@@ -579,7 +579,14 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
     for (;;) {
       // A restart reloads the policy file, so the same check runs again first: the control page's own writes are
       // recorded as trusted, and anything else that appeared during the session before is moved aside.
-      if (noPolicy !== null) {
+      // The same check, again, immediately before the policy is loaded. The
+      // check at process start is seconds behind this by now (the control
+      // page has started since): a session that began without a policy file
+      // in another process may have planted one in between, and this start
+      // must not load it. It runs when this session began without one, or
+      // while another no-policy session is live here; with neither, a file
+      // on disk is the developer's own and is left exactly as it is.
+      if (noPolicy !== null || liveMarkerExists(projectRoot)) {
         const moved = rejectPlantedPolicy(projectRoot, { ownSession: true })
         if (moved !== null) process.stderr.write(moved)
       }

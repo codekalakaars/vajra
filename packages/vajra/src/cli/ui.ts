@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { Command, InvalidArgumentError } from 'commander'
 import { parsePort } from '../network/forward.js'
-import { dashboardBrowserUrl, runningDashboard, startUiServer, stopRunningDashboard } from '../ui/server.js'
+import { DashboardAlreadyRunningError, dashboardBrowserUrl, runningDashboard, startUiServer, stopRunningDashboard } from '../ui/server.js'
 import { usageError } from './session-program.js'
 
 /**
@@ -84,6 +84,26 @@ export function uiCommand(): Command {
           record: !second,
         })
       } catch (error) {
+        if (error instanceof DashboardAlreadyRunningError) {
+          // Lost the race to record this dashboard: another `vajra ui`
+          // started at the same instant and won the record. Report that
+          // one and start nothing, exactly as the already-running check
+          // above does for a dashboard that was up first.
+          const running = await runningDashboard()
+          if (running !== null) {
+            const url = dashboardBrowserUrl(running)
+            if (wantedPort !== undefined && wantedPort !== running.port) {
+              process.stderr.write(`vajra: dashboard already running: ${url} (port ${wantedPort} was asked for; nothing started)\n`)
+              process.exitCode = 1
+              return
+            }
+            process.stderr.write(`vajra: dashboard already running: ${url}\n`)
+            if (options.open === true && await openBrowser(url)) {
+              process.stderr.write('vajra: dashboard opened in your browser\n')
+            }
+            return
+          }
+        }
         const code = (error as NodeJS.ErrnoException).code
         const detail = code === 'EADDRINUSE'
           ? `port ${wantedPort} is already in use`

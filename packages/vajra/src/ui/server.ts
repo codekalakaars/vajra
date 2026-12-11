@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
-import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync, chmodSync } from 'node:fs'
+import { closeSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync, chmodSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { safe } from '../activity/sanitize.js'
@@ -66,7 +66,10 @@ function prepareDashboardDir(env: NodeJS.ProcessEnv): string | null {
  * shape. Who the pid is gets checked separately (`isVerifiedVajraPid`).
  */
 export function readDashboardRecord(env: NodeJS.ProcessEnv = process.env): DashboardRecord | null {
-  const path = dashboardFilePath(env)
+  return readDashboardRecordFile(dashboardFilePath(env))
+}
+
+function readDashboardRecordFile(path: string): DashboardRecord | null {
   try {
     const info = lstatSync(path)
     if (!info.isFile() || info.isSymbolicLink() || info.size > 4096) return null
@@ -85,14 +88,53 @@ export function readDashboardRecord(env: NodeJS.ProcessEnv = process.env): Dashb
   }
 }
 
+/** A dashboard that lost the race to record itself: another dashboard's record was already in place. */
+export class DashboardAlreadyRunningError extends Error {
+  readonly code = 'VAJRA_DASHBOARD_ALREADY_RUNNING'
+  constructor() {
+    super('another dashboard is already recorded; nothing was started by this run')
+  }
+}
+
+/**
+ * Take `ui.json` out of the way by renaming it aside, so exactly one process
+ * holds the name at a time. Comparing the file and then unlinking it by name
+ * is not enough: a newer dashboard can win the name between the comparison
+ * and the unlink, and would have its record deleted by the loser. Renaming
+ * aside first claims whichever file is there; the caller then deletes the
+ * claimed file (it is the one it judged) or puts it back with a hard link.
+ */
+function takeDashboardFile(env: NodeJS.ProcessEnv = process.env): { claimed: string; record: DashboardRecord | null } | null {
+  const path = dashboardFilePath(env)
+  const claimed = join(dirname(path), `.ui.json.take-${process.pid}-${randomBytes(6).toString('hex')}`)
+  try {
+    renameSync(path, claimed)
+  } catch {
+    return null
+  }
+  return { claimed, record: readDashboardRecordFile(claimed) }
+}
+
+function restoreDashboardFile(claimed: string, env: NodeJS.ProcessEnv = process.env): void {
+  try {
+    linkSync(claimed, dashboardFilePath(env))
+  } catch { /* a newer record holds the name now; the claimed one is superseded */ }
+  try { unlinkSync(claimed) } catch { /* already gone */ }
+}
+
 /** Remove `ui.json`, but only the record given (when one is given): a newer dashboard's file is never another run's to delete. */
 export function removeDashboardRecord(env: NodeJS.ProcessEnv = process.env, expected?: DashboardRecord): void {
   try {
+    const taken = takeDashboardFile(env)
+    if (taken === null) return
     if (expected !== undefined) {
-      const current = readDashboardRecord(env)
-      if (current === null || current.pid !== expected.pid || current.port !== expected.port || current.token !== expected.token) return
+      const current = taken.record
+      if (current === null || current.pid !== expected.pid || current.port !== expected.port || current.token !== expected.token) {
+        restoreDashboardFile(taken.claimed, env)
+        return
+      }
     }
-    unlinkSync(dashboardFilePath(env))
+    rmSync(taken.claimed, { force: true })
   } catch { /* already gone */ }
 }
 
@@ -109,8 +151,27 @@ function writeDashboardRecord(record: DashboardRecord, env: NodeJS.ProcessEnv): 
     fsyncSync(fd)
     closeSync(fd)
     fd = null
-    renameSync(staging, path)
+    // Claim the name, do not replace whoever holds it. Two dashboards
+    // started at the same instant both pass the "is one running?" check
+    // (it ran before either wrote a record), so the record itself must be
+    // the tie-break: a hard link creates `ui.json` only for the winner,
+    // and the loser is told another dashboard already won. A plain rename
+    // would let the later writer silently take over the record while the
+    // earlier dashboard kept serving, unfindable.
+    try {
+      linkSync(staging, path)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'EEXIST') throw new DashboardAlreadyRunningError()
+      if (code !== 'EPERM' && code !== 'EXDEV' && code !== 'ENOTSUP' && code !== 'EOPNOTSUPP') throw error
+      // This filesystem has no hard links: fall back to the rename, whose
+      // loser-takes-over window the link exists to close.
+      renameSync(staging, path)
+      chmodSync(path, 0o600)
+      return
+    }
     chmodSync(path, 0o600)
+    rmSync(staging, { force: true })
   } catch (error) {
     if (fd !== null) { try { closeSync(fd) } catch { /* already closed */ } }
     try { rmSync(staging, { force: true }) } catch { /* nothing staged */ }
@@ -140,11 +201,20 @@ function dashboardAnswers(port: number): Promise<boolean> {
  * `vajra ui` starts cleanly instead of trusting a dead or reused pid.
  */
 export async function runningDashboard(env: NodeJS.ProcessEnv = process.env): Promise<DashboardRecord | null> {
-  const record = readDashboardRecord(env)
+  let record = readDashboardRecord(env)
   if (record === null) {
-    // A file that is not even a well-shaped record is stale too.
-    try { unlinkSync(dashboardFilePath(env)) } catch { /* no file */ }
-    return null
+    // A file that is not even a well-shaped record is stale too — but take
+    // it aside first, so a dashboard that won the name between our read and
+    // the removal does not have its fresh record deleted under it.
+    const taken = takeDashboardFile(env)
+    if (taken === null) return null
+    if (taken.record === null) {
+      rmSync(taken.claimed, { force: true })
+      return null
+    }
+    restoreDashboardFile(taken.claimed, env)
+    record = readDashboardRecord(env)
+    if (record === null) return null
   }
   if (isVerifiedVajraPid(record.pid, record.procStartTime) && await dashboardAnswers(record.port)) return record
   removeDashboardRecord(env, record)

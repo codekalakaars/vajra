@@ -2,7 +2,7 @@ import { closeSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, r
 import { randomBytes } from 'node:crypto'
 import { StringDecoder } from 'node:string_decoder'
 import { homedir } from 'node:os'
-import { isAbsolute, join } from 'node:path'
+import { basename, isAbsolute, join } from 'node:path'
 import type { ActivityEvent, NewActivityEvent, SessionMeta } from './events.js'
 import { cleanSessionName, sessionDisplayName } from './name.js'
 import { defaultRetentionPolicy, planPrune, removeSessionDir, type PruneResult, type RetentionPolicy } from './retention.js'
@@ -81,9 +81,23 @@ export class ActivityLog {
     // session being recorded (let alone the session itself), so it is
     // swallowed whole: the next start tries again.
     try { pruneActivity(root) } catch { /* retention is housekeeping, not recording */ }
-    const id = newSessionId()
-    const dir = join(root, id)
-    mkdirSync(dir, { mode: 0o700 })
+    // The id's suffix is only 16 bits, so several sessions started in the
+    // same second can collide. Retrying with a fresh id costs nothing, and
+    // the alternative — the EEXIST failing the recording (`getOrStartActivityLog`
+    // swallows it) — is a session that runs unrecorded and invisible to
+    // `vajra status`.
+    let dir: string | null = null
+    for (let attempt = 0; attempt < 20 && dir === null; attempt++) {
+      const candidate = join(root, newSessionId())
+      try {
+        mkdirSync(candidate, { mode: 0o700 })
+        dir = candidate
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+      }
+    }
+    if (dir === null) throw new Error('could not make a new session directory after several attempts (session id collisions)')
+    const id = basename(dir)
     chmodSync(dir, 0o700)
     // The start time is taken here, where pid is set, so every recorder path stamps it the same way.
     const procStartTime = procStartTimeFor(process.pid)
@@ -239,7 +253,15 @@ function isRunning(meta: SessionMeta): boolean {
   if (meta.endedAt !== undefined) return false
   // Asking the kernel with signal 0 works where there is no `/proc` to look
   // in, and a process owned by someone else still counts as running.
-  return processExists(meta.pid)
+  if (!processExists(meta.pid)) return false
+  // The pid existing is not the session existing: the number may have been
+  // reused by an unrelated process after this session died. When the record
+  // kept the process's start time (every record now does), only the same
+  // process counts as the session still running.
+  if (typeof meta.procStartTime === 'string' && meta.procStartTime !== '') {
+    return procStartTimeFor(meta.pid) === meta.procStartTime
+  }
+  return true
 }
 
 /** Every recorded session, newest first. Unreadable or foreign entries are skipped, never fatal. */
@@ -323,10 +345,18 @@ export function pruneActivity(root = activityRoot(), policy: RetentionPolicy = {
   const removed: PruneResult['removed'] = []
   for (const candidate of planned.removed) {
     try {
-      // removeSessionDir re-validates the entry at deletion time, so a plan
-      // made against an earlier listing cannot delete something planted
-      // in its place since.
-      if (removeSessionDir(candidate.dir)) removed.push(candidate)
+      // Re-check liveness at deletion time, not only at plan time: the plan
+      // was made against an earlier listing, and a session whose process is
+      // (again) there must never be removed under it. removeSessionDir
+      // re-validates the entry's shape at deletion time, so a plan cannot
+      // delete something planted in its place since.
+      let liveAgain = false
+      try {
+        const meta = JSON.parse(readFileSync(join(candidate.dir, 'meta.json'), 'utf-8')) as SessionMeta
+        liveAgain = meta.endedAt === undefined && Number.isInteger(meta.pid) && isRunning(meta)
+      } catch { /* unreadable: removeSessionDir judges it below */ }
+      if (liveAgain) failures.push({ id: candidate.id, dir: candidate.dir, message: 'its process is running again; left alone' })
+      else if (removeSessionDir(candidate.dir)) removed.push(candidate)
       else failures.push({ id: candidate.id, dir: candidate.dir, message: 'not a recognisable session directory any more; left alone' })
     } catch (error) {
       failures.push({ id: candidate.id, dir: candidate.dir, message: error instanceof Error ? error.message : String(error) })
