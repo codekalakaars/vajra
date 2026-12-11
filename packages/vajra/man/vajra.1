@@ -15,7 +15,7 @@ Inside the project, rights come only from .vajra.json; with no policy file a bui
 .TP
 .B vajra [options]
 Confine a shell so an AI coding agent running inside it cannot go haywire
-Subcommands: doctor, why, config, init, wrappers, activity, status, stop, ui, opencode\-broker, completion, manpage, run, claude, opencode, codex, antigravity, agy.
+Subcommands: doctor, why, config, init, wrappers, activity, status, stop, restart, ui, opencode\-broker, completion, manpage, run, claude, opencode, codex, antigravity, agy.
 .PP
 Options:
 .TP
@@ -432,6 +432,20 @@ Options:
 .TP
 .B \-\-force
 After SIGTERM and the wait, send SIGKILL to a session that is still running
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra restart
+.TP
+.B vajra restart [session]
+Ask a running confined session to restart now, picking up the rules on disk and resuming its agent
+.PP
+Arguments:
+.TP
+.I [session]
+a session id or unique prefix; omitted means the one running session in this project
+.PP
+Options:
 .TP
 .B \-h, \-\-help
 Print help for this command and exit.

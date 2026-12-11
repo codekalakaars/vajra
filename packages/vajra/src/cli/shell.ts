@@ -443,9 +443,13 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
   const onTerminate = stop('SIGTERM')
   const onHangup = stop('SIGHUP')
   const onInterrupt = headless ? stop('SIGINT') : ignoreInterrupt
+  // `vajra restart` asks for the same restart the control page's Apply does. SIGUSR1 is Node's debugger signal, so SIGUSR2.
+  // A headless session has no restart loop, so it ignores the request (the command refuses to send it).
+  const onRestartRequest = () => { if (!headless) void current?.requestRestart() }
   process.on('SIGINT', onInterrupt)
   process.on('SIGTERM', onTerminate)
   process.on('SIGHUP', onHangup)
+  process.on('SIGUSR2', onRestartRequest)
 
   // The program that started this one can die without a signal (T3 Code killed, or crashed): nothing then tells the
   // session to stop, and the confined agent would run on with nobody to read its output. The parent changing is how
@@ -534,6 +538,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
     process.removeListener('SIGINT', onInterrupt)
     process.removeListener('SIGTERM', onTerminate)
     process.removeListener('SIGHUP', onHangup)
+    process.removeListener('SIGUSR2', onRestartRequest)
     if (parentWatch !== null) clearInterval(parentWatch)
     await network.close()
     if (panel !== null) await panel.close()

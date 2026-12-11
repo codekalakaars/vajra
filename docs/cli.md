@@ -17,6 +17,7 @@ This page lists the commands, options and exit codes of the `vajra` CLI. The pol
 | `vajra status [--json]` | List the confined sessions running now (one row per session, cross-checked against `/proc`), or nothing if there are none |
 | `vajra stop <session\|all> [--force]` | Stop a running confined session by signalling its outer `vajra` process, or every running session with `all` |
 | `vajra ui [--port <n>] [--open]` | Serve one local dashboard over every recorded session (read-only, plus a verified stop); stays up until Ctrl-C; see [dashboard.md](dashboard.md) |
+| `vajra restart [session]` | Ask a running confined session to restart now, picking up the rules on disk and resuming its agent; with no argument, the one running session in this project |
 | `vajra wrappers install\|check\|remove\|print` | Generate, check and remove the wrapper scripts T3 Code can use as a provider's binary path |
 | `vajra opencode-broker` | Broker loopback OpenCode requests to one confined `opencode serve` child per directory, for per-thread confinement behind T3 Code's external server setting |
 | `vajra completion <bash\|zsh\|fish>` | Print a shell completion script; see below |
@@ -317,6 +318,16 @@ vajra ui [--port <n>] [--open]
 ```
 
 `vajra ui` serves one local dashboard page over every recorded session — running and stale first, then recent ended ones, at most 100 — where each session otherwise serves only its own control page. It listens on `127.0.0.1` (a free port, or `--port <n>`), prints `vajra: dashboard: http://127.0.0.1:<port>/#<token>` (the token is in the fragment and is sent as a Bearer token on every API call, with the same Host, Origin, CSP, `no-store`/`nosniff` and 8 KiB JSON-body protections as the control page; see [dashboard.md](dashboard.md)), optionally opens it in a browser with `--open`, and stays up until Ctrl-C. The left list filters by project, agent or name; the right detail shows Overview, Commands, Network, Files and Notes tabs refreshed every 2 seconds, with a copyable `vajra config set <agent> network.allow <host>:443` line for each refused host. Its one write is a **Stop session** button (with in-page confirmation) that reuses `vajra stop`'s verified stop; it never changes policy. With no sessions it shows an empty-state message. Exit codes: 0 on Ctrl-C, 1 when the port cannot be taken, 125 for a usage error (bad `--port`, unknown option, extra argument).
+
+## `vajra restart`
+
+```
+vajra restart [session]
+```
+
+Asks a running session to restart, the same restart the control page's **Apply and restart shell** does: the rules on disk are read again, the agent is resumed with its own "continue the last session" option, and the session keeps its `vajra` process. Use it after editing `.vajra.json` by hand. With no argument it means the one running session in the current project (found from the activity record, cross-checked against `/proc`); with several it lists them and asks which, and a session id or unique prefix works from any folder.
+
+It signals only a verified session, with the checks `vajra stop` makes: owned by you, still a `vajra` process, and started when the record says, so a reused pid is never signalled. A headless session has no restart loop and is refused. The signal is SIGUSR2 (SIGUSR1 is Node's debugger signal). Exit codes: 0 restart requested, 1 unknown, stale, headless, several candidates or refused, 125 usage error.
 
 ## `vajra wrappers`
 

@@ -99,8 +99,11 @@ endpoint (for example `api.anthropic.com:443` for Claude) and the package regist
 ecosystems found in the project (for example `registry.npmjs.org:443` for a
 Node project); every direct connection and every other host is refused. When
 a host is refused, Vajra names it. To allow it in this project, open the
-control page, press **Allow** next to the refused host, then **Apply and restart
-shell**; that adds the host and saves the list in `.vajra.json`.
+control page and press **Allow** next to the refused host. It works on the
+agent's next attempt with no restart, and the list is saved in `.vajra.json`
+for next time. (Rights, git and environment changes still need **Apply and
+restart shell**, or `vajra restart` after editing the file by hand; the page
+first says what the restart will resume and what will end.)
 
 To allow a host in every project, for one agent, use your own configuration.
 The command **adds** the host to the default list — Claude keeps its own API

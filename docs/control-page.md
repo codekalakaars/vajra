@@ -18,7 +18,7 @@ Some rows are locked:
 
 A box that does not apply, such as Delete or Create on a file, is disabled. Create is disabled on `node_modules/` and `target/`.
 
-Changing a box writes `.vajra.json` through a temporary file and an atomic rename, then checks the result with the same policy parser and view planner used at startup. If the result could not start, the old text is put back and the page shows the reason. A change never touches the running session; it takes effect after **Apply and restart shell**.
+Changing a box writes `.vajra.json` through a temporary file and an atomic rename, then checks the result with the same policy parser and view planner used at startup. If the result could not start, the old text is put back and the page shows the reason. A change to rights, git access or the environment never touches the running session; it takes effect after **Apply and restart shell**. A host added to the network allowlist is different, as the next section describes.
 
 The Git access selector switches between read-only and commit mode through the same validate-before-keep path.
 
@@ -30,13 +30,23 @@ A denial that is a valid lowercase DNS name on port 443 gets one **Allow** butto
 
 Switching between open and restricted mode requires the exact confirmation text the page shows, which names what stops working. Switching to open clears `presets` and `allow`, because the parser refuses open mode with either.
 
-Every network edit also takes effect only after **Apply and restart shell**. The running proxy keeps the old allowlist until then.
+**An Allow works at once.** The egress proxy runs on the host and the shell cannot reach it, so a host added to the allowlist is handed to the running proxy and is usable on the agent's next attempt: no restart, and the shell, the agent and whatever runs in them are untouched. The page says "Allowed <host> now, with no restart. Ask the agent to try again." The change is also written to `.vajra.json`, so the next start has it, and the session's activity record notes it.
+
+Only additions are live. Removing a host, or switching between open and restricted, takes effect after **Apply and restart shell**: a tunnel that is already open is not cut quietly, and a shell cannot move into or out of its network namespace. A host added while a restart is already pending for something else (a rights change) is saved and waits with the rest, so what is running never diverges from the file in two ways at once.
+
+### Restarting
+
+The banner says what a pending change needs. For a restart it lists why (`rights changed (a path rule)`, `git access changed`, `a host was removed (...)`), then what will happen: which agent is resumed and with which command (options that look like secrets are never shown, only named as not carried over), and which other processes in the shell will end and are not resumed (a dev server or a build started in the shell, named from the command line, such as `node vite` or `sleep ×2`). A restart with nothing else running says so. **Apply** with nothing pending, or with only a live change, does not restart.
+
+`vajra restart [session]` asks a running session to restart from any terminal, as **Apply and restart shell** does: it reads `.vajra.json` again, resumes the agent and keeps the session's own `vajra` process. With no argument it means the one running session in the current project, and with several it names them. It makes the same checks as `vajra stop` before signalling (owner, a `vajra` command line, the recorded start time), and a headless session, which has no restart loop, is refused.
+
+Edits made on the page wait until the shell is up. The page address is printed before the shell starts, and a policy file rewritten while the view is still being laid down is not the file the view pinned, so the start would refuse it; an edit sent in that moment gets "the shell is still starting; try again in a moment".
 
 ## Session activity on the page
 
 The Session activity section shows what the running session has done so far, refreshed every few seconds from `GET /api/activity` (which has the same token, Host and Origin checks as every other API call): the hosts it reached and was refused, with counts, the project files created, modified and deleted so far (computed now against the session's stored baseline, as `vajra activity show` does for a running session), the commands it ran when the session was started with `--trace`, and the record's notes. When no activity record is running, the section says so.
 
-A refused host that is a valid lowercase DNS name on port 443 gets the same one-click **Allow** button as a Network denial, through the same endpoint, which re-checks it against the running proxy's denial log and validates it with the policy parser before writing `.vajra.json`; like every other edit here it takes effect only after **Apply and restart shell**. A refused host the parser cannot accept gets an explanation instead of a button.
+A refused host that is a valid lowercase DNS name on port 443 gets the same one-click **Allow** button as a Network denial, through the same endpoint, which re-checks it against the running proxy's denial log and validates it with the policy parser before writing `.vajra.json`; like an Allow in the Network section it is live: no restart, the agent's next attempt works. A refused host the parser cannot accept gets an explanation instead of a button.
 
 `GET /api/activity` is read-only: it writes no file and changes no rule, and it is bounded whatever the stored record holds (at most 100 hosts, 100 files per change kind, 100 command lines and 50 notes, with any one name or line cut at 1024 characters; the response says when something was not shown). Host names, file names and command lines are untrusted — they come from inside the shell — so they travel only as JSON strings and the page writes them with `textContent`, never as HTML.
 

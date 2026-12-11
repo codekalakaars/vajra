@@ -157,3 +157,24 @@ export async function stopSession(session: StoredSession, force: boolean): Promi
   }
   return { ok: false, message: `session ${meta.id} (process ${pid}) is still running even after SIGKILL` }
 }
+
+/**
+ * Ask one verified session to restart: the same checks as `stopSession`, then SIGUSR2, which the session handles like
+ * the control page's "Apply and restart shell" (SIGUSR1 is Node's own debugger signal, so it is not used). The restart
+ * reads the policy file again, resumes the agent, and keeps the session's own vajra process. A headless session has no
+ * restart loop, so it is refused rather than signalled.
+ */
+export function restartSession(session: StoredSession): StopResult {
+  const meta = session.meta
+  if (meta.endedAt !== undefined) return { ok: false, message: `session ${meta.id} has already ended; nothing to restart` }
+  if (!processLive(meta.pid)) return { ok: false, message: `session ${meta.id} is stale: process ${meta.pid} is already gone` }
+  if (meta.headless === true) return { ok: false, message: `session ${meta.id} is headless, which runs its command once and has no restart; stop it and start it again` }
+  const refused = refusal(session)
+  if (refused !== null) return { ok: false, message: refused }
+  try {
+    process.kill(meta.pid, 'SIGUSR2')
+  } catch (error) {
+    return { ok: false, message: `could not signal session ${meta.id} (process ${meta.pid}): ${error instanceof Error ? error.message : String(error)}` }
+  }
+  return { ok: true, message: `Restart requested for session ${meta.id} (process ${meta.pid}).` }
+}

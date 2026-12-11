@@ -8,6 +8,7 @@ import { whyCommand } from './why.js'
 import { completionCommand } from './completion.js'
 import { manpageCommand } from './manpage.js'
 import { statusCommand, stopCommand } from './status.js'
+import { restartCommand } from './restart.js'
 import { uiCommand } from './ui.js'
 import { addSessionCommands, baseProgram, strict, usageError } from './session-program.js'
 
@@ -52,6 +53,7 @@ registries the project uses. Docs: docs/quickstart.md in the Vajra repository.`)
   program.addCommand(strict(activityCommand()))
   program.addCommand(strict(statusCommand()))
   program.addCommand(strict(stopCommand()))
+  program.addCommand(strict(restartCommand()))
   program.addCommand(strict(uiCommand()))
   program.addCommand(strict(opencodeBrokerCommand()))
   program.addCommand(strict(completionCommand(() => buildProgram(), usageError)))
