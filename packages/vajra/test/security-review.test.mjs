@@ -22,7 +22,7 @@ const load = rel => import(pathToFileURL(join(dist, rel)).href)
 const { parseNetworkPolicy, PolicyFileError: NetworkPolicyError } = await load('guard/network-policy.js')
 const { floorNetwork, floorEnv, parseUserConfig, loadUserConfig, validateGrantsForSession } = await load('guard/user-config.js')
 const { loadProjectPolicy } = await load('guard/project-policy.js')
-const { snapshotTree, diffSnapshots, loadBaseline } = await load('activity/changes.js')
+const { snapshotTree, diffSnapshots, loadBaseline, saveBaseline } = await load('activity/changes.js')
 const { ActivityLog, listSessions, readEvents } = await load('activity/log.js')
 const brokerProxy = await load('cli/opencode-broker-proxy.js')
 const wrappers = await load('cli/wrappers.js')
@@ -274,6 +274,30 @@ test('security: oversized activity logs and baselines are bounded instead of rea
   const baseline = join(root, 'baseline.json')
   writeFileSync(baseline, `${JSON.stringify({ files: { a: { size: 1, mtimeMs: 1 } }, truncated: false })}${' '.repeat(65 * 1024 * 1024)}`)
   assert.equal(loadBaseline(baseline), null, 'a baseline past the size cap is refused, not parsed whole')
+})
+
+test('security: a baseline carries version 1, an unversioned older one still loads, and a newer or malformed one is refused', t => {
+  const root = tempRoot(t, 'vajra-security-baseline-')
+  const baseline = join(root, 'baseline.json')
+  const good = { files: { a: { size: 1, mtimeMs: 2 } }, truncated: false }
+  saveBaseline(baseline, snapshotTree(root))
+  const written = JSON.parse(readFileSync(baseline, 'utf-8'))
+  assert.equal(written.version, 1, 'the writer stamps the format version')
+  assert.ok(loadBaseline(baseline) !== null)
+  writeFileSync(baseline, JSON.stringify(good))
+  assert.deepEqual(loadBaseline(baseline), good, 'a baseline written before the version field still loads')
+  writeFileSync(baseline, JSON.stringify({ version: 2, ...good }))
+  assert.equal(loadBaseline(baseline), null, 'a newer format version is refused, not diffed against')
+  for (const malformed of [
+    { truncated: false },
+    { files: [], truncated: false },
+    { files: { a: { size: 'one', mtimeMs: 2 } }, truncated: false },
+    { files: good.files },
+    'not an object',
+  ]) {
+    writeFileSync(baseline, JSON.stringify(malformed))
+    assert.equal(loadBaseline(baseline), null, `malformed baseline refused: ${JSON.stringify(malformed)}`)
+  }
 })
 
 test('security: activity text output neutralises terminal escapes and forged lines, --json stays exact', t => {

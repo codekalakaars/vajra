@@ -19,7 +19,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { assessAggregateDisk, aggregateDiskCapBytes, selectAggregateActor } = await import(pathToFileURL(join(dist, 'session', 'disk-aggregate.js')).href)
-const { createDiskGrowthPublisher, readLiveDiskGrowthRecords, diskGrowthRecordPath, guardrailsDir } = await import(pathToFileURL(join(dist, 'session', 'disk-registry.js')).href)
+const { createDiskGrowthPublisher, readDiskGrowthRecordFile, readLiveDiskGrowthRecords, diskGrowthRecordPath, guardrailsDir } = await import(pathToFileURL(join(dist, 'session', 'disk-registry.js')).href)
 const { startGuardrails } = await import(pathToFileURL(join(dist, 'session', 'guardrails.js')).href)
 const { procStartTime } = await import(pathToFileURL(join(dist, 'platform', 'processes.js')).href)
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
@@ -148,6 +148,26 @@ test('the registry publishes 0600 records by staged rename for the real process,
   assert.deepEqual(readLiveDiskGrowthRecords(env), [])
   // A missing registry directory reads as empty, never as an error.
   assert.deepEqual(readLiveDiskGrowthRecords({ HOME: join(root, 'nope'), XDG_STATE_HOME: join(root, 'no-state') }), [])
+})
+
+test('registry records carry version 1; an unversioned older record reads, a newer version is not counted', t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-agg-ver-')))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  mkdirSync(join(root, 'home'))
+  const env = stateEnv(root)
+  const publisher = createDiskGrowthPublisher(record(process.pid, { startedAt: 42 }), env)
+  assert.equal(publisher.publish(10), true)
+  const path = diskGrowthRecordPath(process.pid, env)
+  const written = JSON.parse(readFileSync(path, 'utf-8'))
+  assert.equal(written.version, 1, 'the writer stamps the format version')
+  const { version: _dropped, ...unversioned } = written
+  writeFileSync(path, `${JSON.stringify(unversioned)}\n`)
+  chmodSync(path, 0o600)
+  assert.equal(readDiskGrowthRecordFile(path, process.pid)?.version, 1, 'a record written before the version field reads as version 1')
+  writeFileSync(path, `${JSON.stringify({ ...written, version: 2 })}\n`)
+  chmodSync(path, 0o600)
+  assert.equal(readDiskGrowthRecordFile(path, process.pid), null, 'a newer format version is refused, not counted')
+  publisher.remove()
 })
 
 test('corrupt, loose-mode and foreign records are skipped and left alone; dead records are swept', t => {

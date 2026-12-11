@@ -30,6 +30,8 @@ import { defaultDiskCapBytes } from './guardrails.js'
  * of a snapshot, not a kernel guarantee; see `docs/overload.md` for the overshoot bound.
  */
 export interface DiskGrowthRecord {
+  /** Format version of the registry record file; absent in records written before it was carried, read as this version. A different version is not counted (the file reader in `disk-registry.ts` enforces it). */
+  version: 1
   /** The outer vajra process that owns the session and published this record. */
   pid: number
   /** Field 22 of `/proc/<pid>/stat` for `pid` at its start ('' when it could not be read). */

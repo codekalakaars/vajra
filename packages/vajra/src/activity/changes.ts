@@ -33,6 +33,8 @@ export interface SnapshotLimits {
 export const DEFAULT_LIMITS: SnapshotLimits = { maxEntries: 300_000, maxMs: 5_000 }
 
 export interface SnapshotResult {
+  /** Format version of `baseline.json`; absent in baselines written before it was carried, read as this version. A different version is not diffed against. */
+  version?: 1
   files: Snapshot
   /** True when a limit stopped the walk, so a later diff is partial and says so. */
   truncated: boolean
@@ -167,7 +169,7 @@ export function diffSnapshots(before: Snapshot, after: Snapshot): TreeChange[] {
 }
 
 export function saveBaseline(file: string, result: SnapshotResult): void {
-  writeFileSync(file, JSON.stringify(result), { mode: 0o600 })
+  writeFileSync(file, JSON.stringify({ version: 1, files: result.files, truncated: result.truncated }), { mode: 0o600 })
 }
 
 export function loadBaseline(file: string): SnapshotResult | null {
@@ -176,6 +178,21 @@ export function loadBaseline(file: string): SnapshotResult | null {
     // anything bigger (or a symlink planted at the path) is not read whole.
     const info = lstatSync(file)
     if (info.isSymbolicLink() || !info.isFile() || info.size > 64 * 1024 * 1024) return null
-    return JSON.parse(readFileSync(file, 'utf-8')) as SnapshotResult
+    const value: unknown = JSON.parse(readFileSync(file, 'utf-8'))
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+    const { version, files, truncated } = value as Record<string, unknown>
+    if (version !== undefined && version !== 1) return null
+    if (typeof files !== 'object' || files === null || Array.isArray(files)) return null
+    if (typeof truncated !== 'boolean') return null
+    // Shape-checked rather than cast: a baseline from a newer format (or a
+    // hand-edited one) must not reach the diff as whatever JSON.parse made
+    // of it — a missing `files` would crash the diff, and wrong field types
+    // would report phantom changes.
+    for (const stamp of Object.values(files as Record<string, unknown>)) {
+      if (typeof stamp !== 'object' || stamp === null) return null
+      const { size, mtimeMs } = stamp as Record<string, unknown>
+      if (typeof size !== 'number' || !Number.isFinite(size) || typeof mtimeMs !== 'number' || !Number.isFinite(mtimeMs)) return null
+    }
+    return { files: files as Snapshot, truncated }
   } catch { return null }
 }

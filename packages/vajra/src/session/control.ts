@@ -66,6 +66,8 @@ function sweepDeadPanelRecords(dir: string): void {
  * only for the verified session pid it names.
  */
 export interface PanelRecord {
+  /** Format version of the panel record file; absent in records written before it was carried, read as this version. A different version is not trusted. */
+  version: 1
   pid: number
   port: number
   token: string
@@ -84,7 +86,7 @@ export function writePanelRecord(record: PanelRecord, env: NodeJS.ProcessEnv = p
   let fd: number | null = null
   try {
     fd = openSync(staging, 'w', 0o600)
-    writeFileSync(fd, `${JSON.stringify(record)}\n`)
+    writeFileSync(fd, `${JSON.stringify({ ...record, version: 1 })}\n`)
     closeSync(fd)
     fd = null
     renameSync(staging, path)
@@ -106,12 +108,13 @@ export function readPanelRecord(pid: number, env: NodeJS.ProcessEnv = process.en
     if (typeof process.getuid === 'function' && info.uid !== process.getuid()) return null
     const value: unknown = JSON.parse(readFileSync(path, 'utf-8'))
     if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
-    const { pid: recordedPid, port, token, procStartTime: started } = value as Record<string, unknown>
+    const { version, pid: recordedPid, port, token, procStartTime: started } = value as Record<string, unknown>
+    if (version !== undefined && version !== 1) return null
     if (!Number.isInteger(recordedPid) || (recordedPid as number) <= 0 || recordedPid !== pid) return null
     if (!Number.isInteger(port) || (port as number) < 1 || (port as number) > 65535) return null
     if (typeof token !== 'string' || !/^[A-Za-z0-9_-]+$/.test(token) || token.length < 16) return null
     if (typeof started !== 'string' || !/^\d+$/.test(started)) return null
-    return { pid: recordedPid as number, port: port as number, token, procStartTime: started }
+    return { version: 1, pid: recordedPid as number, port: port as number, token, procStartTime: started }
   } catch {
     return null
   }
