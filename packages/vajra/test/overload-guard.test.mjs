@@ -99,14 +99,18 @@ test('when acting does not help the session is stopped, once', async t => {
   const crowd = Array.from({ length: 30 }, (_, i) => ({ pid: 1000 + i, name: 'sleep', ppid: 500 }))
   const root = fakeProc(t, [...CHAIN, { pid: 500, name: 'node', ppid: 103 }, ...crowd])
   const stops = []
+  const texts = []
   const stop = startOverloadGuard({
     rootPid: 100, procRoot: root, intervalMs: 5, limits: { processesWarn: 10, processesHard: 20, graceMs: 15 }, protectedPids: protectedChain,
-    onEvent: () => {}, onStop: reason => stops.push(reason), kill: () => {},
+    onEvent: (event, text) => texts.push(text), onStop: reason => stops.push(reason), kill: () => {},
   })
   t.after(stop)
   await delay(500)
   assert.equal(stops.length, 1, 'asked for once')
   assert.match(stops[0], /30|31|3\d processes/)
+  const stopText = texts.find(text => text.includes('stopping the session'))
+  assert.ok(stopText !== undefined, 'the stop was said')
+  assert.match(stopText, /stopping the session; these machine-wide thresholds cannot be raised; turn overload protection off with --no-overload-guard, or overload\.enabled: false in your configuration/, 'the stop line names the measured overload and the exact switch that turns the protection off')
 })
 
 test('the level is reported when it changes', async t => {

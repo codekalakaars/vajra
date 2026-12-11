@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url'
 
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
-const { parseSize, parseCount, countTree, startGuardrails, diskUsage, defaultDiskCapBytes, defaultDiskCapAt, freeDiskBytes, MIN_DEFAULT_DISK_CAP_BYTES } = await import(pathToFileURL(join(dist, 'session', 'guardrails.js')).href)
+const { parseSize, parseCount, countTree, startGuardrails, diskUsage, diskPollDelayMs, DISK_POLL_MAX_MS, defaultDiskCapBytes, defaultDiskCapAt, freeDiskBytes, MIN_DEFAULT_DISK_CAP_BYTES } = await import(pathToFileURL(join(dist, 'session', 'guardrails.js')).href)
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
 const view = probeBubblewrap()
 const skip = view.works ? false : `bubblewrap cannot build the view here: ${view.detail}`
@@ -94,6 +94,71 @@ test('disk usage sums the paths and ignores a missing one', async t => {
   assert.ok(used >= 2 * 1024 * 1024, `counted ${used}`)
 })
 
+test('a disk scan that cannot run or cannot finish measures null, never a guessed zero', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'vajra-du-fail-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  writeFileSync(join(dir, 'big'), Buffer.alloc(1024 * 1024, 1))
+  // No `du` on PATH: the spawn fails, and the answer is null (nothing measured), not 0 — a zero
+  // would poison a baseline and invent or erase growth at the next scan.
+  const savedPath = process.env.PATH
+  process.env.PATH = ''
+  t.after(() => { process.env.PATH = savedPath })
+  assert.equal(await diskUsage([dir]), null, 'an unspawnable du measures nothing')
+  process.env.PATH = savedPath
+  // A scan allowed no time at all cannot finish: also null, not the partial sum of a killed walk.
+  assert.equal(await diskUsage([dir], 1), null, 'a timed-out scan measures nothing')
+  const used = await diskUsage([dir])
+  assert.ok(used >= 1024 * 1024, `a completed scan still measures: ${used}`)
+})
+
+test('the disk poll waits fifty times a slow scan, capped, and never less than the base interval', () => {
+  assert.equal(diskPollDelayMs(10_000, 0), 10_000)
+  assert.equal(diskPollDelayMs(10_000, 250), 10_000, 'a scan at the adapt threshold does not stretch the wait')
+  assert.equal(diskPollDelayMs(10_000, 300), 15_000)
+  assert.equal(diskPollDelayMs(200, 300), 15_000, 'the stretched wait beats a short base interval')
+  assert.equal(diskPollDelayMs(10_000, 30_000), DISK_POLL_MAX_MS, 'a timed-out scan waits the cap, not fifty times over')
+  assert.equal(diskPollDelayMs(60_000, 300), 60_000, 'a base interval already longer than the stretch stands')
+})
+
+test('failed disk scans poison no baseline and invent no breach; the cap still bites once scans work', async t => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-du-recover-')))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  writeFileSync(join(dir, 'before'), Buffer.alloc(2 * 1024 * 1024, 1))
+  const savedPath = process.env.PATH
+  const breaches = []
+  process.env.PATH = ''
+  t.after(() => { process.env.PATH = savedPath })
+  const stop = startGuardrails({ rootPid: process.pid, limits: { maxDiskBytes: 1024 * 1024 }, writableRoots: [dir], intervalMs: 25, onBreach: breach => breaches.push(breach) })
+  t.after(stop)
+  await new Promise(resolve => setTimeout(resolve, 300))
+  assert.equal(breaches.length, 0, 'scans that measure nothing breach nothing, however much the tree holds')
+  process.env.PATH = savedPath
+  // The first working scan is the baseline (the 2 MiB already there is not growth); growth after it is.
+  await new Promise(resolve => setTimeout(resolve, 300))
+  assert.equal(breaches.length, 0, 'the baseline scan only establishes the baseline')
+  writeFileSync(join(dir, 'after'), Buffer.alloc(4 * 1024 * 1024, 2))
+  const deadline = Date.now() + 10_000
+  while (breaches.length === 0 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50))
+  assert.equal(breaches.length, 1, 'growth past the cap breaches once scans work again')
+  assert.match(breaches[0].message, /over the limit of 1 MiB; to allow more, raise --max-disk/)
+})
+
+test('the free-space tripwire runs a disk scan long before the next scheduled poll when a filesystem fills fast', async t => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-tripwire-')))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const baseline = await diskUsage([dir])
+  const breaches = []
+  // The scheduled poll is a minute away; writing past the 32 MiB tripwire floor must be caught by
+  // the tripwire's scan in seconds, or this test times out waiting for a breach that never comes.
+  const stop = startGuardrails({ rootPid: process.pid, limits: { maxDiskBytes: 16 * 1024 * 1024 }, writableRoots: [dir], diskIntervalMs: 60_000, diskBaselineBytes: baseline, onBreach: breach => breaches.push(breach) })
+  t.after(stop)
+  writeFileSync(join(dir, 'flood'), Buffer.alloc(40 * 1024 * 1024, 3))
+  const deadline = Date.now() + 15_000
+  while (breaches.length === 0 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 100))
+  assert.equal(breaches.length, 1, 'the tripwire scan found the growth without waiting for the scheduled poll')
+  assert.match(breaches[0].message, /over the limit of 16 MiB/)
+})
+
 test('with no limits nothing is watched, and a breach is reported once', async () => {
   const stop = startGuardrails({ rootPid: process.pid, limits: {}, writableRoots: [], onBreach: () => assert.fail('no limit set') })
   stop()
@@ -128,14 +193,14 @@ test('a runaway fork is stopped at the process limit, with exit 124 and a clear 
   const { run } = project(t)
   const result = run(['--max-processes', '30', '--agent', 'none', '--', 'sh', '-c', 'for i in $(seq 1 150); do sleep 20 & done; wait'])
   assert.equal(result.status, 124, result.stderr)
-  assert.match(result.stderr, /limit reached: the session has \d+ processes, over the limit of 30; stopping the session/)
+  assert.match(result.stderr, /limit reached: the session has \d+ processes, over the limit of 30; to allow more, raise --max-processes <n> for one run, or limits\.maxProcesses in your configuration or \.vajra\.json; stopping the session/)
 })
 
 test('a disk filler is stopped at the disk limit', { skip }, t => {
   const { run } = project(t)
   const result = run(['--max-disk', '10M', '--agent', 'none', '--', 'sh', '-c', 'i=0; while [ $i -lt 300 ]; do head -c 2000000 /dev/zero > src/f$i; i=$((i+1)); sleep 0.1; done'])
   assert.equal(result.status, 124, result.stderr)
-  assert.match(result.stderr, /limit reached: the session has written \d+ MiB, over the limit of 10 MiB/)
+  assert.match(result.stderr, /limit reached: the session has written \d+ MiB, over the limit of 10 MiB; to allow more, raise --max-disk <size> for one run, or limits\.maxDisk in your configuration or \.vajra\.json \(0 turns the cap off\); stopping the session/)
 })
 
 test('a well-behaved session under generous limits is untouched, and bad values are usage errors', { skip }, t => {

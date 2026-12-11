@@ -115,6 +115,15 @@ export interface OverloadGuardOptions {
   kill?: (pid: number, signal: NodeJS.Signals) => void
 }
 
+/** What a stopped session's developer changes, named for the condition that stopped it: a session limit has its flag and config key; the machine-wide defaults have no raised value, only an off switch (in the user configuration, since a project file is floored by it). */
+function stopHint(id: string): string {
+  switch (id) {
+    case 'session-memory': return 'raise --max-memory <size>, or overload.maxMemory in your configuration or .vajra.json'
+    case 'session-cpu': return 'raise --max-cpu <cores>, or overload.maxCpu in your configuration or .vajra.json'
+    default: return 'these machine-wide thresholds cannot be raised; turn overload protection off with --no-overload-guard, or overload.enabled: false in your configuration'
+  }
+}
+
 function describe(event: OverloadEvent): string {
   switch (event.type) {
     case 'warn':
@@ -126,7 +135,7 @@ function describe(event: OverloadEvent): string {
       const below = event.victim.subtreeSize - 1
       return `overload: ${event.detail}; stopped ${event.victim.name}${below > 0 ? ` and the ${below} process${below === 1 ? '' : 'es'} under it` : ''}`
     }
-    case 'stop': return `overload: ${event.detail}; stopping the session`
+    case 'stop': return `overload: ${event.detail}; stopping the session; ${stopHint(event.id)}`
   }
 }
 

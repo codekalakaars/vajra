@@ -619,7 +619,7 @@ export function checkOverload(options: OverloadCheckOptions = {}): DoctorRow {
         enabled: null, ...base, maxMemory: null, maxMemoryBytes: null, maxCpuCores: null, source: 'user config',
         maxDisk: null, maxDiskBytes: null, maxDiskSource: null, maxDiskOrigin: null, maxDiskDisabled: null,
         maxProcesses: null, maxProcessesSource: null,
-        limits: { maxDiskBytes: null, maxDisk: null, maxDiskSource: null, maxDiskOrigin: null, maxDiskDisabled: null, maxProcesses: null, maxProcessesSource: null },
+        limits: { maxDiskBytes: null, maxDisk: null, maxDiskSource: null, maxDiskOrigin: null, maxDiskDisabled: null, maxProcesses: null, maxProcessesSource: null, diskFreeBytes: null },
       },
     })
   }
@@ -644,10 +644,16 @@ export function checkOverload(options: OverloadCheckOptions = {}): DoctorRow {
     maxDiskDisabled: resolvedLimits.maxDiskDisabled,
     maxProcesses: resolvedLimits.maxProcesses,
     maxProcessesSource: resolvedLimits.maxProcessesSource,
+    /** The free space measured in this check, which the built-in default cap is half of. */
+    diskFreeBytes: freeBytes,
   }
+  // The built-in phrase names what was measured — the free space now present that the cap is half
+  // of (floored at 1 GiB) — so the number can be checked against the disk, not just taken on trust.
   const diskPhrase = resolvedLimits.maxDiskDisabled
     ? `disk growth limit disabled (source: disabled; origin: ${resolvedLimits.maxDiskSource})`
-    : `disk growth limit ${formatSize(resolvedLimits.maxDiskBytes as number)} (source: ${resolvedLimits.maxDiskSource})`
+    : resolvedLimits.maxDiskSource === 'built-in defaults'
+      ? `disk growth limit ${formatSize(resolvedLimits.maxDiskBytes as number)} (source: built-in defaults; half of ${formatSize(freeBytes)} free, floored at 1 GiB)`
+      : `disk growth limit ${formatSize(resolvedLimits.maxDiskBytes as number)} (source: ${resolvedLimits.maxDiskSource})`
   const processesPhrase = `session processes ${resolvedLimits.maxProcesses ?? 'no limit'} (source: ${resolvedLimits.maxProcessesSource})`
   const fromConfig = sources !== undefined && Object.values(sources).some(value => value !== undefined)
   const sourceName = fromConfig ? 'user config' : 'built-in defaults'
