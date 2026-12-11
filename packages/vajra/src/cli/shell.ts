@@ -583,9 +583,15 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
   if (enforcement.degraded) process.stderr.write(`vajra: warning: ${enforcement.message}\n`)
 
   // An unavailable view is a refusal, never a quieter shell: a shell that looks confined and is not is worse than none.
-  const bubblewrap = timingMeasure('bwrap-probe', () => probeBubblewrap())
+  // The probe resolves `bwrap` against this project (see view/bwrap-resolution.ts), so a repository's own
+  // `bwrap` first on PATH is refused or skipped for the system one, and the path it returns — an absolute
+  // real path, `fstat`-verified — is the one every later start (restarts included) execs.
+  const bubblewrap = timingMeasure('bwrap-probe', () => probeBubblewrap(process.env.PATH ?? '', { projectRoot, env: process.env }))
   if (!bubblewrap.works || !bubblewrap.path) {
-    throw new Error(`${bubblewrap.detail}\nVajra will not open a shell it cannot confine. Run \`vajra doctor --fix\`.`)
+    const rejected = (bubblewrap.rejected?.length ?? 0) > 0
+    throw new Error(rejected
+      ? `${bubblewrap.detail}\nVajra will not open a shell it cannot confine. Run \`vajra doctor\` to see the Bubblewrap row.`
+      : `${bubblewrap.detail}\nVajra will not open a shell it cannot confine. Run \`vajra doctor --fix\`.`)
   }
 
   // A policy file a confined command wrote while a session here ran without one is never loaded (see policy-trust.ts).

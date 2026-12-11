@@ -1,8 +1,11 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, lstatSync, readlinkSync, realpathSync } from 'node:fs'
-import { dirname } from 'node:path'
-import { findExecutable } from '../guard/launch.js'
+import { dirname, isAbsolute } from 'node:path'
+import { bwrapRefusalMessage, resolveBubblewrap, verifyBwrapExecutable, type BwrapCandidateSource, type BwrapIdentity, type RejectedBwrap } from './bwrap-resolution.js'
 import type { ViewPlan } from './plan.js'
+
+export { BWRAP_ENV, BWRAP_REFUSAL_FIX, SYSTEM_BWRAP_PATHS, bwrapRefusalMessage, resolveBubblewrap, verifyBwrapExecutable, resolveBwrapForLaunch } from './bwrap-resolution.js'
+export type { BwrapCandidateSource, BwrapIdentity, BwrapResolution, RejectedBwrap } from './bwrap-resolution.js'
 
 /**
  * Where the egress proxy socket appears inside a restricted shell. The host runtime
@@ -19,7 +22,7 @@ export const SANDBOX_EGRESS_SOCKET = `${SANDBOX_EGRESS_DIR}/egress.sock`
 export const SANDBOX_INBOUND_DIR = '/tmp/.vajra-inbound'
 
 export interface BubblewrapStatus {
-  /** Where bubblewrap is, or null when it is not installed. */
+  /** Where bubblewrap is: the resolved absolute real path to exec, or null when no trusted candidate was found. */
   path: string | null
   /** Whether it can build a view here: installed, and allowed to make the namespaces it needs. */
   works: boolean
@@ -27,6 +30,42 @@ export interface BubblewrapStatus {
   detail: string
   /** What bubblewrap itself said when it failed, or null. */
   reason: string | null
+  /** Candidates resolution found and refused, in the order tried; empty when none was refused. */
+  rejected?: RejectedBwrap[]
+  /** The `fstat` identity of the resolved file, when one was resolved; callers compare it again before exec. */
+  identity?: BwrapIdentity | null
+  /** Where the resolved candidate came from (`env` pin, a system location, or `PATH`), or null when none passed. */
+  source?: BwrapCandidateSource | null
+}
+
+export interface ProbeBubblewrapOptions {
+  env?: Readonly<Record<string, string | undefined>>
+  /** The project being confined, when known: a candidate whose real path is inside it is refused. */
+  projectRoot?: string | null
+  /** Test seam: the system candidate paths to try before `PATH`. */
+  systemPaths?: readonly string[]
+  /** Test seam: the current user's uid. */
+  currentUid?: number
+  /** Test seam: the current user's group ids. */
+  groups?: readonly number[]
+}
+
+/**
+ * A `--version` plausibility hint only: the first line should look like a
+ * bubblewrap version. It is never a trust decision — a program can print
+ * anything — it only adds a note to the probe detail when the resolved
+ * program does not introduce itself as bubblewrap, so a wrong-but-trusted
+ * (user-owned) binary is visible in the output.
+ */
+function bwrapVersionHint(path: string): string {
+  try {
+    const tried = spawnSync(path, ['--version'], { encoding: 'utf-8', timeout: 5_000, input: '' })
+    const first = ((typeof tried.stdout === 'string' ? tried.stdout : '').split('\n')[0] ?? '').trim()
+    if (/^bubblewrap\s+\d/i.test(first)) return ''
+    return '; note: its --version did not look like a bubblewrap version (a hint only, not a refusal)'
+  } catch {
+    return '; note: its --version could not be run (a hint only, not a refusal)'
+  }
 }
 
 /**
@@ -34,14 +73,71 @@ export interface BubblewrapStatus {
  * An installed bubblewrap is not enough: Ubuntu 24.04 and later let an unprivileged
  * program make a user namespace only if AppArmor says so, and bubblewrap fails at the
  * first step when it does not.
+ *
+ * The program tried is the one `bwrap-resolution.ts` resolved once and
+ * safely (a `VAJRA_BWRAP` pin, then the system locations, then `PATH`, with
+ * a candidate refused when it sits inside the project, is owned by neither
+ * root nor the current user, is group/world-writable, or sits under an
+ * ancestor directory other users can write) — never the first `bwrap` on
+ * `PATH`, which a repository can put there. The resolved absolute real
+ * path is re-verified by `fstat` here and is the path returned, so every
+ * caller execs exactly the file that was judged.
  */
-export function probeBubblewrap(pathValue: string = process.env.PATH ?? ''): BubblewrapStatus {
-  const path = findExecutable('bwrap', pathValue)
-  if (!path) return { path: null, works: false, detail: 'bubblewrap (bwrap) is not installed', reason: null }
+export function probeBubblewrap(pathValue: string = process.env.PATH ?? '', options: ProbeBubblewrapOptions = {}): BubblewrapStatus {
+  const env = options.env ?? process.env
+  const resolution = resolveBubblewrap({
+    env: { ...env, PATH: pathValue },
+    projectRoot: options.projectRoot ?? null,
+    ...(options.systemPaths !== undefined ? { systemPaths: options.systemPaths } : {}),
+    ...(options.currentUid !== undefined ? { currentUid: options.currentUid } : {}),
+    ...(options.groups !== undefined ? { groups: options.groups } : {}),
+  })
+  if (resolution.path === null) {
+    return {
+      path: null,
+      works: false,
+      detail: bwrapRefusalMessage(resolution),
+      reason: resolution.rejected[0]?.reason ?? null,
+      rejected: resolution.rejected,
+      identity: null,
+      source: null,
+    }
+  }
+  let identity: BwrapIdentity
+  try {
+    identity = verifyBwrapExecutable(resolution.path, {
+      projectRoot: options.projectRoot ?? null,
+      expectedIdentity: resolution.identity,
+      ...(options.currentUid !== undefined ? { currentUid: options.currentUid } : {}),
+      ...(options.groups !== undefined ? { groups: options.groups } : {}),
+    })
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    return {
+      path: null,
+      works: false,
+      detail: reason,
+      reason,
+      rejected: [...resolution.rejected, { candidate: resolution.path, realPath: resolution.path, source: resolution.source ?? 'path', reason }],
+      identity: null,
+      source: null,
+    }
+  }
+  const path = identity.path
   const tried = spawnSync(path, ['--ro-bind', '/', '/', '--unshare-pid', '--dev', '/dev', '--proc', '/proc', 'true'], { encoding: 'utf-8', timeout: 10_000 })
-  if (tried.status === 0) return { path, works: true, detail: `bubblewrap at ${path} can build the view`, reason: null }
+  if (tried.status === 0) {
+    return {
+      path,
+      works: true,
+      detail: `bubblewrap at ${path} can build the view${bwrapVersionHint(path)}`,
+      reason: null,
+      rejected: resolution.rejected,
+      identity,
+      source: resolution.source,
+    }
+  }
   const reason = (tried.stderr || tried.error?.message || `exit status ${tried.status}`).trim()
-  return { path, works: false, detail: `bubblewrap at ${path} cannot build the view: ${reason}`, reason }
+  return { path, works: false, detail: `bubblewrap at ${path} cannot build the view: ${reason}`, reason, rejected: resolution.rejected, identity, source: resolution.source }
 }
 
 export interface NetworkNamespaceStatus {
@@ -57,7 +153,19 @@ export interface NetworkNamespaceStatus {
  * here, so this is checked separately before restricted mode is offered.
  */
 export function probeNetworkNamespace(bwrapPath: string): NetworkNamespaceStatus {
-  const tried = spawnSync(bwrapPath, ['--ro-bind', '/', '/', '--unshare-net', '--dev', '/dev', '--proc', '/proc', 'true'], { encoding: 'utf-8', timeout: 10_000 })
+  // The caller passes the resolved absolute path; re-verify that exact file
+  // by `fstat` before exec'ing it here too, so no probe runs a program that
+  // was swapped (or never judged) between resolution and use.
+  let path = bwrapPath
+  if (isAbsolute(bwrapPath)) {
+    try {
+      path = verifyBwrapExecutable(bwrapPath, {}).path
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      return { works: false, detail: `cannot create a network namespace: ${reason}`, reason }
+    }
+  }
+  const tried = spawnSync(path, ['--ro-bind', '/', '/', '--unshare-net', '--dev', '/dev', '--proc', '/proc', 'true'], { encoding: 'utf-8', timeout: 10_000 })
   if (tried.status === 0) return { works: true, detail: 'works: bubblewrap can create a private network namespace', reason: null }
   const reason = (tried.stderr || tried.error?.message || `exit status ${tried.status}`).trim()
   return { works: false, detail: `cannot create a network namespace: ${reason}`, reason }

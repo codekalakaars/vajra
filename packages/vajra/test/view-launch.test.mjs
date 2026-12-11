@@ -38,8 +38,10 @@ test('a project elsewhere is explicitly bound into the allowlisted root', () => 
   assert.ok(args.some((arg, i) => arg === '--ro-bind' && args[i + 1] === '/home/a/proj'))
 })
 
-test('with no bubblewrap on PATH the probe says so and does not work', () => {
-  const status = probeBubblewrap('/nonexistent-dir')
+test('with no bubblewrap on PATH (or in the system locations) the probe says so and does not work', () => {
+  // The system locations are tried before PATH now, so the seam that stands
+  // in for a machine without a system bubblewrap passes an empty list.
+  const status = probeBubblewrap('/nonexistent-dir', { systemPaths: [] })
   assert.equal(status.works, false)
   assert.equal(status.path, null)
   assert.match(status.detail, /not installed/)

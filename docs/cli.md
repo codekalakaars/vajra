@@ -107,6 +107,12 @@ The confined environment is built once in the outer Vajra process from the devel
 
 In filtered mode the granted agents decide which agent variables are kept, exactly as they decide agent state: `vajra <agent>` and an inferred `vajra run -- <agent>` keep only that agent's variables, a list keeps the union of its agents, `--agent all` keeps all three, `--agent none` keeps none, and the plain `vajra` shell keeps its granted (chosen or installed) agents'. Restricted-network proxy variables and the per-project cache variables keep the values Vajra computes in filtered mode.
 
+### Which bubblewrap is used (`VAJRA_BWRAP`)
+
+Vajra resolves `bwrap` once, safely, and execs that absolute path everywhere; it never trusts the first `bwrap` on `PATH`, which a repository can put there (`node_modules/.bin`, a direnv `PATH_add`). In order: the `VAJRA_BWRAP` pin below, then the system locations (`/usr/bin/bwrap`, `/bin/bwrap`, `/usr/local/bin/bwrap`, `/run/current-system/sw/bin/bwrap`, `/usr/sbin/bwrap`, `/home/linuxbrew/.linuxbrew/bin/bwrap`), then `PATH` entries. A candidate is refused when its real path is inside the project, it is not owned by root or by you, it is group/world-writable, or an ancestor directory is writable by other users (a sticky directory such as `/tmp` exempt); a user-owned install outside the project (`~/.local/bin`, a nix profile) passes. The exact rules are in [support.md](support.md#which-bubblewrap-vajra-runs).
+
+`VAJRA_BWRAP=<absolute path>` in the environment of the outer `vajra` command pins the one `bwrap` to use, for installs `PATH` cannot describe safely. It is read only from that environment — never from `.vajra.json`, your user configuration or any project file — is validated by the same rules (a refused or missing pin refuses the launch at 125 instead of falling back to another program), and is not passed into the confined shell. When only refused candidates exist, a launch refuses at 125 naming the refused path, why, and the fix (install bubblewrap from the distribution's package manager, remove the refused `PATH` entry, or unset `VAJRA_BWRAP`), and `vajra doctor` and `vajra why` refuse with the same wording.
+
 ### Startup timings (`VAJRA_TIMING=1`)
 
 A program that starts one confined run per agent thread and per turn (T3 Code does) pays Vajra's startup every time, so where that time goes is measurable. With `VAJRA_TIMING=1` in the environment of the `vajra` command, a session writes one `vajra-timing:` line per startup phase to stderr — module loading (`imports`), the bubblewrap and network-namespace probes, policy resolution and project detection, the view plan and its Git scans, the egress proxy start, the activity baseline, and the inner guard process's own phases (`inner-imports`, `inner-relay-start`, `inner-guard-applied`) — each with its duration in milliseconds. The variable changes no decision and adds no output when unset; stdout stays the confined command's own. It is carried into the inner guard process the same way `VAJRA_ALLOW_DEGRADED` is, as one of Vajra's own environment values, so the env filter cannot strip it.
@@ -138,7 +144,7 @@ The command inherits stdin, stdout and stderr, so pipes and a non-interactive ru
 | Exit code | Meaning |
 |-----------|---------|
 | 124 | `--max-processes`, `--max-disk` or overload protection stopped the session |
-| 125 | Vajra refused to start or did not understand the command line: an unknown option before `--`, a missing command, an unknown `--agent`, an invalid `--preset`, a refused project (home itself, a parent of home, `/`, or a system directory; see above), no such project, a policy it cannot enforce, or another setup refusal |
+| 125 | Vajra refused to start or did not understand the command line: an unknown option before `--`, a missing command, an unknown `--agent`, an invalid `--preset`, a refused project (home itself, a parent of home, `/`, or a system directory; see above), no such project, a policy it cannot enforce, no trusted bubblewrap can be used (every candidate found was refused; see above), or another setup refusal |
 | 128+*n* | The command was killed by signal *n* (for example 130 for SIGINT, 143 for SIGTERM) |
 | 126 | the command was found but could not be executed |
 | 127 | the command was not found |
@@ -230,7 +236,7 @@ Every row is `ok`, a `problem` (✘, with the cause and the exact fix named unde
 - **Activity** — the activity directory (`$XDG_STATE_HOME/vajra/activity`, else `~/.local/state/vajra/activity`) is a real directory with mode `0700`, or does not exist yet and will be created `0700` on the first session; a symbolic link or a looser mode is a problem (the fix names the `chmod 700` or the link to remove yourself), and the row shows how many sessions are recorded. Doctor only reads it.
 - **Dashboard** — the dashboard's control directory (`$XDG_STATE_HOME/vajra/control`, else `~/.local/state/vajra/control`): a real directory owned by this user with mode `0700`, or not present yet and created `0700` on the first session, and a session socket path under it (`<pid>.sock`) that fits the roughly 100-byte Unix limit. A symbolic link, another user's directory or a looser mode is a problem with the exact fix; a path that does not fit is only `info` with the fix to shorten `XDG_STATE_HOME`, because the session still runs — the dashboard just cannot control it.
 
-`vajra doctor` runs each agent's `--version` outside the sandbox, so it never runs one found inside the current project (a repository's `node_modules/.bin`, a direnv `PATH_add`): the row says so, and a copy of the agent later on `PATH` is used instead. Each probe is killed with `SIGKILL` at its deadline. `vajra doctor` does not read the project policy file, reads no credentials, makes no network call except to loopback, and changes no state: the fixes it names are for the developer to run, except under `--fix` below.
+`vajra doctor` runs each agent's `--version` outside the sandbox, so it never runs one found inside the current project (a repository's `node_modules/.bin`, a direnv `PATH_add`): the row says so, and a copy of the agent later on `PATH` is used instead. Each probe is killed with `SIGKILL` at its deadline. The same protection now covers bubblewrap itself: the Bubblewrap row resolves `bwrap` safely against the current project (see [support.md](support.md#which-bubblewrap-vajra-runs)), never runs a candidate found inside the project, and reads "only untrusted candidates found (<path>)" with the refusal reason and fix when every candidate was refused, instead of "not installed"; `--fix` reports that problem for the developer to act on and runs nothing for it. `vajra doctor` does not read the project policy file, reads no credentials, makes no network call except to loopback, and changes no state: the fixes it names are for the developer to run, except under `--fix` below.
 
 | Exit code | Meaning |
 |-----------|---------|
@@ -311,7 +317,7 @@ For a host it prints `allowed` or `refused` under the resolved network and the p
 |-----------|---------|
 | 0 | allowed, or the path is visible |
 | 1 | refused, or the path is hidden |
-| 125 | a usage error (missing or extra argument, unknown `--agent`, invalid `--network` or `host:port`), or a policy a launch would refuse |
+| 125 | a usage error (missing or extra argument, unknown `--agent`, invalid `--network` or `host:port`), a policy a launch would refuse, or no trusted bubblewrap can be used here (every candidate was refused, as a launch in this project would refuse) |
 
 ## `vajra config`
 

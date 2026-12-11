@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { canonicalHome, isSystemDir, sameFile } from './project-root.js'
 import { displaySafe } from './display.js'
 import { loopbackEndpointText, type LoopbackEndpoint } from '../network/forward.js'
+import { BWRAP_ENV, bwrapRefusalMessage, resolveBubblewrap } from '../view/bwrap-resolution.js'
 
 /**
  * The broker core: a loopback HTTP proxy in front of one confined
@@ -457,6 +458,13 @@ export class OpencodeBroker {
       env[key] = value
     }
     env.OPENCODE_PASSWORD = password
+    // Pin the bubblewrap resolved safely against this child's project: the
+    // child `vajra run` below must exec that absolute path, never re-resolve
+    // through the broker's PATH (where this directory's own candidates would
+    // be judged against the broker's cwd, not against the child project).
+    const bwrap = resolveBubblewrap({ env: process.env, projectRoot: directory })
+    if (bwrap.path === null) throw new Error(bwrapRefusalMessage(bwrap))
+    env[BWRAP_ENV] = bwrap.path
     const proc = spawn(process.execPath, [
       // The broker reaches a child over host loopback, and a restricted child has a private loopback: so the
       // child publishes its serve port to the host (`--publish`) and keeps the restricted network, reaching only

@@ -6,6 +6,8 @@ import { type SandboxCapabilities } from '@codekalakaars/vajra-sandbox'
 import { currentCapabilities, MINIMUM_KERNEL, MINIMUM_LANDLOCK_ABI } from '../guard/enforcement.js'
 import { loadUserConfig, userConfigPath } from '../guard/user-config.js'
 import { probeBubblewrap, probeNetworkNamespace, type BubblewrapStatus, type NetworkNamespaceStatus } from '../view/launch.js'
+import { bwrapRefusalMessage } from '../view/bwrap-resolution.js'
+import { resolveProject } from './project-root.js'
 import { diagnose, guideFixes, readState, runCommand, type MachineState, type Problem } from './doctor-fix.js'
 import {
   checkActivity,
@@ -60,10 +62,24 @@ export function describeCapabilities(caps: SandboxCapabilities, kernel: string):
   return { enforced, lines }
 }
 
+/** The current directory when it is an ordinary project, else null — the project whose own `bwrap` doctor must not run (as the agents row already refuses the project's agents). */
+function doctorProjectRoot(): string | null {
+  try {
+    const resolved = resolveProject({})
+    return resolved.allowedHomeProject ? null : resolved.projectRoot
+  } catch {
+    return null
+  }
+}
+
+/** Probe bubblewrap resolved safely against the current project, so a repository's own `bwrap` first on PATH is refused or skipped here exactly as at a launch. */
+function probeBubblewrapForDoctor(): BubblewrapStatus {
+  return probeBubblewrap(process.env.PATH ?? '', { projectRoot: doctorProjectRoot(), env: process.env })
+}
+
 /** What this machine is like right now: Landlock, bubblewrap and the settings that decide whether it can run. */
-function gatherState(): MachineState {
+function gatherState(view: BubblewrapStatus = probeBubblewrapForDoctor()): MachineState {
   const caps = currentCapabilities()
-  const view = probeBubblewrap()
   return {
     landlockEnforced: caps.filesystem === 'enforced',
     landlockPartial: caps.filesystem === 'partial',
@@ -71,6 +87,9 @@ function gatherState(): MachineState {
     bwrapPath: view.path === null ? null : realpathSync(view.path),
     bwrapWorks: view.works,
     bwrapDetail: view.detail,
+    bwrapRejected: view.path === null && (view.rejected?.length ?? 0) > 0
+      ? bwrapRefusalMessage({ path: null, rejected: view.rejected ?? [] })
+      : null,
     ...readState(),
   }
 }
@@ -183,11 +202,15 @@ export function renderChecklist(
       data: { path: view.path },
     }))
   } else if (view.path === null) {
+    const rejected = view.rejected ?? []
     rows.push(coreRow({
       id: 'bubblewrap', name: 'Bubblewrap', status: 'problem',
-      text: 'not installed',
+      // A candidate that was found and refused is not "not installed": the
+      // row names it and why, with the same fix a launch refusal gives.
+      text: rejected.length > 0 ? `only untrusted candidates found (${rejected[0]!.candidate})` : 'not installed',
+      detail: rejected.length > 0 ? (view.detail || null) : null,
       fix: (bubblewrapProblem !== undefined ? problemFix(bubblewrapProblem.id) : null) ?? 'install the "bubblewrap" package with your distribution\'s package manager, then run `vajra doctor` again',
-      data: { path: null },
+      data: { path: null, ...(rejected.length > 0 ? { rejected: rejected.map(entry => ({ candidate: entry.candidate, realPath: entry.realPath, source: entry.source, reason: entry.reason })) } : {}) },
     }))
   } else {
     rows.push(coreRow({
@@ -299,9 +322,9 @@ function skippedSessionProbeRow(id: string, name: string, why: string): DoctorRo
 export async function collectDoctorReport(options: CollectDoctorOptions = {}): Promise<DoctorReportData> {
   const caps = currentCapabilities()
   const kernel = release()
-  const view = probeBubblewrap()
+  const view = probeBubblewrapForDoctor()
   const netns: NetworkNamespaceStatus = view.path === null
-    ? { works: false, detail: 'cannot create a network namespace: bubblewrap is not installed', reason: null }
+    ? { works: false, detail: `cannot create a network namespace: ${view.detail}`, reason: view.reason }
     : probeNetworkNamespace(view.path)
   const configPath = userConfigPath(process.env)
   let config: { ok: boolean; text: string }
@@ -312,15 +335,19 @@ export async function collectDoctorReport(options: CollectDoctorOptions = {}): P
   } catch (error) {
     config = { ok: false, text: error instanceof Error ? error.message : String(error) }
   }
-  const problems = diagnose(gatherState())
+  const problems = diagnose(gatherState(view))
   // The setup rows come after the floor: restricted networking first,
   // because it is the default every session now starts with, then the
   // agents, wrappers and activity record a developer looks at daily.
   const sessionProbes = options.sessionProbes ?? true
+  const bwrapRejection = view.path === null && (view.rejected?.length ?? 0) > 0
+    ? bwrapRefusalMessage({ path: null, rejected: view.rejected ?? [] })
+    : null
   const restricted = sessionProbes
     ? await probeRestrictedNetwork({
         env: process.env,
         bwrapPath: view.path,
+        bwrapRejection,
         netns,
       })
     : skippedSessionProbeRow('restricted-network', 'Restricted', 'probing restricted networking')
@@ -331,6 +358,7 @@ export async function collectDoctorReport(options: CollectDoctorOptions = {}): P
     ? await probeCommandRecording({
         env: process.env,
         bwrapPath: view.path,
+        bwrapRejection,
       })
     : skippedSessionProbeRow('command-recording', 'Recording', 'probing command recording')
   const userRow = checkUser({ env: process.env })
