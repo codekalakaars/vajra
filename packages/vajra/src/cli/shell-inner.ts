@@ -97,22 +97,20 @@ if (!projectDir) {
   process.exit(2)
 }
 
-// The relay must listen before Landlock and seccomp are applied: after the guard, the
+// The listeners must exist before Landlock and seccomp are applied: after the guard, the
 // shell needs a socket it can reach, and the relay's listen/accept/connect are the one
-// network path kept open. If it cannot bind, there is no restricted shell to start.
+// network path kept open. If they cannot bind, there is no restricted shell to start.
 let relay: Relay | null = null
 const forwarders: Forwarder[] = []
 let networkEnv: NodeJS.ProcessEnv = {}
 if (networkSocket !== '') {
   const { startRelay } = await import('../network/relay.js')
   const { inboundSocketName, startInwardListener, startOutwardForward } = await import('../network/forward.js')
-  try {
-    relay = await timingMeasureAsync('inner-relay-start', () => startRelay({ socketPath: networkSocket }))
-  } catch (error) {
-    process.stderr.write(`vajra: restricted networking could not start the relay: ${error instanceof Error ? error.message : String(error)}\n`)
-    process.exit(125)
-  }
-  // Before Landlock and seccomp, like the relay: the listeners must exist before the guard closes the way to make them.
+  // The named loopback ports are bound before the relay, not after it. The relay's port is
+  // chosen by the OS (listen 0), so started first it can be assigned exactly a port named
+  // with --allow-loopback, and that port's forwarder then fails EADDRINUSE inside the
+  // namespace and the whole session is refused. Bound first, the named ports win and the
+  // OS gives the relay a port that is not already bound.
   try {
     // One forwarder per port, carrying every family named for it (both families at one port share the
     // IPv4 listener; each connection is still CONNECTed in the family of the endpoint it belongs to).
@@ -131,6 +129,12 @@ if (networkSocket !== '') {
     for (const port of publishPorts) forwarders.push(await startInwardListener(`${SANDBOX_INBOUND_DIR}/${inboundSocketName(port)}`, port))
   } catch (error) {
     process.stderr.write(`vajra: loopback forwarding could not start: ${error instanceof Error ? error.message : String(error)}\n`)
+    process.exit(125)
+  }
+  try {
+    relay = await timingMeasureAsync('inner-relay-start', () => startRelay({ socketPath: networkSocket }))
+  } catch (error) {
+    process.stderr.write(`vajra: restricted networking could not start the relay: ${error instanceof Error ? error.message : String(error)}\n`)
     process.exit(125)
   }
   const proxy = `http://127.0.0.1:${relay.port}`
