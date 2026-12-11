@@ -48,6 +48,7 @@ import { execFileSync } from 'node:child_process'
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { SBOM_FILE, SUMS_FILE, writeSupplyChainFiles } from './supply-chain.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const outDir = join(root, 'dist-packages')
@@ -145,9 +146,10 @@ aarch64 only today.
 rmSync(stagingRoot, { recursive: true, force: true })
 mkdirSync(stagingRoot, { recursive: true })
 mkdirSync(outDir, { recursive: true })
-// Stale tarballs from an earlier run must not be uploaded by mistake.
+// Stale tarballs (and their stale sums/SBOM) from an earlier run must
+// not be uploaded by mistake.
 for (const entry of readdirSync(outDir)) {
-  if (entry.endsWith('.tgz')) rmSync(join(outDir, entry))
+  if (entry.endsWith('.tgz') || entry === SUMS_FILE || entry === SBOM_FILE) rmSync(join(outDir, entry))
 }
 
 function stage(name, fill) {
@@ -222,5 +224,11 @@ for (const dir of stages) {
   const listing = execFileSync('tar', ['-tzf', path], { encoding: 'utf-8' })
   for (const line of listing.trim().split('\n')) console.log(`  ${line}`)
 }
+
+// Checksums and SBOM beside the tarballs, from the tarballs just
+// packed. Basenames only, so neither file can carry a build path;
+// scripts/package.sh greps and verifies both before keeping them.
+const supply = writeSupplyChainFiles({ root, distDir: outDir })
+console.log(`package: wrote ${SUMS_FILE} (${supply.entries.length} tarballs) and ${SBOM_FILE}`)
 
 console.log(`package: tarballs in ${outDir}`)
