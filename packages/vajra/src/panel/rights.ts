@@ -381,13 +381,16 @@ export function saveGitMode(projectRoot: string, mode: unknown, preset: PanelPre
 }
 
 /** Save a complete policy proposal through the same validate-and-rollback path as control-page edits. */
-export function savePolicy(projectRoot: string, policy: unknown): void {
+export function savePolicy(projectRoot: string, policy: unknown, options: { consent?: 'carry' | 'fresh' } = {}): void {
   const file = join(projectRoot, POLICY_FILE)
   const before = priorPolicyText(projectRoot)
   const text = policyJson(policy)
   const saved = saveReplacedPolicyText(projectRoot, before, text)
   try {
-    replacePolicyFile(projectRoot, text)
+    // `fresh` is `vajra init`: a proposal made from what the project contains, written by the developer's own command,
+    // so it is trusted whatever file it replaces. Every other save builds on the file that was there and carries consent
+    // over only from a text the developer trusted (guard/project-trust.ts).
+    replacePolicyFile(projectRoot, text, { trusted: true, ...(options.consent !== undefined ? { consent: options.consent } : {}) })
   } catch (error) {
     dropSavedPolicyText(projectRoot, saved)
     throw error

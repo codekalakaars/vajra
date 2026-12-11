@@ -4,7 +4,11 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ALLOW_DEGRADED, ALLOW_ROOT, currentCapabilities, judgeEnforcement } from '../guard/enforcement.js'
 import { buildShellGuardPolicy, existingShellGrantPaths } from '../guard/shell-policy.js'
-import { loadProjectPolicy, POLICY_FILE, type ProjectPolicy } from '../guard/project-policy.js'
+import { loadProjectPolicy, parsePolicyText, POLICY_FILE, type ProjectPolicy } from '../guard/project-policy.js'
+import { builtinNetworkPolicy, floorProject, type FloorResult, type LooseKey } from '../guard/project-floor.js'
+import { canonicalProject, hashPolicyBytes, isPolicyTrusted } from '../guard/project-trust.js'
+import { readPolicyBytes } from '../guard/policy-trust.js'
+import { defaultDiskCapBytes, freeDiskBytes } from '../session/guardrails.js'
 import { effectiveUserSettings, floorEnv, floorNetwork, loadUserConfig, userConfigPath, validateGrantsForSession, type EffectiveUserSettings, type UserConfig } from '../guard/user-config.js'
 import { floorOverload, overloadSettingsJson, type OverloadSettings } from '../guard/overload-policy.js'
 import { floorLimits, limitsSettingsJson, type LimitSource, type LimitsSettings } from '../guard/limits-policy.js'
@@ -227,6 +231,12 @@ export interface LaunchPolicyResolution {
   /** One line per floored key a project file tried to loosen. */
   floorLines: string[]
   /**
+   * The developer's consent to this project file (guard/project-trust.ts): whether its exact text was trusted, which of
+   * its keys are looser than the floor (the developer's own configuration, else the built-in defaults), and so what was
+   * dropped. Keys that are no looser are always applied and never ask anything.
+   */
+  consent: ProjectConsent
+  /**
    * The overload limits this session runs with, after the user configuration's
    * floor is applied to the project file's `overload` key (a project may only
    * tighten, never loosen or switch off). Command-line flags are applied by
@@ -254,6 +264,35 @@ export interface LaunchPolicyResolution {
    * the reuse is valid only for the same inputs in the same process.
    */
   resolutionKey: string
+}
+
+/**
+ * The command that reviews and trusts the project's file, written so it works from wherever the line is read: plain
+ * `vajra trust` when the project is the current directory, else with `--project`. The agent is named when the launch had
+ * exactly one, so the keys it lists are the ones this launch dropped.
+ */
+function trustCommandFor(projectRoot: string, agent: string | null): string {
+  let here = false
+  try { here = realpathSync(process.cwd()) === realpathSync(projectRoot) } catch { here = false }
+  const quoted = /^[A-Za-z0-9_./@%+=:,-]+$/.test(projectRoot) ? projectRoot : `'${displaySafe(projectRoot).replace(/'/g, `'\\''`)}'`
+  return `vajra trust${agent !== null ? ` --agent ${agent}` : ''}${here ? '' : ` --project ${quoted}`}`
+}
+
+export interface ProjectConsent {
+  /** The project's real path: what trust is recorded under. */
+  project: string
+  /** SHA-256 of the file's bytes as this resolution read them, or null when there is no file or it is not a small regular file (a link, a pipe, over 1 MiB), which can never be trusted. */
+  fileHash: string | null
+  /** The file exists and its exact text was trusted for this project. */
+  trusted: boolean
+  /** Every part of the file that is looser than the floor, trusted or not. */
+  loose: LooseKey[]
+  /** The file is untrusted and has looser keys: they were not applied. */
+  dropped: boolean
+  /** The file asked for `overload.enabled: false`, which is never applied. */
+  guardOff: boolean
+  /** The command that reviews and trusts this file, as printed in the ignored line. */
+  trustCommand: string
 }
 
 /** The inputs a resolution depends on, as one comparable string. */
@@ -369,7 +408,13 @@ export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balan
     presetPolicy = JSON.parse(JSON.stringify(effectivePreset === 'balanced' ? (fullDetection()?.policy ?? { version: 1 }) : { version: 1 })) as Record<string, unknown>
     presetPolicy.network = cliNetwork ?? userNetwork ?? defaultNet()
   }
-  const basePolicy = loadProjectPolicy(projectRoot, {}, new Set(), presetPolicy)
+  // The file's bytes are read once, from one descriptor with no link followed, and these same bytes are hashed for the
+  // developer's consent and parsed for the policy, so what is judged is what is used. A link, a pipe or a file over
+  // 1 MiB has no bytes here: it can never be trusted (the loader below still reports a file it refuses).
+  const policyPath = join(projectRoot, POLICY_FILE)
+  const fileBytes = hasPolicyFile ? readPolicyBytes(policyPath) : null
+  const fileTop = fileBytes !== null ? parsePolicyText(fileBytes.toString('utf-8')) : undefined
+  const basePolicy = loadProjectPolicy(projectRoot, {}, new Set(), presetPolicy ?? fileTop)
 
   let policy = basePolicy
   let innerOverride: unknown = presetPolicy
@@ -380,80 +425,134 @@ export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balan
   if (cliNetwork !== undefined && hasPolicyFile) networkOverride = cliNetwork
   else if (hasPolicyFile && !basePolicy.networkExplicit && userNetwork === undefined) networkOverride = defaultNet() as unknown as Record<string, unknown>
   else if (options.networkMode === 'restricted' && basePolicy.network.mode === 'open') networkOverride = (userNetwork?.mode === 'restricted' ? userNetwork : defaultNet()) as unknown as Record<string, unknown>
-  // Overload is floored in this pass for every session, user file or not: the
-  // user's limits are a floor a project file may tighten but never loosen,
-  // and a project file may never switch the guard off (see floorOverload).
-  const overloadFloor = floorOverload(basePolicy.overload, user?.overload)
-  const overloadChanged = !sameOverload(overloadFloor.effective, basePolicy.overload)
-  // Limits are floored the same way: the user's limits are a floor a project
-  // file may tighten but never loosen (see floorLimits).
-  const limitsFloor = floorLimits(basePolicy.limits, user?.limits)
-  const limitsChanged = !sameLimits(limitsFloor.effective, basePolicy.limits)
-  if (user !== null || networkOverride !== undefined || overloadChanged || limitsChanged) {
-    // `--network open` is the developer at the terminal and replaces the user's file too (docs/network-policy.md). The floor
-    // is for what a project file says, so it is not applied to the flag's own network; before this, with no project file the
-    // flag's open network counted as "the project's" and was floored back to the user's restricted one, silently.
+
+  // The project file's own `git` wins when it writes one; an omitted key is no setting at all, so the user config's
+  // opt-in applies there.
+  const baseTop: Record<string, unknown> = basePolicy.fromFile
+    ? (fileTop !== undefined ? parsePolicyText(fileBytes?.toString('utf-8') ?? '') : JSON.parse(readFileSync(policyPath, 'utf-8')) as Record<string, unknown>)
+    : JSON.parse(JSON.stringify(presetPolicy ?? { version: 1 })) as Record<string, unknown>
+  const projectGitGiven = basePolicy.fromFile && baseTop.git !== undefined
+
+  // What a project file may not loosen without the developer's say-so, and whether it has it (see project-floor.ts and
+  // project-trust.ts). The floor is the user's configuration for a key they set, else the built-in default; a file with
+  // no looser key applies as written and never asks.
+  const projectReal = canonicalProject(projectRoot)
+  const fileHash = fileBytes === null ? null : hashPolicyBytes(fileBytes)
+  const trusted = basePolicy.fromFile && isPolicyTrusted(projectReal, fileHash)
+  const floorResult: FloorResult | null = basePolicy.fromFile
+    ? floorProject({
+        project: {
+          network: basePolicy.network,
+          // `--network` is the developer at the terminal and replaces whatever the file says for this run.
+          networkExplicit: basePolicy.networkExplicit && options.networkMode === undefined,
+          env: basePolicy.env,
+          envExplicit: baseTop.env !== undefined,
+          overload: basePolicy.overload,
+          limits: basePolicy.limits,
+          git: basePolicy.git,
+        },
+        user: user === null ? null : { ...(userEffective !== undefined ? { network: userEffective } : {}), ...(user.env !== undefined ? { env: user.env } : {}), ...(user.overload !== undefined ? { overload: user.overload } : {}), ...(user.limits !== undefined ? { limits: user.limits } : {}), ...(user.git !== undefined ? { git: user.git } : {}) },
+        builtinNetwork: () => builtinNetworkPolicy(defaultNet().presets),
+        defaultDiskCapBytes: () => defaultDiskCapBytes(freeDiskBytes(projectRoot)),
+      })
+    : null
+
+  // The settings this launch runs: the file's own where the developer trusted it, the floored ones where not. A launch
+  // with no file keeps the user's floors only (there is no file to consent to).
+  let networkEffective: ProjectPolicy['network'] = basePolicy.network
+  let envEffective: ProjectPolicy['env'] = basePolicy.env
+  let overloadEffective: OverloadSettings = basePolicy.overload
+  let limitsEffective: LimitsSettings = basePolicy.limits
+  let effectiveGit: ProjectPolicy['git'] = projectGitGiven ? basePolicy.git : (user?.git ?? basePolicy.git)
+  if (floorResult !== null) {
+    if (trusted) {
+      overloadEffective = floorResult.asWritten.overload
+      limitsEffective = floorResult.asWritten.limits
+    } else {
+      networkEffective = floorResult.network.effective
+      envEffective = floorResult.env.effective
+      overloadEffective = floorResult.overload.effective
+      limitsEffective = floorResult.limits.effective
+      if (projectGitGiven) effectiveGit = floorResult.git.effective
+    }
+  } else {
     const networkFloor = user?.network !== undefined && basePolicy.networkExplicit && cliNetwork === undefined
       ? floorNetwork(basePolicy.network, userEffective)
       : { effective: basePolicy.network, ignored: false }
-    const envFloor = user?.env !== undefined ? floorEnv(basePolicy.env, user.env) : { effective: basePolicy.env, ignored: false }
-    // The project file's own `git` wins when it writes one; an omitted key is
-    // no setting at all, so the user config's opt-in applies there.
-    const baseTop: Record<string, unknown> = basePolicy.fromFile
-      ? JSON.parse(readFileSync(join(projectRoot, POLICY_FILE), 'utf-8')) as Record<string, unknown>
-      : JSON.parse(JSON.stringify(presetPolicy ?? { version: 1 })) as Record<string, unknown>
-    const projectGitGiven = basePolicy.fromFile && baseTop.git !== undefined
-    const effectiveGit = projectGitGiven ? basePolicy.git : (user?.git ?? basePolicy.git)
-    const changed = networkOverride !== undefined || (user?.network !== undefined && !basePolicy.networkExplicit) || !sameNetwork(networkFloor.effective, basePolicy.network) || !sameEnv(envFloor.effective, basePolicy.env) || effectiveGit !== basePolicy.git || overloadChanged || limitsChanged
-    if (changed) {
-      // Re-load through the same loader with the merged object, so the kernel
-      // rights (commit mode's `.git` grant above all) are exactly what a file
-      // saying this would start with, and the inner guard gets the same
-      // object instead of re-reading a looser file inside the view.
-      const mergedTop: Record<string, unknown> = { ...baseTop }
-      if (networkOverride !== undefined) {
-        mergedTop.network = networkOverride
-      } else if (user?.network !== undefined && basePolicy.networkExplicit) {
-        mergedTop.network = {
-          mode: networkFloor.effective.mode,
-          ...(networkFloor.effective.presets.length > 0 ? { presets: [...networkFloor.effective.presets] } : {}),
-          ...(networkFloor.effective.allow.length > 0 ? { allow: [...networkFloor.effective.allow] } : {}),
-        }
-      } else if (user?.network !== undefined && !basePolicy.networkExplicit) {
-        mergedTop.network = userNetwork
+    networkEffective = networkFloor.effective
+    if (user?.env !== undefined) envEffective = floorEnv(basePolicy.env, user.env).effective
+    overloadEffective = floorOverload(basePolicy.overload, user?.overload).effective
+    limitsEffective = floorLimits(basePolicy.limits, user?.limits).effective
+  }
+  const overloadChanged = !sameOverload(overloadEffective, basePolicy.overload)
+  const limitsChanged = !sameLimits(limitsEffective, basePolicy.limits)
+  const networkChanged = !sameNetwork(networkEffective, basePolicy.network)
+  const envChanged = !sameEnv(envEffective, basePolicy.env)
+  const changed = networkOverride !== undefined || (user?.network !== undefined && !basePolicy.networkExplicit) || networkChanged || envChanged || effectiveGit !== basePolicy.git || overloadChanged || limitsChanged
+  if (changed) {
+    // Re-load through the same loader with the merged object, so the kernel
+    // rights (commit mode's `.git` grant above all) are exactly what a file
+    // saying this would start with, and the inner guard gets the same
+    // object instead of re-reading a looser file inside the view.
+    const mergedTop: Record<string, unknown> = { ...baseTop }
+    if (networkOverride !== undefined) {
+      mergedTop.network = networkOverride
+    } else if (basePolicy.networkExplicit && (user?.network !== undefined || networkChanged)) {
+      mergedTop.network = {
+        mode: networkEffective.mode,
+        ...(networkEffective.presets.length > 0 ? { presets: [...networkEffective.presets] } : {}),
+        ...(networkEffective.allow.length > 0 ? { allow: [...networkEffective.allow] } : {}),
       }
-      if (user?.env !== undefined) {
-        mergedTop.env = {
-          mode: envFloor.effective.mode,
-          ...(envFloor.effective.allow.length > 0 ? { allow: [...envFloor.effective.allow] } : {}),
-          ...(envFloor.effective.deny.length > 0 ? { deny: [...envFloor.effective.deny] } : {}),
-        }
-      }
-      if (overloadChanged) {
-        const overloadJson = overloadSettingsJson(overloadFloor.effective)
-        if (Object.keys(overloadJson).length > 0) mergedTop.overload = overloadJson
-        else delete mergedTop.overload
-      }
-      if (limitsChanged) {
-        const limitsJson = limitsSettingsJson(limitsFloor.effective)
-        if (Object.keys(limitsJson).length > 0) mergedTop.limits = limitsJson
-        else delete mergedTop.limits
-      }
-      if (effectiveGit === 'commit') mergedTop.git = 'commit'
-      else delete mergedTop.git
-      policy = loadProjectPolicy(projectRoot, {}, new Set(), mergedTop)
-      innerOverride = mergedTop
+    } else if (user?.network !== undefined && !basePolicy.networkExplicit) {
+      mergedTop.network = userNetwork
     }
-    if (basePolicy.fromFile) {
-      const who = agentName !== null ? `your configuration for ${agentName}` : 'your default configuration'
-      if (networkFloor.ignored) floorLines.push(`vajra: ignored .vajra.json network: it is looser than ${who}\n`)
-      if (envFloor.ignored) floorLines.push(`vajra: ignored .vajra.json env: it is looser than ${who}\n`)
-      if (overloadFloor.ignored) floorLines.push(user?.overload !== undefined
+    if (user?.env !== undefined || envChanged) {
+      mergedTop.env = {
+        mode: envEffective.mode,
+        ...(envEffective.allow.length > 0 ? { allow: [...envEffective.allow] } : {}),
+        ...(envEffective.deny.length > 0 ? { deny: [...envEffective.deny] } : {}),
+      }
+    }
+    if (overloadChanged) {
+      const overloadJson = overloadSettingsJson(overloadEffective)
+      if (Object.keys(overloadJson).length > 0) mergedTop.overload = overloadJson
+      else delete mergedTop.overload
+    }
+    if (limitsChanged) {
+      const limitsJson = limitsSettingsJson(limitsEffective)
+      if (Object.keys(limitsJson).length > 0) mergedTop.limits = limitsJson
+      else delete mergedTop.limits
+    }
+    if (effectiveGit === 'commit') mergedTop.git = 'commit'
+    else delete mergedTop.git
+    policy = loadProjectPolicy(projectRoot, {}, new Set(), mergedTop)
+    innerOverride = mergedTop
+  }
+
+  const dropped = floorResult !== null && !trusted && floorResult.loose.length > 0
+  const guardOff = floorResult?.guardOff === true
+  const trustCommand = trustCommandFor(projectRoot, agentName)
+  if (basePolicy.fromFile && floorResult !== null) {
+    const who = agentName !== null ? `your configuration for ${agentName}` : 'your default configuration'
+    if (!trusted) {
+      // Where the floor is the developer's own configuration, the line has always named the key and that configuration.
+      for (const key of ['network', 'env'] as const) {
+        if (floorResult.loose.some(item => item.key === key && item.userFloor)) floorLines.push(`vajra: ignored .vajra.json ${key}: it is looser than ${who}\n`)
+      }
+    }
+    if (floorResult.guardOff || (!trusted && floorResult.loose.some(item => item.key === 'overload' && item.userFloor))) {
+      floorLines.push(user?.overload !== undefined
         ? `vajra: ignored .vajra.json overload: it is looser than ${who}\n`
         : 'vajra: ignored .vajra.json overload: a project file cannot turn off overload protection\n')
-      if (limitsFloor.ignored) floorLines.push(`vajra: ignored .vajra.json limits: it is looser than ${who}\n`)
+    }
+    if (!trusted && floorResult.loose.some(item => item.key === 'limits' && item.userFloor)) floorLines.push(`vajra: ignored .vajra.json limits: it is looser than ${who}\n`)
+    if (dropped) {
+      const names = floorResult.loose.map(item => item.key).join(', ')
+      floorLines.push(`vajra: ignored .vajra.json ${names}: looser than ${floorResult.loose.every(item => item.userFloor) ? 'your configuration' : 'the built-in defaults'}; to review and apply ${floorResult.loose.length === 1 ? 'it' : 'them'} for this project run: ${trustCommand}\n`)
     }
   }
+  const consent: ProjectConsent = { project: projectReal, fileHash, trusted, loose: floorResult?.loose ?? [], dropped, guardOff, trustCommand }
+
 
   // Resolved again without the one-run flag; the flag is the only input that differs, so this is a plain second pass.
   // It reuses this pass's detection (the flag changes no ecosystem), so the project is not walked twice.
@@ -491,6 +590,7 @@ export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balan
     innerOverride,
     standingNetwork,
     floorLines,
+    consent,
     overload: policy.overload,
     limits: policy.limits,
     limitSources,

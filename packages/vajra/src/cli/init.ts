@@ -114,7 +114,7 @@ export function initCommand(): Command {
         try { answer = await input.question(`\nWrite ${POLICY_FILE}? [y/N] `) } finally { input.close() }
         if (!/^y(es)?$/i.test(answer.trim())) return
       }
-      try { savePolicy(root, proposal.policy) } catch (error) { throw new Error(`proposal refused: ${error instanceof Error ? error.message : String(error)}`) }
+      try { savePolicy(root, proposal.policy, { consent: 'fresh' }) } catch (error) { throw new Error(`proposal refused: ${error instanceof Error ? error.message : String(error)}`) }
       console.log(`Wrote ${POLICY_FILE}.`)
     })
 }

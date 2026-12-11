@@ -11,6 +11,7 @@ import { manpageCommand } from './manpage.js'
 import { statusCommand, stopCommand } from './status.js'
 import { restartCommand } from './restart.js'
 import { undoCommand } from './undo.js'
+import { trustCommand } from './trust.js'
 import { uiCommand } from './ui.js'
 import { addSessionCommands, baseProgram, strict, usageError } from './session-program.js'
 
@@ -39,6 +40,7 @@ Start here:
   vajra doctor                 check this machine can confine an agent
   vajra claude                 run Claude confined to this folder (also opencode, codex)
   vajra init                   propose a .vajra.json for this project, from what it contains
+  vajra trust                  review and trust a cloned project's .vajra.json when it asks for more than the defaults
   vajra why src/app.ts         what a confined agent may do with a path, and which rule decided
   vajra why example.com:443    the same for a host
   vajra activity show last     what the last session changed and which hosts it reached
@@ -60,6 +62,7 @@ and the package registries the project uses. Docs: docs/quickstart.md in the Vaj
   program.addCommand(strict(stopCommand()))
   program.addCommand(strict(restartCommand()))
   program.addCommand(strict(undoCommand()))
+  program.addCommand(strict(trustCommand()))
   program.addCommand(strict(uiCommand()))
   program.addCommand(strict(opencodeBrokerCommand()))
   program.addCommand(strict(completionCommand(() => buildProgram(), usageError)))

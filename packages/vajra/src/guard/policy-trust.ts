@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path'
 import { activityRoot, assertDirCreatable } from '../activity/log.js'
 import type { FilePermissions, PermissionsConfig } from '@codekalakaars/vajra-sandbox'
 import { loadProjectPolicy, POLICY_FILE } from './project-policy.js'
+import { recordConsentForWrite } from './project-trust.js'
 
 /**
  * A `.vajra.json` that a confined agent wrote must never be the policy of a later session.
@@ -60,7 +61,7 @@ function hashText(text: Buffer | string): string {
  * not followed, and a named pipe cannot hold the reader (a plain `open` of one blocks until something writes to it, and
  * `readFileSync` of a file the size of a disk reads all of it). The caller hashes and uses these same bytes.
  */
-function readPolicyBytes(file: string): Buffer | null {
+export function readPolicyBytes(file: string): Buffer | null {
   let fd = -1
   try {
     fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
@@ -96,7 +97,7 @@ function readPolicyBytes(file: string): Buffer | null {
  * never hang a session start — past the bound the write goes ahead unlocked,
  * which is the pre-lock behavior and still fail-safe.
  */
-function withTrustedLock(dir: string, fn: () => void): void {
+export function withTrustedLock(dir: string, fn: () => void): void {
   ensureDir(dir)
   const lock = join(dir, 'trusted.lock')
   const wait = new Int32Array(new SharedArrayBuffer(4))
@@ -320,11 +321,19 @@ export function rejectPlantedPolicy(projectReal: string, options: { ownSession?:
  * `trusted` records the text as Vajra's own, before it lands (see the top of this file). A restore of what was there
  * before is not recorded: that text is not new, and it may be the very file the check would move aside.
  */
-export function replacePolicyFile(projectRoot: string, text: string, options: { trusted: boolean; env?: NodeJS.ProcessEnv } = { trusted: true }): void {
+export function replacePolicyFile(projectRoot: string, text: string, options: { trusted: boolean; env?: NodeJS.ProcessEnv; consent?: 'carry' | 'fresh' } = { trusted: true }): void {
   const env = options.env ?? process.env
   let real = projectRoot
   try { real = realpathSync(projectRoot) } catch { /* the write below reports the real problem */ }
-  if (options.trusted) recordTrustedPolicy(real, text, env)
+  if (options.trusted) {
+    recordTrustedPolicy(real, text, env)
+    // The developer's own write also counts as consent to this text (guard/project-trust.ts), but only as far as the text
+    // it replaces was theirs to begin with: see recordConsentForWrite. Read before the rename, from one descriptor.
+    const file = join(projectRoot, POLICY_FILE)
+    let previous: Buffer | 'none' | 'unusable'
+    try { lstatSync(file); previous = readPolicyBytes(file) ?? 'unusable' } catch { previous = 'none' }
+    recordConsentForWrite(real, previous, text, options.consent ?? 'carry', env)
+  }
   const file = join(projectRoot, POLICY_FILE)
   const unique = `${process.pid}-${randomBytes(8).toString('hex')}`
   let temp: string | null = null

@@ -58,6 +58,7 @@ const LAZY_COMMANDS: Readonly<Record<string, () => Promise<ReturnType<typeof imp
   stop: async () => (await import('./status.js')).stopCommand(),
   restart: async () => (await import('./restart.js')).restartCommand(),
   undo: async () => (await import('./undo.js')).undoCommand(),
+  trust: async () => (await import('./trust.js')).trustCommand(),
   ui: async () => (await import('./ui.js')).uiCommand(),
   'opencode-broker': async () => (await import('./opencode-broker.js')).opencodeBrokerCommand(),
 }
