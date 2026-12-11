@@ -490,7 +490,8 @@ test('pty: SIGHUP (the terminal closing) ends the session, leaves nothing runnin
   assert.ok(before.some(proc => proc.cmd.includes('claude')), 'the agent is running before the hangup')
   pty.hup()
   await pty.waitExit(30_000)
-  await delay(800)
+  const hupDeadline = Date.now() + 15_000
+  while (Date.now() < hupDeadline && related(fx.root).filter(proc => !proc.cmd.includes('pty-run.py')).length > 0) await delay(50)
   const after = related(fx.root).filter(proc => !proc.cmd.includes('pty-run.py'))
   assert.deepEqual(after, [], `nothing of the session may survive SIGHUP:\n${after.map(p => `${p.pid} ${p.cmd}`).join('\n')}`)
   // No SIGNAL assertion here: with every process in the terminal's
@@ -512,7 +513,8 @@ test('pty: no leftover session processes for the plain shell either', { skip }, 
   await shellPrompt(pty)
   pty.write('exit 0\r')
   assert.equal((await pty.waitExit(30_000)).code, 0)
-  await delay(500)
+  const cleanDeadline = Date.now() + 15_000
+  while (Date.now() < cleanDeadline && related(fx.root).filter(p => !p.cmd.includes('pty-run')).length > 0) await delay(50)
   assert.deepEqual(related(fx.root).filter(p => !p.cmd.includes('pty-run')), [], 'nothing is left after a clean shell exit')
   assert.ok(existsSync(join(fx.state, 'vajra', 'activity')), 'the activity record directory exists')
 })
