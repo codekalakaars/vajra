@@ -6,6 +6,7 @@ import { ALLOW_DEGRADED, currentCapabilities, judgeEnforcement } from '../guard/
 import { buildShellGuardPolicy, existingShellGrantPaths } from '../guard/shell-policy.js'
 import { loadProjectPolicy, POLICY_FILE, type ProjectPolicy } from '../guard/project-policy.js'
 import { effectiveUserSettings, floorEnv, floorNetwork, loadUserConfig, userConfigPath, validateGrantsForSession, type EffectiveUserSettings, type UserConfig } from '../guard/user-config.js'
+import { floorOverload, overloadSettingsJson, type OverloadSettings } from '../guard/overload-policy.js'
 import { detectEcosystemPresets, detectProject, type InitProposal } from './init-proposal.js'
 import { timingMeasure } from '../timing.js'
 import { defaultNetwork, effectiveUserNetwork } from '../guard/default-network.js'
@@ -204,6 +205,13 @@ export interface LaunchPolicyResolution {
   standingNetwork: ProjectPolicy['network']
   /** One line per floored key a project file tried to loosen. */
   floorLines: string[]
+  /**
+   * The overload limits this session runs with, after the user configuration's
+   * floor is applied to the project file's `overload` key (a project may only
+   * tighten, never loosen or switch off). Command-line flags are applied by
+   * the shell over this; a flag wins.
+   */
+  overload: OverloadSettings
   /** The status-line name (`claude`, `default`, …) when a user file contributed, else null. */
   configName: string | null
   user: EffectiveUserSettings | null
@@ -234,6 +242,8 @@ const sameNetwork = (a: ProjectPolicy['network'], b: ProjectPolicy['network']): 
   a.mode === b.mode && a.presets.join('\0') === b.presets.join('\0') && a.allow.join('\0') === b.allow.join('\0')
 const sameEnv = (a: ProjectPolicy['env'], b: ProjectPolicy['env']): boolean =>
   a.mode === b.mode && a.allow.join('\0') === b.allow.join('\0') && a.deny.join('\0') === b.deny.join('\0')
+const sameOverload = (a: OverloadSettings, b: OverloadSettings): boolean =>
+  a.maxMemoryBytes === b.maxMemoryBytes && a.maxCpuCores === b.maxCpuCores && a.graceSeconds === b.graceSeconds && a.enabled === b.enabled
 
 /**
  * Resolve the policy a session will actually run: the project's `.vajra.json`
@@ -338,7 +348,12 @@ export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balan
   if (cliNetwork !== undefined && hasPolicyFile) networkOverride = cliNetwork
   else if (hasPolicyFile && !basePolicy.networkExplicit && userNetwork === undefined) networkOverride = defaultNet() as unknown as Record<string, unknown>
   else if (options.networkMode === 'restricted' && basePolicy.network.mode === 'open') networkOverride = (userNetwork?.mode === 'restricted' ? userNetwork : defaultNet()) as unknown as Record<string, unknown>
-  if (user !== null || networkOverride !== undefined) {
+  // Overload is floored in this pass for every session, user file or not: the
+  // user's limits are a floor a project file may tighten but never loosen,
+  // and a project file may never switch the guard off (see floorOverload).
+  const overloadFloor = floorOverload(basePolicy.overload, user?.overload)
+  const overloadChanged = !sameOverload(overloadFloor.effective, basePolicy.overload)
+  if (user !== null || networkOverride !== undefined || overloadChanged) {
     // `--network open` is the developer at the terminal and replaces the user's file too (docs/network-policy.md). The floor
     // is for what a project file says, so it is not applied to the flag's own network; before this, with no project file the
     // flag's open network counted as "the project's" and was floored back to the user's restricted one, silently.
@@ -353,7 +368,7 @@ export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balan
       : JSON.parse(JSON.stringify(presetPolicy ?? { version: 1 })) as Record<string, unknown>
     const projectGitGiven = basePolicy.fromFile && baseTop.git !== undefined
     const effectiveGit = projectGitGiven ? basePolicy.git : (user?.git ?? basePolicy.git)
-    const changed = networkOverride !== undefined || (user?.network !== undefined && !basePolicy.networkExplicit) || !sameNetwork(networkFloor.effective, basePolicy.network) || !sameEnv(envFloor.effective, basePolicy.env) || effectiveGit !== basePolicy.git
+    const changed = networkOverride !== undefined || (user?.network !== undefined && !basePolicy.networkExplicit) || !sameNetwork(networkFloor.effective, basePolicy.network) || !sameEnv(envFloor.effective, basePolicy.env) || effectiveGit !== basePolicy.git || overloadChanged
     if (changed) {
       // Re-load through the same loader with the merged object, so the kernel
       // rights (commit mode's `.git` grant above all) are exactly what a file
@@ -378,6 +393,11 @@ export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balan
           ...(envFloor.effective.deny.length > 0 ? { deny: [...envFloor.effective.deny] } : {}),
         }
       }
+      if (overloadChanged) {
+        const overloadJson = overloadSettingsJson(overloadFloor.effective)
+        if (Object.keys(overloadJson).length > 0) mergedTop.overload = overloadJson
+        else delete mergedTop.overload
+      }
       if (effectiveGit === 'commit') mergedTop.git = 'commit'
       else delete mergedTop.git
       policy = loadProjectPolicy(projectRoot, {}, new Set(), mergedTop)
@@ -387,6 +407,9 @@ export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balan
       const who = agentName !== null ? `your configuration for ${agentName}` : 'your default configuration'
       if (networkFloor.ignored) floorLines.push(`vajra: ignored .vajra.json network: it is looser than ${who}\n`)
       if (envFloor.ignored) floorLines.push(`vajra: ignored .vajra.json env: it is looser than ${who}\n`)
+      if (overloadFloor.ignored) floorLines.push(user?.overload !== undefined
+        ? `vajra: ignored .vajra.json overload: it is looser than ${who}\n`
+        : 'vajra: ignored .vajra.json overload: a project file cannot turn off overload protection\n')
     }
   }
 
@@ -411,6 +434,7 @@ export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balan
     innerOverride,
     standingNetwork,
     floorLines,
+    overload: policy.overload,
     configName,
     user,
     userConfig,

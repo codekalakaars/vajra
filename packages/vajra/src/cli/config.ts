@@ -7,6 +7,7 @@ import { effectiveUserNetwork } from '../guard/default-network.js'
 import { detectEcosystemPresets } from './init-proposal.js'
 import { resolveProject } from './project-root.js'
 import { PolicyFileError } from '../guard/policy-error.js'
+import { parseSize } from '../session/guardrails.js'
 import {
   canonicalUserHome,
   effectiveUserSettings,
@@ -26,7 +27,7 @@ import {
  * configuration that startup would refuse.
  */
 
-const SET_KEYS = ['preset', 'network.mode', 'network.preset', 'network.allow', 'env.mode', 'env.allow', 'env.deny', 'grants.read', 'grants.write'] as const
+const SET_KEYS = ['preset', 'network.mode', 'network.preset', 'network.allow', 'env.mode', 'env.allow', 'env.deny', 'grants.read', 'grants.write', 'overload.maxMemory', 'overload.maxCpu', 'overload.graceSeconds', 'overload.enabled'] as const
 const UNSET_KEYS = [...SET_KEYS, 'git'] as const
 
 type SectionName = 'default' | 'claude' | 'opencode' | 'antigravity' | 'codex'
@@ -165,6 +166,28 @@ function applySet(top: Record<string, unknown>, section: SectionName, key: strin
       addToList(nested(target, 'env'), 'deny', envArg(value))
       return
     }
+    case 'overload.maxMemory': {
+      try { parseSize(value) } catch { throw new PolicyFileError(`${path}: "overload.maxMemory" "${value}" is not a size; use a number of bytes or a number with K, M, G or T (for example 4G)`) }
+      nested(target, 'overload').maxMemory = value
+      return
+    }
+    case 'overload.maxCpu': {
+      const cores = Number(value)
+      if (value.trim() === '' || !Number.isFinite(cores) || cores <= 0) throw new PolicyFileError(`${path}: "overload.maxCpu" must be a positive number of cores such as 4 or 1.5, not "${value}"`)
+      nested(target, 'overload').maxCpu = cores
+      return
+    }
+    case 'overload.graceSeconds': {
+      const seconds = Number(value)
+      if (!Number.isInteger(seconds) || seconds < 1 || seconds > 3600) throw new PolicyFileError(`${path}: "overload.graceSeconds" must be a whole number of seconds from 1 to 3600, not "${value}"`)
+      nested(target, 'overload').graceSeconds = seconds
+      return
+    }
+    case 'overload.enabled': {
+      if (value !== 'true' && value !== 'false') throw new PolicyFileError(`${path}: "overload.enabled" must be "true" or "false", not "${value}"`)
+      nested(target, 'overload').enabled = value === 'true'
+      return
+    }
     case 'grants.read':
     case 'grants.write': {
       const kind = key === 'grants.read' ? 'read' : 'write'
@@ -222,6 +245,10 @@ function applyUnset(top: Record<string, unknown>, section: SectionName, key: str
     case 'env.deny': scalarOrList(nestedExisting(target, 'env', fail), 'deny', false); return
     case 'grants.read': scalarOrList(nestedExisting(target, 'grants', fail), 'read', false); return
     case 'grants.write': scalarOrList(nestedExisting(target, 'grants', fail), 'write', false); return
+    case 'overload.maxMemory': scalarOrList(nestedExisting(target, 'overload', fail), 'maxMemory', true); return
+    case 'overload.maxCpu': scalarOrList(nestedExisting(target, 'overload', fail), 'maxCpu', true); return
+    case 'overload.graceSeconds': scalarOrList(nestedExisting(target, 'overload', fail), 'graceSeconds', true); return
+    case 'overload.enabled': scalarOrList(nestedExisting(target, 'overload', fail), 'enabled', true); return
     default: fail(`unknown key "${key}"; unset accepts ${UNSET_KEYS.join(', ')}`)
   }
 }
@@ -237,7 +264,7 @@ function nestedExisting(target: Record<string, unknown>, key: string, fail: (mes
 /** Drop section objects the edit emptied, so the file does not accumulate husks. */
 function prune(top: Record<string, unknown>): void {
   const pruneSection = (section: Record<string, unknown>): void => {
-    for (const key of ['network', 'env', 'grants']) {
+    for (const key of ['network', 'env', 'grants', 'overload']) {
       const inner = section[key]
       if (inner !== undefined && typeof inner === 'object' && inner !== null && !Array.isArray(inner) && Object.keys(inner).length === 0) delete section[key]
     }
@@ -360,6 +387,12 @@ function showLines(config: UserConfig | null, env: Readonly<Record<string, strin
   const grants = (list: { path: string; source: string }[]): string => list.length === 0 ? 'none (source: built-in)' : list.map(g => `${g.path} (source: ${g.source})`).join(', ')
   lines.push(`grants.read: ${grants(effective?.grantsRead ?? [])}`)
   lines.push(`grants.write: ${grants(effective?.grantsWrite ?? [])}`)
+  const overload = effective?.overload
+  const overloadSources = effective?.overloadSources
+  lines.push(`overload.enabled: ${overload?.enabled ?? true} (source: ${from(overloadSources?.enabled)})`)
+  lines.push(`overload.maxMemory: ${overload?.maxMemory ?? 'none'} (source: ${from(overloadSources?.maxMemory)})`)
+  lines.push(`overload.maxCpu: ${overload?.maxCpuCores ?? 'none'} (source: ${from(overloadSources?.maxCpu)})`)
+  lines.push(`overload.graceSeconds: ${overload?.graceSeconds ?? 60} (source: ${from(overloadSources?.graceSeconds)})`)
   return lines
 }
 

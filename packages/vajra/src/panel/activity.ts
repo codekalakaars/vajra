@@ -86,6 +86,39 @@ export type PanelActivity =
 
 export type RunningPanelActivity = Extract<PanelActivity, { running: true }>
 
+/** The running session's overload level for `/api/status`, or null while it is fine. */
+export interface PanelOverload {
+  level: 'warning' | 'critical'
+  why: string
+  /** Milliseconds until the guard next acts, when known (critical only). */
+  actsInMs?: number
+}
+
+/**
+ * Bound an overload snapshot whatever its source: only the two real levels
+ * pass, the reason travels as a bounded JSON string (the page writes it with
+ * textContent), and a past or malformed deadline is dropped rather than shown.
+ */
+export function boundPanelOverload(value: { level?: unknown; why?: unknown; actsInMs?: unknown; actsAt?: unknown } | null | undefined, now = Date.now()): PanelOverload | null {
+  if (value === null || value === undefined || (value.level !== 'warning' && value.level !== 'critical')) return null
+  const actsInMs = typeof value.actsInMs === 'number' && Number.isFinite(value.actsInMs)
+    ? value.actsInMs
+    : typeof value.actsAt === 'number' && Number.isFinite(value.actsAt)
+      ? value.actsAt - now
+      : undefined
+  return {
+    level: value.level,
+    why: boundedString(typeof value.why === 'string' ? value.why : '').slice(0, 300),
+    ...(actsInMs !== undefined && actsInMs > 0 ? { actsInMs: Math.floor(actsInMs) } : {}),
+  }
+}
+
+/** The running session's overload level from its activity record (`meta.overload`), the way the dashboard reads it. */
+export function runningOverload(log: ActivityLog | null = currentActivityLog(), now = Date.now()): PanelOverload | null {
+  if (log === null) return null
+  return boundPanelOverload(log.overload, now)
+}
+
 function boundedString(value: string): string {
   return value.length > MAX_ACTIVITY_STRING ? value.slice(0, MAX_ACTIVITY_STRING) : value
 }

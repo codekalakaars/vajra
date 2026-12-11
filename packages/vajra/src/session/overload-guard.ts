@@ -105,8 +105,8 @@ export interface OverloadGuardOptions {
   protectedPids: () => ReadonlySet<number>
   /** Something happened worth saying. `text` is one plain sentence, safe to print or to record. */
   onEvent: (event: OverloadEvent, text: string) => void
-  /** The worst level now changed. */
-  onLevel?: (level: OverloadLevel, why: string) => void
+  /** The worst level now changed, or when the guard will next act on it (`actsAt`, epoch ms, null when nothing is due). */
+  onLevel?: (level: OverloadLevel, why: string, actsAt: number | null) => void
   /** Acting did not help (or there is nothing left but the agent): stop the whole session. */
   onStop: (reason: string) => void
   intervalMs?: number
@@ -138,6 +138,7 @@ export function startOverloadGuard(options: OverloadGuardOptions): () => void {
   const state = new OverloadState(limits, options.protectedPids)
   let stopped = false
   let level: OverloadLevel = 'ok'
+  let actsAt: number | null = null
   let latest: (ProcSample & { start: string })[] = []
 
   /** Stop one branch: TERM to every process in it now, KILL to those still the same process three seconds later. */
@@ -183,9 +184,10 @@ export function startOverloadGuard(options: OverloadGuardOptions): () => void {
         if (event.type === 'stop') { stopped = true; options.onStop(event.detail) }
       }
     }
-    if (state.level !== level) {
+    if (state.level !== level || state.actsAt !== actsAt) {
       level = state.level
-      options.onLevel?.(level, state.why)
+      actsAt = state.actsAt
+      options.onLevel?.(level, state.why, actsAt)
     }
   }
 

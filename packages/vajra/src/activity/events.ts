@@ -113,7 +113,7 @@ export interface SessionMeta {
   /** A hash of the policy file the session is running (`none` with no file), moved forward by a live network edit or a restart; `vajra status` and the dashboard compare it to the file now. Absent in older records. */
   policyHash?: string
   /** The worst overload level now (`warning` or `critical`) and why; absent while the session is fine. */
-  overload?: { level: 'warning' | 'critical'; why: string }
+  overload?: { level: 'warning' | 'critical'; why: string; /** Epoch ms when the guard will next act, when known. */ actsAt?: number }
 }
 
 const MAX_ARGS = 64

@@ -7,7 +7,7 @@ import type { NetworkDenial } from '../network/session.js'
 import type { ChangeReport } from '../session/change.js'
 import type { RestartPreview } from '../session/preview.js'
 import { renderPage } from './page.js'
-import { boundPanelActivity, loadRunningActivity, type PanelActivity } from './activity.js'
+import { boundPanelActivity, boundPanelOverload, loadRunningActivity, runningOverload, type PanelActivity, type PanelOverload } from './activity.js'
 import { modeConfirmation, offerableTargets, saveNetworkAllow, saveNetworkMode, summariseDenials } from './network.js'
 import { cleanRelative, listFolder, loadPanelPolicy, policyProblem, policyText, RightsError, saveGitMode, saveRights, type PanelPreset, type Rights } from './rights.js'
 
@@ -79,6 +79,12 @@ export interface PanelOptions {
    * cannot write to it. Whatever a provider returns is bounded again here.
    */
   activity?: () => PanelActivity
+  /**
+   * Read-only snapshot of the running session's overload level for `/api/status`,
+   * or omitted to read the activity record's `meta.overload` (the default, the
+   * same record `vajra status` and the dashboard read). Bounded again here.
+   */
+  overload?: () => PanelOverload | null
 }
 
 export interface Panel {
@@ -180,7 +186,8 @@ export async function startPanel(options: PanelOptions): Promise<Panel> {
         let git: 'read-only' | 'commit' = 'read-only'
         try { git = loadPanelPolicy(options.projectRoot, options.preset).git } catch { /* problem carries the policy error */ }
         const change = options.change?.() ?? fallbackChange(policyText(options.projectRoot) !== options.appliedPolicy())
-        return send(res, 200, { project: options.projectRoot, git, pending: change.kind !== 'none', change, preview: change.kind === 'restart' ? options.preview?.() ?? null : null, agent: options.agent(), problem })
+        const overload = boundPanelOverload(options.overload !== undefined ? options.overload() : runningOverload())
+        return send(res, 200, { project: options.projectRoot, git, pending: change.kind !== 'none', change, preview: change.kind === 'restart' ? options.preview?.() ?? null : null, agent: options.agent(), problem, overload })
       }
       if (req.method === 'GET' && url.pathname === '/api/list') {
         const rel = cleanRelative(url.searchParams.get('path') ?? '')

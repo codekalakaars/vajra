@@ -31,6 +31,7 @@ import { timingMark, timingMeasure, timingMeasureAsync } from '../timing.js'
 import { classifyChange, type ChangeReport } from '../session/change.js'
 import { startOverloadGuard } from '../session/overload-guard.js'
 import type { OverloadLimits } from '../session/overload.js'
+import type { OverloadSettings } from '../guard/overload-policy.js'
 import { protectedChain } from '../session/protected.js'
 import { controlSocketPath, prepareControlDir, stateInsideProject } from '../session/control.js'
 import { restartPreview } from '../session/preview.js'
@@ -82,8 +83,8 @@ export interface SessionRunOptions {
   learnNetwork?: boolean
   /** `--max-processes` and `--max-disk`: stop the session when it crosses a limit. Off unless given. */
   limits?: Limits
-  /** Overload protection (on unless `enabled` is false): the limits it was asked for beyond its defaults. */
-  overload?: { enabled: boolean; limits: Partial<OverloadLimits> }
+  /** Overload protection flags (each wins over the configuration and the project file): `enabled` only when `--no-overload-guard` was given. */
+  overload?: { enabled?: boolean; limits: Partial<OverloadLimits> }
   /** `--trace` (true) / `--no-trace` (false): record commands and files, or record nothing. Unset is the default in `traceModeFor`. */
   trace?: boolean
   /** `--trace-exec`: record only commands. Also the interactive default when nothing about tracing was named. */
@@ -154,6 +155,8 @@ interface Session {
   applied: string
   /** The validated network policy this session is running, for the control page's applied list; also moved by a live edit. */
   network: NetworkPolicy
+  /** The overload limits this session runs with, after the user floor (flags are applied over these). */
+  overload: OverloadSettings
   finished: Promise<Ended>
   requestRestart: () => Promise<void>
 }
@@ -348,7 +351,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         if (!(await waitGone(child.pid, 3000))) child.kill('SIGKILL')
       }
 
-      return { pid: child.pid ?? 0, request, applied, network: policy.network, finished, requestRestart }
+      return { pid: child.pid ?? 0, request, applied, network: policy.network, overload: resolution.overload, finished, requestRestart }
     } catch (error) {
       // A setup refusal leaves no helper behind, even when the failure was after the
       // proxy started but before the session did.
@@ -581,9 +584,15 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
         },
       })
       // Overload protection: on by default. It warns, then stops the heaviest branch, and only then the session.
-      const stopOverload = options.overload?.enabled === false ? () => {} : startOverloadGuard({
+      // The session's configured limits (user floor over the project file) are the base; a flag wins per field.
+      const stopOverload = (options.overload?.enabled ?? current.overload.enabled) === false ? () => {} : startOverloadGuard({
         rootPid: current.pid,
-        ...(options.overload !== undefined ? { limits: options.overload.limits } : {}),
+        limits: {
+          ...(current.overload.maxMemoryBytes !== undefined ? { maxMemoryBytes: current.overload.maxMemoryBytes } : {}),
+          ...(current.overload.maxCpuCores !== undefined ? { maxCpuCores: current.overload.maxCpuCores } : {}),
+          ...(current.overload.graceSeconds !== undefined ? { graceMs: current.overload.graceSeconds * 1000 } : {}),
+          ...(options.overload?.limits ?? {}),
+        },
         protectedPids: () => protectedChain(current?.pid ?? 0),
         onEvent: (event, text) => {
           currentActivityLog()?.note(text)
@@ -591,7 +600,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
           // dashboard and `vajra status` carry the warning there. Where nothing is drawn (headless, a pipe) it is printed.
           if (headless || process.stderr.isTTY !== true || event.type === 'stop') process.stderr.write(displayLine(`vajra: ${text}`))
         },
-        onLevel: (level, why) => recordOverload(level, why),
+        onLevel: (level, why, actsAt) => recordOverload(level, why, actsAt),
         // The reason was already said by onEvent (printed, and recorded as a note): this only ends the session, as a limit does.
         onStop: () => {
           breached = true

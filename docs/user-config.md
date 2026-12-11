@@ -23,7 +23,8 @@ A missing file is not an error. It means no user configuration, and the built-in
     "claude": {
       "preset": "review",
       "network": { "mode": "restricted", "presets": ["anthropic"] },
-      "env": { "mode": "filtered", "allow": ["MY_PROJECT_TOKEN"] }
+      "env": { "mode": "filtered", "allow": ["MY_PROJECT_TOKEN"] },
+      "overload": { "maxMemory": "4G", "maxCpu": 4, "graceSeconds": 60, "enabled": true }
     },
     "opencode": {
       "network": { "mode": "restricted", "presets": ["opencode-go"], "allow": ["registry.npmjs.org:443"] }
@@ -43,6 +44,7 @@ Each section (`default`, and one per agent) may contain the same keys a `.vajra.
 - `env` — the `.vajra.json` `env` key: `mode` (`passthrough`/`filtered`), `allow`, `deny`, validated exactly the same way.
 - `grants` — `{ "read": [absolute paths], "write": [absolute paths] }`: extra paths **outside the project** this agent may use. See [Grants](#grants-outside-the-project) below.
 - `git` — `"commit"` to opt in, or `"read-only"`. The same refusals as a project file setting it: a real `.git` directory inside the project is required, or a validated linked-worktree pointer file (in a linked worktree the agent can then move any branch of the main repository; see [git-access.md](git-access.md#commit-mode-in-a-linked-worktree)).
+- `overload` — `{ "maxMemory": "4G", "maxCpu": 4, "graceSeconds": 60, "enabled": true }`: the session's overload limits, in the same shapes as the `--max-memory`, `--max-cpu`, `--overload-grace` and `--no-overload-guard` flags (see [overload.md](overload.md)). `maxMemory` is a size string, `maxCpu` a positive number of cores, `graceSeconds` a whole number from 1 to 3600 and `enabled` a boolean; any other value is refused naming the file and the key. It is a floor against the project file (below), and a flag on the command line wins over it field by field.
 
 `agy` and `antigravity` name the same agent; write one of them, not both — having both sections is refused. `default` applies to every launch; an agent's own section overrides it field by field (`network.presets` and `allow` lists, `env.allow`/`deny` lists and `grants` are unioned across the two).
 
@@ -61,11 +63,12 @@ Per setting, the order is:
 
 (An explicit `--preset` on the command line is your choice for that one run, so it sits above the user file — and below a project file, as before.)
 
-Two keys are the exception, and the exception is the point of the file. For **`network` and `env`, your configuration is a floor**: a project's `.vajra.json` may make them stricter, but may not loosen them below what your configuration sets for that agent. The loosening parts are dropped, and one line on stderr says so:
+Three keys are the exception, and the exception is the point of the file. For **`network`, `env` and `overload`, your configuration is a floor**: a project's `.vajra.json` may make them stricter, but may not loosen them below what your configuration sets for that agent. The loosening parts are dropped, and one line on stderr says so:
 
 ```
 vajra: ignored .vajra.json network: it is looser than your configuration for claude
 vajra: ignored .vajra.json env: it is looser than your configuration for claude
+vajra: ignored .vajra.json overload: it is looser than your configuration for claude
 ```
 
 The reason is simple: a cloned repository ships its `.vajra.json`. If that file could switch your agent to open networking or passthrough environment, cloning a project would quietly turn off the protections you configured for that agent. Rights *inside* the project are the project's to state; the floor below your settings is yours.
@@ -77,6 +80,7 @@ The reason is simple: a cloned repository ships its `.vajra.json`. If that file 
 - **Env mode:** `passthrough` is looser than `filtered`. Under your filtered setting, a project that omits `env` or sets passthrough has that ignored and runs filtered.
 - **Env allow:** in filtered mode, an `allow` pattern the project lists that your allow list does not cover is looser and is dropped. A name is covered by itself or by a wildcard whose prefix it starts with; a wildcard (`FOO_*`) is covered only by a wildcard with a prefix of its own prefix. A project filtering to fewer variables than you allow is stricter and honoured.
 - **Env deny:** a `deny` pattern you set always survives, whatever the project says; the effective deny list is the union. A project dropping your deny is loosening, and the dropped protection is restored.
+- **Overload:** a project may tighten a limit — a smaller `maxMemory` or `maxCpu`, or a shorter `graceSeconds` — but a larger limit or a longer grace than yours is looser and dropped to yours, field by field. A project file may never turn the guard off: `"enabled": false` in `.vajra.json` is ignored (the built-in default is on, so this holds even with no setting of yours), while your own `"enabled": false` stands unless the project turns it back on, which is a tightening. A `--max-memory`, `--max-cpu`, `--overload-grace` or `--no-overload-guard` flag wins over both files for that run.
 
 With no user file there is no floor and nothing changes. The same rules apply when the project has no `.vajra.json` at all: your `network`/`env` simply take their place above the built-in preset (your `env` replaces the balanced preset's filtered env if you set passthrough, for example).
 
@@ -106,7 +110,7 @@ vajra config unset <agent|default> <key> [value]
 
 `show` prints the merged settings for one agent (or the `default` section with no `--agent`), one line per setting with its source — `agents.claude`, `default`, or `built-in`. With no file it prints the built-in defaults. For the network it prints what a session would run: with nothing set, `network.mode: restricted (built-in default)` with the built-in hosts (the agent's presets plus the ecosystems detected in the current project), your added `network.allow` hosts on their own line, and the resulting effective host list. It never prints an environment variable's **value**; it reads no environment at all, only names you wrote in `allow`/`deny`.
 
-`set` accepts a small whitelist: `preset`, `network.mode`, `network.preset` (adds), `network.allow` (adds), `env.mode`, `env.allow` (adds), `env.deny` (adds), `grants.read` (adds), `grants.write` (adds). Adding a network preset or host implies `network.mode: restricted` when no mode is set yet, and adding an `env.allow` implies `env.mode: filtered` when no mode is set yet; adding under an explicit opposite mode is refused by the same validation a session uses. Every write is validated with the startup loader **before** anything is replaced, written atomically (a temp file in the same directory, renamed over the target) with the file at mode `0600` in a `0700` directory Vajra creates, refuses to follow a symbolic link at the config path, and keeps unrelated content. An edit whose result startup would refuse leaves the old file byte-for-byte untouched.
+`set` accepts a small whitelist: `preset`, `network.mode`, `network.preset` (adds), `network.allow` (adds), `env.mode`, `env.allow` (adds), `env.deny` (adds), `grants.read` (adds), `grants.write` (adds), `overload.maxMemory`, `overload.maxCpu`, `overload.graceSeconds`, `overload.enabled` (`true`/`false`). `show` prints the four `overload.*` lines with their sources too, with the built-in defaults (`enabled: true`, no memory or CPU limit, grace 60) when unset. Adding a network preset or host implies `network.mode: restricted` when no mode is set yet, and adding an `env.allow` implies `env.mode: filtered` when no mode is set yet; adding under an explicit opposite mode is refused by the same validation a session uses. Every write is validated with the startup loader **before** anything is replaced, written atomically (a temp file in the same directory, renamed over the target) with the file at mode `0600` in a `0700` directory Vajra creates, refuses to follow a symbolic link at the config path, and keeps unrelated content. An edit whose result startup would refuse leaves the old file byte-for-byte untouched.
 
 `unset` removes a key, or one entry of a list when a value is given (`vajra config unset claude network.allow registry.npmjs.org:443`). `git` can be unset but not set — commit mode is a hand-written opt-in, on purpose.
 

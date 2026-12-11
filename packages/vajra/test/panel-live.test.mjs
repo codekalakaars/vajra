@@ -18,7 +18,7 @@ const live = { kind: 'live', reasons: [], added: ['new.example:443'] }
 const restart = { kind: 'restart', reasons: ['git access changed'], added: [] }
 const none = { kind: 'none', reasons: [], added: [] }
 
-async function panel(t, { report = none, liveResult = true, preview = null } = {}) {
+async function panel(t, { report = none, liveResult = true, preview = null, overload = null } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-panel-live-')))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   mkdirSync(join(root, 'src'))
@@ -33,6 +33,7 @@ async function panel(t, { report = none, liveResult = true, preview = null } = {
     change: () => state.report,
     applyLive: () => { calls.applyLive++; return liveResult },
     preview: () => preview,
+    ...(overload === null ? {} : { overload: () => (typeof overload === 'function' ? overload() : overload) }),
     network: () => ({ applied: null, denials: [{ host: 'new.example', port: 443, kind: 'denied', reason: 'it is not in the allowlist; add it to the network allowlist', at: Date.now() }] }),
   })
   t.after(async () => { await server.close() })
@@ -80,6 +81,32 @@ test('status reports what the change needs and, for a restart, what it will do',
 
   const nothing = await panel(t, { report: none })
   assert.equal((await (await nothing.call('/api/status')).json()).pending, false)
+})
+
+test('status carries the running overload level, and the page banners it as text with the time left to act', async t => {
+  const why = 'the session uses 400 MiB of memory, against a limit of 100 MiB <img src=x>'
+  const { call } = await panel(t, { overload: () => ({ level: 'critical', why, actsInMs: 42_000 }) })
+  const status = await (await call('/api/status')).json()
+  assert.deepEqual(status.overload, { level: 'critical', why, actsInMs: 42_000 })
+
+  const { renderPage } = await import(pathToFileURL(join(dist, 'panel', 'page.js')).href)
+  const page = renderPage('nonce')
+  assert.ok(!page.includes('<img src=x'), 'the overload reason is never embedded as HTML')
+  const script = page.match(/<script nonce="([^"]+)">([\s\S]*)<\/script>/)[2]
+  const { Script } = await import('node:vm')
+  new Script(script)
+  assert.match(script, /overload-banner/)
+  assert.match(script, /status\.overload/)
+  assert.match(script, /overloadMessage\.textContent =/)
+  assert.match(script, /actsInMs/)
+  assert.ok(!script.includes('innerHTML'), 'the banner is written with textContent only')
+
+  const warning = await panel(t, { overload: () => ({ level: 'warning', why: 'the session has 900 processes' }) })
+  const warningStatus = await (await warning.call('/api/status')).json()
+  assert.deepEqual(warningStatus.overload, { level: 'warning', why: 'the session has 900 processes' })
+
+  const quiet = await panel(t, {})
+  assert.equal((await (await quiet.call('/api/status')).json()).overload, null)
 })
 
 test('Apply with only a live change applies it and does not restart; with a restart change it restarts', async t => {

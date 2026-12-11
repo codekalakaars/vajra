@@ -176,7 +176,9 @@ export function sessionOptions(options: CliSessionOptions) {
     ...(options.publish !== undefined && options.publish.length > 0 ? { publishPorts: options.publish } : {}),
     ...(options.maxProcesses !== undefined || options.maxDisk !== undefined ? { limits: { ...(options.maxProcesses !== undefined ? { maxProcesses: options.maxProcesses } : {}), ...(options.maxDisk !== undefined ? { maxDiskBytes: options.maxDisk } : {}) } } : {}),
     ...(options.overloadGuard === false || options.maxMemory !== undefined || options.maxCpu !== undefined || options.overloadGrace !== undefined
-      ? { overload: { enabled: options.overloadGuard !== false, limits: { ...(options.maxMemory !== undefined ? { maxMemoryBytes: options.maxMemory } : {}), ...(options.maxCpu !== undefined ? { maxCpuCores: options.maxCpu } : {}), ...(options.overloadGrace !== undefined ? { graceMs: options.overloadGrace * 1000 } : {}) } } }
+      // Only `--no-overload-guard` names `enabled` (there is no positive flag): a limit flag must not
+      // silently override an `enabled: false` from the configuration, so `enabled` is present only when set.
+      ? { overload: { ...(options.overloadGuard === false ? { enabled: false } : {}), limits: { ...(options.maxMemory !== undefined ? { maxMemoryBytes: options.maxMemory } : {}), ...(options.maxCpu !== undefined ? { maxCpuCores: options.maxCpu } : {}), ...(options.overloadGrace !== undefined ? { graceMs: options.overloadGrace * 1000 } : {}) } } }
       : {}),
     ...(options.trace !== undefined ? { trace: options.trace } : {}),
     ...(options.traceExec ? { traceExecOnly: true } : {}),
