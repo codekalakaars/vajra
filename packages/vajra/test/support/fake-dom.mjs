@@ -30,7 +30,8 @@ const VOID_TAGS = new Set(['meta', 'input', 'br', 'hr', 'link', 'img'])
 // this set (and the class's own methods/accessors) is a harness error.
 const ELEMENT_PROPS = [
   'tagName', 'className', 'id', 'hidden', 'disabled', 'value', 'checked', 'type',
-  'title', 'placeholder', 'readOnly', 'scrollTop', 'onclick', 'oninput', 'onchange',
+  'title', 'placeholder', 'readOnly', 'scrollTop', 'onclick', 'oninput', 'onchange', 'onkeydown',
+  'href', 'download',
   'style', 'dataset', '_attributes', '_nodes', '_text', '_parent', '_harness', '_isElement', '_focused', '_selected', '_selection',
 ]
 
@@ -78,6 +79,8 @@ class FakeElement {
     this.title = ''
     this.placeholder = ''
     this.readOnly = false
+    this.href = ''
+    this.download = ''
     this.scrollTop = 0
     this.onclick = null
     this.oninput = null
@@ -161,6 +164,18 @@ class FakeElement {
       this._harness.focusedElement = this
       this._harness.focusCalls.push(this)
     }
+  }
+
+  // A real click (the export download's anchor, a button's activation):
+  // recorded by the harness, and dispatched like harness.click().
+  click() {
+    if (this._harness) this._harness.anchorClicks.push({ tag: this.tagName.toLowerCase(), href: this.href ?? null, download: this.download ?? null, text: this.textContent })
+    if (typeof this.onclick === 'function') return this.onclick({ preventDefault: () => {}, target: this })
+    return undefined
+  }
+
+  remove() {
+    if (this._parent) this._parent.removeChild(this)
   }
 
   select() { this._selected = true }
@@ -293,10 +308,19 @@ function normalizeRouteResult(result, url) {
       status,
       statusText: result.statusText ?? '',
       json: async () => result.body,
+      // Downloads read text(); a fixture may carry it verbatim as `text`,
+      // otherwise the JSON body stringified is what a text read would see.
+      text: async () => (typeof result.text === 'string' ? result.text : JSON.stringify(result.body ?? '')),
+      headers: { get: name => (result.headers && name.toLowerCase() in result.headers ? result.headers[name.toLowerCase()] : null) },
     }
   }
   if (result === undefined) throw new Error(`fake-dom: no fetch fixture for ${url}`)
-  return { ok: true, status: 200, statusText: 'OK', json: async () => result }
+  return {
+    ok: true, status: 200, statusText: 'OK',
+    json: async () => result,
+    text: async () => (typeof result === 'string' ? result : JSON.stringify(result)),
+    headers: { get: () => null },
+  }
 }
 
 /**
@@ -319,6 +343,10 @@ export class FakePageHarness {
     this.focusedElement = null
     this.clipboardWrites = []
     this.historyCalls = []
+    this.anchorClicks = []
+    this.blobs = []
+    this.objectUrls = []
+    this.revokedUrls = []
     this._errorOffset = pageErrors.length
     this._intervals = []
     this._timeouts = []
@@ -365,6 +393,16 @@ export class FakePageHarness {
       history: this.history,
       fetch: this.fetch,
       URLSearchParams,
+      Blob,
+      URL: Object.assign(class FakeURL extends URL {}, {
+        createObjectURL: blob => {
+          const url = `blob:fake-${this.objectUrls.length + 1}`
+          this.objectUrls.push(url)
+          this.blobs.push(blob)
+          return url
+        },
+        revokeObjectURL: url => { this.revokedUrls.push(String(url)) },
+      }),
       confirm: this.window.confirm,
       console: { log: () => {}, warn: () => {}, error: () => {} },
       setInterval: (callback, ms) => {

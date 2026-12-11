@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { FakePageHarness } from './support/fake-dom.mjs'
+import { FakePageHarness, extractScript } from './support/fake-dom.mjs'
 
 /**
  * Runtime tests for the two inline page scripts (control page and dashboard).
@@ -442,6 +442,8 @@ function uiSummary(id, overrides = {}) {
     headless: false,
     rulesChanged: false,
     overload: null,
+    cgroup: null,
+    deniedFileAttempts: null,
     ...overrides,
   }
 }
@@ -516,6 +518,13 @@ function bootDashboard({ sessions, details = {}, control = null, posts = {} } = 
       const value = typeof control === 'function' ? control(id) : control?.[id] ?? uiControl()
       return value ?? { status: 409, body: { error: 'no control socket' } }
     }
+    m = url.match(/^\/api\/sessions\/([^/]+)\/export(?:\?.*)?$/)
+    if (m) {
+      if (posts.export !== undefined) return posts.export
+      const id = decodeURIComponent(m[1])
+      const format = url.includes('format=json') ? 'json' : 'md'
+      return { status: 200, text: format === 'json' ? `{"session":"${id}"}\n` : `# export of ${id}\n` }
+    }
     m = url.match(/^\/api\/sessions\/([^/]+)\/restart$/)
     if (m) return posts.restart ?? { ok: true, message: 'restart requested' }
     m = url.match(/^\/api\/sessions\/([^/]+)\/stop$/)
@@ -550,7 +559,9 @@ test('dashboard: zero sessions shows the empty state', async () => {
   await h.flush()
   assert.match(h.textOf('session-list'), /No sessions yet\. Start one with vajra/)
   assert.equal(h.textOf('status'), '0 sessions')
-  assert.match(h.textOf('detail'), /No sessions yet\. Start one with vajra, then it appears here/)
+  assert.match(h.textOf('detail'), /No sessions yet\. Start one with vajra \(a confined shell\), vajra run -- <command>, or vajra claude; then it appears here/)
+  assert.match(h.textOf('session-list'), /vajra run -- <command>/)
+  assert.match(h.textOf('session-list'), /vajra claude/)
 })
 
 test('dashboard: one running session renders timeline, overview, commands, network, files and notes', async () => {
@@ -907,4 +918,350 @@ test('dashboard: an API failure shows the banner instead of throwing', async () 
   assert.equal(h.byId('banner').hidden, false)
   assert.equal(h.byId('banner').className, 'error')
   assert.match(h.textOf('banner-text'), /the dashboard is broken/)
+})
+
+test('dashboard: the status filter (including failed) and sort controls narrow and order the list', async () => {
+  const running = uiSummary('run-1', { name: 'zeta', state: 'running', startedAt: '2026-01-03T00:00:00.000Z' })
+  const ended = uiSummary('end-1', { name: 'alpha', state: 'ended', exitCode: 0, startedAt: '2026-01-02T00:00:00.000Z', endedAt: '2026-01-02T01:00:00.000Z' })
+  const failed = uiSummary('fail-1', { name: 'mid', state: 'ended', exitCode: 2, startedAt: '2026-01-01T00:00:00.000Z', endedAt: '2026-01-01T01:00:00.000Z' })
+  const stale = uiSummary('stale-1', { name: 'old', state: 'stale', startedAt: '2025-12-31T00:00:00.000Z' })
+  const details = {}
+  for (const s of [running, ended, failed, stale]) details[s.id] = uiDetail({ id: s.id, state: s.state, name: s.name, startedAt: s.startedAt, exitCode: s.exitCode, endedAt: s.endedAt })
+  const { harness: h } = bootDashboard({ sessions: [running, ended, failed, stale], details })
+  await h.flush()
+  const titles = () => h.all('.session').map(row => row.textContent)
+  assert.equal(h.all('.session').length, 4)
+  // Default order is the server's, untouched.
+  assert.match(titles()[0], /zeta/)
+
+  h.change(h.byId('status-filter'), 'failed')
+  await h.flush()
+  assert.equal(h.all('.session').length, 1)
+  assert.match(titles()[0], /mid/, 'failed is ended with a non-zero exit code, not just ended')
+  // The filter survives a poll.
+  await h.runIntervals()
+  assert.equal(h.all('.session').length, 1)
+
+  h.change(h.byId('status-filter'), 'running')
+  await h.flush()
+  assert.equal(h.all('.session').length, 1)
+  assert.match(titles()[0], /zeta/)
+
+  h.change(h.byId('status-filter'), 'stale')
+  await h.flush()
+  assert.equal(h.all('.session').length, 1)
+  assert.match(titles()[0], /old/)
+
+  h.change(h.byId('status-filter'), 'all')
+  await h.flush()
+  assert.equal(h.all('.session').length, 4)
+
+  h.change(h.byId('sort'), 'name')
+  await h.flush()
+  assert.match(titles()[0], /alpha/)
+  assert.match(titles()[1], /mid/)
+
+  h.change(h.byId('sort'), 'started-desc')
+  await h.flush()
+  assert.match(titles()[0], /zeta/)
+  assert.match(titles()[3], /old/)
+
+  h.change(h.byId('sort'), 'started-asc')
+  await h.flush()
+  assert.match(titles()[0], /old/)
+  assert.match(titles()[3], /zeta/)
+
+  h.change(h.byId('sort'), 'default')
+  await h.flush()
+  assert.match(titles()[0], /zeta/)
+})
+
+test('dashboard: session rows are keyboard-operable buttons, and the list controls are labelled', async () => {
+  const { harness: h } = bootDashboard({
+    sessions: [uiSummary('sess-1'), uiSummary('sess-2', { name: 'second' })],
+    details: { 'sess-1': uiDetail(), 'sess-2': uiDetail({ id: 'sess-2' }) },
+  })
+  await h.flush()
+  const rows = h.all('.session')
+  assert.equal(rows[0].tagName, 'BUTTON', 'a session row is a native button: focusable and Enter/Space operable with no extra key handling')
+  rows[1].focus()
+  assert.equal(h.focusedElement, rows[1])
+  h.click(rows[1])
+  await h.flush()
+  assert.match(h.all('.selected')[0].textContent, /second/)
+
+  const labels = h.all('label')
+  const labelled = Object.fromEntries(labels.map(el => [el.getAttribute('for'), el.textContent]))
+  assert.match(labelled.search, /Search sessions/)
+  assert.match(labelled['status-filter'], /Status/)
+  assert.match(labelled.sort, /Sort/)
+  assert.equal(h.byId('search').getAttribute('aria-label'), 'Filter sessions by project, agent or name')
+  assert.deepEqual(h.byId('status-filter').children.map(el => el.value), ['all', 'running', 'ended', 'stale', 'failed'])
+  assert.deepEqual(h.byId('sort').children.map(el => el.value), ['default', 'started-desc', 'started-asc', 'name'])
+
+  // Tabs expose the tab pattern to assistive technology.
+  const timeline = tabButton(h, 'Timeline')
+  assert.equal(timeline.getAttribute('role'), 'tab')
+})
+
+test('dashboard: the commands tab filters by program or line and keeps focus while typing', async () => {
+  const { harness: h } = bootDashboard({
+    sessions: [uiSummary('sess-1')],
+    details: { 'sess-1': uiDetail() },
+  })
+  await h.flush()
+  await clickTab(h, 'Commands')
+  const box = h.document.querySelectorAll('input').find(el => el.placeholder === 'Filter commands')
+  assert.ok(box, 'commands filter box exists')
+  assert.equal(box.getAttribute('aria-label'), 'Filter commands by program name or command line')
+  // Expand the program first: filtering narrows what an expanded program shows.
+  h.click(h.buttons('make ×2')[0])
+  await h.flush()
+
+  h.input(box, 'build')
+  await h.flush()
+  assert.match(h.visibleText(), /\$ make build/)
+  assert.ok(!h.visibleText().includes('$ make test'), 'non-matching lines of a matched program are hidden')
+  assert.ok(!h.visibleText().includes('$ git status'), 'non-matching programs are hidden')
+  assert.match(h.visibleText(), /1 of 2 programs match/)
+  // The rebuilt box took focus back, with the typed text intact.
+  assert.equal(h.focusedElement?.placeholder, 'Filter commands')
+  assert.equal(h.focusedElement?.value, 'build')
+
+  h.input(h.focusedElement, 'nomatch')
+  await h.flush()
+  assert.match(h.visibleText(), /No commands match that filter/)
+
+  h.input(h.document.querySelectorAll('input').find(el => el.placeholder === 'Filter commands'), '')
+  await h.flush()
+  assert.match(h.visibleText(), /3 commands run \(2 programs\)/)
+})
+
+test('dashboard: the network tab filters by text and denied-only', async () => {
+  const { harness: h } = bootDashboard({
+    sessions: [uiSummary('sess-1')],
+    details: { 'sess-1': uiDetail() },
+  })
+  await h.flush()
+  await clickTab(h, 'Network')
+  const chip = h.button('Denied only')
+  assert.equal(chip.getAttribute('aria-pressed'), 'false')
+  h.click(chip)
+  await h.flush()
+  assert.ok(!h.visibleText().includes('api.example:443'), 'allowed-only hosts are hidden')
+  assert.match(h.visibleText(), /denied\.example:443/)
+  assert.match(h.visibleText(), /Showing 2 of 3 hosts/)
+  assert.equal(h.button('Denied only').getAttribute('aria-pressed'), 'true')
+
+  const box = h.document.querySelectorAll('input').find(el => el.placeholder === 'Filter hosts')
+  assert.ok(box)
+  h.input(box, 'api')
+  await h.flush()
+  assert.match(h.visibleText(), /No hosts match those filters/)
+  assert.equal(h.focusedElement?.placeholder, 'Filter hosts')
+
+  h.input(h.focusedElement, 'odd')
+  await h.flush()
+  assert.match(h.visibleText(), /odd\.example:8443/)
+
+  h.input(h.focusedElement, '')
+  await h.flush()
+  h.click(h.button('Denied only'))
+  await h.flush()
+  assert.match(h.visibleText(), /api\.example:443/)
+})
+
+test('dashboard: the files tab filters by text, shows denied-only, and totals policy denials', async () => {
+  const { harness: h } = bootDashboard({
+    sessions: [uiSummary('sess-1')],
+    details: { 'sess-1': uiDetail() },
+  })
+  await h.flush()
+  await clickTab(h, 'Files')
+  assert.match(h.visibleText(), /Policy evaluation denied 2 file attempts/)
+  assert.match(h.visibleText(), /Created: 1/)
+
+  const box = h.document.querySelectorAll('input').find(el => el.placeholder === 'Filter files')
+  assert.ok(box)
+  h.input(box, 'ro.txt')
+  await h.flush()
+  assert.match(h.visibleText(), /denied by policy evaluation: write ro\.txt/)
+  assert.ok(!h.visibleText().includes('Created:'), 'change groups with no match are hidden while filtering')
+  assert.equal(h.focusedElement?.placeholder, 'Filter files')
+
+  h.input(h.focusedElement, '')
+  await h.flush()
+  h.click(h.button('Denied only'))
+  await h.flush()
+  assert.match(h.visibleText(), /denied by policy evaluation: write ro\.txt \(refused, ×2\)/)
+  assert.ok(!h.visibleText().includes('+ new.txt'), 'denied-only hides the change groups')
+  assert.ok(!h.visibleText().includes('File operations attempted (traced)'), 'denied-only hides the traced-attempt listing')
+
+  h.click(h.button('Denied only'))
+  await h.flush()
+  assert.match(h.visibleText(), /\+ new\.txt/)
+  assert.match(h.visibleText(), /File operations attempted \(traced\)/)
+})
+
+test('dashboard: kernel limits and denied-attempt facts show in the list, header and overview', async () => {
+  const active = {
+    cgroup: { mode: 'auto', active: true, path: '/sys/fs/cgroup/vajra-test', parentDir: '/sys/fs/cgroup', reason: null, maxProcesses: 512 },
+    deniedFileAttempts: 5,
+  }
+  const { harness: h } = bootDashboard({
+    sessions: [uiSummary('sess-1', active)],
+    details: { 'sess-1': uiDetail(active) },
+  })
+  await h.flush()
+  assert.match(h.textOf('session-list'), /kernel limits/)
+  assert.match(h.visibleText(), /denied files: 5/)
+  await clickTab(h, 'Overview')
+  assert.match(h.visibleText(), /Kernel limits/)
+  assert.match(h.visibleText(), /active \(auto, pids\.max 512\) at \/sys\/fs\/cgroup\/vajra-test/)
+  assert.match(h.visibleText(), /Denied file attempts/)
+  assert.match(h.visibleText(), /5 \(policy evaluation; the kernel verdict is not observed\)/)
+
+  const inactive = { cgroup: { mode: 'off', active: false, path: null, parentDir: null, reason: 'kernel cgroup limits are off for this session (--no-cgroup)', maxProcesses: null }, deniedFileAttempts: 0 }
+  const second = bootDashboard({
+    sessions: [uiSummary('sess-9', inactive)],
+    details: { 'sess-9': uiDetail({ id: 'sess-9', ...inactive }) },
+  })
+  await second.harness.flush()
+  await clickTab(second.harness, 'Overview')
+  assert.match(second.harness.visibleText(), /not active \(off \(--no-cgroup\)\)/)
+  assert.match(second.harness.visibleText(), /Denied file attempts/)
+})
+
+test('dashboard: export buttons download the export text with a safe filename', async () => {
+  const { harness: h } = bootDashboard({
+    sessions: [uiSummary('sess-1')],
+    details: { 'sess-1': uiDetail() },
+  })
+  await h.flush()
+  assert.equal(h.buttons('Export Markdown').length, 1)
+  assert.equal(h.buttons('Export JSON').length, 1)
+
+  h.click(h.button('Export Markdown'))
+  await h.flush()
+  const md = h.fetchCalls.find(c => c.url === '/api/sessions/sess-1/export?format=md')
+  assert.ok(md, 'markdown export was fetched')
+  assert.equal(md.method, 'GET')
+  assert.equal(md.headers.Authorization, 'Bearer sekret')
+  assert.equal(h.blobs.length, 1)
+  assert.equal(await h.blobs[0].text(), '# export of sess-1\n')
+  assert.equal(h.anchorClicks.length, 1)
+  assert.equal(h.anchorClicks[0].download, 'vajra-session-sess-1.md')
+  assert.match(h.anchorClicks[0].href, /^blob:fake-/)
+  assert.match(h.textOf('banner-text'), /Downloaded vajra-session-sess-1\.md/)
+
+  h.click(h.button('Export JSON'))
+  await h.flush()
+  assert.ok(h.fetchCalls.some(c => c.url === '/api/sessions/sess-1/export?format=json'))
+  assert.equal(await h.blobs[1].text(), '{"session":"sess-1"}\n')
+  assert.equal(h.anchorClicks[1].download, 'vajra-session-sess-1.json')
+})
+
+test('dashboard: a hostile session id cannot put a slash, quote or newline in the download name', async () => {
+  const id = 'evil\r\nname" ../../etc'
+  const { harness: h } = bootDashboard({
+    sessions: [uiSummary(id, { name: '<img src=x onerror=alert(1)>' })],
+    details: { [id]: uiDetail({ id }) },
+  })
+  await h.flush()
+  h.click(h.button('Export Markdown'))
+  await h.flush()
+  assert.equal(h.anchorClicks.length, 1)
+  const name = h.anchorClicks[0].download
+  assert.match(name, /^vajra-session-[A-Za-z0-9._-]+\.md$/)
+  assert.ok(!/[\r\n/"\\]/.test(name), `download name is path- and header-safe: ${JSON.stringify(name)}`)
+  const call = h.fetchCalls.find(c => c.url.includes('/export'))
+  assert.ok(call.url.includes('%0D%0A'), 'the id travels percent-encoded')
+  assert.ok(!call.url.includes('\r') && !call.url.includes('\n'))
+})
+
+test('dashboard: a failed export fetch shows the error and downloads nothing', async () => {
+  const { harness: h } = bootDashboard({
+    sessions: [uiSummary('sess-1')],
+    details: { 'sess-1': uiDetail() },
+    posts: { export: { status: 404, body: { error: 'no session matches sess-1' } } },
+  })
+  await h.flush()
+  h.click(h.button('Export Markdown'))
+  await h.flush()
+  assert.equal(h.blobs.length, 0)
+  assert.equal(h.anchorClicks.length, 0)
+  assert.equal(h.byId('banner').className, 'error')
+  assert.match(h.textOf('banner-text'), /no session matches sess-1/)
+})
+
+test('dashboard: a listed session whose record is unreadable says so in the pane', async () => {
+  const { harness: h } = bootDashboard({
+    sessions: [uiSummary('sess-1')],
+    details: {},
+  })
+  await h.flush()
+  assert.match(h.textOf('detail'), /This session record could not be read/)
+  assert.match(h.textOf('detail'), /no session matches sess-1/)
+  assert.match(h.textOf('detail'), /vajra activity show sess-1/)
+})
+
+test('dashboard: a stale session and a still-running partial record are named in the overview', async () => {
+  const stale = bootDashboard({
+    sessions: [uiSummary('sess-1', { state: 'stale' })],
+    details: { 'sess-1': uiDetail({ state: 'stale' }) },
+  })
+  await stale.harness.flush()
+  assert.match(stale.harness.visibleText(), /This session is stale: its recorded process is gone/)
+
+  const running = bootDashboard({
+    sessions: [uiSummary('sess-1')],
+    details: { 'sess-1': uiDetail() },
+  })
+  await running.harness.flush()
+  await clickTab(running.harness, 'Overview')
+  assert.match(running.harness.visibleText(), /Still running: this record is partial/)
+})
+
+test('dashboard: losing the server shows a retry banner with tick-counted backoff, then recovers', async () => {
+  const { harness: h, routes } = bootDashboard({
+    sessions: [uiSummary('sess-1')],
+    details: { 'sess-1': uiDetail() },
+  })
+  await h.flush()
+  const sessionsCalls = () => h.fetchCalls.filter(c => c.url === '/api/sessions').length
+  assert.equal(sessionsCalls(), 1)
+
+  // The server vanishes: every sessions poll rejects, as a dead server does.
+  h.routes = url => (url === '/api/sessions' ? { networkError: new Error('fetch failed') } : routes(url))
+
+  await h.runIntervals()
+  assert.equal(sessionsCalls(), 2, 'first failure still tried immediately')
+  assert.equal(h.byId('banner').hidden, false)
+  assert.equal(h.byId('banner').className, 'error')
+  assert.match(h.textOf('banner-text'), /Lost the connection to the dashboard server/)
+  assert.match(h.textOf('banner-text'), /Retrying automatically/)
+  assert.match(h.textOf('status'), /Connection lost/)
+
+  await h.runIntervals()
+  assert.equal(sessionsCalls(), 2, 'one tick is skipped (about 4s between tries)')
+
+  await h.runIntervals()
+  assert.equal(sessionsCalls(), 3, 'the second try happens after the skipped tick')
+
+  await h.runIntervals()
+  await h.runIntervals()
+  await h.runIntervals()
+  assert.equal(sessionsCalls(), 3, 'three ticks are skipped before the third try (about 8s)')
+
+  await h.runIntervals()
+  assert.equal(sessionsCalls(), 4)
+
+  // The server returns. Seven ticks are skipped after the third failure;
+  // the eighth poll succeeds, hides the connection banner and restores the
+  // status line. No console output happened at any point (checked below).
+  h.routes = routes
+  for (let i = 0; i < 8; i += 1) await h.runIntervals()
+  assert.equal(h.byId('banner').hidden, true, 'the connection banner clears on recovery')
+  assert.match(h.textOf('status'), /1 session, 1 running/)
+  assert.ok(!/console\.(log|warn|error|info|debug)/.test(extractScript(renderUiPage('nonce'))), 'the page script never logs to the console')
 })
