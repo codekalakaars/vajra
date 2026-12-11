@@ -1,4 +1,4 @@
-import { chmodSync, writeFileSync } from 'node:fs'
+import { chmodSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 /**
@@ -187,6 +187,22 @@ const BLOCKED_MESSAGE = [
   'Stop, tell the user which path you needed and what you wanted to do, and ask them to allow it on the Vajra control page. They can apply it and this session will resume.',
   '',
 ].join('\n')
+
+/**
+ * Replace the notice text in a directory {@link writeNotice} already filled, after the rules it
+ * names changed while the session ran (a host allowed live). The files are read-only, so each is
+ * staged and renamed over the old one: a launcher reading it at that moment sees the old text or
+ * the new one, never half. The launchers themselves do not change.
+ */
+export function refreshNotice(dir: string, input: NoticeInput): void {
+  const notice = buildNotice(input)
+  for (const [name, text] of [['notice.md', notice], ['codex-instructions', tomlString(notice)]] as const) {
+    const staging = join(dir, `.${name}.${process.pid}.tmp`)
+    rmSync(staging, { force: true })
+    writeFileSync(staging, text, { mode: 0o444, flag: 'wx' })
+    renameSync(staging, join(dir, name))
+  }
+}
 
 /** Write the notice and the launchers into `dir`, which is mounted at SHIM_DIR inside the shell. */
 export function writeNotice(dir: string, input: NoticeInput): void {

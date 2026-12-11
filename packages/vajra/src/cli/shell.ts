@@ -178,6 +178,8 @@ interface Session {
   freeAtStartBytes?: number
   /** Epoch ms when this session started, for its registry record. */
   startedAt?: number
+  /** Rewrites the in-shell notice after a live Allow, when the session has one for a restricted network. */
+  refreshNotice?: (allow: readonly string[]) => void
   finished: Promise<Ended>
   requestRestart: () => Promise<void>
 }
@@ -428,7 +430,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         if (!(await waitGone(child.pid, 3000))) child.kill('SIGKILL')
       }
 
-      return { pid: child.pid ?? 0, request, applied, network: policy.network, overload: resolution.overload, resolvedLimits, ...(diskBaselineBytes !== undefined ? { diskBaselineBytes } : {}), freeAtStartBytes, startedAt: Date.now(), finished, requestRestart }
+      return { pid: child.pid ?? 0, request, applied, network: policy.network, ...(launch.refreshNotice === undefined ? {} : { refreshNotice: launch.refreshNotice }), overload: resolution.overload, resolvedLimits, ...(diskBaselineBytes !== undefined ? { diskBaselineBytes } : {}), freeAtStartBytes, startedAt: Date.now(), finished, requestRestart }
     } catch (error) {
       // A setup refusal leaves no helper behind, even when the failure was after the
       // proxy started but before the session did.
@@ -556,6 +558,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
       session.applied = checked.pendingText
       recordPolicyApplied(session.applied)
       session.network = checked.pending
+      try { session.refreshNotice?.([...checked.pending.effective]) } catch { /* the allowed host already works; only the text for a later agent launch is stale */ }
       if (checked.report.added.length > 0) currentActivityLog()?.note(`network allowlist extended while the session ran (no restart): ${checked.report.added.join(', ')}`)
       return true
     },

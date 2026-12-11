@@ -1,12 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-const { buildNotice, writeNotice, tomlString, LAUNCHED_AGENTS, BLOCKED_COMMANDS, SHIM_DIR } = await import(pathToFileURL(join(import.meta.dirname, '..', 'dist', 'session', 'notice.js')).href)
+const { refreshNotice, buildNotice, writeNotice, tomlString, LAUNCHED_AGENTS, BLOCKED_COMMANDS, SHIM_DIR } = await import(pathToFileURL(join(import.meta.dirname, '..', 'dist', 'session', 'notice.js')).href)
 
 test('the notice says what can be written and what is hidden, and that a refusal is the policy', () => {
   const text = buildNotice({ writable: ['src', 'notes.md'], hidden: ['secret.txt'] })
@@ -257,4 +257,22 @@ test('the notice is escaped for TOML: quotes, backslashes, newlines and DEL', ()
   assert.equal(tomlString('a"b\\c\nd'), '"a\\"b\\\\c\\nd"')
   assert.equal(tomlString('x\x7fy'), '"x\\u007fy"', 'TOML wants DEL escaped; JSON does not')
   assert.ok(!tomlString('line one\nline two').includes('\n'), 'it stays on one line, so it is one shell word')
+})
+
+test('refreshNotice replaces the read-only notice files with the longer list, atomically, and leaves no staging file', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vajra-notice-refresh-'))
+  try {
+    const input = { writable: ['src'], hidden: [], network: { mode: 'restricted', allow: ['a.example:443'] } }
+    writeNotice(dir, input)
+    assert.doesNotMatch(readFileSync(join(dir, 'notice.md'), 'utf-8'), /b\.example/)
+    refreshNotice(dir, { ...input, network: { mode: 'restricted', allow: ['a.example:443', 'b.example:443'] } })
+    assert.match(readFileSync(join(dir, 'notice.md'), 'utf-8'), /b\.example:443/)
+    assert.match(readFileSync(join(dir, 'codex-instructions'), 'utf-8'), /b\.example:443/)
+    assert.equal(statSync(join(dir, 'notice.md')).mode & 0o777, 0o444, 'still read-only')
+    assert.deepEqual(readdirSync(dir).filter(name => name.endsWith('.tmp')), [], 'no staging file is left')
+    refreshNotice(dir, { ...input, network: { mode: 'restricted', allow: ['a.example:443', 'b.example:443', 'c.example:443'] } })
+    assert.match(readFileSync(join(dir, 'notice.md'), 'utf-8'), /c\.example:443/, 'a second refresh works over the first')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

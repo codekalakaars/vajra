@@ -184,6 +184,8 @@ are built and verified (see [docs/releasing.md](docs/releasing.md)) but no
 
 ### Changed
 
+- **A host allowed live reaches the in-shell notice.** After **Allow now**, the notice file inside the shell (`$VAJRA_NOTICE_FILE`) and the Codex instructions copy are rewritten with the longer list, so an agent launched later in the same session is told what it can reach rather than the list from startup.
+
 - **A kernel that is too old gets this distribution's own route.** `vajra doctor` and the refusal now say, for Ubuntu 22.04 and 20.04, Debian 11 and 12, and the RHEL family, what actually gives a kernel of 6.2 or later (for example the HWE kernel on Ubuntu 22.04). Vajra only advises: replacing a kernel is never offered as an automatic fix.
 
 - **Policy history and `vajra undo`**: every control-page edit first saves

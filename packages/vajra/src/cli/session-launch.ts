@@ -19,7 +19,7 @@ import { removeIfKilled } from '../session/reaper.js'
 import { displaySafe } from './display.js'
 import { ensureProjectCache, projectCacheDir } from '../session/caches.js'
 import { auditGitStateAgainstPrevious, formatGitAudit, readGitAuditSnapshot, snapshotGitState, writeGitAuditSnapshot, type GitAuditSnapshot } from '../session/git-audit.js'
-import { SHIM_DIR, writeNotice } from '../session/notice.js'
+import { SHIM_DIR, refreshNotice, writeNotice, type NoticeInput } from '../session/notice.js'
 import type { NetworkSession } from '../network/session.js'
 import { dedupeLoopbackEndpoints, type LoopbackEndpoint } from '../network/forward.js'
 import { bubblewrapArgs, SANDBOX_EGRESS_SOCKET } from '../view/launch.js'
@@ -109,6 +109,8 @@ export interface SessionLaunch {
   cgroup?: { path: string; name: string }
   /** `--trace`: the session's known places, for classifying recorded paths. */
   traceZones?: TraceZones
+  /** Restricted network only: rewrite the notice with a longer allowlist after a live Allow, so an agent launched later is told the truth. */
+  refreshNotice?: (allow: readonly string[]) => void
 }
 
 export interface SessionLaunchOptions {
@@ -846,8 +848,9 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   // `--no-notice` installs nothing: the shim directory stays empty, so the
   // agent's argv is exactly what the caller passed, with no launcher in front
   // of it and no blocked-command message either.
+  let noticeInput: NoticeInput | null = null
   if (!options.noNotice) {
-    writeNotice(shims, {
+    noticeInput = {
       writable: view.writable,
       creatable: view.creatable,
       hidden: view.hidden,
@@ -858,8 +861,10 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     // A scoped shell gets only its agents' launchers; a direct run of one agent keeps every
     // launcher, exactly as before.
     ...(direct && chosen.length === 1 ? {} : { agents: chosen.map(profile => profile.name) }),
-    })
+    }
+    writeNotice(shims, noticeInput)
   }
+  const noticeBase = noticeInput
 
   const readOnlyMounts = [
     { source: shims, dest: SHIM_DIR },
@@ -932,6 +937,8 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     ...(inbound === undefined ? {} : { inbound }),
     ...(createdCgroup === undefined ? {} : { cgroup: { path: createdCgroup.path, name: createdCgroup.name } }),
     messages,
+    // After a host is allowed live, the notice a later agent launch reads names it too.
+    ...(noticeBase !== null && restricted && !learning ? { refreshNotice: (allow: readonly string[]) => refreshNotice(shims, { ...noticeBase, network: { mode: 'restricted' as const, allow } }) } : {}),
     // removeTree, not rmSync: the program can chmod 0 a directory in its private TMPDIR, and a plain rmSync then threw out
     // of the exit handler, so the Git audit and the summary after the shell never ran.
     cleanup: () => {

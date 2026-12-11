@@ -19,7 +19,7 @@ const view = probeBubblewrap()
 const netns = view.path === null ? { works: false, detail: 'no bubblewrap' } : probeNetworkNamespace(view.path)
 const skip = view.works && netns.works ? false : `bubblewrap or a private network namespace is unavailable here: ${view.detail}; ${netns.detail}`
 
-async function session(t) {
+async function session(t, script = 'touch src/ready; sleep 60 & sleep 61 & wait') {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-live-')))
   const project = join(root, 'project')
   const home = join(root, 'home')
@@ -29,7 +29,7 @@ async function session(t) {
   writeFileSync(join(project, '.vajra.json'), JSON.stringify({ version: 1, default: { create: true }, env: { mode: 'filtered' }, network: { mode: 'restricted', allow: ['first.example:443'] }, paths: { 'src/': { write: true, delete: true } } }))
   const env = { ...process.env, HOME: home, XDG_STATE_HOME: join(root, 'state'), XDG_CONFIG_HOME: '', XDG_CACHE_HOME: '', XDG_DATA_HOME: '', XDG_RUNTIME_DIR: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', DISPLAY: '', WAYLAND_DISPLAY: '', XAUTHORITY: '' }
   delete env.VAJRA_HEADLESS
-  const child = spawn(process.execPath, [cli, 'run', '--agent', 'none', '--', 'sh', '-c', 'touch src/ready; sleep 60 & sleep 61 & wait'], { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] })
+  const child = spawn(process.execPath, [cli, 'run', '--agent', 'none', '--', 'sh', '-c', script], { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] })
   let stderr = ''
   child.stderr.on('data', chunk => { stderr += chunk })
   t.after(async () => {
@@ -123,4 +123,16 @@ test('Apply restarts only when a restart is needed', { skip }, async t => {
   assert.equal(none.body.restarted, false)
   assert.equal(s.child.exitCode, null)
   assert.ok(existsSync(s.file))
+})
+
+test('after a live Allow the notice the shell reads names the new host, so an agent started later is told the truth', { skip }, async t => {
+  // Inside the shell: wait until the notice file lists the host, then leave a marker. The file is the one the agent launchers read.
+  const s = await session(t, 'touch src/ready; i=0; while ! grep -q second.example "$VAJRA_NOTICE_FILE" && [ $i -lt 600 ]; do i=$((i+1)); sleep 0.1; done; if grep -q second.example "$VAJRA_NOTICE_FILE"; then touch src/seen; fi; sleep 30')
+  for (let i = 0; i < 200 && !existsSync(join(s.project, 'src', 'ready')); i++) await delay(50)
+  assert.ok(existsSync(join(s.project, 'src', 'ready')), s.stderr())
+  assert.doesNotMatch(readFileSync(join(s.project, '.vajra.json'), 'utf-8'), /second\.example/)
+  const allowed = (await s.call('/api/network/allow', { host: 'second.example:443' })).body
+  assert.equal(allowed.live, true, JSON.stringify(allowed))
+  for (let i = 0; i < 200 && !existsSync(join(s.project, 'src', 'seen')); i++) await delay(50)
+  assert.ok(existsSync(join(s.project, 'src', 'seen')), 'the notice inside the shell now lists second.example:443')
 })
