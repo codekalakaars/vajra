@@ -163,7 +163,7 @@ function exitStatusSection(lines: string[]): void {
   para(lines, 'For vajra run and the direct agent commands, the exit code is the confined command\'s own, except as listed here. Other subcommands report their own outcome through 0, 1 and 125.')
   const entries: ReadonlyArray<readonly [string, string]> = [
     ['0', 'Success. Help and version output also exit 0.'],
-    ['1', 'A general failure: vajra doctor found a problem, vajra init did not write a policy, a wrappers check or install was refused, vajra activity could not complete, vajra why answered refused or hidden, or an unexpected error stopped the command.'],
+    ['1', 'A general failure: vajra doctor found a problem, vajra init had no terminal and no --yes or the proposal was refused, a wrappers check or install was refused, vajra activity could not complete, vajra why answered refused or hidden, or an unexpected error stopped the command.'],
     ['124', 'A session limit was reached: --max-processes or --max-disk stopped the session (SIGTERM, then SIGKILL after 3 seconds).'],
     ['125', 'A usage error or a setup refusal: an unknown option or command, a missing command or argument, an invalid option value, no such project, a refused project (the home directory itself, a parent of home, /, or a system directory), a policy or user configuration Vajra cannot enforce or parse, or any other reason Vajra would not start. Nothing is started.'],
     ['126', 'The command was found but could not be executed.'],
@@ -237,7 +237,7 @@ export function renderManpage(program: Command): string {
 
   lines.push('.SH DESCRIPTION')
   para(lines, 'Vajra confines a shell so an AI coding agent running inside it cannot act outside a policy. With no command, vajra opens an interactive shell confined to the current project. vajra run runs one command confined, with only its own agent state, and inherits its stdin, stdout and stderr unchanged, so stdout carries exactly the command\'s output and Vajra\'s own messages go to stderr only. vajra <agent> is shorthand for vajra run --agent <agent> -- <binary>, and everything after the agent name is passed to the agent unchanged; Vajra\'s own flags go before the agent name, or before -- on vajra run.')
-  para(lines, 'Inside the project, rights come only from .vajra.json; with no policy file a built-in balanced (read-write) or review (read-only) preset is used in memory. Rules the kernel cannot express exactly are refused at startup, never loosened, and a guard that cannot be enforced refuses to run rather than degrading silently (unless VAJRA_ALLOW_DEGRADED=1 is set knowingly).')
+  para(lines, 'Inside the project, rights come only from .vajra.json; with no policy file a built-in balanced or review (read-only) preset is used in memory. Balanced is read-only except its source folders, output folders and manifests such as package.json, which are writable, plus create at the root. Rules the kernel cannot express exactly are refused at startup, never loosened, and a guard that cannot be enforced refuses to run rather than degrading silently (unless VAJRA_ALLOW_DEGRADED=1 is set knowingly).')
 
   commandsSection(lines, program)
   agentsSection(lines)

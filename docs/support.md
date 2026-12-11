@@ -72,7 +72,7 @@ The arm64 *suite* passing on a real arm64 runner is recorded in the table below;
 
 | Environment | Result | Who ran it |
 |-------------|--------|------------|
-| Ubuntu 24.04, kernel 6.8.0-136, Landlock ABI 4, bubblewrap 0.9.0, Node 24.16, x86-64 | The whole suite passes: 836 TypeScript, 43 sandbox, 32 native and 97 Rust tests | The development machine, by hand |
+| Ubuntu 24.04, kernel 6.8.0-136, Landlock ABI 4, bubblewrap 0.9.0, Node 24.16, x86-64 | 1411 TypeScript tests: 1376 pass, 1 fails (the `vajra init` Rust fixture: rustup cannot create its home directory through the symlinked `.rustup` in this temporary-HOME run), 34 skipped; 48 sandbox, 32 native (1 skipped) and 110 Rust tests pass. Counts from a full build-then-test run of this tree | The development machine, by hand |
 | The same machine with the Landlock ABI **simulated** at 0, 1 and 2 | Refusal, opt-in and doctor paths verified by `packages/vajra/test/enforcement.test.mjs` | The test suite; the simulation can only lower the ABI |
 | GitHub runner `ubuntu-24.04`, kernel 7.0.0-1020-azure, Landlock ABI 8, Node 24, x86-64 (the required job) | `vajra doctor` ready. 837 tests: 836 pass, 0 fail, 1 skipped (bun is not installed) | CI, commit 7dac518 |
 | GitHub runner `ubuntu-24.04`, kernel 7.0.0-1020-azure, Landlock ABI 8, Node 22, x86-64 | `vajra doctor` ready. 837 tests: 836 pass, 0 fail, 1 skipped (bun) | CI, commit 7dac518 |

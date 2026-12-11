@@ -132,6 +132,24 @@ test('groff renders the page with no warnings, when groff or man is installed', 
   assert.ok(result.stdout.includes('vajra'), 'rendered page should mention vajra')
 })
 
+test('the balanced default is not called plain read-write, and the top-level help names its writable manifests and root create', t => {
+  const page = plain(renderManpage(buildProgram()))
+  assert.ok(!page.includes('balanced (read-write)'), 'man page calls the balanced preset read-write')
+  assert.match(page, /balanced[^\n]*read-only[^\n]*source folders/)
+  assert.match(page, /manifest/)
+  const help = vajra(t, ['--help'])
+  assert.equal(help.status, 0, help.stderr)
+  assert.match(help.stdout, /package\.json|manifests/)
+  assert.match(help.stdout, /create new names|can create/)
+  assert.ok(!/the rest is read-only/.test(help.stdout), 'top-level help says everything but the source folders is read-only')
+})
+
+test('the exit-status section states the vajra init exit 1 rule exactly', () => {
+  const page = plain(renderManpage(buildProgram()))
+  assert.match(page, /vajra init had no terminal and no --yes or the proposal was refused/)
+  assert.ok(!page.includes('vajra init did not write a policy'), 'exit 1 entry still uses the vague init wording')
+})
+
 test('drift: the checked-in man/vajra.1 equals a fresh render', () => {
   const checkedIn = join(pkg, 'man', 'vajra.1')
   if (!existsSync(checkedIn)) return
