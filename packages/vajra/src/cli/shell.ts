@@ -592,14 +592,14 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
           if (headless || process.stderr.isTTY !== true || event.type === 'stop') process.stderr.write(displayLine(`vajra: ${text}`))
         },
         onLevel: (level, why) => recordOverload(level, why),
-        onStop: reason => {
+        // The reason was already said by onEvent (printed, and recorded as a note): this only ends the session, as a limit does.
+        onStop: () => {
           breached = true
           const pid = current?.pid ?? 0
           if (pid > 0) {
             try { process.kill(pid, 'SIGTERM') } catch { /* already gone */ }
             setTimeout(() => { try { process.kill(pid, 'SIGKILL') } catch { /* gone */ } }, 3000).unref()
           }
-          void reason
         },
       })
       const ended = await current.finished
