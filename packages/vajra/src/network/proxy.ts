@@ -21,6 +21,22 @@ export type { LoopbackEndpoint }
 /** The only destination port this version permits. */
 export const ALLOWED_PORTS: readonly number[] = [443]
 
+/**
+ * Whether one live-Allow entry is exactly what the policy parser (`guard/network-policy.ts`)
+ * accepts: a lowercase ASCII DNS name (a punycode or single-label name included), never an IP
+ * literal in any spelling, on a permitted port written without a leading zero. An entry that
+ * fails here could never match a CONNECT the parser produces, because parseTarget normalises
+ * case and one trailing dot and refuses IP literals outright, so storing it would only list a
+ * permission nothing can use. Shared by the proxy and the session that reports the list.
+ */
+export function isValidLiveAllowEntry(entry: unknown): entry is string {
+  if (typeof entry !== 'string') return false
+  const match = /^([a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*):(0|[1-9][0-9]{0,4})$/.exec(entry)
+  if (match === null) return false
+  if (looksLikeIpLiteral(match[1] as string) || !isValidDnsName(match[1] as string)) return false
+  return ALLOWED_PORTS.includes(Number(match[2]))
+}
+
 export interface ResolvedAddress {
   address: string
   family: number
@@ -725,8 +741,7 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
     stats,
     addAllow(entries: readonly string[]): void {
       for (const entry of entries) {
-        const match = typeof entry === 'string' ? /^((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?):([0-9]{1,5})$/.exec(entry) : null
-        if (match !== null && ALLOWED_PORTS.includes(Number(match[2]))) allow.add(entry)
+        if (isValidLiveAllowEntry(entry)) allow.add(entry)
       }
     },
     async close(): Promise<void> {

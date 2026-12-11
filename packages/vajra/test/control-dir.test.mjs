@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:net'
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -11,7 +11,7 @@ import { pathToFileURL } from 'node:url'
  * SIGKILLed session cannot unlink its own). A socket whose pid is alive is never touched, and nothing but a socket is.
  */
 
-const { prepareControlDir, controlDir } = await import(pathToFileURL(join(import.meta.dirname, '..', 'dist', 'session', 'control.js')).href)
+const { prepareControlDir, controlDir, panelRecordPath, writePanelRecord, readPanelRecord } = await import(pathToFileURL(join(import.meta.dirname, '..', 'dist', 'session', 'control.js')).href)
 
 // A real socket file. The listener stays open for the test: closing it would make Node remove the file, and a killed
 // process cannot do that, which is exactly the case the sweep is for.
@@ -45,6 +45,23 @@ test('the control directory is made private, and a dead session\'s socket is rem
   assert.equal(existsSync(join(dir, 'notes.txt')), true, 'only sockets are removed')
   assert.equal(existsSync(join(dir, '888888888.sock.tmp')), true)
   assert.equal(existsSync(join(dir, '777777777.sock')), true, 'a folder named like a socket is left alone')
+})
+
+// The panel record is staged, then renamed into place, like ui.json and the disk-growth
+// records. The staging name must be unguessable and opened exclusively: a link planted at a
+// predictable staging name must not be written through (that would clobber its target and
+// leave the record itself a link). The old staging name is planted here on purpose.
+test('a link planted at the panel record staging name is not written through', (t) => {
+  const { root, env } = state(t)
+  const dir = prepareControlDir(env)
+  const victim = join(root, 'victim')
+  writeFileSync(victim, 'keep me\n')
+  const record = { pid: 424242, port: 43111, token: 'token-for-the-test-0123456789', procStartTime: '12345' }
+  symlinkSync(victim, `${panelRecordPath(record.pid, env)}.${process.pid}.tmp`)
+  assert.equal(writePanelRecord(record, env), true, 'the record is still written')
+  assert.equal(readFileSync(victim, 'utf-8'), 'keep me\n', 'the link target is untouched')
+  assert.deepEqual(readPanelRecord(record.pid, env), record, 'the record reads back as a plain file')
+  assert.equal(statSync(dir).mode & 0o777, 0o700)
 })
 
 test('a link in the control directory is never followed or removed through', async t => {

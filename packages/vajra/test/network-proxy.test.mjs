@@ -17,6 +17,7 @@ import { pathToFileURL } from 'node:url'
 const dist = join(import.meta.dirname, '..', 'dist')
 const { startEgressProxy, ALLOWED_PORTS } = await import(pathToFileURL(join(dist, 'network', 'proxy.js')).href)
 const { blockedAddress } = await import(pathToFileURL(join(dist, 'network', 'address.js')).href)
+const { startNetworkSession } = await import(pathToFileURL(join(dist, 'network', 'session.js')).href)
 
 /** A public address no range check should block. The connector decides where it really goes. */
 const PUBLIC = '93.184.216.34'
@@ -693,4 +694,55 @@ test('addAllow lets the next CONNECT through, adds nothing else, and ignores a m
 
   assert.match(await refuse('other.example'), /^HTTP\/1\.1 403/, 'only the named host was added')
   assert.match(await refuse('anything.example'), /^HTTP\/1\.1 403/, 'a wildcard entry is not accepted')
+})
+
+// The live entry grammar is the policy parser's, not a looser socket-side one: a punycode
+// (internationalised) name and a single-label name are valid DNS names the panel can offer,
+// while an IP literal, an uppercase or trailing-dot spelling, an over-long label and a
+// non-443 or leading-zero port are entries the parser would refuse, so they are ignored
+// rather than stored as dead entries that can never match a CONNECT.
+test('addAllow accepts exactly the entries the policy parser accepts', async t => {
+  const upstream = await echoServer(t)
+  const { proxy: instance, socketPath } = await proxy(t, { connector: () => net.connect({ host: '127.0.0.1', port: upstream.port }) })
+  const statusOf = async host => {
+    const client = await openClient(socketPath)
+    const read = reader(client)
+    client.write(`CONNECT ${host} HTTP/1.1\r\n\r\n`)
+    const head = await read.readHeader()
+    client.destroy()
+    return head
+  }
+  instance.addAllow([
+    'xn--bcher-kva.example:443',
+    'intranet:443',
+    '127.0.0.1:443',
+    'UPPER.example:443',
+    'trailing.example.:443',
+    `${'a'.repeat(64)}.example:443`,
+    'oddport.example:8443',
+    'zero.example:0443',
+  ])
+  assert.match(await statusOf('xn--bcher-kva.example:443'), /^HTTP\/1\.1 200/, 'a punycode name is allowed live')
+  assert.match(await statusOf('intranet:443'), /^HTTP\/1\.1 200/, 'a single-label name is allowed live')
+  assert.match(await statusOf('upper.example:443'), /^HTTP\/1\.1 403/, 'an uppercase entry is ignored, not normalised')
+  assert.match(await statusOf('127.0.0.1:443'), /^HTTP\/1\.1 403/, 'an IP-literal entry opens nothing')
+  assert.match(await statusOf('oddport.example:443'), /^HTTP\/1\.1 403/, 'an entry on another port opens nothing')
+})
+
+// The session's reported allowlist is what the developer sees as permitted, so it must not
+// list entries the proxy ignored (or omit ones it accepted): both sides use one predicate.
+test('a network session reports only the live entries addAllow actually accepted', async t => {
+  const session = await startNetworkSession({ allow: [] })
+  t.after(() => session.close())
+  session.addAllow([
+    'good.example:443',
+    '127.0.0.1:443',
+    'BAD.example:443',
+    'intranet:443',
+    'a..b:443',
+    'good.example:0443',
+    'odd.example:8443',
+    `${'a'.repeat(64)}.example:443`,
+  ])
+  assert.deepEqual(session.allow, ['good.example:443', 'intranet:443'])
 })

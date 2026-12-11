@@ -495,6 +495,29 @@ test('user git commit opt-in applies only where the project file is silent, and 
   assert.match(result.stderr, /git commit mode/)
 })
 
+// The other direction, pinned on purpose: `git` is not one of the floored keys (network,
+// env, overload and limits are; see docs/user-config.md). Rights inside the project are the
+// project's to state, so a project file's `"git": "commit"` opt-in applies even where the
+// user configuration says `"read-only"` — read-only is the default everywhere, and the
+// user's remedy for a project they do not trust is the project file itself, not a floor
+// setting that would silently change what the project asked for. The threat model states
+// this limitation next to the floor row.
+test('git precedence: a project commit opt-in applies where the user config says read-only', { skip }, t => {
+  const fx = fixture(t)
+  mkdirSync(join(fx.project, '.git'), { recursive: true })
+  writeFileSync(join(fx.project, '.git', 'HEAD'), 'ref: refs/heads/main\n')
+  fx.writeConfig({ version: 1, agents: { claude: { git: 'read-only' } } })
+  fx.writeProject({ version: 1, git: 'commit' })
+  const result = fx.run(['run', '--headless', '--agent', 'claude', '--', 'sh', '-c', 'touch .git/session-marker && echo commit-wrote || echo commit-refused'])
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /commit-wrote/)
+  // And a project file silent on git under a user read-only stays read-only.
+  rmSync(join(fx.project, '.git', 'session-marker'), { force: true })
+  fx.writeProject({ version: 1 })
+  const silent = fx.run(['run', '--headless', '--agent', 'claude', '--', 'sh', '-c', 'touch .git/session-marker && echo commit-wrote || echo commit-refused'])
+  assert.match(silent.stdout, /commit-refused/)
+})
+
 test('config set/show/unset round trip: adds, sources, atomic private file, unrelated content kept', t => {
   const fx = fixture(t)
   const set = (args) => fx.run(['config', 'set', ...args])

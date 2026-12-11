@@ -4,6 +4,7 @@ import { removeIfKilled } from '../session/reaper.js'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+  isValidLiveAllowEntry,
   startEgressProxy,
   type Connector,
   type EgressProxy,
@@ -226,7 +227,9 @@ export async function startNetworkSession(options: NetworkSessionOptions): Promi
     addAllow(entries: readonly string[]): void {
       if (closed) return
       proxy.addAllow(entries)
-      for (const entry of entries) if (!effective.includes(entry)) effective.push(entry)
+      // Only entries the proxy accepted join the reported list, so the list never names a
+      // permission nothing can use (an IP literal, a wrong port, a malformed spelling).
+      for (const entry of entries) if (isValidLiveAllowEntry(entry) && !effective.includes(entry)) effective.push(entry)
     },
     denials,
     learning: options.learn === true,
