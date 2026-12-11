@@ -337,7 +337,8 @@ const CASE_BUILDERS = {
       write(project, 'Probe.hs', 'module Probe where\nimport Data.List.Split (splitOn)\nparts :: [String]\nparts = splitOn "," "a,b"\n')
     },
     writableDirs: ['dist-newstyle'],
-    command: 'cabal build',
+    // A first cabal run has no package index; `cabal update` downloads it, which is exactly what the preset must allow.
+    command: 'cabal update && cabal build',
     verify: project => existsSync(join(project, 'dist-newstyle')),
   }),
 }
