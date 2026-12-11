@@ -7,7 +7,7 @@ import { buildShellGuardPolicy, existingShellGrantPaths } from '../guard/shell-p
 import { loadProjectPolicy, POLICY_FILE, type ProjectPolicy } from '../guard/project-policy.js'
 import { effectiveUserSettings, floorEnv, floorNetwork, loadUserConfig, userConfigPath, validateGrantsForSession, type EffectiveUserSettings, type UserConfig } from '../guard/user-config.js'
 import { floorOverload, overloadSettingsJson, type OverloadSettings } from '../guard/overload-policy.js'
-import { floorLimits, limitsSettingsJson, type LimitSource, type LimitsSettings } from '../guard/limits-policy.js'
+import { floorLimits, limitsSettingsJson, processLimitRank, type LimitSource, type LimitsSettings } from '../guard/limits-policy.js'
 import { detectEcosystemPresets, detectProject, type InitProposal } from './init-proposal.js'
 import { timingMeasure } from '../timing.js'
 import { defaultNetwork, effectiveUserNetwork } from '../guard/default-network.js'
@@ -472,7 +472,7 @@ export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balan
         : 'project',
     maxProcesses: policy.limits.maxProcesses === undefined
       ? 'built-in defaults'
-      : user?.limits?.maxProcesses !== undefined && policy.limits.maxProcesses === user.limits.maxProcesses && (basePolicy.limits.maxProcesses === undefined || user.limits.maxProcesses <= basePolicy.limits.maxProcesses)
+      : user?.limits?.maxProcesses !== undefined && policy.limits.maxProcesses === user.limits.maxProcesses && (basePolicy.limits.maxProcesses === undefined || processLimitRank(user.limits.maxProcesses) <= processLimitRank(basePolicy.limits.maxProcesses))
         ? 'user config'
         : 'project',
   }

@@ -142,7 +142,9 @@ export function addSessionOptions<T extends Command>(command: T): T {
     .option('--learn-network', 'Record which hosts the program uses: every host on port 443 is allowed through the proxy and listed at the end, so you can build a restricted allowlist')
     .option('--learn', 'File learning run: run confined exactly as usual (nothing is loosened), record the file paths the command tried to use outside the current rights, and print proposed .vajra.json rights with their evidence at the end. Secret-looking paths are reported touched, never proposed. Nothing is written unless --learn-write or a yes answer at a terminal')
     .option('--learn-write', 'With --learn, write the proposed rights to .vajra.json at the end (the previous file is kept in policy history, so vajra undo can revert) instead of only printing them')
-    .addOption(new Option('--max-processes <n>', 'Stop the session when its process tree grows past n processes').argParser((value: string) => {
+    .addOption(new Option('--max-processes <n>', 'Stop the session when its process tree grows past n processes (0 turns the process limit, polling and kernel alike, off)').argParser((value: string) => {
+      // `0` is the explicit off switch, as for `--max-disk 0`: `parseCount` refuses it everywhere else.
+      if (/^0\s*$/.test(value.trim())) return 0
       try { return parseCount(value, '--max-processes') } catch (error) { throw new InvalidArgumentError(error instanceof Error ? error.message : String(error)) }
     }))
     .addOption(new Option('--max-disk <size>', 'Stop the session when it has written more than this much (for example 2G) under the project and its tool cache; 0 turns the default-on disk cap off').argParser((value: string) => {

@@ -214,7 +214,7 @@ function applySet(top: Record<string, unknown>, section: SectionName, key: strin
     }
     case 'limits.maxProcesses': {
       const count = Number(value)
-      if (!/^\d+$/.test(value.trim()) || !Number.isInteger(count) || count < 1) throw new PolicyFileError(`${path}: "limits.maxProcesses" must be a whole number of at least 1, not "${value}"`)
+      if (!/^\d+$/.test(value.trim()) || !Number.isInteger(count)) throw new PolicyFileError(`${path}: "limits.maxProcesses" must be a whole number of at least 1, or 0 to turn the process limit off, not "${value}"`)
       nested(target, 'limits').maxProcesses = count
       return
     }

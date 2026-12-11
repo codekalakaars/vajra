@@ -103,12 +103,23 @@ test('the limits floor: tighter wins, off (0) is the loosest, and the overload m
   assert.equal(retightened.ignored, false)
   assert.equal(retightened.effective.maxDiskBytes, 4 * GiB)
 
+  // The process limit floors the same way: a project's 0 (off, the loosest) against the user's
+  // finite limit is dropped to the user's; the user's own 0 stands unless the project tightens it.
+  const processOff = floorLimits(parseLimitsPolicy({ maxProcesses: 0 }, path, '"limits"'), user)
+  assert.equal(processOff.ignored, true)
+  assert.equal(processOff.effective.maxProcesses, 500)
+  const userProcessOff = floorLimits(parseLimitsPolicy({}, path, '"limits"'), parseLimitsPolicy({ maxProcesses: 0 }, path, '"limits"'))
+  assert.equal(userProcessOff.effective.maxProcesses, 0)
+  const processRetightened = floorLimits(parseLimitsPolicy({ maxProcesses: 100 }, path, '"limits"'), parseLimitsPolicy({ maxProcesses: 0 }, path, '"limits"'))
+  assert.equal(processRetightened.ignored, false)
+  assert.equal(processRetightened.effective.maxProcesses, 100)
+
   // Bad shapes are refused naming the key.
   for (const [value, pattern] of [
     [{ maxDisk: 2 }, /limits.*maxDisk/],
     [{ maxDisk: 'lots' }, /limits.*maxDisk/],
     [{ maxDisk: '-1G' }, /limits.*maxDisk/],
-    [{ maxProcesses: 0 }, /limits.*maxProcesses/],
+    [{ maxProcesses: -3 }, /limits.*maxProcesses/],
     [{ maxProcesses: 1.5 }, /limits.*maxProcesses/],
     [{ maxProcesses: '500' }, /limits.*maxProcesses/],
     [{ bogus: 1 }, /limits.*bogus/],
@@ -116,6 +127,7 @@ test('the limits floor: tighter wins, off (0) is the loosest, and the overload m
     assert.throws(() => parseLimitsPolicy(value, path, '"limits"'), pattern, JSON.stringify(value))
   }
   assert.equal(parseLimitsPolicy({ maxDisk: '0' }, path, '"limits"').maxDiskBytes, 0)
+  assert.equal(parseLimitsPolicy({ maxProcesses: 0 }, path, '"limits"').maxProcesses, 0, '0 is the explicit off, not a bad value')
   assert.equal(parseLimitsPolicy({ maxDisk: '10M' }, path, '"limits"').maxDiskBytes, 10 * 1024 ** 2)
   assert.deepEqual(parseLimitsPolicy(undefined, path, '"limits"'), {})
 })
@@ -155,6 +167,18 @@ test('resolution: flag over floored files over the built-in default, and 0 disab
   assert.equal(configOff.maxDiskBytes, null)
   assert.equal(configOff.maxDiskDisabled, true)
   assert.equal(configOff.maxDiskSource, 'user config')
+
+  // The process limit disables the same way, from a flag and from a file, and names its source.
+  assert.equal(plain.maxProcessesDisabled, false)
+  const processFlagOff = resolveEffectiveLimits({ flag: { maxProcesses: 0 }, configured: { maxProcesses: 50 }, freeBytes: 64 * GiB })
+  assert.equal(processFlagOff.maxProcesses, null)
+  assert.equal(processFlagOff.maxProcessesDisabled, true)
+  assert.equal(processFlagOff.maxProcessesSource, 'flag')
+  assert.deepEqual(processFlagOff.limits, { maxDiskBytes: 32 * GiB })
+  const processConfigOff = resolveEffectiveLimits({ configured: { maxProcesses: 0 }, configuredSource: 'project', freeBytes: 64 * GiB })
+  assert.equal(processConfigOff.maxProcesses, null)
+  assert.equal(processConfigOff.maxProcessesDisabled, true)
+  assert.equal(processConfigOff.maxProcessesSource, 'project')
 })
 
 test('vajra config set/show/unset round-trips the limits keys, and bad values refuse at 125', t => {
@@ -171,16 +195,18 @@ test('vajra config set/show/unset round-trips the limits keys, and bad values re
   assert.match(shown.stdout, /limits\.maxDisk: 2G \(source: agents\.claude\)/)
   assert.match(shown.stdout, /limits\.maxProcesses: 500 \(source: agents\.claude\)/)
 
-  // 0 is a settable, meaningful value (the cap off), not a refusal.
+  // 0 is a settable, meaningful value (the cap off), not a refusal — for both caps.
   assert.equal(fx.run(['config', 'set', 'default', 'limits.maxDisk', '0']).status, 0)
   assert.match(fx.run(['config', 'show']).stdout, /limits\.maxDisk: disabled \(source: default\)/)
+  assert.equal(fx.run(['config', 'set', 'claude', 'limits.maxProcesses', '0']).status, 0, '0 turns the process limit off')
+  assert.equal(JSON.parse(readFileSync(fx.configFile, 'utf-8')).agents.claude.limits.maxProcesses, 0)
 
   assert.equal(fx.run(['config', 'unset', 'claude', 'limits.maxProcesses']).status, 0)
   assert.equal(JSON.parse(readFileSync(fx.configFile, 'utf-8')).agents.claude.limits.maxProcesses, undefined)
   assert.equal(fx.run(['config', 'validate']).status, 0)
 
   const before = readFileSync(fx.configFile, 'utf-8')
-  for (const [key, value] of [['limits.maxDisk', 'lots'], ['limits.maxProcesses', '0'], ['limits.maxProcesses', '1.5'], ['limits.maxProcesses', 'many']]) {
+  for (const [key, value] of [['limits.maxDisk', 'lots'], ['limits.maxProcesses', '0.5'], ['limits.maxProcesses', '1.5'], ['limits.maxProcesses', 'many']]) {
     const bad = fx.run(['config', 'set', 'claude', key, value])
     assert.equal(bad.status, 125, `${key} ${value}: ${bad.stderr}`)
     assert.match(bad.stderr, /config\.json/)
@@ -254,7 +280,7 @@ test('the doctor row names the effective disk cap and its source, and the proces
 
 test('a bad limits value in either file refuses to start with 125 naming the file and key', { skip }, t => {
   const fx = fixture(t)
-  fx.writeConfig({ version: 1, default: { limits: { maxProcesses: 0 } } })
+  fx.writeConfig({ version: 1, default: { limits: { maxProcesses: -3 } } })
   let result = fx.run(['run', '--headless', '--agent', 'none', '--', 'true'])
   assert.equal(result.status, 125, result.stderr)
   assert.match(result.stderr, /config\.json/)
@@ -305,6 +331,15 @@ test('the user floor beats a loosening .vajra.json limits in a real session', { 
   assert.equal(result.status, 124, result.stderr)
   assert.match(result.stderr, /ignored \.vajra\.json limits: it is looser than your default configuration/)
   assert.match(result.stderr, /over the limit of 10 MiB/, 'the user cap, not the project 1G, stopped it')
+})
+
+test('--max-processes 0 is accepted and turns the process limit off', { skip }, t => {
+  const fx = fixture(t)
+  fx.writeProject({ version: 1, limits: { maxProcesses: 30 } })
+  const result = fx.run(['run', '--headless', '--agent', 'none', '--max-processes', '0', '--', 'sh', '-c', 'for i in $(seq 1 60); do sleep 0.2 & done; wait; echo forked-ok'])
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /forked-ok/)
+  assert.doesNotMatch(result.stderr, /limit reached/)
 })
 
 test('a configured process limit stops a fork at once with 124', { skip }, t => {

@@ -678,8 +678,8 @@ export function checkOverload(options: OverloadCheckOptions = {}): DoctorRow {
       data: {
         enabled: null, ...base, maxMemory: null, maxMemoryBytes: null, maxCpuCores: null, source: 'user config',
         maxDisk: null, maxDiskBytes: null, maxDiskSource: null, maxDiskOrigin: null, maxDiskDisabled: null,
-        maxProcesses: null, maxProcessesSource: null,
-        limits: { maxDiskBytes: null, maxDisk: null, maxDiskSource: null, maxDiskOrigin: null, maxDiskDisabled: null, maxProcesses: null, maxProcessesSource: null, diskFreeBytes: null },
+        maxProcesses: null, maxProcessesSource: null, maxProcessesDisabled: null,
+        limits: { maxDiskBytes: null, maxDisk: null, maxDiskSource: null, maxDiskOrigin: null, maxDiskDisabled: null, maxProcesses: null, maxProcessesSource: null, maxProcessesDisabled: null, diskFreeBytes: null },
       },
     })
   }
@@ -704,6 +704,7 @@ export function checkOverload(options: OverloadCheckOptions = {}): DoctorRow {
     maxDiskDisabled: resolvedLimits.maxDiskDisabled,
     maxProcesses: resolvedLimits.maxProcesses,
     maxProcessesSource: resolvedLimits.maxProcessesSource,
+    maxProcessesDisabled: resolvedLimits.maxProcessesDisabled,
     /** The free space measured in this check, which the built-in default cap is half of. */
     diskFreeBytes: freeBytes,
   }
@@ -714,7 +715,9 @@ export function checkOverload(options: OverloadCheckOptions = {}): DoctorRow {
     : resolvedLimits.maxDiskSource === 'built-in defaults'
       ? `disk growth limit ${formatSize(resolvedLimits.maxDiskBytes as number)} (source: built-in defaults; half of ${formatSize(freeBytes)} free, floored at 1 GiB)`
       : `disk growth limit ${formatSize(resolvedLimits.maxDiskBytes as number)} (source: ${resolvedLimits.maxDiskSource})`
-  const processesPhrase = `session processes ${resolvedLimits.maxProcesses ?? 'no limit'} (source: ${resolvedLimits.maxProcessesSource})`
+  const processesPhrase = resolvedLimits.maxProcessesDisabled
+    ? `session processes no limit (source: ${resolvedLimits.maxProcessesSource}; 0 disables)`
+    : `session processes ${resolvedLimits.maxProcesses ?? 'no limit'} (source: ${resolvedLimits.maxProcessesSource})`
   const fromConfig = sources !== undefined && Object.values(sources).some(value => value !== undefined)
   const sourceName = fromConfig ? 'user config' : 'built-in defaults'
   const fieldSource = (value: string | undefined): string => value !== undefined ? 'user config' : 'built-in defaults'
