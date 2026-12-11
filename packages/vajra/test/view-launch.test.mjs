@@ -291,7 +291,10 @@ test('vajra: an agent started in the shell with options is restarted with those 
 
   await until(/Type exit to leave/)
   vajra.stdin.write('claude --model x --permission-mode plan\n')
-  await delay(1500)
+  // The fake agent records its arguments before staying alive, so that file appearing is the
+  // condition that it has started; a fixed wait only worked while the machine was fast enough.
+  for (let waited = 0; waited < 10000 && !existsSync(join(root, 'src', 'last-args.bin')); waited += 100) await delay(100)
+  assert.ok(existsSync(join(root, 'src', 'last-args.bin')), 'the agent was started')
 
   assert.equal((await api('/api/rights', { path: 'a.txt', isDir: false, read: true, write: true, delete: false })).status, 200)
   assert.equal((await api('/api/apply', {})).status, 202)

@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
 import { runInView } from './support/run-in-view.mjs'
+import { prepareRustToolchain } from './support/rust-toolchain.mjs'
 
 const rootDir = join(import.meta.dirname, '..')
 const dist = join(rootDir, 'dist')
@@ -116,7 +117,8 @@ test('init policies support Node, Rust and Python edit/build steps through the f
     { name: 'python', files: [['main.py', 'open("__pycache__/written", "w").write("ok")\n'], ['pyproject.toml', '[project]\nname="tiny"\nversion="0.1.0"\n'], ['config/.env', 'secret']], dirs: ['__pycache__', 'config'], args: ['--create-output-dirs'], command: 'python3 main.py', output: '__pycache__/written', check: 'test ! -e config/.env && test ! -w .vajra.json && test ! -w .git/config' },
   ]
   for (const item of fixtures) {
-    if (item.name === 'rust' && spawnSync('cargo', ['--version']).status !== 0) { t.diagnostic('cargo missing; Rust workflow unavailable'); continue }
+    // Not `cargo --version` host-side: under a hermetic HOME that probe itself fails (the
+    // rustup proxy has no toolchain under the fake home) and would silently skip Rust.
     const root = project(t)
     for (const dir of item.dirs) mkdirSync(join(root, dir), { recursive: true })
     for (const [path, content] of item.files) {
@@ -127,7 +129,12 @@ test('init policies support Node, Rust and Python edit/build steps through the f
     writeFileSync(join(root, '.git', 'config'), '')
     const home = join(root, 'test-home')
     mkdirSync(home)
-    if (process.env.HOME && existsSync(join(process.env.HOME, '.rustup'))) symlinkSync(join(process.env.HOME, '.rustup'), join(home, '.rustup'))
+    // Borrow the real toolchain into the throwaway home (proxy in ~/.cargo/bin, real
+    // ~/.rustup symlinked read-only), as caches.test.mjs does; never keyed off the
+    // ambient HOME, which may be a fresh empty directory. CARGO_HOME inside the view
+    // stays the product's per-project cache, never the developer's ~/.cargo.
+    const rust = item.name === 'rust' ? prepareRustToolchain(home) : null
+    if (item.name === 'rust' && !rust) { t.diagnostic('no rust toolchain found; Rust workflow unavailable'); continue }
     const init = invoke(root, ['--yes', ...item.args])
     assert.equal(init.status, 0, init.stderr)
     if (item.name === 'python') {
@@ -137,7 +144,18 @@ test('init policies support Node, Rust and Python edit/build steps through the f
     }
     assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf8')).paths['config/.env'], { read: false })
     if (item.name === 'rust') assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf8')).paths['target/'], { write: true, delete: true })
-    const result = runInView(root, `${item.command} && ${item.check}`, probeBubblewrap().path, { home, networkMode: 'open' })
+    // For Rust, name the borrowed toolchain explicitly inside the view and put its proxy
+    // first on PATH for the launch (restored after), exactly as caches.test.mjs does.
+    const previousPath = process.env.PATH
+    if (rust?.cargoBin) process.env.PATH = `${rust.cargoBin}:${previousPath ?? ''}`
+    let result
+    try {
+      const command = rust?.rustupHomeInHome ? `export RUSTUP_HOME="$HOME/.rustup"; ${item.command}` : item.command
+      result = runInView(root, `${command} && ${item.check}`, probeBubblewrap().path, { home, networkMode: 'open' })
+    } finally {
+      if (previousPath === undefined) delete process.env.PATH
+      else process.env.PATH = previousPath
+    }
     assert.equal(result.status, 0, result.stderr)
     assert.ok(existsSync(join(root, item.output)))
   }

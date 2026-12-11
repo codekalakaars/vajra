@@ -328,7 +328,12 @@ test('a state directory override outside HOME is refused, with nothing created',
   assert.match(result.stderr, /outside HOME/)
   assert.match(result.stderr, /xdg-data/)
   assert.equal(existsSync(join(outside, 'opencode')), false)
-  assert.equal(existsSync(join(fx.home, '.local')), false, 'the other opencode targets are not made either')
+  // Vajra's own control directory (~/.local/state/vajra/control, for the dashboard socket) is
+  // made before the launch is even resolved, so a refused run may leave it behind; what the
+  // refusal must not leave is any of the agent's state. `.local` itself may therefore exist,
+  // but only on the way to vajra's own state, never to opencode's.
+  assert.equal(existsSync(join(fx.home, '.local', 'share', 'opencode')), false, 'the other opencode targets are not made either')
+  assert.equal(existsSync(join(fx.home, '.local', 'state', 'opencode')), false, 'the other opencode targets are not made either')
   assert.equal(existsSync(join(fx.home, '.cache')), false)
 })
 

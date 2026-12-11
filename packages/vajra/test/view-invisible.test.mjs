@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { runInView } from './support/run-in-view.mjs'
+import { prepareRustToolchain } from './support/rust-toolchain.mjs'
 
 const dist = join(import.meta.dirname, '..', 'dist')
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
@@ -172,8 +173,14 @@ test('common developer commands keep working in the allowlisted view', { skip },
   const { project } = makeProject(t)
   const home = join(project, '..', 'home')
   mkdirSync(home)
-  const rustupHome = join(process.env.HOME ?? '', '.rustup')
-  if (existsSync(rustupHome)) symlinkSync(realpathSync(rustupHome), join(home, '.rustup'))
+  // Borrow the real toolchain into the throwaway home (proxy in ~/.cargo/bin, real
+  // ~/.rustup symlinked read-only), as caches.test.mjs does. Keying this off the ambient
+  // HOME fails a hermetic run: with HOME a fresh empty directory there is no ~/.rustup
+  // to link, and the proxy then dies trying to create one in the read-only view home.
+  // The real ~/.cargo is only read; inside the view CARGO_HOME stays the product's
+  // per-project cache under this throwaway home.
+  const rust = prepareRustToolchain(home)
+  if (!rust) t.diagnostic('no rust toolchain found; cargo --version is not checked in the view')
   const init = spawnSync('git', ['init', '-q'], { cwd: project })
   assert.equal(init.status, 0)
   writeFileSync(join(project, 'tracked.txt'), 'in project\n')
@@ -184,7 +191,8 @@ test('common developer commands keep working in the allowlisted view', { skip },
     ['python3', '-c', 'print("ok")'],
     ['git', 'status', '--short'], ['git', 'log', '-1', '--oneline'],
     ['npm', '--version'], ['pnpm', '--version'],
-    ...(spawnSync('sh', ['-c', 'command -v cargo']).status === 0 ? [['cargo', '--version']] : []),
+    // Named explicitly: RUSTUP_HOME is the borrowed toolchain home in this throwaway HOME.
+    ...(rust ? [['sh', '-c', 'export RUSTUP_HOME="$HOME/.rustup"; cargo --version']] : []),
     ['go', 'version'], ['curl', '--version'], ['getent', 'hosts', 'localhost'],
     ['ls', '-la'], ['sort'], ['awk', 'BEGIN { print "awk ok" }'], ['sed', '-n', '1p', 'tracked.txt'],
     ['make', '--version'], ['bash', '-lc', 'true'], ['ls', '/etc/ssl/certs'],
@@ -192,9 +200,18 @@ test('common developer commands keep working in the allowlisted view', { skip },
     ['sh', '-c', 'readlink -f /etc/alternatives/awk >/dev/null'],
     ['sh', '-c', 'for p in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem; do [ -r "$p" ] && exit 0; done; exit 1'],
   ]
-  for (const command of commands) {
-    const actual = command[0] === 'sort' ? runInView(project, `printf 'b\\na\\n' | sort`, 'bwrap', { home }) : commandCheck(project, command, { home })
-    assert.equal(actual.status, 0, `${command.join(' ')}\n${actual.stderr}`)
+  // The borrowed rustup proxy must be first on the PATH the launch hands the view, as in
+  // caches.test.mjs; restored afterwards so nothing else in this process inherits it.
+  const previousPath = process.env.PATH
+  if (rust?.cargoBin) process.env.PATH = `${rust.cargoBin}:${previousPath ?? ''}`
+  try {
+    for (const command of commands) {
+      const actual = command[0] === 'sort' ? runInView(project, `printf 'b\\na\\n' | sort`, 'bwrap', { home }) : commandCheck(project, command, { home })
+      assert.equal(actual.status, 0, `${command.join(' ')}\n${actual.stderr}`)
+    }
+  } finally {
+    if (previousPath === undefined) delete process.env.PATH
+    else process.env.PATH = previousPath
   }
 })
 
