@@ -52,7 +52,7 @@ export const KNOWN_COMMANDS = new Set([
 const VALUE_FLAGS = new Set([
   '--agent', '--project', '--name', '--preset', '--network', '--allow-loopback',
   '--publish', '--max-processes', '--max-disk', '--max-memory', '--max-cpu',
-  '--overload-grace', '--listen', '--root', '--port', '--password-env',
+  '--overload-grace', '--cgroup-dir', '--listen', '--root', '--port', '--password-env',
   '--idle-timeout', '--dir', '--format', '--output', '--keep', '--max-size',
   '--older-than', '--steps', '--git',
 ])

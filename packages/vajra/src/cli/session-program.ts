@@ -103,6 +103,8 @@ export interface CliSessionOptions {
   /** Commander sets this to false for `--no-overload-guard`. */
   overloadGuard?: boolean
   maxDisk?: number
+  /** `--cgroup-dir <path>`: delegated cgroup2 parent under which this session's kernel limits are enforced. */
+  cgroupDir?: string
   trace?: boolean
   traceExec?: boolean
   traceReads?: boolean
@@ -159,6 +161,7 @@ export function addSessionOptions<T extends Command>(command: T): T {
       return seconds
     }))
     .option('--no-overload-guard', 'Turn off overload protection (on by default: it warns when the machine is overloaded and stops what causes it if it lasts)')
+    .option('--cgroup-dir <path>', 'Enforce this session\'s --max-processes, --max-memory and --max-cpu limits with cgroup2 under this delegated parent directory (a writable slice whose subtree_control enables cpu, memory and pids; `vajra doctor` reports what this machine offers); refuses to start (125) if they cannot be applied. The polling guards still apply, and disk growth has no cgroup equivalent')
     .option('--trace', 'Record which commands the session runs and which files it writes, so settings can be tuned from what the agent really did')
     .option('--no-trace', 'Do not record commands: turn off the exec recording an interactive session does by default')
     .option('--trace-exec', 'Record only which commands the session runs (no file operations); the default for interactive sessions, and off for headless ones unless asked')
@@ -208,6 +211,7 @@ export function sessionOptions(options: CliSessionOptions) {
     ...(options.traceExec ? { traceExecOnly: true } : {}),
     ...(options.traceReads ? { traceReads: true } : {}),
     ...(options.allowUnscrubbedGitConfig ? { allowUnscrubbedGitConfig: true } : {}),
+    ...(options.cgroupDir !== undefined ? { cgroupDir: options.cgroupDir } : {}),
   }
 }
 
@@ -249,7 +253,7 @@ const USAGES: Readonly<Record<string, string>> = {
 
 /** Options anywhere in the tree that take the following token as their value, so a value
  * is never mistaken for the command word that follows it (`--project x status`). */
-const ANY_VALUE_OPTIONS = new Set(['--project', '--preset', '--network', '--allow-loopback', '--publish', '--max-processes', '--max-disk', '--max-memory', '--max-cpu', '--overload-grace', '--name', '--agent', '--dir', '--format', '--output', '--keep', '--older-than', '--max-size', '--steps', '--port', '--listen', '--root', '--idle-timeout', '--password-env', '--git'])
+const ANY_VALUE_OPTIONS = new Set(['--project', '--preset', '--network', '--allow-loopback', '--publish', '--max-processes', '--max-disk', '--max-memory', '--max-cpu', '--overload-grace', '--cgroup-dir', '--name', '--agent', '--dir', '--format', '--output', '--keep', '--older-than', '--max-size', '--steps', '--port', '--listen', '--root', '--idle-timeout', '--password-env', '--git'])
 
 /** The usage line that belongs to a Commander failure: the named command's own, else the root's. */
 export function usageFor(argv: string[]): string {
@@ -388,7 +392,7 @@ export function buildSessionProgram(): Command {
 }
 
 /** Root options that take the following token as their value (see `addSessionOptions`). */
-const VALUE_OPTIONS = new Set(['--project', '--preset', '--network', '--allow-loopback', '--publish', '--max-processes', '--max-disk', '--max-memory', '--max-cpu', '--overload-grace', '--name', '--agent'])
+const VALUE_OPTIONS = new Set(['--project', '--preset', '--network', '--allow-loopback', '--publish', '--max-processes', '--max-disk', '--max-memory', '--max-cpu', '--overload-grace', '--cgroup-dir', '--name', '--agent'])
 
 /** Words that start a session rather than name another subcommand. */
 const SESSION_WORDS = new Set(['run', ...AGENTS.map(agent => agent.name)])

@@ -15,6 +15,7 @@ import { findExecutable } from '../guard/launch.js'
 import { activityRoot, listSessions } from '../activity/log.js'
 import { resolveProject } from './project-root.js'
 import { startNetworkSession, type NetworkSession } from '../network/session.js'
+import { probeCgroup, type CgroupProbe } from '../session/cgroup.js'
 import {
   WRAPPER_AGENTS,
   defaultWrappersDir,
@@ -688,6 +689,52 @@ export function checkOverload(options: OverloadCheckOptions = {}): DoctorRow {
     name: 'Overload guard',
     status: 'ok',
     text: `on (${sourceName}): ${thresholds}`,
+    data,
+  })
+}
+
+// ------------------------------------------------------------------ cgroup
+
+export interface CgroupCheckOptions {
+  /** A probe result standing in for reading this machine; the default probes it. */
+  probe?: CgroupProbe
+}
+
+/**
+ * The cgroup2 row: whether this machine can enforce a session's own limits in the kernel with
+ * `--cgroup-dir` — a cgroup2 mount, a writable delegated parent (this process's own cgroup, then its
+ * ancestors, judged in `session/cgroup.ts`), and the cpu, memory and pids controllers enabled for a
+ * child cgroup there. Unavailable is `info`, never a problem: cgroup enforcement is opt-in, the
+ * polling overload guard and guardrails run either way, and nothing about a session changes. A launch
+ * that asked for cgroups still verifies each limit it applies and refuses when one cannot be applied;
+ * this row reports what the machine offers, not a promise for a particular parent.
+ */
+export function checkCgroup(options: CgroupCheckOptions = {}): DoctorRow {
+  const probe = options.probe ?? probeCgroup()
+  const data = {
+    available: probe.available,
+    mountPath: probe.mountPath,
+    parentDir: probe.parentDir,
+    ownCgroupDir: probe.ownCgroupDir,
+    controllers: probe.controllers,
+    subtreeControllers: probe.subtreeControllers,
+    missingControllers: probe.missingControllers,
+  }
+  if (probe.available) {
+    return row({
+      id: 'cgroup',
+      name: 'Cgroups',
+      status: 'ok',
+      text: `available: cgroup2 at ${probe.mountPath}; a child cgroup under ${probe.parentDir} can use cpu, memory, pids (pass it with --cgroup-dir)`,
+      data,
+    })
+  }
+  return row({
+    id: 'cgroup',
+    name: 'Cgroups',
+    status: 'info',
+    text: `unavailable: ${doctorOneLine(probe.reason ?? 'cgroup2 cannot be used here')}`,
+    fix: 'delegate a cgroup2 slice to this user (a systemd user session usually does) and name it with --cgroup-dir; without it the polling overload guard still applies',
     data,
   })
 }

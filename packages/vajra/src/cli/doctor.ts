@@ -10,6 +10,7 @@ import { diagnose, guideFixes, readState, runCommand, type MachineState, type Pr
 import {
   checkActivity,
   checkAgents,
+  checkCgroup,
   checkDashboardDir,
   checkOverload,
   checkShellAgents,
@@ -22,7 +23,7 @@ import {
   type DoctorRow,
 } from './doctor-checks.js'
 
-export { checkActivity, checkAgents, checkDashboardDir, checkOverload, checkShellAgents, checkWrappers, doctorOneLine, landlockFeatures, landlockFeatureSummary, probeCommandRecording, probeRestrictedNetwork } from './doctor-checks.js'
+export { checkActivity, checkAgents, checkCgroup, checkDashboardDir, checkOverload, checkShellAgents, checkWrappers, doctorOneLine, landlockFeatures, landlockFeatureSummary, probeCommandRecording, probeRestrictedNetwork } from './doctor-checks.js'
 export type { CommandRecordingProbeOptions, DashboardDirCheckOptions, DoctorRow, DoctorRowStatus, LandlockFeature, OverloadCheckOptions, RestrictedProbeOptions, ShellAgentsCheckOptions } from './doctor-checks.js'
 
 export const DOCTOR_EXIT_ENFORCED = 0
@@ -296,6 +297,7 @@ export function doctorCommand(): Command {
           restricted,
           recording,
           checkOverload({ env: process.env }),
+          checkCgroup(),
           ...checkAgents({ env: process.env }),
           checkShellAgents({ env: process.env }),
           ...checkWrappers({ env: process.env }),
