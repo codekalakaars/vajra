@@ -791,6 +791,9 @@ When set to 1 in the environment of the vajra command, the same as \-\-headless:
 .B VAJRA_ALLOW_DEGRADED
 When set to 1, run anyway on a kernel whose Landlock ABI is older than ABI 3 (Linux 6.2), with a DEGRADED SANDBOX warning naming what is not enforced. A kernel with no Landlock at all is refused even with this set. Never read from the policy file.
 .TP
+.B VAJRA_BWRAP
+An absolute path pinning the one bubblewrap program to use, validated exactly like every resolved candidate (never inside the project, owned by root or by you, not group/world\-writable, no ancestor directory writable by others) and read only from the environment of the outer vajra process, never from .vajra.json or any project file and never passed into the confined shell. When unset, bubblewrap is resolved from the system locations (/usr/bin, /bin, /usr/local/bin, /run/current\-system/sw/bin, /usr/sbin, /home/linuxbrew/.linuxbrew/bin) and then PATH, with those same refusals; a refused pin refuses the launch (125) instead of falling back.
+.TP
 .B VAJRA_PRESET
 Not read. A preset never comes from the environment: use \-\-preset on the command line, or the preset key in your user configuration. A project .vajra.json always wins over both.
 .TP

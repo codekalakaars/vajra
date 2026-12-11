@@ -296,6 +296,24 @@ are built and verified (see [docs/releasing.md](docs/releasing.md)) but no
 
 ### Fixed
 
+- **A repository can no longer supply the `bwrap` Vajra execs**: bubblewrap
+  is now resolved once, safely — a `VAJRA_BWRAP` pin from the outer
+  process's environment only (validated like every candidate, never read
+  from a project file and never passed into the shell), then the system
+  locations, then `PATH` — with a candidate refused when its real path is
+  inside the project, it is not owned by root or the current user, it is
+  group/world-writable, or an ancestor directory is writable by others
+  (a sticky `/tmp` exempt). Before, an absolute `PATH` entry inside a
+  repository (`node_modules/.bin`, a direnv `PATH_add`) put the
+  repository's own `bwrap` first for every launch, replacing the whole
+  sandbox with a script that does nothing; now the resolved absolute path
+  is `fstat`-verified at resolution and again at the exec point, pinned
+  into doctor's throwaway runs and the broker's children, and a
+  refused-only machine exits 125 naming the path, why, and the fix (the
+  same wording in `vajra doctor`'s Bubblewrap row, its `--fix` diagnosis,
+  `vajra bugreport` and `vajra why`). A user-owned install outside the
+  project (`~/.local/bin`, a nix profile, Homebrew on Linux under the
+  same ownership rules) still works. See [docs/support.md](docs/support.md#which-bubblewrap-vajra-runs).
 - **Renames inside read-write grants**: whole-path read-write grants (the
   per-project caches, the private `TMPDIR`, agent state) now carry
   Landlock `REFER`, so a tool can rename a file between subfolders of a
