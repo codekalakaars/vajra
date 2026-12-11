@@ -2,7 +2,7 @@ use crate::permissions::{effective, FilePermissions, PermissionsConfig};
 use crate::sandbox::MAX_DEPTH;
 use std::path::Path;
 
-use super::syscall::{access, add_path_rule};
+use super::syscall::{access, add_path_rule, DIR_ONLY_ACCESS};
 
 /// Which rights have at least one per-path override stricter than the default.
 ///
@@ -119,6 +119,27 @@ fn leads_to_skipped_folder_rule(rel: &str, perms: &PermissionsConfig) -> bool {
     })
 }
 
+/// The rights a rule added for this path would actually carry: the kernel
+/// refuses directory-only rights on a non-directory, so `add_path_rule`
+/// strips them there. Redundancy is judged in this applied space.
+fn applied_bits(bits: u64, is_dir: bool) -> u64 {
+    if is_dir {
+        bits
+    } else {
+        bits & !DIR_ONLY_ACCESS
+    }
+}
+
+/// Whether a path needs a rule of its own, given the rights the rules
+/// already added on its walked ancestors grant it. Landlock rights add up
+/// and a folder's rule covers everything under it, so a path whose rights
+/// are a subset of an ancestor rule's needs no rule: the ancestor's rule
+/// already grants exactly those rights on it, including to files created
+/// later. A path reaching past the ancestor's rights still gets its rule.
+fn needs_rule(applied: u64, inherited: u64) -> bool {
+    applied & !inherited != 0
+}
+
 pub(crate) fn apply_per_file_rules(
     ruleset_fd: i32,
     project_dir: &Path,
@@ -162,9 +183,17 @@ pub(crate) fn apply_per_file_rules(
         }
     }
 
-    let mut stack: Vec<(std::path::PathBuf, u32)> = vec![(project_dir.to_path_buf(), 0)];
+    // Each stack entry carries the rights the rules already added on the
+    // walked ancestors grant to everything under it (see `needs_rule`).
+    // The root rule above is the first of them.
+    let mut stack: Vec<(std::path::PathBuf, u32, u64)> =
+        vec![(project_dir.to_path_buf(), 0, applied_bits(root_bits, true))];
+    // Parents that already got their REMOVE_FILE rule from this walk, so a
+    // folder of deletable files adds it once, not once per file.
+    let mut delete_parents_granted: std::collections::HashSet<std::path::PathBuf> =
+        std::collections::HashSet::new();
 
-    while let Some((dir, depth)) = stack.pop() {
+    while let Some((dir, depth, inherited)) = stack.pop() {
         let Ok(read_dir) = std::fs::read_dir(&dir) else {
             continue;
         };
@@ -211,19 +240,36 @@ pub(crate) fn apply_per_file_rules(
 
             let perm = effective(perms, &rel);
             let bits = perms_to_bits(&perm, is_dir, supported, &narrowed);
+            let applied = applied_bits(bits, is_dir);
 
             // If this file has delete permission, ensure its directory also gets REMOVE_FILE
             if !is_dir && perm.delete {
                 if let Some(parent) = path.parent() {
-                    let parent_bits = perms_to_bits(&perms.default, true, supported, &narrowed) | access::REMOVE_FILE;
-                    let _ = add_path_rule(ruleset_fd, &parent.to_string_lossy(), parent_bits);
+                    if delete_parents_granted.insert(parent.to_path_buf()) {
+                        let parent_bits = perms_to_bits(&perms.default, true, supported, &narrowed) | access::REMOVE_FILE;
+                        let _ = add_path_rule(ruleset_fd, &parent.to_string_lossy(), parent_bits);
+                    }
                 }
             }
 
-            let _ = add_path_rule(ruleset_fd, &path.to_string_lossy(), bits);
+            // A symbolic link keeps its own rule unconditionally, as before:
+            // its canonical target is not under the walked ancestor in the
+            // filesystem the way a real child's is, so only its own rule
+            // certainly covers it. Everything below a linked folder then
+            // inherits from that folder's rule alone. A real path whose
+            // rights an ancestor rule already grants needs no rule.
+            let is_link = file_type.is_symlink();
+            if is_link || needs_rule(applied, inherited) {
+                let _ = add_path_rule(ruleset_fd, &path.to_string_lossy(), bits);
+            }
+            let child_inherited = if is_link && is_dir {
+                applied
+            } else {
+                inherited | applied
+            };
 
             if is_dir && (depth < MAX_DEPTH || leads_to_skipped_folder_rule(&rel, perms)) {
-                stack.push((path, depth + 1));
+                stack.push((path, depth + 1, child_inherited));
             }
         }
     }
@@ -311,6 +357,53 @@ mod tests {
         assert_eq!(bits & access::READ_FILE, 0);
         assert_eq!(bits & access::REMOVE_FILE, 0);
         assert_ne!(bits & access::WRITE_FILE, 0);
+    }
+
+    #[test]
+    fn a_path_rule_is_redundant_when_an_ancestor_rule_already_grants_its_rights() {
+        // Equal rights, and a strict subset, are already granted by the
+        // ancestor rule covering this path.
+        assert!(!needs_rule(access::READ_FILE | access::EXECUTE, access::READ_FILE | access::EXECUTE));
+        assert!(!needs_rule(access::READ_FILE, access::READ_FILE | access::WRITE_FILE | access::EXECUTE));
+        assert!(!needs_rule(0, access::READ_FILE));
+        // Any right reaching past the ancestor's grant still needs a rule:
+        // one new right is enough, and so is a wholly different set.
+        assert!(needs_rule(access::READ_FILE | access::WRITE_FILE, access::READ_FILE));
+        assert!(needs_rule(access::EXECUTE, access::READ_FILE));
+        assert!(needs_rule(access::READ_FILE, 0));
+    }
+
+    #[test]
+    fn applied_bits_strip_directory_only_rights_from_files_only() {
+        let dir_bits = access::READ_DIR | access::MAKE_DIR | access::READ_FILE;
+        assert_eq!(applied_bits(dir_bits, true), dir_bits);
+        // MAKE_DIR is directory-only: a file rule never carries it, so it
+        // must not make a file look like it reaches past a folder grant
+        // that carries MAKE_DIR for creating into the folder.
+        let file_bits = access::READ_FILE | access::WRITE_FILE | access::MAKE_REG;
+        assert_eq!(applied_bits(file_bits, false), access::READ_FILE | access::WRITE_FILE);
+        assert!(!needs_rule(applied_bits(file_bits, false), applied_bits(dir_bits | access::WRITE_FILE | access::MAKE_REG | access::TRUNCATE, true)));
+    }
+
+    #[test]
+    fn a_writable_folders_files_need_no_rule_of_their_own() {
+        // The common case the walk was spending a syscall per file on: a
+        // writable folder's rule already grants its files read, write,
+        // truncate and execute, so their own rules add nothing.
+        let narrowed = Narrowed::default();
+        let folder = perms_to_bits(&perms(true, true, true), true, u64::MAX, &narrowed);
+        let file = perms_to_bits(&perms(true, true, true), false, u64::MAX, &narrowed);
+        assert!(!needs_rule(applied_bits(file, false), applied_bits(folder, true)));
+        // A read-only file inside it is a subset too.
+        let readonly_file = perms_to_bits(&perms(true, false, false), false, u64::MAX, &narrowed);
+        assert!(!needs_rule(applied_bits(readonly_file, false), applied_bits(folder, true)));
+        // But a file a narrowing rule denies read cannot gain it from the
+        // folder: with narrowed read the folder withholds READ_FILE, the
+        // file keeps it, so the file's rule is the one that grants it.
+        let narrowed_read = Narrowed { read: true, delete: false };
+        let narrowed_folder = perms_to_bits(&perms(true, true, true), true, u64::MAX, &narrowed_read);
+        let narrowed_file = perms_to_bits(&perms(true, true, true), false, u64::MAX, &narrowed_read);
+        assert!(needs_rule(applied_bits(narrowed_file, false), applied_bits(narrowed_folder, true)));
     }
 
     #[test]

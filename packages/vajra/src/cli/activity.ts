@@ -5,9 +5,9 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { activityRoot, findSession, listSessions, pruneActivity, readEvents, type StoredSession } from '../activity/log.js'
 import { formatSize, parseAgeDays, parseKeepCount, parseRetentionSize, type RetentionPolicy } from '../activity/retention.js'
-import { diffSnapshots, loadBaseline, snapshotTree } from '../activity/changes.js'
+import { changesBetween, loadBaseline, snapshotForBaseline } from '../activity/changes.js'
 import { summarize, suggest, type Summary } from '../activity/summary.js'
-import { sessionExport, writeSessionExport, type ExportFormat } from '../activity/export.js'
+import type { ExportFormat } from '../activity/export.js'
 import { sessionDisplayName } from '../activity/name.js'
 import type { ActivityEvent } from '../activity/events.js'
 import { shortNetworkReason } from '../guard/network-policy.js'
@@ -66,7 +66,7 @@ function load(selector: string): Loaded {
     const baseline = loadBaseline(join(session.dir, 'baseline.json'))
     if (baseline !== null && (session.running || session.meta.endedAt === undefined)) {
       live = true
-      for (const change of diffSnapshots(baseline.files, snapshotTree(session.meta.project).files)) events.push({ kind: 'change', t: Date.now(), op: change.op, path: change.path })
+      for (const change of changesBetween(baseline, snapshotForBaseline(session.meta.project, baseline))) events.push({ kind: 'change', t: Date.now(), op: change.op, path: change.path })
     }
   }
   return { session, events, summary: summarize(events), live }
@@ -320,7 +320,7 @@ export function activityCommand(): Command {
     .addOption(new Option('--format <format>', 'Output format: md (a readable Markdown report) or json (one stable object)').choices(['md', 'json']).default('md'))
     .option('--output <file>', 'Write to this file (mode 0600) instead of stdout')
     .option('--force', 'With --output, replace the file if it already exists')
-    .action((selector: string, options: { format: ExportFormat; output?: string; force?: boolean }, command: Command) => {
+    .action(async (selector: string, options: { format: ExportFormat; output?: string; force?: boolean }, command: Command) => {
       // A bad flag combination is a usage error (125), like every other
       // setup refusal: throwing InvalidArgumentError lets the top-level
       // handler print it that way, where fail() below would exit 1.
@@ -331,6 +331,9 @@ export function activityCommand(): Command {
       if (options.force === true && options.output === undefined) throw new InvalidArgumentError('--force needs --output <file>: there is nothing to overwrite on stdout')
       if (options.output === '') throw new InvalidArgumentError('give --output <file> a file to write')
       try {
+        // The export renderer (and its Markdown escaping) loads only here:
+        // listing, showing and pruning a record never need it.
+        const { sessionExport, writeSessionExport } = await import('../activity/export.js')
         const content = sessionExport(selector, options.format)
         if (options.output === undefined) process.stdout.write(content)
         else {

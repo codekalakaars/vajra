@@ -3,10 +3,15 @@
 // Must stay the first import: it runs before the native addon is loaded, so an
 // unsupported platform gets the real reason rather than a loader error.
 import '@codekalakaars/vajra-sandbox/platform-guard'
+// Second, before everything else loads: enabling Node's compile cache here
+// (in a validated 0700 state directory, or not at all) is what lets the
+// imports below reuse compiled code. It creates nothing without a HOME or
+// an absolute XDG_STATE_HOME, and never refuses a command.
+import '../compile-cache.js'
 import { CommanderError } from 'commander'
 import { realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { buildSessionProgram, isSessionInvocation, usageError, usageFor } from './session-program.js'
+import { baseProgram, buildSessionProgram, firstCommandWord, hasRootVersionFlag, isSessionHelpInvocation, isSessionInvocation, strict, usageError, usageFor } from './session-program.js'
 import { briefSafe } from './display.js'
 import { timingMark } from '../timing.js'
 
@@ -31,6 +36,38 @@ function isPurePrint(args: readonly string[]): boolean {
   return false
 }
 
+/**
+ * The subcommands a named invocation loads on their own: each entry imports
+ * only that command's module, so `vajra status` does not load the dashboard
+ * page, the broker proxy or the doctor checks. `completion` and `manpage`
+ * are not here — they render the whole tree — and neither is `help`, whose
+ * answer is the whole tree's listing. The command objects are the very
+ * factories `program.ts` registers in the full tree, so a lazy tree and the
+ * full tree run a command identically; the full tree remains the one place
+ * every command's shape is defined for printing.
+ */
+const LAZY_COMMANDS: Readonly<Record<string, () => Promise<ReturnType<typeof import('./status.js').statusCommand>>>> = {
+  doctor: async () => (await import('./doctor.js')).doctorCommand(),
+  why: async () => (await import('./why.js')).whyCommand(),
+  config: async () => (await import('./config.js')).configCommand(),
+  init: async () => (await import('./init.js')).initCommand(),
+  wrappers: async () => (await import('./wrappers.js')).wrappersCommand(),
+  activity: async () => (await import('./activity.js')).activityCommand(),
+  status: async () => (await import('./status.js')).statusCommand(),
+  stop: async () => (await import('./status.js')).stopCommand(),
+  restart: async () => (await import('./restart.js')).restartCommand(),
+  undo: async () => (await import('./undo.js')).undoCommand(),
+  ui: async () => (await import('./ui.js')).uiCommand(),
+  'opencode-broker': async () => (await import('./opencode-broker.js')).opencodeBrokerCommand(),
+}
+
+/** The root both trees start from, plus the one named subcommand. */
+async function lazyProgram(word: string) {
+  const program = baseProgram()
+  program.addCommand(strict(await (LAZY_COMMANDS[word] as () => Promise<ReturnType<typeof import('./status.js').statusCommand>>)()))
+  return program
+}
+
 export async function main(): Promise<void> {
   // A reader that goes away (`vajra --help | head -1`) or a closed stdout must not become
   // Node's unhandled-'error' stack trace: the write failed, the answer is simply not
@@ -50,10 +87,22 @@ export async function main(): Promise<void> {
   try {
     // A session (`vajra`, `vajra run`, `vajra <agent>`) builds only the session
     // tree: loading every other subcommand's module for each T3 Code turn was
-    // pure startup cost. Anything else builds the full tree in program.ts.
-    const program = isSessionInvocation(process.argv.slice(2))
+    // pure startup cost. The root's `--version` and a session command's
+    // `--help` are answered from that same light tree, and a named
+    // subcommand builds the root plus only its own command (see
+    // `lazyCommand`): loading every subcommand's module — the dashboard,
+    // the broker, the doctor checks — to run one of them was pure cost too.
+    // Anything that needs the whole tree's shape (the root `--help`, an
+    // unknown command, completion, the man page) still builds it in
+    // program.ts, which completion and the man page also walk, so the two
+    // cannot drift apart in what either prints.
+    const argv = process.argv.slice(2)
+    const word = firstCommandWord(argv)
+    const program = isSessionInvocation(argv) || hasRootVersionFlag(argv) || isSessionHelpInvocation(argv)
       ? buildSessionProgram()
-      : (await import('./program.js')).buildProgram()
+      : word !== undefined && word in LAZY_COMMANDS
+        ? await lazyProgram(word)
+        : (await import('./program.js')).buildProgram()
     await program.parseAsync()
   } catch (error: unknown) {
     if (error instanceof CommanderError) {

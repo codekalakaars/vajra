@@ -1,7 +1,6 @@
 import { spawn } from 'node:child_process'
 import { Command, InvalidArgumentError } from 'commander'
 import { parsePort } from '../network/forward.js'
-import { DashboardAlreadyRunningError, dashboardBrowserUrl, runningDashboard, startUiServer, stopRunningDashboard } from '../ui/server.js'
 import { usageError } from './session-program.js'
 
 /**
@@ -43,6 +42,10 @@ export function uiCommand(): Command {
         return
       }
       if (options.stop === true) {
+        // The dashboard server module (and the page it serves) loads only
+        // inside the action that runs it: building the command tree for
+        // help, completion or another command never needs it.
+        const { stopRunningDashboard } = await import('../ui/server.js')
         const { stopped, record } = await stopRunningDashboard()
         if (!stopped) {
           process.stderr.write(record === null
@@ -66,6 +69,7 @@ export function uiCommand(): Command {
       process.once('SIGHUP', onSignal)
       const wantedPort = options.port
       const second = options.new === true
+      const { DashboardAlreadyRunningError, dashboardBrowserUrl, runningDashboard, startUiServer } = await import('../ui/server.js')
       if (!second) {
         // One dashboard at a time: a record whose pid is still that vajra
         // process and whose port still answers names the running one, and

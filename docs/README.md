@@ -29,6 +29,7 @@
 | [activity-trace.md](activity-trace.md) | How `--trace` watches system calls, what it records, what it costs and how it fails |
 | [threat-model.md](threat-model.md) | Assets, attacker, the layer that stops each attack with the test that proves it, non-goals and residual risks |
 | [testing.md](testing.md) | Running the tests: build first, the full suite through `run-suite.sh`, one file at a time otherwise, the hermetic temporary-HOME rule, and the opt-in end-to-end gates |
+| [performance.md](performance.md) | Startup and large-project costs: where the time went, what was changed about it, the compile cache, and how to re-measure with `bench-startup.mjs` and `VAJRA_TIMING=1` |
 
 Record a decision here when it shapes how the guard behaves and would not be obvious from the code: what was chosen, what was ruled out, and why.
 

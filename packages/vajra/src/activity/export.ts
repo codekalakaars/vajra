@@ -1,6 +1,6 @@
 import { chmodSync, lstatSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { diffSnapshots, loadBaseline, snapshotTree } from './changes.js'
+import { changesBetween, loadBaseline, snapshotForBaseline } from './changes.js'
 import { redactArgv, type ActivityEvent } from './events.js'
 import { findSession, readEvents, type StoredSession } from './log.js'
 import { safe } from './sanitize.js'
@@ -75,7 +75,7 @@ export function loadForExport(selector: string): LoadedExport {
     const baseline = loadBaseline(join(session.dir, 'baseline.json'))
     if (baseline !== null && (session.running || session.meta.endedAt === undefined)) {
       live = true
-      for (const change of diffSnapshots(baseline.files, snapshotTree(session.meta.project).files)) {
+      for (const change of changesBetween(baseline, snapshotForBaseline(session.meta.project, baseline))) {
         events.push({ kind: 'change', t: Date.now(), op: change.op, path: change.path })
       }
     }
