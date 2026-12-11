@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { trustPolicyFile } from './support/trust.mjs'
 
 /**
  * The network nobody configured is restricted: the agent's own model API and the registries of the ecosystems found in the
@@ -30,9 +31,12 @@ function fixture(t, files = { 'package.json': '{}\n' }) {
   for (const dir of [project, home, config]) mkdirSync(dir, { recursive: true })
   for (const [name, content] of Object.entries(files)) writeFileSync(join(project, name), content)
   const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: config, XDG_STATE_HOME: join(root, 'state'), XDG_RUNTIME_DIR: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', DISPLAY: '', WAYLAND_DISPLAY: '' }
+  // The developer's consent to the project's file as it is now (guard/project-trust.ts): a file that names hosts beyond the
+  // default, or an open network, applies only after this, in the state directory the resolution reads.
+  const trust = () => trustPolicyFile(project, { ...env })
   const resolve = (options = {}) => {
     const saved = { ...process.env }
-    Object.assign(process.env, { HOME: home, XDG_CONFIG_HOME: config })
+    Object.assign(process.env, { HOME: home, XDG_CONFIG_HOME: config, XDG_STATE_HOME: join(root, 'state') })
     try { return loadLaunchPolicy(project, options).policy.network } finally {
       for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key]
       Object.assign(process.env, saved)
@@ -40,7 +44,7 @@ function fixture(t, files = { 'package.json': '{}\n' }) {
   }
   const run = (args, extra = {}) => spawnSync(process.execPath, [cli, 'run', '--no-browser', '--headless', ...args], { cwd: project, env: { ...env, ...extra }, encoding: 'utf-8', timeout: 60_000 })
   const writeConfig = object => { mkdirSync(join(config, 'vajra'), { recursive: true, mode: 0o700 }); writeFileSync(join(config, 'vajra', 'config.json'), JSON.stringify(object), { mode: 0o600 }) }
-  return { root, project, home, config, env, resolve, run, writeConfig }
+  return { root, project, home, config, env, resolve, run, writeConfig, trust }
 }
 
 test('the default names an agent preset and ecosystem presets, once each, and refuses a name that is not a preset', () => {
@@ -79,8 +83,11 @@ test('a project file with no network key gets the default; one that says so keep
   assert.equal(fx.resolve({ command: ['claude'], agent: 'claude' }).mode, 'restricted')
   assert.deepEqual(fx.resolve({ command: ['claude'], agent: 'claude' }).effective, ['api.anthropic.com:443', 'platform.claude.com:443', 'registry.npmjs.org:443'])
   writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, network: { mode: 'open' } }))
-  assert.equal(fx.resolve({ command: ['claude'], agent: 'claude' }).mode, 'open', 'a project that chose an open network is not overridden')
+  assert.equal(fx.resolve({ command: ['claude'], agent: 'claude' }).mode, 'restricted', 'an open network the developer has not trusted is not applied')
+  fx.trust()
+  assert.equal(fx.resolve({ command: ['claude'], agent: 'claude' }).mode, 'open', 'a project that chose an open network, and was trusted, is not overridden')
   writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, network: { mode: 'restricted', allow: ['only.example:443'] } }))
+  fx.trust()
   assert.deepEqual(fx.resolve({ command: ['claude'], agent: 'claude' }).effective, ['only.example:443'], 'an explicit allowlist is exactly that, with no agent preset added behind it')
 })
 

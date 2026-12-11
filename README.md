@@ -63,7 +63,7 @@ vajra run -- make test      # one command, confined
 
 With no `.vajra.json`, the balanced policy that `vajra init` would save
 applies in memory and nothing is written; run `vajra init` when you want
-the policy saved. `vajra why <path-or-host:port>` says what a confined
+the policy saved. A `.vajra.json` that came with a cloned project cannot loosen those protections (open network, the whole environment, commit mode, raised limits) until you review and trust that exact file: `vajra` asks on a terminal, and `vajra trust` records it. `vajra why <path-or-host:port>` says what a confined
 agent may do with one path or host, and `vajra status` shows each running
 session's control page, where a refused host can be allowed live. The full
 reference, including exit codes, is in [docs/cli.md](docs/cli.md) and the

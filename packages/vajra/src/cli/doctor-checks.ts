@@ -602,6 +602,22 @@ export function checkUser(options: UserCheckOptions = {}): DoctorRow | null {
   })
 }
 
+// ------------------------------------------------------------------ project file
+
+/**
+ * The project file row: present only when this project's `.vajra.json` has keys that are being ignored because they are
+ * looser than the defaults (or than the developer's configuration) and the developer has not trusted this exact file
+ * (`vajra trust`). It is `info`, never a problem: the session works, with the stricter protections.
+ */
+export function projectFileRow(ignored: { project: string; keys: string[] }): DoctorRow {
+  return row({
+    id: 'project-file', name: 'Project file', status: 'info',
+    text: `.vajra.json keys ignored until you trust this file: ${ignored.keys.join(', ')}`,
+    fix: 'review them and apply them for this project with: vajra trust',
+    data: { project: ignored.project, ignoredKeys: ignored.keys },
+  })
+}
+
 // ------------------------------------------------------------------ overload
 
 export interface OverloadCheckOptions {

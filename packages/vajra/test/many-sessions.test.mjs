@@ -95,7 +95,7 @@ function fixture(t) {
     mkdirSync(join(dir, 'src'), { recursive: true })
     mkdirSync(join(dir, 'docs'), { recursive: true })
     writeFileSync(join(dir, 'package.json'), '{}\n')
-    if (policy !== undefined) writeFileSync(join(dir, '.vajra.json'), JSON.stringify(policy))
+    if (policy !== undefined) { writeFileSync(join(dir, '.vajra.json'), JSON.stringify(policy)); trustPolicyFile(dir, env) }
     return dir
   }
   const vajraSync = (args, cwd) => spawnSync(process.execPath, [cli, ...args], { cwd, env, encoding: 'utf-8', timeout: 120_000 })
@@ -348,6 +348,7 @@ test('3. a policy edit through one session\'s control socket is seen by its sibl
 const ASKER = `
 import net from 'node:net'
 import { writeFileSync, appendFileSync } from 'node:fs'
+import { trustPolicyFile } from './support/trust.mjs'
 const proxy = new URL(process.env.HTTPS_PROXY)
 appendFileSync('src/runs', 'x\\n')
 const ask = () => new Promise(resolve => {

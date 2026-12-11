@@ -204,8 +204,22 @@ export function listProjectTrust(env: NodeJS.ProcessEnv = process.env): ProjectT
 }
 
 /**
+ * Texts of `.vajra.json` that this process judged and found no looser than the floor, so nothing in them needed consent.
+ * An edit the developer makes on the control page builds on such a text, and the result is the developer's own: it is
+ * recorded as trusted (below) even though no consent was ever asked for the text it replaced. Kept in this process's
+ * memory only; the confined shell cannot reach it.
+ */
+const knownClean = new Set<string>()
+
+/** Remember that this exact text, for this project, asked for nothing looser than the floor. */
+export function noteCleanText(project: string, sha256: string): void {
+  if (knownClean.size > 200) knownClean.clear()
+  knownClean.add(`${project}\0${sha256}`)
+}
+
+/**
  * Carry the developer's consent over a write of their own. A page edit, `vajra undo` or a learned write builds the new
- * text on the file that was there, so the new text is trusted only if the text it replaced was (or there was none): an
+ * text on the file that was there, so the new text is trusted only if the text it replaced was trusted, or asked for nothing looser than the floor, or there was none: an
  * edit on a cloned file whose looser keys the developer never agreed to must not launder those keys into a trusted
  * file. `vajra init` writes a fresh proposal and records it without asking (`mode: 'fresh'`). Best effort, like the
  * planted-policy record: failing to record costs only a question at the next start, never an edit.
@@ -215,7 +229,10 @@ export function recordConsentForWrite(projectRoot: string, previous: Buffer | 'n
   try {
     if (mode === 'carry') {
       if (previous === 'unusable') return
-      if (previous !== 'none' && !isPolicyTrusted(project, hashPolicyBytes(previous), env)) return
+      if (previous !== 'none') {
+        const hash = hashPolicyBytes(previous)
+        if (!isPolicyTrusted(project, hash, env) && !knownClean.has(`${project}\0${hash}`)) return
+      }
     }
     recordProjectTrust(project, hashPolicyBytes(newText), env)
   } catch { /* the state directory cannot be written: the developer is asked at the next start */ }

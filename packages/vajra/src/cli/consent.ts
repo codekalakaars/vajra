@@ -1,6 +1,10 @@
 import { createInterface } from 'node:readline/promises'
 import { displaySafe } from './display.js'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
+import { POLICY_FILE } from '../guard/project-policy.js'
 import { recordProjectTrust } from '../guard/project-trust.js'
+import { resolveProject } from './project-root.js'
 import type { ProjectConsent } from './session-launch.js'
 
 /**
@@ -60,4 +64,24 @@ export async function askProjectConsent(consent: ProjectConsent, home: string | 
   }
   process.stderr.write('vajra: trusted this .vajra.json for this project; it applies until the file changes (vajra trust --revoke removes it)\n')
   return true
+}
+
+/**
+ * Whether the current directory's project has a `.vajra.json` with keys that are being ignored for want of the developer's
+ * consent: what `vajra status` and `vajra doctor` say. Null when there is no such file, nothing is dropped, or the policy
+ * cannot be resolved (those commands report their own problems; a file that does not load is a start's refusal to explain).
+ * It loads the launch resolution lazily, so a status call in a directory with no policy file pays nothing for it.
+ */
+export async function untrustedLooseKeys(cwdProject?: string): Promise<{ project: string; keys: string[]; line: string } | null> {
+  let projectRoot: string
+  try { projectRoot = cwdProject ?? resolveProject({}).projectRoot } catch { return null }
+  if (!existsSync(join(projectRoot, POLICY_FILE))) return null
+  try {
+    const { loadLaunchPolicy } = await import('./session-launch.js')
+    const consent = loadLaunchPolicy(projectRoot).consent
+    if (!consent.dropped || consent.line === null) return null
+    return { project: consent.project, keys: consent.loose.map(item => item.key), line: consent.line.trim() }
+  } catch {
+    return null
+  }
 }

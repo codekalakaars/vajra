@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync
 import { tmpdir, release } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { trustPolicyFile } from './support/trust.mjs'
 
 /**
  * Recording by default: an interactive session records the commands it ran
@@ -45,6 +46,7 @@ function world(t) {
 
 function run({ home, project }, args, envExtra = {}, script = 'echo hi; ls') {
   const env = { ...process.env, HOME: home, ...envExtra }
+  trustPolicyFile(project, env)
   delete env.DISPLAY
   delete env.WAYLAND_DISPLAY
   delete env.XAUTHORITY

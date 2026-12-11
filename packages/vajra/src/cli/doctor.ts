@@ -15,6 +15,7 @@ import {
   checkOverload,
   checkShellAgents,
   checkUser,
+  projectFileRow,
   checkWrappers,
   doctorOneLine,
   landlockFeatures,
@@ -334,8 +335,11 @@ export async function collectDoctorReport(options: CollectDoctorOptions = {}): P
       })
     : skippedSessionProbeRow('command-recording', 'Recording', 'probing command recording')
   const userRow = checkUser({ env: process.env })
+  // Only when this directory's project has a file whose looser keys are being ignored; every other directory has no row.
+  const ignoredProjectKeys = sessionProbes ? await (await import('./consent.js')).untrustedLooseKeys() : null
   const extraRows: DoctorRow[] = [
     ...(userRow === null ? [] : [userRow]),
+    ...(ignoredProjectKeys === null ? [] : [projectFileRow(ignoredProjectKeys)]),
     restricted,
     recording,
     checkOverload({ env: process.env }),

@@ -5,6 +5,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { trustPolicyFile } from './support/trust.mjs'
 
 /**
  * The user-level per-agent configuration (`$XDG_CONFIG_HOME/vajra/config.json`):
@@ -133,7 +134,9 @@ function fixture(t) {
     chmodSync(configFile, 0o600)
   }
   const writeProject = (value) => writeFileSync(join(project, '.vajra.json'), JSON.stringify(value, null, 2) + '\n')
-  return { root, project, home, bin, temp, xdg, configDir, configFile, shared, sharedWrite, sharedSecret, env, run, fake, writeConfig, writeProject }
+  // The developer's consent to the project's file as it is now (guard/project-trust.ts), in the state directory under this home.
+  const trust = () => trustPolicyFile(project, env)
+  return { root, project, home, bin, temp, xdg, configDir, configFile, shared, sharedWrite, sharedSecret, env, run, fake, writeConfig, writeProject, trust }
 }
 
 const flagScript = (names) => `#!/bin/sh\n${names.map(name => `printf "${name}=[%s]\\n" "\${${name}-unset}"`).join('\n')}\n`
@@ -449,9 +452,9 @@ test('the user config file itself is invisible inside the sandbox, by XDG and by
   assert.match(result.stdout, /config-absent/)
 })
 
-test('no user file: nothing changes, and the status line carries no config segment', { skip }, t => {
+test('no user file: a file no looser than the defaults changes nothing, and the status line carries no config segment', { skip }, t => {
   const fx = fixture(t)
-  fx.writeProject({ version: 1 })
+  fx.writeProject({ version: 1, env: { mode: 'filtered' } })
   const result = fx.run(['run', '--headless', '--agent', 'none', '--', 'sh', '-c', 'echo ran'])
   assert.equal(result.status, 0, result.stderr)
   assert.equal(result.stdout, 'ran\n')
@@ -495,26 +498,29 @@ test('user git commit opt-in applies only where the project file is silent, and 
   assert.match(result.stderr, /git commit mode/)
 })
 
-// The other direction, pinned on purpose: `git` is not one of the floored keys (network,
-// env, overload and limits are; see docs/user-config.md). Rights inside the project are the
-// project's to state, so a project file's `"git": "commit"` opt-in applies even where the
-// user configuration says `"read-only"` — read-only is the default everywhere, and the
-// user's remedy for a project they do not trust is the project file itself, not a floor
-// setting that would silently change what the project asked for. The threat model states
-// this limitation next to the floor row.
-test('git precedence: a project commit opt-in applies where the user config says read-only', { skip }, t => {
+// `git` is a floored key too since the developer's consent was added (guard/project-floor.ts): commit mode makes `.git`
+// writable, so a project file's `"git": "commit"` is looser than the user configuration's read-only (and than the
+// built-in read-only), and applies only for a file the developer trusted. A project file silent on git still takes the user's
+// setting, and a project's explicit read-only still wins over the user's commit opt-in (stricter).
+test('git precedence: a project commit opt-in applies where the user config says read-only only once the file is trusted', { skip }, t => {
   const fx = fixture(t)
   mkdirSync(join(fx.project, '.git'), { recursive: true })
   writeFileSync(join(fx.project, '.git', 'HEAD'), 'ref: refs/heads/main\n')
   fx.writeConfig({ version: 1, agents: { claude: { git: 'read-only' } } })
-  fx.writeProject({ version: 1, git: 'commit' })
-  const result = fx.run(['run', '--headless', '--agent', 'claude', '--', 'sh', '-c', 'touch .git/session-marker && echo commit-wrote || echo commit-refused'])
-  assert.equal(result.status, 0, result.stderr)
-  assert.match(result.stdout, /commit-wrote/)
+  fx.writeProject({ version: 1, env: { mode: 'filtered' }, git: 'commit' })
+  const probe = ['run', '--headless', '--agent', 'claude', '--', 'sh', '-c', 'touch .git/session-marker && echo commit-wrote || echo commit-refused']
+  const untrusted = fx.run(probe)
+  assert.equal(untrusted.status, 0, untrusted.stderr)
+  assert.match(untrusted.stdout, /commit-refused/)
+  assert.match(untrusted.stderr, /ignored \.vajra\.json git: looser than your configuration; to review and apply it for this project run: vajra trust --agent claude/)
+  fx.trust()
+  const trusted = fx.run(probe)
+  assert.equal(trusted.status, 0, trusted.stderr)
+  assert.match(trusted.stdout, /commit-wrote/)
   // And a project file silent on git under a user read-only stays read-only.
   rmSync(join(fx.project, '.git', 'session-marker'), { force: true })
-  fx.writeProject({ version: 1 })
-  const silent = fx.run(['run', '--headless', '--agent', 'claude', '--', 'sh', '-c', 'touch .git/session-marker && echo commit-wrote || echo commit-refused'])
+  fx.writeProject({ version: 1, env: { mode: 'filtered' } })
+  const silent = fx.run(probe)
   assert.match(silent.stdout, /commit-refused/)
 })
 

@@ -24,6 +24,7 @@ const skip = view.works && netns.works ? false : `bubblewrap or a private networ
 const ASKER = `
 import net from 'node:net'
 import { writeFileSync, appendFileSync } from 'node:fs'
+import { trustPolicyFile } from './support/trust.mjs'
 const proxy = new URL(process.env.HTTPS_PROXY)
 appendFileSync('src/runs', 'x\\n')
 const ask = () => new Promise(resolve => {
@@ -50,6 +51,9 @@ async function setup(t) {
   writeFileSync(join(project, '.vajra.json'), JSON.stringify(policy))
   const env = { ...process.env, HOME: home, XDG_STATE_HOME: join(root, 'state'), XDG_CONFIG_HOME: '', XDG_CACHE_HOME: '', XDG_DATA_HOME: '', XDG_RUNTIME_DIR: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', DISPLAY: '', WAYLAND_DISPLAY: '', XAUTHORITY: '' }
   delete env.VAJRA_HEADLESS
+  // The policy names a host beyond the default list, which applies only for a file the developer trusted; this test is about
+  // the live session, so the consent is recorded the way `vajra trust --yes` records it.
+  trustPolicyFile(project, env)
   const children = []
   t.after(async () => { for (const child of children) child.kill('SIGKILL'); await delay(200); rmSync(root, { recursive: true, force: true }) })
   const until = async (predicate, what, ms = 15_000) => { for (let waited = 0; waited < ms; waited += 50) { if (await predicate()) return; await delay(50) } assert.fail(`timed out waiting for ${what}`) }

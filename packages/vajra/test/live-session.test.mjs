@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
+import { trustPolicyFile } from './support/trust.mjs'
 
 /**
  * A real session with its control page, end to end: an Allow after a denial reaches the running proxy with no restart,
@@ -29,6 +30,9 @@ async function session(t, script = 'touch src/ready; sleep 60 & sleep 61 & wait'
   writeFileSync(join(project, '.vajra.json'), JSON.stringify({ version: 1, default: { create: true }, env: { mode: 'filtered' }, network: { mode: 'restricted', allow: ['first.example:443'] }, paths: { 'src/': { write: true, delete: true } } }))
   const env = { ...process.env, HOME: home, XDG_STATE_HOME: join(root, 'state'), XDG_CONFIG_HOME: '', XDG_CACHE_HOME: '', XDG_DATA_HOME: '', XDG_RUNTIME_DIR: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', DISPLAY: '', WAYLAND_DISPLAY: '', XAUTHORITY: '' }
   delete env.VAJRA_HEADLESS
+  // The policy names a host beyond the default list, which applies only for a file the developer trusted; this test is about
+  // the live session, so the consent is recorded the way `vajra trust --yes` records it.
+  trustPolicyFile(project, env)
   const child = spawn(process.execPath, [cli, 'run', '--agent', 'none', '--', 'sh', '-c', script], { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] })
   let stderr = ''
   child.stderr.on('data', chunk => { stderr += chunk })

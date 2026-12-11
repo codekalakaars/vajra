@@ -171,6 +171,7 @@ test('vajra: every agent can write its own state directory, and no other place i
 import { spawn } from 'node:child_process'
 import { chmodSync, existsSync, readFileSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
+import { trustPolicyFile } from './support/trust.mjs'
 
 const hasScript = spawnSync('sh', ['-c', 'command -v script']).status === 0
 
@@ -188,6 +189,9 @@ test('vajra: changing a rule and applying it restarts the shell and resumes the 
   chmodSync(join(root, 'bin', 'claude'), 0o755)
 
   const env = homeEnv(root, { PATH: `${join(root, 'bin')}:${process.env.PATH}` })
+  // A hand-written file that omits `env` is passthrough, which applies only for a file the developer trusted; a prompt on
+  // this terminal would wait for a key, so the consent is recorded the way `vajra trust --yes` records it.
+  trustPolicyFile(root, env)
   const vajra = spawn('script', ['-qec', `node ${join(dist, 'cli', 'index.js')} --verbose --no-browser`, '/dev/null'], { cwd: root, env, stdio: ['pipe', 'pipe', 'pipe'] })
   t.after(() => vajra.kill('SIGKILL'))
   let output = ''
@@ -278,6 +282,9 @@ test('vajra: an agent started in the shell with options is restarted with those 
   chmodSync(join(root, 'bin', 'claude'), 0o755)
 
   const env = homeEnv(root, { PATH: `${join(root, 'bin')}:${process.env.PATH}` })
+  // A hand-written file that omits `env` is passthrough, which applies only for a file the developer trusted; a prompt on
+  // this terminal would wait for a key, so the consent is recorded the way `vajra trust --yes` records it.
+  trustPolicyFile(root, env)
   delete env.DISPLAY
   delete env.WAYLAND_DISPLAY
   delete env.XAUTHORITY

@@ -6,7 +6,7 @@ import { ALLOW_DEGRADED, ALLOW_ROOT, currentCapabilities, judgeEnforcement } fro
 import { buildShellGuardPolicy, existingShellGrantPaths } from '../guard/shell-policy.js'
 import { loadProjectPolicy, parsePolicyText, POLICY_FILE, type ProjectPolicy } from '../guard/project-policy.js'
 import { builtinNetworkPolicy, floorProject, type FloorResult, type LooseKey } from '../guard/project-floor.js'
-import { canonicalProject, hashPolicyBytes, isPolicyTrusted } from '../guard/project-trust.js'
+import { canonicalProject, hashPolicyBytes, isPolicyTrusted, noteCleanText } from '../guard/project-trust.js'
 import { readPolicyBytes } from '../guard/policy-trust.js'
 import { defaultDiskCapBytes, freeDiskBytes } from '../session/guardrails.js'
 import { effectiveUserSettings, floorEnv, floorNetwork, loadUserConfig, userConfigPath, validateGrantsForSession, type EffectiveUserSettings, type UserConfig } from '../guard/user-config.js'
@@ -293,6 +293,8 @@ export interface ProjectConsent {
   guardOff: boolean
   /** The command that reviews and trusts this file, as printed in the ignored line. */
   trustCommand: string
+  /** The one stderr line that says which keys were ignored and how to trust the file, or null when nothing was dropped. */
+  line: string | null
 }
 
 /** The inputs a resolution depends on, as one comparable string. */
@@ -532,6 +534,7 @@ export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balan
   const dropped = floorResult !== null && !trusted && floorResult.loose.length > 0
   const guardOff = floorResult?.guardOff === true
   const trustCommand = trustCommandFor(projectRoot, agentName)
+  let consentLine: string | null = null
   if (basePolicy.fromFile && floorResult !== null) {
     const who = agentName !== null ? `your configuration for ${agentName}` : 'your default configuration'
     if (!trusted) {
@@ -548,10 +551,12 @@ export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balan
     if (!trusted && floorResult.loose.some(item => item.key === 'limits' && item.userFloor)) floorLines.push(`vajra: ignored .vajra.json limits: it is looser than ${who}\n`)
     if (dropped) {
       const names = floorResult.loose.map(item => item.key).join(', ')
-      floorLines.push(`vajra: ignored .vajra.json ${names}: looser than ${floorResult.loose.every(item => item.userFloor) ? 'your configuration' : 'the built-in defaults'}; to review and apply ${floorResult.loose.length === 1 ? 'it' : 'them'} for this project run: ${trustCommand}\n`)
+      consentLine = `vajra: ignored .vajra.json ${names}: looser than ${floorResult.loose.every(item => item.userFloor) ? 'your configuration' : 'the built-in defaults'}; to review and apply ${floorResult.loose.length === 1 ? 'it' : 'them'} for this project run: ${trustCommand}\n`
+      floorLines.push(consentLine)
     }
   }
-  const consent: ProjectConsent = { project: projectReal, fileHash, trusted, loose: floorResult?.loose ?? [], dropped, guardOff, trustCommand }
+  if (floorResult !== null && floorResult.loose.length === 0 && fileHash !== null) noteCleanText(projectReal, fileHash)
+  const consent: ProjectConsent = { project: projectReal, fileHash, trusted, loose: floorResult?.loose ?? [], dropped, guardOff, trustCommand, line: consentLine }
 
 
   // Resolved again without the one-run flag; the flag is the only input that differs, so this is a plain second pass.

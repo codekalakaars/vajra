@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { runInView } from './support/run-in-view.mjs'
+import { trustPolicyFile } from './support/trust.mjs'
 
 /**
  * A linked worktree (`git worktree add`, as T3 Code makes per thread) through the full stack:
@@ -330,13 +331,19 @@ test('commit mode with packed refs: branch deletion and gc fail on the read-only
 test('view mounts and Landlock grants agree in commit mode, with the writable subset named separately', { skip }, t => {
   const { home, main, common, worktree } = world(t, { gitCommit: true })
   const previousHome = process.env.HOME
+  const previousState = process.env.XDG_STATE_HOME
   let launch
   process.env.HOME = home
+  process.env.XDG_STATE_HOME = join(home, '.local', 'state')
   try {
+    // Commit mode is a looser key, which applies only for a file the developer trusted (guard/project-trust.ts).
+    trustPolicyFile(worktree, process.env)
     launch = prepareLaunch(worktree, bwrap, null, { networkMode: 'open', networkMode: 'open' })
   } finally {
     if (previousHome === undefined) delete process.env.HOME
     else process.env.HOME = previousHome
+    if (previousState === undefined) delete process.env.XDG_STATE_HOME
+    else process.env.XDG_STATE_HOME = previousState
   }
   t.after(() => launch.cleanup())
   const linked = launch.view.linkedWorktree
