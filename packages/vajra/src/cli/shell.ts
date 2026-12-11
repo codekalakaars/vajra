@@ -537,45 +537,75 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
 
   // Headless starts no control page at all: no listener, no browser attempt,
   // no token URL, and no restart loop below. The caller owns the lifecycle.
-  // The server module is loaded only here, when a page will actually run.
-  const panel = headless ? null : await (await import('../panel/server.js')).startPanel({
-    projectRoot,
-    // The page starts from the policy actually running: with no file, the
-    // named preset, or the balanced default when none was named.
-    ...(options.preset !== undefined ? { preset: options.preset } : {}),
-    appliedPolicy: () => current?.applied ?? '',
-    agent: () => (current ? findAgent(current.pid)?.name ?? null : null),
-    onApply: () => { void current?.requestRestart() },
-    // What a change needs: nothing, a host added to the running proxy, or a restart. Resolved the way a restart would
-    // resolve it (same preset, command, agent and network mode), so a live edit never differs from what the restart runs.
-    change: () => checkChange().report,
-    applyLive: () => {
-      const session = current
-      const checked = checkChange()
-      if (session === undefined || checked.report.kind !== 'live' || checked.pending === null) return false
-      if (!network.addAllow(checked.report.added)) return false
-      session.applied = checked.pendingText
-      recordPolicyApplied(session.applied)
-      session.network = checked.pending
-      if (checked.report.added.length > 0) currentActivityLog()?.note(`network allowlist extended while the session ran (no restart): ${checked.report.added.join(', ')}`)
-      return true
-    },
-    ready: () => current !== undefined,
-    preview: () => (current ? restartPreview(current.pid, current.request.kind === 'shell' ? { kind: 'shell' } : { kind: 'command', command: current.request.command }) : null),
-    // A snapshot: the page gets the running session's policy and denial log, never the
-    // proxy or the session, so it has no way to control the socket or the allowlist.
-    network: () => current === undefined
-      ? null
-      : { applied: current.network, denials: network.current?.denials ?? [] },
-  })
-  // The page runs but its token URL is no longer printed at startup, so the
-  // session leaves its address in a private record `vajra status` reads on
-  // demand (see session/control.ts). Written only now that the page is
-  // listening, and best effort: a record that cannot be written loses only
-  // that on-demand address, never the session.
-  if (panel !== null) {
-    const started = procStartTime(process.pid)
-    if (started !== null) writePanelRecord({ version: 1, pid: process.pid, port: panel.port, token: panel.token, procStartTime: started })
+  // An interactive session starts its page only once the first session is
+  // spawned (see `startPanelOnce` in the loop below): loading the server
+  // module and its page before the spawn put roughly a hundred milliseconds
+  // between the terminal and the first prompt, for a page nobody can use
+  // until a session is running anyway. The page's callbacks all read the
+  // running session through `current`, so starting it then changes nothing
+  // it can do; a page that cannot start then is one warning line, and the
+  // confined session — confined by the view, Landlock and seccomp, not by
+  // its page — runs without it rather than not at all.
+  let panel: Awaited<ReturnType<(typeof import('../panel/server.js'))['startPanel']>> | null = null
+  let panelAttempted = false
+  const startPanelOnce = async (): Promise<typeof panel> => {
+    if (headless || panelAttempted) return null
+    panelAttempted = true
+    try {
+      const startedPanel = await (await import('../panel/server.js')).startPanel({
+        projectRoot,
+        // The page starts from the policy actually running: with no file, the
+        // named preset, or the balanced default when none was named.
+        ...(options.preset !== undefined ? { preset: options.preset } : {}),
+        appliedPolicy: () => current?.applied ?? '',
+        agent: () => (current ? findAgent(current.pid)?.name ?? null : null),
+        onApply: () => { void current?.requestRestart() },
+        // What a change needs: nothing, a host added to the running proxy, or a restart. Resolved the way a restart would
+        // resolve it (same preset, command, agent and network mode), so a live edit never differs from what the restart runs.
+        change: () => checkChange().report,
+        applyLive: () => {
+          const session = current
+          const checked = checkChange()
+          if (session === undefined || checked.report.kind !== 'live' || checked.pending === null) return false
+          if (!network.addAllow(checked.report.added)) return false
+          session.applied = checked.pendingText
+          recordPolicyApplied(session.applied)
+          session.network = checked.pending
+          if (checked.report.added.length > 0) currentActivityLog()?.note(`network allowlist extended while the session ran (no restart): ${checked.report.added.join(', ')}`)
+          return true
+        },
+        ready: () => current !== undefined,
+        preview: () => (current ? restartPreview(current.pid, current.request.kind === 'shell' ? { kind: 'shell' } : { kind: 'command', command: current.request.command }) : null),
+        // A snapshot: the page gets the running session's policy and denial log, never the
+        // proxy or the session, so it has no way to control the socket or the allowlist.
+        network: () => current === undefined
+          ? null
+          : { applied: current.network, denials: network.current?.denials ?? [] },
+      })
+      // The page runs but its token URL is no longer printed at startup, so the
+      // session leaves its address in a private record `vajra status` reads on
+      // demand (see session/control.ts). Written only now that the page is
+      // listening, and best effort: a record that cannot be written loses only
+      // that on-demand address, never the session.
+      const started = procStartTime(process.pid)
+      if (started !== null) writePanelRecord({ version: 1, pid: process.pid, port: startedPanel.port, token: startedPanel.token, procStartTime: started })
+      // No browser opens itself: only `--open` asks for one, and `--no-browser`
+      // (the default now) still turns that ask off, so scripts written against
+      // the old default keep working unchanged. By default nothing about the
+      // page is printed at all: its token address used to scroll past on every
+      // start, in terminal logs and copied output alike. The page is there on
+      // demand instead — `vajra status` shows its address for a running
+      // session — and this startup prints the address only when `--open` was
+      // asked for and the opener could not open it.
+      const asked = options.open === true && options.browser !== false
+      const opened = asked && await openBrowser(startedPanel.browserUrl)
+      if (opened) process.stderr.write('vajra: control page opened in your browser\n')
+      else if (asked) process.stderr.write(`vajra: control page: ${startedPanel.browserUrl}\n`)
+      return startedPanel
+    } catch (error) {
+      process.stderr.write(displayLine(`vajra: warning: the control page could not start (${error instanceof Error ? error.message : String(error)}); the session runs without it\n`))
+      return null
+    }
   }
 
   // The terminal sends Ctrl-C to the whole foreground group, so the confined process gets it itself.
@@ -649,22 +679,6 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
 
   let lastCode: number | null = null
   try {
-    if (panel !== null) {
-      // No browser opens itself: only `--open` asks for one, and
-      // `--no-browser` (the default now) still turns that ask off, so
-      // scripts written against the old default keep working unchanged.
-      // By default nothing about the page is printed at all: its token
-      // address used to scroll past on every start, in terminal logs and
-      // copied output alike. The page is there on demand instead —
-      // `vajra status` shows its address for a running session — and this
-      // startup prints the address only when `--open` was asked for and
-      // the opener could not open it.
-      const asked = options.open === true && options.browser !== false
-      const opened = asked && await openBrowser(panel.browserUrl)
-      if (opened) process.stderr.write('vajra: control page opened in your browser\n')
-      else if (asked) process.stderr.write(`vajra: control page: ${panel.browserUrl}\n`)
-    }
-
     let next: SessionRequest = request
     for (;;) {
       // A restart reloads the policy file, so the same check runs again first: the control page's own writes are
@@ -684,6 +698,11 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
       current = await startSession(projectRoot, bubblewrap.path, next, network, { ...options, headless, workingDir: resolved.workingDir })
       // The record keeps the rules this start is running, so status and the dashboard can say when the file has moved on.
       recordPolicyApplied(current.applied)
+      // The control page starts only now that a session exists for it to
+      // describe: the shell's first prompt (inside the spawn above) no
+      // longer waits for the server module to load. A headless run never
+      // starts one, and a restart reuses the page already running.
+      panel ??= await startPanelOnce()
       // The dashboard acts on this session through a private socket in the state directory (session/control.ts). It is made
       // only now that the session has started: the launch above refuses an unsafe state directory first and creates nothing.
       if (panel !== null) {
