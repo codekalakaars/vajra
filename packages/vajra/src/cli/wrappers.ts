@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { randomFillSync } from 'node:crypto'
 import { briefSafe } from './display.js'
 import { usageError } from './session-program.js'
+import { assertDirCreatable } from '../activity/log.js'
 
 /**
  * `vajra wrappers`: small scripts T3 Code can use as a provider's binary path,
@@ -352,6 +353,7 @@ function randomSuffix(): string {
  */
 function writeWrapperAtomic(target: string, content: string): void {
   const dir = dirname(target)
+  assertDirCreatable(dir, 'the wrappers directory', 'make it writable or point XDG_DATA_HOME at a writable directory (or pass --dir with a writable path), then run the command again')
   mkdirSync(dir, { recursive: true })
   let tmp = ''
   let fd = -1

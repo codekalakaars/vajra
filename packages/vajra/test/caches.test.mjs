@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -201,6 +202,27 @@ test('a symlink where the cache belongs is refused instead of followed', () => {
     rmSync(home, { recursive: true, force: true })
     rmSync(project, { recursive: true, force: true })
     rmSync(elsewhere, { recursive: true, force: true })
+  }
+})
+
+test('a read-only home refuses the cache with the reason and the fix, not a raw EACCES', () => {
+  const home = mkdtempSync(join(tmpdir(), 'vajra-cache-home-'))
+  const project = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-cache-proj-')))
+  try {
+    const dir = projectCacheDir(project, home)
+    chmodSync(home, 0o555)
+    assert.throws(() => ensureProjectCache(dir), error => {
+      assert.ok(error instanceof ProjectCacheError)
+      assert.match(error.message, /cannot create the tool cache directory/)
+      assert.match(error.message, /not writable/)
+      assert.match(error.message, /HOME=\S* writable|writable directory/)
+      assert.doesNotMatch(error.message, /^EACCES/)
+      return true
+    })
+  } finally {
+    chmodSync(home, 0o755)
+    rmSync(home, { recursive: true, force: true })
+    rmSync(project, { recursive: true, force: true })
   }
 })
 

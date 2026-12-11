@@ -12,7 +12,7 @@ import { resolveEffectiveLimits } from '../guard/limits-policy.js'
 import { freeDiskBytes } from '../session/guardrails.js'
 import { formatSize } from '../activity/retention.js'
 import { findExecutable } from '../guard/launch.js'
-import { activityRoot, listSessions } from '../activity/log.js'
+import { activityRoot, listSessions, uncreatableAncestor } from '../activity/log.js'
 import { resolveProject } from './project-root.js'
 import { startNetworkSession, type NetworkSession } from '../network/session.js'
 import { probeCgroup, type CgroupProbe } from '../session/cgroup.js'
@@ -371,6 +371,18 @@ export function checkActivity(options: ActivityCheckOptions = {}): DoctorRow {
     info = null
   }
   if (info === null) {
+    const ancestor = uncreatableAncestor(root)
+    if (ancestor !== null) {
+      return row({
+        id: 'activity',
+        name: 'Activity',
+        status: 'problem',
+        text: `${root}: cannot be created (${ancestor} is not a writable directory)`,
+        detail: 'the first session would fail to create the activity directory here, so sessions would run unrecorded',
+        fix: `point XDG_STATE_HOME at a writable directory (or make ${ancestor} writable), then run \`vajra doctor\` again`,
+        data: { path: root, exists: false, mode: null, symlink: false, sessions: 0, creatable: false, ancestor },
+      })
+    }
     return row({
       id: 'activity',
       name: 'Activity',
@@ -473,6 +485,18 @@ export function checkDashboardDir(options: DashboardDirCheckOptions = {}): Docto
     info = null
   }
   if (info === null) {
+    const ancestor = uncreatableAncestor(dir)
+    if (ancestor !== null) {
+      return row({
+        id: 'dashboard-dir',
+        name: 'Dashboard',
+        status: 'problem',
+        text: `${dir}: cannot be created (${ancestor} is not a writable directory)`,
+        detail: 'a session would fail to create its control socket directory here, so the dashboard could not control sessions',
+        fix: `point XDG_STATE_HOME at a writable directory (or make ${ancestor} writable), then run \`vajra doctor\` again`,
+        data: { ...base, exists: false, mode: null, symlink: false, creatable: false, ancestor },
+      })
+    }
     if (!fits) {
       const tooLongRow = tooLong()
       return { ...tooLongRow, data: { ...tooLongRow.data, exists: false } }

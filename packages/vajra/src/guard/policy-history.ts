@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { activityRoot } from '../activity/log.js'
+import { activityRoot, assertDirCreatable } from '../activity/log.js'
 
 /**
  * The copies of `.vajra.json` that control-page edits replaced, kept so a wrong click can be undone
@@ -74,7 +74,10 @@ export function preparePolicyHistoryDir(projectReal: string, env: NodeJS.Process
     for (const level of [root, dir]) {
       let exists = true
       try { lstatSync(level) } catch { exists = false }
-      if (!exists) mkdirSync(level, { recursive: true, mode: 0o700 })
+      if (!exists) {
+        assertDirCreatable(level, 'the policy-history directory', 'make it writable or point XDG_STATE_HOME at a writable directory, then run the command again')
+        mkdirSync(level, { recursive: true, mode: 0o700 })
+      }
       if (!ownedPrivateDir(level)) return null
     }
     return dir

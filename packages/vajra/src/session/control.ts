@@ -1,7 +1,7 @@
 import { chmodSync, closeSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { activityRoot } from '../activity/log.js'
+import { activityRoot, uncreatableAncestor } from '../activity/log.js'
 import { processExists } from '../platform/processes.js'
 
 /**
@@ -185,6 +185,9 @@ export function existingComponentsAreRealDirs(dir: string, env: NodeJS.ProcessEn
   const xdg = env.XDG_STATE_HOME
   const root = xdg !== undefined && isAbsolute(xdg) ? xdg : (env.HOME ?? homedir())
   if (dir !== root && !dir.startsWith(`${root}${sep}`)) return false
+  // A missing root under a non-writable ancestor (XDG_STATE_HOME=/proc/...) must refuse here:
+  // the recursive mkdir that follows does not come back on such a filesystem.
+  if (uncreatableAncestor(dir) !== null) return false
   const uid = typeof process.getuid === 'function' ? process.getuid() : undefined
   let current = root
   for (const part of dir.slice(root.length).split(sep).filter(Boolean)) {

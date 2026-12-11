@@ -4,7 +4,7 @@ import { closeSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFil
 import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { safe } from '../activity/sanitize.js'
-import { activityRoot } from '../activity/log.js'
+import { activityRoot, assertDirCreatable } from '../activity/log.js'
 import { controlRefusal, isVerifiedVajraPid, processLive, procStartTime, restartSession, stopSession } from '../cli/session-control.js'
 import { request as httpRequest } from 'node:http'
 import { controlSocketPath } from '../session/control.js'
@@ -49,6 +49,7 @@ export function dashboardFilePath(env: NodeJS.ProcessEnv = process.env): string 
 function prepareDashboardDir(env: NodeJS.ProcessEnv): string | null {
   const dir = dirname(dashboardFilePath(env))
   try {
+    assertDirCreatable(dir, 'the dashboard state directory', 'make it writable or point XDG_STATE_HOME at a writable directory, then run the command again')
     mkdirSync(dir, { recursive: true, mode: 0o700 })
     const info = lstatSync(dir)
     if (!info.isDirectory() || info.isSymbolicLink()) return null

@@ -1,8 +1,8 @@
-import { closeSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, writeFileSync, writeSync, chmodSync } from 'node:fs'
+import { accessSync, closeSync, constants, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, writeFileSync, writeSync, chmodSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import { StringDecoder } from 'node:string_decoder'
 import { homedir } from 'node:os'
-import { basename, isAbsolute, join } from 'node:path'
+import { basename, dirname, isAbsolute, join } from 'node:path'
 import type { ActivityEvent, NewActivityEvent, SessionMeta } from './events.js'
 import { cleanSessionName, sessionDisplayName } from './name.js'
 import { defaultRetentionPolicy, planPrune, removeSessionDir, type PruneResult, type RetentionPolicy } from './retention.js'
@@ -30,10 +30,78 @@ function nextStart(): number {
 /** Enough events for a long unattended session; past it the log says so once and stops growing. */
 export const MAX_EVENTS = 200_000
 
+/** The nearest existing ancestor of `dir` (or `dir` itself when it exists), walking up to the root. */
+export function nearestExistingAncestor(dir: string): string {
+  let current = dir
+  for (;;) {
+    try {
+      lstatSync(current)
+      return current
+    } catch {
+      const parent = dirname(current)
+      if (parent === current) return current
+      current = parent
+    }
+  }
+}
+
+/**
+ * Why `dir` cannot be created, or null when it can: the nearest existing
+ * ancestor is not a directory, or is not writable, so creating below it
+ * would fail. This check must run before any recursive `mkdirSync` under a
+ * caller-named root (XDG_STATE_HOME, HOME, XDG_CONFIG_HOME): Node's
+ * recursive mkdir does not return promptly on a special filesystem such as
+ * `/proc` — it retries the uncreatable level forever, so `vajra run` with
+ * `XDG_STATE_HOME=/proc/...` hung instead of refusing. A symlinked ancestor
+ * is judged by what it points at; the callers that refuse links check the
+ * link itself separately.
+ */
+export function uncreatableAncestor(dir: string): string | null {
+  const ancestor = nearestExistingAncestor(dir)
+  let info
+  try {
+    info = lstatSync(ancestor)
+  } catch {
+    return ancestor
+  }
+  let isDir = info.isDirectory()
+  if (!isDir && info.isSymbolicLink()) {
+    try { isDir = statSync(ancestor).isDirectory() } catch { isDir = false }
+  }
+  if (!isDir) return ancestor
+  try {
+    accessSync(ancestor, constants.W_OK)
+  } catch {
+    return ancestor
+  }
+  return null
+}
+
+/**
+ * Refuse to create `dir` when it cannot be created, with the reason and the
+ * one step that fixes it, instead of letting a recursive mkdir fail (or, on
+ * `/proc`-like filesystems, loop). `label` names the directory for the
+ * reader ("the activity directory"); `fix` is the imperative step.
+ */
+export function assertDirCreatable(dir: string, label: string, fix: string): void {
+  try {
+    lstatSync(dir)
+    return // already there: the caller's own checks judge it (mode, owner, link), and no creation can loop
+  } catch { /* missing: judged below */ }
+  const ancestor = uncreatableAncestor(dir)
+  if (ancestor === null) return
+  let isDir = false
+  try { isDir = lstatSync(ancestor).isDirectory() } catch { /* the ancestor is named either way */ }
+  throw new Error(isDir
+    ? `cannot create ${label} ${dir}: ${ancestor} is not writable; ${fix}`
+    : `cannot create ${label} ${dir}: ${ancestor} exists and is not a directory; ${fix}`)
+}
+
 function privateDir(path: string): void {
   let info
   try { info = lstatSync(path) } catch { info = null }
   if (info?.isSymbolicLink()) throw new Error(`the activity directory ${path} is a symbolic link; refusing to write through it`)
+  assertDirCreatable(path, 'the activity directory', 'make it writable or point XDG_STATE_HOME at a writable directory, then run the command again')
   mkdirSync(path, { recursive: true, mode: 0o700 })
   chmodSync(path, 0o700)
 }

@@ -27,6 +27,11 @@ function state(t) {
   return { root, env: { ...process.env, XDG_STATE_HOME: join(root, 'state') } }
 }
 
+test('a control directory under a special filesystem is refused at once (null), not a hang in mkdir', () => {
+  const env = { ...process.env, XDG_STATE_HOME: '/proc/vajra-test-state', HOME: '/nonexistent-home-for-test' }
+  assert.equal(prepareControlDir(env), null)
+})
+
 test('the control directory is made private, and a dead session\'s socket is removed while a live one is kept', async t => {
   const { env } = state(t)
   const dir = prepareControlDir(env)
