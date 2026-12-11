@@ -30,6 +30,19 @@ import { pathToFileURL } from 'node:url'
  * what belongs in the ecosystem table's `registries` entry, never a
  * loosened proxy rule.
  *
+ * One retry, and only for a proven-transient failure: if the install fails
+ * with a registry rate-limit/server response (HTTP 429 or 5xx) or with a
+ * proxy resolution refusal for a host the preset already allows (could not
+ * resolve, could not connect, resolved to a blocked address, or the proxy
+ * connection limit), and nothing outside the preset was denied, the case
+ * runs once more in a fresh fixture (fresh project, home and tool cache, so
+ * a cached registry failure such as Maven's `.lastUpdated` files cannot
+ * suppress the retry). The retry must pass every check the first attempt
+ * faced, including the example.com refusal and the no-host-outside-the-
+ * preset check, so it cannot turn a missing preset host or a confinement
+ * failure into a pass. A denied host outside the preset is never retried:
+ * that is the actionable missing-host signal, and it is reported at once.
+ *
  * Results are also appended as JSON lines to `$VAJRA_E2E_RESULTS` when that
  * variable names a file, so the CI job can render a pass/fail/skip table
  * into its step summary without parsing the spec reporter's output.
@@ -88,6 +101,56 @@ function deniedHosts(stderr) {
   const seen = new Set()
   for (const match of String(stderr).matchAll(/network denied (\S+) \(([^)]*)\)/g)) seen.add(`${match[1]} (${match[2]})`)
   return [...seen]
+}
+
+/**
+ * Denied hosts that are neither the negative probe's example.com nor a host
+ * the preset already allows: the tool tried to reach something the preset
+ * does not cover, so the preset is incomplete however the install ended. A
+ * plain-HTTP request refused by the proxy names no host (`request`) and says
+ * nothing about the preset, so it is not unexpected here.
+ */
+function unexpectedDenials(denials, presetHosts) {
+  return denials.filter(line => {
+    const host = line.split(' ')[0]
+    if (host === 'request') return false
+    return host !== 'example.com:443' && !presetHosts.has(host)
+  })
+}
+
+/**
+ * A registry response or proxy resolution failure that waiting and trying
+ * once more can pass, as opposed to a missing host or a tool error, which a
+ * retry would only repeat. The patterns are status-shaped on purpose (a
+ * bare `429` in a port or a hash must not count):
+ *
+ * - HTTP 429 or 5xx from the registry. Maven Central rate-limits by egress
+ *   IP, and GitHub-hosted runners share egress IPs, so a cold install can
+ *   draw a 429 for an allowed host while the same install passes minutes
+ *   later on another runner (measured in CI, 2026-12-11: both Maven and
+ *   Gradle got `status code: 429`/`Received status code 429` from
+ *   repo.maven.apache.org with no host denied, then passed unchanged in
+ *   later runs). repo1.maven.org is the same service under its legacy name
+ *   (a CNAME for repo.maven.apache.org), so repointing at it would not
+ *   escape the same IP bucket.
+ * - a proxy refusal, before any registry contact, for a host the preset
+ *   allows: the host was allowed, so this is the proxy's DNS/connect stage
+ *   failing on that runner at that moment (measured in CI, 2026-12-11:
+ *   Composer's dist download from api.github.com failed with `resolved to
+ *   a blocked address` while its Packagist metadata succeeded, and the same
+ *   case passed unchanged in the runs before and after). The caller checks
+ *   separately that no host outside the preset was denied, so a missing
+ *   host can never take this path.
+ */
+const TRANSIENT_HTTP = /status code:?\s*(?:429|5\d\d)\b|HTTP\/[\d.]+\s+(?:429|5\d\d)\b|\b429\b[^\n]{0,80}Too Many Requests|Too Many Requests[^\n]{0,40}\b429\b|returned error:?\s*(?:429|5\d\d)\b/i
+const TRANSIENT_PROXY_REASON = /^(?:resolved to a blocked address|could not resolve|could not connect|the proxy is at its connection limit)$/
+
+function transientFailure(stdout, stderr, denials, presetHosts) {
+  if (TRANSIENT_HTTP.test(`${stdout}\n${stderr}`)) return true
+  return denials.some(line => {
+    const match = /^(\S+) \(([^)]*)\)$/.exec(line)
+    return match !== null && presetHosts.has(match[1]) && TRANSIENT_PROXY_REASON.test(match[2])
+  })
 }
 
 /**
@@ -424,79 +487,98 @@ for (const case_ of cases) {
     skip,
     // Cold installs on a slow runner (Maven/Gradle/.NET especially) need
     // minutes, not the suite's usual seconds. The spawn timeout below is
-    // the hard bound; this keeps the test runner from killing a merely
-    // slow case first.
-    timeout: 600_000,
+    // the hard bound for one attempt; this timeout must cover the one
+    // permitted retry as well, or the runner would kill a retried attempt
+    // before it could report its own result.
+    timeout: 1_200_000,
   }, async t => {
-    const { home, project, tmp } = fixture(t, case_)
-    const pathPrefix = case_.prepareHome ? case_.prepareHome(home, exe) : null
-    const install = typeof case_.command === 'function' ? case_.command(exe) : case_.command
-    const script = [
-      install,
-      `s=$?; if [ $s -ne 0 ]; then echo "INSTALL_FAILED:$s"; exit $s; fi`,
-      `echo ${INSTALL_OK}`,
-      `node negative-probe.mjs; n=$?; if [ $n -ne 0 ]; then echo "NEGATIVE_FAILED:$n"; exit 3; fi`,
-    ].join('\n')
-    let result
-    try {
-      result = spawnSync(process.execPath, [cli, 'run', '--no-browser', '--headless', '--agent', 'none', '--', 'sh', '-c', script], {
-        cwd: project,
-        env: vajraEnv(home, tmp, pathPrefix),
-        encoding: 'utf-8',
-        timeout: 570_000,
-        maxBuffer: 16 * 1024 * 1024,
-      })
-    } catch (error) {
-      record(case_, 'fail', `could not start vajra run: ${error.message}`)
-      throw error
-    }
-    const stdout = result.stdout ?? ''
-    const stderr = result.stderr ?? ''
-    const denials = deniedHosts(stderr)
-    const diagnostic = [
-      `status=${result.status} error=${result.error?.message ?? 'none'}`,
-      denials.length ? `denied hosts: ${denials.join('; ')}` : 'denied hosts: (none in stderr)',
-      `--- stdout (tail) ---\n${stdout.slice(-2000)}`,
-      `--- stderr (tail) ---\n${stderr.slice(-3000)}`,
-    ].join('\n')
-    t.diagnostic(diagnostic)
-
-    const failed = (message) => {
-      record(case_, 'fail', `${message}; denied: ${denials.join(', ') || '(none)'}`)
-      assert.fail(`${message}\n${diagnostic}`)
-    }
-    if (result.error) failed(`vajra run did not complete (${result.error.message})`)
-    if (result.status !== 0) {
-      if (stdout.includes('INSTALL_FAILED')) failed(`the ${case_.toolLabel} install failed under preset ${case_.preset}; a denied host above is a missing preset host, not a tool failure to paper over`)
-      else if (stdout.includes('NEGATIVE_FAILED')) failed('the install ran, but the negative request to example.com was not refused with a proxy 403')
-      else failed(`vajra run exited ${result.status}`)
-    }
-    assert.ok(stdout.includes(INSTALL_OK), `install success marker missing\n${diagnostic}`)
-    if (!NEGATIVE_LINE.test(stdout)) failed(`the negative probe did not report a proxy 403 for example.com\n${diagnostic}`)
-    if (!denials.some(line => line.startsWith('example.com:443'))) {
-      failed(`the proxy denial log does not name example.com:443, so the refusal cannot be credited to the allowlist\n${diagnostic}`)
-    }
-    if (case_.checkOutput && !case_.checkOutput(stdout)) failed(`the ${case_.toolLabel} install produced no success evidence on stdout\n${diagnostic}`)
-    if (!case_.verify(project)) failed(`the ${case_.toolLabel} install exited 0 but its expected output file is missing\n${diagnostic}`)
-    // A denied host outside the preset means the preset is missing a host
-    // the tool tried to use: the install may still have succeeded by
-    // retrying or not needing the answer, but the preset is not proven
-    // complete. Say so as a failure naming the exact host, which is the
-    // actionable signal. A failure on an *allowed* host (the proxy's
-    // "could not resolve" kind, e.g. a transient DNS error npm retried
-    // past) is not this: the host is in the preset, and the successful
-    // install already proved the rest.
     const presetHosts = new Set(NETWORK_PRESETS[case_.preset] ?? [])
-    const unexpected = denials.filter(line => {
-      const host = line.split(' ')[0]
-      // A request that was not a CONNECT (a plain-HTTP GET sent to the proxy) names no host: nothing was
-      // reached, and the proxy refuses it by design, so it says nothing about the preset's hosts.
-      if (host === 'request') return false
-      return host !== 'example.com:443' && !presetHosts.has(host)
-    })
-    if (unexpected.length > 0) {
-      failed(`the install touched hosts outside preset ${case_.preset}: ${unexpected.join('; ')} (add the exact host to the ecosystem table if the tool really needs it)`)
+    // At most two attempts: the install, and one retry after a transient
+    // failure (see transientFailure). Each attempt gets a fresh fixture, so
+    // its home, project and per-project tool cache start empty again.
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      const { home, project, tmp } = fixture(t, case_)
+      const pathPrefix = case_.prepareHome ? case_.prepareHome(home, exe) : null
+      const install = typeof case_.command === 'function' ? case_.command(exe) : case_.command
+      const script = [
+        install,
+        `s=$?; if [ $s -ne 0 ]; then echo "INSTALL_FAILED:$s"; exit $s; fi`,
+        `echo ${INSTALL_OK}`,
+        `node negative-probe.mjs; n=$?; if [ $n -ne 0 ]; then echo "NEGATIVE_FAILED:$n"; exit 3; fi`,
+      ].join('\n')
+      let result
+      try {
+        result = spawnSync(process.execPath, [cli, 'run', '--no-browser', '--headless', '--agent', 'none', '--', 'sh', '-c', script], {
+          cwd: project,
+          env: vajraEnv(home, tmp, pathPrefix),
+          encoding: 'utf-8',
+          timeout: 570_000,
+          maxBuffer: 16 * 1024 * 1024,
+        })
+      } catch (error) {
+        record(case_, 'fail', `could not start vajra run: ${error.message}`)
+        throw error
+      }
+      const stdout = result.stdout ?? ''
+      const stderr = result.stderr ?? ''
+      const denials = deniedHosts(stderr)
+      const diagnostic = [
+        `status=${result.status} error=${result.error?.message ?? 'none'}`,
+        denials.length ? `denied hosts: ${denials.join('; ')}` : 'denied hosts: (none in stderr)',
+        `--- stdout (tail) ---\n${stdout.slice(-2000)}`,
+        `--- stderr (tail) ---\n${stderr.slice(-3000)}`,
+      ].join('\n')
+      t.diagnostic(`attempt ${attempt}\n${diagnostic}`)
+      const unexpected = unexpectedDenials(denials, presetHosts)
+
+      // Why this attempt failed, or null when it passed every check. The
+      // checks and their order are the ones this case has always made; the
+      // only addition is that an install failure is classified before it is
+      // reported, so a transient one can be retried (below) instead of
+      // failing outright.
+      let failure = null
+      if (result.error) failure = `vajra run did not complete (${result.error.message})`
+      else if (result.status !== 0) {
+        if (stdout.includes('INSTALL_FAILED')) failure = `the ${case_.toolLabel} install failed under preset ${case_.preset}; a denied host above is a missing preset host, not a tool failure to paper over`
+        else if (stdout.includes('NEGATIVE_FAILED')) failure = 'the install ran, but the negative request to example.com was not refused with a proxy 403'
+        else failure = `vajra run exited ${result.status}`
+      } else if (!stdout.includes(INSTALL_OK)) failure = 'install success marker missing'
+      else if (!NEGATIVE_LINE.test(stdout)) failure = 'the negative probe did not report a proxy 403 for example.com'
+      else if (!denials.some(line => line.startsWith('example.com:443'))) {
+        failure = 'the proxy denial log does not name example.com:443, so the refusal cannot be credited to the allowlist'
+      } else if (case_.checkOutput && !case_.checkOutput(stdout)) failure = `the ${case_.toolLabel} install produced no success evidence on stdout`
+      else if (!case_.verify(project)) failure = `the ${case_.toolLabel} install exited 0 but its expected output file is missing`
+      // A denied host outside the preset means the preset is missing a host
+      // the tool tried to use: the install may still have succeeded by
+      // retrying or not needing the answer, but the preset is not proven
+      // complete. Say so as a failure naming the exact host, which is the
+      // actionable signal. A failure on an *allowed* host (the proxy's
+      // "could not resolve" kind, e.g. a transient DNS error npm retried
+      // past) is not this: the host is in the preset, and the successful
+      // install already proved the rest.
+      if (failure === null && unexpected.length > 0) {
+        failure = `the install touched hosts outside preset ${case_.preset}: ${unexpected.join('; ')} (add the exact host to the ecosystem table if the tool really needs it)`
+      }
+
+      if (failure === null) {
+        record(case_, 'pass', `preset ${case_.preset} sufficient for ${case_.toolLabel} install; example.com refused${attempt === 2 ? ' (on the one transient retry)' : ''}`)
+        return
+      }
+      // Retry once, only when the failure is the install's, carries a
+      // transient signal, and touched nothing outside the preset. Any of
+      // those missing means the first attempt's failure is the result to
+      // report: a missing host stays a missing host, and a confinement or
+      // probe failure is not dressed up as registry weather. The pause lets
+      // a rate-limit bucket that the shared runner egress just emptied start
+      // to refill; a fast failure such as Gradle's single 429 would otherwise
+      // be retried inside the same window it came from.
+      if (attempt === 1 && !result.error && stdout.includes('INSTALL_FAILED') && unexpected.length === 0 && transientFailure(stdout, stderr, denials, presetHosts)) {
+        t.diagnostic(`attempt 1 failed with a transient registry/proxy signal for preset ${case_.preset}; retrying once with a fresh fixture and tool cache`)
+        await new Promise(resolve => setTimeout(resolve, 30_000))
+        continue
+      }
+      record(case_, 'fail', `${failure}; denied: ${denials.join(', ') || '(none)'}`)
+      assert.fail(`${failure}\n${diagnostic}`)
     }
-    record(case_, 'pass', `preset ${case_.preset} sufficient for ${case_.toolLabel} install; example.com refused`)
   })
 }

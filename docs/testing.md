@@ -84,7 +84,11 @@ Two end-to-end groups are off by default and skip with the reason printed:
 
 - `VAJRA_E2E_NETWORK=1` — `registry-presets.e2e.test.mjs` and the install cases in
   `stack-workflows.test.mjs` use the real network registries. The normal suite is
-  offline.
+  offline. The registry-presets harness retries a case once, in a fresh fixture,
+  only when the install failed on a transient registry response (HTTP 429/5xx) or
+  a proxy resolution refusal for a host its preset already allows, and nothing
+  outside the preset was denied; a retried case must still pass every check,
+  including the refused request to a non-preset host.
 - `VAJRA_E2E_T3=1` — `t3-e2e.test.mjs` starts a real T3 Code server and makes real,
   tiny model calls, so it needs a T3 install (`VAJRA_E2E_T3_BIN` or `t3` on PATH) and
   signed-in agents. See `docs/t3-integration.md`, “End-to-end check”.
