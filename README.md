@@ -314,7 +314,7 @@ A cache is deliberately not shared between projects. A tool that ignores its var
 
 ## Troubleshooting
 
-- **`Permission denied` or `Read-only file system` in the project.** That is the policy working. Open the control page and tick the right, or edit `.vajra.json` and restart the session. Each operation needs a specific right; see [docs/rights-matrix.md](docs/rights-matrix.md).
+- **`Permission denied` or `Read-only file system` in the project.** That is the policy working. Open the control page and tick the right, or edit `.vajra.json` and run `vajra restart`. (A host you allow on the page works at once, with no restart.) Each operation needs a specific right; see [docs/rights-matrix.md](docs/rights-matrix.md).
 - **A path outside the project is needed.** Paths outside the project cannot be granted from the control page. Name only project paths in `.vajra.json`.
 - **A new agent fails on a fresh home.** A direct run (`vajra claude`) creates that agent's missing state directories. The plain `vajra` shell cannot know which agent will start, so it grants only directories that already exist; run the agent once outside Vajra first, or use the direct form.
 - **A tool ignores the proxy variables.** It has no route in restricted mode and fails closed. Configure the tool's own proxy setting, or add the host it needs and set the tool's proxy explicitly.
