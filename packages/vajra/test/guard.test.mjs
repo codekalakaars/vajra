@@ -58,6 +58,32 @@ test('files the command creates are readable and runnable, not just writable', {
   assert.match(result.stdout, /^ran\n/)
 })
 
+test('create rules refuse outside the view, unless the policy file was absent when the outer process loaded the policy', { skip }, t => {
+  // The refusal is the guard's: create grants write over everything beneath the folder, so a writable
+  // .vajra.json (mounted read-only only by the view) must refuse a view-less run. The outer shell passes
+  // whether the file existed at its load: absent then, a file a sibling session planted since is judged
+  // at the next start, and must not refuse this one (the many-sessions race). Both branches, deterministically:
+  const runGuarded = join(import.meta.dirname, 'support', 'run-guarded.mjs')
+  const { root, project } = world(t)
+  const home = join(root, 'home')
+  mkdirSync(home)
+  writeFileSync(join(project, '.vajra.json'), JSON.stringify({ version: 1, default: { create: true } }))
+  const run = extra => spawnSync(process.execPath, [runGuarded, JSON.stringify({
+    projectDir: project,
+    command: ['sh', '-c', 'echo RAN'],
+    env: { PATH: '/usr/bin:/bin', HOME: home },
+    ...extra,
+  })], { encoding: 'utf-8' })
+
+  const refused = run({})
+  assert.equal(refused.status, 125, refused.stderr)
+  assert.match(refused.stderr, /has "create" rules, which need the shell's read-only view/)
+
+  const plantedAfterLoad = run({ policyFilePresentAtLoad: false })
+  assert.equal(plantedAfterLoad.status, 0, plantedAfterLoad.stderr)
+  assert.match(plantedAfterLoad.stdout, /^RAN\n/)
+})
+
 test('a file outside the project cannot be read, and none can be written', { skip }, t => {
   const { project, outside } = world(t)
   const read = sh(project, `cat ${outside}/secret.txt`)

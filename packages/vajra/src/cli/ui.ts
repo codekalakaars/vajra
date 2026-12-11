@@ -54,6 +54,16 @@ export function uiCommand(): Command {
         process.stderr.write(`vajra: dashboard stopped: http://127.0.0.1:${record?.port}/\n`)
         return
       }
+      // The stop handlers are registered before anything is started, not at the wait below: a stop that
+      // arrives while the dashboard is starting (its record already written) must still close it cleanly.
+      // Registered only at the wait, the default disposition would kill the process first and leave the
+      // record behind — the next start clears it, but a graceful stop should not depend on winning that race.
+      let resolveStop: () => void = () => {}
+      const stopped = new Promise<void>(resolve => { resolveStop = resolve })
+      const onSignal = (): void => { resolveStop() }
+      process.once('SIGINT', onSignal)
+      process.once('SIGTERM', onSignal)
+      process.once('SIGHUP', onSignal)
       const wantedPort = options.port
       const second = options.new === true
       if (!second) {
@@ -116,17 +126,10 @@ export function uiCommand(): Command {
       if (options.open === true && await openBrowser(server.browserUrl)) {
         process.stderr.write('vajra: dashboard opened in your browser\n')
       }
-      await new Promise<void>(resolve => {
-        const done = (): void => {
-          process.off('SIGINT', done)
-          process.off('SIGTERM', done)
-          process.off('SIGHUP', done)
-          resolve()
-        }
-        process.once('SIGINT', done)
-        process.once('SIGTERM', done)
-        process.once('SIGHUP', done)
-      })
+      await stopped
+      process.off('SIGINT', onSignal)
+      process.off('SIGTERM', onSignal)
+      process.off('SIGHUP', onSignal)
       await server.close()
     })
 }

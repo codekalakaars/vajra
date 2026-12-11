@@ -89,6 +89,9 @@ const sessionName = ((): string => {
 })()
 // Exec-only tracing (argv 20, appended after the session name so older launches keep their positions).
 const traceExecOnly = process.argv[20] === '1'
+// Whether `.vajra.json` existed when the outer process loaded the policy (argv 21, appended the same way;
+// older launches omit it and the guard falls back to probing the file as it stands).
+const policyFilePresentAtLoad = process.argv[21] === '1' ? true : process.argv[21] === '' ? false : undefined
 if (!projectDir) {
   process.stderr.write('vajra: the view was started without a project\n')
   process.exit(2)
@@ -288,6 +291,7 @@ process.exitCode = await (async (): Promise<number> => {
       dryRun: false,
       quiet: true,
       ...(presetPolicy === undefined ? {} : { policyOverride: presetPolicy }),
+      ...(policyFilePresentAtLoad === undefined ? {} : { policyFilePresentAtLoad }),
       ...(workingDir === undefined ? {} : { cwd: workingDir }),
       ...(headless ? { headless: true } : {}),
       env: { ...env, ...networkEnv, ...cacheEnvForLaunch, ...jvmEnv, ...(direct ? {} : { PS1: sessionPrompt(sessionName) }), ...(promptCommand === undefined ? {} : { PROMPT_COMMAND: promptCommand }) },

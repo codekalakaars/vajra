@@ -52,6 +52,13 @@ export interface GuardOptions {
    * the same loader as a real file; never written anywhere.
    */
   policyOverride?: unknown
+  /**
+   * Whether `.vajra.json` existed when the outer process loaded the policy (`false` for an
+   * in-memory preset/balanced policy). The create-rules refusal judges the file as it was at
+   * that load: a file another session planted afterwards is judged at the next start, and
+   * must not refuse this one. Undefined (a direct guard run) keeps the live-disk probe.
+   */
+  policyFilePresentAtLoad?: boolean
   /** Where the command starts: inside the project. Defaults to the project root. */
   cwd?: string
   /**
@@ -145,8 +152,12 @@ export async function runGuarded(options: GuardOptions): Promise<number> {
 
   // Landlock gives a create folder write over everything beneath it; what keeps the names that already exist
   // unchanged is the view, which mounts them read-only. Without it the grant would be real, so refuse. The policy
-  // file is the one name that must never be changeable, so it is the check.
-  if (projectPolicy.create.length > 0 && !options.dryRun && policyFileWritable(project.real)) {
+  // file is the one name that must never be changeable, so it is the check. The outer process reports whether
+  // the file was there when it loaded the policy: absent then, a file a sibling session planted since is
+  // judged at the next start (it was never loaded here), and must not refuse this start; the live probe below
+  // would otherwise see that new file — writable here under the root create grant — and refuse a session that
+  // is running in the view exactly as it should.
+  if (projectPolicy.create.length > 0 && !options.dryRun && options.policyFilePresentAtLoad !== false && policyFileWritable(project.real)) {
     write(`vajra: ${POLICY_FILE} has "create" rules, which need the shell's read-only view of the existing files, and this command is not running in it. Start it with \`vajra\``)
     return GUARD_EXIT_SETUP
   }
