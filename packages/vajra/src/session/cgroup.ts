@@ -429,8 +429,8 @@ export function isSessionCgroupPath(path: string): boolean {
 // registered session cgroups. It only ever removes a path `isSessionCgroupPath` accepts.
 // ---------------------------------------------------------------------------
 
-const DEADMAN = `
-const url = process.argv[1]
+/** The helper's reading/cleanup logic, run by the reparented second stage (and, if that cannot start, by the first stage itself). The `url` of this module's build arrives as the parameter. */
+const DEADMAN_BODY = `
 const own = ${SESSION_CGROUP_NAME.toString()}
 const registered = new Set()
 let pending = ''
@@ -453,6 +453,40 @@ process.stdin.on('end', async () => {
   process.exit(0)
 })
 `
+
+/**
+ * Stage one, this process's direct child. It spawns stage two through a `/bin/sh` intermediate
+ * that backgrounds it (inheriting a dup of the pipe as stdin) and exits at once, so stage two is
+ * reparented out of this process's tree (to init/a subreaper) within moments of starting: a host
+ * that stops a session by killing its whole process tree — every descendant, deepest first —
+ * cannot find stage two by ancestry and kill it before it can clean up, which is exactly the
+ * sweep the broker's teardown (and real session-tree kills) perform. Two details make the pipe
+ * survive the intermediate's exit: stage one stays alive (Node closes this process's stdin
+ * stream when its direct child exits — measured), never reading stdin itself, only watching for
+ * this process's death via its parent pid; and the shell saves fd 0 to fd 3 before backgrounding,
+ * because a shell otherwise redirects a background command's stdin from /dev/null (measured).
+ * Anything written before stage two starts reading waits in the pipe buffer. If the intermediate
+ * cannot start, stage one runs the body itself, in-tree, exactly as the helper originally did.
+ */
+const DEADMAN = `
+const url = process.argv[1]
+const title = process.argv[2]
+const body = ${'BODY'}
+const outer = process.ppid
+import('node:child_process').then(({ spawn }) => {
+  let spawned = false
+  try {
+    const child = spawn('/bin/sh', ['-c', 'exec 3<&0; exec "$@" <&3 &', 'sh', process.execPath, '-e', 'const url = process.argv[1]\\n' + body, url, title], { detached: true, stdio: ['inherit', 'ignore', 'ignore'], env: {} })
+    child.unref()
+    spawned = child.pid !== undefined
+  } catch { /* fall through to running the body here */ }
+  if (spawned) {
+    setInterval(() => { if (process.ppid !== outer) process.exit(0) }, 200)
+  } else {
+    new Function('url', body)(url)
+  }
+}, () => { new Function('url', body)(url) })
+`.replace('BODY', JSON.stringify(DEADMAN_BODY))
 
 let deadman: ChildProcess | null = null
 
