@@ -368,6 +368,120 @@ test('ui stop bodies are bounded JSON, and usage errors are 125', async t => {
   assert.equal(run(['ui', 'extra']).status, 125)
 })
 
+test('ui export route downloads exactly what the CLI export writes, behind the same auth', async t => {
+  const fx = fixture(t)
+  const gone = await fx.gonePid()
+  fx.record('20260101-000040-e001', {
+    pid: gone,
+    endedAt: Date.now() - 1_000,
+    exitCode: 0,
+    // A hostile recorded name: it must never reach the download filename.
+    name: 'evil\r\nContent-Disposition: forged <script>alert(1)</script>',
+  }, [
+    { kind: 'exec', t: 1, pid: 1, argv: ['make', 'test'] },
+    { kind: 'file', t: 2, op: 'write', path: 'ro.txt', zone: 'project', denied: { kind: 'refused', rule: 'the default gives readable', fix: 'add "write": true' } },
+    { kind: 'note', t: 3, text: 'done' },
+  ])
+  const ui = await fx.startUi()
+
+  // The CLI renderer is the one source of truth, in both formats.
+  for (const format of ['md', 'json']) {
+    const run = spawnSync(process.execPath, [cli, 'activity', 'export', '20260101-000040-e001', '--format', format], { cwd: fx.project, env: fx.env, encoding: 'utf-8', timeout: 30_000 })
+    assert.equal(run.status, 0, run.stderr)
+    const res = await ui.call(`/api/sessions/20260101-000040-e001/export?format=${format}`)
+    assert.equal(res.status, 200)
+    assert.equal(res.headers.get('content-type'), format === 'json' ? 'application/json; charset=utf-8' : 'text/markdown; charset=utf-8')
+    const disposition = res.headers.get('content-disposition')
+    assert.match(disposition, /^attachment; filename="[A-Za-z0-9._-]+"$/)
+    assert.ok(!/evil|forged|script|\r|\n/.test(disposition), `hostile name reached the header: ${disposition}`)
+    assert.equal(await res.text(), run.stdout, `the ${format} download differs from vajra activity export`)
+  }
+
+  // Default format is Markdown, as the CLI's is.
+  const plain = await ui.call('/api/sessions/20260101-000040-e001/export')
+  assert.equal(plain.status, 200)
+  assert.match(plain.headers.get('content-type'), /text\/markdown/)
+
+  // Auth and routing: no token, wrong token, foreign Host, unknown id,
+  // a bad format and a non-GET method are all refused like every other route.
+  assert.equal((await ui.call('/api/sessions/20260101-000040-e001/export', { token: null })).status, 401)
+  assert.equal((await ui.call('/api/sessions/20260101-000040-e001/export', { token: 'wrong' })).status, 401)
+  const auth = { Authorization: `Bearer ${ui.token}` }
+  assert.equal(await ui.raw('/api/sessions/20260101-000040-e001/export', { ...auth, Host: 'evil.example' }), 403)
+  assert.equal(await ui.raw('/api/sessions/20260101-000040-e001/export', { ...auth, Host: `127.0.0.1:${ui.port}`, Origin: 'http://evil.example' }), 403)
+  assert.equal((await ui.call('/api/sessions/no-such-session/export')).status, 404)
+  assert.equal((await ui.call('/api/sessions/20260101-000040-e001/export?format=xml')).status, 400)
+  assert.equal((await ui.call('/api/sessions/20260101-000040-e001/export', { method: 'POST', body: {} })).status, 404)
+
+  // The filename builder itself, against ids no listing would ever carry
+  // (listSessions only accepts generated ids, but the route must not trust
+  // that): every result is one safe filename token, whatever goes in.
+  const { exportFilename } = await import(pathToFileURL(join(dist, 'ui', 'server.js')).href)
+  for (const hostileId of ['bad\nid\r"x" ../../etc', '..', '', '...', 'a/b\\c:d*e?f"g<h>i|j', '\u001b[31mevil', 'x'.repeat(300)]) {
+    for (const format of ['md', 'json']) {
+      const name = exportFilename(hostileId, format)
+      assert.match(name, /^vajra-session-[A-Za-z0-9._-]+\.(md|json)$/, `unsafe filename for ${JSON.stringify(hostileId)}: ${name}`)
+      assert.ok(!name.includes('..'), `dot-dot component survived: ${name}`)
+    }
+  }
+  assert.equal(exportFilename('20260101-000040-e001', 'md'), 'vajra-session-20260101-000040-e001.md')
+})
+
+test('ui detail carries the kernel-limits record and the exact denied-file-attempts total', async t => {
+  const fx = fixture(t)
+  const gone = await fx.gonePid()
+  const deniedEvent = t => ({ kind: 'file', t, op: 'write', path: 'ro.txt', zone: 'project', denied: { kind: 'refused', rule: 'the default gives readable', fix: 'add "write": true to "ro.txt"' } })
+  fx.record('20260101-000050-c001', {
+    pid: gone,
+    endedAt: Date.now() - 1_000,
+    cgroup: { mode: 'explicit', active: true, path: '/sys/fs/cgroup/vajra\u001b[31m --token=supersecretvalue', parentDir: '/sys/fs/cgroup', maxProcesses: 256 },
+  }, [deniedEvent(1), deniedEvent(2), deniedEvent(3), { kind: 'file', t: 4, op: 'read', path: 'a.txt', zone: 'project', denied: { kind: 'hidden', rule: 'hidden by read: false', fix: 'show it only if needed' } }])
+  fx.record('20260101-000051-b001', { pid: gone, endedAt: Date.now() - 2_000, cgroup: { mode: 'bogus', active: 'yes' } }, [])
+  fx.record('20260101-000052-a001', {
+    pid: gone, endedAt: Date.now() - 3_000,
+    sources: { net: true, exec: true, files: false, changes: true },
+  }, [deniedEvent(1)])
+
+  const ui = await fx.startUi()
+  const listTextRes = await ui.call('/api/sessions')
+  const listText = await listTextRes.text()
+  assert.ok(!listText.includes('\u001b'), 'a raw escape from the cgroup path reached the JSON')
+  assert.ok(!listText.includes('supersecretvalue'), 'a secret-shaped cgroup path value was not redacted')
+  const list = JSON.parse(listText)
+  const cgrp = list.sessions.find(session => session.id === '20260101-000050-c001')
+  assert.equal(cgrp.cgroup.active, true)
+  assert.equal(cgrp.cgroup.mode, 'explicit')
+  assert.equal(cgrp.cgroup.maxProcesses, 256)
+  assert.match(cgrp.cgroup.path, /\/sys\/fs\/cgroup\/vajra/)
+  assert.ok(!cgrp.cgroup.path.includes('supersecretvalue'))
+  assert.equal(cgrp.deniedFileAttempts, null, 'a list summary does not read the events file')
+  const bogus = list.sessions.find(session => session.id === '20260101-000051-b001')
+  assert.equal(bogus.cgroup, null, 'a misshapen recorded cgroup is null, never trusted text')
+
+  const detail = await (await ui.call('/api/sessions/20260101-000050-c001')).json()
+  assert.equal(detail.session.deniedFileAttempts, 4, 'three repeats of one denied path plus one hidden attempt')
+  assert.equal(detail.session.cgroup.maxProcesses, 256)
+  const notrace = await (await ui.call('/api/sessions/20260101-000052-a001')).json()
+  assert.equal(notrace.session.deniedFileAttempts, null, 'an untraced session reports not-looked, not zero')
+})
+
+test('the dashboard page stays dependency-free: labelled controls, focus ring, phone layout, no console', async t => {
+  const { renderUiPage } = await import(pathToFileURL(join(dist, 'ui', 'page.js')).href)
+  const html = renderUiPage('abc')
+  for (const label of ['<label for="search">', '<label for="status-filter">', '<label for="sort">']) {
+    assert.ok(html.includes(label), `missing ${label}`)
+  }
+  assert.match(html, /id="status-filter"/)
+  assert.match(html, /value="failed"/)
+  assert.match(html, /:focus-visible/)
+  assert.match(html, /max-width: 480px/)
+  assert.match(html, /font-size: 16px/)
+  assert.match(html, /Export Markdown/)
+  assert.match(html, /Lost the connection/)
+  assert.ok(!/<link\b|src=|@import|url\(https?|fonts\./.test(html), 'the page loads nothing external')
+  assert.ok(!/console\.(log|warn|error|info|debug)/.test(html), 'the page script logs nothing')
+})
+
 test('ui refuses a port that is already taken and says so', async t => {
   const fx = fixture(t)
   const blocker = createServer()
