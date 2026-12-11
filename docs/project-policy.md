@@ -4,7 +4,7 @@
 
 `vajra init` can propose a starter `.vajra.json` after inspecting the current project. It prints each proposed right and its risks before asking to write; review it with `vajra init --print`. The proposal is a starting point, and absent output folders need to exist before they can have rules (`--create-output-dirs` creates common output folders for detected ecosystems). Git commit mode is included only when explicitly requested with `--git commit`.
 
-**Precedence with your user configuration.** The developer's own per-agent settings live in `$XDG_CONFIG_HOME/vajra/config.json` (see [user-config.md](user-config.md)), outside the project. For each setting the order is: this file first, then `agents.<name>`, then `default`, then the built-in balanced default — with one exception. For the `network` and `env` keys below, the user configuration is a **floor**: this file may make them stricter (restricted instead of open, filtered instead of passthrough, a narrower allowlist, an extra `deny`), but a looser part is ignored with one stderr line (`vajra: ignored .vajra.json network: it is looser than your configuration for claude`). A cloned repository ships its `.vajra.json`; it must not be able to switch off the developer's network or environment protections by shipping a permissive file. The exact definition of "looser" for each key is in [user-config.md](user-config.md#precedence-and-the-floor).
+**Precedence with your user configuration.** The developer's own per-agent settings live in `$XDG_CONFIG_HOME/vajra/config.json` (see [user-config.md](user-config.md)), outside the project. For each setting the order is: this file first, then `agents.<name>`, then `default`, then the built-in balanced default — with one exception. For the `network`, `env` and `overload` keys below, the user configuration is a **floor**: this file may make them stricter (restricted instead of open, filtered instead of passthrough, a narrower allowlist, an extra `deny`, a smaller overload limit), but a looser part is ignored with one stderr line (`vajra: ignored .vajra.json network: it is looser than your configuration for claude`, likewise `env` and `overload`). A cloned repository ships its `.vajra.json`; it must not be able to switch off the developer's network, environment or overload protections by shipping a permissive file. The exact definition of "looser" for each key is in [user-config.md](user-config.md#precedence-and-the-floor).
 
 ## The format
 
@@ -91,6 +91,22 @@ Warnings go to stderr only, one line each, with the other `vajra:` startup lines
 **Secret-looking** is exactly this rule, applied to the uppercased name: split on `_` and secret if any whole part is one of `TOKEN TOKENS SECRET SECRETS PASSWORD PASSWD PASSPHRASE CREDENTIAL CREDENTIALS COOKIE APIKEY AUTH KEY`; or the name starts with `AWS_`, `AZURE_`, `GH_`, `GITHUB_` or `GITLAB_`; or it is exactly `GPG_AGENT_INFO`, `DOCKER_HOST`, `KUBECONFIG`, `DATABASE_URL`, `REDIS_URL` or `MONGODB_URI`. So `MONKEY` and `KEYBOARD` are not secret-looking (no whole part matches), while `API_KEY`, `SSH_AUTH_SOCK`, `GITHUB_ACTIONS` and lowercase `npm_token` are. Vajra's own variables and the chosen agent's own variables are never reported. This rule only decides what a warning names; it never decides what is kept.
 
 The control page keeps the `env` key and its position when it saves a rights, Git or network change, and a restart applies the new key like any other edit.
+
+## The `overload` key
+
+`overload` is optional, and has the same shape in your user configuration (see [user-config.md](user-config.md)). It states this project's session limits for [overload protection](overload.md) — when Vajra warns, stops the heaviest branch, and finally the session:
+
+```json
+{
+  "version": 1,
+  "overload": { "maxMemory": "4G", "maxCpu": 4, "graceSeconds": 60, "enabled": true }
+}
+```
+
+- `maxMemory` is a size string (`4G`, `500M`) for the session tree's resident memory; `maxCpu` is a positive number of cores; `graceSeconds` is a whole number from 1 to 3600 (default 60); `enabled` is a boolean (default `true`). Any other key, value or type is refused naming `.vajra.json` and the key, and startup exits 125.
+- Omitted fields take the user's setting, then the defaults (the machine-relative thresholds in [overload.md](overload.md)).
+- **This file is floored by the user configuration.** It may tighten a limit — a smaller `maxMemory`/`maxCpu`, a shorter `graceSeconds` — but it may never raise a limit or lengthen the grace above the user's, and it may **never turn the guard off**: `"enabled": false` here is loosening even with no user setting (the default is on), so it is ignored with one stderr line, `vajra: ignored .vajra.json overload: …`. The developer turns the guard off with `--no-overload-guard` or their own configuration, never from a cloned file. A command-line flag wins over both files for that run.
+- The control page keeps the `overload` key and its position when it saves a rights, Git or network change, and a restart applies a changed key like any other edit.
 
 ## What each right means
 

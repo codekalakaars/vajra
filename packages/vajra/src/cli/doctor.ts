@@ -11,6 +11,7 @@ import {
   checkActivity,
   checkAgents,
   checkDashboardDir,
+  checkOverload,
   checkShellAgents,
   checkWrappers,
   doctorOneLine,
@@ -21,7 +22,7 @@ import {
   type DoctorRow,
 } from './doctor-checks.js'
 
-export { checkActivity, checkAgents, checkDashboardDir, checkShellAgents, checkWrappers, doctorOneLine, landlockFeatures, landlockFeatureSummary, probeCommandRecording, probeRestrictedNetwork } from './doctor-checks.js'
+export { checkActivity, checkAgents, checkDashboardDir, checkOverload, checkShellAgents, checkWrappers, doctorOneLine, landlockFeatures, landlockFeatureSummary, probeCommandRecording, probeRestrictedNetwork } from './doctor-checks.js'
 export type { CommandRecordingProbeOptions, DashboardDirCheckOptions, DoctorRow, DoctorRowStatus, LandlockFeature, RestrictedProbeOptions, ShellAgentsCheckOptions } from './doctor-checks.js'
 
 export const DOCTOR_EXIT_ENFORCED = 0
@@ -102,7 +103,7 @@ function renderRowLines(item: DoctorRow, color: boolean): string[] {
   const symbol = item.status === 'ok' ? '✔' : item.status === 'problem' ? '✘' : 'ℹ'
   const code = item.status === 'ok' ? 32 : item.status === 'problem' ? 31 : 33
   const painted = color ? `\x1b[${code}m${symbol}\x1b[0m` : symbol
-  const head = `  ${painted}  ${item.name.padEnd(12)}${item.text}`
+  const head = `  ${painted}  ${item.name.padEnd(Math.max(12, item.name.length + 1))}${item.text}`
   const lines = [head]
   const indent = `  ${' '.repeat(3)}${' '.repeat(12)}`
   if (item.detail !== null && item.detail !== '') lines.push(`${indent}${item.detail}`)
@@ -293,6 +294,7 @@ export function doctorCommand(): Command {
         const extraRows: DoctorRow[] = [
           restricted,
           recording,
+          checkOverload({ env: process.env }),
           ...checkAgents({ env: process.env }),
           checkShellAgents({ env: process.env }),
           ...checkWrappers({ env: process.env }),

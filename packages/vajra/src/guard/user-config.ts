@@ -5,6 +5,9 @@ import { AGENTS, type AgentName } from './agents.js'
 import { describeValue, PolicyFileError } from './policy-error.js'
 import { parseNetworkPolicy, type NetworkPolicy } from './network-policy.js'
 import { parseEnvPolicy, type EnvMode, type EnvPolicy } from './env-policy.js'
+import { parseOverloadPolicy, type OverloadSettings } from './overload-policy.js'
+
+export { floorOverload } from './overload-policy.js'
 import { activityRoot } from '../activity/log.js'
 import { sameFile } from '../cli/project-root.js'
 
@@ -20,15 +23,16 @@ export { PolicyFileError }
  *     "default": { ...settings... },
  *     "agents": { "claude": { ...settings... }, ... } }
  *
- * A setting is `preset`, `network`, `env`, `grants` or `git`, each in exactly
- * the shape the matching `.vajra.json` key has. The merged settings for one
- * agent (`default` under `agents.<name>`) are a floor for `network` and
- * `env` against a project's own file: see `floorNetwork` and `floorEnv`.
+ * A setting is `preset`, `network`, `env`, `grants`, `git` or `overload`, each
+ * in exactly the shape the matching `.vajra.json` key has. The merged settings
+ * for one agent (`default` under `agents.<name>`) are a floor for `network`,
+ * `env` and `overload` against a project's own file: see `floorNetwork`,
+ * `floorEnv` and `floorOverload` (in `overload-policy.ts`).
  */
 export const USER_CONFIG_AGENTS: readonly AgentName[] = AGENTS.map(agent => agent.name)
 
 const TOP_KEYS = new Set(['version', 'default', 'agents'])
-const SETTING_KEYS = new Set(['preset', 'network', 'env', 'grants', 'git'])
+const SETTING_KEYS = new Set(['preset', 'network', 'env', 'grants', 'git', 'overload'])
 const GRANT_KEYS = new Set(['read', 'write'])
 
 /** Directories a grant may never name: granting one would expose the system. */
@@ -67,6 +71,8 @@ export interface UserSettings {
   envDeny: string[]
   envSpecified: boolean
   grants: UserGrants
+  /** The section's `overload` limits, field by field; absent fields take the other section's, then the defaults. */
+  overload?: OverloadSettings
   /** True when the section named at least one setting; an empty section contributes nothing. */
   specified: boolean
 }
@@ -93,6 +99,10 @@ export interface EffectiveUserSettings {
   envDenySource?: string
   grantsRead: { path: string; source: string }[]
   grantsWrite: { path: string; source: string }[]
+  /** The merged `overload` limits, when either section set any field. */
+  overload?: OverloadSettings
+  /** Where each merged overload field came from (`default`, `agents.<name>`), for `config show` and doctor. */
+  overloadSources?: { maxMemory?: string; maxCpu?: string; graceSeconds?: string; enabled?: string }
   /** The `default` section named at least one setting. */
   defaultContributed: boolean
   /** This agent's section named at least one setting (false when there is no single agent). */
@@ -180,7 +190,7 @@ const emptySettings = (): UserSettings => ({
 function parseSettings(value: unknown, path: string, where: string, home: string): UserSettings {
   const record = plainObject(value, path, where)
   for (const key of Object.keys(record)) {
-    if (!SETTING_KEYS.has(key)) fail(path, `unknown key "${key}" in ${where}; known keys are preset, network, env, grants, git`)
+    if (!SETTING_KEYS.has(key)) fail(path, `unknown key "${key}" in ${where}; known keys are preset, network, env, grants, git, overload`)
   }
   const out = emptySettings()
   out.specified = Object.keys(record).length > 0
@@ -215,6 +225,9 @@ function parseSettings(value: unknown, path: string, where: string, home: string
     out.envMode = typeof env.mode === 'string' ? forced.mode : undefined
     out.envAllow = forced.allow
     out.envDeny = forced.deny
+  }
+  if (record.overload !== undefined) {
+    out.overload = parseOverloadPolicy(record.overload, path, `${where}.overload`)
   }
   out.grants = parseGrants(record.grants, path, `${where}.grants`, home)
   return out
@@ -265,6 +278,17 @@ function mergeSettings(base: UserSettings, over: UserSettings | undefined): User
       read: unionInOrder(base.grants.read, over.grants.read),
       write: unionInOrder(base.grants.write, over.grants.write),
     },
+    // Overload fields override field by field, like `preset`: the agent's
+    // section names what it changes and inherits the rest from `default`.
+    overload: base.overload === undefined && over.overload === undefined
+      ? undefined
+      : {
+          ...(base.overload ?? {}),
+          ...(over.overload?.maxMemoryBytes !== undefined ? { maxMemory: over.overload.maxMemory, maxMemoryBytes: over.overload.maxMemoryBytes } : {}),
+          ...(over.overload?.maxCpuCores !== undefined ? { maxCpuCores: over.overload.maxCpuCores } : {}),
+          ...(over.overload?.graceSeconds !== undefined ? { graceSeconds: over.overload.graceSeconds } : {}),
+          ...(over.overload?.enabled !== undefined ? { enabled: over.overload.enabled } : {}),
+        },
     specified: base.specified || over.specified,
   }
 }
@@ -418,6 +442,15 @@ export function effectiveUserSettings(config: UserConfig, agent: AgentName | nul
     out.envModeSource = source(over?.envMode !== undefined, base.envMode !== undefined)
     out.envAllowSource = source((over?.envAllow.length ?? 0) > 0, base.envAllow.length > 0)
     out.envDenySource = source((over?.envDeny.length ?? 0) > 0, base.envDeny.length > 0)
+  }
+  if (merged.overload !== undefined && Object.keys(merged.overload).length > 0) {
+    out.overload = merged.overload
+    out.overloadSources = {
+      maxMemory: source(over?.overload?.maxMemoryBytes !== undefined, base.overload?.maxMemoryBytes !== undefined),
+      maxCpu: source(over?.overload?.maxCpuCores !== undefined, base.overload?.maxCpuCores !== undefined),
+      graceSeconds: source(over?.overload?.graceSeconds !== undefined, base.overload?.graceSeconds !== undefined),
+      enabled: source(over?.overload?.enabled !== undefined, base.overload?.enabled !== undefined),
+    }
   }
   return out
 }

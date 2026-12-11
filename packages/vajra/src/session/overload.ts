@@ -127,12 +127,20 @@ export class OverloadState {
   private previous: { at: number; ticks: number } | null = null
   private current: OverloadLevel = 'ok'
   private reason = ''
+  private nextActsAt: number | null = null
 
   constructor(private readonly limits: OverloadLimits = DEFAULT_LIMITS, private readonly protectedPids: () => ReadonlySet<number> = () => new Set()) {}
 
   /** The worst level reached by any condition at the last step, and why. */
   get level(): OverloadLevel { return this.current }
   get why(): string { return this.reason }
+
+  /**
+   * When (`at` time) the guard will next act on a hard condition this session is responsible for, or null while
+   * nothing is due: the earliest end of a grace period already running. For display, so a person can tell how
+   * long they have to clear the overload themselves.
+   */
+  get actsAt(): number | null { return this.nextActsAt }
 
   /** Cores the session tree used since the previous step; 0 on the first. */
   private cpuCores(sample: Sample): number {
@@ -242,6 +250,7 @@ export class OverloadState {
     const cores = this.cpuCores(sample)
     let worst: OverloadLevel = 'ok'
     let worstWhy = ''
+    let actsAt: number | null = null
 
     for (const condition of this.conditions(sample, cores)) {
       let memory = this.memory.get(condition.id)
@@ -268,6 +277,10 @@ export class OverloadState {
       memory.hardSince ??= sample.at
       // Not this session's doing: say so (the warning above) and leave it alone.
       if (!condition.responsible) continue
+      if (!memory.stopped) {
+        const due = Math.max(memory.hardSince + this.limits.graceMs, memory.lastActionAt === null ? 0 : memory.lastActionAt + this.limits.graceMs)
+        actsAt = actsAt === null ? due : Math.min(actsAt, due)
+      }
       const heldFor = sample.at - memory.hardSince
       const sinceAction = memory.lastActionAt === null ? Infinity : sample.at - memory.lastActionAt
       if (heldFor < this.limits.graceMs || sinceAction < this.limits.graceMs) continue
@@ -287,6 +300,7 @@ export class OverloadState {
 
     this.current = worst
     this.reason = worstWhy
+    this.nextActsAt = actsAt
     return events
   }
 }

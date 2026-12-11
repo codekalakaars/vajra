@@ -154,11 +154,15 @@ export class ActivityLog {
     }
   }
 
-  /** The overload level now, for `vajra status` and the dashboard; `ok` clears it. */
-  setOverload(level: 'ok' | 'warning' | 'critical', why: string): void {
+  /** The overload level now, for `vajra status`, the dashboard and the control page; `ok` clears it. */
+  get overload(): SessionMeta['overload'] {
+    return this.meta.overload === undefined ? undefined : { ...this.meta.overload }
+  }
+
+  setOverload(level: 'ok' | 'warning' | 'critical', why: string, actsAt?: number | null): void {
     if (this.fd === null) return
     if (level === 'ok') { if (this.meta.overload === undefined) return; delete this.meta.overload }
-    else this.meta.overload = { level, why: why.slice(0, 300) }
+    else this.meta.overload = { level, why: why.slice(0, 300), ...(actsAt !== undefined && actsAt !== null && Number.isFinite(actsAt) ? { actsAt } : {}) }
     try { writeAtomic(join(this.dir, 'meta.json'), JSON.stringify(this.meta)) } catch { /* see end() */ }
   }
 

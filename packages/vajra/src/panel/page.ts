@@ -16,6 +16,8 @@ export function renderPage(nonce: string): string {
   #banner { margin: 14px 20px; padding: 12px 14px; border: 1px solid var(--accent); border-radius: 8px; display: flex; gap: 12px; align-items: center; justify-content: space-between; }
   #banner.error { border-color: var(--bad); }
   #banner[hidden] { display: none; }
+  #overload-banner { margin: 14px 20px; padding: 12px 14px; border: 1px solid var(--bad); border-radius: 8px; }
+  #overload-banner[hidden] { display: none; }
   button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid var(--accent); background: var(--accent); color: #fff; cursor: pointer; }
   button:disabled { opacity: .5; cursor: default; }
   #git-control, #network-control, #activity-control { margin: 14px 0; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
@@ -42,6 +44,7 @@ export function renderPage(nonce: string): string {
 <body>
 <header><h1>Vajra</h1><span id="project"></span></header>
 <div id="banner" hidden><span id="message"></span><div id="detail" class="tag"></div><button id="apply" hidden>Apply and restart shell</button></div>
+<div id="overload-banner" hidden><span id="overload-message"></span></div>
 <main>
   <section id="git-control"><label for="git-mode"><strong>Git access</strong></label>
     <select id="git-mode"><option value="read-only">Read only</option><option value="commit">Allow commits</option></select>
@@ -71,6 +74,8 @@ export function renderPage(nonce: string): string {
   var expanded = { '': true };
   var banner = document.getElementById('banner');
   var message = document.getElementById('message');
+  var overloadBanner = document.getElementById('overload-banner');
+  var overloadMessage = document.getElementById('overload-message');
   var apply = document.getElementById('apply');
   var gitMode = document.getElementById('git-mode');
   var networkMode = document.getElementById('network-mode');
@@ -96,6 +101,19 @@ export function renderPage(nonce: string): string {
   var detail = document.getElementById('detail');
   var liveNote = '', liveUntil = 0;
   function show(text, isError) { banner.hidden = false; banner.className = isError ? 'error' : ''; message.textContent = text; detail.textContent = ''; apply.hidden = true; }
+
+  // The overload banner is separate from the rules banner above: it is the running session telling the
+  // developer it is in trouble (and, when critical, when Vajra will act if it does not clear). The reason
+  // is a string from the activity record, so it is written with textContent only, like everything else here.
+  function renderOverload(overload) {
+    if (!overload || (overload.level !== 'warning' && overload.level !== 'critical')) { overloadBanner.hidden = true; overloadMessage.textContent = ''; return; }
+    var text = 'Overload ' + overload.level + ': ' + overload.why;
+    if (overload.level === 'critical' && typeof overload.actsInMs === 'number' && overload.actsInMs > 0) {
+      text += ' Vajra will act in about ' + Math.ceil(overload.actsInMs / 1000) + 's if this does not clear.';
+    }
+    overloadBanner.hidden = false;
+    overloadMessage.textContent = text;
+  }
   // What an Allow did, in the banner for a few seconds: "live" means the running shell can use it now, with no restart.
   function allowed(host, result) {
     if (result && result.live) { liveNote = 'Allowed ' + host + ' now, with no restart. Ask the agent to try again.'; liveUntil = Date.now() + 8000; poll(); }
@@ -303,6 +321,7 @@ export function renderPage(nonce: string): string {
 
   function poll() {
     return api('/api/status').then(function (status) {
+      renderOverload(status.overload);
       document.getElementById('project').textContent = status.project;
       gitMode.value = status.git;
       if (status.problem) { show('The rules cannot be used: ' + status.problem, true); return; }
@@ -329,7 +348,7 @@ export function renderPage(nonce: string): string {
       else if (preview) parts.push('Nothing else is running in the shell.');
       detail.textContent = parts.join(' ');
       apply.textContent = 'Apply and restart shell'; apply.hidden = false; apply.disabled = false;
-    }, function () { show('Vajra has ended, or this page lost its session. Close it and use the new address vajra prints.', true); });
+    }, function () { renderOverload(null); show('Vajra has ended, or this page lost its session. Close it and use the new address vajra prints.', true); });
   }
 
   gitMode.onchange = function () {

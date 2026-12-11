@@ -5,6 +5,9 @@ import { basename, dirname, join, parse as parsePath } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { AGENTS, defaultShellAgents, detectInstalledAgents, executablesOnPath, pathInsideDir, type AgentProfile } from '../guard/agents.js'
 import { controlDir } from '../session/control.js'
+import { DEFAULT_LIMITS } from '../session/overload.js'
+import { effectiveUserSettings, loadUserConfig, userConfigPath } from '../guard/user-config.js'
+import { formatOverloadSize } from '../guard/overload-policy.js'
 import { findExecutable } from '../guard/launch.js'
 import { activityRoot, listSessions } from '../activity/log.js'
 import { resolveProject } from './project-root.js'
@@ -532,6 +535,92 @@ export function checkDashboardDir(options: DashboardDirCheckOptions = {}): Docto
     status: 'ok',
     text: `${dir} (mode 0700); socket path fits (${socketPathBytes} of about ${SOCKET_PATH_LIMIT} bytes)`,
     data: { ...base, exists: true, mode: modeText, symlink: false },
+  })
+}
+
+// ------------------------------------------------------------------ overload
+
+export interface OverloadCheckOptions {
+  env?: Readonly<Record<string, string | undefined>>
+}
+
+/**
+ * The overload guard row: whether it runs, and the effective thresholds a
+ * session starts with — the built-in defaults, with the user configuration's
+ * `default.overload` over them (doctor has no one agent, so the `default`
+ * section is the standing setting every launch inherits; a per-agent section
+ * overrides it for that agent's sessions). Turning the guard off in the
+ * configuration is the developer's own choice, so it is `info`, never a
+ * failure; a configuration that cannot be read is already the Config row's
+ * problem, repeated here so this row never looks quietly default.
+ */
+export function checkOverload(options: OverloadCheckOptions = {}): DoctorRow {
+  const env = options.env ?? process.env
+  const base = {
+    graceSeconds: DEFAULT_LIMITS.graceMs / 1000,
+    graceMs: DEFAULT_LIMITS.graceMs,
+    loadWarnPerCore: DEFAULT_LIMITS.loadWarn,
+    loadHardPerCore: DEFAULT_LIMITS.loadHard,
+    memoryWarnFreeFraction: DEFAULT_LIMITS.memoryWarnFree,
+    memoryHardFreeFraction: DEFAULT_LIMITS.memoryHardFree,
+    processesWarn: DEFAULT_LIMITS.processesWarn,
+    processesHard: DEFAULT_LIMITS.processesHard,
+  }
+  let overload: ReturnType<typeof effectiveUserSettings>['overload']
+  let sources: ReturnType<typeof effectiveUserSettings>['overloadSources']
+  try {
+    const config = loadUserConfig(userConfigPath(env), env)
+    const effective = config === null ? null : effectiveUserSettings(config, null)
+    overload = effective?.overload
+    sources = effective?.overloadSources
+  } catch (error) {
+    return row({
+      id: 'overload-guard',
+      name: 'Overload guard',
+      status: 'problem',
+      text: 'the user configuration could not be read, so its overload limits cannot be known',
+      detail: doctorOneLine(error instanceof Error ? error.message : String(error)),
+      fix: 'fix the configuration (`vajra config validate` names the file and key), then run `vajra doctor` again',
+      data: { enabled: null, ...base, maxMemory: null, maxMemoryBytes: null, maxCpuCores: null, source: 'user config' },
+    })
+  }
+  const fromConfig = sources !== undefined && Object.values(sources).some(value => value !== undefined)
+  const sourceName = fromConfig ? 'user config' : 'built-in defaults'
+  const fieldSource = (value: string | undefined): string => value !== undefined ? 'user config' : 'built-in defaults'
+  const graceSeconds = overload?.graceSeconds ?? base.graceSeconds
+  const maxMemory = overload?.maxMemory ?? (overload?.maxMemoryBytes !== undefined ? formatOverloadSize(overload.maxMemoryBytes) : null)
+  const data = {
+    enabled: overload?.enabled ?? true,
+    ...base,
+    graceSeconds,
+    maxMemory,
+    maxMemoryBytes: overload?.maxMemoryBytes ?? null,
+    maxCpuCores: overload?.maxCpuCores ?? null,
+    source: sourceName,
+    sources: {
+      enabled: fieldSource(sources?.enabled),
+      maxMemory: fieldSource(sources?.maxMemory),
+      maxCpu: fieldSource(sources?.maxCpu),
+      graceSeconds: fieldSource(sources?.graceSeconds),
+    },
+  }
+  if (overload?.enabled === false) {
+    return row({
+      id: 'overload-guard',
+      name: 'Overload guard',
+      status: 'info',
+      text: 'off in your configuration (the default section); sessions run without overload protection unless a flag or a project file turns it back on',
+      fix: 'to turn it back on, run `vajra config unset default overload.enabled`',
+      data,
+    })
+  }
+  const thresholds = `grace ${graceSeconds}s (source: ${fieldSource(sources?.graceSeconds)}); load warns at ${DEFAULT_LIMITS.loadWarn}/core, acts at ${DEFAULT_LIMITS.loadHard}/core; memory warns under ${DEFAULT_LIMITS.memoryWarnFree * 100}% available, acts under ${DEFAULT_LIMITS.memoryHardFree * 100}%; processes warn ${DEFAULT_LIMITS.processesWarn}, act ${DEFAULT_LIMITS.processesHard}; session memory ${maxMemory ?? 'no limit'} (source: ${fieldSource(sources?.maxMemory)}), session cpu ${overload?.maxCpuCores ?? 'no limit'} cores (source: ${fieldSource(sources?.maxCpu)})`
+  return row({
+    id: 'overload-guard',
+    name: 'Overload guard',
+    status: 'ok',
+    text: `on (${sourceName}): ${thresholds}`,
+    data,
   })
 }
 
