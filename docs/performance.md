@@ -92,6 +92,22 @@ named with it fail without it) and trades away no safety check.
 
 ## After
 
-To be filled in with the after numbers from the same measurements once
-each change above has landed; the tables in the commits that made the
-changes carry the numbers measured at the time.
+Same machine, same methods, after the changes above (the machine was
+shared throughout, and `node -e 0` itself ranged from about 28 ms to
+about 86 ms between batches, so read the phase times and the ratios
+rather than any one wall-clock batch):
+
+| Case | Before | After |
+|------|--------|-------|
+| `vajra --version` | about 127 ms (batch `node -e 0` about 28 ms) | about 68 ms (batch `node -e 0` about 30 ms) |
+| `vajra run -- true`, small project | about 282 ms median in its batch; timed runs' outer imports and lazy session load about 230 ms, inner imports about 130–160 ms under load | timed run 253 ms total, outer imports plus session load about 73 ms warm, inner imports 66 ms (one run; batches under load vary widely) |
+| plain `vajra` to its first prompt | about 384 ms median in its batch | about 290 ms median in the next batch; the panel server module is no longer on the way to the prompt at all |
+| a run in a project with about 150,000 files (`VAJRA_TIMING=1` phase run) | about 3,302 ms total: `activity-baseline` 752 ms, `activity-finish` 667 ms, inner guard apply 972 ms, `detect-project` 117 ms, nested git config scan 152 ms | about 1,428 ms total: `activity-baseline` 5 ms, `activity-finish` 2 ms, inner guard apply 247 ms; `detect-project` and the nested git config scan still walk the tree, as they must — they look for secrets and repository configs whose absence from the walk would weaken the policy, and together they are about 310 ms of what remains |
+
+What remains on the very large tree, in order: the inner guard's
+directory listing (unavoidable: it must visit every folder to know
+which rules apply, but it now adds a rule only where one is needed),
+project detection's secret-file scan, and the nested git config scan.
+Both scans read directory entries with their types and stat nothing
+they do not have to; scoping either would change what the policy hides
+or scrubs, so they were left exactly as they were.

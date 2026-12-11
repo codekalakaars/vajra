@@ -106,7 +106,7 @@ Everything Vajra persists, and what a different version reading it does. "State 
 | `<config dir>/config.json` | `vajra config set` | Same: version 1 required, unknown keys refused at startup |
 | `<state dir>/activity/<session>/meta.json` | every session start | `version: 1` required; a session whose meta is another version is skipped in listings, never acted on |
 | `<state dir>/activity/<session>/events.jsonl` | the tracer, the proxy, the change diff | No version field: one JSON event per line, and kinds a reader does not know are ignored, so newer events do not break older readers |
-| `<state dir>/activity/<session>/baseline.json` | session start (`--trace` summaries, `activity show`) | `version: 1`, shape-checked (the files map and each stamp's two numbers); another version or a malformed shape is not diffed against — the summary says no baseline instead of reporting phantom changes |
+| `<state dir>/activity/<session>/baseline.json` | session start (`--trace` summaries, `activity show`) | `version: 1`, shape-checked (the files map, each stamp's two numbers, and the walk's scope paths when it has them); another version or a malformed shape is not diffed against — the summary says no baseline instead of reporting phantom changes |
 | `<state dir>/ui.json` | `vajra ui` | `version: 1` (absent reads as 1); another version is not this dashboard's record |
 | `<state dir>/control/<pid>.panel.json` | a running session | Same rule as `ui.json` |
 | `<state dir>/control/<pid>.sock` | a running session | A Unix socket, not a file format: removed at the end, and swept by the next session when its pid is gone |

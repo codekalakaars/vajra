@@ -203,6 +203,21 @@ are built and verified (see [docs/releasing.md](docs/releasing.md)) but no
 - **On a real terminal**: the screen is restored on every exit path,
   SIGTERM is forwarded to the agent, and a nested bash keeps the session
   prompt.
+- **Faster to start and cheaper on very large projects** (measured in
+  [docs/performance.md](docs/performance.md)): a command loads only the
+  module it runs (`--version` and session help come from the light session
+  tree; the dashboard server and the activity export renderer load inside
+  their own actions), the outer process reuses Node's compile cache from
+  a validated 0700 directory under the state directory
+  (`VAJRA_NO_COMPILE_CACHE=1` opts out; the inner guard never uses it),
+  an interactive session starts its control page after the first prompt
+  is on its way instead of before it, the activity before/after
+  comparison covers what the session could write rather than the whole
+  tree (the record says so, and a walk that stops at its budget —
+  `VAJRA_ACTIVITY_WALK_MS` — never invents a deletion or creation), and
+  the inner guard adds a Landlock rule only where a path's rights reach
+  past what an ancestor folder's rule already grants. No refusal,
+  liveness, privacy or kernel check changed.
 - **`GOPATH` joins the per-project caches**, so ordinary Go module work
   (`go mod download`, build, vet) and ordinary Python (`venv` + pip) work
   confined under their registry presets; the checksum-database state Go

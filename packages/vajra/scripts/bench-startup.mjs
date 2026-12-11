@@ -12,7 +12,11 @@
  * and a small project vs a large one (about 20,000 files, created here).
  *
  * Usage:
- *   node scripts/bench-startup.mjs [--runs N] [--keep] [--timing] [case ...]
+ *   node scripts/bench-startup.mjs [--runs N] [--files N] [--keep] [--timing] [case ...]
+ *
+ * `--files N` sizes the large project (default 20,000 files); 150000 gives
+ * the very large tree the phase timings in docs/performance.md were taken
+ * on, at the cost of creating it once per invocation.
  *
  * Case names: small-restricted, small-open, small-policy-restricted,
  * small-policy-open, large-restricted, large-open, large-policy-restricted,
@@ -31,15 +35,17 @@ import { fileURLToPath } from 'node:url'
 
 const args = process.argv.slice(2)
 let runs = 20
+let largeFiles = 20_000
 let keep = false
 let timing = false
 const wanted = []
 for (let i = 0; i < args.length; i += 1) {
   const arg = args[i]
   if (arg === '--runs') { runs = Number(args[++i]); if (!Number.isInteger(runs) || runs < 1) { console.error('--runs needs a positive integer'); process.exit(2) } }
+  else if (arg === '--files') { largeFiles = Number(args[++i]); if (!Number.isInteger(largeFiles) || largeFiles < 1) { console.error('--files needs a positive integer'); process.exit(2) } }
   else if (arg === '--keep') keep = true
   else if (arg === '--timing') timing = true
-  else if (arg === '--help' || arg === '-h') { console.log('Usage: node scripts/bench-startup.mjs [--runs N] [--keep] [--timing] [case ...]'); process.exit(0) }
+  else if (arg === '--help' || arg === '-h') { console.log('Usage: node scripts/bench-startup.mjs [--runs N] [--files N] [--keep] [--timing] [case ...]'); process.exit(0) }
   else wanted.push(arg)
 }
 
@@ -50,8 +56,6 @@ if (!existsSync(vajraBin)) {
   process.exit(2)
 }
 
-const LARGE_FILES = 20_000
-
 function makeSmallProject(dir) {
   mkdirSync(join(dir, 'src'), { recursive: true })
   writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'bench-small', version: '0.0.0' }))
@@ -60,13 +64,13 @@ function makeSmallProject(dir) {
 }
 
 function makeLargeProject(dir) {
-  // About 20,000 files: 100 folders of 200 files, plus a manifest so the
-  // project also exercises ecosystem detection.
+  // About `--files` files (20,000 by default): folders of about 200 files,
+  // plus a manifest so the project also exercises ecosystem detection.
   writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'bench-large', version: '0.0.0' }))
   mkdirSync(join(dir, 'src'), { recursive: true })
   writeFileSync(join(dir, 'src', 'index.js'), 'console.log(1)\n')
-  const dirs = 100
-  const perDir = Math.floor(LARGE_FILES / dirs)
+  const dirs = Math.max(1, Math.ceil(largeFiles / 200))
+  const perDir = Math.floor(largeFiles / dirs)
   for (let d = 0; d < dirs; d += 1) {
     const folder = join(dir, `pkg-${String(d).padStart(3, '0')}`)
     mkdirSync(folder, { recursive: true })
