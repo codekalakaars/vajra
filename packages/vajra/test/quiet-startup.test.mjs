@@ -92,11 +92,11 @@ test('default interactive run: one status line plus the control-page line, nothi
   // The restricted default is the project's own registry and nothing else: nothing here uses an agent.
   assert.equal(existsSync(join(fx.project, '.vajra.json')), false, 'the balanced default writes no file')
 
-  const shell = fx.run([], { input: 'echo from-shell\nexit\n' })
+  const shell = fx.run(['--agent', 'all'], { input: 'echo from-shell\nexit\n' })
   assert.equal(shell.status, 0, shell.stderr)
   assert.match(shell.stdout, /from-shell/)
-  // The plain shell also grants every agent's state, so its cross-agent
-  // warning is the one extra line a fresh project legitimately adds.
+  // A shell granted every agent's state adds its cross-agent warning as the
+  // one extra line a fresh project legitimately adds.
   assert.equal(fx.vajraLines(shell.stderr).length, 3, shell.stderr)
   assert.match(shell.stderr, /vajra: warning: this shell grants every agent's state/)
   assert.doesNotMatch(shell.stderr, /Type exit to leave/)

@@ -56,7 +56,12 @@ vajra claude
 state visible. The same works for the other supported agents:
 `vajra opencode`, `vajra codex` and `vajra agy` (Antigravity; `vajra
 antigravity` is the same command). `vajra` alone opens a confined shell, and
-`vajra run -- make test` runs one command confined.
+`vajra run -- make test` runs one command confined. The shell grants the
+agents installed on this machine (a binary on `PATH`, or an existing state
+directory; every agent when none is detected), so only their logins and
+model hosts are reachable inside it. Scope it yourself with a list,
+`vajra --agent claude,codex` — the startup line names who is granted and who
+is not, and `vajra why` prints the same line.
 
 If the project has no `.vajra.json` yet, nothing is written: the balanced
 policy that `vajra init` would save applies in memory for this run
@@ -82,7 +87,8 @@ Read it as:
   for a base set, the chosen agent's own variables, and names the policy
   allows, so exported tokens do not reach the agent by default.
 - **network: restricted to …** — the network is restricted by default (see
-  below).
+  below). A shell's status line also carries `agents: …`, the agents whose
+  state and hosts it was granted.
 - **control page** — a local page for changing rights while Vajra runs. No
   browser is opened for you; add `--open` if you want one, and `--verbose`
   for the detailed startup lines instead of the one status line.
@@ -121,7 +127,7 @@ only the hosts in both lists, so add the host to its `.vajra.json` too.
 
 To check before starting a session whether a path or a host would be allowed and
 which rule decides it, run `vajra why <path>` or `vajra why <host>:<port>` (add
-`--agent <name>` for that agent's launch): it exits 0 when allowed and 1 when
+`--agent <list>` for those agents' launch): it exits 0 when allowed and 1 when
 refused or hidden. To open the network for this run only:
 
 ```bash

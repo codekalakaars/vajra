@@ -9,7 +9,7 @@ import { effectiveUserSettings, floorEnv, floorNetwork, loadUserConfig, userConf
 import { detectEcosystemPresets, detectProject, type InitProposal } from './init-proposal.js'
 import { timingMeasure } from '../timing.js'
 import { defaultNetwork, effectiveUserNetwork } from '../guard/default-network.js'
-import { AGENTS, resolveAgents, relativeOverrideNotes } from '../guard/agents.js'
+import { AGENTS, agentScopeLine, resolveAgents, relativeOverrideNotes } from '../guard/agents.js'
 import { buildConfinedEnv } from '../guard/env-policy.js'
 import { createAgentState } from '../session/agent-state.js'
 import { removeTree } from '../session/remove-tree.js'
@@ -183,7 +183,7 @@ export interface SessionLaunchOptions {
 /** Everything `prepareLaunch` and the shell's network-session decision need about the policy actually running. */
 export interface LaunchPolicyResolution {
   policy: ProjectPolicy
-  /** The resolved agent profiles for a direct command (empty for a shell or a command with none). */
+  /** The resolved agent profiles: a direct command's own (or its `--agent` list), a shell's chosen or installed agents. */
   chosen: ReturnType<typeof resolveAgents>
   direct: boolean
   home: string
@@ -243,8 +243,6 @@ const sameEnv = (a: ProjectPolicy['env'], b: ProjectPolicy['env']): boolean =>
  */
 export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balanced' | 'review'; command?: readonly string[]; agent?: string; networkMode?: 'open' | 'restricted'; detected?: DetectionReuse } = {}): LaunchPolicyResolution {
   const direct = options.command !== undefined && options.command.length > 0
-  const chosen = direct ? resolveAgents(options.command ?? [], options.agent, false) : []
-  const agentName = direct && chosen.length === 1 ? chosen[0]!.name : null
 
   // Resolve HOME once, as the launch below has always done: the view stages a
   // real directory at this path, so a symlinked HOME must not make the staged
@@ -253,6 +251,14 @@ export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balan
   let home = rawHome
   try { home = realpathSync(rawHome) } catch { /* HOME does not exist yet; the stage still mounts */ }
   if (home === '/') throw new Error('vajra: HOME is the filesystem root; refusing to build a private home directory')
+
+  // A shell resolves its agents here too, not only in the guard policy below, so the network
+  // presets, the env variables kept and the user-config sections it gets all follow the same
+  // `--agent` list — or, with no choice, the agents installed on this machine.
+  const chosen = direct
+    ? resolveAgents(options.command ?? [], options.agent, false)
+    : resolveAgents([], options.agent, true, { env: process.env, home, projectRoot })
+  const agentName = direct && chosen.length === 1 ? chosen[0]!.name : null
 
   // The user file is read here, in the outer process only, and refused at
   // startup exactly like a bad project policy when it is wrong.
@@ -264,7 +270,7 @@ export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balan
       projectRoot,
       configPath: userConfig.path,
       env: { ...process.env, HOME: home },
-      resolvedAgents: direct ? chosen.map(profile => profile.name) : AGENTS.map(profile => profile.name),
+      resolvedAgents: chosen.map(profile => profile.name),
     })
   }
 
@@ -275,8 +281,8 @@ export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balan
   // developer's choice for this one run, made after the standing config.
   const effectivePreset: 'balanced' | 'review' = options.preset ?? user?.preset ?? 'balanced'
   // The network nobody asked for is restricted: the agent's own model API and the registries of the ecosystems
-  // found here (guard/default-network.ts). A shell grants every agent's state, so it gets every agent's hosts.
-  const agentPresets = (direct ? chosen : AGENTS).flatMap(profile => [...profile.networkPresets])
+  // found here (guard/default-network.ts). A shell gets only its granted agents' hosts, like a direct command.
+  const agentPresets = chosen.flatMap(profile => [...profile.networkPresets])
   // Detection is lazy, and in two sizes. The full proposal (paths, hidden secrets,
   // workspace members) is needed only for the balanced in-memory policy when the
   // project has no file; every other case needs only the detected ecosystems'
@@ -468,9 +474,10 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   // as one of Vajra's own variables, which `deny` cannot remove, instead of hoping the original variable survives filtering.
   const enforcement = judgeEnforcement(currentCapabilities(process.env), process.env)
   const vajraOverrides: Record<string, string> = { HOME: home, VAJRA: '1', VAJRA_NOTICE_FILE: `${SHIM_DIR}/notice.md`, PATH: `${SHIM_DIR}:${process.env.PATH ?? ''}`, ...(enforcement.degraded ? { [ALLOW_DEGRADED]: '1' } : {}), ...(linkedWorktree ? { GIT_OPTIONAL_LOCKS: '0' } : {}), ...(process.env.VAJRA_TIMING === '1' ? { VAJRA_TIMING: '1' } : {}) }
-  // Variables an agent profile needs set because of the sandbox (setEnv): the chosen agent's for a direct run,
-  // every agent's for a shell that grants every agent's state. They are Vajra's values, so nothing removes them.
-  for (const profile of resolution.direct ? resolution.chosen : AGENTS) Object.assign(vajraOverrides, profile.setEnv ?? {})
+  // Variables an agent profile needs set because of the sandbox (setEnv): only the granted
+  // agents' (a shell scoped to Claude sets no Antigravity variable). They are Vajra's values,
+  // so nothing removes them.
+  for (const profile of resolution.chosen) Object.assign(vajraOverrides, profile.setEnv ?? {})
   const rawShellEnv = { ...developerEnv, ...vajraOverrides }
   const direct = resolution.direct
   // A direct command names the agent it will start, so its missing state directories can be
@@ -478,12 +485,12 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   // grants what already exists for every agent but chooses none of them, so the command does
   // not get to create every agent's login just because it was started under Vajra.
   const chosen = resolution.chosen
-  const madeState = createAgentState(chosen.length === 1 ? chosen : [], rawShellEnv)
-  // Which agent's own variables filtered mode keeps follows the same resolution as
-  // agent state: a direct command (including `vajra run`'s inference of the agent)
-  // keeps only its own, `--agent all` keeps the union, and a plain shell keeps the
-  // union because it grants every agent's state before an agent is chosen.
-  const envAgentProfiles = direct ? chosen : [...AGENTS]
+  // Only a direct run of one agent makes its state (see above); a shell, however it is
+  // scoped, creates nothing — a login it needs is made by the direct form or outside Vajra.
+  const madeState = createAgentState(direct && chosen.length === 1 ? chosen : [], rawShellEnv)
+  // Which agent's own variables filtered mode keeps follows the same resolution as agent
+  // state: the granted agents' union (one agent, a list, `all`, or a shell's installed set).
+  const envAgentProfiles = chosen
   const confinedEnv = buildConfinedEnv({
     policy: policy.env,
     developerEnv,
@@ -631,10 +638,11 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   // an argv word, never shell code, and the inner guard escapes it for PS1.
   const effectiveSessionName = cleanSessionName(options.sessionName) ?? defaultSessionName(direct ? (chosen.length === 1 ? chosen[0]?.name ?? null : null) : null, projectRoot)
   const inner = [nodeBinary, join(dirname(fileURLToPath(import.meta.url)), 'shell-inner.js'), projectRoot, JSON.stringify(view.hidden), JSON.stringify(resume ?? []), cacheDir, tmpDir, JSON.stringify(grantPolicy), restricted ? SANDBOX_EGRESS_SOCKET : '', JSON.stringify(learning ? ['*:443'] : restricted ? [...(options.network?.allow ?? [])] : []), JSON.stringify(direct ? options.command : []), resolution.innerOverride === undefined ? '' : JSON.stringify(resolution.innerOverride), workingDir, options.headless ? '1' : '', quiet ? '1' : '', traceSocket === undefined ? '' : '3', options.traceReads === true ? '1' : '', JSON.stringify(restricted ? [...loopbackPorts] : []), JSON.stringify(inbound === undefined ? [] : inbound.ports), JSON.stringify(effectiveSessionName)]
-  // A shell gets every agent's profile, so the directories each keeps its login and history in are writable too.
-  // A direct command gets only its own, so the other agents' state is not even in the view. `--agent all`
-  // deliberately asks for the shell's cross-agent grant on a direct command.
-  const everyAgent = !direct || options.agent === 'all'
+  // The granted profiles decide both: their directories are writable in the view, and the
+  // other agents' state is not even in it. More than one granted agent can read each other's
+  // state, so that — not merely being a shell — earns the cross-agent warning.
+  const grantedNames = AGENTS.filter(agent => grantPolicy.agentState.some(state => state.name === agent.name)).map(agent => agent.name)
+  const everyAgent = grantedNames.length === AGENTS.length
   const createdLine = createdStateMessage(madeState.created, home)
   const messages: string[] = createdLine === null ? [] : [createdLine]
   // An override that was ignored is named once, for the profiles this session resolved, before
@@ -645,8 +653,13 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   }
   messages.push(direct ? `vajra: run on ${projectRoot}\n` : `vajra: shell on ${projectRoot}\n`)
   messages.push(agentStateMessage(grantPolicy.agentState, home, everyAgent))
-  if (everyAgent && grantPolicy.agentState.length > 0) {
-    messages.push(`vajra: warning: this ${direct ? 'command' : 'shell'} grants every agent's state, so one agent can read another agent's login; start one agent directly with: vajra claude\n`)
+  // A shell (and a multi-agent direct run) names its whole scope and how to change it; a
+  // direct run of one agent already names that agent above, byte for byte as before.
+  if (!direct || chosen.length > 1) messages.push(`vajra: ${agentScopeLine(chosen)}\n`)
+  if (grantedNames.length > 1) {
+    messages.push(everyAgent
+      ? `vajra: warning: this ${direct ? 'command' : 'shell'} grants every agent's state, so one agent can read another agent's login; start one agent directly with: vajra claude\n`
+      : `vajra: warning: this ${direct ? 'command' : 'shell'} grants the state of ${grantedNames.join(', ')}, so one agent can read another agent's login; start one agent directly with: vajra claude\n`)
   }
   if (presetIgnored) messages.push(`vajra: --preset ${options.preset} ignored because this project has a ${POLICY_FILE}; the project's own policy wins\n`)
   if (resolution.userPresetIgnored) messages.push(`vajra: preset from your configuration ignored because this project has a ${POLICY_FILE}; the project's own policy wins\n`)
@@ -720,9 +733,12 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     // A user config that contributed is named in the status line, so a
     // session's restrictions can be traced to where they were set.
     const configShown = resolution.configName !== null ? `; config: ${resolution.configName}` : ''
+    // The agents clause rides on the one status line (never a line of its own), except for a
+    // direct run of one agent, whose status line is unchanged.
+    const agentsShown = !direct || chosen.length > 1 ? `; agents: ${chosen.map(profile => profile.name).join(', ') || 'none'}` : ''
     const status = options.headless
-      ? `vajra: headless: writable ${writableShown}${creatableShown}; ${hiddenShown}; network: ${networkShown}${configShown}\n`
-      : `vajra: ${projectRoot}: ${policyShown}; writable ${writableShown}${creatableShown}; ${hiddenShown}; env: ${policy.env.mode}; network: ${networkShown}${configShown}\n`
+      ? `vajra: headless: writable ${writableShown}${creatableShown}; ${hiddenShown}; network: ${networkShown}${agentsShown}${configShown}\n`
+      : `vajra: ${projectRoot}: ${policyShown}; writable ${writableShown}${creatableShown}; ${hiddenShown}; env: ${policy.env.mode}; network: ${networkShown}${agentsShown}${configShown}\n`
     const envLines = new Set(confinedEnv.lines.map(line => `${line}\n`))
     const kept = messages.filter(line =>
       line.includes('warning:')
@@ -752,6 +768,9 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
       gitLinkedWorktree: linkedWorktree !== null,
       nestedGitScan: view.gitScanDirectories > 0,
       ...(restricted && !learning ? { network: { mode: 'restricted' as const, allow: [...policy.network.effective] } } : {}),
+    // A scoped shell gets only its agents' launchers; a direct run of one agent keeps every
+    // launcher, exactly as before.
+    ...(direct && chosen.length === 1 ? {} : { agents: chosen.map(profile => profile.name) }),
     })
   }
 
@@ -822,8 +841,8 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
 }
 
 /**
- * The startup line naming the agent state this session can reach. A shell gets every profile,
- * a direct command only its own, and `none` means the view has no agent state at all. The paths
+ * The startup line naming the agent state this session can reach: the granted profiles, and
+ * `none` means the view has no agent state at all. The paths
  * are shortened to `~` because that is how a person names them, and only what actually exists is
  * listed: a missing directory cannot be granted.
  */

@@ -1,3 +1,5 @@
+import { accessSync, constants, existsSync, realpathSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 
 /**
@@ -210,27 +212,112 @@ export const AGENTS: readonly AgentProfile[] = [
 
 export class UnknownAgentError extends Error {}
 
+/** Every executable file `name` leads to on PATH, in order (absolute entries only: an empty or relative entry would mean the current directory). Shared with `vajra doctor`, which judges the same paths. */
+export function executablesOnPath(name: string, pathValue: string): string[] {
+  const out: string[] = []
+  for (const dir of pathValue.split(':')) {
+    if (!dir.startsWith('/')) continue
+    const candidate = join(dir, name)
+    try {
+      accessSync(candidate, constants.X_OK)
+      if (statSync(candidate).isFile() && !out.includes(candidate)) out.push(candidate)
+    } catch { /* not here */ }
+  }
+  return out
+}
+
+/** True when the path, or the file it finally leads to, is inside `root`: a symbolic link out of a PATH directory into a project counts as inside it. Shared with `vajra doctor`. */
+export function pathInsideDir(path: string, root: string): boolean {
+  const inside = (candidate: string): boolean => candidate === root || candidate.startsWith(`${root}/`)
+  if (inside(path)) return true
+  try { return inside(realpathSync(path)) } catch { return false }
+}
+
+/** What installed-agent detection looks at: the environment (for PATH and the agents' own directory overrides), the home directory, and the project a binary found inside must not count for. */
+export interface InstalledDetection {
+  env?: Readonly<Record<string, string | undefined>>
+  home?: string
+  projectRoot?: string | null
+}
+
 /**
- * Which profiles apply. `choice` is the `--agent` value: a name forces that profile, `all`
- * forces every profile, and `none` turns profiles off.
- *
- * An interactive shell (the plain `vajra`) gets every profile, because an agent is started
- * from inside it after the sandbox is applied and cannot be given more rights then. A direct
- * command (`vajra run`) gets only the profile named by its own basename; a shell or any other
- * program gets none. A shell command is a plain command there: starting `sh -c 'make test'`
- * must not hand it every agent's login or create every agent's state directories.
+ * The agents installed on this machine, the way `vajra doctor` reports them: a binary on PATH
+ * (never one supplied by the project itself, which doctor will not run either), or a primary
+ * state directory that already exists. Only existence is checked — doctor's `--version` probe
+ * is a diagnosis, and deciding a shell's scope must not run an agent to find out.
  */
-export function resolveAgents(command: readonly string[], choice: string | undefined, interactive: boolean): AgentProfile[] {
-  if (choice === 'none') return []
-  if (choice === 'all') return [...AGENTS]
+export function detectInstalledAgents(detection: InstalledDetection = {}): AgentProfile[] {
+  const env = detection.env ?? process.env
+  const home = detection.home ?? (env.HOME !== undefined && env.HOME.startsWith('/') ? env.HOME : homedir())
+  const projectRoot = detection.projectRoot ?? null
+  const pathValue = env.PATH ?? ''
+  return AGENTS.filter(profile => {
+    let stateDir: string | null = null
+    try {
+      stateDir = profile.write({ home, env })[0] ?? null
+    } catch { /* a profile that cannot name its state cannot be detected by it */ }
+    if (stateDir !== null && existsSync(stateDir)) return true
+    return profile.commands
+      .flatMap(command => executablesOnPath(command, pathValue))
+      .some(candidate => projectRoot === null || !pathInsideDir(candidate, projectRoot))
+  })
+}
+
+/**
+ * The agents a plain shell gets when nobody chose: the installed ones, so Claude cannot read
+ * Codex's login on a machine where Codex was never installed. When nothing is detected the
+ * shell keeps its old all-agents scope rather than silently granting no agent at all: a
+ * machine with no agent set up yet is exactly where a first login inside Vajra happens.
+ */
+export function defaultShellAgents(detection: InstalledDetection = {}): AgentProfile[] {
+  const installed = detectInstalledAgents(detection)
+  return installed.length > 0 ? installed : [...AGENTS]
+}
+
+/**
+ * The one line naming a session's agent scope the way a person changes it: what is granted,
+ * what is not, and the flag that changes it. Shared by the startup lines and `vajra why`, so
+ * the two cannot describe the same session differently.
+ */
+export function agentScopeLine(profiles: readonly AgentProfile[]): string {
+  const granted = AGENTS.filter(agent => profiles.some(profile => profile.name === agent.name)).map(agent => agent.name)
+  const notGranted = AGENTS.map(agent => agent.name).filter(name => !granted.includes(name))
+  const names = granted.length > 0 ? granted.join(', ') : 'none'
+  const tail = notGranted.length > 0 ? ` (not granted: ${notGranted.join(', ')})` : ' (all known agents)'
+  return `agents: ${names}${tail}; change with --agent <list|all|none>`
+}
+
+/**
+ * Which profiles apply. `choice` is the `--agent` value: one name forces that profile, a
+ * comma-separated list forces exactly those (duplicates collapse, `agy` names antigravity),
+ * `all` forces every profile, and `none` turns profiles off. `all` and `none` stand alone: a
+ * list mixing either with a name is refused rather than guessed at.
+ *
+ * Without a choice, an interactive shell (the plain `vajra`) gets the installed agents when
+ * the caller supplies detection context (see `defaultShellAgents`), and every profile when it
+ * does not — there is no machine to detect from then. A direct command (`vajra run`) gets only
+ * the profile named by its own basename; a shell or any other program gets none. A shell
+ * command is a plain command there: starting `sh -c 'make test'` must not hand it every
+ * agent's login or create every agent's state directories.
+ */
+export function resolveAgents(command: readonly string[], choice: string | undefined, interactive: boolean, detection?: InstalledDetection): AgentProfile[] {
   if (choice !== undefined) {
+    const expected = `${AGENTS.map(a => a.name).join(', ')}, all or none`
+    // No trimming: `--agent` has always been exact (`' claude'` is refused), and a list is
+    // refused the same way rather than quietly accepting a spelling nothing else accepts.
+    const tokens = choice.split(',')
+    if (tokens.some(token => token === '')) throw new UnknownAgentError(`--agent ${choice}: expected ${expected}`)
+    if (tokens.includes('all') || tokens.includes('none')) {
+      if (tokens.length > 1) throw new UnknownAgentError(`--agent ${choice}: expected ${expected}`)
+      return tokens[0] === 'all' ? [...AGENTS] : []
+    }
     // `agy` is the name of the antigravity binary, so it is accepted as an alias for
     // the profile; the refusal still lists the four profile names people choose by.
-    const named = AGENTS.find(agent => agent.name === (choice === 'agy' ? 'antigravity' : choice))
-    if (!named) throw new UnknownAgentError(`--agent ${choice}: expected ${AGENTS.map(a => a.name).join(', ')}, all or none`)
-    return [named]
+    const names = tokens.map(token => (token === 'agy' ? 'antigravity' : token))
+    if (names.some(name => !AGENTS.some(agent => agent.name === name))) throw new UnknownAgentError(`--agent ${choice}: expected ${expected}`)
+    return AGENTS.filter(agent => names.includes(agent.name))
   }
-  if (interactive) return [...AGENTS]
+  if (interactive) return detection === undefined ? [...AGENTS] : defaultShellAgents(detection)
   const typed = command[0] ? basename(command[0]) : ''
   return AGENTS.filter(agent => agent.commands.includes(typed))
 }

@@ -425,7 +425,9 @@ test('a known agent is inferred from the command basename, for every known agent
   }
 })
 
-test('plain vajra still grants every agent and prints the direct-start hint', { skip }, t => {
+test('plain vajra grants the installed agents (here: every one) and prints the direct-start hint', { skip }, t => {
+  // This fixture puts every agent's binary on PATH and every state directory in HOME,
+  // so the installed-agents default is all four.
   const fx = makeFixture(t)
   const script = `${probeSnippet()}\nexit\n`
   const result = fx.run(['--no-browser'], { input: script })

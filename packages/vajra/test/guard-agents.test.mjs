@@ -1,10 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const dist = join(import.meta.dirname, '..', 'dist', 'guard')
-const { AGENTS, resolveAgents, relativeOverrideNotes, UnknownAgentError } = await import(pathToFileURL(join(dist, 'agents.js')).href)
+const { AGENTS, resolveAgents, detectInstalledAgents, defaultShellAgents, agentScopeLine, relativeOverrideNotes, UnknownAgentError } = await import(pathToFileURL(join(dist, 'agents.js')).href)
 const { buildGuardPolicy } = await import(pathToFileURL(join(dist, 'policy.js')).href)
 
 const home = '/home/ada'
@@ -21,11 +23,56 @@ test('an agent is picked by the name the person typed, whatever directory it is 
   assert.deepEqual(names(resolveAgents(['codex', 'exec'], undefined, false)), ['codex'])
 })
 
-test('the plain shell gets every profile, but a shell started as a direct command gets none', () => {
+test('the plain shell with no machine to detect from gets every profile, but a shell started as a direct command gets none', () => {
   assert.deepEqual(resolveAgents(['sh'], undefined, false), [], 'vajra run -- sh is a plain command, not the chosen shell')
   assert.deepEqual(resolveAgents(['/usr/bin/zsh'], undefined, false), [], 'the basename is a shell, but nothing chose an agent')
-  assert.deepEqual(names(resolveAgents([], undefined, true)), ['claude', 'opencode', 'codex', 'antigravity'], 'the plain interactive shell')
+  assert.deepEqual(names(resolveAgents([], undefined, true)), ['claude', 'opencode', 'codex', 'antigravity'], 'the plain interactive shell, no detection context: all')
   assert.deepEqual(names(resolveAgents(['/bin/whatever'], undefined, true)), ['claude', 'opencode', 'codex', 'antigravity'], 'no command given: the interactive shell')
+})
+
+test('a comma-separated list grants exactly those agents, in profile order, duplicates aside', () => {
+  assert.deepEqual(names(resolveAgents(['sh'], 'claude,codex', false)), ['claude', 'codex'])
+  assert.deepEqual(names(resolveAgents([], 'codex,claude', true)), ['claude', 'codex'], 'the shell takes the same list')
+  assert.deepEqual(names(resolveAgents(['sh'], 'agy,claude', false)), ['claude', 'antigravity'], 'the agy alias works inside a list')
+  assert.deepEqual(names(resolveAgents(['sh'], 'codex,codex', false)), ['codex'], 'a duplicate collapses')
+  assert.deepEqual(names(resolveAgents(['claude'], 'opencode', false)), ['opencode'], 'an explicit choice still beats the command name')
+})
+
+test('a list with a bad name, an empty piece, or all/none mixed in lists the choices', () => {
+  for (const choice of ['bogus', 'claude,bogus', 'claude,', ',claude', 'all,claude', 'none,claude', '', ' claude', 'claude, codex']) {
+    assert.throws(() => resolveAgents(['sh'], choice, false), error => error instanceof UnknownAgentError && /claude, opencode, codex, antigravity, all or none/.test(error.message), choice)
+  }
+})
+
+test('installed detection: a binary on PATH or an existing state directory, never a project binary', t => {
+  const root = mkdtempSync(join(tmpdir(), 'vajra-agents-detect-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const home = join(root, 'home')
+  const bin = join(root, 'bin')
+  const project = join(root, 'project')
+  for (const dir of [home, bin, project]) mkdirSync(dir, { recursive: true })
+  const fake = (dir, name) => { writeFileSync(join(dir, name), '#!/bin/sh\n'); chmodSync(join(dir, name), 0o755) }
+  fake(bin, 'claude')
+  fake(bin, 'agy')
+  mkdirSync(join(home, '.codex'))
+  const env = { HOME: home, PATH: bin }
+  assert.deepEqual(names(detectInstalledAgents({ env, home, projectRoot: project })), ['claude', 'codex', 'antigravity'])
+  // A binary that only the project supplies does not count: doctor will not run it either.
+  fake(project, 'opencode')
+  assert.deepEqual(names(detectInstalledAgents({ env: { ...env, PATH: `${project}:${bin}` }, home, projectRoot: project })), ['claude', 'codex', 'antigravity'])
+  // Nothing detected: the shell default falls back to every agent.
+  const empty = join(root, 'empty-home')
+  mkdirSync(empty)
+  assert.deepEqual(detectInstalledAgents({ env: { HOME: empty, PATH: join(root, 'no-bin') }, home: empty, projectRoot: project }), [])
+  assert.deepEqual(names(defaultShellAgents({ env: { HOME: empty, PATH: join(root, 'no-bin') }, home: empty, projectRoot: project })), ['claude', 'opencode', 'codex', 'antigravity'])
+  assert.deepEqual(names(resolveAgents([], undefined, true, { env, home, projectRoot: project })), ['claude', 'codex', 'antigravity'], 'the shell default is the detected set')
+})
+
+test('the scope line names the granted, the not granted, and the flag that changes it', () => {
+  const subset = AGENTS.filter(agent => ['claude', 'codex'].includes(agent.name))
+  assert.equal(agentScopeLine(subset), 'agents: claude, codex (not granted: opencode, antigravity); change with --agent <list|all|none>')
+  assert.equal(agentScopeLine([]), 'agents: none (not granted: claude, opencode, codex, antigravity); change with --agent <list|all|none>')
+  assert.equal(agentScopeLine(AGENTS), 'agents: claude, opencode, codex, antigravity (all known agents); change with --agent <list|all|none>')
 })
 
 test('an unknown program gets no profile', () => {

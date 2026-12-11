@@ -425,8 +425,8 @@ test('full stack: filtered keeps only the chosen agent variables', { skip }, (t)
   assert.equal(names.has('ANTHROPIC_API_KEY'), false)
   assert.equal(names.has('OPENAI_API_KEY'), false)
 
-  // A plain shell keeps the union, like it grants every agent's state.
-  result = run({})
+  // Every agent granted keeps the union of their variables.
+  result = run({ agent: 'all' })
   names = envNames(result.stdout)
   assert.equal(names.get('ANTHROPIC_API_KEY'), 'anthropic-value')
   assert.equal(names.get('OPENAI_API_KEY'), 'openai-value')

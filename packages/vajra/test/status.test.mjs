@@ -113,7 +113,7 @@ test('status lists a running session and stop ends it (outer process gone)', { s
   })
   assert.ok(found, 'status --json never listed the running session')
   const [view] = listed.sessions
-  assert.deepEqual(Object.keys(view).sort(), ['age', 'ageMs', 'agent', 'allowlistSize', 'command', 'headless', 'id', 'name', 'network', 'pid', 'project', 'startedAt', 'state'].sort())
+  assert.deepEqual(Object.keys(view).sort(), ['age', 'ageMs', 'agent', 'allowlistSize', 'command', 'headless', 'id', 'name', 'network', 'pid', 'project', 'rulesChanged', 'startedAt', 'state'].sort())
   assert.equal(view.name, 'shell@project')
   assert.equal(view.state, 'running')
   assert.equal(view.project, fx.project)
