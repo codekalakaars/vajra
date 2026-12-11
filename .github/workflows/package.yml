@@ -108,6 +108,9 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
+          # setup-node v5 turns package-manager caching on by itself when package.json has a `packageManager`
+          # field, which needs pnpm on PATH; these jobs install nothing with pnpm, so caching is off.
+          package-manager-cache: false
 
       - name: Install bubblewrap
         shell: bash
@@ -156,6 +159,9 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
+          # setup-node v5 turns package-manager caching on by itself when package.json has a `packageManager`
+          # field, which needs pnpm on PATH; these jobs install nothing with pnpm, so caching is off.
+          package-manager-cache: false
 
       - name: Install bubblewrap
         shell: bash
@@ -200,6 +206,9 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
+          # setup-node v5 turns package-manager caching on by itself when package.json has a `packageManager`
+          # field, which needs pnpm on PATH; these jobs install nothing with pnpm, so caching is off.
+          package-manager-cache: false
 
       - name: Install bubblewrap
         shell: bash
