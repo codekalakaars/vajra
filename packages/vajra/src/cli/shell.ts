@@ -11,7 +11,8 @@ import { sessionSummaryLines } from '../activity/session-summary.js'
 import { safe } from '../activity/sanitize.js'
 import { defaultSessionName } from '../activity/name.js'
 import { displayLine } from './display.js'
-import { startGuardrails, type Limits } from '../session/guardrails.js'
+import { diskUsage, freeDiskBytes, startGuardrails, type Limits } from '../session/guardrails.js'
+import { resolveEffectiveLimits, type ResolvedLimits } from '../guard/limits-policy.js'
 import { setPanelBaseNetwork } from '../panel/rights.js'
 import { dedupeLoopbackEndpoints, inboundSocketName, startPublishedPort, type Forwarder, type LoopbackEndpoint } from '../network/forward.js'
 import { parentLoopbackPorts } from '../network/parent-loopback.js'
@@ -81,7 +82,11 @@ export interface SessionRunOptions {
   networkMode?: 'open' | 'restricted'
   /** `--learn-network`: run behind the egress proxy in learning mode and report the hosts the program used. */
   learnNetwork?: boolean
-  /** `--max-processes` and `--max-disk`: stop the session when it crosses a limit. Off unless given. */
+  /**
+   * `--max-processes` and `--max-disk` for this run: stop the session when it crosses a limit.
+   * A flag wins over the `limits` in both files; `maxDiskBytes: 0` turns the (default-on) disk
+   * cap off for this run.
+   */
   limits?: Limits
   /** Overload protection flags (each wins over the configuration and the project file): `enabled` only when `--no-overload-guard` was given. */
   overload?: { enabled?: boolean; limits: Partial<OverloadLimits> }
@@ -157,6 +162,10 @@ interface Session {
   network: NetworkPolicy
   /** The overload limits this session runs with, after the user floor (flags are applied over these). */
   overload: OverloadSettings
+  /** The session limits this run resolved (flag over floored files over the built-in disk default), with sources. */
+  resolvedLimits: ResolvedLimits
+  /** Bytes under the writable roots measured before the confined command started, when a disk cap is on. */
+  diskBaselineBytes?: number
   finished: Promise<Ended>
   requestRestart: () => Promise<void>
 }
@@ -177,6 +186,11 @@ function resetTerminal(): void {
   // changing the terminal from there stops it (the shell reports "Stopped") or fails with an I/O error. A program that
   // ignores SIGTTOU is allowed, and `stty` inherits that.
   spawnSync('sh', ['-c', "trap '' TTOU TTIN; exec stty sane"], { stdio: 'inherit' })
+}
+
+/** The directories whose growth the disk cap counts: the project and its per-project tool cache. */
+function writableRootsFor(projectRoot: string): string[] {
+  return [projectRoot, projectCacheDir(projectRoot, process.env.HOME ?? '')]
 }
 
 /** A proxy decision, in the shape the activity record keeps. */
@@ -267,6 +281,22 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
           throw new Error(`vajra: --publish ${port}: the host port cannot be opened (${error instanceof Error ? error.message : String(error)})`)
         }
       }
+      // The session limits for this run: a flag wins over the floored file settings, and a field
+      // no file set takes the built-in default — the disk cap from the free space on the project's
+      // filesystem right now, so the half-free invariant is about the space present at this start.
+      const resolvedLimits = resolveEffectiveLimits({
+        ...(options.limits !== undefined ? { flag: options.limits } : {}),
+        configured: resolution.limits,
+        configuredSources: resolution.limitSources,
+        freeBytes: freeDiskBytes(projectRoot),
+      })
+      // The disk baseline is measured before the confined command starts, so growth written in
+      // its first seconds counts. It is the one `du` every capped session pays at startup (the
+      // guard then re-measures on the disk poll); when the cap is off there is nothing to count
+      // from, so no `du` runs at all.
+      const diskBaselineBytes = resolvedLimits.maxDiskBytes === null
+        ? undefined
+        : await diskUsage(writableRootsFor(projectRoot))
       const child: ChildProcess = spawn(launch.command, launch.args, { stdio: launch.traceSocket === undefined ? 'inherit' : ['inherit', 'inherit', 'inherit', launch.traceSocket.innerFd], env: launch.env })
       childPid = child.pid ?? 0
       timingMark('command-started')
@@ -354,7 +384,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         if (!(await waitGone(child.pid, 3000))) child.kill('SIGKILL')
       }
 
-      return { pid: child.pid ?? 0, request, applied, network: policy.network, overload: resolution.overload, finished, requestRestart }
+      return { pid: child.pid ?? 0, request, applied, network: policy.network, overload: resolution.overload, resolvedLimits, ...(diskBaselineBytes !== undefined ? { diskBaselineBytes } : {}), finished, requestRestart }
     } catch (error) {
       // A setup refusal leaves no helper behind, even when the failure was after the
       // proxy started but before the session did.
@@ -621,10 +651,14 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
         stop(early)()
       }
       let breached = false
-      const stopWatch = options.limits === undefined ? () => {} : startGuardrails({
+      // The resolved limits are always watched: the disk cap is on by default (its baseline was
+      // measured before the command started, in startSession), and the guard no-ops only when
+      // the cap was turned off and no process limit was set.
+      const stopWatch = startGuardrails({
         rootPid: current.pid,
-        limits: options.limits,
-        writableRoots: [projectRoot, projectCacheDir(projectRoot, process.env.HOME ?? '')],
+        limits: current.resolvedLimits.limits,
+        writableRoots: writableRootsFor(projectRoot),
+        ...(current.diskBaselineBytes !== undefined ? { diskBaselineBytes: current.diskBaselineBytes } : {}),
         onBreach: breach => {
           breached = true
           process.stderr.write(`vajra: limit reached: ${breach.message}; stopping the session\n`)

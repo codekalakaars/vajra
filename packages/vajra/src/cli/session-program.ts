@@ -139,7 +139,10 @@ export function addSessionOptions<T extends Command>(command: T): T {
     .addOption(new Option('--max-processes <n>', 'Stop the session when its process tree grows past n processes').argParser((value: string) => {
       try { return parseCount(value, '--max-processes') } catch (error) { throw new InvalidArgumentError(error instanceof Error ? error.message : String(error)) }
     }))
-    .addOption(new Option('--max-disk <size>', 'Stop the session when it has written more than this much (for example 2G) under the project and its tool cache').argParser((value: string) => {
+    .addOption(new Option('--max-disk <size>', 'Stop the session when it has written more than this much (for example 2G) under the project and its tool cache; 0 turns the default-on disk cap off').argParser((value: string) => {
+      // `0` is the explicit off switch: `parseSize` refuses it as a size everywhere else, so it is
+      // read here, the one flag whose zero means "no cap" rather than "a cap of nothing".
+      if (/^0\s*b?$/i.test(value.trim())) return 0
       try { return parseSize(value) } catch (error) { throw new InvalidArgumentError(error instanceof Error ? error.message : String(error)) }
     }))
     .addOption(new Option('--max-memory <size>', 'Warn, then stop the heaviest branch (and finally the session) when the session\'s memory stays past this size (for example 4G) for the overload grace period').argParser((value: string) => {

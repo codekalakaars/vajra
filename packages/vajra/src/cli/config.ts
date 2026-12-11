@@ -9,7 +9,9 @@ import { resolveProject } from './project-root.js'
 import { briefSafe, displaySafe } from './display.js'
 import { usageError } from './session-program.js'
 import { PolicyFileError } from '../guard/policy-error.js'
-import { parseSize } from '../session/guardrails.js'
+import { defaultDiskCapAt, parseSize } from '../session/guardrails.js'
+import { formatLimitSize, isDisabledDiskSize } from '../guard/limits-policy.js'
+import { formatSize } from '../activity/retention.js'
 import {
   canonicalUserHome,
   effectiveUserSettings,
@@ -29,7 +31,7 @@ import {
  * configuration that startup would refuse.
  */
 
-const SET_KEYS = ['preset', 'network.mode', 'network.preset', 'network.allow', 'env.mode', 'env.allow', 'env.deny', 'grants.read', 'grants.write', 'overload.maxMemory', 'overload.maxCpu', 'overload.graceSeconds', 'overload.enabled'] as const
+const SET_KEYS = ['preset', 'network.mode', 'network.preset', 'network.allow', 'env.mode', 'env.allow', 'env.deny', 'grants.read', 'grants.write', 'overload.maxMemory', 'overload.maxCpu', 'overload.graceSeconds', 'overload.enabled', 'limits.maxDisk', 'limits.maxProcesses'] as const
 const UNSET_KEYS = [...SET_KEYS, 'git'] as const
 
 type SectionName = 'default' | 'claude' | 'opencode' | 'antigravity' | 'codex'
@@ -201,6 +203,20 @@ function applySet(top: Record<string, unknown>, section: SectionName, key: strin
       nested(target, 'overload').enabled = value === 'true'
       return
     }
+    case 'limits.maxDisk': {
+      // `0` turns the default-on cap off; anything else must be a size the session loader accepts.
+      if (!isDisabledDiskSize(value)) {
+        try { parseSize(value) } catch { throw new PolicyFileError(`${path}: "limits.maxDisk" "${value}" is not a size; use a number of bytes or a number with K, M, G or T (for example 2G), or "0" to turn the cap off`) }
+      }
+      nested(target, 'limits').maxDisk = value
+      return
+    }
+    case 'limits.maxProcesses': {
+      const count = Number(value)
+      if (!/^\d+$/.test(value.trim()) || !Number.isInteger(count) || count < 1) throw new PolicyFileError(`${path}: "limits.maxProcesses" must be a whole number of at least 1, not "${value}"`)
+      nested(target, 'limits').maxProcesses = count
+      return
+    }
     case 'grants.read':
     case 'grants.write': {
       const kind = key === 'grants.read' ? 'read' : 'write'
@@ -262,6 +278,8 @@ function applyUnset(top: Record<string, unknown>, section: SectionName, key: str
     case 'overload.maxCpu': scalarOrList(nestedExisting(target, 'overload', fail), 'maxCpu', true); return
     case 'overload.graceSeconds': scalarOrList(nestedExisting(target, 'overload', fail), 'graceSeconds', true); return
     case 'overload.enabled': scalarOrList(nestedExisting(target, 'overload', fail), 'enabled', true); return
+    case 'limits.maxDisk': scalarOrList(nestedExisting(target, 'limits', fail), 'maxDisk', true); return
+    case 'limits.maxProcesses': scalarOrList(nestedExisting(target, 'limits', fail), 'maxProcesses', true); return
     default: fail(`unknown key "${key}"; unset accepts ${UNSET_KEYS.join(', ')}`)
   }
 }
@@ -277,7 +295,7 @@ function nestedExisting(target: Record<string, unknown>, key: string, fail: (mes
 /** Drop section objects the edit emptied, so the file does not accumulate husks. */
 function prune(top: Record<string, unknown>): void {
   const pruneSection = (section: Record<string, unknown>): void => {
-    for (const key of ['network', 'env', 'grants', 'overload']) {
+    for (const key of ['network', 'env', 'grants', 'overload', 'limits']) {
       const inner = section[key]
       if (inner !== undefined && typeof inner === 'object' && inner !== null && !Array.isArray(inner) && Object.keys(inner).length === 0) delete section[key]
     }
@@ -411,6 +429,20 @@ function showLines(config: UserConfig | null, env: Readonly<Record<string, strin
   lines.push(`overload.maxMemory: ${overload?.maxMemory ?? 'none'} (source: ${from(overloadSources?.maxMemory)})`)
   lines.push(`overload.maxCpu: ${overload?.maxCpuCores ?? 'none'} (source: ${from(overloadSources?.maxCpu)})`)
   lines.push(`overload.graceSeconds: ${overload?.graceSeconds ?? 60} (source: ${from(overloadSources?.graceSeconds)})`)
+  const limits = effective?.limits
+  const limitsSources = effective?.limitsSources
+  if (limits?.maxDiskBytes === 0) {
+    lines.push(`limits.maxDisk: disabled (source: ${from(limitsSources?.maxDisk)})`)
+  } else if (limits?.maxDiskBytes !== undefined) {
+    lines.push(`limits.maxDisk: ${limits.maxDisk ?? formatLimitSize(limits.maxDiskBytes)} (source: ${from(limitsSources?.maxDisk)})`)
+  } else {
+    // No file set the cap, so the built-in default applies: half the free space here, at least 1 GiB.
+    // Shown as the size a session in this directory would start with, not as "none" — there is a cap.
+    let defaultPath = process.cwd()
+    try { defaultPath = resolveProject().projectRoot } catch { /* not in a project: the current directory's filesystem */ }
+    lines.push(`limits.maxDisk: ${formatSize(defaultDiskCapAt(defaultPath))} (source: built-in)`)
+  }
+  lines.push(`limits.maxProcesses: ${limits?.maxProcesses ?? 'none'} (source: ${from(limitsSources?.maxProcesses)})`)
   return lines
 }
 

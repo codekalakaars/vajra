@@ -2,6 +2,26 @@ import { parseSize } from '../session/guardrails.js'
 import { describeValue, PolicyFileError } from './policy-error.js'
 
 /**
+ * The session `limits` key (disk growth cap and process limit) lives in the
+ * sibling `limits-policy.ts` and is parsed and floored exactly like the
+ * `overload` key below — same shapes as the flags, same user-as-floor
+ * tighter-wins precedence — so the two session-resource policies are read
+ * together here. Re-exported so a caller of either policy finds both.
+ */
+export {
+  floorLimits,
+  formatLimitSize,
+  isDisabledDiskSize,
+  limitsSettingsJson,
+  parseLimitsPolicy,
+  resolveEffectiveLimits,
+  type FlooredLimits,
+  type LimitSource,
+  type LimitsSettings,
+  type ResolvedLimits,
+} from './limits-policy.js'
+
+/**
  * The `overload` key shared by the user configuration and `.vajra.json`:
  *
  *   "overload": { "maxMemory": "4G", "maxCpu": 4, "graceSeconds": 60, "enabled": true }
