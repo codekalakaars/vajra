@@ -1,11 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { setTimeout as delay } from 'node:timers/promises'
+import { removeTree } from './support/remove-tree.mjs'
 
 /**
  * The false-positive check for overload protection: ordinary busy work must not trip it.
@@ -51,7 +51,7 @@ function fixture(t) {
   delete env.WAYLAND_DISPLAY
   delete env.XAUTHORITY
   delete env.VAJRA_HEADLESS
-  t.after(async () => { await delay(200); rmSync(root, { recursive: true, force: true }) })
+  t.after(() => removeTree(root))
   const run = (args, timeout = 90_000) => spawnSync(process.execPath, [cli, ...args], { cwd: project, env, encoding: 'utf-8', timeout })
   const record = () => {
     const dir = join(state, 'vajra', 'activity')

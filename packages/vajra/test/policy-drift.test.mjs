@@ -4,6 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync }
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { removeTree } from './support/remove-tree.mjs'
 
 /**
  * Whether the rules on disk differ from the ones a running session started with. Each session records a hash of its
@@ -94,7 +95,12 @@ test('a real session records its rules; status and the dashboard say when the fi
   mkdirSync(env.HOME, { recursive: true })
   delete env.VAJRA_HEADLESS
   const child = spawn(process.execPath, [cli, 'run', '--agent', 'none', '--', 'sh', '-c', 'echo x >> src/runs; sleep 60'], { cwd: projectDir, env, stdio: 'ignore' })
-  t.after(async () => { child.kill('SIGKILL'); await delay(200); rmSync(root, { recursive: true, force: true }) })
+  t.after(async () => {
+    try { child.kill('SIGKILL') } catch { /* gone */ }
+    const deadline = Date.now() + 10_000
+    while (Date.now() < deadline && child.exitCode === null && child.signalCode === null) await delay(25)
+    await removeTree(root)
+  })
   const vajra = args => spawnSync(process.execPath, [cli, ...args], { cwd: projectDir, env, encoding: 'utf-8', timeout: 60_000 })
   const runs = () => (existsSync(join(projectDir, 'src', 'runs')) ? readFileSync(join(projectDir, 'src', 'runs'), 'utf-8').split('\n').filter(Boolean).length : 0)
   const until = async (predicate, what) => { for (let i = 0; i < 300; i++) { if (await predicate()) return; await delay(50) } assert.fail(`timed out waiting for ${what}`) }

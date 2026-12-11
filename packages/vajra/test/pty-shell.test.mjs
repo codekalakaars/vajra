@@ -1,12 +1,13 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { spawnPty, ptyAvailable } from './support/pty.mjs'
+import { removeTree } from './support/remove-tree.mjs'
 
 /**
  * The plain confined shell and `vajra <agent>` on a real pseudo-terminal:
@@ -103,9 +104,14 @@ function fixture(t, { policy } = {}) {
     GIT_CONFIG_SYSTEM: '/dev/null',
   }
   const fx = { root, project, home, bin, state, env }
-  t.after(() => {
+  // Kill, wait until the kills have actually taken effect, then remove
+  // with retries: removing synchronously right after SIGKILL races the
+  // dying processes' last writes (the ENOTEMPTY class in remove-tree.mjs).
+  t.after(async () => {
     for (const proc of related(root)) { try { process.kill(proc.pid, 'SIGKILL') } catch { /* gone */ } }
-    rmSync(root, { recursive: true, force: true })
+    const deadline = Date.now() + 10_000
+    while (Date.now() < deadline && related(root).length > 0) await delay(25)
+    await removeTree(root)
   })
   return fx
 }
@@ -180,8 +186,11 @@ test('pty: Ctrl-C interrupts the foreground command only, and idle Ctrl-C keeps 
   const fx = fixture(t)
   const pty = start(t, fx, ['--name', 'ptytest'])
   await shellPrompt(pty)
-  pty.write('sleep 30\r')
-  await delay(800)
+  // Wait for the marker the shell prints just before exec'ing sleep,
+  // instead of a fixed 800 ms that a loaded machine can outlast (Ctrl-C
+  // would then land on the idle shell and the test would pass vacuously).
+  pty.write('echo SLEEPRUN; sleep 30\r')
+  await pty.waitFor(() => pty.output().includes('SLEEPRUN'), 'sleep to be the foreground job', 15_000)
   pty.write('\x03')
   await pty.waitFor(() => pty.output().includes('vajra(ptytest):'), 'a fresh prompt after Ctrl-C', 15_000)
   pty.write('echo AFTERCTRLC\r')
@@ -200,8 +209,8 @@ test('pty: Ctrl-Z, jobs, bg and fg job control inside the shell', { skip }, asyn
   const fx = fixture(t)
   const pty = start(t, fx, ['--name', 'ptytest'])
   await shellPrompt(pty)
-  pty.write('sleep 30\r')
-  await delay(800)
+  pty.write('echo SLEEPRUN; sleep 30\r')
+  await pty.waitFor(() => pty.output().includes('SLEEPRUN'), 'sleep to be the foreground job', 15_000)
   pty.write('\x1a')
   await pty.waitFor(() => /Stopped\s+sleep 30/.test(pty.output()), 'the stopped job notice', 15_000)
   pty.write('jobs\r')
@@ -211,8 +220,9 @@ test('pty: Ctrl-Z, jobs, bg and fg job control inside the shell', { skip }, asyn
   await pty.waitFor(() => pty.output().slice(bgMark).includes('sleep 30 &'), 'bg to run the job in the background', 15_000)
   pty.write('jobs\r')
   await pty.waitFor(() => /Running\s+sleep 30/.test(pty.output().slice(bgMark)), 'jobs to list the job as running', 15_000)
+  const fgMark = pty.mark()
   pty.write('fg\r')
-  await delay(700)
+  await pty.waitFor(() => pty.output().slice(fgMark).includes('sleep 30'), 'fg to bring sleep to the foreground', 15_000)
   pty.write('\x03')
   await pty.waitFor(() => pty.output().includes('vajra(ptytest):'), 'a prompt after fg and Ctrl-C', 15_000)
   pty.write('echo JOBOK\r')
@@ -302,7 +312,10 @@ test('pty: SIGTERM to a plain vajra shell ends the session (bash ignores SIGTERM
   pty.signal('SIGTERM', 'leader')
   await pty.waitExit(30_000)
   assertSaneTermios(await pty.termios())
-  await delay(500)
+  // Poll for the tree to be gone instead of sleeping a fixed 500 ms that a
+  // loaded machine can outlast.
+  const goneDeadline = Date.now() + 15_000
+  while (Date.now() < goneDeadline && related(fx.root).filter(p => !p.cmd.includes('pty-run')).length > 0) await delay(50)
   assert.deepEqual(related(fx.root).filter(p => !p.cmd.includes('pty-run')), [], 'nothing of the session is left running')
 })
 
@@ -378,7 +391,7 @@ test('pty: TERM, COLORTERM, LANG, LC_* and SHELL reach a filtered shell; the pro
   // sh: its prompt comes from the same PS1.
   mark = pty.mark()
   pty.write('sh\r')
-  await delay(900)
+  await pty.waitFor(() => pty.output().slice(mark).includes('vajra(ptytest):'), 'the sh prompt', 15_000)
   pty.write('echo SHOK; exit\r')
   await pty.waitFor(() => pty.output().slice(mark).includes('SHOK'), 'sh to work', 15_000)
   assert.ok(pty.output().slice(mark).includes('vajra(ptytest):'), 'sh\'s prompt names the session')
@@ -416,7 +429,6 @@ test('pty: stdin from a pipe or /dev/null runs the commands then exits; stdout p
   const outer = spawnPty({ argv: ['bash', '--noprofile', '--norc', '-i'], cwd: fx.project, env: fx.env })
   t.after(() => outer.kill())
   await outer.ready
-  await delay(800)
   outer.write(`"${process.execPath}" "${cli}" --name ptytest | cat\r`)
   await outer.waitFor(() => outer.output().includes('vajra(ptytest):'), 'the piped shell prompt', 30_000)
   outer.write('echo PIPEOUT\r')

@@ -5,7 +5,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathS
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { setTimeout as delay } from 'node:timers/promises'
+import { removeTree } from './support/remove-tree.mjs'
 
 /**
  * The session `limits` key (disk growth cap, process limit) in the two files
@@ -33,7 +33,9 @@ const SMALL_WRITE = `i=0; while [ $i -lt 15 ]; do head -c 2000000 /dev/zero > sr
 
 function fixture(t) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-limits-cfg-')))
-  t.after(async () => { await delay(200); rmSync(root, { recursive: true, force: true }) })
+  // No fixed settle delay: removal retries ENOTEMPTY/EBUSY while any dying
+  // helper process still writes under the tree (see support/remove-tree.mjs).
+  t.after(() => removeTree(root))
   const project = join(root, 'project')
   const home = join(root, 'home')
   const xdg = join(root, 'xdg')

@@ -322,10 +322,23 @@ test('a create root in commit mode keeps the pinned git control files and the .g
 // as far as the kernel can tell: the command may change, rename and remove it, as it could already change it.
 test('a name made on the host after launch is in the create folder\'s reach, like any new name', { skip }, async t => {
   const root = fixture(t, { paths: { 'drop/': { create: true } } }, ['drop'])
-  const wait = 'i=0; while [ ! -e drop/host.txt ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done; echo seen; mv drop/host.txt drop/renamed.txt && rm drop/renamed.txt && echo gone'
+  // The in-view command announces it has started waiting (a marker in the
+  // create folder, visible on the host through the bind mount), and the
+  // host writes host.txt only then. The old fixed 1500 ms timer raced the
+  // launch: on a loaded machine it could fire before the view existed, so
+  // the file was a pre-launch file and the test passed without testing the
+  // after-launch case.
+  const wait = 'touch drop/started-waiting; i=0; while [ ! -e drop/host.txt ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done; echo seen; mv drop/host.txt drop/renamed.txt && rm drop/renamed.txt && echo gone'
   const { runInViewAsync } = await import('./support/run-in-view.mjs')
-  setTimeout(() => writeFileSync(join(root, 'drop', 'host.txt'), 'host\n'), 1500)
+  const writing = (async () => {
+    const deadline = Date.now() + 60_000
+    while (!existsSync(join(root, 'drop', 'started-waiting')) && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    writeFileSync(join(root, 'drop', 'host.txt'), 'host\n')
+  })()
   const result = await runInViewAsync(root, wait, bwrap, { networkMode: 'open' })
+  await writing
   assert.match(result.stdout, /gone/, result.stderr)
 })
 

@@ -84,8 +84,13 @@ test('the history keeps the newest 20 copies and deletes the older ones', async 
     policy = { version: 1, network: { mode: 'restricted', allow: [`host${i}.example:443`] } }
     texts.push(policyText(policy))
     f.edit(() => savePolicy(f.project, policy))
-    // Names carry a millisecond time; keep consecutive edits apart so their order is their age.
-    await new Promise(resolve => setTimeout(resolve, 2))
+    // Names carry a millisecond time; keep consecutive edits apart so their
+    // order is their age. Poll for the clock to move past this edit's
+    // millisecond instead of sleeping a fixed 2 ms: a timer can fire ~1 ms
+    // early, which put two edits in the same millisecond (same name, one
+    // copy silently overwritten) on a fast machine.
+    const editedAt = Date.now()
+    while (Date.now() <= editedAt) await new Promise(resolve => setTimeout(resolve, 1))
   }
   assert.equal(f.entries().length, 20)
   const kept = f.entryTexts().sort()

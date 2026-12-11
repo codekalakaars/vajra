@@ -43,7 +43,16 @@ while True:
     except Exception:
         break
 `], { stdio: ['ignore', 'pipe', 'ignore'] })
-  await new Promise(resolve => server.stdout.once('data', resolve))
+  // Bounded readiness: an unbounded wait here hangs before the try block,
+  // so the finally never kills the server and the leaked child (and its
+  // pipes) keep this file's process alive after the test times out.
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('host socket server did not become ready within 15s')), 15000)
+    const done = fn => data => { clearTimeout(timer); fn(data) }
+    server.stdout.once('data', done(resolve))
+    server.once('error', done(reject))
+    server.once('exit', done(() => reject(new Error('host socket server exited before becoming ready'))))
+  }).catch(e => { server.kill(); throw e })
   try { return await body() } finally { server.kill() }
 }
 
