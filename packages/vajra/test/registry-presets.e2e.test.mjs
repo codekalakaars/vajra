@@ -5,6 +5,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { trustPolicyFile } from './support/trust.mjs'
 
 /**
  * Real-network verification of the restricted-network registry presets.
@@ -499,6 +500,9 @@ for (const case_ of cases) {
     for (let attempt = 1; attempt <= 2; attempt += 1) {
       const { home, project, tmp } = fixture(t, case_)
       const pathPrefix = case_.prepareHome ? case_.prepareHome(home, exe) : null
+      // The file names the preset's hosts and omits `env`, which a project file may only do for a developer who trusted it
+      // (guard/project-trust.ts); this test is about the install, so the consent is recorded the way `vajra trust --yes` does.
+      trustPolicyFile(project, vajraEnv(home, tmp, pathPrefix))
       const install = typeof case_.command === 'function' ? case_.command(exe) : case_.command
       const script = [
         install,

@@ -46,7 +46,7 @@ test('a scoped walk stamps the writable roots and the root files, and leaves rea
   // The session writes in src/, makes a new name at the root, and makes a
   // whole new folder with a file in it (the root create right). A host-side
   // edit to the read-only docs/ file is outside the scoped comparison.
-  writeFileSync(join(root, 'src', 'a.js'), 'two\n')
+  writeFileSync(join(root, 'src', 'a.js'), 'a longer second version\n')
   writeFileSync(join(root, 'src', 'new.js'), 'new\n')
   writeFileSync(join(root, 'rootnew.txt'), 'new\n')
   mkdirSync(join(root, 'newpkg'))
@@ -247,7 +247,7 @@ test('a restart that widens write rights stamps the newly writable parts at the 
   assert.ok(log !== null)
 
   // First leg: the session changes a file it may write.
-  writeFileSync(join(project, 'src', 'a.js'), 'two\n')
+  writeFileSync(join(project, 'src', 'a.js'), 'a longer second version\n')
 
   // Restart with docs/ now writable: entering the recording again with the
   // wider scope stamps docs/ as it stands at the restart.
