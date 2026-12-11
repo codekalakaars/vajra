@@ -12,7 +12,7 @@ const doctor = await import(pathToFileURL(join(dist, 'cli', 'doctor.js')).href)
 const wrappers = await import(pathToFileURL(join(dist, 'cli', 'wrappers.js')).href)
 const { sandboxCapabilities } = await import('@codekalakaars/vajra-sandbox')
 
-const { renderChecklist, checkAgents, checkActivity, checkWrappers, probeRestrictedNetwork, landlockFeatures } = doctor
+const { renderChecklist, checkAgents, checkActivity, checkWrappers, probeRestrictedNetwork, probeCommandRecording, checkDashboardDir, checkShellAgents, landlockFeatures } = doctor
 
 function throwaway(t) {
   const root = mkdtempSync(join(tmpdir(), 'vajra-doctor-rows-'))
@@ -314,6 +314,171 @@ test('restricted probe: a failing restricted run names its cause on one line and
   assert.match(found.fix, /vajra run --network restricted -- true/)
 })
 
+// ------------------------------------------------------- command recording
+
+test('command recording: a traced throwaway true that starts is ok', async (t) => {
+  const root = throwaway(t)
+  const env = envFor(root)
+  const found = await probeCommandRecording({
+    env,
+    bwrapPath: '/usr/bin/bwrap',
+    run: ({ env: runEnv, timeoutMs }) => {
+      assert.equal(runEnv.DISPLAY, undefined)
+      assert.equal(runEnv.WAYLAND_DISPLAY, undefined)
+      assert.match(runEnv.HOME, /vajra-doctor-/)
+      assert.ok(timeoutMs > 0)
+      return { status: 0, stdout: '', stderr: 'vajra: some status line\n', error: null }
+    },
+  })
+  assert.equal(found.id, 'command-recording')
+  assert.equal(found.status, 'ok')
+  assert.match(found.text, /exec tracing.*works/)
+  assert.equal(found.data.tracingAvailable, true)
+  assert.match(found.data.probe, /--trace-exec/)
+})
+
+test('command recording: a tracer that cannot start is info (sessions run untraced), never a problem', async (t) => {
+  const root = throwaway(t)
+  const env = envFor(root)
+  const degraded = await probeCommandRecording({
+    env,
+    bwrapPath: '/usr/bin/bwrap',
+    run: () => ({ status: 0, stdout: '', stderr: 'vajra: tracing could not start (seccomp refused); continuing without tracing\n', error: null }),
+  })
+  assert.equal(degraded.status, 'info')
+  assert.match(degraded.text, /sessions will run without recording commands/)
+  assert.match(degraded.detail, /tracing could not start/)
+  assert.equal(degraded.data.tracingAvailable, false)
+
+  const refused = await probeCommandRecording({
+    env,
+    bwrapPath: '/usr/bin/bwrap',
+    run: () => ({ status: 125, stdout: '', stderr: 'vajra: refusing to start: the view cannot be built\n', error: null }),
+  })
+  assert.equal(refused.status, 'info')
+  assert.match(refused.text, /sessions will run without recording commands/)
+  assert.match(refused.detail, /refusing to start/)
+
+  const timedOut = await probeCommandRecording({
+    env,
+    bwrapPath: '/usr/bin/bwrap',
+    run: () => ({ status: null, stdout: '', stderr: '', error: 'the traced run did not finish within 30s' }),
+  })
+  assert.equal(timedOut.status, 'info')
+  assert.match(timedOut.detail, /did not finish/)
+})
+
+test('command recording probe passes end to end on this machine', { skip: sandboxCapabilities().filesystem === 'enforced' ? false : 'cannot confine' }, async (t) => {
+  const root = throwaway(t)
+  const env = envFor(root)
+  const found = await probeCommandRecording({ env, timeoutMs: 60_000 })
+  assert.equal(found.status, 'ok', `${found.text} ${found.detail ?? ''}`)
+})
+
+// -------------------------------------------------------- dashboard directory
+
+test('dashboard directory: missing and existing 0700 directories are ok when the socket path fits', (t) => {
+  const root = throwaway(t)
+  const env = envFor(root)
+  const missing = checkDashboardDir({ env, pid: 1234 })
+  assert.equal(missing.id, 'dashboard-dir')
+  assert.equal(missing.status, 'ok')
+  assert.match(missing.text, /not present yet.*0700/)
+  assert.equal(missing.data.exists, false)
+  assert.equal(missing.data.fits, true)
+  assert.ok(missing.data.socketPathBytes <= 100)
+  const dir = join(root, 'state', 'vajra', 'control')
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  chmodSync(dir, 0o700)
+  const present = checkDashboardDir({ env, pid: 1234 })
+  assert.equal(present.status, 'ok')
+  assert.match(present.text, /mode 0700/)
+  assert.equal(present.data.mode, '700')
+  assert.equal(present.data.symlink, false)
+})
+
+test('dashboard directory: a loose mode, a symbolic link, and another user\'s directory are problems with fixes', (t) => {
+  const root = throwaway(t)
+  const env = envFor(root)
+  const dir = join(root, 'state', 'vajra', 'control')
+  mkdirSync(dir, { recursive: true, mode: 0o755 })
+  chmodSync(dir, 0o755)
+  const loose = checkDashboardDir({ env, pid: 1234 })
+  assert.equal(loose.status, 'problem')
+  assert.match(loose.fix, new RegExp(`chmod 700 ${dir}`))
+
+  chmodSync(dir, 0o700)
+  const notOurs = checkDashboardDir({ env, pid: 1234, uid: process.getuid() + 1 })
+  assert.equal(notOurs.status, 'problem')
+  assert.match(notOurs.text, /not owned by this user/)
+  assert.match(notOurs.fix, /XDG_STATE_HOME/)
+
+  const target = join(root, 'elsewhere')
+  mkdirSync(target, { recursive: true })
+  rmSync(dir, { recursive: true, force: true })
+  symlinkSync(target, dir)
+  const linked = checkDashboardDir({ env, pid: 1234 })
+  assert.equal(linked.status, 'problem')
+  assert.match(linked.text, /symbolic link/)
+  assert.match(linked.fix, /unlink/)
+})
+
+test('dashboard directory: a socket path over about 100 bytes is info with the shorten-XDG_STATE_HOME fix', (t) => {
+  const root = throwaway(t)
+  const longState = join(root, 'a-very-long-state-directory-name-for-the-socket-path', 'another-long-directory-name')
+  const env = envFor(root, { XDG_STATE_HOME: longState })
+  const found = checkDashboardDir({ env, pid: 1234 })
+  assert.equal(found.status, 'info')
+  assert.ok(found.data.socketPathBytes > 100, `${found.data.socketPathBytes} should exceed the limit`)
+  assert.equal(found.data.fits, false)
+  assert.match(found.text, /dashboard cannot control sessions/)
+  assert.match(found.fix, /shorten XDG_STATE_HOME/)
+  // An existing private directory at the same long path still reports its mode.
+  const dir = join(longState, 'vajra', 'control')
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  chmodSync(dir, 0o700)
+  const present = checkDashboardDir({ env, pid: 1234 })
+  assert.equal(present.status, 'info')
+  assert.equal(present.data.exists, true)
+  assert.equal(present.data.mode, '700')
+})
+
+// ------------------------------------------------------------ shell agents
+
+test('shell agents summary: the plain shell grants the installed agents, named the way a person types them', (t) => {
+  const root = throwaway(t)
+  const bin = join(root, 'bin')
+  fakeScript(bin, 'claude', 'printf "fake\\n"')
+  fakeScript(bin, 'codex', 'printf "fake\\n"')
+  const env = envFor(root, { PATH: bin })
+  const summary = checkShellAgents({ env, home: env.HOME, projectRoot: null })
+  assert.equal(summary.id, 'agents.shell')
+  assert.equal(summary.status, 'ok')
+  assert.equal(summary.text, 'the plain `vajra` shell grants: claude, codex (not installed: opencode, agy)')
+  assert.deepEqual(summary.data.granted, ['claude', 'codex'])
+  assert.deepEqual(summary.data.installed, ['claude', 'codex'])
+  assert.deepEqual(summary.data.notInstalled, ['opencode', 'antigravity'])
+  assert.equal(summary.data.fallback, false)
+})
+
+test('shell agents summary: existing agent state counts as installed, and none detected falls back to granting all', (t) => {
+  const root = throwaway(t)
+  const env = envFor(root, { PATH: join(root, 'empty-bin') })
+  mkdirSync(join(env.HOME, '.codex'), { recursive: true })
+  const byState = checkShellAgents({ env, home: env.HOME, projectRoot: null })
+  assert.equal(byState.status, 'ok')
+  assert.equal(byState.text, 'the plain `vajra` shell grants: codex (not installed: claude, opencode, agy)')
+
+  const root2 = throwaway(t)
+  const env2 = envFor(root2, { PATH: join(root2, 'empty-bin') })
+  const none = checkShellAgents({ env: env2, home: env2.HOME, projectRoot: null })
+  assert.equal(none.status, 'info')
+  assert.equal(none.data.fallback, true)
+  assert.deepEqual(none.data.installed, [])
+  assert.deepEqual(none.data.granted, ['claude', 'opencode', 'codex', 'antigravity'])
+  assert.match(none.text, /none detected as installed, so all are granted/)
+})
+
 // -------------------------------------------------------------- render + json
 
 test('renderChecklist: info extra rows never block ready; a problem extra row does, with its fix shown', () => {
@@ -346,7 +511,7 @@ test('`vajra doctor --json` prints the documented stable shape with a throwaway 
   assert.equal(result.status, report.ready ? 0 : 1)
   assert.ok(Array.isArray(report.rows) && Array.isArray(report.problems))
   const ids = report.rows.map(r => r.id)
-  for (const expected of ['kernel', 'landlock', 'sockets', 'bubblewrap', 'network', 'config', 'restricted-network', 'activity', 'agents.claude', 'agents.opencode', 'agents.codex', 'agents.antigravity', 'wrappers']) {
+  for (const expected of ['kernel', 'landlock', 'sockets', 'bubblewrap', 'network', 'config', 'restricted-network', 'command-recording', 'activity', 'dashboard-dir', 'agents.claude', 'agents.opencode', 'agents.codex', 'agents.antigravity', 'agents.shell', 'wrappers']) {
     assert.ok(ids.includes(expected), `${expected} is a row`)
   }
   for (const item of report.rows) {
@@ -367,6 +532,18 @@ test('`vajra doctor --json` prints the documented stable shape with a throwaway 
   assert.match(wrapperRow.fix, /vajra wrappers install/)
   const socketsRow = report.rows.find(r => r.id === 'sockets')
   assert.ok(Array.isArray(socketsRow.data.features))
+  const recordingRow = report.rows.find(r => r.id === 'command-recording')
+  assert.notEqual(recordingRow.status, 'problem', 'command recording degrades to info, never a problem')
+  assert.equal(typeof recordingRow.data.tracingAvailable, 'boolean')
+  assert.match(recordingRow.data.probe, /--trace-exec/)
+  const dashboardRow = report.rows.find(r => r.id === 'dashboard-dir')
+  assert.ok(['ok', 'info'].includes(dashboardRow.status), `dashboard row is ${dashboardRow.status}`)
+  assert.equal(typeof dashboardRow.data.socketPathBytes, 'number')
+  assert.equal(typeof dashboardRow.data.fits, 'boolean')
+  const shellRow = report.rows.find(r => r.id === 'agents.shell')
+  assert.match(shellRow.text, /^the plain `vajra` shell grants: /)
+  assert.ok(Array.isArray(shellRow.data.granted))
+  assert.ok(Array.isArray(shellRow.data.notInstalled))
 
   const both = spawnSync('node', [cli, 'doctor', '--json', '--fix'], { encoding: 'utf-8', env, timeout: 60_000 })
   assert.equal(both.status, 125)

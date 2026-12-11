@@ -3,10 +3,10 @@
 Vajra is a Linux command line tool that runs an AI coding agent inside a
 sandbox: the agent can work on one project, but it cannot read the rest of
 your home directory, write outside the paths the policy allows, or reach the
-network except through an allowlist. This page gets you from a checkout to a
-first confined session. It needs Linux with kernel 6.2 or later (Landlock
-ABI 3); there is no macOS or Windows version, and the command refuses to
-start on either rather than run unconfined.
+network except through an allowlist. This page takes you from a checkout to
+confined sessions you can watch, restart and stop. It needs Linux with
+kernel 6.2 or later (Landlock ABI 3); there is no macOS or Windows version,
+and the command refuses to start on either rather than run unconfined.
 
 ## Install from a checkout
 
@@ -32,10 +32,17 @@ vajra doctor
 ```
 
 This reports the kernel, Landlock, bubblewrap, network-namespace and user
-configuration checks, starts one throwaway restricted run, and says which agents
-are installed. It exits 1 when the machine cannot run Vajra or a row is a problem. On
-Ubuntu 24.04 and later, bubblewrap may be blocked from creating user
-namespaces by AppArmor; in that case
+configuration checks, starts one throwaway restricted run and one tiny traced
+run, says which agents are installed and which of them the plain `vajra` shell
+would grant, and checks the activity record and the dashboard's control
+directory. It exits 1 when the machine cannot run Vajra or a row is a problem.
+Two rows are `info` at worst and never fail doctor, because the session still
+works without them: **Recording**, when exec tracing cannot start here
+(sessions then run without recording commands, confinement unchanged), and
+**Dashboard**, when a session's control socket path would exceed about 100
+bytes (the fix is to shorten `XDG_STATE_HOME`; the dashboard then cannot
+control sessions). On Ubuntu 24.04 and later, bubblewrap may be blocked from
+creating user namespaces by AppArmor; in that case
 
 ```bash
 vajra doctor --fix
@@ -63,53 +70,72 @@ model hosts are reachable inside it. Scope it yourself with a list,
 `vajra --agent claude,codex` — the startup line names who is granted and who
 is not, and `vajra why` prints the same line.
 
+Every session has a name: `--name <label>` sets one, and without it the name
+is derived as `<agent-or-shell>@<project folder>` (for example
+`claude@my-project`). The name is shown by `vajra status`, in the activity
+record and in the shell prompt, and `vajra stop` and `vajra activity show`
+accept it in place of the session id.
+
 If the project has no `.vajra.json` yet, nothing is written: the balanced
 policy that `vajra init` would save applies in memory for this run
 (`--preset review` gives a read-only project instead).
 
-A run starts with the control-page address and one status line on stderr,
+## Reading the startup lines
+
+A run prints the control-page address and one status line on stderr,
 something like:
 
 ```text
 vajra: control page: http://127.0.0.1:<port>/#token=…
-vajra: /path/to/project: balanced (not saved; run vajra init to save it); writable package.json, src; create in .; 1 hidden (config/secrets); env: filtered; network: restricted to api.anthropic.com:443, platform.claude.com:443, registry.npmjs.org:443
+vajra: /path/to/project: balanced (not saved; run vajra init to save it); writable package.json, src; create in .; 0 hidden; env: filtered; network: restricted to api.anthropic.com:443, platform.claude.com:443, registry.npmjs.org:443
 ```
 
 (The exact writable list, hidden count and hosts depend on the project.)
 Read it as:
 
+- **control page** — this session's own local page, for changing rights and
+  allowing refused hosts while Vajra runs (below). The token is in the
+  address's fragment. No browser is opened for you; add `--open` if you want
+  one, and `--verbose` for the detailed startup lines instead of the one
+  status line.
+- **the policy named after the project** — `balanced (not saved; …)` when no
+  `.vajra.json` exists yet, or the file name when one is in use.
 - **writable / create** — the project paths the agent may change, and where
   it may create new names. Everything else in the project is read-only. With a
   secret such as `.env` directly in the project root, the root takes no new names.
-- **hidden** — how many paths are removed from the agent's view entirely, and
-  which (files the policy marks `"read": false`, such as a detected `.env`).
+- **hidden** — how many paths are removed from the agent's view entirely,
+  and their names when there are any (files the policy marks `"read": false`,
+  such as a detected `.env`).
 - **env: filtered** — your shell's environment is not passed through except
   for a base set, the chosen agent's own variables, and names the policy
   allows, so exported tokens do not reach the agent by default.
 - **network: restricted to …** — the network is restricted by default (see
   below). A shell's status line also carries `agents: …`, the agents whose
   state and hosts it was granted.
-- **control page** — a local page for changing rights while Vajra runs. No
-  browser is opened for you; add `--open` if you want one, and `--verbose`
-  for the detailed startup lines instead of the one status line.
 
 What is hidden overall: the rest of your home directory, including `~/.ssh`,
 other projects, and the other agents' state (a direct `vajra claude` grants
 only Claude's own directories). What is writable outside the project is only
 the agent's own state and a private per-project package cache.
 
-### The network is restricted by default
+## When a host is refused
 
-With no setting anywhere, the agent can reach only its own model API and token
-endpoint (for example `api.anthropic.com:443` for Claude) and the package registries of the
+The network is restricted by default. With no setting anywhere, the agent can
+reach only its own model API and token endpoint (for example
+`api.anthropic.com:443` for Claude) and the package registries of the
 ecosystems found in the project (for example `registry.npmjs.org:443` for a
 Node project); every direct connection and every other host is refused. When
-a host is refused, Vajra names it. To allow it in this project, open the
-control page and press **Allow** next to the refused host. It works on the
-agent's next attempt with no restart, and the list is saved in `.vajra.json`
-for next time. (Rights, git and environment changes still need **Apply and
-restart shell**, or `vajra restart` after editing the file by hand; the page
-first says what the restart will resume and what will end.)
+a host is refused, Vajra names it on stderr:
+
+```text
+vajra: network denied example.com:443 (not in the allowlist)
+vajra: to add example.com:443: vajra config set claude network.allow example.com:443 (adds the host to the restricted default); for this run only: --network open
+```
+
+Open the control page and press **Allow** next to the refused host. It works
+on the agent's next attempt with no restart, and the list is saved in
+`.vajra.json` for next time. The dashboard offers the same **Allow now** for
+a refused host of a session it can control (see below).
 
 To allow a host in every project, for one agent, use your own configuration.
 The command **adds** the host to the default list — Claude keeps its own API
@@ -139,6 +165,57 @@ allowlist; [user-config.md](user-config.md) explains your per-agent
 configuration, which also acts as a floor a project's `.vajra.json` cannot
 loosen.
 
+## Many sessions: `vajra ui`
+
+Each session serves only its own control page. With several sessions running,
+one dashboard covers all of them:
+
+```bash
+vajra ui
+```
+
+It prints `vajra: dashboard: http://127.0.0.1:<port>/#<token>` and stays up
+until Ctrl-C. The page lists every recorded session, running first, with what
+it did so far. For a session the dashboard can control it can **Allow now** a
+refused host (live, as on the control page), **Restart session**, and **Stop
+session**. A session the dashboard cannot control — a headless one, or one
+whose control socket path is too long for a Unix socket — is shown read-only.
+Rights, git access and environment edits stay on each session's own control
+page; see [dashboard.md](dashboard.md).
+
+## Changing rights: Apply and restart
+
+Tick rights on the control page and the change is written to `.vajra.json`,
+but the running session keeps its rules until **Apply and restart shell**:
+the page first says what the restart will do — which agent is resumed and
+with what command, and which other processes in the shell will end and are
+not resumed (a dev server or a build started in the shell, for example).
+Only additions to the network allowlist are live without a restart; removing
+a host, switching network mode, and rights, git and environment changes all
+wait for the restart. Editing `.vajra.json` by hand and then restarting
+(`vajra restart`, next section) does the same.
+
+## Restart, status and stop
+
+```bash
+vajra restart            # the one running session in this project
+vajra restart <session>  # a named session, by id or name
+vajra status             # what is running now
+vajra stop <session>     # end one session; `vajra stop all` ends every one
+```
+
+`vajra restart` asks a running session to restart from any terminal: it reads
+`.vajra.json` again, resumes the agent with its resume option, and keeps the
+session's own `vajra` process, so the session id and pid are unchanged.
+With no argument it means the one running session in the current project;
+with several, it names them and asks you to name one. A headless session has
+no restart loop and is refused. `vajra status` lists the sessions running
+now, cross-checked against `/proc`, with a `rules changed` marker when the
+file on disk differs from the rules the session started with. `vajra stop`
+signals a session only after checking in `/proc` that the recorded process
+is still that session's own `vajra` process. The dashboard's Restart and Stop
+buttons do the same two things.
+
 ## Save the policy for this project
 
 ```bash
@@ -150,26 +227,26 @@ secrets to hide), shows the proposed `.vajra.json` with the reason for each
 right, and writes it only after you agree. The proposal includes a filtered
 environment and the restricted network above. `--print` shows it without
 writing; `--yes` writes without asking. In a monorepo it also proposes the source
-and output folders of each workspace member.
+and output folders of each workspace member. Until you save one, the balanced
+policy above applies in memory and nothing is written.
 
 An agent cannot write its own policy: a `.vajra.json` that appears during a
 session that started without one is moved aside, with a message.
 
 ## See what happened
 
-Every session is recorded privately, outside the sandbox. After a run:
+Every session is recorded privately, outside the sandbox. Interactive
+sessions record the commands they ran by default (`--no-trace` turns that
+off; if the tracer cannot start on this kernel, the session runs untraced
+and says so). Headless runs record no commands unless started with
+`--trace-exec` or `--trace`, and file operations need `--trace`. After a run:
 
 ```bash
 vajra activity show last
 ```
 
 This summarises the files the session changed, the hosts it reached, and
-settings worth considering. `vajra status` lists the sessions running now, and
-`vajra stop <session>` ends one. Sessions record files changed and (in restricted
-or learning mode) hosts reached by default; to also record the commands the
-agent ran and the file operations it attempted, start the session with
-`--trace`, for example `vajra --trace claude`. See
-[activity.md](activity.md).
+settings worth considering. See [activity.md](activity.md).
 
 ## Using it with T3 Code
 

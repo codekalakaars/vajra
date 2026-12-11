@@ -3,7 +3,8 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, clos
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, parse as parsePath } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { AGENTS, executablesOnPath, pathInsideDir } from '../guard/agents.js'
+import { AGENTS, defaultShellAgents, detectInstalledAgents, executablesOnPath, pathInsideDir, type AgentProfile } from '../guard/agents.js'
+import { controlDir } from '../session/control.js'
 import { findExecutable } from '../guard/launch.js'
 import { activityRoot, listSessions } from '../activity/log.js'
 import { resolveProject } from './project-root.js'
@@ -283,6 +284,59 @@ export function checkAgents(options: AgentCheckOptions = {}): DoctorRow[] {
   })
 }
 
+// ------------------------------------------------------------- shell agents
+
+export interface ShellAgentsCheckOptions {
+  env?: Readonly<Record<string, string | undefined>>
+  home?: string
+  /** The project whose own executables must not count as installed, as in `checkAgents`; `null` means none. */
+  projectRoot?: string | null
+  /** Injectable for tests; the default is `detectInstalledAgents` with doctor's detection context. */
+  detect?: (detection: { env: Readonly<Record<string, string | undefined>>; home: string; projectRoot: string | null }) => AgentProfile[]
+}
+
+/**
+ * One summary line after the per-agent rows: what the plain `vajra` shell
+ * grants by default, which is the installed agents (a binary on PATH outside
+ * the project, or state that already exists), or every agent when none is
+ * detected — the fallback `defaultShellAgents` gives a first login somewhere
+ * with no agent set up yet. Display names are the commands a person types
+ * (`agy`, not the profile name `antigravity`); `data` keeps profile names.
+ */
+export function checkShellAgents(options: ShellAgentsCheckOptions = {}): DoctorRow {
+  const env = options.env ?? process.env
+  const home = options.home ?? (env.HOME !== undefined && env.HOME.startsWith('/') ? env.HOME : homedir())
+  const projectRoot = options.projectRoot !== undefined ? options.projectRoot : currentProjectRoot()
+  const detection = { env, home, projectRoot }
+  const installed = options.detect !== undefined ? options.detect(detection) : detectInstalledAgents(detection)
+  const fallback = installed.length === 0
+  const granted = fallback ? defaultShellAgents(detection) : installed
+  const display = (profile: AgentProfile): string => profile.commands[0] ?? profile.name
+  const grantedNames = AGENTS.filter(agent => granted.some(profile => profile.name === agent.name)).map(agent => agent.name)
+  const installedNames = AGENTS.filter(agent => installed.some(profile => profile.name === agent.name)).map(agent => agent.name)
+  const notInstalled = AGENTS.filter(agent => !installedNames.includes(agent.name))
+  const grantedText = grantedNames.map(name => display(AGENTS.find(agent => agent.name === name) as AgentProfile)).join(', ')
+  const data = { granted: grantedNames, installed: installedNames, notInstalled: notInstalled.map(agent => agent.name), fallback }
+  if (fallback) {
+    return row({
+      id: 'agents.shell',
+      name: 'Plain shell',
+      status: 'info',
+      text: `the plain \`vajra\` shell grants: ${grantedText} (none detected as installed, so all are granted)`,
+      fix: 'install an agent only if you use it; scope the shell yourself with --agent <list>',
+      data,
+    })
+  }
+  const tail = notInstalled.length > 0 ? ` (not installed: ${notInstalled.map(display).join(', ')})` : ''
+  return row({
+    id: 'agents.shell',
+    name: 'Plain shell',
+    status: 'ok',
+    text: `the plain \`vajra\` shell grants: ${grantedText}${tail}`,
+    data,
+  })
+}
+
 // ----------------------------------------------------------------- activity
 
 export interface ActivityCheckOptions {
@@ -361,6 +415,123 @@ export function checkActivity(options: ActivityCheckOptions = {}): DoctorRow {
     status: 'ok',
     text: `${root} (mode 0700); ${sessions} session${sessions === 1 ? '' : 's'} recorded`,
     data,
+  })
+}
+
+// ------------------------------------------------------- dashboard directory
+
+export interface DashboardDirCheckOptions {
+  env?: Readonly<Record<string, string | undefined>>
+  /** The directory to judge; defaults to the control directory under the state directory. */
+  dir?: string
+  /** Injectable for tests; the default is this user. */
+  uid?: number
+  /** The pid whose socket path length is judged; defaults to this process. */
+  pid?: number
+}
+
+/** The Unix socket limit the control directory is judged against, as `session/control.ts` applies it. */
+const SOCKET_PATH_LIMIT = 100
+
+/**
+ * The dashboard directory (`$XDG_STATE_HOME/vajra/control`, beside the
+ * activity record): a session makes it mode 0700 for its control socket, the
+ * dashboard's only way to act on that session, and the socket authority is
+ * that directory's permissions. Doctor only reads it, like the activity
+ * directory: missing is fine (the first session creates it 0700), a link,
+ * another user's directory or a looser mode is a problem with the exact fix,
+ * and a path too long for a Unix socket is only `info` — the session still
+ * runs, it just cannot be controlled from the dashboard.
+ */
+export function checkDashboardDir(options: DashboardDirCheckOptions = {}): DoctorRow {
+  const env = options.env ?? process.env
+  const dir = options.dir ?? controlDir(env as NodeJS.ProcessEnv)
+  const pid = options.pid ?? process.pid
+  const socketPath = join(dir, `${Math.trunc(pid)}.sock`)
+  const socketPathBytes = Buffer.byteLength(socketPath)
+  const fits = socketPathBytes <= SOCKET_PATH_LIMIT
+  const base = { path: dir, dir, socketPath, socketPathBytes, socketLimitBytes: SOCKET_PATH_LIMIT, fits }
+  const tooLong = (mode: string | null = null): DoctorRow => row({
+    id: 'dashboard-dir',
+    name: 'Dashboard',
+    status: 'info',
+    text: `${dir}: socket path too long (${socketPathBytes} bytes, limit about ${SOCKET_PATH_LIMIT}); the dashboard cannot control sessions here; shorten XDG_STATE_HOME`,
+    fix: 'shorten XDG_STATE_HOME so a session control socket path fits about 100 bytes',
+    data: { ...base, exists: true, mode, symlink: false },
+  })
+  let info: ReturnType<typeof lstatSync> | null = null
+  try {
+    info = lstatSync(dir)
+  } catch {
+    info = null
+  }
+  if (info === null) {
+    if (!fits) {
+      const tooLongRow = tooLong()
+      return { ...tooLongRow, data: { ...tooLongRow.data, exists: false } }
+    }
+    return row({
+      id: 'dashboard-dir',
+      name: 'Dashboard',
+      status: 'ok',
+      text: `${dir}: not present yet (will be created mode 0700 on first session); socket path fits (${socketPathBytes} of about ${SOCKET_PATH_LIMIT} bytes)`,
+      data: { ...base, exists: false, mode: null, symlink: false },
+    })
+  }
+  if (info.isSymbolicLink()) {
+    return row({
+      id: 'dashboard-dir',
+      name: 'Dashboard',
+      status: 'problem',
+      text: `${dir}: is a symbolic link`,
+      detail: 'the control directory is a symbolic link; a session refuses to put its control socket through a link',
+      fix: `remove the link yourself (\`unlink ${dir}\`) and let Vajra create a real mode-0700 directory, or point XDG_STATE_HOME at another directory`,
+      data: { ...base, exists: true, mode: null, symlink: true },
+    })
+  }
+  if (!info.isDirectory()) {
+    return row({
+      id: 'dashboard-dir',
+      name: 'Dashboard',
+      status: 'problem',
+      text: `${dir}: is not a directory`,
+      detail: 'the control path exists but is not a directory, so no session can put a control socket there',
+      fix: `move ${dir} aside yourself and let Vajra create a real mode-0700 directory, or point XDG_STATE_HOME at another directory`,
+      data: { ...base, exists: true, mode: null, symlink: false },
+    })
+  }
+  const uid = options.uid ?? (typeof process.getuid === 'function' ? process.getuid() : null)
+  const mode = info.mode & 0o777
+  const modeText = mode.toString(8).padStart(3, '0')
+  if (uid !== null && info.uid !== uid) {
+    return row({
+      id: 'dashboard-dir',
+      name: 'Dashboard',
+      status: 'problem',
+      text: `${dir}: is not owned by this user`,
+      detail: 'the control directory belongs to another user; a session will not make a private socket directory it does not own',
+      fix: `remove ${dir} yourself and let Vajra create a real mode-0700 directory, or point XDG_STATE_HOME at another directory`,
+      data: { ...base, exists: true, mode: modeText, symlink: false },
+    })
+  }
+  if (mode !== 0o700) {
+    return row({
+      id: 'dashboard-dir',
+      name: 'Dashboard',
+      status: 'problem',
+      text: `${dir}: mode ${modeText} (expected 0700)`,
+      detail: `the control directory is mode ${modeText}; group or other users could reach a session's control socket${fits ? '' : `, and its socket path is also too long (${socketPathBytes} bytes, limit about ${SOCKET_PATH_LIMIT})`}`,
+      fix: `chmod 700 ${dir}`,
+      data: { ...base, exists: true, mode: modeText, symlink: false },
+    })
+  }
+  if (!fits) return tooLong(modeText)
+  return row({
+    id: 'dashboard-dir',
+    name: 'Dashboard',
+    status: 'ok',
+    text: `${dir} (mode 0700); socket path fits (${socketPathBytes} of about ${SOCKET_PATH_LIMIT} bytes)`,
+    data: { ...base, exists: true, mode: modeText, symlink: false },
   })
 }
 
@@ -760,6 +931,122 @@ export async function probeRestrictedNetwork(options: RestrictedProbeOptions = {
       status: 'ok',
       text: 'restricted run of true: works (proxy, namespace and relay started in a throwaway project)',
       data: { probe: 'vajra run --network restricted -- true (throwaway project)' },
+    })
+  } finally {
+    try {
+      rmSync(root, { recursive: true, force: true })
+    } catch { /* best effort: the tree holds only the probe's own files */ }
+  }
+}
+
+// ------------------------------------------------------- command recording
+
+export interface CommandRecordingProbeOptions {
+  env?: Readonly<Record<string, string | undefined>>
+  /** Bubblewrap path already found by the caller; null means not installed. Unset means look it up. */
+  bwrapPath?: string | null
+  /** Injectable traced-run starter for tests; the default spawns this build's `vajra run` in a throwaway project. */
+  run?: (input: { project: string; env: NodeJS.ProcessEnv; timeoutMs: number }) => RestrictedRunResult
+  timeoutMs?: number
+  /** Parent directory for the throwaway project tree. Defaults to the OS temporary directory. */
+  tmpRoot?: string
+  /** The CLI entry point the default runner spawns; defaults to the index.js beside this file. */
+  indexJs?: string
+}
+
+const RECORDING_PROBE = 'vajra run --headless --trace-exec --network open -- true (throwaway project)'
+
+/**
+ * Command recording, probed the way a session would meet it: one tiny
+ * confined `true` with exec tracing on, in a throwaway project with its own
+ * HOME/XDG tree, killed at a short deadline. The network is open for this
+ * probe only, so the row measures tracing and not the proxy the Restricted
+ * row already covers. A tracer that cannot start is not a problem: the
+ * session runs untraced and says so on stderr (`tracing could not start`),
+ * confinement unchanged, so this row is `info` naming that outcome and the
+ * cause, never a doctor failure. Success is a clean exit with no such line:
+ * `true` itself may exec before the filter is up, so no event is owed.
+ */
+export async function probeCommandRecording(options: CommandRecordingProbeOptions = {}): Promise<DoctorRow> {
+  const env = options.env ?? process.env
+  const cleanEnv = sanitizedEnv(env)
+  const timeoutMs = options.timeoutMs ?? 30_000
+  const unavailable = (cause: string): DoctorRow => row({
+    id: 'command-recording',
+    name: 'Recording',
+    status: 'info',
+    text: 'exec tracing cannot start here; sessions will run without recording commands',
+    detail: doctorOneLine(cause),
+    fix: 'confinement is unchanged; start sessions with --no-trace to turn the note off',
+    data: { probe: RECORDING_PROBE, tracingAvailable: false },
+  })
+  const bwrapPath = options.bwrapPath !== undefined
+    ? options.bwrapPath
+    : findExecutable('bwrap', env.PATH ?? '')
+  if (bwrapPath === null) {
+    return unavailable('bubblewrap (bwrap) is not installed, so no confined run can start tracing')
+  }
+  const parent = options.tmpRoot ?? tmpdir()
+  let root: string
+  try {
+    root = mkdtempSync(join(parent, 'vajra-doctor-'))
+  } catch (error) {
+    return unavailable(`cannot make a throwaway project under ${parent}: ${doctorOneLine(error instanceof Error ? error.message : String(error))}`)
+  }
+  try {
+    const project = join(root, 'project')
+    const home = join(root, 'home')
+    const runtime = join(root, 'runtime')
+    mkdirSync(project, { recursive: true })
+    mkdirSync(home, { recursive: true, mode: 0o700 })
+    mkdirSync(runtime, { recursive: true, mode: 0o700 })
+    const runEnv: NodeJS.ProcessEnv = {
+      ...cleanEnv,
+      HOME: home,
+      XDG_CONFIG_HOME: join(root, 'config'),
+      XDG_DATA_HOME: join(root, 'data'),
+      XDG_STATE_HOME: join(root, 'state'),
+      XDG_RUNTIME_DIR: runtime,
+      TMPDIR: root,
+    }
+    const run = options.run ?? (({ project: proj, env: runEnvironment, timeoutMs: limit }: { project: string; env: NodeJS.ProcessEnv; timeoutMs: number }): RestrictedRunResult => {
+      const indexJs = options.indexJs ?? join(dirname(fileURLToPath(import.meta.url)), 'index.js')
+      const result = spawnSync(process.execPath, [indexJs, 'run', '--headless', '--trace-exec', '--network', 'open', '--project', proj, '--', 'true'], {
+        cwd: proj,
+        env: runEnvironment,
+        timeout: limit,
+        killSignal: 'SIGKILL',
+        maxBuffer: 1024 * 1024,
+        encoding: 'utf-8',
+        input: '',
+      })
+      return {
+        status: result.status,
+        stdout: typeof result.stdout === 'string' ? result.stdout : '',
+        stderr: typeof result.stderr === 'string' ? result.stderr : '',
+        error: result.error !== undefined
+          ? (result.error as NodeJS.ErrnoException).code === 'ETIMEDOUT'
+            ? `the traced run did not finish within ${Math.round(limit / 1000)}s`
+            : doctorOneLine(result.error.message)
+          : null,
+      }
+    })
+    const result = run({ project, env: runEnv, timeoutMs })
+    if (result.error !== null) return unavailable(result.error)
+    if (result.status !== 0) {
+      const cause = causeFromStderr(result.stderr)
+      return unavailable(cause === '' ? `the traced run of true exited ${result.status ?? 'with an error'}` : cause)
+    }
+    // A session whose tracer failed still exits 0 and runs untraced; the
+    // one stderr line naming that is the difference between recorded and not.
+    const traceLine = result.stderr.split('\n').map(line => line.trim()).find(line => line.includes('tracing could not start'))
+    if (traceLine !== undefined) return unavailable(traceLine)
+    return row({
+      id: 'command-recording',
+      name: 'Recording',
+      status: 'ok',
+      text: 'exec tracing of true: works (a throwaway confined true with exec tracing on)',
+      data: { probe: RECORDING_PROBE, tracingAvailable: true },
     })
   } finally {
     try {
