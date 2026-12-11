@@ -27,7 +27,12 @@ import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
  *    that points into it;
  *  - it is not a regular, executable file, or it cannot be opened and
  *    `fstat`-ed;
- *  - it is not owned by root (uid 0) or by the current user;
+ *  - it is not owned by root (uid 0) or by the current user — with one
+ *    exception: a caller that is root inside a user namespace (a rootless
+ *    container, or the fake-root the enforcement tests use) sees host-root
+ *    files as owned by the overflow uid (65534), because host root is not
+ *    mapped there; those files are accepted for such a caller, still under
+ *    every other rule below (project, writability, ancestors);
  *  - it is group-writable or world-writable;
  *  - an ancestor directory of its real path is writable by other users:
  *    world-writable, or group-writable by a group that is neither the
@@ -196,7 +201,13 @@ function judgeCandidate(candidate: string, source: BwrapCandidateSource, ctx: Ju
   } catch {
     return { state: 'rejected', realPath, reason: 'it is not executable' }
   }
-  if (info.uid !== 0 && info.uid !== ctx.currentUid) {
+  // The overflow uid (65534, "nobody") is how a file owned by an unmapped
+  // uid — host root, in a caller that is root only inside a user namespace
+  // (see the file comment) — appears there. Accept it only for that caller;
+  // the writability and ancestor rules below still decide who could have
+  // replaced the file, and the project rule still decides where it may sit.
+  const overflowOwned = ctx.currentUid === 0 && info.uid === 65534
+  if (info.uid !== 0 && info.uid !== ctx.currentUid && !overflowOwned) {
     return {
       state: 'rejected',
       realPath,
