@@ -72,7 +72,17 @@ are built and verified (see [docs/releasing.md](docs/releasing.md)) but no
   Rights, git and environment edits stay on each session's own page. The
   detail view has a **Timeline** tab merging commands, hosts, file changes
   and notes by time, and a Commands tab grouping traced commands by
-  program. One dashboard runs at a time by default: it records itself in
+  program. The session list can be searched and filtered by status (with
+  failed meaning an ended session with a non-zero exit) and sorted by start
+  time or name; each detail tab filters its own rows client-side, the
+  Network and Files tabs have a denied-only toggle, and a session's
+  Overview shows its kernel-limits (cgroup) status and how many traced
+  file attempts its policy evaluation denied. **Export Markdown** and
+  **Export JSON** buttons download exactly what `vajra activity export`
+  writes, through the same authenticated route. If the page loses its
+  server it says so in a banner and retries with a growing wait, and the
+  page is keyboard- and phone-usable with no external resources. One
+  dashboard runs at a time by default: it records itself in
   `ui.json`, a second `vajra ui` reports the running one instead of
   starting another, and `vajra ui --stop` (or `--new` for a second) manages
   it.
