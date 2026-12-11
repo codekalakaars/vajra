@@ -7,6 +7,7 @@ import { diffSummary, listPolicyHistory, recordPolicyHistory, removePolicyHistor
 import { replacePolicyFile } from '../guard/policy-trust.js'
 import { planView } from '../view/plan.js'
 import { safe } from '../activity/sanitize.js'
+import { briefSafe } from './display.js'
 import { resolveProject } from './project-root.js'
 import { usageError } from './session-program.js'
 
@@ -36,7 +37,7 @@ interface UndoOptions {
 }
 
 function fail(message: string): number {
-  process.stderr.write(`vajra: undo: ${safe(message)}\n`)
+  process.stderr.write(`vajra: undo: ${briefSafe(message)}\n`)
   return 1
 }
 
@@ -98,6 +99,12 @@ function startProblem(projectRoot: string): string | null {
 const when = (time: number): string => new Date(time).toISOString()
 
 async function runUndo(options: UndoOptions): Promise<number> {
+  // `--list` restores nothing, so the restore-only options beside it would be silently
+  // ignored: a usage error, like `vajra ui --stop` with `--open`.
+  if (options.list === true && (options.steps !== undefined || options.yes === true)) {
+    usageError('--list cannot be combined with --steps or --yes: listing restores nothing', USAGE)
+    return 125
+  }
   const steps = options.steps ?? 1
   if (!Number.isInteger(steps) || steps < 1) {
     usageError('--steps must be a positive whole number', USAGE)

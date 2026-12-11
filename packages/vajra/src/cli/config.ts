@@ -6,6 +6,8 @@ import { AGENTS } from '../guard/agents.js'
 import { effectiveUserNetwork } from '../guard/default-network.js'
 import { detectEcosystemPresets } from './init-proposal.js'
 import { resolveProject } from './project-root.js'
+import { briefSafe, displaySafe } from './display.js'
+import { usageError } from './session-program.js'
 import { PolicyFileError } from '../guard/policy-error.js'
 import {
   canonicalUserHome,
@@ -32,9 +34,20 @@ const UNSET_KEYS = [...SET_KEYS, 'git'] as const
 type SectionName = 'default' | 'claude' | 'opencode' | 'antigravity' | 'codex'
 
 function refuse(message: string): void {
-  process.stderr.write(`vajra: ${message}\n`)
+  // Messages here echo the caller's section, key and value: make them terminal-safe and
+  // bounded, like the usage errors, so an ESC or a 100 KiB value comes back inert.
+  process.stderr.write(`vajra: ${briefSafe(message)}\n`)
   process.exitCode = 125
 }
+
+/** Make one leaf reject what it does not understand the way the top level does. The leaves
+ * need their own: wrapping the parent alone left their errors to Commander's default
+ * handler, which exited 1 with its message swallowed by the parent's silent output. */
+function strictLeaf(command: Command): Command {
+  return command.exitOverride().configureOutput({ writeErr: () => {} }).allowExcessArguments(false)
+}
+
+const CONFIG_USAGE = 'Usage: vajra config <path|show|validate|set|unset> [options]'
 
 function sectionArg(raw: string): SectionName | null {
   return normalizeUserAgent(raw)
@@ -300,7 +313,11 @@ function mutate(path: string, edit: (top: Record<string, unknown>) => void, crea
       refuse(error.message)
       return false
     }
-    throw error
+    // A filesystem failure (the config directory is a file, a permission refused) is a setup
+    // refusal like the ones above, not an unexpected error: say so at 125 instead of letting
+    // the raw Node message reach the top level at 1.
+    refuse(`${path}: could not read or change the configuration (${error instanceof Error ? error.message : String(error)}); check the directory and file permissions and run again`)
+    return false
   }
   try {
     writeCandidate(path, top)
@@ -309,7 +326,8 @@ function mutate(path: string, edit: (top: Record<string, unknown>) => void, crea
       refuse(error.message)
       return false
     }
-    throw error
+    refuse(`${path}: could not write the configuration (${error instanceof Error ? error.message : String(error)}); check the directory and file permissions and run again`)
+    return false
   }
   return true
 }
@@ -371,7 +389,8 @@ function loadOrRefuse(): UserConfig | null | undefined {
       refuse(error.message)
       return undefined
     }
-    throw error
+    refuse(`${userConfigPath(process.env)}: could not read the configuration (${error instanceof Error ? error.message : String(error)}); check the directory and file permissions and run again`)
+    return undefined
   }
 }
 
@@ -380,16 +399,19 @@ export function configCommand(): Command {
   const config = new Command('config')
     .description('See and change the user-level per-agent configuration ($XDG_CONFIG_HOME/vajra/config.json)')
     .enablePositionalOptions()
+    .action((_options: unknown, command: Command) => {
+      // No subcommand is a usage error, not a silent success: there is nothing to show.
+      if (command.args.length > 0) usageError(`unknown command '${command.args[0]}'`, CONFIG_USAGE)
+      else usageError('a subcommand is required: path, show, validate, set or unset', CONFIG_USAGE)
+    })
 
-  config
-    .command('path')
+  config.addCommand(strictLeaf(new Command('path')
     .description('Print the user configuration path')
     .action(() => {
       process.stdout.write(`${userConfigPath(process.env)}\n`)
-    })
+    })))
 
-  config
-    .command('show')
+  config.addCommand(strictLeaf(new Command('show')
     .description('Show the effective settings for one agent (or the default section) after merging, with sources; never prints variable values')
     .option('--agent <name>', 'claude, opencode, antigravity (agy), codex, or default')
     .action((options: { agent?: string }) => {
@@ -405,20 +427,18 @@ export function configCommand(): Command {
       const loaded = loadOrRefuse()
       if (loaded === undefined) return
       for (const line of showLines(loaded, process.env, agent)) process.stdout.write(`${line}\n`)
-    })
+    })))
 
-  config
-    .command('validate')
+  config.addCommand(strictLeaf(new Command('validate')
     .description('Check the user configuration the way startup would; exit 0 when valid or absent, 125 when refused')
     .action(() => {
       const path = userConfigPath(process.env)
       const loaded = loadOrRefuse()
       if (loaded === undefined) return
       process.stdout.write(loaded === null ? `${path}: not present (built-in defaults apply)\n` : `${path}: valid\n`)
-    })
+    })))
 
-  config
-    .command('set')
+  config.addCommand(strictLeaf(new Command('set')
     .description('Set one whitelisted key for an agent or the default section, atomically')
     .argument('<section>', 'default, claude, opencode, antigravity (agy) or codex')
     .argument('<key>', `one of ${SET_KEYS.join(', ')}`)
@@ -435,11 +455,10 @@ export function configCommand(): Command {
       }
       const path = userConfigPath(process.env)
       const done = mutate(path, top => applySet(top, section, key, value, path), true)
-      if (done) process.stdout.write(`vajra: set ${section} ${key} ${value} in ${path}\n`)
-    })
+      if (done) process.stdout.write(`vajra: set ${section} ${displaySafe(key)} ${displaySafe(value)} in ${path}\n`)
+    })))
 
-  config
-    .command('unset')
+  config.addCommand(strictLeaf(new Command('unset')
     .description('Remove one key (or one list entry when a value is given) for an agent or the default section')
     .argument('<section>', 'default, claude, opencode, antigravity (agy) or codex')
     .argument('<key>', `one of ${UNSET_KEYS.join(', ')}`)
@@ -460,8 +479,8 @@ export function configCommand(): Command {
         ? value
         : (() => { try { return validateGrantPath(value, path, `"${key}"`, canonicalUserHome(process.env)) } catch { return value } })()
       const done = mutate(path, top => applyUnset(top, section, key, effectiveValue, path), false)
-      if (done) process.stdout.write(`vajra: unset ${section} ${key}${value === undefined ? '' : ` ${value}`} in ${path}\n`)
-    })
+      if (done) process.stdout.write(`vajra: unset ${section} ${displaySafe(key)}${value === undefined ? '' : ` ${displaySafe(value)}`} in ${path}\n`)
+    })))
 
   return config
 }

@@ -8,6 +8,7 @@ import { POLICY_FILE } from '../guard/project-policy.js'
 import { plantedPolicyAwaitsCheck } from '../guard/policy-trust.js'
 import { NETWORK_PRESETS, networkAllowHint } from '../guard/network-policy.js'
 import { safe } from '../activity/sanitize.js'
+import { briefSafe } from './display.js'
 import { ScrubbedConfigStore } from '../view/scrubbed-git-config.js'
 import { planView, type ViewPlan } from '../view/plan.js'
 import { projectCacheDir } from '../session/caches.js'
@@ -78,7 +79,7 @@ interface HostAnswer {
 }
 
 function usageError(message: string): number {
-  process.stderr.write(`vajra: ${safe(message)}\n${USAGE}\n`)
+  process.stderr.write(`vajra: ${briefSafe(message)}\n${USAGE}\n`)
   return WHY_EXIT_USAGE
 }
 
@@ -700,7 +701,20 @@ function printHost(answer: HostAnswer, agents: string): void {
  */
 function parseHostTarget(target: string): { host: string; port: number } | 'invalid' | null {
   const match = /^([^:\s/]+):([0-9]+)$/.exec(target)
-  if (match === null) return null
+  if (match === null) {
+    // A host:port attempt whose port is missing or not a number (`example.com:`,
+    // `example.com:banana`, `localhost:banana`, `:443`) is not a path answer either:
+    // read as a path it would cheerfully report a made-up file "visible, readable".
+    // The attempt is recognised narrowly — one colon, no path separator, and a host
+    // that is empty, `localhost`, or dotted — so a plain colon in a file name
+    // (`a:b`, not an existing path) is still judged as the path it is.
+    const attempt = /^([^:\s/]*):([^:\s/]*)$/.exec(target)
+    if (attempt !== null) {
+      const host = attempt[1]!
+      if (host === '' || host === 'localhost' || host.includes('.')) return 'invalid'
+    }
+    return null
+  }
   const rawHost = match[1]!
   const portText = match[2]!
   const port = Number(portText)

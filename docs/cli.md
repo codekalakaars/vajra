@@ -147,7 +147,9 @@ The top-level `vajra` command uses the same code: an unknown option (`vajra --bo
 | 126 | a directly started command was found but could not be executed |
 | 127 | a directly started command was not found |
 
-`vajra doctor` still exits 1 when the machine cannot run Vajra or a check row is a problem, and `vajra init` exits 1 when there is no terminal and no `--yes`, when the proposal is refused, or for a `--git` value other than `commit`; those are outcomes of the command, not usage errors. `vajra wrappers install`, `check` and `remove` likewise exit 1 on a refusal or a failed check (for example a real agent binary that is not on PATH, a symlink or non-wrapper file at the wrapper path, or a wrapper whose `--version` output differs from the real binary's); an unknown `wrappers` option or subcommand is a usage error and exits 125 like the rest.
+`vajra doctor` still exits 1 when the machine cannot run Vajra or a check row is a problem, and `vajra init` exits 1 when there is no terminal and no `--yes` or when the proposal is refused; those are outcomes of the command, not usage errors (a `--git` value other than `commit` is a usage error, 125, like every other bad option value). `vajra wrappers install`, `check` and `remove` likewise exit 1 on a refusal or a failed check (for example a real agent binary that is not on PATH, a symlink or non-wrapper file at the wrapper path, or a wrapper whose `--version` output differs from the real binary's); an unknown `wrappers` option, subcommand or `--agent` name is a usage error and exits 125 like the rest.
+
+Three shared rules, verified by `test/cli-matrix.test.mjs`: repeating an option that takes a single value is not an error — the last one wins, exactly as a session option given before and after `run` does (the repeatable options `--allow-loopback`, `--publish`, `wrappers install --agent` and `opencode-broker --root` add their values instead); `--help` anywhere before `--` asks for help and wins over the surrounding words, exit 0 on stdout; and a stateful command with `HOME` unset or empty refuses at 125 (`HOME is not set; set HOME to your home directory …`) instead of silently falling back to the password entry's home — help, version, `completion` and `manpage`, which only print, still work without one. Every usage error names its own command's usage line on stderr, starts nothing, creates nothing, and writes nothing to stdout.
 
 ## `vajra init`
 
@@ -261,7 +263,7 @@ vajra why [--agent <list>] [--network open|restricted] [--json] <path>
 vajra why [--agent <list>] [--network open|restricted] [--json] <host>:<port>
 ```
 
-`vajra why` answers, without starting a session, what a confined agent would be allowed to do with one path or one host in the current project, and which rule decided it. The policy is resolved exactly as a real launch resolves it (`loadLaunchPolicy`: `.vajra.json`, your user configuration, the agent profile and the default restricted network). The argument is read as a host when it matches `host:port` and is not an existing path, so a file actually named that way is still answered as a path.
+`vajra why` answers, without starting a session, what a confined agent would be allowed to do with one path or one host in the current project, and which rule decided it. The policy is resolved exactly as a real launch resolves it (`loadLaunchPolicy`: `.vajra.json`, your user configuration, the agent profile and the default restricted network). The argument is read as a host when it matches `host:port` and is not an existing path, so a file actually named that way is still answered as a path. A host:port attempt whose port is missing or not a number, with an empty, `localhost` or dotted host (`example.com:`, `example.com:banana`, `:443`), is a usage error (125) rather than a path answer; a colon in a plain file name (`a:b`) is still judged as a path.
 
 For a path it prints whether the path is visible in the shell, readable and writable — or hidden/masked — and the deciding rule: the `.vajra.json` entry (directly or by inheritance from a folder), a secret mask (`read: false` on a secret-looking name, which removes the name from the view entirely), an agent profile grant for that agent's own directories, a user-config grant, a system default (for example `/usr` read-only), or `not granted (deny by default)`. Project paths are judged with the same view plan and project rights the launcher uses, so the answer matches what a session would start with. Paths outside the project are judged by a separate list of rules, which is wrong in two known cases: with `~/.local/bin` (or another `bin` folder one level below home) on `PATH` it calls everything beside that folder readable, although a session does not contain it, and it calls `~/.rustup` not granted, although a session can read it. The directory removal bug in the README's [Known gaps](../README.md#known-gaps) is not reflected either. `--agent <list>` answers for those agents' launch (`claude`, `opencode`, `codex`, `antigravity`/`agy`, a comma-separated list of them, `all`, or `none`) instead of a plain shell, which grants the installed agents (every agent when none is detected). Either way the printed answer ends with the scope line (`agents: … (not granted: …); change with --agent …`).
 
@@ -364,7 +366,7 @@ A running session is not changed by an undo; it keeps the rules it started with 
 ## `vajra wrappers`
 
 ```
-vajra wrappers install [--dir <path>] [--agent <claude|antigravity>]... [--force]
+vajra wrappers install [--dir <path>] [--agent <claude|antigravity|agy>]... [--force]
 vajra wrappers check   [--dir <path>]
 vajra wrappers remove  [--dir <path>]
 vajra wrappers print   [--dir <path>]

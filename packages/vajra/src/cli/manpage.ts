@@ -256,6 +256,7 @@ export function renderManpage(program: Command): string {
 export function manpageCommand(buildProgramSource: () => Command): Command {
   return new Command('manpage')
     .description('Print this manual page (roff) on stdout')
+    .allowExcessArguments(false)
     .action(() => {
       process.stdout.write(renderManpage(buildProgramSource()))
     })
