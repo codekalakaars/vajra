@@ -15,7 +15,7 @@ Inside the project, rights come only from .vajra.json; with no policy file a bui
 .TP
 .B vajra [options]
 Confine a shell so an AI coding agent running inside it cannot go haywire
-Subcommands: doctor, why, config, init, wrappers, activity, status, stop, restart, undo, ui, opencode\-broker, completion, manpage, run, claude, opencode, codex, antigravity, agy.
+Subcommands: doctor, why, config, init, wrappers, activity, status, stop, restart, undo, ui, opencode\-broker, completion, manpage, run, claude, opencode, codex.
 .PP
 Options:
 .TP
@@ -32,7 +32,7 @@ Do not open the control page in a browser; the default now, kept for existing sc
 Show git config unscrubbed (credentials readable inside)
 .TP
 .B \-\-agent <list>
-Plain shell only: which agents' state to grant, as one name or a comma\-separated list such as claude,codex, plus all or none (default: the agents installed on this machine, or all when none is detected: claude, opencode, codex, antigravity, all, none)
+Plain shell only: which agents' state to grant, as one name or a comma\-separated list such as claude,codex, plus all or none (default: the agents installed on this machine, or all when none is detected: claude, opencode, codex, all, none)
 .TP
 .B \-\-verbose
 Print the detailed startup lines instead of one quiet status line
@@ -138,7 +138,7 @@ A path (relative to the current directory, absolute, or ~/...) or a host:port su
 Options:
 .TP
 .B \-\-agent <list>
-Answer for these agents' launch instead of a plain shell, one name or a comma\-separated list: claude, opencode, codex, antigravity, all or none
+Answer for these agents' launch instead of a plain shell, one name or a comma\-separated list: claude, opencode, codex, all or none
 .TP
 .B \-\-network <mode>
 Answer for this run only: open or restricted, replacing every other source
@@ -176,7 +176,7 @@ Show the effective settings for one agent (or the default section) after merging
 Options:
 .TP
 .B \-\-agent <name>
-claude, opencode, antigravity (agy), codex, or default
+claude, opencode, codex, or default
 .TP
 .B \-h, \-\-help
 Print help for this command and exit.
@@ -197,7 +197,7 @@ Set one whitelisted key for an agent or the default section, atomically
 Arguments:
 .TP
 .I <section>
-default, claude, opencode, antigravity (agy) or codex
+default, claude, opencode or codex
 .TP
 .I <key>
 one of preset, network.mode, network.preset, network.allow, env.mode, env.allow, env.deny, grants.read, grants.write, overload.maxMemory, overload.maxCpu, overload.graceSeconds, overload.enabled
@@ -217,7 +217,7 @@ Remove one key (or one list entry when a value is given) for an agent or the def
 Arguments:
 .TP
 .I <section>
-default, claude, opencode, antigravity (agy) or codex
+default, claude, opencode or codex
 .TP
 .I <key>
 one of preset, network.mode, network.preset, network.allow, env.mode, env.allow, env.deny, grants.read, grants.write, overload.maxMemory, overload.maxCpu, overload.graceSeconds, overload.enabled, git
@@ -256,7 +256,7 @@ Print help for this command and exit.
 .SS vajra wrappers
 .TP
 .B vajra wrappers
-Generate, check and remove wrapper scripts that confine the agents T3 Code starts (Claude and Antigravity; OpenCode goes through opencode\-broker)
+Generate, check and remove wrapper scripts that confine the agents T3 Code starts (Claude; OpenCode goes through opencode\-broker)
 Subcommands: install, check, remove, print.
 .PP
 Options:
@@ -266,7 +266,7 @@ Print help for this command and exit.
 .SS vajra wrappers install
 .TP
 .B vajra wrappers install [options]
-Write wrapper scripts under \-\-dir for T3 Code's Claude (and Antigravity, when this build has its profile) provider
+Write wrapper scripts under \-\-dir for T3 Code's Claude provider
 .PP
 Options:
 .TP
@@ -584,7 +584,7 @@ Do not open the control page in a browser; the default now, kept for existing sc
 Show git config files to the shell unscrubbed; credentials in them become readable in the shell
 .TP
 .B \-\-agent <list>
-Which agents' state to grant, one name or a comma\-separated list such as claude,codex, plus all or none: claude, opencode, codex, antigravity, all, none (default: the command's own name, or none)
+Which agents' state to grant, one name or a comma\-separated list such as claude,codex, plus all or none: claude, opencode, codex, all, none (default: the command's own name, or none)
 .TP
 .B \-\-verbose
 Print the detailed startup lines instead of one quiet status line
@@ -704,34 +704,6 @@ Options:
 .TP
 .B \-h, \-\-help
 Print help for this command and exit.
-.SS vajra antigravity
-.TP
-.B vajra antigravity [args...]
-Run agy confined to this project, with only antigravity's own state
-.PP
-Arguments:
-.TP
-.I [args...]
-Arguments for agy, passed through unchanged
-.PP
-Options:
-.TP
-.B \-h, \-\-help
-Print help for this command and exit.
-.SS vajra agy
-.TP
-.B vajra agy [args...]
-Run agy confined to this project, with only antigravity's own state
-.PP
-Arguments:
-.TP
-.I [args...]
-Arguments for agy, passed through unchanged
-.PP
-Options:
-.TP
-.B \-h, \-\-help
-Print help for this command and exit.
 .SH AGENTS
 Vajra knows these coding agents. Each profile names only that agent's own state directories, never a shared parent such as ~/.local, ~/.config or ~/.cache, which hold other programs' secrets. A direct run (vajra <agent>) or \-\-agent <list> grants only the named agents' state (one name or a comma\-separated list such as claude,codex); \-\-agent all grants every agent's existing state and creates nothing; \-\-agent none grants no agent state. The plain vajra shell takes the same \-\-agent list; with no choice it grants the agents installed on this machine (a binary on PATH or an existing state directory), or every agent when none is detected.
 .TP
@@ -746,10 +718,6 @@ its config directory is read\-only: an agent that could edit it could change its
 .B codex
 Binary: codex. Network presets: openai, chatgpt. Environment variable patterns kept in filtered mode: OPENAI_*, CODEX_*.
 it also applies a sandbox of its own, which stacks inside this one
-.TP
-.B antigravity
-Binary: agy, antigravity. Network presets: antigravity. Environment variable patterns kept in filtered mode: ANTIGRAVITY_*, AGY_*, GEMINI_*, GOOGLE_*, BROWSER, SSL_CERT_FILE, SSL_CERT_DIR, PYTHONUNBUFFERED, ELECTRON_RUN_AS_NODE, SSH_CONNECTION, T3CODE_THREAD_ID, T3_ACP_MCP_*.
-its self\-updater cannot replace the agy binary inside the sandbox, because the install directory is read\-only; update agy outside Vajra
 .SH EXIT STATUS
 For vajra run and the direct agent commands, the exit code is the confined command's own, except as listed here. Other subcommands report their own outcome through 0, 1 and 125.
 .TP

@@ -154,8 +154,8 @@ test('summaries count commands, hosts and attempts, and tallies replace repeats'
 test('suggestions name denied hosts, learning results, open-network advice and changed folders', () => {
   const denied = suggest(summarize([{ kind: 'net', t: 1, host: 'cdn.example', port: 443, outcome: 'denied' }]), 'claude', 'restricted')
   assert.match(denied[0].command, /^vajra config set claude network\.allow cdn\.example:443$/)
-  const learned = suggest(summarize([{ kind: 'net', t: 1, host: 'a.example', port: 443, outcome: 'allowed' }, { kind: 'net', t: 2, host: 'b.example', port: 443, outcome: 'allowed' }]), 'antigravity', 'learning')
-  assert.match(learned[0].command, /network\.allow a\.example:443\nvajra config set antigravity network\.allow b\.example:443/)
+  const learned = suggest(summarize([{ kind: 'net', t: 1, host: 'a.example', port: 443, outcome: 'allowed' }, { kind: 'net', t: 2, host: 'b.example', port: 443, outcome: 'allowed' }]), 'codex', 'learning')
+  assert.match(learned[0].command, /network\.allow a\.example:443\nvajra config set codex network.allow b\.example:443/)
   const open = suggest(summarize([]), 'opencode', 'open')
   // Vajra's own flag goes before the agent name; after it, the agent would receive it.
   assert.equal(open[0].command, 'vajra --learn-network opencode')

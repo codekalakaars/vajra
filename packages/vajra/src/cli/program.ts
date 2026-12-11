@@ -36,7 +36,7 @@ export function buildProgram() {
   program.addHelpText('after', `
 Start here:
   vajra doctor                 check this machine can confine an agent
-  vajra claude                 run Claude confined to this folder (also opencode, codex, agy)
+  vajra claude                 run Claude confined to this folder (also opencode, codex)
   vajra init                   propose a .vajra.json for this project, from what it contains
   vajra why src/app.ts         what a confined agent may do with a path, and which rule decided
   vajra why example.com:443    the same for a host

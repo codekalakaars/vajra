@@ -61,8 +61,7 @@ vajra claude
 
 `vajra claude` starts Claude confined to this project, with only Claude's own
 state visible. The same works for the other supported agents:
-`vajra opencode`, `vajra codex` and `vajra agy` (Antigravity; `vajra
-antigravity` is the same command). `vajra` alone opens a confined shell, and
+`vajra opencode` and `vajra codex`. `vajra` alone opens a confined shell, and
 `vajra run -- make test` runs one command confined. The shell grants the
 agents installed on this machine (a binary on `PATH`, or an existing state
 directory; every agent when none is detected), so only their logins and
@@ -254,7 +253,7 @@ settings worth considering. See [activity.md](activity.md).
 ## Using it with T3 Code
 
 If you run your agents through T3 Code, `vajra wrappers install` generates
-wrapper scripts for its Claude and Antigravity providers, and
+wrapper scripts for its Claude provider, and
 `vajra opencode-broker` confines OpenCode per thread; Codex gets no wrapper
 (T3 runs one shared server for it). The exact steps are in
 [t3-integration.md](t3-integration.md).

@@ -52,7 +52,7 @@ That builds the native addon and every package, then installs a launcher at `~/.
 ```bash
 cd ~/my-project
 vajra doctor                # check this machine can confine, and what the shell would grant
-vajra claude                # or: vajra opencode, vajra codex, vajra agy
+vajra claude                # or: vajra opencode, vajra codex
 vajra init                  # inspect the proposal; answer y to write .vajra.json, when you want it saved
 ```
 
@@ -67,7 +67,7 @@ The shell grants the agents installed on this machine (a binary on `PATH`, or an
 
 `vajra init` looks at the folders and manifests in the project, prints the proposed rights and risks, and writes `.vajra.json` only after you agree. `--print` shows the proposal without writing; `--yes` writes without asking (required when there is no terminal); `--force` replaces an existing policy; `--create-output-dirs` creates the missing build output folders of the detected ecosystems (dependency folders and tool caches such as `node_modules/` and `.venv/` are left to the tool that makes them); `--git commit` enables the opt-in Git commit mode.
 
-`vajra claude`, `vajra opencode` and `vajra codex` are shorthand for `vajra run --agent <name> -- <name> ...`, and `vajra antigravity` / `vajra agy` are the same shorthand for Antigravity's `agy` binary (`--agent agy` is an alias for `--agent antigravity`). Vajra's own flags go before the agent name (`vajra --open claude`); everything after the name belongs to the agent and passes through unchanged.
+`vajra claude`, `vajra opencode` and `vajra codex` are shorthand for `vajra run --agent <name> -- <name> ...`. Vajra's own flags go before the agent name (`vajra --open claude`); everything after the name belongs to the agent and passes through unchanged.
 
 A run starts quietly: one status line on stderr naming the project, the policy in use, what is writable, how many paths are hidden and their names, the env mode and the network mode, plus warnings that matter and the control-page address on its own line. No browser is opened for you — add `--open` for that (`--no-browser` is still accepted and is the default now) — and `--verbose` prints the detailed startup lines instead. The session's name (see `--name` above) is shown by `vajra status`, in the activity record and in the shell prompt.
 
@@ -77,7 +77,7 @@ The full command reference, including `vajra run`, exit codes and restart behavi
 
 `vajra restart` asks a running session to restart from any terminal, picking up `.vajra.json` and resuming its agent; `vajra status` lists the confined sessions running now, with a `rules changed` marker when the file on disk has moved on, and `vajra stop <session>` (or `vajra stop all`) ends one, after checking in `/proc` that the recorded process is still that session. `vajra ui` serves one local dashboard over all of them at once, where a refused host can be allowed live, a session restarted and one stopped (see [docs/dashboard.md](docs/dashboard.md)). Interactive sessions record the commands they run by default; `--no-trace` turns that off, and headless runs stay off unless `--trace-exec` or `--trace` is given.
 
-`vajra run` infers an agent only from a known agent's basename (`claude`, `opencode`, `codex`, `agy` or `antigravity`); a shell or any other command gets no agent state. `--agent` takes a comma-separated list on both `vajra run` and the plain shell (`--agent claude,codex` grants only those two). `vajra run --agent all -- ...` grants every agent's existing state to a directly started command, prints the cross-agent warning, and creates nothing.
+`vajra run` infers an agent only from a known agent's basename (`claude`, `opencode` or `codex`); a shell or any other command gets no agent state. `--agent` takes a comma-separated list on both `vajra run` and the plain shell (`--agent claude,codex` grants only those two). `vajra run --agent all -- ...` grants every agent's existing state to a directly started command, prints the cross-agent warning, and creates nothing.
 
 ## Running Vajra from another program
 
@@ -108,14 +108,14 @@ Every session is recorded (privately; the agent cannot see it). `vajra activity`
 
 ### Confining the agents T3 Code starts
 
-For T3 Code, `vajra wrappers install` writes the wrapper scripts its Claude and Antigravity providers can use as the binary path, one for each of the two that is on `PATH`, and prints the exact settings to change (for Claude: Settings → Providers → Claude → Binary path). Then start a new thread:
+For T3 Code, `vajra wrappers install` writes the wrapper script its Claude provider can use as the binary path, when `claude` is on `PATH`, and prints the exact settings to change (Settings → Providers → Claude → Binary path). Then start a new thread:
 
 ```bash
 vajra wrappers install   # one wrapper per installed agent, ready to point T3 at
 vajra wrappers check     # each wrapper's --version must match the real binary exactly
 ```
 
-Today this supports T3's Claude and Antigravity providers: T3 starts one `claude` process per thread (and one `agy` process per Antigravity session) with its working directory in the thread's worktree, which is the project Vajra confines it to, so `vajra wrappers install` writes both wrappers. Codex is not confined by this, and `vajra wrappers` refuses to generate a wrapper for it: T3 runs one shared Codex `app-server` and one shared OpenCode `serve` process per provider instance in its own working directory and hands threads their directories later, so a wrapper would confine the wrong project. See [docs/t3-integration.md](docs/t3-integration.md) and [docs/cli.md](docs/cli.md).
+Today this supports T3's Claude provider: T3 starts one `claude` process per thread with its working directory in the thread's worktree, which is the project Vajra confines it to, so `vajra wrappers install` writes that wrapper. Codex is not confined by this, and `vajra wrappers` refuses to generate a wrapper for it: T3 runs one shared Codex `app-server` and one shared OpenCode `serve` process per provider instance in its own working directory and hands threads their directories later, so a wrapper would confine the wrong project. See [docs/t3-integration.md](docs/t3-integration.md) and [docs/cli.md](docs/cli.md).
 
 OpenCode is confined per thread by a broker instead of a wrapper: `vajra opencode-broker --root <worktrees dir>` listens on loopback, and T3's existing OpenCode external **Server URL**/**Server password** settings point at it. Each thread's directory then gets its own confined `opencode serve` child, started lazily by the broker and reaped when idle. See [docs/t3-integration.md](docs/t3-integration.md) ("OpenCode per thread: the broker") for the exact steps.
 
@@ -208,7 +208,7 @@ To name the hosts yourself in the policy file:
 }
 ```
 
-`allow` entries are exact lowercase `host:443` names. Wildcards, IP literals and other ports are refused. `presets` are local, versioned host lists: `opencode-go` expands to `models.opencode.ai:443` and `opencode.ai:443`; `anthropic` to `api.anthropic.com:443` and `platform.claude.com:443` (Claude's token endpoint); `openai` to `api.openai.com:443`; `chatgpt` (Codex signed in with ChatGPT; Codex gets both) to `chatgpt.com:443` and `auth.openai.com:443`; `antigravity` to `play.googleapis.com:443` (the one host confined Antigravity startup was measured attempting before sign-in) and `oauth2.googleapis.com:443` (its token endpoint), but not its model API, which is not measured yet (see [agent-hosts](docs/agent-hosts.md)); and `npm`, `pypi`, `go`, `crates`, `maven`, `gradle`, `nuget`, `packagist`, `rubygems`, `jsr`, `pub`, `hex` and `hackage` to their ecosystems' registry hosts (each marked measured or documented in [docs/ecosystems.md](docs/ecosystems.md)).
+`allow` entries are exact lowercase `host:443` names. Wildcards, IP literals and other ports are refused. `presets` are local, versioned host lists: `opencode-go` expands to `models.opencode.ai:443` and `opencode.ai:443`; `anthropic` to `api.anthropic.com:443` and `platform.claude.com:443` (Claude's token endpoint); `openai` to `api.openai.com:443`; `chatgpt` (Codex signed in with ChatGPT; Codex gets both) to `chatgpt.com:443` and `auth.openai.com:443`; and `npm`, `pypi`, `go`, `crates`, `maven`, `gradle`, `nuget`, `packagist`, `rubygems`, `jsr`, `pub`, `hex` and `hackage` to their ecosystems' registry hosts (each marked measured or documented in [docs/ecosystems.md](docs/ecosystems.md)).
 
 A restricted shell gets a private network namespace with only namespace-local loopback. Its only route out is a relay inside that namespace, which forwards every TCP connection to a host egress proxy over one read-only mounted Unix socket. The proxy accepts `CONNECT` only, resolves names itself, refuses private or special-use answers, and permits exactly the effective list. Vajra prints `vajra: network: restricted to a:443, b:443` (or `vajra: network: restricted: no hosts allowed`) only after the namespace, proxy, relay and guard are up, and before the command starts. If any step fails, Vajra refuses to start; it never falls back to the host network.
 
@@ -237,7 +237,7 @@ In filtered mode only a base set (such as `PATH`, `HOME`, `TERM` and every `LC_*
 
 ## Configure each agent separately
 
-Your preferences per agent live in one file of your own, outside every project: `$XDG_CONFIG_HOME/vajra/config.json` (else `~/.config/vajra/config.json`). Claude can run restricted with a review preset while OpenCode runs balanced with its own extra hosts, and `agy` keeps its own environment rules — in every project, on every launch path (`vajra claude`, `vajra run --agent …`, the T3 wrappers included). A project's `.vajra.json` still decides rights inside that project, and it can make `network`/`env` stricter than your settings, but never looser: a cloned repo cannot switch your protections off. See [docs/user-config.md](docs/user-config.md) for the floor's exact rules, grants, and refusals.
+Your preferences per agent live in one file of your own, outside every project: `$XDG_CONFIG_HOME/vajra/config.json` (else `~/.config/vajra/config.json`). Claude can run restricted with a review preset while OpenCode runs balanced with its own extra hosts, and Codex keeps its own environment rules — in every project, on every launch path (`vajra claude`, `vajra run --agent …`, the T3 wrappers included). A project's `.vajra.json` still decides rights inside that project, and it can make `network`/`env` stricter than your settings, but never looser: a cloned repo cannot switch your protections off. See [docs/user-config.md](docs/user-config.md) for the floor's exact rules, grants, and refusals.
 
 Claude restricted, with the review preset and only Anthropic's hosts; OpenCode balanced, with its own hosts and the npm registry. Each one names an explicit `network.presets` list, which defines the base its `network.allow` entries would be added to:
 
@@ -269,14 +269,14 @@ vajra config set opencode network.preset npm
 vajra config show --agent claude    # effective settings, each with its source
 ```
 
-Antigravity with its own environment allow list (`agy` and `antigravity` are the same agent):
+Codex with its own environment allow list:
 
 ```json
 {
   "version": 1,
   "agents": {
-    "antigravity": {
-      "env": { "mode": "filtered", "allow": ["AGY_CUSTOM_VAR"] }
+    "codex": {
+      "env": { "mode": "filtered", "allow": ["CODEX_CUSTOM_VAR"] }
     }
   }
 }
@@ -329,7 +329,7 @@ A cache is deliberately not shared between projects. A tool that ignores its var
 
 ## Known gaps
 
-- **A shell granted more than one agent lets one read another's login.** The plain `vajra` shell grants the installed agents by default (every agent when none is detected), or exactly your `--agent <list>`. `vajra run --agent all -- ...` does the same for a directly started command. Use `vajra claude`, `vajra opencode`, `vajra codex` or `vajra agy`, a one-agent list, or `--agent none` when the command will not start another agent. A `vajra run` command that is not itself one of those agents gets no agent state.
+- **A shell granted more than one agent lets one read another's login.** The plain `vajra` shell grants the installed agents by default (every agent when none is detected), or exactly your `--agent <list>`. `vajra run --agent all -- ...` does the same for a directly started command. Use `vajra claude`, `vajra opencode` or `vajra codex`, a one-agent list, or `--agent none` when the command will not start another agent. A `vajra run` command that is not itself one of those agents gets no agent state.
 - **A policy file that omits `env` passes the environment through unchanged**, including any tokens exported in your shell, with a warning naming secret-looking variables. The balanced default with no `.vajra.json`, the proposal `vajra init --yes` writes, and any explicit filtered `env` mode drop everything except the base set, the chosen agent's own variables, `allow` matches and Vajra's own variables; see [docs/project-policy.md](docs/project-policy.md).
 - **Open mode shares the host network, and is no longer the default.** A confined agent can send the project, or anything it can read, to any reachable host. Restricted mode closes the direct route, but every allowed TLS host remains an outbound data channel, and the proxy cannot judge whether a request is appropriate.
 - **Open mode isolates abstract Unix sockets only on Linux 6.12 or later** (Landlock ABI 6). On an older kernel a host service listening on one can be reachable. Restricted mode isolates them on every kernel, but a pathname socket inside a granted directory (the project, `TMPDIR`, or agent state) remains reachable in either mode. Keep sockets with authority over the host out of granted directories.

@@ -80,10 +80,8 @@ test('agent presets hold measured model hosts and the token endpoints named in t
   assert.deepEqual(NETWORK_PRESETS.openai, ['api.openai.com:443'])
   assert.deepEqual(NETWORK_PRESETS.chatgpt, ['chatgpt.com:443', 'auth.openai.com:443'])
   assert.deepEqual(NETWORK_PRESETS['opencode-go'], ['models.opencode.ai:443', 'opencode.ai:443'])
-  // Antigravity's preset is the one host confined startup was measured attempting
-  // before sign-in stopped it (docs/agent-hosts.md); no login or update host is in it.
-  assert.deepEqual(NETWORK_PRESETS.antigravity, ['play.googleapis.com:443', 'oauth2.googleapis.com:443'])
-  const agentHosts = ['anthropic', 'openai', 'chatgpt', 'opencode-go', 'antigravity'].flatMap(name => NETWORK_PRESETS[name]).join(' ')
+  assert.equal('antigravity' in NETWORK_PRESETS, false, 'there is no antigravity network preset')
+  const agentHosts = ['anthropic', 'openai', 'chatgpt', 'opencode-go'].flatMap(name => NETWORK_PRESETS[name]).join(' ')
   assert.doesNotMatch(agentHosts, /sentry|ingest|datadog|statsig|telemetry|segment|mcp-proxy/i)
 })
 
@@ -95,7 +93,8 @@ const refusals = [
   ['wrong mode type', { mode: 1 }, /"network\.mode" must be "open" or "restricted"/],
   ['presets not an array', { mode: 'restricted', presets: 'anthropic' }, /"network\.presets" must be an array/],
   ['non-string preset', { mode: 'restricted', presets: [1] }, /"network\.presets\[0\]" must be a string/],
-  ['unknown preset names the valid ones', { mode: 'restricted', presets: ['nope'] }, /unknown network preset "nope"; valid presets are anthropic, antigravity, chatgpt, crates, go, gradle, hackage, hex, jsr, maven, npm, nuget, openai, opencode-go, packagist, pub, pypi, rubygems/],
+  ['unknown preset names the valid ones', { mode: 'restricted', presets: ['nope'] }, /unknown network preset "nope"; valid presets are anthropic, chatgpt, crates, go, gradle, hackage, hex, jsr, maven, npm, nuget, openai, opencode-go, packagist, pub, pypi, rubygems/],
+  ['antigravity preset is unknown', { mode: 'restricted', presets: ['antigravity'] }, /unknown network preset "antigravity"; valid presets are anthropic, chatgpt/],
   ['allow not an array', { mode: 'restricted', allow: 'example.com:443' }, /"network\.allow" must be an array/],
   ['non-string allow entry', { mode: 'restricted', allow: [1] }, /"network\.allow\[0\]" must be a string/],
   ['duplicate allow entry', { mode: 'restricted', allow: ['api.example.com:443', 'api.example.com:443'] }, /duplicate network allow entry "api\.example\.com:443"/],

@@ -90,7 +90,7 @@ test('agents: a fake PATH reports versions with display variables removed, missi
   const root = throwaway(t)
   const bin = join(root, 'bin')
   fakeScript(bin, 'claude', 'printf "fake-claude 1.2.3 display=%s\\n" "${DISPLAY:-unset}"')
-  fakeScript(bin, 'agy', 'printf "fake-agy 4.5.6\\nsecond line ignored\\n"')
+  fakeScript(bin, 'codex', 'printf "fake-codex 4.5.6\\nsecond line ignored\\n"')
   const env = envFor(root, { PATH: bin })
   mkdirSync(join(env.HOME, '.claude'), { recursive: true })
   const rows = checkAgents({ env })
@@ -102,11 +102,11 @@ test('agents: a fake PATH reports versions with display variables removed, missi
   assert.equal(byId['agents.opencode'].status, 'info')
   assert.match(byId['agents.opencode'].text, /not installed/)
   assert.equal(byId['agents.opencode'].data.installed, false)
-  assert.equal(byId['agents.codex'].status, 'info')
-  assert.equal(byId['agents.antigravity'].status, 'ok')
-  assert.match(byId['agents.antigravity'].text, /fake-agy 4\.5\.6/)
-  assert.equal(byId['agents.antigravity'].data.stateExists, false)
-  assert.match(byId['agents.antigravity'].text, /state .*missing/)
+  assert.equal(byId['agents.codex'].status, 'ok')
+  assert.match(byId['agents.codex'].text, /fake-codex 4\.5\.6/)
+  assert.equal(byId['agents.codex'].data.stateExists, false)
+  assert.match(byId['agents.codex'].text, /state .*missing/)
+  assert.equal(byId['agents.antigravity'], undefined, 'there is no antigravity agent row')
 })
 
 test('agents: an installed agent whose --version fails is a problem with the fix, and its stderr is never shown', (t) => {
@@ -454,10 +454,10 @@ test('shell agents summary: the plain shell grants the installed agents, named t
   const summary = checkShellAgents({ env, home: env.HOME, projectRoot: null })
   assert.equal(summary.id, 'agents.shell')
   assert.equal(summary.status, 'ok')
-  assert.equal(summary.text, 'the plain `vajra` shell grants: claude, codex (not installed: opencode, agy)')
+  assert.equal(summary.text, 'the plain `vajra` shell grants: claude, codex (not installed: opencode)')
   assert.deepEqual(summary.data.granted, ['claude', 'codex'])
   assert.deepEqual(summary.data.installed, ['claude', 'codex'])
-  assert.deepEqual(summary.data.notInstalled, ['opencode', 'antigravity'])
+  assert.deepEqual(summary.data.notInstalled, ['opencode'])
   assert.equal(summary.data.fallback, false)
 })
 
@@ -467,7 +467,7 @@ test('shell agents summary: existing agent state counts as installed, and none d
   mkdirSync(join(env.HOME, '.codex'), { recursive: true })
   const byState = checkShellAgents({ env, home: env.HOME, projectRoot: null })
   assert.equal(byState.status, 'ok')
-  assert.equal(byState.text, 'the plain `vajra` shell grants: codex (not installed: claude, opencode, agy)')
+  assert.equal(byState.text, 'the plain `vajra` shell grants: codex (not installed: claude, opencode)')
 
   const root2 = throwaway(t)
   const env2 = envFor(root2, { PATH: join(root2, 'empty-bin') })
@@ -475,7 +475,7 @@ test('shell agents summary: existing agent state counts as installed, and none d
   assert.equal(none.status, 'info')
   assert.equal(none.data.fallback, true)
   assert.deepEqual(none.data.installed, [])
-  assert.deepEqual(none.data.granted, ['claude', 'opencode', 'codex', 'antigravity'])
+  assert.deepEqual(none.data.granted, ['claude', 'opencode', 'codex'])
   assert.match(none.text, /none detected as installed, so all are granted/)
 })
 
@@ -511,7 +511,7 @@ test('`vajra doctor --json` prints the documented stable shape with a throwaway 
   assert.equal(result.status, report.ready ? 0 : 1)
   assert.ok(Array.isArray(report.rows) && Array.isArray(report.problems))
   const ids = report.rows.map(r => r.id)
-  for (const expected of ['kernel', 'landlock', 'sockets', 'bubblewrap', 'network', 'config', 'restricted-network', 'command-recording', 'activity', 'dashboard-dir', 'agents.claude', 'agents.opencode', 'agents.codex', 'agents.antigravity', 'agents.shell', 'wrappers']) {
+  for (const expected of ['kernel', 'landlock', 'sockets', 'bubblewrap', 'network', 'config', 'restricted-network', 'command-recording', 'activity', 'dashboard-dir', 'agents.claude', 'agents.opencode', 'agents.codex', 'agents.shell', 'wrappers']) {
     assert.ok(ids.includes(expected), `${expected} is a row`)
   }
   for (const item of report.rows) {

@@ -23,14 +23,14 @@ const defaultCli = join(packageDir, 'dist', 'cli', 'index.js')
 // anyway. Keep this list short: add an entry only when the docs name another
 // program's flag in its own context.
 //   Agents vajra launches or restarts (their options pass through, or are
-//   kept across a restart): claude, opencode, codex, agy/antigravity.
+//   kept across a restart): claude, opencode, codex.
 //   Other tools named in passing: bwrap, pnpm, and this repo's bench script.
 //   Examples of an unknown option, in docs about exit 125 / dropped flags.
 export const OTHER_PROGRAM_FLAGS = new Set([
-  // claude / opencode / codex / antigravity options
+  // claude / opencode / codex options
   '--add-dir', '--append-system-prompt', '--ask-for-approval', '--auto', '--cd',
-  '--config', '--continue', '--dangerously-skip-permissions', '--gemini-dir',
-  '--hostname', '--last', '--log-file', '--log-level', '--mode', '--model', '--permission-mode',
+  '--config', '--continue', '--dangerously-skip-permissions',
+  '--hostname', '--last', '--log-level', '--model', '--permission-mode',
   '--profile', '--prompt', '--resume', '--sandbox', '--session', '--session-id',
   '--setting-sources', '--settings',
   // bwrap, pnpm, packages/vajra/scripts/bench-startup.mjs
@@ -44,7 +44,7 @@ export const OTHER_PROGRAM_FLAGS = new Set([
 export const KNOWN_COMMANDS = new Set([
   'doctor', 'why', 'init', 'config', 'wrappers', 'activity', 'status', 'stop',
   'restart', 'undo', 'ui', 'completion', 'manpage', 'run', 'opencode-broker',
-  'help', 'claude', 'opencode', 'codex', 'antigravity', 'agy',
+  'help', 'claude', 'opencode', 'codex',
 ])
 
 // Session/command options that take the next word as their value. Used only

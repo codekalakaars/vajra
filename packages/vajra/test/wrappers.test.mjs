@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url'
 /**
  * `vajra wrappers`: generating, checking and removing the scripts T3 Code
  * runs as a provider binary. Everything runs in a throwaway HOME with fake
- * agent binaries on a throwaway PATH; no real claude or agy is needed.
+ * agent binaries on a throwaway PATH; no real claude is needed.
  * Runs through a real wrapper need bubblewrap, so those tests skip the way
  * the other view tests do; install, refusal and remove logic runs anywhere.
  */
@@ -74,7 +74,7 @@ exit 0
   })
   const installClaude = (options = {}) => {
     fakeClaude()
-    // Claude only: the developer's real PATH may hold an agy, which the default install would also wrap.
+    // Claude explicitly, so the developer's real PATH cannot add other wrappers.
     return run(['wrappers', 'install', '--dir', wrappersDir, '--agent', 'claude', ...(options.args ?? [])], options)
   }
   return { root, project, home, bin, temp, wrappersDir, env, run, fake, fakeClaude, installClaude }
@@ -326,25 +326,17 @@ test('remove deletes only marked files and then the empty directories it created
   const wrapper = join(fx.wrappersDir, 'claude', 'claude')
   const keep = join(fx.wrappersDir, 'claude', 'keep.txt')
   writeFileSync(keep, 'not a wrapper\n')
-  const otherDir = join(fx.wrappersDir, 'antigravity')
-  mkdirSync(otherDir, { recursive: true })
-  const otherKeep = join(otherDir, 'agy')
-  writeFileSync(otherKeep, 'also not a wrapper\n')
-
   const result = fx.run(['wrappers', 'remove', '--dir', fx.wrappersDir])
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, new RegExp(`removed ${wrapper.replaceAll('/', '\\/')}`))
   assert.equal(existsSync(wrapper), false)
   assert.equal(readFileSync(keep, 'utf-8'), 'not a wrapper\n')
-  assert.equal(readFileSync(otherKeep, 'utf-8'), 'also not a wrapper\n')
 
   // With the keepers gone, removing again takes the empty directories too.
   rmSync(keep)
-  rmSync(otherKeep)
   const again = fx.run(['wrappers', 'remove', '--dir', fx.wrappersDir])
   assert.equal(again.status, 0, again.stderr)
   assert.equal(existsSync(join(fx.wrappersDir, 'claude')), false)
-  assert.equal(existsSync(join(fx.wrappersDir, 'antigravity')), false)
   assert.equal(existsSync(fx.wrappersDir), false)
 })
 
@@ -353,7 +345,7 @@ test('print gives the exact T3 steps and the three caveats', t => {
   const result = fx.run(['wrappers', 'print', '--dir', fx.wrappersDir])
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, new RegExp(`Settings → Providers → Claude → Binary path = ${join(fx.wrappersDir, 'claude', 'claude').replaceAll('/', '\\/')}`))
-  assert.match(result.stdout, /Settings → Antigravity → Binary path = /)
+  assert.doesNotMatch(result.stdout, /Antigravity|\bagy\b/)
   assert.match(result.stdout, /NEW thread/)
   assert.match(result.stdout, /existing sessions keep the old process/)
   assert.match(result.stdout, /Codex and OpenCode are not confined by this/)
@@ -379,31 +371,23 @@ test('Codex and OpenCode wrapper requests are refused with the shared-server rea
   assert.equal(existsSync(join(fx.wrappersDir, 'opencode', 'opencode')), false)
 })
 
-test('antigravity installs a wrapper named agy that names the antigravity agent, and check passes', t => {
+test('antigravity and agy are unknown wrapper agents: install refuses at 125 and writes nothing', t => {
   const fx = fixture(t)
   fx.fake('agy', '#!/bin/sh\nprintf "fake-agy 1.0.0\\n"\n')
-  const result = fx.run(['wrappers', 'install', '--dir', fx.wrappersDir, '--agent', 'antigravity'])
-  assert.equal(result.status, 0, result.stderr)
-  // T3 only accepts an executable whose name is agy, so the file name is part of the contract.
-  const script = join(fx.wrappersDir, 'antigravity', 'agy')
-  assert.equal(existsSync(script), true)
-  assert.match(readFileSync(script, 'utf8'), /--agent antigravity -- /)
-  assert.doesNotMatch(result.stdout + result.stderr, /not available in this build/)
-  const checked = fx.run(['wrappers', 'check', '--dir', fx.wrappersDir])
-  if (checked.status !== 0) assert.match(checked.stderr + checked.stdout, /bubblewrap|cannot|view/i, 'a failed check must come from a missing view, not from the wrapper')
+  for (const name of ['antigravity', 'agy']) {
+    const result = fx.run(['wrappers', 'install', '--dir', fx.wrappersDir, '--agent', name])
+    assert.equal(result.status, 125, `${name}: ${result.stdout} ${result.stderr}`)
+    assert.match(result.stderr, new RegExp(`unknown agent '${name}'`))
+  }
+  assert.equal(existsSync(join(fx.wrappersDir, 'antigravity', 'agy')), false)
 })
 
-test('without --agent every supported agent found on PATH gets a wrapper, and a missing one is skipped', t => {
+test('without --agent every supported agent found on PATH gets a wrapper', t => {
   const fx = fixture(t)
   fx.fakeClaude()
-  // PATH holds only the fake bin directory and the system tools, so no real agy can be found.
+  // PATH holds only the fake bin directory and the system tools.
   const result = fx.run(['wrappers', 'install', '--dir', fx.wrappersDir], { env: { PATH: `${fx.bin}:/usr/bin:/bin` } })
   assert.equal(result.status, 0, result.stderr)
   assert.equal(existsSync(join(fx.wrappersDir, 'claude', 'claude')), true)
-  assert.equal(existsSync(join(fx.wrappersDir, 'antigravity', 'agy')), false)
-  assert.match(result.stdout, /skipped Antigravity: 'agy' is not on PATH/)
-  fx.fake('agy', '#!/bin/sh\nprintf "fake-agy 1.0.0\\n"\n')
-  const both = fx.run(['wrappers', 'install', '--dir', fx.wrappersDir], { env: { PATH: `${fx.bin}:/usr/bin:/bin` } })
-  assert.equal(both.status, 0, both.stderr)
-  assert.equal(existsSync(join(fx.wrappersDir, 'antigravity', 'agy')), true)
+  assert.equal(existsSync(join(fx.wrappersDir, 'antigravity', 'agy')), false, 'no antigravity wrapper is generated')
 })

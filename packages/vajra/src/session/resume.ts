@@ -29,9 +29,6 @@ const RESUME: Record<AgentName, string[]> = {
   claude: ['claude', '--continue'],
   opencode: ['opencode', '--continue'],
   codex: ['codex', 'resume', '--last'],
-  // `agy --continue` continues the most recent conversation (its --help says so), and
-  // the process is the `agy` binary itself, so agentOf finds it by that basename.
-  antigravity: ['agy', '--continue'],
 }
 
 export function resumeCommand(agent: AgentName): string[] {
@@ -201,12 +198,10 @@ export function startWith(shell: string, flags: readonly string[], command: read
  * (for Codex, after its `resume` subcommand), and everything else is dropped.
  *
  * The keep lists are allowlists, per agent, from what each agent's own `--help` says (checked
- * on the development machine against claude, codex `--help` and `codex resume --help`, opencode
- * `--help` and `opencode run --help`, and `agy --help`). An allowlist rather than a denylist,
+ * on the development machine against claude, codex `--help` and `codex resume --help`, and opencode
+ * `--help` and `opencode run --help`). An allowlist rather than a denylist,
  * because a flag this build has not read about may be one-shot, mode-changing, or carry a
- * value that must not be repeated; such a flag is dropped and named on the restart line. The
- * one exception is agy's `--gemini-dir`: it is not in `agy --help`, but T3 Code's launcher
- * passes it (see guard/agents.ts), and it is a plain directory choice like `--add-dir`.
+ * value that must not be repeated; such a flag is dropped and named on the restart line.
  *
  * Never repeated, whatever the allowlist says:
  *  - a prompt: a positional prompt, a `-p`/`--print` prompt, an opencode `--prompt` value, or
@@ -381,38 +376,6 @@ const RESTART_SPECS: Record<AgentName, RestartSpec> = {
       '--worktree': 'drop-bool',
       '--dangerously-bypass-approvals-and-sandbox': 'drop-bool',
       '--dangerously-bypass-hook-trust': 'drop-bool',
-    },
-  },
-  antigravity: {
-    head: ['agy'],
-    tail: ['--continue'],
-    flags: {
-      // From `agy --help`, plus --gemini-dir (above). --mode is its permission mode.
-      '--model': 'keep-value',
-      '--mode': 'keep-value',
-      '--effort': 'keep-value',
-      '--agent': 'keep-value',
-      '--add-dir': 'keep-value',
-      '--settings': 'keep-value',
-      '--log-file': 'keep-value',
-      '--project': 'keep-value',
-      '--gemini-dir': 'keep-value',
-      '--sandbox': 'keep-bool',
-      '--continue': 'replace-bool', '-c': 'replace-bool',
-      '--print': 'replace-bool', '-p': 'replace-bool',
-      '--prompt': 'replace-bool',
-      '--prompt-interactive': 'replace-bool', '-i': 'replace-bool',
-      '--conversation': 'replace-value', '-r': 'replace-value',
-      '--resume': 'replace-value',
-      '--print-timeout': 'drop-value',
-      '--input-format': 'drop-value',
-      '--output-format': 'drop-value',
-      '--json-schema': 'drop-value',
-      '--dangerously-skip-permissions': 'drop-bool',
-      '--disable-slash-commands': 'drop-bool',
-      '--new-project': 'drop-bool',
-      '--remote-agent': 'drop-bool',
-      '--remote-control': 'drop-bool',
     },
   },
 }
@@ -650,7 +613,7 @@ export function rebuildResumeCommand(agent: AgentName, argv: readonly string[], 
  * Which running process a restart may be rebuilt from, and what it is rebuilt to.
  *
  * `found` is the agent-looking process the tree scan picked. Its name is whatever the process says it is (`exec -a claude`),
- * and a program the shell started can say it is one of the four agents, so it is only trusted where nothing else says what
+ * and a program the shell started can say it is one of the known agents, so it is only trusted where nothing else says what
  * was started:
  *  - a plain shell: the person typed the agent into it, and its running argv is the only record, so it is used (its values
  *    still go through the secret and unsafe-value filters above);

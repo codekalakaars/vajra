@@ -46,16 +46,6 @@ const AGENT_PRESET_DETAILS: Readonly<Record<string, readonly RegistryEntry[]>> =
     { host: 'chatgpt.com:443', status: 'measured', source: 'confined codex exec with a ChatGPT login (--learn-network, Codex 0.175.0)' },
     { host: 'auth.openai.com:443', status: 'documented', source: 'token endpoint https://auth.openai.com/oauth/token in the installed codex binary (0.175.0)' },
   ],
-  // Measured only (docs/agent-hosts.md): confined `agy -p` and ACP startup with an
-  // empty allowlist attempted just this host before stopping at sign-in. The model
-  // API host was not reached in that state, so it is not in the preset; a developer
-  // who is signed in adds the host Vajra reports, as for the other agents' login.
-  antigravity: [
-    { host: 'play.googleapis.com:443', status: 'measured', source: MEASURED },
-    // The sign-in Vajra gives agy (file token storage: a URL, then a pasted code) exchanges the code here; without it
-    // the first sign-in inside a restricted session fails. Its model API is not listed until a signed-in run measures it.
-    { host: 'oauth2.googleapis.com:443', status: 'documented', source: 'token endpoint https://oauth2.googleapis.com/token in the installed agy binary (1.5.28)' },
-  ],
 }
 
 /**

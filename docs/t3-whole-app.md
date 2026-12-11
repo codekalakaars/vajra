@@ -1,7 +1,7 @@
 # Confining T3 Code as a whole, so every agent it starts is inside one sandbox
 
 Can the whole T3 Code server run inside one Vajra sandbox, so that Claude,
-Codex (`app-server`), OpenCode (`serve`) and Antigravity — including the two
+Codex (`app-server`) and OpenCode (`serve`) — including the two
 shared-server providers a per-thread wrapper cannot confine
 ([t3-integration.md](t3-integration.md) section 5) — all run inside it? This
 document answers that from the T3 Code source at `v0.1.15`, and from running the
@@ -26,7 +26,7 @@ under Vajra, migrates its database, binds loopback and answers
 `/.well-known/t3/environment` and the web UI — measured below, both in open
 network mode (reachable from the host) and in restricted mode (reachable only
 from inside the sandbox). Its startup provider probes for Claude and Codex
-succeed under the same grants, and `agy --version`, `opencode --version` and an
+succeed under the same grants, and `opencode --version` and an
 `opencode serve` startup line all pass through the identical view/policy.
 What does **not** work today is the *shape* a real user needs: Vajra confines
 one project root, and a real whole-server setup needs several roots at once —
@@ -233,7 +233,7 @@ behaviour; it is also the whole-server blocker in one line.
 
 Layout: a scratch parent `rootB/` containing `projA/` (the project) and
 `base/` (the throwaway `--base-dir`), a fake `HOME` *outside* the project with
-the four agents' state dirs pre-created empty, and this `.vajra.json` at the
+the agents' state dirs pre-created empty, and this `.vajra.json` at the
 parent:
 
 ```json
@@ -317,7 +317,7 @@ agent command, so without an explicit `--agent all` it would get *no* agent
 state and every probe would run with state dirs absent from the view. With
 `all`, every profile's existing state dirs are granted (and Vajra prints the
 cross-agent warning — in whole-server mode that warning is simply the design,
-section 6). Env follows the same choice: `all` keeps the union of the four
+section 6). Env follows the same choice: `all` keeps the union of the
 agents' variables in filtered mode (`docs/cli.md`).
 
 The same view/policy exercised directly (separate `vajra run` invocations,
@@ -326,27 +326,11 @@ The same view/policy exercised directly (separate `vajra run` invocations,
 | Probe | Result | Note |
 |---|---|---|
 | `claude --version` | `2.1.341 (Claude Code)`, exit 0 | stdout pure |
-| `agy --version` | `1.5.28`, exit 0 | |
 | `opencode --version` | `opencode v2.5.1`, exit 0 | |
 | `opencode serve --hostname=127.0.0.1 --port=<p>` | startup line `server listening on http://127.0.0.1:<p>` on stdout; curl from inside → 200 | the exact line T3 parses (t3-integration.md §2) |
 | `codex --version` via `~/.local/bin/codex` | **fails (127) under a fake `HOME`** | symlink → `$HOME/.codex/packages/standalone/current/bin/codex` dangles when `HOME` is fake — the known symlink fragility (t3-integration.md §6.9). With the real `HOME`, `~/.codex` is the granted write dir and the symlink resolves in-view (**reasoned** from the same measurement inverted; not run against the real `~/.codex`) |
 | resolved `/home/<user>/.codex/packages/standalone/releases/<v>/bin/codex --version` | `codex-cli 0.175.0`, exit 0 | |
 | resolved `codex app-server` + one `initialize` JSON-RPC line | replies `{"id":1,"result":{…"codexHome":"<fakeHOME>/.codex"…}}`, exit 0 on stdin EOF | no session, no model call |
-
-Antigravity's T3 profile directory is the one extra grant to think about:
-T3 sets `GEMINI_HOME=<baseDir>/userdata/providers/antigravity/<hash>` per
-spawn and passes `--gemini-dir` with it ([t3-antigravity.md](t3-antigravity.md)
-§4). In Attempt B that path is *inside* the granted `base/` tree, so an `agy`
-child would find it — but in the real layout (`--base-dir ~/.t3`, projects
-elsewhere) it is covered only if the `~/.t3` write grant exists, which
-section 7's form provides. Vajra's antigravity profile honours an absolute
-`GEMINI_HOME` from the *outer* environment at startup
-(`guard/agents.ts`, antigravity profile), but T3 sets that variable itself, per
-spawn, inside the sandbox — so the profile grant is a belt for the standalone
-case, not the mechanism that covers T3's profile. ACP `session/new` inside a
-whole-server sandbox was **not** run (needs a real sign-in; see
-[t3-antigravity.md](t3-antigravity.md) §6.1 for the wrapper-route measurement
-of the same requirement).
 
 Thread worktrees (**measured**): a host-created linked worktree of the scratch
 project, placed under the granted base tree, inside the Attempt-B sandbox:
@@ -369,7 +353,7 @@ unaffected in either shape.
 which stacks inside this one"). If that inner sandbox creates user/mount
 namespaces the way bubblewrap does, section 4's denial applies to it too.
 Whether Codex tool execution works inside Vajra was not exercised — it needs a
-real thread. **Unknown** likewise: a live Claude/Codex/OpenCode/Antigravity
+real thread. **Unknown** likewise: a live Claude/Codex/OpenCode
 thread end-to-end (boot, tool call, T3 MCP call, thread stop) inside the
 whole-server sandbox; the decisive test is listed in section 7.
 
@@ -470,7 +454,7 @@ only thing between the web content T3 renders (the in-app preview browser
 loads arbitrary pages) and the main process's rights. Inside Vajra those
 rights are still the outer sandbox's — a renderer escape does not escape
 Vajra — but it escapes *into the union grant*: every project root, `~/.t3`
-state, all four agents' logins. For an app whose job includes rendering
+state, all agents' logins. For an app whose job includes rendering
 untrusted web previews, that is a bad trade to avoid the simpler split:
 confine the server (section 2), use the web UI or the desktop app *outside* as
 its client (section 1). Confining the whole desktop app is therefore neither
@@ -480,7 +464,7 @@ recommended nor needed for the goal in section 6.
 
 | | Whole-server (this note) | Per-thread wrappers (t3-integration.md) |
 |---|---|---|
-| Processes confined | server + **every** agent it spawns, incl. shared Codex `app-server` and OpenCode `serve`, auxiliary probes, plugin/MCP children | Claude, Antigravity sessions only; Codex/OpenCode shared servers unconfined (wrong-project problem) |
+| Processes confined | server + **every** agent it spawns, incl. shared Codex `app-server` and OpenCode `serve`, auxiliary probes, plugin/MCP children | Claude sessions only; Codex/OpenCode shared servers unconfined (wrong-project problem) |
 | Rights set | **One union** for all agents and all threads: every granted project root, `~/.t3` state, every agent's state (`--agent all`). One agent can read another's login, another thread's worktree, and T3's credentials | Per-thread: the thread's worktree + one agent's state env/profile. Cross-agent reads denied by the view |
 | T3 state dir | Must be granted write (server owns it) — so **agents, as server children, can read/write it**, including its `secrets/` keys and SQLite DB. There is no smaller in-process boundary: the server's children inherit the server's view | Not granted (except attachments gap); agents cannot reach T3 state at all |
 | Worktrees | All threads' worktrees under the base dir are visible to every agent (they are inside the granted base tree) | Only the own thread's worktree is the project |
@@ -532,7 +516,7 @@ and any invocation while T3's configured binary paths point at Vajra wrappers
 requirement, not a check.
 
 **T3 settings the user flips:** none for providers — inside the whole-server
-sandbox the binary paths must be the *real* `claude`/`codex`/`opencode`/`agy`
+sandbox the binary paths must be the *real* `claude`/`codex`/`opencode`
 (wrappers would nest and fail, section 4); unset any external OpenCode
 `serverUrl` so T3 spawns its server inside. For the UI: open the `serve`
 pairing URL in a browser, or run the desktop app with a separate
@@ -579,9 +563,9 @@ first item before anyone promises Codex tool execution in whole-server mode.
   confined server, no wrapper.
 - **Codex's own sandbox inside Vajra** (§3): whether its tool shells run, and
   which denials they hit.
-- **OpenCode/Antigravity sessions** inside: startup lines/versions measured;
-  session creation, pty daemon (`~/.local/state/opencode/pty`), ACP
-  `session/new` with the T3-owned `GEMINI_HOME` (§3) not exercised.
+- **OpenCode sessions** inside: startup lines/versions measured;
+  session creation and the pty daemon (`~/.local/state/opencode/pty`)
+  not exercised.
 - **Desktop Add-environment with a loopback pairing URL** (§1): dialog clicks
   not driven; only the source paths (app link, pairing URL builders, home-owner
   refusal message) were read.
@@ -596,6 +580,6 @@ first item before anyone promises Codex tool execution in whole-server mode.
   either way; the measurement says what breaks first, not that it is one grant
   from working.
 - **Concurrent threads on shared agent state** (`~/.claude.json`, one
-  `CODEX_HOME`, one Antigravity profile) — pre-existing open question from
+  `CODEX_HOME`) — pre-existing open question from
   t3-integration.md, unchanged by whole-server mode; if anything it is more
   exposed, because all threads are now in one view by design.

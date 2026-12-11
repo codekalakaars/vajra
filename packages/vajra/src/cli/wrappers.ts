@@ -5,7 +5,6 @@ import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, parse as parsePath, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomFillSync } from 'node:crypto'
-import { AGENTS } from '../guard/agents.js'
 import { briefSafe } from './display.js'
 import { usageError } from './session-program.js'
 
@@ -15,8 +14,8 @@ import { usageError } from './session-program.js'
  * worktree. This command only ever creates, checks and removes files under
  * its own --dir; it never reads or changes any T3 settings file.
  *
- * The wrapper is the shape measured in docs/t3-antigravity.md section 6 and
- * docs/t3-integration.md section 6: `--headless` keeps stdout pure and
+ * The wrapper is the shape measured in docs/t3-integration.md section 6:
+ * `--headless` keeps stdout pure and
  * disables the restart loop (a restart would relaunch the agent with the
  * wrong arguments), and `--no-notice` keeps the agent's argv exactly as T3
  * passed it.
@@ -42,12 +41,9 @@ export interface WrapperAgentDef {
 /**
  * The agents a wrapper can confine per thread, because T3 starts one process
  * per thread with its working directory in the thread's worktree.
- * Antigravity's executable must be named exactly `agy`: T3 rejects a custom
- * Antigravity binary path whose basename is not `agy`/`antigravity`.
  */
 export const WRAPPER_AGENTS: readonly WrapperAgentDef[] = [
   { id: 'claude', exeName: 'claude', binaryName: 'claude', display: 'Claude', settingsStep: 'Settings → Providers → Claude → Binary path' },
-  { id: 'antigravity', exeName: 'agy', binaryName: 'agy', display: 'Antigravity', settingsStep: 'Settings → Antigravity → Binary path' },
 ]
 
 /**
@@ -62,17 +58,6 @@ export const REFUSED_WRAPPER_AGENTS: Readonly<Record<string, string>> = {
     'Codex is not confined by a wrapper. T3 Code runs one shared Codex app-server per provider instance, started in the T3 server\'s own working directory, and gives threads their directories later over JSON-RPC. A sandbox around that shared server would be built around the wrong project for every thread, so no misleading wrapper is generated for it.',
   opencode:
     'OpenCode is not confined by a wrapper. T3 Code runs one shared OpenCode server per provider instance (`opencode serve`), started in the T3 server\'s own working directory, and creates sessions with the thread\'s directory later over HTTP. A sandbox around that shared server would be built around the wrong project for every thread, so no misleading wrapper is generated for it.',
-}
-
-/**
- * Whether this build knows `--agent antigravity`. Feature-detected against
- * the profiles in guard/agents.ts, so `wrappers install --agent antigravity`
- * starts working by itself when the Antigravity profile lands, and refuses
- * cleanly before that: without the profile a session cannot start in the
- * sandbox (docs/t3-antigravity.md section 6.1), so a wrapper would be a lie.
- */
-export function antigravityAvailable(agents: readonly { name: string; commands?: readonly string[] }[] = AGENTS): boolean {
-  return agents.some(agent => agent.name === 'antigravity' || (agent.commands?.includes('agy') ?? false))
 }
 
 /** The default wrapper directory: $XDG_DATA_HOME/vajra/wrappers, else ~/.local/share/vajra/wrappers. */
@@ -453,19 +438,15 @@ function discoverForCheck(dir: string): DiscoveredWrapper[] {
 
 /** The T3 steps printed by `print` and after `install`. Paths only; no T3 file is read or written. */
 export function wrapperPrintLines(dir: string): string[] {
-  const antigravityNote = antigravityAvailable()
-    ? ''
-    : ' (not yet: the Antigravity profile is not available in this build, so this wrapper cannot be installed yet)'
   return [
     '',
     'To use these wrappers in T3 Code:',
     `  Claude: ${WRAPPER_AGENTS[0].settingsStep} = ${join(dir, WRAPPER_AGENTS[0].id, WRAPPER_AGENTS[0].exeName)}`,
-    `  Antigravity: ${WRAPPER_AGENTS[1].settingsStep} = ${join(dir, WRAPPER_AGENTS[1].id, WRAPPER_AGENTS[1].exeName)}${antigravityNote}`,
     '  Then start a NEW thread for each provider you change; existing sessions keep the old process.',
     '',
     'Good to know:',
     '  - Codex and OpenCode are not confined by this. T3 Code runs one shared Codex app-server and one shared OpenCode serve process per provider instance in its own working directory, and gives threads their directories later over RPC/HTTP, so a wrapper cannot confine them per thread.',
-    '  - The project is the thread\'s worktree: a wrapped Claude or Antigravity process starts in the thread worktree, which is the directory Vajra confines it to.',
+    '  - The project is the thread\'s worktree: a wrapped Claude process starts in the thread worktree, which is the directory Vajra confines it to.',
     '  - For a project with no .vajra.json, the balanced default applies in memory and nothing is written; the headless status line goes to stderr, so stdout stays the agent\'s own output.',
     '  `vajra wrappers` only creates files under its --dir. It does not read or change T3 Code\'s settings; set the binary paths above yourself.',
   ]
@@ -513,10 +494,10 @@ function runInstall(options: InstallOptions): void {
   if (dir === null || refuseFileDir(dir)) return
   // With no --agent, every supported agent that is installed gets a wrapper; naming one asks for exactly it.
   const explicit = options.agent !== undefined && options.agent.length > 0
-  const requested = [...new Set(explicit ? options.agent : WRAPPER_AGENTS.filter(candidate => candidate.id !== 'antigravity' || antigravityAvailable()).map(candidate => candidate.id))]
+  const requested = [...new Set(explicit ? options.agent : WRAPPER_AGENTS.map(candidate => candidate.id))]
   const problems: string[] = []
   // A name that is no agent at all is a usage error (125); a known agent a wrapper cannot
-  // serve (codex, opencode, an unavailable profile) stays the documented refusal (1).
+  // serve (codex, opencode) stays the documented refusal (1).
   let sawUnknownAgent = false
   const defs: WrapperAgentDef[] = []
   for (const name of requested) {
@@ -528,11 +509,7 @@ function runInstall(options: InstallOptions): void {
     const def = WRAPPER_AGENTS.find(candidate => candidate.id === name)
     if (def === undefined) {
       sawUnknownAgent = true
-      problems.push(`unknown agent '${name}' (expected ${WRAPPER_AGENTS.map(candidate => candidate.id).join(' or ')}, or agy for antigravity)`)
-      continue
-    }
-    if (def.id === 'antigravity' && !antigravityAvailable()) {
-      problems.push('the Antigravity profile is not available in this build, so no Antigravity wrapper is generated. It needs a Vajra antigravity profile (granting the profile directory T3 passes as GEMINI_HOME and its launch environment) before a session can start in the sandbox; see docs/t3-antigravity.md section 6.1.')
+      problems.push(`unknown agent '${name}' (expected ${WRAPPER_AGENTS.map(candidate => candidate.id).join(' or ')})`)
       continue
     }
     defs.push(def)
@@ -798,11 +775,9 @@ function strict(command: Command): Command {
 }
 
 function collectAgent(value: string, previous: string[]): string[] {
-  // `agy` is the antigravity binary's name, accepted as its alias everywhere else
-  // `--agent` is read (and in the completions), so it is one here too. An empty part is
-  // kept, not filtered: `--agent ''` used to collect to no agent at all and install every
-  // wrapper, silently ignoring the empty value.
-  return [...previous, ...value.split(',').map(part => { const trimmed = part.trim(); return trimmed === 'agy' ? 'antigravity' : trimmed })]
+  // An empty part is kept, not filtered: `--agent ''` used to collect to no agent
+  // at all and install every wrapper, silently ignoring the empty value.
+  return [...previous, ...value.split(',').map(part => part.trim())]
 }
 
 const WRAPPERS_USAGE = 'Usage: vajra wrappers <install|check|remove|print> [options]'
@@ -814,14 +789,14 @@ const WRAPPERS_USAGE = 'Usage: vajra wrappers <install|check|remove|print> [opti
  */
 export function wrappersCommand(): Command {
   const command = strict(new Command('wrappers'))
-    .description('Generate, check and remove wrapper scripts that confine the agents T3 Code starts (Claude and Antigravity; OpenCode goes through opencode-broker)')
+    .description('Generate, check and remove wrapper scripts that confine the agents T3 Code starts (Claude; OpenCode goes through opencode-broker)')
     .addHelpText('after', `\n${WRAPPERS_USAGE}\n\nCodex and OpenCode get no wrapper: T3 Code runs one shared server per provider instance in its own working directory and hands threads their directories later, so a wrapper cannot confine them per thread.\n`)
     .action((_options: unknown, self: Command) => {
       if (self.args.length > 0) usageError(`unknown command '${self.args[0]}'`, WRAPPERS_USAGE)
       else usageError('a subcommand is required: install, check, remove or print', WRAPPERS_USAGE)
     })
   command.addCommand(strict(new Command('install')
-    .description('Write wrapper scripts under --dir for T3 Code\'s Claude (and Antigravity, when this build has its profile) provider')
+    .description('Write wrapper scripts under --dir for T3 Code\'s Claude provider')
     .option('--dir <path>', 'Directory to write wrappers under (default: $XDG_DATA_HOME/vajra/wrappers, else ~/.local/share/vajra/wrappers)')
     .option('--agent <name>', 'Agent to generate a wrapper for (repeatable; default: every supported agent found on PATH)', collectAgent, [] as string[])
     .option('--force', 'Replace an existing file at the wrapper path even if it is not a Vajra wrapper (a symbolic link is still refused)')

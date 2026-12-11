@@ -501,7 +501,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   const enforcement = judgeEnforcement(currentCapabilities(process.env), process.env)
   const vajraOverrides: Record<string, string> = { HOME: home, VAJRA: '1', VAJRA_NOTICE_FILE: `${SHIM_DIR}/notice.md`, PATH: `${SHIM_DIR}:${process.env.PATH ?? ''}`, ...(enforcement.degraded ? { [ALLOW_DEGRADED]: '1' } : {}), ...(linkedWorktree ? { GIT_OPTIONAL_LOCKS: '0' } : {}), ...(process.env.VAJRA_TIMING === '1' ? { VAJRA_TIMING: '1' } : {}) }
   // Variables an agent profile needs set because of the sandbox (setEnv): only the granted
-  // agents' (a shell scoped to Claude sets no Antigravity variable). They are Vajra's values,
+  // agents' (a shell scoped to Claude sets no other agent's variable). They are Vajra's values,
   // so nothing removes them.
   for (const profile of resolution.chosen) Object.assign(vajraOverrides, profile.setEnv ?? {})
   const rawShellEnv = { ...developerEnv, ...vajraOverrides }

@@ -13,7 +13,6 @@ test('each agent resumes with its own option', () => {
   assert.deepEqual(resumeCommand('claude'), ['claude', '--continue'])
   assert.deepEqual(resumeCommand('opencode'), ['opencode', '--continue'])
   assert.deepEqual(resumeCommand('codex'), ['codex', 'resume', '--last'])
-  assert.deepEqual(resumeCommand('antigravity'), ['agy', '--continue'])
 })
 
 // The restart rebuild: the agent's kept options survive, its prompt and one-shot resume
@@ -35,7 +34,7 @@ test('a claude restart keeps its model and permission mode, and does not re-send
   )
 })
 
-test('codex, opencode and agy restarts keep their options behind their own resume option', () => {
+test('codex and opencode restarts keep their options behind their own resume option', () => {
   assert.deepEqual(
     rebuildResumeCommand('codex', ['codex', '--model', 'x', '--ask-for-approval', 'never', 'do it']).command,
     ['codex', 'resume', '--model', 'x', '--ask-for-approval', 'never', '--last'],
@@ -56,14 +55,6 @@ test('codex, opencode and agy restarts keep their options behind their own resum
   assert.deepEqual(
     rebuildResumeCommand('opencode', ['opencode', '-s', 'ses-1', '--continue']).command,
     ['opencode', '--continue'],
-  )
-  assert.deepEqual(
-    rebuildResumeCommand('antigravity', ['agy', '--model', 'x', '--mode', 'plan', '-p', 'do it']).command,
-    ['agy', '--model', 'x', '--mode', 'plan', '--continue'],
-  )
-  assert.deepEqual(
-    rebuildResumeCommand('antigravity', ['agy', '--conversation', 'id-1', '--effort', 'high']).command,
-    ['agy', '--effort', 'high', '--continue'],
   )
 })
 
@@ -121,8 +112,8 @@ test('an agent is recognised by its program name, or by the script a runtime was
   assert.equal(agentOf(['bun', '/x/opencode.mjs']), 'opencode')
   // A wrapper installed as a shell script has the agent's name as the interpreter's argument.
   assert.equal(agentOf(['/bin/bash', '/home/a/.local/bin/claude', '--continue']), 'claude')
-  assert.equal(agentOf(['/home/a/.local/bin/agy', 'acp', '--gemini-dir', '/profile']), 'antigravity', 'the agy binary itself is the running agent')
-  assert.equal(agentOf(['antigravity']), 'antigravity')
+  assert.equal(agentOf(['/home/a/.local/bin/agy', 'acp']), null, 'agy is not a known agent, so it is not resumed as one')
+  assert.equal(agentOf(['antigravity']), null)
   assert.equal(agentOf(['bash']), null)
   assert.equal(agentOf(['node', 'build.js']), null)
   assert.equal(agentOf([]), null)

@@ -46,11 +46,9 @@ export function userConfigPath(env: Readonly<Record<string, string | undefined>>
   return join(home, '.config', 'vajra', 'config.json')
 }
 
-/** `agy` is Antigravity's binary name, so it names the same agent everywhere in this file. */
 export function normalizeUserAgent(value: string): AgentName | 'default' | null {
   if (value === 'default') return 'default'
-  const name = value === 'agy' ? 'antigravity' : value
-  return (USER_CONFIG_AGENTS as readonly string[]).includes(name) ? (name as AgentName) : null
+  return (USER_CONFIG_AGENTS as readonly string[]).includes(value) ? (value as AgentName) : null
 }
 
 export interface UserGrants {
@@ -316,12 +314,12 @@ export function parseUserConfig(value: unknown, path: string, env: Readonly<Reco
     for (const [rawName, rawSettings] of Object.entries(record)) {
       const name = normalizeUserAgent(rawName)
       if (name === null || name === 'default') {
-        fail(path, `unknown agent "${rawName}" in "agents"; known agents are ${USER_CONFIG_AGENTS.join(', ')} (agy is an alias for antigravity)`)
+        fail(path, `unknown agent "${rawName}" in "agents"; known agents are ${USER_CONFIG_AGENTS.join(', ')}`)
       }
       if (agents[name as AgentName] !== undefined) {
-        fail(path, `"agents.${rawName}" and the antigravity section name the same agent; keep only one of them`)
+        fail(path, `"agents.${rawName}" duplicates the "agents.${name}" section; keep only one of them`)
       }
-      const label = rawName === 'agy' ? '"agents.agy"' : `"agents.${rawName}"`
+      const label = `"agents.${rawName}"`
       const settings = parseSettings(rawSettings, path, label, home)
       // The merged settings are what a session for this agent would run, so
       // they are what must pass the strict checks.

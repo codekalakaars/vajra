@@ -322,7 +322,7 @@ export function addSessionCommands(program: Command): void {
 
   A named --agent grants only those agents' own directories (a comma-separated list grants
   several). The other agents' state directories do not exist in the view at all. Without
-  --agent, a command named claude, opencode, codex or agy is recognised by name; anything
+  --agent, a command named claude, opencode or codex is recognised by name; anything
   else, including a shell, gets no agent state. --agent all grants every agent's existing
   state to the command, prints the same cross-agent warning as the plain shell, and creates
   nothing. The plain \`vajra\` shell takes the same --agent list; with none it grants the
@@ -341,11 +341,10 @@ export function addSessionCommands(program: Command): void {
   /**
    * `vajra claude` and the other known agents: the same as `vajra run --agent <name> -- <binary> ...`.
    * The agent's own flags pass through unchanged; Vajra's flags, such as `--no-browser`, go before
-   * the agent name (`vajra --no-browser claude`). Antigravity's binary is `agy`, so both
-   * `vajra antigravity` and `vajra agy` start `agy` with the antigravity profile.
+   * the agent name (`vajra --no-browser claude`).
    */
   function agentCommand(name: AgentName, commandName: string = name): Command {
-    const binary = name === 'antigravity' ? 'agy' : name
+    const binary = name
     return strict(new Command(commandName)
       .description(`Run ${binary} confined to this project, with only ${name}'s own state`)
       .argument('[args...]', `Arguments for ${binary}, passed through unchanged`)
@@ -363,8 +362,6 @@ export function addSessionCommands(program: Command): void {
 
   for (const agent of AGENTS) {
     program.addCommand(agentCommand(agent.name))
-    // The binary's name is a second spelling of the same direct command.
-    if (agent.name === 'antigravity') program.addCommand(agentCommand(agent.name, 'agy'))
   }
 
   program.action(async (options: CliSessionOptions, command: Command) => {
@@ -391,7 +388,7 @@ export function buildSessionProgram(): Command {
 const VALUE_OPTIONS = new Set(['--project', '--preset', '--network', '--allow-loopback', '--publish', '--max-processes', '--max-disk', '--max-memory', '--max-cpu', '--overload-grace', '--name', '--agent'])
 
 /** Words that start a session rather than name another subcommand. */
-const SESSION_WORDS = new Set(['run', ...AGENTS.map(agent => agent.name), 'agy'])
+const SESSION_WORDS = new Set(['run', ...AGENTS.map(agent => agent.name)])
 
 /**
  * Whether an invocation opens a session (the shell, `run`, or an agent shorthand)
