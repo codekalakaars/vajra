@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, constants, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { activityRoot } from '../activity/log.js'
 import type { FilePermissions, PermissionsConfig } from '@codekalakaars/vajra-sandbox'
@@ -82,6 +82,49 @@ function readPolicyBytes(file: string): Buffer | null {
   }
 }
 
+/**
+ * Serialize mutations of `trusted.json` across processes. Recording a hash
+ * is a read-modify-write, and resetting it at a no-policy start is a write:
+ * two sessions (or a session and a control page) doing either at the same
+ * instant otherwise lose each other's hashes — or, for the reset written
+ * with a plain truncating write, hand a concurrent reader half a file,
+ * which it reads as "nothing trusted". Losing a hash fails safe (a file
+ * Vajra wrote is set aside later), but it must not happen by timing.
+ * The lock is an exclusively-created file; a lock left by a killed holder
+ * is stolen after a grace, and waiting is bounded so a stuck holder can
+ * never hang a session start — past the bound the write goes ahead unlocked,
+ * which is the pre-lock behavior and still fail-safe.
+ */
+function withTrustedLock(dir: string, fn: () => void): void {
+  ensureDir(dir)
+  const lock = join(dir, 'trusted.lock')
+  const wait = new Int32Array(new SharedArrayBuffer(4))
+  const deadline = Date.now() + 5_000
+  let held = false
+  for (;;) {
+    try {
+      const fd = openSync(lock, 'wx', 0o600)
+      closeSync(fd)
+      held = true
+      break
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+      try {
+        // A holder killed mid-write leaves its lock behind; steal a lock
+        // nobody has touched for a while instead of waiting forever.
+        if (Date.now() - statSync(lock).mtimeMs > 10_000) { unlinkSync(lock); continue }
+      } catch { continue }
+      if (Date.now() >= deadline) break
+      Atomics.wait(wait, 0, 0, 5)
+    }
+  }
+  try {
+    fn()
+  } finally {
+    if (held) { try { unlinkSync(lock) } catch { /* already gone */ } }
+  }
+}
+
 function readTrusted(dir: string): string[] {
   try {
     const parsed = JSON.parse(readFileSync(join(dir, TRUSTED_FILE), 'utf-8')) as unknown
@@ -100,11 +143,13 @@ export function recordTrustedPolicy(projectReal: string, text: string, env: Node
 }
 
 function writeTrusted(dir: string, text: string): void {
-  ensureDir(dir)
-  const hashes = [hashText(text), ...readTrusted(dir).filter(hash => hash !== hashText(text))].slice(0, MAX_TRUSTED)
-  const temp = join(dir, `${TRUSTED_FILE}.${process.pid}.${randomBytes(4).toString('hex')}`)
-  writeFileSync(temp, JSON.stringify(hashes), { mode: 0o600 })
-  renameSync(temp, join(dir, TRUSTED_FILE))
+  withTrustedLock(dir, () => {
+    const hash = hashText(text)
+    const hashes = [hash, ...readTrusted(dir).filter(entry => entry !== hash)].slice(0, MAX_TRUSTED)
+    const temp = join(dir, `${TRUSTED_FILE}.${process.pid}.${randomBytes(4).toString('hex')}`)
+    writeFileSync(temp, JSON.stringify(hashes), { mode: 0o600 })
+    renameSync(temp, join(dir, TRUSTED_FILE))
+  })
 }
 
 function markers(dir: string): string[] {
@@ -116,6 +161,11 @@ function markerAlive(name: string): boolean {
   const match = /^session-(\d+)-(\d+)$/.exec(name)
   if (!match) return false
   return processStart(Number(match[1])) === match[2]
+}
+
+/** Whether a session that began without a policy file is running here now (its marker's process is still the same live process). */
+export function liveMarkerExists(projectReal: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  return markers(projectDir(projectReal, env)).some(markerAlive)
 }
 
 function processStart(pid: number): string | null {
@@ -148,7 +198,15 @@ export function beginNoPolicySession(projectReal: string, env: NodeJS.ProcessEnv
     // Only text Vajra writes from here on is trusted. A text it wrote in an earlier life of this project (a policy since
     // tightened or deleted, still in the repository's history where the command can read it) must not be accepted
     // again just because it once was.
-    writeFileSync(join(dir, TRUSTED_FILE), '[]', { mode: 0o600 })
+    // The reset goes through the same lock and the same staged rename as
+    // every other trusted.json write: a truncating write here would race a
+    // control page recording its own hash, losing it (or showing a reader
+    // half a file), depending on which Vajra process wrote when.
+    withTrustedLock(dir, () => {
+      const temp = join(dir, `${TRUSTED_FILE}.${process.pid}.${randomBytes(4).toString('hex')}`)
+      writeFileSync(temp, '[]', { mode: 0o600 })
+      renameSync(temp, join(dir, TRUSTED_FILE))
+    })
     writeFileSync(join(dir, name), `${projectReal}\n`, { mode: 0o600 })
   } catch (error) {
     process.stderr.write(`vajra: warning: could not record this session in ${dir} (${error instanceof Error ? error.message : String(error)}); a policy file written by a session that is killed will not be caught\n`)
@@ -198,14 +256,50 @@ export function checkPolicyFile(projectReal: string, options: { ownSession?: boo
   if (!involved) return { state: 'kept', text, message: null }
   if (bytes !== null && readTrusted(dir).includes(hashText(bytes))) { clearDead(); return { state: 'kept', text, message: null } }
 
-  let target = `${file}.untrusted-${stamp(options.now ?? new Date())}`
-  for (let n = 2; existsSync(target); n++) target = `${file}.untrusted-${stamp(options.now ?? new Date())}-${n}`
+  // Move the file aside by claiming the target name first. Two sessions
+  // can run this check at the same instant (one ending, one starting):
+  // picking a free-looking name and then renaming onto it races — the loser
+  // either fails with ENOENT ("could not be moved aside", and a start
+  // refused for no reason) or silently replaces the winner's saved copy.
+  // A hard link creates the target only if it does not exist, so the loser
+  // retries with the next name, and the winner unlinks the original.
+  // A directory cannot be hard-linked; for it (and filesystems without
+  // hard links) the rename keeps its old behavior, name checked just before.
+  const moveAside = (): string => {
+    for (let n = 1; n <= 100; n++) {
+      const suffix = n === 1 ? '' : `-${n}`
+      const candidate = `${file}.untrusted-${stamp(options.now ?? new Date())}${suffix}`
+      try {
+        linkSync(file, candidate)
+        unlinkSync(file)
+        return candidate
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        if (code === 'EEXIST') continue
+        if (code === 'ENOENT') {
+          // The file is gone: another check moved it aside first (and
+          // already told the developer). Nothing is left to judge.
+          try { lstatSync(file) } catch { return '' }
+          continue
+        }
+        if (code === 'EPERM' || code === 'EXDEV' || code === 'ENOTSUP' || code === 'EOPNOTSUPP' || code === 'EISDIR') {
+          if (existsSync(candidate)) continue
+          renameSync(file, candidate)
+          return candidate
+        }
+        throw error
+      }
+    }
+    throw new Error('no free name to move it aside to')
+  }
+  let target: string
   try {
-    renameSync(file, target)
+    target = moveAside()
   } catch (error) {
     throw new Error(`${POLICY_FILE} appeared while a session ran without one, so the confined command may have written it, and it could not be moved aside (${error instanceof Error ? error.message : String(error)}). Vajra will not load it, and will not start here until it is gone: check that the project folder can be written, then review the file and remove or rename it`)
   }
   clearDead()
+  if (target === '') return { state: 'none', text: null, message: null }
   return { state: 'moved', text: null, message: `vajra: ${POLICY_FILE} appeared while a session ran here without one, so the confined command may have written it. It was moved to ${target.slice(projectReal.length + 1)} and is not used. If you wrote it yourself, review it and rename it back to ${POLICY_FILE}\n` }
 }
 

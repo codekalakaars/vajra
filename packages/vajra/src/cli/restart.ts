@@ -3,7 +3,7 @@ import { realpathSync } from 'node:fs'
 import { findSession, listSessions } from '../activity/log.js'
 import { safe } from '../activity/sanitize.js'
 import { briefSafe } from './display.js'
-import { processLive, restartSession } from './session-control.js'
+import { procStartTime, processLive, restartSession } from './session-control.js'
 
 /**
  * `vajra restart [session]`: ask a running session to restart from any terminal, the same way the control page's
@@ -43,7 +43,9 @@ export function restartCommand(): Command {
         return
       }
       const project = here()
-      const running = listSessions().filter(session => session.meta.endedAt === undefined && processLive(session.meta.pid) && (session.meta.project === project))
+      // A live pid is this session only when it is still the same process:
+      // a reused pid must not count as this project's running session.
+      const running = listSessions().filter(session => session.meta.endedAt === undefined && processLive(session.meta.pid) && (typeof session.meta.procStartTime !== 'string' || session.meta.procStartTime === '' || procStartTime(session.meta.pid) === session.meta.procStartTime) && (session.meta.project === project))
       if (running.length === 0) return fail('no running session in this project; start one with `vajra`, or name a session id (see `vajra status`)')
       if (running.length > 1) return fail(`more than one running session in this project: ${running.map(session => session.meta.id).join(', ')}; name one`)
       const result = restartSession(running[0] as (typeof running)[number])

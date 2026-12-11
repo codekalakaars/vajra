@@ -5,7 +5,7 @@ import { sessionDisplayName } from '../activity/name.js'
 import { redactArgv } from '../activity/events.js'
 import { safe } from '../activity/sanitize.js'
 import { briefSafe } from './display.js'
-import { processLive, stopSession } from './session-control.js'
+import { procStartTime, processLive, stopSession } from './session-control.js'
 import { runningDashboard } from '../ui/server.js'
 
 /**
@@ -155,14 +155,27 @@ async function runStop(selector: string, force: boolean): Promise<void> {
   }
   if (selector === 'all') {
     const sessions = currentSessions()
-    if (sessions.length === 0) {
+    // Only sessions that are actually there are stopped, and only those can
+    // fail the command. A stale record (its process is gone, or the pid now
+    // belongs to a different process) is reported and skipped: `stop all`
+    // has done its job when every running session stopped, as it must also
+    // work while other sessions are starting or ending around it.
+    const live = sessions.filter(session => {
+      const meta = session.meta
+      if (!processLive(meta.pid)) return false
+      return typeof meta.procStartTime !== 'string' || meta.procStartTime === '' || procStartTime(meta.pid) === meta.procStartTime
+    })
+    for (const session of sessions) {
+      if (!live.includes(session)) process.stderr.write(`vajra: stop: session ${session.meta.id} is stale; nothing to stop\n`)
+    }
+    if (live.length === 0) {
       fail('stop: no running sessions to stop')
       process.exitCode = 1
       return
     }
     let stopped = 0
     let failed = 0
-    for (const session of sessions) {
+    for (const session of live) {
       // Sequential on purpose: each wait is bounded, and stopping several at
       // once would spend the waits in parallel for no clearer report.
       if (await stopOne(session, force)) stopped++
