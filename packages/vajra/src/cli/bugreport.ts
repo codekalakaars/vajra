@@ -160,11 +160,6 @@ export function policySecretLiterals(projectRoot: string | null): string[] {
   return [...new Set(out)]
 }
 
-interface PolicyRaw {
-  /** The top-level keys the file actually writes, in file order. Keys only, never values. */
-  keys: string[]
-}
-
 function readPolicyRaw(projectRoot: string | null): Record<string, unknown> | null {
   if (projectRoot === null) return null
   const file = join(projectRoot, '.vajra.json')
@@ -278,12 +273,13 @@ export function redactBugreportText(text: string, scrub: BugreportScrub): string
   for (const path of longestFirst(scrub.homePaths)) out = out.split(path).join('~')
   for (const root of longestFirst(scrub.roots)) out = out.split(root).join('<redacted-path>')
   for (const literal of longestFirst(scrub.literals)) out = out.split(literal).join('<redacted>')
+  // Below three characters a name is more likely to be ordinary text than an identifier (the home path itself is replaced whole above), so it is left alone.
   for (const name of longestFirst(scrub.usernames)) {
-    if (GENERIC_NAMES.has(name.toLowerCase())) continue
+    if (name.length < 3 || GENERIC_NAMES.has(name.toLowerCase())) continue
     out = out.replace(new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(name)}(?![A-Za-z0-9_])`, 'g'), '<user>')
   }
   for (const name of longestFirst(scrub.hostnames)) {
-    if (GENERIC_NAMES.has(name.toLowerCase())) continue
+    if (name.length < 3 || GENERIC_NAMES.has(name.toLowerCase())) continue
     out = out.replace(new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(name)}(?![A-Za-z0-9_])`, 'g'), '<host>')
   }
   // Passwords inside URLs (`scheme://user:value@host`): the password never belongs in a report.
