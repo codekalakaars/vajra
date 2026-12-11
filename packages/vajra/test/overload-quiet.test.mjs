@@ -77,7 +77,8 @@ test('two busy loops and 150 MiB for six seconds do not trip the default limits'
 
 test('the same work warns and is acted on under --max-memory 100M with a 2s grace', { skip }, t => {
   const fx = fixture(t)
-  const result = fx.run(['run', '--headless', '--agent', 'none', '--max-memory', '100M', '--overload-grace', '2', '--', 'sh', '-c', 'node workload.cjs; echo workload-done'])
+  // --no-cgroup pins the polling path: an automatic kernel memory.max would OOM-kill the workload first.
+  const result = fx.run(['run', '--headless', '--no-cgroup', '--agent', 'none', '--max-memory', '100M', '--overload-grace', '2', '--', 'sh', '-c', 'node workload.cjs; echo workload-done'])
   assert.match(result.stderr, /vajra: overload/, 'a warning was printed')
   const { events } = fx.record()
   const notes = events.filter(e => e.kind === 'note').map(e => e.text)

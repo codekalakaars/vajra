@@ -180,7 +180,8 @@ test('the user floor beats a loosening .vajra.json overload in a real session', 
   const fx = fixture(t)
   fx.writeConfig({ version: 1, default: { overload: { maxMemory: '100M', graceSeconds: 2, enabled: true } } })
   fx.writeProject({ version: 1, overload: { maxMemory: '4G', graceSeconds: 600, enabled: false } })
-  const result = fx.run(['run', '--headless', '--agent', 'none', '--', 'sh', '-c', 'node hog.cjs & wait; echo still-here'])
+  // --no-cgroup pins the polling path: an automatic kernel memory.max would OOM-kill the hog first.
+  const result = fx.run(['run', '--headless', '--no-cgroup', '--agent', 'none', '--', 'sh', '-c', 'node hog.cjs & wait; echo still-here'])
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /still-here/, 'the shell was spared')
   assert.match(result.stderr, /ignored \.vajra\.json overload/)
@@ -191,7 +192,7 @@ test('the user floor beats a loosening .vajra.json overload in a real session', 
 test('a flag wins over the user configuration overload limits', { skip }, t => {
   const fx = fixture(t)
   fx.writeConfig({ version: 1, default: { overload: { maxMemory: '4G', graceSeconds: 600 } } })
-  const result = fx.run(['run', '--headless', '--agent', 'none', '--max-memory', '100M', '--overload-grace', '2', '--', 'sh', '-c', 'node hog.cjs & wait; echo still-here'])
+  const result = fx.run(['run', '--headless', '--no-cgroup', '--agent', 'none', '--max-memory', '100M', '--overload-grace', '2', '--', 'sh', '-c', 'node hog.cjs & wait; echo still-here'])
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /still-here/, 'the shell was spared')
   assert.match(result.stderr, /against a limit of 100 MiB/)
