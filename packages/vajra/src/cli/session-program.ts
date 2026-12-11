@@ -91,6 +91,8 @@ export interface CliSessionOptions {
   allowHomeProject?: boolean
   allowUnscrubbedGitConfig?: boolean
   learnNetwork?: boolean
+  learn?: boolean
+  learnWrite?: boolean
   network?: 'open' | 'restricted'
   allowLoopback?: LoopbackEndpoint[]
   allowParentLoopback?: boolean
@@ -138,6 +140,8 @@ export function addSessionOptions<T extends Command>(command: T): T {
       try { return [...previous, parsePort(value, '--publish')] } catch (error) { throw new InvalidArgumentError(error instanceof Error ? error.message : String(error)) }
     }))
     .option('--learn-network', 'Record which hosts the program uses: every host on port 443 is allowed through the proxy and listed at the end, so you can build a restricted allowlist')
+    .option('--learn', 'File learning run: run confined exactly as usual (nothing is loosened), record the file paths the command tried to use outside the current rights, and print proposed .vajra.json rights with their evidence at the end. Secret-looking paths are reported touched, never proposed. Nothing is written unless --learn-write or a yes answer at a terminal')
+    .option('--learn-write', 'With --learn, write the proposed rights to .vajra.json at the end (the previous file is kept in policy history, so vajra undo can revert) instead of only printing them')
     .addOption(new Option('--max-processes <n>', 'Stop the session when its process tree grows past n processes').argParser((value: string) => {
       try { return parseCount(value, '--max-processes') } catch (error) { throw new InvalidArgumentError(error instanceof Error ? error.message : String(error)) }
     }))
@@ -196,6 +200,8 @@ export function sessionOptions(options: CliSessionOptions) {
     ...(options.notice === false ? { noNotice: true } : {}),
     ...(options.allowHomeProject ? { allowHomeProject: true } : {}),
     ...(options.learnNetwork ? { learnNetwork: true } : {}),
+    ...(options.learn ? { learn: true } : {}),
+    ...(options.learnWrite ? { learnWrite: true } : {}),
     ...(options.network !== undefined ? { networkMode: options.network } : {}),
     ...(options.allowLoopback !== undefined && options.allowLoopback.length > 0 ? { loopbackPorts: options.allowLoopback } : {}),
     ...(options.allowParentLoopback ? { parentLoopback: true } : {}),

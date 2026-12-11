@@ -25,6 +25,18 @@ are built and verified (see [docs/releasing.md](docs/releasing.md)) but no
   agreement) writes a `.vajra.json` policy, `vajra doctor` (and
   `vajra doctor --fix`) reports and repairs setup problems, and
   `vajra run` keeps the confined command's own exit code.
+- **File learning (`--learn`)**: `vajra run --learn -- <cmd>` and the agent commands
+  run confined exactly as usual — nothing is loosened — with full file tracing forced
+  on, and end by printing proposed `.vajra.json` rights with their evidence for every
+  path the command tried outside its current rights. Ecosystem output folders collapse
+  to the folder the ecosystem table names, otherwise to the smallest enclosing folder,
+  never to `/`, the home directory, or the project root's write/delete. Secret-looking
+  paths (`~/.ssh`, `~/.aws`, `~/.gnupg`, browser profiles, other agents' state, `.env`
+  and key files) and hidden paths are reported touched, never proposed. Nothing is
+  written unless `--learn-write` or a yes answer at a terminal asks for it, and a write
+  keeps the previous file in policy history so `vajra undo` reverts it. The flag is
+  command-line only; a `learn` key in a project file is refused as unknown. See
+  [docs/learn.md](docs/learn.md).
 - **Answers before and during a session**: `vajra why <path|host:port>`
   says what a confined agent may do with one path or host and which rule
   decides it, without starting anything; for a masked path it says plainly

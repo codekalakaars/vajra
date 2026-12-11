@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { constants as signalConstants } from 'node:os'
@@ -19,7 +19,15 @@ import { dedupeLoopbackEndpoints, inboundSocketName, startPublishedPort, type Fo
 import { parentLoopbackPorts } from '../network/parent-loopback.js'
 import { currentActivityLog } from '../activity/session.js'
 import { projectCacheDir } from '../session/caches.js'
-import { policyText, presetPolicyObject } from '../panel/rights.js'
+import { policyText, presetPolicyObject, rightsFor, savePolicy } from '../panel/rights.js'
+import { AGENTS } from '../guard/agents.js'
+import { detectEcosystems } from '../ecosystems/index.js'
+import {
+  askLearnWrite, buildLearnProposal, createLearnCollector, filterValidProposals, learnReportLines,
+  learnWriteDecision, mergeLearnPolicy, recordLearnExec, recordLearnFile,
+  type LearnCollector,
+} from './learn.js'
+import type { TraceZones } from '../activity/trace.js'
 // The control page server is imported lazily below: a headless run never starts it,
 // and loading its module graph for every T3 Code turn would be pure startup cost.
 import { agentOf, findAgent, findCommand, findShellInnerPid, planRestart, resumeCommand, type RunningAgent } from '../session/resume.js'
@@ -85,6 +93,16 @@ export interface SessionRunOptions {
   /** `--learn-network`: run behind the egress proxy in learning mode and report the hosts the program used. */
   learnNetwork?: boolean
   /**
+   * `--learn`: a file-learning run. Confinement is exactly as usual; full file
+   * tracing (reads included) is forced on, and at the end the attempts outside
+   * the current rights become proposed `.vajra.json` rights with evidence.
+   * Command-line flag only: a project file cannot enable it, and the policy
+   * parser refuses a `learn` key there.
+   */
+  learn?: boolean
+  /** `--learn-write`: with `--learn`, write the proposed rights at the end instead of only printing them. */
+  learnWrite?: boolean
+  /**
    * `--max-processes` and `--max-disk` for this run: stop the session when it crosses a limit.
    * A flag wins over the `limits` in both files; `maxDiskBytes: 0` turns the (default-on) disk
    * cap off for this run.
@@ -116,6 +134,9 @@ export type TraceMode = 'off' | 'exec' | 'full' | 'reads'
  * `--no-trace` (`trace: false`) turns the default off.
  */
 export function traceModeFor(options: SessionRunOptions, headless: boolean): TraceMode {
+  // A learning run is its trace: reads included, even headless, and even over
+  // `--no-trace` — learning with no trace would learn nothing while claiming to.
+  if (options.learn === true) return 'reads'
   if (options.traceReads === true) return 'reads'
   if (options.trace === true) return 'full'
   if (options.traceExecOnly === true) return 'exec'
@@ -182,6 +203,10 @@ interface Session {
   refreshNotice?: (allow: readonly string[]) => void
   finished: Promise<Ended>
   requestRestart: () => Promise<void>
+  /** `--learn`: the trace zones this start ran with, for the end-of-run proposal. */
+  learnZones?: TraceZones
+  /** `--learn`: whether the trace supervisor really started (learning with no trace is said plainly, never implied). */
+  learnTracing?: boolean
 }
 
 /** What one session starts: the person's shell, or one command. */
@@ -212,7 +237,7 @@ function recordDecision(decision: { host: string; port: number; kind: 'allowed' 
   recordNet({ host: decision.host, port: decision.port, outcome: decision.kind, reason: decision.reason })
 }
 
-function startSession(projectRoot: string, bwrap: string, request: SessionRequest, network: NetworkSessionManager, options: SessionRunOptions & { headless: boolean; workingDir: string }): Promise<Session> {
+function startSession(projectRoot: string, bwrap: string, request: SessionRequest, network: NetworkSessionManager, options: SessionRunOptions & { headless: boolean; workingDir: string; learnCollector?: LearnCollector }): Promise<Session> {
   const applied = policyText(projectRoot)
   // The network mode this session is started from, resolved exactly as
   // prepareLaunch resolves it — project file, preset, and the user config's
@@ -312,6 +337,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         ...(options.name !== undefined ? { sessionName: options.name } : {}),
         ...(options.noNotice ? { noNotice: true } : {}),
         ...(options.learnNetwork ? { learnNetwork: true } : {}),
+        ...(options.learn ? { learn: true } : {}),
         ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
         ...(loopbackPorts.length > 0 ? { loopbackPorts } : {}),
         ...(options.publishPorts !== undefined && options.publishPorts.length > 0 ? { publishPorts: options.publishPorts } : {}),
@@ -322,6 +348,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
       for (const line of launch.messages) process.stderr.write(displayLine(line))
       // Only now: a launch that was refused above created nothing, so it leaves no record either.
       startRecording(projectRoot, request, options, resolution)
+      if (options.learn === true) currentActivityLog()?.note('learning run (--learn): file attempts are being recorded for an end-of-run proposal; confinement is unchanged')
 
       // `--publish`: the host side of each published port, listening on the host's 127.0.0.1 and carrying each
       // connection to the shell's inbound socket. A port already taken on the host is a clear refusal.
@@ -354,9 +381,15 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         closeFd(launch.traceSocket.innerFd)
         traceHandle = startTracing({
           socketFd: launch.traceSocket.outerFd,
-          traceReads: options.traceReads === true,
+          // The mode, not the flag: --learn forces reads through traceModeFor, and the
+          // supervisor's read filter must match the inner guard's or reads go unrecorded.
+          traceReads: traceMode === 'reads',
           execOnly: traceMode === 'exec',
           zones: launch.traceZones,
+          ...(options.learnCollector === undefined ? {} : {
+            onFileEvent: (event: { op: string; path: string; path2?: string; inView?: boolean }) => recordLearnFile(options.learnCollector as LearnCollector, event),
+            onExecEvent: (event: { argv: string[]; cwd?: string }) => recordLearnExec(options.learnCollector as LearnCollector, event),
+          }),
           init: {
             project: projectRoot,
             agent: request.kind === 'command' ? agentOf(request.command) : null,
@@ -430,7 +463,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         if (!(await waitGone(child.pid, 3000))) child.kill('SIGKILL')
       }
 
-      return { pid: child.pid ?? 0, request, applied, network: policy.network, ...(launch.refreshNotice === undefined ? {} : { refreshNotice: launch.refreshNotice }), overload: resolution.overload, resolvedLimits, ...(diskBaselineBytes !== undefined ? { diskBaselineBytes } : {}), freeAtStartBytes, startedAt: Date.now(), finished, requestRestart }
+      return { pid: child.pid ?? 0, request, applied, network: policy.network, ...(launch.refreshNotice === undefined ? {} : { refreshNotice: launch.refreshNotice }), overload: resolution.overload, resolvedLimits, ...(diskBaselineBytes !== undefined ? { diskBaselineBytes } : {}), freeAtStartBytes, startedAt: Date.now(), finished, requestRestart, ...(launch.traceZones !== undefined ? { learnZones: launch.traceZones } : {}), learnTracing: traceHandle !== null }
     } catch (error) {
       // A setup refusal leaves no helper behind, even when the failure was after the
       // proxy started but before the session did.
@@ -503,6 +536,10 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
   if (planted !== null) process.stderr.write(planted)
   for (const warning of enclosingPolicyWarnings(projectRoot, canonicalHome())) process.stderr.write(warning)
   let noPolicy: NoPolicySession | null = null
+  // `--learn`: one collector for the whole run (panel restarts included), fed by
+  // every start's trace supervisor and read once, at the end, in the finally below.
+  const learnCollector = options.learn === true ? createLearnCollector() : null
+  let learnSessionStarted = false
 
   let current: Session | undefined
   const network = new NetworkSessionManager()
@@ -683,7 +720,8 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
         if (moved !== null) process.stderr.write(moved)
       }
       if (noPolicy === null && !existsSync(join(projectRoot, POLICY_FILE))) noPolicy = beginNoPolicySession(projectRoot)
-      current = await startSession(projectRoot, bubblewrap.path, next, network, { ...options, headless, workingDir: resolved.workingDir })
+      current = await startSession(projectRoot, bubblewrap.path, next, network, { ...options, headless, workingDir: resolved.workingDir, ...(learnCollector !== null ? { learnCollector } : {}) })
+      learnSessionStarted = true
       // The record keeps the rules this start is running, so status and the dashboard can say when the file has moved on.
       recordPolicyApplied(current.applied)
       // The dashboard acts on this session through a private socket in the state directory (session/control.ts). It is made
@@ -840,6 +878,17 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
     }
     const finished = timingMeasure('activity-finish', () => finishActivity(lastCode))
     if (options.learnNetwork) for (const line of learnedReport(network.learned)) process.stderr.write(`${line}\n`)
+    // The learning report comes after the planted-policy check above (a file the
+    // command planted is already moved aside, so the proposal builds on the
+    // developer's real policy) and never changes the exit code: the command's
+    // result stays the command's, and a refused write is a loud warning.
+    if (learnCollector !== null && learnSessionStarted) {
+      try {
+        await finishLearnRun(projectRoot, options, current?.request ?? request, learnCollector, current?.learnZones, current?.learnTracing === true)
+      } catch (error) {
+        process.stderr.write(`vajra: warning: LEARNING RUN (--learn): the end-of-run proposal failed (${error instanceof Error ? error.message : String(error)}); nothing was written\n`)
+      }
+    }
     // The summary is a notice, never part of the outcome: it reuses what
     // finishActivity computed, headless runs skip it unless --summary was
     // given, and any failure here is swallowed so the exit code is unchanged.
@@ -869,6 +918,86 @@ export function learnedReport(hosts: readonly string[]): string[] {
     'vajra: to run restricted to exactly these, put this in the network key of .vajra.json:',
     `  "network": { "mode": "restricted", "allow": [${sorted.map(host => `"${safe(host)}"`).join(', ')}] }`,
   ]
+}
+
+/**
+ * The end of a `--learn` run: turn the recorded attempts into proposed rights,
+ * print them with their evidence, and write only what was asked for
+ * (`--learn-write`, or a yes at a terminal). The base policy is the one that
+ * actually ran — the file's object with any user-config floor merged in, or
+ * the in-memory preset when there is no file — so writing the merged result
+ * never silently drops rights the run relied on. `savePolicy` is the same
+ * validate-before-keep path `vajra init` and the control page use, history
+ * copy included, so `vajra undo` reverts a learned write like any other edit.
+ */
+async function finishLearnRun(projectRoot: string, options: SessionRunOptions, request: SessionRequest, collector: LearnCollector, zones: TraceZones | undefined, tracingActive: boolean): Promise<void> {
+  const header = 'vajra: LEARNING RUN (--learn) ended: the command ran under the normal policy — nothing was loosened, and the file attempts below are attempts the tracer saw, not Landlock verdicts.'
+  const footer = 'vajra: LEARNING RUN (--learn) ended.'
+  const print = (lines: readonly string[]): void => { for (const line of lines) process.stderr.write(`${displaySafe(line)}\n`) }
+  if (!tracingActive) {
+    print([header, 'vajra: warning: the trace supervisor could not start, so no file attempts were recorded: nothing was learned and nothing is proposed', footer])
+    return
+  }
+  let resolution: LaunchPolicyResolution
+  try {
+    resolution = loadLaunchPolicy(projectRoot, {
+      ...(options.preset !== undefined ? { preset: options.preset } : {}),
+      ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
+      ...(request.kind === 'command' ? { command: request.command, ...(request.agent !== undefined ? { agent: request.agent } : {}) } : {}),
+      ...(request.kind === 'shell' && request.agent !== undefined ? { agent: request.agent } : {}),
+    })
+  } catch (error) {
+    print([header, `vajra: warning: the policy that ran could not be resolved again (${error instanceof Error ? error.message : String(error)}), so nothing is proposed and nothing was written`, footer])
+    return
+  }
+  const plain = (value: unknown): Record<string, unknown> | null =>
+    typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null
+  let base: Record<string, unknown> | null = plain(resolution.innerOverride)
+  if (base === null && existsSync(join(projectRoot, POLICY_FILE))) {
+    try { base = plain(JSON.parse(readFileSync(join(projectRoot, POLICY_FILE), 'utf-8')) as unknown) } catch { base = null }
+  }
+  if (base === null) base = presetPolicyObject(projectRoot, options.preset)
+  let projectReal = projectRoot
+  try { projectReal = realpathSync(projectRoot) } catch { /* the paths below are then spelled as given */ }
+  const home = resolution.home
+  const createSet = new Set(resolution.policy.create)
+  const agentEnv = { home, env: process.env }
+  const allAgentStatePaths = AGENTS.flatMap(profile => {
+    try { return [...profile.read(agentEnv), ...profile.write(agentEnv)] } catch { return [] }
+  })
+  const proposal = buildLearnProposal(collector, {
+    projectRoot: projectReal,
+    home,
+    rightsFor: (rel, isDir) => rightsFor(resolution.policy.config, rel, isDir, createSet).rights,
+    rootCreateGranted: createSet.has(''),
+    grantRead: zones?.grantRead ?? resolution.grantRead,
+    grantWrite: zones?.grantWrite ?? resolution.grantWrite,
+    policyRead: zones?.policyRead ?? [],
+    policyWrite: zones?.policyWrite ?? [],
+    agentStatePaths: zones?.agentState ?? [],
+    toolCachePaths: zones?.toolCache ?? [],
+    allAgentStatePaths,
+    ecosystemOutputs: detectEcosystems(projectReal).flatMap(detected => detected.outputs.map(name => ({ name: name.replace(/\/+$/, ''), label: detected.label }))),
+  })
+  const { result, rejected } = filterValidProposals(projectReal, base, proposal)
+  print(learnReportLines(result, rejected))
+  const decision = learnWriteDecision({ learnWrite: options.learnWrite === true, isTTY: process.stdin.isTTY === true, hasProposals: result.proposals.length > 0 })
+  if (decision === 'never') {
+    if (result.proposals.length > 0) process.stderr.write('vajra: learning: nothing was written. Re-run with --learn-write to save exactly these rights.\n')
+    return
+  }
+  let confirmed = decision === 'write'
+  if (decision === 'ask') confirmed = await askLearnWrite(process.stdin, process.stderr)
+  if (!confirmed) {
+    process.stderr.write('vajra: learning: nothing was written.\n')
+    return
+  }
+  try {
+    savePolicy(projectRoot, mergeLearnPolicy(base, result))
+    process.stderr.write(`vajra: learning: wrote the proposed rights to ${POLICY_FILE} (the previous file is in policy history; vajra undo reverts it)\n`)
+  } catch (error) {
+    process.stderr.write(`vajra: warning: learning: the proposed rights were not written (${error instanceof Error ? error.message : String(error)}); ${POLICY_FILE} is unchanged\n`)
+  }
 }
 
 /** `vajra`: the interactive shell, unchanged, with the same setup refusals (125) as `vajra run`. */
