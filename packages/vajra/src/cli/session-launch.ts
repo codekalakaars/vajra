@@ -937,6 +937,8 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
         granted: [...resolution.grantRead, ...resolution.grantWrite],
         grantRead: [...resolution.grantRead],
         grantWrite: [...resolution.grantWrite],
+        policyRead: [...grants.readOnly],
+        policyWrite: [...grants.readWrite],
       },
     }),
     ...(inbound === undefined ? {} : { inbound }),

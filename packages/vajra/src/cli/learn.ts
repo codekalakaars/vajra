@@ -91,6 +91,9 @@ export interface LearnContext {
   /** User-config grants outside the project (absolute, real paths). */
   grantRead: readonly string[]
   grantWrite: readonly string[]
+  /** The launch's own policy grants outside the project (system/toolchain/runtime paths), split by right. */
+  policyRead?: readonly string[]
+  policyWrite?: readonly string[]
   /** Agent state and tool-cache roots this session was granted (absolute). */
   agentStatePaths: readonly string[]
   toolCachePaths: readonly string[]
@@ -475,6 +478,9 @@ export function buildLearnProposal(collector: LearnCollector, ctx: LearnContext)
     if (underAny(abs, ctx.agentStatePaths)) { alreadyGranted += 1; return }
     const writeish = ['write', 'create', 'mkdir', 'delete', 'rmdir', 'rename', 'symlink', 'truncate'].includes(event.op)
     if (underAny(abs, ctx.grantWrite) || (!writeish && underAny(abs, ctx.grantRead))) { alreadyGranted += 1; return }
+    // The launch's own grants (toolchain binaries and the like) are current grants too:
+    // executing the agent's own binary is not an outside-the-rights attempt.
+    if (underAny(abs, ctx.policyWrite ?? []) || (!writeish && underAny(abs, ctx.policyRead ?? []))) { alreadyGranted += 1; return }
 
     const homeRel = relativeTo(ctx.home, abs)
     if (homeRel !== null) {

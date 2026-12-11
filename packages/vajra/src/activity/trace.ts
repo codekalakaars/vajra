@@ -21,6 +21,9 @@ export interface TraceZones {
   /** `--learn`: the user grants split by right, so a write attempt at a read-only grant is still learned. */
   grantRead?: readonly string[]
   grantWrite?: readonly string[]
+  /** `--learn`: the launch's own policy grants (system/toolchain/runtime paths), split by right. */
+  policyRead?: readonly string[]
+  policyWrite?: readonly string[]
 }
 
 const SYSTEM_PREFIXES = ['/usr', '/lib', '/lib64', '/bin', '/sbin', '/etc', '/proc', '/sys', '/dev', '/tmp']

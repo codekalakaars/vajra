@@ -969,6 +969,8 @@ async function finishLearnRun(projectRoot: string, options: SessionRunOptions, r
     rootCreateGranted: createSet.has(''),
     grantRead: zones?.grantRead ?? resolution.grantRead,
     grantWrite: zones?.grantWrite ?? resolution.grantWrite,
+    policyRead: zones?.policyRead ?? [],
+    policyWrite: zones?.policyWrite ?? [],
     agentStatePaths: zones?.agentState ?? [],
     toolCachePaths: zones?.toolCache ?? [],
     allAgentStatePaths,

@@ -184,10 +184,14 @@ test('exec attempts and system reads do not become proposals', t => {
   learn.recordLearnExec(collector, { argv: ['/usr/bin/true'], cwd: fx.project })
   learn.recordLearnExec(collector, { argv: ['./src/a.txt'], cwd: fx.project }) // readable already
   learn.recordLearnExec(collector, { argv: ['/opt/tool/run'], cwd: fx.project })
+  // A binary in a directory the launch already grants (a toolchain home) is a current grant, not an attempt outside the rights.
+  fx.ctx.policyRead = [join(fx.home, '.opencode', 'bin')]
+  learn.recordLearnExec(collector, { argv: [join(fx.home, '.opencode', 'bin', 'opencode')], cwd: fx.project })
   const result = learn.buildLearnProposal(collector, fx.ctx)
   assert.deepEqual(result.proposals, [])
   assert.ok(result.stats.ignoredSystem >= 1)
   assert.ok(result.touchedOther.some(entry => entry.path === '/opt/tool' && /outside the project/.test(entry.reason)))
+  assert.equal(result.touchedOther.some(entry => entry.path.includes('.opencode')), false)
 })
 
 test('learn mode cannot be enabled from a project file: the parser refuses the key', t => {
