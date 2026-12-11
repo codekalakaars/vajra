@@ -3,7 +3,7 @@
 | Document | What it is |
 |----------|------------|
 | [README.md](README.md) | This index: what each document covers |
-| [cli.md](cli.md) | The `vajra` command reference: every command (`run`, the direct agent commands, `init`, `doctor`, `why`, `config`, `activity`, `status`, `stop`, `wrappers`, `opencode-broker`, `completion`), options, exit codes and restart behaviour |
+| [cli.md](cli.md) | The `vajra` command reference: every command (`run`, the direct agent commands, `init`, `doctor`, `why`, `config`, `activity`, `status`, `stop`, `restart`, `undo`, `ui`, `wrappers`, `opencode-broker`, `completion`), options, exit codes and restart behaviour |
 | [quickstart.md](quickstart.md) | One-page quick start: install from a checkout, `vajra doctor`, a first confined run and its status line, the restricted-by-default network, saving the policy with `vajra init`, and `vajra activity` |
 | [support.md](support.md) | Supported systems: the kernel floor (Landlock ABI 3, Linux 6.2), what Vajra does below it, the `VAJRA_ALLOW_DEGRADED` opt-in, and which environments have actually been tested |
 | [releasing.md](releasing.md) | How the npm packages are built and verified (`scripts/package.sh`, `scripts/verify-install.sh`, the packaging workflow) and the manual steps for cutting a release; nothing publishes automatically |
@@ -21,11 +21,13 @@
 | [caches.md](caches.md) | Per-project package manager caches, the environment variables, Cargo and rustup, and build output deletion |
 | [ecosystems.md](ecosystems.md) | The declarative ecosystem table: detection files, cache redirects, build outputs, toolchain homes, registry presets with measured/documented status, the JVM proxy wiring, what was verified per ecosystem, and how the registry hosts were measured |
 | [output-folders.md](output-folders.md) | Experiments on deleting and recreating build output folders such as `dist/`, and which layer stops each operation |
+| [overload.md](overload.md) | Overload protection, the `limits` disk/process caps (per session and in total), and the opt-in `--cgroup-dir` kernel limits |
 | [control-page.md](control-page.md) | The local control page: rights and network edits, restart, and its token, Host, Origin and content protections |
 | [dashboard.md](dashboard.md) | The `vajra ui` dashboard: one read-only page over every session plus a verified stop, under the control page's protections |
 | [activity.md](activity.md) | The session activity record (`vajra activity`): files changed, hosts reached, and — with `--trace` — commands and file operations; exporting a session, and retention |
 | [activity-trace.md](activity-trace.md) | How `--trace` watches system calls, what it records, what it costs and how it fails |
 | [threat-model.md](threat-model.md) | Assets, attacker, the layer that stops each attack with the test that proves it, non-goals and residual risks |
+| [testing.md](testing.md) | Running the tests: build first, the full suite through `run-suite.sh`, one file at a time otherwise, the hermetic temporary-HOME rule, and the opt-in end-to-end gates |
 | [TARGET-USE-CASE.md](../TARGET-USE-CASE.md) | Who Vajra is for, what it has today, and what the target use case still needs |
 
 Record a decision here when it shapes how the guard behaves and would not be obvious from the code: what was chosen, what was ruled out, and why.
