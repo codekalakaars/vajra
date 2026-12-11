@@ -100,8 +100,10 @@ are built and verified (see [docs/releasing.md](docs/releasing.md)) but no
   shell grants the agents installed on the machine (or exactly
   `--agent claude,codex`) instead of every agent's login and API hosts;
   `vajra config set <agent> network.allow <host>` adds to the default list
-  instead of replacing it; commands a session runs are recorded by default
-  (exec-only tracing, about 0.2 ms per exec; `--no-trace` turns it off);
+  instead of replacing it; commands a session runs and the files it writes
+  are recorded by default, with denied attempts marked by the policy
+  evaluation that judged them (`--no-trace` turns recording off,
+  `--trace-exec` narrows it to commands);
   while an agent runs on a terminal, network denial lines are not printed
   onto its screen (the summary, the page and the dashboard carry them); and a
   session refuses to start when Vajra's state directory is inside the
@@ -166,7 +168,14 @@ are built and verified (see [docs/releasing.md](docs/releasing.md)) but no
   sessions. `vajra activity export` writes one session as a Markdown or
   JSON report. The record is bounded (200 sessions, 30 days, 500 MiB) at
   each session start, and `vajra activity prune` applies the same limits
-  or your own on demand.
+  or your own on demand. Traced file attempts the session's policy would
+  deny are now listed in the record, `vajra activity`, the dashboard and
+  the end-of-session summary, grouped by path with the deciding rule and
+  a one-line fix — Vajra's policy evaluation of each attempt (hidden in
+  the view, or refused for lack of the right), not an observed kernel
+  verdict — and the interactive trace default now includes write-ish
+  file operations alongside commands (`--trace-exec` narrows it back,
+  `--trace-reads` adds reads).
 - **T3 Code support** (experimental, outside the 0.1.0 support promise):
   `vajra wrappers install` writes the wrapper script T3's Claude provider
   can use as its binary path (`vajra wrappers check` verifies it), a loopback broker

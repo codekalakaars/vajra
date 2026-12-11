@@ -95,8 +95,8 @@ where only the `*at` forms exist):
   `truncate`.
 - reads: every `open`/`openat`/`openat2`, only with `--trace-reads`.
 - exec-only: just `execve`/`execveat`, nothing else — the mode behind
-  `--trace-exec` and the interactive default. No file syscall notifies, so
-  file work costs no round trip at all.
+  `--trace-exec`. No file syscall notifies, so file work costs no round
+  trip at all.
 
 Ops: `create` when `O_CREAT` and the path did not exist in the view at
 notification time, `write` otherwise; `delete`/`rmdir` (by `AT_REMOVEDIR`),
@@ -115,12 +115,14 @@ So: roughly **+1.5 ms per exec** (the worst case; an exec-heavy synthetic
 loop doubles, real agent work is dominated by long-running processes and
 reads, which are not notified by default), about **+13% on a write-heavy
 shell loop**, and **no measurable cost on read-mostly work** like `git
-status`. A `pnpm -r build` inside the sandbox was attempted and fails for an
-unrelated reason (the throwaway HOME has no pnpm store or cargo home), so it
-is not used as a measurement. Defaults follow the costs: exec + write-ish on
-with `--trace`, reads off unless `--trace-reads`.
+status` (2000 files; the 150,000-file measurement under "Can anything…"
+below shows what happens at larger counts). A `pnpm -r build` inside the
+sandbox was attempted and fails for an unrelated reason (the throwaway HOME
+has no pnpm store or cargo home), so it is not used as a measurement.
+Defaults follow the costs: exec + write-ish file operations with
+`--trace` and by default interactively, reads off unless `--trace-reads`.
 
-### Exec-only tracing is the interactive default
+### Recording is on by default for interactive sessions
 
 `packages/vajra/scripts/bench-trace.mjs` compares no tracing with exec-only
 tracing over the same workloads (15 runs each plus a warm-up, modes
@@ -141,12 +143,16 @@ noise on work where execs are not the whole job — which is the common case
 for an agent session, dominated by the agent process itself, its model
 calls and its long-running tools. The pure-spawn loop is the worst case by
 construction and sits around the 10% line; everything else is well under
-it. That is why recording commands is now on by default for interactive
-sessions (`vajra`, `vajra <agent>`, `vajra run`), with `--no-trace` to turn
-it off. `--trace` still means exec plus file operations, `--trace-reads`
-still adds reads, and headless runs stay off unless `--trace`,
-`--trace-exec` or `--trace-reads` is given, so wrappers that run headless
-see no change. Each exec event already carries `pid` and (when read from
+it. Recording commands began as this exec-only interactive default; it is
+now the full trace (exec plus write-ish file operations, the same mode as
+`--trace`) that an interactive session gets by default (`vajra`,
+`vajra <agent>`, `vajra run`), with `--no-trace` to turn it off and
+`--trace-exec` for commands only. Write-ish operations are the smaller,
+denial-prone share of file work (reads stay behind `--trace-reads`, for
+the cost measured below), and the policy evaluation of each traced
+attempt (next section) makes a denied write visible without asking.
+Headless runs stay off unless `--trace`, `--trace-exec` or `--trace-reads`
+is given, so wrappers that run headless see no change. Each exec event already carries `pid` and (when read from
 `/proc/<pid>/stat`) `ppid`, which is what attribution to the agent process
 and its descendants is built from; no separate depth field is recorded,
 because the supervisor does not know which pid is the agent and processes

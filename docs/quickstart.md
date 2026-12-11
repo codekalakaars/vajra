@@ -238,10 +238,12 @@ session that started without one is moved aside, with a message.
 ## See what happened
 
 Every session is recorded privately, outside the sandbox. Interactive
-sessions record the commands they ran by default (`--no-trace` turns that
-off; if the tracer cannot start on this kernel, the session runs untraced
-and says so). Headless runs record no commands unless started with
-`--trace-exec` or `--trace`, and file operations need `--trace`. After a run:
+sessions record the commands they ran and the files they wrote by default
+(`--no-trace` turns that off; if the tracer cannot start on this kernel,
+the session runs untraced and says so), and write attempts the session's
+policy would deny are listed in the record with the deciding rule. Headless
+runs record nothing unless started with `--trace-exec`, `--trace` or
+`--trace-reads` (reads need `--trace-reads`). After a run:
 
 ```bash
 vajra activity show last
