@@ -27,19 +27,30 @@ are built and verified (see [docs/releasing.md](docs/releasing.md)) but no
   `vajra run` keeps the confined command's own exit code.
 - **Answers before and during a session**: `vajra why <path|host:port>`
   says what a confined agent may do with one path or host and which rule
-  decides it, without starting anything. `vajra status` lists the sessions
-  running now, with whether their rules have changed on disk, and
-  `vajra stop` ends one after checking in `/proc` that the recorded
-  process is still that session. `vajra doctor` also starts a throwaway
-  restricted run and checks each agent, the T3 wrappers and the activity
-  record, with `--json` for scripts.
+  decides it, without starting anything; for a masked path it says plainly
+  that the path does not exist in the shell. `vajra status` lists the
+  sessions running now, with whether their rules have changed on disk,
+  each running session's control-page address, any refused hosts with the
+  reason, and whether a dashboard is running; `vajra stop` ends one after
+  checking in `/proc` that the recorded process is still that session.
+  `vajra doctor` also starts a throwaway restricted run and checks each
+  agent, whether command recording can start, the plain shell's grants,
+  the dashboard's control directory, the overload guard and cgroup
+  availability, the T3 wrappers and the activity record, with `--json`
+  for scripts.
 - **A dashboard for many sessions**: `vajra ui` serves one local page over
   every recorded session: what each did (commands, hosts reached and
   refused, files changed), a **rules changed** badge, and buttons to stop a
   session, restart it, **Allow now** a refused host, and apply a pending
   change. It acts through a private Unix socket each interactive session
   keeps in the 0700 state directory, after verifying the session's process.
-  Rights, git and environment edits stay on each session's own page.
+  Rights, git and environment edits stay on each session's own page. The
+  detail view has a **Timeline** tab merging commands, hosts, file changes
+  and notes by time, and a Commands tab grouping traced commands by
+  program. One dashboard runs at a time by default: it records itself in
+  `ui.json`, a second `vajra ui` reports the running one instead of
+  starting another, and `vajra ui --stop` (or `--new` for a second) manages
+  it.
 - **Changes take effect with as little disruption as possible**: a host
   allowed on the control page or the dashboard reaches the running proxy
   and works on the agent's next attempt, with no restart. A change that
@@ -54,7 +65,37 @@ are built and verified (see [docs/releasing.md](docs/releasing.md)) but no
   grace period its heaviest branch is stopped, then the session (exit code
   124). Defaults are relative to the machine, so a long build does not trip
   them; `--max-memory`, `--max-cpu`, `--overload-grace` and
-  `--no-overload-guard` adjust it. See [docs/overload.md](docs/overload.md).
+  `--no-overload-guard` adjust it. The same limits live in your user
+  configuration (`overload.*`, with `vajra config set/show/unset`) and in a
+  project's `.vajra.json` `overload` key: a flag wins field by field, your
+  configuration floors the project file (tighten, never loosen or switch
+  off), the control page shows a banner while overloaded, and `vajra doctor`
+  reports the effective guard. See [docs/overload.md](docs/overload.md).
+- **Resource caps, on by default for disk**: a session may grow by at most
+  half the free space at its start (at least 1 GiB), measured from a
+  baseline taken before the command starts and polled every 10 seconds;
+  `--max-disk 0` or `"maxDisk": "0"` turns it off. `limits.maxDisk` and
+  `limits.maxProcesses` in your user configuration (as a floor) and in
+  `.vajra.json`, plus `--max-disk`/`--max-processes` on the command line,
+  set the caps field by field; the process cap stays opt-in. Across
+  concurrent capped sessions there is also an aggregate disk cap: when
+  their growth together crosses it, only the largest-growing session is
+  stopped (124) and the others are warned in their record and in
+  `vajra status`; a session with its cap off neither publishes nor counts.
+- **Kernel limits behind `--cgroup-dir`**: an opt-in cgroup2 parent makes
+  the kernel enforce a session's effective process, memory and CPU limits
+  (`pids.max`, `cpu.max`, `memory.max` with swap off) inside the view,
+  fail-closed — a parent that cannot take a limit refuses the start (125)
+  naming the cause. Disk has no cgroup equivalent and no cross-session
+  total is imposed; the polling guards still run. `vajra doctor`'s Cgroups
+  row reports what the machine offers (info when unusable, never a failure).
+- **Quiet startup, denials named**: no control-page address is printed and
+  no browser opened at startup (`--open` still opens it; `--verbose` shows
+  the detailed lines). `vajra status` shows each running session's control
+  page on demand. Refusals name what and why everywhere they reach the
+  user — `vajra status`, the session-end summary, `vajra activity`, the
+  control page and the dashboard — and the first-denial hint prints a
+  pasteable `vajra config set <agent> network.allow <host>:443` command.
 - **Safer defaults for the plain shell and the terminal**: a bare `vajra`
   shell grants the agents installed on the machine (or exactly
   `--agent claude,codex`) instead of every agent's login and API hosts;
@@ -91,13 +132,9 @@ are built and verified (see [docs/releasing.md](docs/releasing.md)) but no
   `.vajra.json.untrusted-<time>`, unless the control page or `vajra init`
   wrote its text. Vajra also warns when the sessions of an enclosing
   project could have written the policy file it is about to use.
-- **Agent profiles** for Claude, OpenCode, Codex and Antigravity (the
-  `agy` binary), with direct commands (`vajra claude`, `vajra opencode`,
-  `vajra codex`, `vajra agy`, `vajra antigravity`) and per-agent state
-  granted only to the agent that owns it. `agy` keeps its sign-in in a
-  file in its own state directory inside Vajra, because the desktop
-  keyring is out of reach there; its preset includes the token endpoint
-  that sign-in needs, but not its model API, which is not measured yet. Per-agent user configuration
+- **Agent profiles** for Claude, OpenCode and Codex, with direct commands
+  (`vajra claude`, `vajra opencode`, `vajra codex`) and per-agent state
+  granted only to the agent that owns it. Per-agent user configuration
   (`~/.config/vajra/config.json`) sets preset, network and environment
   rules per agent, acting as a floor a project file can tighten but never
   loosen. The environment is filtered in the balanced preset so
@@ -125,14 +162,14 @@ are built and verified (see [docs/releasing.md](docs/releasing.md)) but no
   `vajra activity` lists sessions and summarises files changed and hosts
   reached, with a short summary at session end, live activity on the
   control page, optional `--trace`/`--trace-reads` syscall-level records,
-  and opt-in `--max-processes` / `--max-disk` guardrails for runaway
+  and the `--max-processes` / `--max-disk` guardrails above for runaway
   sessions. `vajra activity export` writes one session as a Markdown or
   JSON report. The record is bounded (200 sessions, 30 days, 500 MiB) at
   each session start, and `vajra activity prune` applies the same limits
   or your own on demand.
-- **T3 Code support**: `vajra wrappers install` writes the wrapper
-  scripts T3's Claude and Antigravity providers can use as their binary
-  path (`vajra wrappers check` verifies them), a loopback broker
+- **T3 Code support** (experimental, outside the 0.1.0 support promise):
+  `vajra wrappers install` writes the wrapper script T3's Claude provider
+  can use as its binary path (`vajra wrappers check` verifies it), a loopback broker
   (`vajra opencode-broker`) confines OpenCode per thread behind T3's
   existing external-server setting, and headless mode runs a command
   once for callers that launch agents over pipes.
@@ -145,6 +182,61 @@ are built and verified (see [docs/releasing.md](docs/releasing.md)) but no
 - **Nightly end-to-end tests**: a workflow runs the opt-in tests that
   install real packages through the restricted network.
 
+### Changed
+
+- **Policy history and `vajra undo`**: every control-page edit first saves
+  the `.vajra.json` text it replaces (newest 20 kept, private to the state
+  directory). `vajra undo` lists those copies with a summary of what each
+  would change, or restores one (`--steps <n>`) after showing the same
+  summary and asking; `--yes` skips the prompt. An undo saves the current
+  text first, so it is itself undoable, and a copy that can no longer
+  start is refused with the file left unchanged.
+- **Every wrong way of using the CLI fails clearly**: an unknown option or
+  command, excess arguments, a bad or empty value, a missing command, or
+  `HOME` unset prints a short `vajra:` message naming the command's usage
+  on stderr, exits 125 (1 where the outcome is the command's own, such as
+  `vajra doctor` on a machine that cannot confine), writes nothing to
+  stdout, and starts and creates nothing. Repeating a single-value option
+  keeps the last value; `--help` anywhere before `--` wins; session
+  options may be given before or after `run` (the one after `run` wins),
+  and a nested `vajra` start says what is wrong.
+- **On a real terminal**: the screen is restored on every exit path,
+  SIGTERM is forwarded to the agent, and a nested bash keeps the session
+  prompt.
+- **`GOPATH` joins the per-project caches**, so ordinary Go module work
+  (`go mod download`, build, vet) and ordinary Python (`venv` + pip) work
+  confined under their registry presets; the checksum-database state Go
+  keeps under `GOPATH/pkg/sumdb` is writable instead of falling into the
+  denied home directory.
+
+### Removed
+
+- **Antigravity (`agy`) agent support**: the profile, its network preset,
+  resume handling and T3 wrapper are gone. `vajra agy`,
+  `vajra antigravity`, `--agent agy`/`--agent antigravity` and a user
+  configuration naming either now refuse as an unknown agent. The generic
+  path is unchanged: `vajra run -- <agy binary>` still runs that binary
+  confined, with no agent state granted.
+
+### Fixed
+
+- **Renames inside read-write grants**: whole-path read-write grants (the
+  per-project caches, the private `TMPDIR`, agent state) now carry
+  Landlock `REFER`, so a tool can rename a file between subfolders of a
+  folder it may write — as Cabal's Hackage client does in its cache.
+  Moves to or from a read-only side stay refused.
+- **Loopback forwarding no longer races the relay**: named
+  `--allow-loopback` ports bind before the namespace relay starts, so a
+  session naming a port in the ephemeral range can no longer fail to
+  start because the relay took that port first.
+- **Many sessions at once**: a recorded session is shown running, and can
+  be stopped or restarted, only while its recorded process still matches
+  (owner, command line and start time — a reused pid is never signalled);
+  two dashboards started together cannot both claim `ui.json`; concurrent
+  policy-trust and planted-policy handling no longer loses updates or
+  refuses a session that never loaded the planted file; and a dashboard
+  stop during a session's startup still cleans up.
+
 ### Known limitations
 
 - **Linux only**: glibc on x86-64 and aarch64, kernel 6.2 or later with
@@ -153,6 +245,12 @@ are built and verified (see [docs/releasing.md](docs/releasing.md)) but no
   command refuses to start rather than run unconfined.
 - Node 22 or later is required to run the installed command; building
   from source additionally needs pnpm and a Rust toolchain.
-- See the "Known gaps" section of the README for the current limits of
-  the plain shell, open networking, git commit mode and the activity
-  record.
+- The disk and overload caps are polling checks, so they can overshoot
+  within one poll; `--cgroup-dir` kernel limits are opt-in, need a
+  delegated cgroup2 parent, and bound no disk growth.
+- T3 Code wrappers and the OpenCode broker are experimental and paused,
+  outside the 0.1.0 support promise (see [docs/support.md](docs/support.md)).
+- See "What it does not protect against" in the README and the residual
+  risks in [docs/threat-model.md](docs/threat-model.md) for the current
+  limits of the plain shell, open networking, git commit mode and the
+  activity record.
