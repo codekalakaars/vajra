@@ -12,7 +12,7 @@ const doctor = await import(pathToFileURL(join(dist, 'cli', 'doctor.js')).href)
 const wrappers = await import(pathToFileURL(join(dist, 'cli', 'wrappers.js')).href)
 const { sandboxCapabilities } = await import('@codekalakaars/vajra-sandbox')
 
-const { renderChecklist, checkAgents, checkActivity, checkWrappers, probeRestrictedNetwork, probeCommandRecording, checkDashboardDir, checkShellAgents, landlockFeatures } = doctor
+const { renderChecklist, checkAgents, checkActivity, checkWrappers, probeRestrictedNetwork, probeCommandRecording, checkDashboardDir, checkShellAgents, checkUser, landlockFeatures } = doctor
 
 function throwaway(t) {
   const root = mkdtempSync(join(tmpdir(), 'vajra-doctor-rows-'))
@@ -441,6 +441,46 @@ test('dashboard directory: a socket path over about 100 bytes is info with the s
   assert.equal(present.status, 'info')
   assert.equal(present.data.exists, true)
   assert.equal(present.data.mode, '700')
+})
+
+test('activity and dashboard rows: a state root that cannot be created is a problem with the fix, not ok', (t) => {
+  const root = throwaway(t)
+  const ro = join(root, 'ro')
+  mkdirSync(ro, { mode: 0o555 })
+  chmodSync(ro, 0o555)
+  t.after(() => { try { chmodSync(ro, 0o755) } catch { /* the throwaway cleanup may run first */ } })
+  const env = envFor(root, { XDG_STATE_HOME: join(ro, 'state') })
+  const activity = checkActivity({ env, countSessions: () => 0 })
+  assert.equal(activity.status, 'problem')
+  assert.match(activity.text, /cannot be created/)
+  assert.match(activity.fix, /XDG_STATE_HOME/)
+  assert.equal(activity.data.creatable, false)
+  const dashboard = checkDashboardDir({ env, pid: 1234 })
+  assert.equal(dashboard.status, 'problem')
+  assert.match(dashboard.text, /cannot be created/)
+  assert.match(dashboard.fix, /XDG_STATE_HOME/)
+  assert.equal(dashboard.data.creatable, false)
+  // The /proc case that used to hang a session start: doctor must say so too.
+  const procEnv = envFor(root, { XDG_STATE_HOME: '/proc/vajra-test-state' })
+  const procActivity = checkActivity({ env: procEnv, countSessions: () => 0 })
+  assert.equal(procActivity.status, 'problem')
+  assert.match(procActivity.text, /cannot be created/)
+})
+
+// ---------------------------------------------------------------------- user
+
+test('user row: root is a problem naming the fix, root with the opt-in is info, a normal user has no row', () => {
+  const root = checkUser({ env: {}, uid: 0 })
+  assert.equal(root.id, 'user')
+  assert.equal(root.status, 'problem')
+  assert.match(root.text, /root \(uid 0\)/)
+  assert.match(root.fix, /normal user/)
+  assert.match(root.fix, /VAJRA_ALLOW_ROOT=1/)
+  const allowed = checkUser({ env: { VAJRA_ALLOW_ROOT: '1' }, uid: 0 })
+  assert.equal(allowed.status, 'info')
+  assert.match(allowed.text, /VAJRA_ALLOW_ROOT=1/)
+  assert.equal(checkUser({ env: {}, uid: 1000 }), null)
+  assert.equal(checkUser({ env: {}, uid: null }), null)
 })
 
 // ------------------------------------------------------------ shell agents

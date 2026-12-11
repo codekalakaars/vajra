@@ -574,7 +574,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
   // that on-demand address, never the session.
   if (panel !== null) {
     const started = procStartTime(process.pid)
-    if (started !== null) writePanelRecord({ pid: process.pid, port: panel.port, token: panel.token, procStartTime: started })
+    if (started !== null) writePanelRecord({ version: 1, pid: process.pid, port: panel.port, token: panel.token, procStartTime: started })
   }
 
   // The terminal sends Ctrl-C to the whole foreground group, so the confined process gets it itself.
@@ -712,6 +712,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
       // the outer pid the registry file is named for.
       const diskGrowth = current.resolvedLimits.maxDiskBytes !== null && current.diskBaselineBytes !== undefined && current.freeAtStartBytes !== undefined
         ? createDiskGrowthPublisher({
+            version: 1,
             pid: process.pid,
             procStartTime: procStartTime(process.pid) ?? '',
             startedAt: current.startedAt ?? Date.now(),

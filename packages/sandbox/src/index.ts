@@ -11,6 +11,11 @@ export {
   isSupportedPlatform,
   unsupportedPlatformMessage,
   assertSupportedPlatform,
+  MINIMUM_NODE_MAJOR,
+  nodeMajor,
+  isSupportedNode,
+  unsupportedNodeMessage,
+  assertSupportedNode,
   type SupportedPlatform,
 } from './platform.js'
 export { matchesPattern, resolveFilePermission, resolveFilePermissions, filterFileEntries } from './file-rules.js'

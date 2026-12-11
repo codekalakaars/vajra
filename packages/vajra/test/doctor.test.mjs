@@ -74,6 +74,20 @@ test('checklist: a failing item is crossed, shows what bwrap said, and the cause
   assert.match(out.lines.find(line => line.startsWith('not ok')), /cannot open a shell/)
 })
 
+test('checklist: the Bubblewrap and Network rows carry their fix on the row, not only in the summary', () => {
+  const out = renderChecklist(caps(), '6.8.0', broken, [apparmor], netnsBroken)
+  const bubblewrap = out.rows.find(row => row.id === 'bubblewrap')
+  assert.equal(bubblewrap.status, 'problem')
+  assert.match(bubblewrap.fix, /Install a profile for bwrap/)
+  assert.match(bubblewrap.fix, /vajra doctor --fix/)
+  const network = out.rows.find(row => row.id === 'network')
+  assert.match(network.fix, /fix bubblewrap first/i)
+  const missing = renderChecklist(caps(), '6.8.0', { path: null, works: false, detail: 'not installed', reason: null }, [], netnsBroken)
+  assert.match(missing.rows.find(row => row.id === 'bubblewrap').fix, /install the "bubblewrap" package/)
+  const landlock = renderChecklist(caps({ filesystem: 'partial', abi: 2, details: 'ABI 2 only' }), '5.15.0', working, [], netnsWorking)
+  assert.match(landlock.rows.find(row => row.id === 'landlock').fix, /upgrade to Linux 6\.2/)
+})
+
 test('checklist: a machine that cannot make a network namespace is shown and is not ready', () => {
   const out = renderChecklist(caps(), '6.8.0', working, [], netnsBroken)
   assert.equal(out.ready, false)

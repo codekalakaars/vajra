@@ -76,7 +76,8 @@ export function readDiskGrowthRecordFile(path: string, expectedPid: number): Dis
     if (typeof process.getuid === 'function' && info.uid !== process.getuid()) return null
     const value: unknown = JSON.parse(readFileSync(path, 'utf-8'))
     if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
-    const { pid, procStartTime, startedAt, freeAtStartBytes, capBytes, growthBytes, baselineBytes } = value as Record<string, unknown>
+    const { version, pid, procStartTime, startedAt, freeAtStartBytes, capBytes, growthBytes, baselineBytes } = value as Record<string, unknown>
+    if (version !== undefined && version !== 1) return null
     if (!Number.isInteger(pid) || (pid as number) <= 0 || pid !== expectedPid) return null
     if (typeof procStartTime !== 'string' || !(procStartTime === '' || /^\d+$/.test(procStartTime))) return null
     if (typeof startedAt !== 'number' || !Number.isFinite(startedAt) || startedAt < 0) return null
@@ -85,6 +86,7 @@ export function readDiskGrowthRecordFile(path: string, expectedPid: number): Dis
     if (typeof growthBytes !== 'number' || !Number.isFinite(growthBytes) || growthBytes < 0) return null
     if (typeof baselineBytes !== 'number' || !Number.isFinite(baselineBytes) || baselineBytes < 0) return null
     return {
+      version: 1,
       pid: pid as number,
       procStartTime,
       startedAt,
@@ -189,7 +191,7 @@ function writeDiskGrowthRecord(record: DiskGrowthRecord, env: NodeJS.ProcessEnv)
   let fd: number | null = null
   try {
     fd = openSync(staging, 'wx', 0o600)
-    writeFileSync(fd, `${JSON.stringify(record)}\n`)
+    writeFileSync(fd, `${JSON.stringify({ ...record, version: 1 })}\n`)
     fsyncSync(fd)
     closeSync(fd)
     fd = null

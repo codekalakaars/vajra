@@ -100,6 +100,7 @@ test('the dashboard writes ui.json at mode 0600 and removes it on SIGTERM', asyn
   assert.ok(await waitFor(() => existsSync(fx.uiFile)), 'ui.json was not written')
   assert.equal(statSync(fx.uiFile).mode & 0o777, 0o600)
   const record = JSON.parse(readFileSync(fx.uiFile, 'utf-8'))
+  assert.equal(record.version, 1, 'ui.json carries its format version')
   assert.equal(record.pid, ui.child.pid)
   assert.equal(record.port, ui.port)
   assert.equal(record.token, ui.token)

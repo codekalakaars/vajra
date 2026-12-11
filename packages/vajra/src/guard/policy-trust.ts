@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { chmodSync, closeSync, constants, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { activityRoot } from '../activity/log.js'
+import { activityRoot, assertDirCreatable } from '../activity/log.js'
 import type { FilePermissions, PermissionsConfig } from '@codekalakaars/vajra-sandbox'
 import { loadProjectPolicy, POLICY_FILE } from './project-policy.js'
 
@@ -45,6 +45,7 @@ function projectDir(projectReal: string, env: NodeJS.ProcessEnv): string {
 }
 
 function ensureDir(dir: string): void {
+  assertDirCreatable(dir, 'the policy-trust directory', 'make it writable or point XDG_STATE_HOME at a writable directory, then run the command again')
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   chmodSync(dir, 0o700)
 }

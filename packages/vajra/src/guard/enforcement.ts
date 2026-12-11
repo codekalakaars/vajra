@@ -20,6 +20,32 @@ export const MINIMUM_KERNEL = '6.2'
 export const ALLOW_DEGRADED = 'VAJRA_ALLOW_DEGRADED'
 
 /**
+ * Set to `1` to run as root (uid 0) anyway, for a disposable container that is
+ * root by design. Never read from the policy file. Without it a session
+ * refuses as root: Vajra's state (activity record, control sockets, caches)
+ * would be created root-owned — inside the caller's home if HOME points
+ * there, poisoning it for their normal user — and an agent that escaped a
+ * confinement bug would start from uid 0 rather than from the user who
+ * trusted it with their files.
+ */
+export const ALLOW_ROOT = 'VAJRA_ALLOW_ROOT'
+
+/** This process's uid, or null where there is no uid to ask for. */
+export function currentUid(): number | null {
+  return typeof process.getuid === 'function' ? process.getuid() : null
+}
+
+/** Whether a session may start as `uid` under `env`: anyone but root, or root with the explicit opt-in. */
+export function rootVerdict(uid: number | null, env: NodeJS.ProcessEnv = process.env): EnforcementVerdict {
+  if (uid !== 0 || env[ALLOW_ROOT] === '1') return { allowed: true, degraded: false, message: '' }
+  return {
+    allowed: false,
+    degraded: false,
+    message: `will not run as root (uid 0): run Vajra as your normal user instead, so the activity record, control sockets and caches are yours and an escaped agent would still start as you. In a disposable container that is root by design, set ${ALLOW_ROOT}=1 to run anyway. \`vajra doctor\` shows the details.`,
+  }
+}
+
+/**
  * Test-only: pretend the kernel has a LOWER Landlock ABI, to exercise the refusal paths on a machine
  * that is fully capable. It can only make the verdict worse (a value at or above the real ABI is
  * ignored), so it can never make a sandbox look stronger than it is.
@@ -72,8 +98,12 @@ export interface EnforcementVerdict {
 /**
  * The decision, as a pure function of what the kernel reports and the developer's environment.
  * `unsupported` is refused even with the opt-in: with no Landlock at all there is nothing to enforce.
+ * Root is refused first (see {@link rootVerdict}); `uid` is injectable so a test can describe a
+ * root machine without being one, and defaults to this process's uid.
  */
-export function judgeEnforcement(caps: SandboxCapabilities, env: NodeJS.ProcessEnv = process.env): EnforcementVerdict {
+export function judgeEnforcement(caps: SandboxCapabilities, env: NodeJS.ProcessEnv = process.env, uid: number | null = currentUid()): EnforcementVerdict {
+  const root = rootVerdict(uid, env)
+  if (!root.allowed) return root
   if (caps.filesystem === 'enforced') return { allowed: true, degraded: false, message: '' }
 
   if (caps.filesystem === 'partial') {

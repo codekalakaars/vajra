@@ -27,6 +27,11 @@ function state(t) {
   return { root, env: { ...process.env, XDG_STATE_HOME: join(root, 'state') } }
 }
 
+test('a control directory under a special filesystem is refused at once (null), not a hang in mkdir', () => {
+  const env = { ...process.env, XDG_STATE_HOME: '/proc/vajra-test-state', HOME: '/nonexistent-home-for-test' }
+  assert.equal(prepareControlDir(env), null)
+})
+
 test('the control directory is made private, and a dead session\'s socket is removed while a live one is kept', async t => {
   const { env } = state(t)
   const dir = prepareControlDir(env)
@@ -62,6 +67,20 @@ test('a link planted at the panel record staging name is not written through', (
   assert.equal(readFileSync(victim, 'utf-8'), 'keep me\n', 'the link target is untouched')
   assert.deepEqual(readPanelRecord(record.pid, env), record, 'the record reads back as a plain file')
   assert.equal(statSync(dir).mode & 0o777, 0o700)
+})
+
+test('panel records carry version 1, an unversioned older record still reads, and a newer version is not trusted', t => {
+  const { env } = state(t)
+  const record = { version: 1, pid: 424242, port: 4321, token: 'token-value-1234567890', procStartTime: '111' }
+  assert.equal(writePanelRecord(record, env), true)
+  const path = panelRecordPath(record.pid, env)
+  assert.equal(JSON.parse(readFileSync(path, 'utf-8')).version, 1, 'the writer stamps the format version')
+  assert.deepEqual(readPanelRecord(record.pid, env), record)
+  const { version: _dropped, ...unversioned } = record
+  writeFileSync(path, `${JSON.stringify(unversioned)}\n`)
+  assert.deepEqual(readPanelRecord(record.pid, env), record, 'a record written before the version field reads as version 1')
+  writeFileSync(path, `${JSON.stringify({ ...record, version: 2 })}\n`)
+  assert.equal(readPanelRecord(record.pid, env), null, 'a newer format version is refused, not half-read')
 })
 
 test('a link in the control directory is never followed or removed through', async t => {

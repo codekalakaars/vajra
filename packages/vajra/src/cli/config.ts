@@ -12,6 +12,7 @@ import { PolicyFileError } from '../guard/policy-error.js'
 import { defaultDiskCapAt, parseSize } from '../session/guardrails.js'
 import { formatLimitSize, isDisabledDiskSize } from '../guard/limits-policy.js'
 import { formatSize } from '../activity/retention.js'
+import { assertDirCreatable } from '../activity/log.js'
 import {
   canonicalUserHome,
   effectiveUserSettings,
@@ -320,6 +321,7 @@ function writeCandidate(path: string, top: Record<string, unknown>): void {
   }
   // The directory is created private: the file names the developer's
   // protections, so group or other must never be able to write it.
+  assertDirCreatable(dir, 'the configuration directory', 'make it writable or point XDG_CONFIG_HOME at a writable directory, then run the command again')
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   chmodSync(dir, 0o700)
   if (existsSync(path) && lstatSync(path).isSymbolicLink()) {

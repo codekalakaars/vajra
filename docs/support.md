@@ -34,10 +34,11 @@ Vajra confines files with Landlock, and Landlock gained the controls Vajra relie
 | Linux kernel | 6.2 or later, with `landlock` in the active security modules (`cat /sys/kernel/security/lsm`) | Yes, at every confined start: the plain shell, `vajra run`, the direct agent commands and the inner guard. Commands that start no sandbox (help, version, `vajra why`) are not refused this way; `vajra doctor` reports the problem and exits 1. Below Landlock ABI 3 a confined start refuses (see below) |
 | bubblewrap | No version floor is enforced: Vajra probes whether the installed `bwrap` can build the view here. Only 0.9.0 has been tested (dated runs below) | Yes, `vajra doctor` builds a test view and a test network namespace |
 | User namespaces | Allowed for `bwrap`. On Ubuntu 24.04 and later, when `kernel.apparmor_restrict_unprivileged_userns=1`, `bwrap` needs an AppArmor profile for it | Yes, `vajra doctor --fix` offers the profile for that cause |
-| Node | 22 or later to run (the `engines` field of `@codekalakaars/vajra`). The development machine runs Node 24; the CI matrix also has an experimental Node 22 job (dated rows below) | No |
+| Node | 22 or later to run (the `engines` field of `@codekalakaars/vajra`). The development machine runs Node 24; the CI matrix also has an experimental Node 22 job (dated rows below) | Yes, before anything else loads: an older Node is refused at 125, naming the version found and where to get a current one |
+| User | A normal (non-root) user account. A confined start as root (uid 0) is refused at 125, because the session's state (activity record, control sockets, caches) would be root-owned and an escaped agent would start from uid 0; `VAJRA_ALLOW_ROOT=1` opts in for a disposable container that is root by design | Yes, at every confined start; `vajra doctor` shows a User row when it runs as root outside the opt-in |
 | CPU | x86-64 is tested on the development machine. The seccomp raw-syscall tests have per-architecture tables for x86-64 and arm64, CI builds and runs the suite on an `ubuntu-24.04-arm` runner, and at commit `7dac518` (2026-12-10) that arm64 run passed, seccomp tests included (dated row below). That is a historical result at that commit, not a claim about the current tree on arm64 | No |
 
-Vajra is Linux only. On any other operating system it refuses to start. macOS is not supported (macOS work is paused), and neither is Windows.
+Vajra is Linux only. On any other operating system it refuses to start — it prints that it supports Linux only and why, and exits 125, before the native addon is even loaded, so there is no loader error and no stack trace. macOS is not supported (macOS work is paused), and neither is Windows. The same 125 refusal, with the version named, covers a Node older than 22.
 
 ## Landlock ABI and kernels
 
@@ -94,6 +95,29 @@ Verified so far:
 | `.github/workflows/package.yml`: builds the `linux-x64-gnu` tarballs on `ubuntu-24.04` and on `ubuntu-22.04` (the oldest glibc, whose build is the publishable x86-64 addon) and the `linux-arm64-gnu` tarballs on `ubuntu-24.04-arm`, uploads them as artifacts, and re-runs `scripts/verify-install.sh` per platform on matching runners (`ubuntu-24.04`, `ubuntu-22.04`, `ubuntu-24.04-arm`) with no Rust toolchain installed | Defined in this repository; the GitHub run itself is recorded here once it has happened | CI definition, not yet a recorded result |
 
 The arm64 *suite* passing on a real arm64 runner is recorded in the table below (at commit `7dac518`); the arm64 *tarball* install proof is the packaging workflow's verify job on `ubuntu-24.04-arm`.
+
+## State files and upgrades
+
+Everything Vajra persists, and what a different version reading it does. "State dir" below is `$XDG_STATE_HOME/vajra` (else `~/.local/state/vajra`); "config dir" is `$XDG_CONFIG_HOME/vajra` (else `~/.config/vajra`). The rule everywhere is the same: **a reader that meets a format it does not know refuses or ignores that file — it never loosens policy because of it.** Policy-bearing files fail the start with the file and the key named; records fail safe (skipped, or not trusted). A file with no `version` field was written before the field existed and reads as version 1.
+
+| File | Written by | Version handling |
+|------|------------|------------------|
+| `<project>/.vajra.json` | `vajra init`, the control page, `vajra undo` | `"version": 1` is required and unknown keys are refused, so an older Vajra refuses a newer file (and its reasons) instead of enforcing half of it |
+| `<config dir>/config.json` | `vajra config set` | Same: version 1 required, unknown keys refused at startup |
+| `<state dir>/activity/<session>/meta.json` | every session start | `version: 1` required; a session whose meta is another version is skipped in listings, never acted on |
+| `<state dir>/activity/<session>/events.jsonl` | the tracer, the proxy, the change diff | No version field: one JSON event per line, and kinds a reader does not know are ignored, so newer events do not break older readers |
+| `<state dir>/activity/<session>/baseline.json` | session start (`--trace` summaries, `activity show`) | `version: 1`, shape-checked (the files map and each stamp's two numbers); another version or a malformed shape is not diffed against — the summary says no baseline instead of reporting phantom changes |
+| `<state dir>/ui.json` | `vajra ui` | `version: 1` (absent reads as 1); another version is not this dashboard's record |
+| `<state dir>/control/<pid>.panel.json` | a running session | Same rule as `ui.json` |
+| `<state dir>/control/<pid>.sock` | a running session | A Unix socket, not a file format: removed at the end, and swept by the next session when its pid is gone |
+| `<state dir>/guardrails/<pid>.json` | a session with a disk cap | `version: 1`; another version is not counted toward the aggregate cap (the session's own cap still applies) |
+| `<state dir>/policy-history/<project>/<time>-<hash>.json` | control-page edits | The replaced `.vajra.json` text itself, so it carries that format's version; `vajra undo` loads it with the real policy loader and rolls back a copy that cannot start |
+| `<state dir>/policy-trust/<project>/trusted.json` and `session-*` marker files | sessions that start without a policy file, and Vajra's own policy writes | A plain list of text hashes plus one marker file per no-policy session. A file that is not that shape reads as empty — the fail-safe side, where a policy file Vajra did not write is set aside |
+| cgroup dirs under the `--cgroup-dir` parent | a session started with `--cgroup-dir` | No format (kernel files only): created for the session, removed when it ends, including after a kill |
+| `~/.cache/vajra/projects/<project>-<hash>/` | every session | Tool caches (npm, cargo and the rest), never parsed by Vajra; safe to delete at any time, they are remade on demand |
+| `<data dir>/vajra/wrappers/…` (else `~/.local/share/vajra/wrappers/…`) | `vajra wrappers install` | Generated scripts with a marker line, parsed strictly by `vajra wrappers check`; `vajra wrappers remove` deletes only files Vajra generated |
+
+Upgrading is therefore just replacing the command (see [quickstart.md](quickstart.md#remove-vajra) for the reverse): today’s files are read as version 1 by the next release, and if a future release bumps a format version, the version before it refuses that one file with its reason rather than running on a guess. Downgrading is the same story in the other direction. The one thing no version migrates automatically is a `.vajra.json` or `config.json` whose version it does not know: that refusal is deliberate, because silently dropping keys from a policy file is how a sandbox ends up weaker than its owner believes.
 
 ## What has been tested
 

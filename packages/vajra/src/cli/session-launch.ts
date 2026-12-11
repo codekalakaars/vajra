@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { ALLOW_DEGRADED, currentCapabilities, judgeEnforcement } from '../guard/enforcement.js'
+import { ALLOW_DEGRADED, ALLOW_ROOT, currentCapabilities, judgeEnforcement } from '../guard/enforcement.js'
 import { buildShellGuardPolicy, existingShellGrantPaths } from '../guard/shell-policy.js'
 import { loadProjectPolicy, POLICY_FILE, type ProjectPolicy } from '../guard/project-policy.js'
 import { effectiveUserSettings, floorEnv, floorNetwork, loadUserConfig, userConfigPath, validateGrantsForSession, type EffectiveUserSettings, type UserConfig } from '../guard/user-config.js'
@@ -548,8 +548,9 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   // The inner guard checks the kernel again where the rules are applied, in an environment that the policy's `env` filter may
   // have trimmed. So when the developer knowingly accepted a partly enforced kernel, the outer process hands that decision down
   // as one of Vajra's own variables, which `deny` cannot remove, instead of hoping the original variable survives filtering.
+  // The root opt-in travels the same way: the inner guard re-judges the uid it runs as, in that trimmed environment.
   const enforcement = judgeEnforcement(currentCapabilities(process.env), process.env)
-  const vajraOverrides: Record<string, string> = { HOME: home, VAJRA: '1', VAJRA_NOTICE_FILE: `${SHIM_DIR}/notice.md`, PATH: `${SHIM_DIR}:${process.env.PATH ?? ''}`, ...(enforcement.degraded ? { [ALLOW_DEGRADED]: '1' } : {}), ...(linkedWorktree ? { GIT_OPTIONAL_LOCKS: '0' } : {}), ...(process.env.VAJRA_TIMING === '1' ? { VAJRA_TIMING: '1' } : {}) }
+  const vajraOverrides: Record<string, string> = { HOME: home, VAJRA: '1', VAJRA_NOTICE_FILE: `${SHIM_DIR}/notice.md`, PATH: `${SHIM_DIR}:${process.env.PATH ?? ''}`, ...(enforcement.degraded ? { [ALLOW_DEGRADED]: '1' } : {}), ...(process.env[ALLOW_ROOT] === '1' ? { [ALLOW_ROOT]: '1' } : {}), ...(linkedWorktree ? { GIT_OPTIONAL_LOCKS: '0' } : {}), ...(process.env.VAJRA_TIMING === '1' ? { VAJRA_TIMING: '1' } : {}) }
   // Variables an agent profile needs set because of the sandbox (setEnv): only the granted
   // agents' (a shell scoped to Claude sets no other agent's variable). They are Vajra's values,
   // so nothing removes them.

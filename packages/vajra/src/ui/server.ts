@@ -4,7 +4,7 @@ import { closeSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFil
 import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { safe } from '../activity/sanitize.js'
-import { activityRoot } from '../activity/log.js'
+import { activityRoot, assertDirCreatable } from '../activity/log.js'
 import { controlRefusal, isVerifiedVajraPid, processLive, procStartTime, restartSession, stopSession } from '../cli/session-control.js'
 import { request as httpRequest } from 'node:http'
 import { controlSocketPath } from '../session/control.js'
@@ -35,6 +35,8 @@ export interface UiServerOptions {
 
 /** What a running dashboard leaves in `$XDG_STATE_HOME/vajra/ui.json` so the next `vajra ui` (and `vajra status`) can find it. The token lives here, so the file is 0600 in the private state directory. */
 export interface DashboardRecord {
+  /** Format version of `ui.json`; absent in records written before it was carried, read as this version. A different version is not trusted (see docs/support.md, "State files and upgrades"). */
+  version: 1
   pid: number
   port: number
   token: string
@@ -49,6 +51,7 @@ export function dashboardFilePath(env: NodeJS.ProcessEnv = process.env): string 
 function prepareDashboardDir(env: NodeJS.ProcessEnv): string | null {
   const dir = dirname(dashboardFilePath(env))
   try {
+    assertDirCreatable(dir, 'the dashboard state directory', 'make it writable or point XDG_STATE_HOME at a writable directory, then run the command again')
     mkdirSync(dir, { recursive: true, mode: 0o700 })
     const info = lstatSync(dir)
     if (!info.isDirectory() || info.isSymbolicLink()) return null
@@ -77,12 +80,14 @@ function readDashboardRecordFile(path: string): DashboardRecord | null {
     if (typeof process.getuid === 'function' && info.uid !== process.getuid()) return null
     const value: unknown = JSON.parse(readFileSync(path, 'utf-8'))
     if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
-    const { pid, port, token, procStartTime: started } = value as Record<string, unknown>
+    const { version, pid, port, token, procStartTime: started } = value as Record<string, unknown>
+    // A record from a newer format is not guessed at: it is simply not this dashboard's.
+    if (version !== undefined && version !== 1) return null
     if (!Number.isInteger(pid) || (pid as number) <= 0) return null
     if (!Number.isInteger(port) || (port as number) < 1 || (port as number) > 65535) return null
     if (typeof token !== 'string' || !/^[A-Za-z0-9_-]+$/.test(token) || token.length < 16) return null
     if (typeof started !== 'string' || !/^\d+$/.test(started)) return null
-    return { pid: pid as number, port: port as number, token, procStartTime: started }
+    return { version: 1, pid: pid as number, port: port as number, token, procStartTime: started }
   } catch {
     return null
   }
@@ -147,7 +152,7 @@ function writeDashboardRecord(record: DashboardRecord, env: NodeJS.ProcessEnv): 
   let fd: number | null = null
   try {
     fd = openSync(staging, 'wx', 0o600)
-    writeFileSync(fd, `${JSON.stringify(record)}\n`)
+    writeFileSync(fd, `${JSON.stringify({ ...record, version: 1 })}\n`)
     fsyncSync(fd)
     closeSync(fd)
     fd = null
@@ -514,7 +519,7 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
       await new Promise<void>(resolve => server.close(() => resolve()))
       throw new Error('cannot read this process start time from /proc; refusing to record the dashboard without it')
     }
-    record = { pid: process.pid, port, token, procStartTime: started }
+    record = { version: 1, pid: process.pid, port, token, procStartTime: started }
     try {
       writeDashboardRecord(record, process.env)
     } catch (error) {

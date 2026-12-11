@@ -206,7 +206,7 @@ test('--json for a refused host carries the hint and exits 1', t => {
   assert.equal(result.status, 1)
   const host = JSON.parse(result.stdout)
   assert.equal(host.allowed, false)
-  assert.equal(host.hint, 'to add refused.example.com:443: vajra config set <agent> network.allow refused.example.com:443 (adds the host to the restricted default); for this run only: --network open')
+  assert.equal(host.hint, 'to add refused.example.com:443: vajra config set <agent> network.allow refused.example.com:443 (replace <agent> with the agent you use, such as claude; the command adds the host to that agent\'s restricted default); for this run only: --network open')
   // With an agent chosen, the command is ready to paste.
   const named = JSON.parse(fx.why('--json', '--agent', 'claude', 'refused.example.com:443').stdout)
   assert.equal(named.hint, 'to add refused.example.com:443: vajra config set claude network.allow refused.example.com:443 (adds the host to the restricted default); for this run only: --network open')

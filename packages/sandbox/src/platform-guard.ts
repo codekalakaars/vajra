@@ -11,6 +11,9 @@
 // vajra-sandbox, because most of that package is pure policy code that a build
 // script or a test may legitimately want on any platform.
 
-import { assertSupportedPlatform } from './platform.js'
+import { assertSupportedNode, assertSupportedPlatform } from './platform.js'
 
 assertSupportedPlatform()
+// Same reasoning: an old Node should be told to upgrade here, not meet the
+// first API it lacks somewhere inside the command tree.
+assertSupportedNode()

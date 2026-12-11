@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { chmodSync, lstatSync, mkdirSync, realpathSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { allCacheFolders, allCacheVariables } from '../ecosystems/index.js'
+import { assertDirCreatable } from '../activity/log.js'
 
 /**
  * Where the package managers a project uses keep their caches.
@@ -93,7 +94,18 @@ function ensurePrivateDirectory(path: string): void {
   if (existing && !existing.isDirectory()) {
     throw new ProjectCacheError(`the tool cache at ${path} is not a directory; remove it so Vajra can make one`)
   }
-  mkdirSync(path, { recursive: true, mode: 0o700 })
+  const fix = 'make the directory above it writable (Vajra keeps per-project tool caches under HOME/.cache/vajra), or set HOME to a writable directory, then run the command again'
+  try {
+    assertDirCreatable(path, 'the tool cache directory', fix)
+  } catch (error) {
+    // The refusal already names the path, the ancestor and the fix; wrapping it again would repeat all three.
+    throw new ProjectCacheError(error instanceof Error ? error.message : String(error))
+  }
+  try {
+    mkdirSync(path, { recursive: true, mode: 0o700 })
+  } catch (error) {
+    throw new ProjectCacheError(`the tool cache at ${path} cannot be created (${error instanceof Error ? error.message : String(error)}); ${fix}`)
+  }
   const info = lstatSync(path)
   if (!info.isDirectory()) {
     throw new ProjectCacheError(`the tool cache at ${path} is not a directory; remove it so Vajra can make one`)

@@ -12,7 +12,7 @@ import { resolveEffectiveLimits } from '../guard/limits-policy.js'
 import { freeDiskBytes } from '../session/guardrails.js'
 import { formatSize } from '../activity/retention.js'
 import { findExecutable } from '../guard/launch.js'
-import { activityRoot, listSessions } from '../activity/log.js'
+import { activityRoot, listSessions, uncreatableAncestor } from '../activity/log.js'
 import { resolveProject } from './project-root.js'
 import { startNetworkSession, type NetworkSession } from '../network/session.js'
 import { probeCgroup, type CgroupProbe } from '../session/cgroup.js'
@@ -371,6 +371,18 @@ export function checkActivity(options: ActivityCheckOptions = {}): DoctorRow {
     info = null
   }
   if (info === null) {
+    const ancestor = uncreatableAncestor(root)
+    if (ancestor !== null) {
+      return row({
+        id: 'activity',
+        name: 'Activity',
+        status: 'problem',
+        text: `${root}: cannot be created (${ancestor} is not a writable directory)`,
+        detail: 'the first session would fail to create the activity directory here, so sessions would run unrecorded',
+        fix: `point XDG_STATE_HOME at a writable directory (or make ${ancestor} writable), then run \`vajra doctor\` again`,
+        data: { path: root, exists: false, mode: null, symlink: false, sessions: 0, creatable: false, ancestor },
+      })
+    }
     return row({
       id: 'activity',
       name: 'Activity',
@@ -473,6 +485,18 @@ export function checkDashboardDir(options: DashboardDirCheckOptions = {}): Docto
     info = null
   }
   if (info === null) {
+    const ancestor = uncreatableAncestor(dir)
+    if (ancestor !== null) {
+      return row({
+        id: 'dashboard-dir',
+        name: 'Dashboard',
+        status: 'problem',
+        text: `${dir}: cannot be created (${ancestor} is not a writable directory)`,
+        detail: 'a session would fail to create its control socket directory here, so the dashboard could not control sessions',
+        fix: `point XDG_STATE_HOME at a writable directory (or make ${ancestor} writable), then run \`vajra doctor\` again`,
+        data: { ...base, exists: false, mode: null, symlink: false, creatable: false, ancestor },
+      })
+    }
     if (!fits) {
       const tooLongRow = tooLong()
       return { ...tooLongRow, data: { ...tooLongRow.data, exists: false } }
@@ -539,6 +563,42 @@ export function checkDashboardDir(options: DashboardDirCheckOptions = {}): Docto
     status: 'ok',
     text: `${dir} (mode 0700); socket path fits (${socketPathBytes} of about ${SOCKET_PATH_LIMIT} bytes)`,
     data: { ...base, exists: true, mode: modeText, symlink: false },
+  })
+}
+
+// ---------------------------------------------------------------------- user
+
+export interface UserCheckOptions {
+  env?: Readonly<Record<string, string | undefined>>
+  /** The uid to judge; defaults to this process's. Injectable so a test can describe a root machine. */
+  uid?: number | null
+}
+
+/**
+ * The user row, present only when this process runs as root (uid 0): a session
+ * refuses to start as root (see `guard/enforcement.ts` `rootVerdict`), so
+ * doctor says so here, where the one fix is visible before anyone tries. With
+ * `VAJRA_ALLOW_ROOT=1` the row is `info` (the opt-in is named, never silent);
+ * for a normal user there is no row at all.
+ */
+export function checkUser(options: UserCheckOptions = {}): DoctorRow | null {
+  const env = options.env ?? process.env
+  const uid = options.uid !== undefined ? options.uid : (typeof process.getuid === 'function' ? process.getuid() : null)
+  if (uid !== 0) return null
+  if (env.VAJRA_ALLOW_ROOT === '1') {
+    return row({
+      id: 'user', name: 'User', status: 'info',
+      text: 'running as root (uid 0) with VAJRA_ALLOW_ROOT=1; sessions will start as root',
+      fix: 'unset VAJRA_ALLOW_ROOT and run as your normal user to keep Vajra state owned by you',
+      data: { uid, allowRoot: true },
+    })
+  }
+  return row({
+    id: 'user', name: 'User', status: 'problem',
+    text: 'running as root (uid 0); a session will refuse to start',
+    detail: 'Vajra state (activity record, control sockets, caches) created as root would be root-owned, and an escaped agent would start from uid 0',
+    fix: 'run Vajra as your normal user instead; in a disposable container that is root by design, set VAJRA_ALLOW_ROOT=1',
+    data: { uid, allowRoot: false },
   })
 }
 

@@ -390,7 +390,7 @@ export function detectProject(root: string, options: { agentPresets?: readonly s
   // here, exact hosts only. The control page and `vajra config` add more; nothing else gets through.
   const network = defaultNetwork(options.agentPresets ?? installedAgentPresets(), detectedEcosystems.map(ecosystem => ecosystem.preset))
   const hosts = [...new Set(network.presets.flatMap(name => NETWORK_PRESETS[name] ?? []))].sort()
-  risks.push(`The network is restricted (network.mode "restricted"): ${hosts.length > 0 ? `only ${hosts.join(', ')} can be reached` : 'no host can be reached'}. A host the agent needs and is denied is named when it is refused; add it with: ${networkAllowCommand('<agent>', '<host>:443')} (adds the host to the restricted default)`)
+  risks.push(`The network is restricted (network.mode "restricted"): ${hosts.length > 0 ? `only ${hosts.join(', ')} can be reached` : 'no host can be reached'}. A host the agent needs and is denied is named when it is refused; add it with: ${networkAllowCommand('<agent>', '<host>:443')} (replace <agent> with the agent you use, such as claude; the command adds the host to that agent's restricted default)`)
   const add = (path: string, isDir: boolean, why: string) => {
     if (path === '.vajra.json') return
     try {
