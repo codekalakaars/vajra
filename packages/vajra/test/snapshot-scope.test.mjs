@@ -85,7 +85,7 @@ test('a whole-tree walk (no scope) is unchanged: every file is stamped', t => {
   const before = snapshotTree(root)
   assert.equal(before.scope, undefined)
   assert.deepEqual(Object.keys(before.files), ['docs/note.md'])
-  writeFileSync(join(root, 'docs', 'note.md'), 'y\n')
+  writeFileSync(join(root, 'docs', 'note.md'), 'a longer line\n')
   assert.deepEqual(changesBetween(before, snapshotTree(root)), [{ op: 'modified', path: 'docs/note.md' }])
 })
 
