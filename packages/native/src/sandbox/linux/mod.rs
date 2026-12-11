@@ -56,6 +56,15 @@ pub fn scope_bits(abi: i32) -> u64 {
 /// in its own tmp directory each time it starts, and refuses to carry on without
 /// them. It is not a way out: Landlock checks the target of a link when it is opened,
 /// so a link to a path that is not granted is still refused.
+///
+/// REFER is here for the same reason a writable project folder gets it (see
+/// `perms_to_bits`): without it on both the source and destination folders, moving
+/// or hard-linking a file between subfolders fails with EXDEV ("cross-device
+/// link") even inside a folder the shell may write, which is how tools stage
+/// downloads before renaming them into place (cabal in its CABAL_DIR cache, for
+/// one). It grants no reach into a folder without the right: a read-only source
+/// or destination still has no REFER (and no remove/write), so moves in or out
+/// of it stay refused.
 fn rw_bits(supported: u64) -> u64 {
     (acc::READ_FILE
         | acc::WRITE_FILE
@@ -67,6 +76,7 @@ fn rw_bits(supported: u64) -> u64 {
         | acc::MAKE_SOCK
         | acc::MAKE_FIFO
         | acc::MAKE_SYM
+        | acc::REFER
         | acc::TRUNCATE)
         & supported
 }
@@ -243,6 +253,16 @@ mod tests {
         assert_ne!(bits & acc::MAKE_SOCK, 0);
         assert_eq!(bits & acc::MAKE_CHAR, 0);
         assert_eq!(bits & acc::MAKE_BLOCK, 0);
+    }
+
+    #[test]
+    fn read_write_directories_allow_moving_files_between_subfolders() {
+        // Tools stage a download beside its destination and rename it into a
+        // subfolder (cabal in CABAL_DIR does this for package tarballs); without
+        // REFER that rename fails with EXDEV. On an ABI 1 kernel the right
+        // cannot be enforced anywhere, so it is masked out here too.
+        assert_ne!(rw_bits(u64::MAX) & acc::REFER, 0);
+        assert_eq!(rw_bits(supported_bits(1)) & acc::REFER, 0);
     }
 
     #[test]
