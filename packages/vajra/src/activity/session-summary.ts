@@ -1,13 +1,16 @@
 import { displaySafe } from '../cli/display.js'
 import { shortNetworkReason } from '../guard/network-policy.js'
 import type { FinishedActivity } from './session.js'
-import { suggest } from './summary.js'
+import { deniedFileAttempts, suggest } from './summary.js'
 
 /**
  * The short lines printed when a session ends, from what `finishActivity`
- * already computed. At most two lines: one summary line, and — only when a
- * host was refused — one suggestion line. Nothing at all when the session
- * changed nothing and nothing was refused, so a quiet session stays quiet.
+ * already computed. At most two lines: one summary line (files changed,
+ * hosts refused, and file attempts the session's policy evaluation denied,
+ * each part only when it happened), and — only when something was refused
+ * or denied and the run did not succeed — one suggestion line. Nothing at
+ * all when the session changed nothing, nothing was refused and nothing
+ * was denied, so a quiet session stays quiet.
  */
 
 // A name in the summary is evidence, not a full listing: bound each one so a
@@ -33,7 +36,9 @@ export function sessionSummaryLines(finished: FinishedActivity): string[] {
   const { summary } = finished
   const changed = [...summary.changes.created, ...summary.changes.modified, ...summary.changes.deleted]
   const refused = summary.hosts.filter(host => host.denied > 0)
-  if (changed.length === 0 && refused.length === 0) return []
+  const denied = deniedFileAttempts(summary)
+  const deniedTotal = denied.reduce((sum, entry) => sum + entry.count, 0)
+  if (changed.length === 0 && refused.length === 0 && denied.length === 0) return []
 
   const parts: string[] = []
   if (changed.length > 0) {
@@ -46,6 +51,12 @@ export function sessionSummaryLines(finished: FinishedActivity): string[] {
     const reasons = new Set(refused.map(host => host.reason === undefined ? '' : shortNetworkReason(host.reason)))
     const reason = reasons.size === 1 && refused[0]?.reason !== undefined ? ` — ${preview([...reasons][0] ?? '')}` : ''
     parts.push(`${refused.length} host${refused.length === 1 ? '' : 's'} refused (${shown(refused.map(host => `${host.host}:${host.port}`))}${reason})`)
+  }
+  if (denied.length > 0) {
+    // The counts are policy evaluations, named as such: the tracer saw the
+    // attempts, and the session's policy model judged them (see
+    // activity/file-denials.ts). Paths shown get more, in the record.
+    parts.push(`${deniedTotal} denied file attempt${deniedTotal === 1 ? '' : 's'} by policy evaluation (${shown(denied.map(entry => entry.path))})`)
   }
   parts.push('see vajra activity show last')
   // The name is recorded text like the file and host names below: shown
@@ -69,6 +80,11 @@ export function sessionSummaryLines(finished: FinishedActivity): string[] {
       // line only, so a multi-line command can never add lines past the cap.
       lines.push(`vajra: suggestion: ${displaySafe(picked.command.split('\n')[0] ?? '')}`)
     }
+  } else if (denied.length > 0 && finished.exitCode !== 0) {
+    // No refused host took the suggestion line. The first denial's own fix
+    // is the useful one, bounded to one line like the host suggestion.
+    const first = denied[0]!
+    lines.push(`vajra: suggestion: ${displaySafe(first.fix.split('\n')[0] ?? '').slice(0, 240)}`)
   }
   return lines.slice(0, 4)
 }
