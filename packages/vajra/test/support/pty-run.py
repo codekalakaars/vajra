@@ -84,8 +84,34 @@ signal.signal(signal.SIGINT, on_term)
 event(event="ready", pid=child)
 
 stdin_buf = b""
+# Input the terminal has not taken yet. The terminal holds a write when its
+# input buffer is full (a long paste, or a program that reads nothing), and how
+# much it holds differs by kernel: some drop what does not fit, some wait for
+# the program to read. Waiting inside the write would leave this loop reading
+# no output and taking no other command until then, which wedges the test, so
+# input is offered here instead and written as room appears.
+pending = bytearray()
 master_open = True
 exited = False
+
+
+def feed():
+    """Write as much of the pending input as the terminal takes now."""
+    if not master_open:
+        pending.clear()
+        return
+    while pending:
+        view = memoryview(pending)
+        try:
+            n = os.write(master, view)
+        except BlockingIOError:
+            return
+        except OSError:
+            # The terminal is gone: nothing will read the rest.
+            pending.clear()
+            return
+        view.release()
+        del pending[:n]
 
 
 def drain():
@@ -131,16 +157,8 @@ def handle(line):
         if op == "write":
             data = bytes.fromhex(cmd["hex"]) if "hex" in cmd else cmd.get("text", "").encode()
             if master_open:
-                # A write the command is not reading yet buffers in the pty
-                # (a multi-megabyte burst can fill it): wait briefly for room
-                # instead of dropping or raising.
-                view = memoryview(data)
-                while view:
-                    try:
-                        n = os.write(master, view)
-                        view = view[n:]
-                    except BlockingIOError:
-                        select.select([], [master], [], 1.0)
+                pending.extend(data)
+                feed()
         elif op == "resize":
             set_winsize(master, int(cmd["rows"]), int(cmd["cols"]))
         elif op == "signal":
@@ -179,8 +197,9 @@ while True:
     fds = [0] if stdin_open else []
     if master_open and not exited:
         fds.append(master)
+    held = [master] if pending and master_open else []
     try:
-        ready, _, _ = select.select(fds, [], [], 0.1)
+        ready, room, _ = select.select(fds, held, [], 0.1)
     except (OSError, select.error):
         ready = []
     for fd in ready:
@@ -200,6 +219,8 @@ while True:
                     handle(line)
         elif fd == master:
             drain()
+    if room:
+        feed()
     # Poll the child: it is the only reliable exit signal now that the
     # parent holds a slave fd open (no EOF on the master).
     if not exited:

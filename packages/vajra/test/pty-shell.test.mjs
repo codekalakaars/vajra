@@ -429,6 +429,20 @@ test('pty: stdin from a pipe or /dev/null runs the commands then exits; stdout p
   await outer.waitExit(15_000)
 })
 
+test('pty helper: a paste the terminal holds does not stop it reading output or answering the next command', { skip: ptyProblem || false }, async t => {
+  // A program in raw mode that reads nothing makes the terminal take about 4 KiB of input and hold the rest
+  // of the write until something reads it, on every kernel. The helper used to wait inside the write for room,
+  // reading no output and taking no other command until the paste had gone through.
+  const pty = spawnPty({ argv: ['sh', '-c', 'stty raw -echo; sleep 20'], cwd: tmpdir(), env: { PATH: process.env.PATH ?? '/usr/bin:/bin' } })
+  t.after(() => pty.kill())
+  await pty.ready
+  pty.write('x'.repeat(100000))
+  const started = Date.now()
+  const term = await pty.termios()
+  assert.equal(term.closed, undefined, 'the helper answered while the paste was still held')
+  assert.ok(Date.now() - started < 5000, `the answer should come at once, not after the program ended (${Date.now() - started} ms)`)
+})
+
 test('pty: a very long input line and a 1 MB output burst neither hang nor drop', { skip }, async t => {
   const fx = fixture(t)
   const pty = start(t, fx, ['--name', 'ptytest'])
@@ -437,16 +451,17 @@ test('pty: a very long input line and a 1 MB output burst neither hang nor drop'
   pty.write(`python3 -c "import sys; sys.stdout.write('y'*1048576)"; echo BURSTDONE-$?\r`)
   await pty.waitFor(() => pty.output().includes('BURSTDONE-0'), 'the 1 MB burst to finish', 60_000)
   assert.ok(pty.byteLength() - before >= 1048576, `the burst should deliver its bytes (saw ${pty.byteLength() - before})`)
-  // A terminal in canonical mode keeps at most about 4 KiB of one input line and drops the rest, whatever the program
-  // reading it is, and how much it drops differs by kernel. So the long line is held to what any terminal passes whole.
+  // Lines far past a terminal's canonical line buffer (4 KiB): at the prompt the shell's line editor reads
+  // input as it arrives, so these pass whole, with every character echoed back through the terminal helper.
   const mark = pty.mark()
   pty.write(`echo ${'x'.repeat(3000)} | wc -c\r`)
   await pty.waitFor(() => pty.output().slice(mark).includes('3001'), 'a 3000-character line to be counted whole', 30_000)
-  // A far longer line must not hang or break the session, however much of it the terminal keeps: interrupt it, and the
-  // session answers the next command.
+  // A 100000-character line is the same, at a size that fills the terminal's buffers several times over while
+  // its echo is still coming back. (No Ctrl-C here: a key that follows an interrupt within a few milliseconds
+  // is swallowed by the shell's line editor, in a bare bash exactly as here, and nothing types that fast.)
+  const long = pty.mark()
   pty.write(`echo ${'x'.repeat(100000)} | wc -c\r`)
-  await delay(500)
-  pty.write('\x03')
+  await pty.waitFor(() => /[\r\n]100001[\r\n]/.test(pty.output().slice(long)), 'a 100000-character line to arrive whole', 60_000)
   const alive = pty.mark()
   pty.write('echo ALIVE-$((20+22))\r')
   await pty.waitFor(() => pty.output().slice(alive).includes('ALIVE-42'), 'the session to answer after a 100000-character line', 30_000)
