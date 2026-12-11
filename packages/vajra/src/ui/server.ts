@@ -1,7 +1,9 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { safe } from '../activity/sanitize.js'
-import { restartSession, stopSession } from '../cli/session-control.js'
+import { controlRefusal, restartSession, stopSession } from '../cli/session-control.js'
+import { request as httpRequest } from 'node:http'
+import { controlSocketPath } from '../session/control.js'
 import { renderUiPage } from './page.js'
 import { findUiSession, getUiSession, listUiSessions } from './data.js'
 
@@ -81,6 +83,40 @@ function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
   })
 }
 
+/** A session's panel answered on its control socket, or why it did not. Bounded in time and size. */
+const CONTROL_TIMEOUT_MS = 5000
+const CONTROL_MAX_RESPONSE = 64 * 1024
+
+function callControl(pid: number, method: 'GET' | 'POST', path: string, body?: unknown): Promise<{ status: number; body: Record<string, unknown> }> {
+  const socketPath = controlSocketPath(pid)
+  if (socketPath === null) return Promise.reject(new UiError(409, 'this session has no control socket (the state directory path is too long for one)'))
+  return new Promise((resolve, reject) => {
+    const unavailable = (): UiError => new UiError(409, 'this session does not answer on its control socket; it may be headless, or started by an older build')
+    const req = httpRequest({ socketPath, path, method, headers: body === undefined ? {} : { 'Content-Type': 'application/json' }, timeout: CONTROL_TIMEOUT_MS }, res => {
+      let size = 0
+      const chunks: Buffer[] = []
+      res.on('data', (chunk: Buffer) => {
+        size += chunk.length
+        if (size > CONTROL_MAX_RESPONSE) { req.destroy(); reject(new UiError(502, 'the session answered with too much')); return }
+        chunks.push(chunk)
+      })
+      res.on('end', () => {
+        try {
+          const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString('utf-8'))
+          if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new Error('not an object')
+          resolve({ status: res.statusCode ?? 502, body: parsed as Record<string, unknown> })
+        } catch {
+          reject(new UiError(502, 'the session answered with something that is not JSON'))
+        }
+      })
+    })
+    req.on('timeout', () => { req.destroy(); reject(new UiError(504, 'the session did not answer in time')) })
+    req.on('error', () => reject(unavailable()))
+    if (body !== undefined) req.write(JSON.stringify(body))
+    req.end()
+  })
+}
+
 export async function startUiServer(options: UiServerOptions = {}): Promise<UiServer> {
   const token = randomBytes(32).toString('base64url')
   const expected = Buffer.from(`Bearer ${token}`)
@@ -113,6 +149,7 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
     try {
       const stopMatch = /^\/api\/sessions\/([^/]+)\/stop$/.exec(url.pathname)
       const restartMatch = /^\/api\/sessions\/([^/]+)\/restart$/.exec(url.pathname)
+      const controlMatch = /^\/api\/sessions\/([^/]+)\/control(?:\/(allow|apply))?$/.exec(url.pathname)
       const detailMatch = /^\/api\/sessions\/([^/]+)$/.exec(url.pathname)
 
       if (req.method === 'GET' && url.pathname === '/api/sessions') {
@@ -156,6 +193,51 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
         const result = await stopSession(session, force)
         if (!result.ok) return send(res, 409, { error: safe(result.message) })
         return send(res, 200, { ok: true, message: safe(result.message) })
+      }
+      if (controlMatch !== null) {
+        // Act on a running session through its own control socket, after verifying the pid is that session's vajra
+        // process. Only a short list is forwarded, and the panel behind it checks every value again.
+        let id: string
+        try {
+          id = decodeURIComponent(controlMatch[1] as string)
+        } catch {
+          return send(res, 400, { error: 'bad session id' })
+        }
+        let session
+        try {
+          session = findUiSession(id)
+        } catch (error) {
+          if (error instanceof Error && /no session matches|no recorded sessions/.test(error.message)) {
+            return send(res, 404, { error: safe(error.message) })
+          }
+          throw error
+        }
+        const refused = controlRefusal(session)
+        if (refused !== null) return send(res, 409, { error: safe(refused) })
+        const action = controlMatch[2]
+        if (req.method === 'GET' && action === undefined) {
+          const [status, network] = await Promise.all([callControl(session.meta.pid, 'GET', '/api/status'), callControl(session.meta.pid, 'GET', '/api/network')])
+          return send(res, 200, {
+            available: true,
+            change: status.body.change ?? null,
+            preview: status.body.preview ?? null,
+            problem: status.body.problem ?? null,
+            denials: network.body.denials ?? [],
+            applied: network.body.applied ?? null,
+          })
+        }
+        if (req.method === 'POST' && action === 'allow') {
+          const body = await readJson(req)
+          if (typeof body.host !== 'string') throw new UiError(400, '"host" must be a string')
+          const answer = await callControl(session.meta.pid, 'POST', '/api/network/allow-denied', { host: body.host })
+          return send(res, answer.status, typeof answer.body.error === 'string' ? { error: safe(answer.body.error) } : { ok: answer.body.ok === true, live: answer.body.live === true })
+        }
+        if (req.method === 'POST' && action === 'apply') {
+          await readJson(req)
+          const answer = await callControl(session.meta.pid, 'POST', '/api/apply', {})
+          return send(res, answer.status, typeof answer.body.error === 'string' ? { error: safe(answer.body.error) } : { ok: answer.body.ok === true, restarted: answer.body.restarted === true, live: answer.body.live === true })
+        }
+        return send(res, 404, { error: 'not found' })
       }
       if (req.method === 'POST' && restartMatch !== null) {
         // Asks the session to restart, as `vajra restart` does: the same verified signal, and nothing else.

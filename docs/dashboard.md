@@ -1,6 +1,6 @@
 # The dashboard (`vajra ui`)
 
-Each confined session serves its own control page on a random port, so several sessions cannot be watched together. `vajra ui` serves one local page over all of them: every session in the activity record, running first, with what it did so far. It does not change rules (that stays on each session's own control page); it can stop a session and ask one to restart.
+Each confined session serves its own control page on a random port, so several sessions cannot be watched together. `vajra ui` serves one local page over all of them: every session in the activity record, running first, with what it did so far. It does not edit rights, git access or the environment (that stays on each session's own control page); it can stop a session, ask one to restart, allow a host it was refused, and apply a pending change.
 
 ```bash
 vajra ui                  # a free loopback port
@@ -22,7 +22,7 @@ The page has a session list on the left (running and stale sessions first, then 
 
 Everything is bounded as the control page bounds one session: at most 100 sessions and 100 hosts, 100 files per change kind, 100 command lines, 50 notes, and any one name or line cut at 1024 characters; the detail response says when something was not shown. An untraced session reports its commands and file operations as not looked, not as empty.
 
-A refused host shows a copyable `vajra config set <agent> network.allow <host>:443` line with a Copy button. Copying is all the dashboard does with it: it never edits a policy, and it never changes a session's rules. Remember that one `network.allow` replaces the agent's whole list, so name its preset too (see [README](../README.md#allow-one-more-host)); `vajra why <host>:443` checks the result.
+A refused host shows a copyable `vajra config set <agent> network.allow <host>:443` line with a Copy button (that command adds the host to the agent's default list in every project), and, for a session the dashboard can control (below), an **Allow now** button that adds it to this project's `.vajra.json` and takes effect at once.
 
 ## Stopping a session
 
@@ -40,6 +40,18 @@ The dashboard copies the control page's ([control-page.md](control-page.md)):
 - The page's Content Security Policy allows only its own script by nonce and requests back to the same server. Responses are `no-store`, `nosniff` and `X-Frame-Options: DENY`.
 - Request bodies must be JSON and are limited to 8 KiB.
 - Everything recorded is untrusted — it comes from inside the confined shell — so names, hosts and command lines travel only as JSON strings, are bounded and made terminal-safe (with secret-looking values redacted) before they leave, and are written on the page with `textContent`, never as HTML.
+
+### Acting on a session
+
+An interactive session also listens on a private Unix socket, `$XDG_STATE_HOME/vajra/control/<pid>.sock` (else under `~/.local/state`), in a directory made 0700 and owned by you, beside the activity record the shell cannot see. It answers the same API as the session's own control page, with no token, because the file's permissions are the authority: nothing the shell runs can reach that directory. The dashboard talks to it only after verifying the session (it is running, the recorded pid is still that session's own `vajra` process, same owner, same start time), so a socket left by a dead process or a reused pid is never contacted. A headless session has no page and no socket, and a state directory path too long for a Unix socket (about 100 bytes) gives none either; those sessions show as read-only here.
+
+Through it the dashboard forwards three things, and nothing else, each checked again by the session's own page:
+
+- `GET /api/sessions/<id>/control`: what the session says a pending change needs (nothing, a live network addition, or a restart, with the reasons and a preview of what a restart ends) and the hosts it was refused;
+- `POST /api/sessions/<id>/control/allow` with `{"host": "<host>:443"}`: the **Allow now** button. The host must be one the session was actually refused and a valid host name on port 443; it is written to the project's `.vajra.json` and given to the running proxy, so the agent's next attempt works with no restart;
+- `POST /api/sessions/<id>/control/apply`: the same as **Apply** on the session's page: a live network change is applied, anything else restarts the session, and nothing pending does nothing.
+
+Rights, git access and environment edits are not forwarded; they need the session's own page.
 
 The API is `GET /api/sessions`, `GET /api/sessions/<id>`, `POST /api/sessions/<id>/restart` (the verified restart signal; 409 when refused, stale, ended or headless) and `POST /api/sessions/<id>/stop` (an optional `{"force": true}` body asks for SIGKILL after the SIGTERM wait, as `vajra stop --force` does; the page's button does not use it). An unknown session is 404; a stop that is refused, stale, already ended, or still running after the wait is 409 with the reason.
 

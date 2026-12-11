@@ -29,6 +29,7 @@ import { beginNoPolicySession, enclosingPolicyWarnings, rejectPlantedPolicy, typ
 import { loadLaunchPolicy, prepareLaunch, type LaunchPolicyResolution } from './session-launch.js'
 import { timingMark, timingMeasure, timingMeasureAsync } from '../timing.js'
 import { classifyChange, type ChangeReport } from '../session/change.js'
+import { controlSocketPath, prepareControlDir } from '../session/control.js'
 import { restartPreview } from '../session/preview.js'
 import { closeFd } from '@codekalakaars/vajra-sandbox'
 import { startTracing } from '../activity/trace.js'
@@ -419,6 +420,9 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
     }
   }
 
+  // Where the dashboard reaches this session; null when there is no private directory or the path is too long.
+  const controlSocket = headless || prepareControlDir() === null ? null : controlSocketPath(process.pid)
+
   // Headless starts no control page at all: no listener, no browser attempt,
   // no token URL, and no restart loop below. The caller owns the lifecycle.
   // The server module is loaded only here, when a page will actually run.
@@ -445,6 +449,8 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
       return true
     },
     ready: () => current !== undefined,
+    // The dashboard acts on this session through a private socket in the state directory (see session/control.ts).
+    ...(controlSocket !== null ? { controlSocket } : {}),
     preview: () => (current ? restartPreview(current.pid, current.request.kind === 'shell' ? { kind: 'shell' } : { kind: 'command', command: current.request.command }) : null),
     // A snapshot: the page gets the running session's policy and denial log, never the
     // proxy or the session, so it has no way to control the socket or the allowlist.

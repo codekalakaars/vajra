@@ -82,6 +82,8 @@ export function renderUiPage(nonce: string): string {
   history.replaceState(null, '', location.pathname);
   var listEl = document.getElementById('session-list');
   var detailEl = document.getElementById('detail');
+  // What the selected session's own control socket says (its pending change, what it was refused), or null when it has none.
+  var control = null;
   var searchEl = document.getElementById('search');
   var statusEl = document.getElementById('status');
   var banner = document.getElementById('banner');
@@ -179,6 +181,24 @@ export function renderUiPage(nonce: string): string {
     wrap.appendChild(button);
     wrap.appendChild(el('span', 'muted', session.rulesChanged ? 'The rules on disk differ from the ones this session started with. The agent is resumed.' : 'Reads the rules on disk again and resumes the agent.'));
     into.appendChild(wrap);
+    // What the session itself says the change needs, and what the restart would end (text only: process names come from the shell).
+    if (control && control.change && control.change.kind === 'restart') {
+      var parts = [];
+      if (control.change.reasons && control.change.reasons.length) parts.push('Why a restart: ' + control.change.reasons.join('; ') + '.');
+      var preview = control.preview;
+      if (preview && preview.agent) parts.push('Restart resumes ' + preview.agent + (preview.resume ? ' with: ' + preview.resume : '') + '.');
+      if (preview && preview.others && preview.others.length) parts.push('These will end and are not resumed: ' + preview.others.join(', ') + '.');
+      line(into, parts.join(' '), 'muted');
+    }
+    if (control && control.change && control.change.kind === 'live') {
+      var applyNow = el('button', '', 'Apply the network change now');
+      applyNow.type = 'button';
+      applyNow.onclick = function () {
+        applyNow.disabled = true;
+        api('/api/sessions/' + encodeURIComponent(session.id) + '/control/apply', {}).then(function () { show('Applied now, with no restart.', false); pollDetail(); }, function (error) { show(error.message, true); pollDetail(); });
+      };
+      into.appendChild(applyNow);
+    }
   }
 
   function renderStopBox(into, session) {
@@ -275,9 +295,22 @@ export function renderUiPage(nonce: string): string {
           } else { copy.textContent = 'Selected'; }
         };
         allowRow.appendChild(input); allowRow.appendChild(copy);
+        // The session's own control socket can allow it for this project at once, with no restart.
+        if (host.offerable && control && control.available && detail.session.state === 'running') {
+          var now = el('button', '', 'Allow now');
+          now.type = 'button';
+          now.onclick = function () {
+            now.disabled = true;
+            api('/api/sessions/' + encodeURIComponent(detail.session.id) + '/control/allow', { host: host.target }).then(function (data) {
+              show(data.live ? 'Allowed ' + host.target + ' now, with no restart. Ask the agent to try again.' : 'Saved ' + host.target + '; it waits for the restart the session already needs.', false);
+              pollDetail();
+            }, function (error) { show(error.message, true); pollDetail(); });
+          };
+          allowRow.appendChild(now);
+        }
         into.appendChild(allowRow);
         var noteText = host.offerable
-          ? 'Refused host: allowing it replaces the agent\\u2019s network list unless its preset is also named; check with vajra why first (see docs/dashboard.md).'
+          ? 'Refused host. Allow now adds it to this project\\u2019s .vajra.json and takes effect at once; the command adds it to this agent\\u2019s default list in every project. Check with vajra why first.'
           : 'Refused, but not a valid host:443 name, so vajra config set would refuse it; check with vajra why first.';
         line(into, noteText, 'muted');
       }
@@ -355,7 +388,14 @@ export function renderUiPage(nonce: string): string {
 
   function pollDetail() {
     if (!selectedId) { renderDetail(null); return; }
-    return api('/api/sessions/' + encodeURIComponent(selectedId)).then(renderDetail, function (error) {
+    var id = selectedId;
+    var running = sessions.some(function (session) { return session.id === id && session.state === 'running' && !session.headless; });
+    // A session with no control socket (headless, an older build) is simply not controllable: not an error.
+    var controlView = running ? api('/api/sessions/' + encodeURIComponent(id) + '/control').then(function (data) { return data; }, function () { return null; }) : Promise.resolve(null);
+    return Promise.all([api('/api/sessions/' + encodeURIComponent(id)), controlView]).then(function (both) {
+      control = both[1];
+      renderDetail(both[0]);
+    }, function (error) {
       show(error.message, true);
     });
   }

@@ -178,3 +178,15 @@ export function restartSession(session: StoredSession): StopResult {
   }
   return { ok: true, message: `Restart requested for session ${meta.id} (process ${meta.pid}).` }
 }
+
+/**
+ * Why a recorded session may not be talked to, or null when it is a live session whose pid is still its own vajra
+ * process (owner, command line and start time all match). The dashboard calls this before it opens a session's control
+ * socket, so a socket left by a dead process, or a reused pid, is never trusted.
+ */
+export function controlRefusal(session: StoredSession): string | null {
+  const meta = session.meta
+  if (meta.endedAt !== undefined) return `session ${meta.id} has already ended`
+  if (!processLive(meta.pid)) return `session ${meta.id} is stale: process ${meta.pid} is already gone`
+  return refusal(session)
+}
