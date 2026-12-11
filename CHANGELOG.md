@@ -50,6 +50,19 @@ are built and verified (see [docs/releasing.md](docs/releasing.md)) but no
   the dashboard's control directory, the overload guard and cgroup
   availability, the T3 wrappers and the activity record, with `--json`
   for scripts.
+- **A support bundle (`vajra bugreport`)**: writes one Markdown file to
+  read, trim and attach to a GitHub issue — versions, kernel, distro,
+  Landlock ABI, bubblewrap version and cgroup delegation, the
+  `vajra doctor` rows from the same collector (the probes that would
+  start a session are marked skipped), the effective policy source and
+  session limits with their sources, and one sanitised session summary
+  (`--session <id|name|last>`, or the last session when one exists) with
+  hard size caps that say so in the file when they cut. The whole text is
+  privacy-scrubbed before writing (home as `~`, the project as
+  `<project>`, user and host names and private-looking values replaced),
+  the file is mode `0600` and refuses to overwrite or follow a link, and
+  a part that cannot be gathered is a note in the file rather than a
+  failure. See [docs/cli.md](docs/cli.md#vajra-bugreport).
 - **A dashboard for many sessions**: `vajra ui` serves one local page over
   every recorded session: what each did (commands, hosts reached and
   refused, files changed), a **rules changed** badge, and buttons to stop a

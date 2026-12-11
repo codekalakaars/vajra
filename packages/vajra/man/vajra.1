@@ -15,7 +15,7 @@ Inside the project, rights come only from .vajra.json; with no policy file a bui
 .TP
 .B vajra [options]
 Confine a shell so an AI coding agent running inside it cannot go haywire
-Subcommands: doctor, why, config, init, wrappers, activity, status, stop, restart, undo, ui, opencode\-broker, completion, manpage, run, claude, opencode, codex.
+Subcommands: doctor, why, config, init, wrappers, activity, bugreport, status, stop, restart, undo, ui, opencode\-broker, completion, manpage, run, claude, opencode, codex.
 .PP
 Options:
 .TP
@@ -436,6 +436,24 @@ Keep the total size of all sessions under this size (for example 500M; default: 
 .TP
 .B \-\-dry\-run
 Print what would be removed and remove nothing
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra bugreport
+.TP
+.B vajra bugreport [options]
+Write a privacy\-scrubbed Markdown bug report (versions, doctor rows, effective policy and limits, and one sanitised session summary) to a private file to attach to a GitHub issue
+.PP
+Options:
+.TP
+.B \-\-session <session>
+Include this session (a session id, a session name, a unique prefix of either, or "last") instead of the last recorded session when one exists
+.TP
+.B \-\-output <file>
+Write the report to this file (mode 0600; refuses to overwrite an existing file or follow a link) instead of a vajra\-bugreport\-<timestamp>.md file in the current directory
+.TP
+.B \-\-json
+Print the output path as JSON ({path, sessionIncluded, truncated}) instead of the reminder lines; the file is still Markdown
 .TP
 .B \-h, \-\-help
 Print help for this command and exit.

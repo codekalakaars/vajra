@@ -3,7 +3,7 @@
 | Document | What it is |
 |----------|------------|
 | [README.md](README.md) | This index: what each document covers |
-| [cli.md](cli.md) | The `vajra` command reference: every command (`run`, the direct agent commands, `init`, `doctor`, `why`, `config`, `activity`, `status`, `stop`, `restart`, `undo`, `ui`, `wrappers`, `opencode-broker`, `completion`), options, exit codes and restart behaviour |
+| [cli.md](cli.md) | The `vajra` command reference: every command (`run`, the direct agent commands, `init`, `doctor`, `bugreport`, `why`, `config`, `activity`, `status`, `stop`, `restart`, `undo`, `ui`, `wrappers`, `opencode-broker`, `completion`), options, exit codes and restart behaviour |
 | [quickstart.md](quickstart.md) | One-page quick start: install from a checkout, `vajra doctor`, a first confined run and its status line, the restricted-by-default network, saving the policy with `vajra init`, and `vajra activity` |
 | [support.md](support.md) | Supported systems: the kernel floor (Landlock ABI 3, Linux 6.2), what Vajra does below it, the `VAJRA_ALLOW_DEGRADED` opt-in, and which environments have actually been tested |
 | [releasing.md](releasing.md) | How the npm packages are built and verified (`scripts/package.sh`, `scripts/verify-install.sh`, the packaging workflow) and the manual steps for cutting a release; nothing publishes automatically |
