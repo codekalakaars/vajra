@@ -105,8 +105,14 @@ test('a disk scan that cannot run or cannot finish measures null, never a guesse
   t.after(() => { process.env.PATH = savedPath })
   assert.equal(await diskUsage([dir]), null, 'an unspawnable du measures nothing')
   process.env.PATH = savedPath
-  // A scan allowed no time at all cannot finish: also null, not the partial sum of a killed walk.
-  assert.equal(await diskUsage([dir], 1), null, 'a timed-out scan measures nothing')
+  // A scan that does not finish in time is also null, not the partial sum of a killed walk. A `du`
+  // that sleeps makes that deterministic: a real one can finish inside any fixed millisecond.
+  const slowBin = join(dir, 'slow-bin')
+  mkdirSync(slowBin)
+  writeFileSync(join(slowBin, 'du'), '#!/bin/sh\nsleep 5\n', { mode: 0o755 })
+  process.env.PATH = `${slowBin}:${savedPath}`
+  assert.equal(await diskUsage([dir], 200), null, 'a timed-out scan measures nothing')
+  process.env.PATH = savedPath
   const used = await diskUsage([dir])
   assert.ok(used >= 1024 * 1024, `a completed scan still measures: ${used}`)
 })
@@ -152,7 +158,9 @@ test('the free-space tripwire runs a disk scan long before the next scheduled po
   // the tripwire's scan in seconds, or this test times out waiting for a breach that never comes.
   const stop = startGuardrails({ rootPid: process.pid, limits: { maxDiskBytes: 16 * 1024 * 1024 }, writableRoots: [dir], diskIntervalMs: 60_000, diskBaselineBytes: baseline, onBreach: breach => breaches.push(breach) })
   t.after(stop)
-  writeFileSync(join(dir, 'flood'), Buffer.alloc(40 * 1024 * 1024, 3))
+  // Well past the 32 MiB tripwire floor: other tests on a shared runner free space at the same time,
+  // and a margin of a few MiB over the floor let their cleanup hide the fall.
+  writeFileSync(join(dir, 'flood'), Buffer.alloc(160 * 1024 * 1024, 3))
   const deadline = Date.now() + 15_000
   while (breaches.length === 0 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 100))
   assert.equal(breaches.length, 1, 'the tripwire scan found the growth without waiting for the scheduled poll')
