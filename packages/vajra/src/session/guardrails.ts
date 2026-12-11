@@ -1,6 +1,8 @@
 import { spawn } from 'node:child_process'
 import { statfsSync } from 'node:fs'
 import { resolveProcessLister, type ProcessListSource } from '../platform/processes.js'
+import type { AggregateDiskAssessment } from './disk-aggregate.js'
+import type { DiskGrowthPublisher } from './disk-registry.js'
 
 /**
  * Limits on a runaway session. Vajra decides what an agent may touch, not how much it may use; an
@@ -18,8 +20,17 @@ import { resolveProcessLister, type ProcessListSource } from '../platform/proces
  * can be turned off explicitly by setting the disk cap to 0 (see `guard/limits-policy.ts`). They
  * stop the session; they do not pretend to be a kernel limit. A process that forks faster than the
  * poll interval can overshoot before it is stopped, and a file written and deleted between polls is
- * not counted. There is no total across sessions and no cgroup limit: this is still a per-session
- * polling check, so several sessions can each grow by their own cap.
+ * not counted.
+ *
+ * Across sessions, capped sessions also publish their growth to a small registry in the state
+ * directory (`disk-registry.ts`) and apply the aggregate rule in `disk-aggregate.ts`: when the
+ * live sessions together pass the aggregate cap, the session with the largest growth is stopped
+ * as a disk breach and every other live session is warned (recorded and shown by `vajra status`,
+ * never printed over an agent's screen) but left running. A session with the cap off publishes
+ * nothing and counts for nobody. This is still polling, now across sessions: one session's
+ * growth is known to the others only at its last disk poll, and the actor acts at its own next
+ * poll, so in the worst tick alignment the aggregate can overshoot its cap by what all live
+ * sessions write within about two poll intervals. There is still no cgroup limit.
  */
 
 /** The least headroom the built-in disk cap ever allows, so a session on a nearly full disk can still do small work. */
@@ -60,8 +71,26 @@ export interface Limits {
 }
 
 export interface Breach {
-  kind: 'processes' | 'disk'
+  kind: 'processes' | 'disk' | 'disk-aggregate'
   message: string
+}
+
+function mib(bytes: number): number {
+  return Math.round(bytes / 1024 ** 2)
+}
+
+function sessionCount(count: number): string {
+  return `${count} session${count === 1 ? '' : 's'}`
+}
+
+/** The stopped session's record line: it names the total, the aggregate cap and how many live sessions contributed to it. */
+function aggregateBreachMessage(assessment: AggregateDiskAssessment): string {
+  return `the sessions together have written ${mib(assessment.totalGrowthBytes)} MiB, over the aggregate disk-growth limit of ${mib(assessment.capBytes ?? 0)} MiB across ${sessionCount(assessment.count)}; this session is the largest grower and is stopped`
+}
+
+/** The line a session that is not the actor records: the aggregate is over, another session is being stopped for it, and this one is left alone. */
+function aggregateWarningMessage(assessment: AggregateDiskAssessment): string {
+  return `disk growth across ${sessionCount(assessment.count)} is ${mib(assessment.totalGrowthBytes)} MiB, over the aggregate disk-growth limit of ${mib(assessment.capBytes ?? 0)} MiB; the largest-growing session is being stopped, and this session is left alone`
 }
 
 const UNITS: Record<string, number> = { b: 1, k: 1024, kb: 1024, m: 1024 ** 2, mb: 1024 ** 2, g: 1024 ** 3, gb: 1024 ** 3, t: 1024 ** 4, tb: 1024 ** 4 }
@@ -146,6 +175,20 @@ export interface GuardrailOptions {
    * spawning). When omitted, the first disk poll is the baseline, as before.
    */
   diskBaselineBytes?: number
+  /**
+   * The disk-growth registry publisher for this session (see `disk-registry.ts`), supplied only
+   * when the disk cap is active: a session with the cap off neither publishes nor counts. The
+   * watch publishes this session's growth on each disk tick, assesses the live records under
+   * the aggregate rule, and removes the record when the watch stops (the session ended).
+   */
+  diskGrowth?: DiskGrowthPublisher
+  /**
+   * The aggregate cap is over but another session is the one being stopped: called once per
+   * episode with the warning to record, and with null when the aggregate is back under its cap.
+   * The caller records it and shows it by `vajra status`; it is never a breach and never stops
+   * this session.
+   */
+  onAggregateWarning?: (warning: string | null) => void
 }
 
 /** How often the process tree is counted when no interval is asked for. */
@@ -156,7 +199,7 @@ export const DISK_POLL_MS = 10000
 /** Start watching. Returns a function that stops the watch; the first breach stops it too. */
 export function startGuardrails(options: GuardrailOptions): () => void {
   const { limits } = options
-  if (limits.maxProcesses === undefined && limits.maxDiskBytes === undefined) return () => {}
+  if (limits.maxProcesses === undefined && limits.maxDiskBytes === undefined) return () => { options.diskGrowth?.remove() }
   const processInterval = options.intervalMs ?? PROCESS_POLL_MS
   const diskInterval = options.diskIntervalMs ?? options.intervalMs ?? DISK_POLL_MS
   let stopped = false
@@ -178,14 +221,49 @@ export function startGuardrails(options: GuardrailOptions): () => void {
       busyProcesses = false
     }
   }
+  // The actor this session has already been warned about: one warning per episode, and a new
+  // warning only when the actor changes (the previous actor was stopped and removed, and
+  // another session is now the largest grower over the cap).
+  let aggregateWarnedFor: number | null = null
   const tickDisk = async (): Promise<void> => {
     if (stopped || busyDisk || limits.maxDiskBytes === undefined) return
     busyDisk = true
     try {
       const used = await diskUsage(options.writableRoots)
       if (stopped) return
-      if (baseline === null) baseline = used
-      else if (used - baseline > limits.maxDiskBytes) breach({ kind: 'disk', message: `the session has written ${Math.round((used - baseline) / 1024 ** 2)} MiB, over the limit of ${Math.round(limits.maxDiskBytes / 1024 ** 2)} MiB` })
+      if (baseline === null) {
+        baseline = used
+        // Growth is zero by construction, and publishing it now puts this session where the
+        // other sessions can count it even before its first measured tick.
+        options.diskGrowth?.publish(0)
+        return
+      }
+      const growth = used - baseline
+      // This session's own cap first, exactly as before: a session past its own limit is
+      // stopped for that, and the aggregate only decides between sessions still under theirs.
+      if (growth > limits.maxDiskBytes) {
+        breach({ kind: 'disk', message: `the session has written ${Math.round(growth / 1024 ** 2)} MiB, over the limit of ${Math.round(limits.maxDiskBytes / 1024 ** 2)} MiB` })
+        return
+      }
+      if (options.diskGrowth === undefined) return
+      // Publish before assessing, so this tick's own growth is the freshest value in the
+      // registry every other monitor reads; a monitor that assessed its stale record could
+      // pick a different actor than the one this snapshot picks.
+      options.diskGrowth.publish(Math.max(0, growth))
+      const assessment = options.diskGrowth.assess()
+      if (assessment.breached && assessment.actorPid === options.diskGrowth.pid) {
+        breach({ kind: 'disk-aggregate', message: aggregateBreachMessage(assessment) })
+        return
+      }
+      if (assessment.breached) {
+        if (aggregateWarnedFor !== assessment.actorPid) {
+          aggregateWarnedFor = assessment.actorPid
+          options.onAggregateWarning?.(aggregateWarningMessage(assessment))
+        }
+      } else if (aggregateWarnedFor !== null) {
+        aggregateWarnedFor = null
+        options.onAggregateWarning?.(null)
+      }
     } finally {
       busyDisk = false
     }
@@ -198,6 +276,10 @@ export function startGuardrails(options: GuardrailOptions): () => void {
     tickProcesses()
   }
   if (limits.maxDiskBytes !== undefined) {
+    // Publish the zero-growth record at once when the baseline was measured before the command
+    // started: the other sessions' aggregate bound includes this session's free space and cap
+    // from its first moment, not only from its first disk tick a full interval later.
+    if (baseline !== null) options.diskGrowth?.publish(0)
     const timer = setInterval(() => { void tickDisk() }, diskInterval)
     timer.unref()
     timers.push(timer)
@@ -206,5 +288,9 @@ export function startGuardrails(options: GuardrailOptions): () => void {
     // first poll is the baseline, exactly as before.
     if (baseline === null) void tickDisk()
   }
-  return () => { stopped = true; for (const timer of timers) clearInterval(timer) }
+  // Removing the record here is the clean-end removal: the session has ended (or this watch
+  // was never started), so its growth no longer counts against the aggregate. A breach does
+  // not remove it early, because the other sessions still need to see, while this session is
+  // being stopped, that it was the actor they were warned about.
+  return () => { stopped = true; for (const timer of timers) clearInterval(timer); options.diskGrowth?.remove() }
 }
