@@ -1,11 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
+import { removeTree } from './support/remove-tree.mjs'
 
 /**
  * Overload protection in a real confined session. A real memory hog is started under a small limit with a short grace:
@@ -37,7 +38,15 @@ function fixture(t) {
   const env = { ...process.env, HOME: home, XDG_STATE_HOME: state, XDG_CONFIG_HOME: '', XDG_CACHE_HOME: '', XDG_DATA_HOME: '', XDG_RUNTIME_DIR: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', DISPLAY: '', WAYLAND_DISPLAY: '', XAUTHORITY: '' }
   delete env.VAJRA_HEADLESS
   const children = []
-  t.after(async () => { for (const child of children) child.kill('SIGKILL'); await delay(200); rmSync(root, { recursive: true, force: true }) })
+  // Kill, then wait for the exits themselves (bounded poll), not a fixed
+  // 200 ms: on a loaded machine the processes may need longer to die, and
+  // removing the tree under them is the ENOTEMPTY race removeTree retries.
+  t.after(async () => {
+    for (const child of children) { try { child.kill('SIGKILL') } catch { /* gone */ } }
+    const deadline = Date.now() + 10_000
+    while (Date.now() < deadline && children.some(c => c.exitCode === null && c.signalCode === null)) await delay(25)
+    await removeTree(root)
+  })
   const run = (args, timeout = 90_000) => spawnSync(process.execPath, [cli, ...args], { cwd: project, env, encoding: 'utf-8', timeout })
   const start = args => {
     const child = spawn(process.execPath, [cli, ...args], { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] })

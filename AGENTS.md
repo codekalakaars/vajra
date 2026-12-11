@@ -30,7 +30,7 @@ pnpm build:all     # builds everything, including the Rust addon (needs a Rust t
 pnpm test:all      # every package's tests
 ```
 
-Tests import from `dist/`, so **build before testing**. Run the whole suite with `packages/vajra/scripts/run-suite.sh`, never with a bare `node --test`: several worktrees can be working at once, and the script takes a machine-wide lock so full runs queue instead of piling up (five at once took a 12-core machine to a load of 52 and made timing tests fail for no reason). Never rebuild while a suite runs. To run one package: `pnpm --filter @codekalakaars/vajra-sandbox test`. To run one file: `node --test packages/sandbox/test/<name>.test.mjs`.
+Tests import from `dist/`, so **build before testing**. Run the whole suite with `packages/vajra/scripts/run-suite.sh`, never with a bare `node --test`: several worktrees can be working at once, and the script takes a machine-wide lock so full runs queue instead of piling up (five at once took a 12-core machine to a load of 52 and made timing tests fail for no reason). The script's idle watchdog (no output for `VAJRA_SUITE_IDLE_TIMEOUT` seconds, default 600) names the hung test file, dumps its process tree, terminates only that run's process group and exits 124; see `docs/testing.md`. Never rebuild while a suite runs. To run one package: `pnpm --filter @codekalakaars/vajra-sandbox test`. To run one file: `node --test packages/sandbox/test/<name>.test.mjs`.
 
 ## Rules
 

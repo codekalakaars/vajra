@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
+import { removeTree } from './support/remove-tree.mjs'
 
 /**
  * The aggregate disk-growth cap across concurrent sessions (Phase 2): capped sessions publish
@@ -306,9 +307,13 @@ function fixture(t) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-agg-e2e-')))
   const spawned = []
   t.after(async () => {
-    for (const child of spawned) { try { if (child.exitCode === null) child.kill('SIGKILL') } catch { /* gone */ } }
-    await delay(300)
-    rmSync(root, { recursive: true, force: true })
+    for (const entry of spawned) { try { if (entry.child.exitCode === null) entry.child.kill('SIGKILL') } catch { /* gone */ } }
+    // Wait for the close events themselves, bounded, not a fixed 300 ms.
+    await Promise.race([
+      Promise.allSettled(spawned.map(entry => entry.done)),
+      delay(5000),
+    ])
+    await removeTree(root)
   })
   const home = join(root, 'home')
   const xdg = join(root, 'xdg')
@@ -331,13 +336,14 @@ function fixture(t) {
 
   function spawnRun(projectDir, args) {
     const child = spawn(process.execPath, [cli, 'run', '--no-browser', '--headless', ...args], { cwd: projectDir, env })
-    spawned.push(child)
     let stdout = ''
     let stderr = ''
     child.stdout.on('data', chunk => { stdout += String(chunk) })
     child.stderr.on('data', chunk => { stderr += String(chunk) })
     const done = new Promise(resolve => child.on('close', (code, signal) => resolve({ code, signal, get stdout() { return stdout }, get stderr() { return stderr } })))
-    return { child, pid: child.pid, done }
+    const run = { child, pid: child.pid, done }
+    spawned.push(run)
+    return run
   }
 
   /** The record text (meta plus events) of the session that ran in `projectDir`, now ended. */

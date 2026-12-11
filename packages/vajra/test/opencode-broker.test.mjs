@@ -1,13 +1,14 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { connect as netConnect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
+import { removeTree } from './support/remove-tree.mjs'
 
 /**
  * `vajra opencode-broker`: routing by directory to confined per-directory
@@ -212,7 +213,47 @@ server.listen(port, '127.0.0.1')
 
 function fixture(t) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-opencode-broker-')))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
+  // One cleanup hook for the whole fixture, registered once, here. Hooks run
+  // in registration order and a hook that throws skips every later hook, so
+  // the old shape (an rmSync hook registered first, broker stops registered
+  // as each broker started) removed the tree while the broker tree was still
+  // alive writing into it: rmSync threw ENOTEMPTY, the stop hooks never ran,
+  // and the leaked broker kept this file's process alive at 0% CPU forever
+  // (the per-test timeout cannot cover a file whose tests are done but whose
+  // leaked handles keep the event loop open; the runner then waits on the
+  // file process with no deadline). This hook instead destroys tracked
+  // sockets, stops every broker this fixture started, closes tracked
+  // servers, and only then removes the tree with retries — and it attempts
+  // every step even when an earlier one failed, reporting them together.
+  const liveHandles = new Set()
+  const disposables = []
+  const brokers = new Set()
+  const trackSocket = handle => {
+    liveHandles.add(handle)
+    handle.once?.('close', () => liveHandles.delete(handle))
+    return handle
+  }
+  const trackDisposable = fn => { disposables.push(fn) }
+  let cleanupPromise = null
+  const cleanup = () => cleanupPromise ??= (async () => {
+    const errors = []
+    const step = async (name, fn) => {
+      try { await fn() } catch (e) { errors.push(`${name}: ${e instanceof Error ? e.message : String(e)}`) }
+    }
+    await step('closing client sockets', async () => {
+      for (const handle of liveHandles) { try { handle.destroy() } catch { /* already gone */ } }
+      liveHandles.clear()
+    })
+    await step('stopping brokers', async () => {
+      const results = await Promise.allSettled([...brokers].map(broker => broker.stop()))
+      const failed = results.filter(r => r.status === 'rejected')
+      if (failed.length > 0) throw new Error(failed.map(r => r.reason.message).join('; '))
+    })
+    for (const fn of disposables.splice(0)) await step('closing a fixture server', fn)
+    await step('removing the fixture tree', () => removeTree(root))
+    if (errors.length > 0) throw new Error(`fixture cleanup failed: ${errors.join('; ')}`)
+  })()
+  t.after(cleanup)
   const home = join(root, 'home')
   const bin = join(root, 'bin')
   const temp = join(root, 'tmp')
@@ -275,6 +316,9 @@ function fixture(t) {
       const chunks = []
       res.on('data', c => chunks.push(c))
       res.on('end', () => resolveCall({ status: res.statusCode, headers: res.headers, text: Buffer.concat(chunks).toString('utf-8') }))
+      // Without this a response stream that errors mid-body leaves the
+      // promise unsettled until the socket timeout happens to fire.
+      res.on('error', rejectCall)
     })
     req.on('error', rejectCall)
     req.on('timeout', () => req.destroy(new Error(`broker request timed out after 15s: ${method} ${path} (port ${port})`)))
@@ -282,76 +326,147 @@ function fixture(t) {
     req.end()
   })
 
-  // Every pid under `rootPid`, deepest first, read from /proc. Used only
-  // for teardown: the broker's children are `vajra run` processes whose own
-  // children (inner guard, bubblewrap, the fake) must all be gone before the
-  // fixture directory is removed, or they outlive the test holding ports.
-  function descendantPids(rootPid) {
-    const parentOf = new Map()
-    for (const entry of readdirSync('/proc')) {
-      if (!/^\d+$/.test(entry)) continue
-      try {
-        const stat = readFileSync(`/proc/${entry}/stat`, 'utf-8')
-        const ppid = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1])
-        if (Number.isInteger(ppid)) parentOf.set(Number(entry), ppid)
-      } catch { /* process exited while scanning */ }
-    }
-    const found = []
-    let frontier = [rootPid]
-    while (frontier.length > 0) {
-      const next = []
-      for (const [pid, ppid] of parentOf) {
-        if (frontier.includes(ppid) && pid !== rootPid) { found.push(pid); next.push(pid) }
-      }
-      frontier = next
-    }
-    return found.reverse()
+  // One process from /proc, or null when it is gone or a zombie (a zombie
+  // has nothing left to kill). `start` is the field-22 start time: pid plus
+  // start time identifies one process for its whole life, so a recycled pid
+  // is never mistaken for the process we recorded.
+  function procInfo(pid) {
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf-8')
+      const rest = stat.slice(stat.lastIndexOf(')') + 2).split(' ')
+      if (rest[0] === 'Z' || rest[0] === 'X') return null
+      return { pid, state: rest[0], ppid: Number(rest[1]), pgrp: Number(rest[2]), start: rest[19] }
+    } catch { return null }
   }
 
   async function startBroker({ idleTimeout = 300, extraArgs = [] } = {}) {
+    // detached: the broker leads its own process group (pgid == its pid), so
+    // teardown can signal exactly the group this fixture started — the
+    // broker, its `vajra run` children, bubblewrap and the fake — and never
+    // this test file's group, the machine's real `opencode serve`, or a T3
+    // app, which all live in other groups. Pids are additionally only ever
+    // signalled after a fresh /proc read matches pid + start time.
     const child = spawn(process.execPath, [
       cli, 'opencode-broker', '--listen', '127.0.0.1:0',
       '--root', projects, '--password-env', 'VAJRA_BROKER_TEST_PW',
       '--idle-timeout', String(idleTimeout), ...extraArgs,
-    ], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] })
+    ], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true })
     let output = ''
     child.stdout.on('data', c => { output += c.toString() })
     child.stderr.on('data', c => { output += c.toString() })
-    const exitPromise = new Promise(r => child.once('exit', () => r()))
-    const stop = async () => {
-      if (child.exitCode !== null || child.signalCode !== null) return
-      // Teardown must be fast and must leave nothing behind, in success and
-      // in failure alike. A graceful SIGTERM to the broker costs its full
-      // 3 s child-stop grace on every test, because a `vajra run` child does
-      // not exit promptly after the confined fake does (measured: the fake
-      // logs its exit ~25 ms after SIGTERM, the broker exits 3 s later when
-      // its grace expires and it SIGKILLs the child). That graceful path is
-      // asserted by the dedicated SIGTERM test; here we kill the broker's
-      // whole tree deepest-first, then SIGTERM the broker under a bounded
-      // wait. The losing timers use ref:false so a race that finishes early
-      // cannot hold the process open.
-      for (const pid of descendantPids(child.pid)) {
-        try { process.kill(pid, 'SIGKILL') } catch { /* already gone */ }
+    let spawnError = null
+    child.once('error', e => { spawnError = e })
+    const exitPromise = new Promise(r => {
+      child.once('exit', () => r())
+      child.once('error', () => r())
+    })
+    // Every descendant pid seen under this broker, with its start time. The
+    // broker's children are `vajra run` processes whose own children must
+    // all be gone before the fixture directory is removed, or they outlive
+    // the test holding ports. Recording across scans matters: once an
+    // intermediate parent dies its children are reparented and a later tree
+    // scan cannot see them, but the recorded pid + start time still can.
+    const seen = new Map()
+    let groupVerified = false
+    const recordDescendants = () => {
+      if (child.pid === undefined) return []
+      const leader = procInfo(child.pid)
+      if (leader !== null && leader.pgrp === child.pid) groupVerified = true
+      const childrenOf = new Map()
+      for (const entry of readdirSync('/proc')) {
+        if (!/^\d+$/.test(entry)) continue
+        const info = procInfo(Number(entry))
+        if (info === null) continue
+        const siblings = childrenOf.get(info.ppid) ?? []
+        siblings.push(info)
+        childrenOf.set(info.ppid, siblings)
       }
-      child.kill('SIGTERM')
-      // Measured: even with every descendant already dead, the broker can
-      // still take its full ~3 s child-stop grace to exit, so teardown waits
-      // only briefly for the clean close and then kills the broker itself.
-      // The dedicated SIGTERM test asserts the graceful path; this is only
-      // cleanup, and by now nothing is left for the broker to orphan.
-      await Promise.race([exitPromise, delay(750, undefined, { ref: false })])
-      if (child.exitCode === null && child.signalCode === null) {
-        child.kill('SIGKILL')
-        await Promise.race([exitPromise, delay(2000, undefined, { ref: false })])
+      const found = []
+      const queue = [child.pid]
+      while (queue.length > 0) {
+        for (const info of childrenOf.get(queue.shift()) ?? []) {
+          if (info.pid === child.pid) continue
+          found.push(info)
+          seen.set(info.pid, { pid: info.pid, start: info.start })
+          queue.push(info.pid)
+        }
       }
+      return found
     }
-    // Registered before the port is awaited: if startup fails, the broker is
-    // still stopped instead of leaking into the rest of the suite.
-    t.after(stop)
+    const aliveEntries = () => [...seen.values()].filter(entry => procInfo(entry.pid)?.start === entry.start)
+    const anythingAlive = () => {
+      if (spawnError !== null) return false
+      const brokerAlive = child.pid !== undefined && child.exitCode === null && child.signalCode === null
+      return brokerAlive || recordDescendants().length > 0 || aliveEntries().length > 0
+    }
+    const signalEntry = (entry, signal) => {
+      // Re-read before signalling: only the exact process recorded (same
+      // pid, same start time) is ever signalled.
+      if (procInfo(entry.pid)?.start !== entry.start) return
+      try { process.kill(entry.pid, signal) } catch { /* already gone */ }
+    }
+    const signalGroup = signal => {
+      // The group is signalled only after /proc showed the broker leading
+      // it (pgrp == pid, from the detached spawn above). -pid can then only
+      // name this broker's own group, whose members keep the pgid even
+      // after the leader dies and they are reparented.
+      if (!groupVerified) return
+      try { process.kill(-child.pid, signal) } catch { /* group already gone */ }
+    }
+    // Idempotent and memoized: the fixture cleanup, an explicit test call
+    // and a failed startup may all ask, concurrently or in sequence.
+    let stopPromise = null
+    const stop = () => stopPromise ??= (async () => {
+      if (child.pid === undefined || spawnError !== null) return
+      const pid = child.pid
+      if (!anythingAlive()) return
+      // Poll /proc until nothing we started is left, re-scanning and
+      // re-signalling each pass so a child spawned or reparented mid-stop
+      // is caught too. Every wait is a ref'd poll on an observable
+      // condition (what is alive in /proc), bounded by one overall
+      // deadline — never a race against an unref'd timer that a quiet
+      // event loop can simply drop.
+      const sweep = signal => {
+        recordDescendants()
+        signalGroup(signal)
+        if (!groupVerified) { try { child.kill(signal) } catch { /* already gone */ } }
+        for (const entry of aliveEntries()) signalEntry(entry, signal)
+      }
+      const runPhase = async (signal, phaseDeadline) => {
+        sweep(signal)
+        while (Date.now() < phaseDeadline && anythingAlive()) {
+          await delay(50)
+          sweep(signal)
+        }
+      }
+      // Teardown must be fast and leave nothing behind. A graceful SIGTERM
+      // to the broker alone costs its full 3 s child-stop grace on every
+      // test, because a `vajra run` child does not exit promptly after the
+      // confined fake does; that graceful path is asserted by the dedicated
+      // SIGTERM test. Here the whole group gets SIGTERM (broker, vajra run,
+      // bubblewrap, fake each hear it directly), with a short grace for a
+      // clean close before escalating to SIGKILL on the same group and on
+      // every recorded pid.
+      const deadline = Date.now() + 20_000
+      await runPhase('SIGTERM', Math.min(deadline, Date.now() + 1500))
+      if (anythingAlive()) await runPhase('SIGKILL', deadline)
+      if (anythingAlive()) {
+        const survivors = [...recordDescendants(), ...aliveEntries()]
+        throw new Error(
+          `broker ${pid} did not stop within 20s; survivors: ` +
+          survivors.map(entry => entry.pid).join(', ') + `\nbroker output tail: ${output.slice(-2000)}`,
+        )
+      }
+      await Promise.race([exitPromise, delay(1000)])
+    })()
+    // Registered with the fixture before the port is awaited: if startup
+    // fails, the broker is still stopped (by the fixture's one cleanup
+    // hook) instead of leaking into the rest of the suite.
+    brokers.add({ child, stop })
     const port = await new Promise((resolvePort, rejectPort) => {
       const timer = setTimeout(() => {
-        rejectPort(new Error(`broker did not start within 10s; output so far: ${output.trim() || '(none)'}`))
-      }, 10000)
+        rejectPort(new Error(`broker did not start within 30s; output so far: ${output.trim() || '(none)'}`))
+      }, 30000)
       const check = () => {
         const match = /listening on http:\/\/127\.0\.0\.1:(\d+)/.exec(output)
         if (match) { clearTimeout(timer); resolvePort(Number(match[1])) }
@@ -361,7 +476,7 @@ function fixture(t) {
       exitPromise.then(() => {
         if (!/listening on/.test(output)) {
           clearTimeout(timer)
-          rejectPort(new Error(`broker exited early (code ${child.exitCode}, signal ${child.signalCode}); output: ${output.trim() || '(none)'}`))
+          rejectPort(new Error(`broker exited early (code ${child.exitCode}, signal ${child.signalCode}${spawnError ? `, spawn error: ${spawnError.message}` : ''}); output: ${output.trim() || '(none)'}`))
         }
       })
     }).catch(async error => {
@@ -371,7 +486,7 @@ function fixture(t) {
     return { child, port, output: () => output, stop, exitPromise }
   }
 
-  return { root, home, bin, projects, projA, projB, env, api, fakeLog, startBroker }
+  return { root, home, bin, projects, projA, projB, env, api, fakeLog, startBroker, trackSocket, trackDisposable }
 }
 
 async function waitFor(predicate, what, timeoutMs = 15000, context = undefined) {
@@ -525,26 +640,35 @@ test('broker: routing by body, query, header, and session id; merged events and 
 
   // SSE: one downstream stream receives a child's event unbuffered.
   const sse = await new Promise((resolveSse, rejectSse) => {
-    const overall = setTimeout(() => rejectSse(new Error('SSE subscription timed out')), 10000)
+    // Every failure path destroys the request: an open event stream is a
+    // ref'd handle that would otherwise keep this file's process alive
+    // after the test has failed (the fixture cleanup also destroys tracked
+    // handles, but the failure should not have to wait for it).
+    const fail = e => { req.destroy(); rejectSse(e) }
+    const overall = setTimeout(() => fail(new Error('SSE subscription timed out')), 10000)
     const req = httpRequest({
       host: '127.0.0.1', port: broker.port, method: 'GET', path: '/api/event',
       headers: { authorization: `Basic ${Buffer.from(`opencode:${BROKER_PASSWORD}`).toString('base64')}`, accept: 'text/event-stream' },
       timeout: 10000,
     }, res => {
+      f.trackSocket(req)
       let text = ''
       res.on('data', c => {
         text += c.toString()
         if (text.includes('server.connected')) { clearTimeout(overall); resolveSse({ req, res, text: () => text }) }
       })
-      res.on('error', rejectSse)
+      res.on('error', fail)
     })
-    req.on('error', rejectSse)
+    req.on('error', fail)
     req.end()
   })
-  const createEvent = await f.api(broker.port, '/api/session', { method: 'POST', body: { location: { directory: f.projB } } })
-  assert.equal(createEvent.status, 200)
-  await waitFor(() => (sse.text().includes('"type":"session.created"') ? sse.text() : null), 'merged session.created event')
-  sse.req.destroy()
+  try {
+    const createEvent = await f.api(broker.port, '/api/session', { method: 'POST', body: { location: { directory: f.projB } } })
+    assert.equal(createEvent.status, 200)
+    await waitFor(() => (sse.text().includes('"type":"session.created"') ? sse.text() : null), 'merged session.created event')
+  } finally {
+    sse.req.destroy()
+  }
 
   // Move: routed by the session's current child, then re-mapped.
   const moveRes = await f.api(broker.port, `/api/session/${sessionB.id}/move`, { method: 'POST', body: { directory: f.projA } })
@@ -655,7 +779,14 @@ test('broker: websocket upgrade is proxied by location, with ticket auth accepte
   assert.equal(created.status, 200, created.text)
   const ptyId = JSON.parse(created.text).data.id
 
+  // Bounded connect, resolved on connect (not immediately): a socket that
+  // never connects rejects within 10 s instead of hanging the promise, and
+  // every socket is tracked by the fixture and destroyed by the caller even
+  // when a wait fails — an untracked open socket is a ref'd handle that
+  // keeps this file's process alive after its tests are done.
   const upgrade = (path, headers = {}) => new Promise((resolveUp, rejectUp) => {
+    let buf = ''
+    let settled = false
     const socket = netConnect(broker.port, '127.0.0.1', () => {
       socket.write([
         `GET ${path} HTTP/1.1`,
@@ -668,20 +799,36 @@ test('broker: websocket upgrade is proxied by location, with ticket auth accepte
         '', '',
       ].join('\r\n'))
     })
-    let buf = ''
+    f.trackSocket(socket)
+    const timer = setTimeout(() => {
+      socket.destroy(new Error(`websocket connect to the broker timed out after 10s: ${path}`))
+    }, 10000)
     socket.on('data', c => { buf += c.toString('utf-8') })
-    socket.on('error', rejectUp)
-    resolveUp({ socket, buf: () => buf })
+    socket.on('error', e => {
+      clearTimeout(timer)
+      if (!settled) { settled = true; rejectUp(e) }
+    })
+    socket.once('connect', () => {
+      clearTimeout(timer)
+      settled = true
+      resolveUp({ socket, buf: () => buf })
+    })
   })
   const authed = await upgrade(`/api/pty/${ptyId}/connect?location%5Bdirectory%5D=${encodeURIComponent(f.projA)}&ticket=one-time`, {})
-  await waitFor(() => (authed.buf().includes('101') ? authed.buf() : null), 'websocket 101 through the broker')
-  authed.socket.write('hello-ws')
-  await waitFor(() => (authed.buf().includes('hello-ws') ? authed.buf() : null), 'websocket echo through the broker')
-  authed.socket.destroy()
+  try {
+    await waitFor(() => (authed.buf().includes('101') ? authed.buf() : null), 'websocket 101 through the broker')
+    authed.socket.write('hello-ws')
+    await waitFor(() => (authed.buf().includes('hello-ws') ? authed.buf() : null), 'websocket echo through the broker')
+  } finally {
+    authed.socket.destroy()
+  }
 
   const refused = await upgrade(`/api/pty/${ptyId}/connect?location%5Bdirectory%5D=${encodeURIComponent(f.projA)}`)
-  await waitFor(() => (refused.buf().includes('401') ? refused.buf() : null), 'unauthenticated upgrade refusal')
-  refused.socket.destroy()
+  try {
+    await waitFor(() => (refused.buf().includes('401') ? refused.buf() : null), 'unauthenticated upgrade refusal')
+  } finally {
+    refused.socket.destroy()
+  }
 })
 
 // Found by the end-to-end T3 check: the broker's restricted children could not reach T3's own MCP
@@ -689,10 +836,28 @@ test('broker: websocket upgrade is proxied by location, with ticket auth accepte
 // the children, so `--allow-parent-loopback` cannot find it; the operator names it.
 test('broker: --allow-loopback lets every child reach exactly that host port and no other, and is refused for a bad port', { skip: skipView }, async (t) => {
   const open = await import('node:net')
-  const listen = () => new Promise(resolveListen => {
+  // Bounded bind (error and timeout both reject), and the close is owned by
+  // the fixture's single cleanup hook: connections are destroyed first and
+  // the close itself is awaited with a deadline, so a half-open shell
+  // connection cannot keep this file's process alive after the test.
+  const withFlag = fixture(t)
+  const listen = () => new Promise((resolveListen, rejectListen) => {
     const server = open.createServer(socket => socket.end('hi\n'))
-    server.listen(0, '127.0.0.1', () => resolveListen(server))
-    t.after(() => server.close())
+    const connections = new Set()
+    server.on('connection', socket => {
+      connections.add(socket)
+      socket.once('close', () => connections.delete(socket))
+    })
+    const timer = setTimeout(() => rejectListen(new Error('loopback listener did not bind within 10s')), 10000)
+    server.once('error', e => { clearTimeout(timer); rejectListen(e) })
+    server.listen(0, '127.0.0.1', () => { clearTimeout(timer); resolveListen(server) })
+    withFlag.trackDisposable(async () => {
+      for (const socket of connections) socket.destroy()
+      await new Promise(resolveClose => {
+        const grace = setTimeout(resolveClose, 2000)
+        server.close(() => { clearTimeout(grace); resolveClose() })
+      })
+    })
   })
   const named = await listen()
   const other = await listen()
@@ -703,7 +868,6 @@ test('broker: --allow-loopback lets every child reach exactly that host port and
     return JSON.parse((await f.api(brokerPort, `/api/shell/${id}/output?location%5Bdirectory%5D=${encodeURIComponent(f.projA)}`)).text).data.output
   }
 
-  const withFlag = fixture(t)
   const brokerWith = await withFlag.startBroker({ extraArgs: ['--allow-loopback', String(named.address().port)] })
   const outWith = await runShell(withFlag, brokerWith.port, `${reach(named.address().port)}; ${reach(other.address().port)}`)
   assert.match(outWith, new RegExp(`reached-${named.address().port}`), outWith)

@@ -230,7 +230,7 @@ test('automatic retention at start never removes a running session', t => {
   assert.equal(listed.find(s => s.meta.id === running.id).running, true)
 })
 
-test('pruning a directory of 1000 sessions is well under a second', t => {
+test('pruning a directory of 1000 sessions stays fast', t => {
   const root = tempRoot(t)
   const activity = join(root, 'activity')
   for (let i = 0; i < 1000; i++) fakeSessionOnDisk(activity, { startedAt: NOW - i * 60_000 })
@@ -239,7 +239,10 @@ test('pruning a directory of 1000 sessions is well under a second', t => {
   const elapsed = performance.now() - began
   assert.equal(result.removed.length, 800)
   assert.equal(listSessions(activity).length, 200)
-  assert.ok(elapsed < 1000, `pruning 1000 sessions took ${Math.round(elapsed)}ms`)
+  // 10 s, not 1 s: the bound catches an accidental quadratic prune while
+  // leaving room for a loaded machine's scheduling and filesystem latency,
+  // which a synchronous 1000-directory walk cannot shrug off.
+  assert.ok(elapsed < 10_000, `pruning 1000 sessions took ${Math.round(elapsed)}ms`)
 })
 
 test('the prune argument parsers accept the documented forms and refuse the rest', () => {

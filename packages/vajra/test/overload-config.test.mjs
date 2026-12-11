@@ -5,7 +5,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { setTimeout as delay } from 'node:timers/promises'
+import { removeTree } from './support/remove-tree.mjs'
 
 /**
  * Overload limits in the two files: the per-agent user configuration
@@ -27,7 +27,7 @@ const HOG = `const hold = Buffer.alloc(150 * 1024 * 1024, 1); setInterval(() => 
 
 function fixture(t) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-overload-cfg-')))
-  t.after(async () => { await delay(200); rmSync(root, { recursive: true, force: true }) })
+  t.after(() => removeTree(root))
   const project = join(root, 'project')
   const home = join(root, 'home')
   const xdg = join(root, 'xdg')
