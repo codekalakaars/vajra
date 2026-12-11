@@ -6,6 +6,8 @@ Each confined session serves its own control page on a random port, so several s
 vajra ui                  # a free loopback port
 vajra ui --port 4319      # this loopback port instead
 vajra ui --open           # also try to open it in a browser
+vajra ui --new            # a second dashboard, even when one is already running
+vajra ui --stop           # stop the running dashboard and exit
 ```
 
 It prints one line and stays up until Ctrl-C (SIGINT, SIGTERM or SIGHUP):
@@ -15,6 +17,10 @@ vajra: dashboard: http://127.0.0.1:<port>/#<token>
 ```
 
 The token is in the page address's fragment, which the browser does not send over HTTP; the page script sends it as a Bearer token on every API call. With `--open` the address is printed either way, plus one line saying the browser was opened when that worked. A port already in use is refused with exit 1 and nothing is served; a bad `--port`, an unknown option or an extra argument is a usage error (125).
+
+One dashboard at a time is the default. A running dashboard records itself in `$XDG_STATE_HOME/vajra/ui.json` (else under `~/.local/state/vajra/`), mode `0600` in the private state directory beside the activity record, written atomically, holding its pid, port, token and process start time, and removes it on a clean exit (Ctrl-C, SIGTERM, SIGHUP or a normal close). A later `vajra ui` reads that file first: when the pid is still that same vajra process (owner, command line and start time, as `vajra stop` verifies) and the port still answers, it starts nothing, prints `vajra: dashboard already running: http://127.0.0.1:<port>/#<token>` (and opens it with `--open` if asked), and exits 0. A stale record — a dead or reused pid, or a port that no longer answers — is removed and a new dashboard starts normally. `vajra ui --port <n>` naming a different port than the running dashboard's starts nothing, says where the running one is, and exits 1 (naming its own port is the already-running case above). `--new` forces a second dashboard that does not write the record, so the first stays the one later runs and `vajra status` find. `vajra ui --stop` sends SIGTERM to the recorded dashboard after the same verification and exits 0; with none running it says so and exits 1. `vajra status` ends with `dashboard: http://127.0.0.1:<port>/ (vajra ui)` when one is running, or `dashboard: not running (start it with vajra ui)`; its `--json` carries `dashboard: {running, port}`. Neither status form prints the token.
+
+The record is read only by the same user's own `vajra` commands: mode `0600` in a state directory made `0700` and refused when it is not ours or is a link, in the directory the confined shell cannot see (the view hides the state directory, as it hides the activity record). So the token file is a credential of the host user, not something a confined agent can read or plant.
 
 ## What it shows
 
@@ -39,7 +45,7 @@ A running or stale session's detail has a **Stop session** button, which asks fo
 The dashboard copies the control page's ([control-page.md](control-page.md)):
 
 - It listens on `127.0.0.1` only.
-- A random token per dashboard run, in the printed address's fragment, sent as a Bearer token on every API call; calls without it (or with the wrong one) are refused.
+- A random token per dashboard run, in the printed address's fragment, sent as a Bearer token on every API call; calls without it (or with the wrong one) are refused. The record of a running dashboard (`ui.json`, with the token) is mode `0600` in the `0700` state directory the confined shell cannot see, read only by the same user's `vajra` commands, and a record whose pid no longer verifies (dead, reused, or not a vajra process) or whose port no longer answers is stale and removed, never trusted or signalled.
 - A `Host` other than `127.0.0.1:<port>` is refused, and a present `Origin` must be exactly `http://127.0.0.1:<port>`.
 - The page's Content Security Policy allows only its own script by nonce and requests back to the same server. Responses are `no-store`, `nosniff` and `X-Frame-Options: DENY`.
 - Request bodies must be JSON and are limited to 8 KiB.
@@ -59,4 +65,4 @@ Rights, git access and environment edits are not forwarded; they need the sessio
 
 The API is `GET /api/sessions`, `GET /api/sessions/<id>`, `POST /api/sessions/<id>/restart` (the verified restart signal; 409 when refused, stale, ended or headless) and `POST /api/sessions/<id>/stop` (an optional `{"force": true}` body asks for SIGKILL after the SIGTERM wait, as `vajra stop --force` does; the page's button does not use it). An unknown session is 404; a stop that is refused, stale, already ended, or still running after the wait is 409 with the reason.
 
-The server code is in [`packages/vajra/src/ui/server.ts`](../packages/vajra/src/ui/server.ts), the bounded data in [`data.ts`](../packages/vajra/src/ui/data.ts), the page in [`page.ts`](../packages/vajra/src/ui/page.ts), and the command in [`src/cli/ui.ts`](../packages/vajra/src/cli/ui.ts); the verified stop is shared with `vajra stop` in [`src/cli/session-control.ts`](../packages/vajra/src/cli/session-control.ts). The tests are [`ui.test.mjs`](../packages/vajra/test/ui.test.mjs) and [`ui-timeline.test.mjs`](../packages/vajra/test/ui-timeline.test.mjs).
+The server code is in [`packages/vajra/src/ui/server.ts`](../packages/vajra/src/ui/server.ts), the bounded data in [`data.ts`](../packages/vajra/src/ui/data.ts), the page in [`page.ts`](../packages/vajra/src/ui/page.ts), and the command in [`src/cli/ui.ts`](../packages/vajra/src/cli/ui.ts); the verified stop is shared with `vajra stop` in [`src/cli/session-control.ts`](../packages/vajra/src/cli/session-control.ts). The tests are [`ui.test.mjs`](../packages/vajra/test/ui.test.mjs), [`ui-timeline.test.mjs`](../packages/vajra/test/ui-timeline.test.mjs), [`ui-control.test.mjs`](../packages/vajra/test/ui-control.test.mjs) (acting on a real session) and, for the one-dashboard record, `--new`, `--stop` and the `vajra status` line, [`ui-single.test.mjs`](../packages/vajra/test/ui-single.test.mjs).

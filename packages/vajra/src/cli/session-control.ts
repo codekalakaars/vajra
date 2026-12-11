@@ -180,6 +180,24 @@ export function restartSession(session: StoredSession): StopResult {
 }
 
 /**
+ * Whether a pid is still the same vajra process it was recorded as: owned by this user, a vajra command line, and
+ * started at the recorded time. The dashboard's own record (`ui.json`) is verified the same way before it is trusted
+ * or signalled, so this is the session check without a session record around it.
+ */
+export function isVerifiedVajraPid(pid: number, recordedStartTime: unknown): boolean {
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false
+  if (!processLive(pid)) return false
+  if (typeof process.getuid === 'function') {
+    const uid = procUid(pid)
+    if (uid === null || uid !== process.getuid()) return false
+  }
+  const args = procCmdline(pid)
+  if (args === null || !isVajraCmdline(args)) return false
+  if (typeof recordedStartTime !== 'string' || recordedStartTime === '') return false
+  return procStartTime(pid) === recordedStartTime
+}
+
+/**
  * Why a recorded session may not be talked to, or null when it is a live session whose pid is still its own vajra
  * process (owner, command line and start time all match). The dashboard calls this before it opens a session's control
  * socket, so a socket left by a dead process, or a reused pid, is never trusted.
