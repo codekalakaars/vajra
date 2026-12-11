@@ -98,3 +98,24 @@ export function sessionPrompt(name: string): string {
   const escaped = name.replace(/\\/g, '\\\\').replace(/\$/g, '\\$').replace(/`/g, '\\`')
   return `vajra(${escaped}):\\w\\$ `
 }
+
+/**
+ * The `PROMPT_COMMAND` snippet that keeps a bash prompt naming its session.
+ *
+ * A plain `PS1` in the environment is enough for the shell Vajra starts
+ * itself (it runs with `--norc`), but a nested `bash`, or an `exec bash`
+ * that replaces the shell, reads the system startup files, which set their
+ * own prompt and would leave a still-confined shell looking unconfined.
+ * Bash expands `PROMPT_COMMAND` immediately before drawing each prompt, and
+ * imports it from the environment into every nested bash, so re-asserting
+ * `PS1` there keeps the session's name in front of the person. A prompt the
+ * person set themselves to start with this session's prefix is left alone.
+ * The name reaches the snippet only as single-quoted data.
+ */
+export function sessionBashPromptCommand(name: string): string {
+  const prompt = sessionPrompt(name)
+  const escaped = name.replace(/\\/g, '\\\\').replace(/\$/g, '\\$').replace(/`/g, '\\`')
+  const prefix = `vajra(${escaped}):`
+  const quote = (value: string): string => `'${value.replace(/'/g, `'\\''`)}'`
+  return `case "$PS1" in ${quote(prefix)}*) ;; *) PS1=${quote(prompt)} ;; esac`
+}

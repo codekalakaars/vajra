@@ -169,7 +169,10 @@ type SessionRequest =
 /** An agent killed mid-screen can leave the terminal in a full-screen or raw mode. */
 function resetTerminal(): void {
   if (!process.stdout.isTTY) return
-  process.stdout.write('\x1b[?1049l\x1b[?25h\x1b[?2004l\x1b[?1000l\x1b[?1006l\x1b[0m\r\n')
+  // The write callback swallows the error: after a hangup the pty may already
+  // be gone, and resetting a dead terminal must not crash the teardown that
+  // still has to close the activity record.
+  try { process.stdout.write('\x1b[?1049l\x1b[?25h\x1b[?2004l\x1b[?1000l\x1b[?1006l\x1b[0m\r\n', () => {}) } catch { /* terminal gone */ }
   // The shell that just ended was the terminal's foreground group, so this process is now in the background, and
   // changing the terminal from there stops it (the shell reports "Stopped") or fails with an I/O error. A program that
   // ignores SIGTTOU is allowed, and `stty` inherits that.
@@ -380,6 +383,13 @@ async function openBrowser(url: string): Promise<boolean> {
  */
 async function runSession(request: SessionRequest, options: SessionRunOptions): Promise<number> {
   timingMark('session-start')
+  // A terminal that closes (SIGHUP) or a reader that goes away turns this
+  // process's own writes into stream errors, and an unhandled one kills the
+  // process mid-teardown -- before the activity record is closed. A session
+  // process then has no reader left to report to, so the errors are the
+  // terminal's business, not a crash.
+  process.stdout.on('error', () => {})
+  process.stderr.on('error', () => {})
   const headless = isHeadless(options.headless)
   // A session cannot start another: the inner one would build its view inside the first and fail with an error that says
   // nothing about why. The guard sets VAJRA_GUARD for everything it runs, so its presence names the situation.
@@ -494,12 +504,33 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
   let pendingSignal: NodeJS.Signals | null = null
   const stop = (signal: NodeJS.Signals) => () => {
     if (!current || current.pid <= 0) { pendingSignal ??= signal; return }
-    // Headless: signal the inner guard on this host, not the bubblewrap
-    // monitor, which dies on a signal without forwarding it and would take
-    // the confined command down with SIGKILL before its trap could run.
-    // The inner guard forwards to the command (SIGINT included, headless).
-    const target = headless ? findShellInnerPid(current.pid) ?? current.pid : current.pid
-    try { process.kill(target, signal) } catch { /* already gone */ }
+    const session = current
+    void (async (): Promise<void> => {
+      // Signal the inner guard on this host, not the bubblewrap monitor,
+      // which dies on a signal without forwarding it: the confined command
+      // then gets SIGKILL from the namespace teardown, with no chance to
+      // save its session or restore a full-screen terminal. The inner
+      // guard forwards to the command (SIGINT included, headless).
+      // In a shell the agent is the shell's child, not the guard's, and an
+      // interactive shell ignores SIGTERM, so a shell session's running
+      // agent is stopped politely first (the same order a restart uses).
+      if (!headless && session.request.kind === 'shell' && signal !== 'SIGINT') {
+        const running = findAgent(session.pid)
+        if (running !== null) {
+          try { process.kill(running.pid, signal) } catch { /* already gone */ }
+          await waitGone(running.pid, 4000)
+        }
+      }
+      const target = findShellInnerPid(session.pid) ?? session.pid
+      try { process.kill(target, signal) } catch { /* already gone */ }
+      // A command that ignores the signal (interactive bash ignores
+      // SIGTERM) would otherwise leave the session running unattended, so
+      // after a grace the monitor is killed: the namespace teardown then
+      // ends the confined tree, as it always has as a last resort.
+      if (!(await waitGone(session.pid, 3000))) {
+        try { process.kill(session.pid, 'SIGKILL') } catch { /* already gone */ }
+      }
+    })()
   }
   const onTerminate = stop('SIGTERM')
   const onHangup = stop('SIGHUP')
@@ -640,6 +671,13 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
     if (parentWatch !== null) clearInterval(parentWatch)
     await network.close()
     if (panel !== null) await panel.close()
+    // Every exit path, not only a restart: an agent that ended, was killed
+    // mid-screen, or was stopped by SIGTERM/SIGHUP may have left the
+    // alternate screen, a hidden cursor and raw mode behind, and Vajra's
+    // own closing lines below must land on the restored terminal, not on
+    // the dead agent's screen. On a plain shell exit this is a no-op
+    // handful of bytes (and nothing at all when stdout is not a terminal).
+    resetTerminal()
     // The confined command is gone: a policy file it wrote is moved aside now, while the developer is looking.
     if (noPolicy !== null) {
       try {
