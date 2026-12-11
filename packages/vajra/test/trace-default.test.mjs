@@ -7,10 +7,12 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 /**
- * Exec recording by default: an interactive session records the commands it
- * ran without `--trace` being remembered, `--no-trace` turns that off, a
- * headless run stays off unless tracing was asked for, and a tracer that
- * cannot start degrades to one stderr line with the record saying so.
+ * Recording by default: an interactive session records the commands it ran
+ * and its write-ish file operations without `--trace` being remembered (so
+ * a denied write carries its policy verdict by default), `--no-trace`
+ * turns that off, a headless run stays off unless tracing was asked for,
+ * and a tracer that cannot start degrades to one stderr line with the
+ * record saying so.
  * These run the whole stack in a throwaway HOME and skip where bubblewrap
  * or the kernel cannot support them, like activity-trace.test.mjs.
  */
@@ -36,11 +38,12 @@ function world(t) {
   mkdirSync(home, { recursive: true })
   mkdirSync(join(project, 'box'), { recursive: true })
   writeFileSync(join(project, 'box', 'a.txt'), 'hello\n')
+  writeFileSync(join(project, 'ro.txt'), 'pinned\n')
   writeFileSync(join(project, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'box/': { write: true, delete: true } } }))
   return { root, home, project }
 }
 
-function run({ home, project }, args, envExtra = {}) {
+function run({ home, project }, args, envExtra = {}, script = 'echo hi; ls') {
   const env = { ...process.env, HOME: home, ...envExtra }
   delete env.DISPLAY
   delete env.WAYLAND_DISPLAY
@@ -49,7 +52,7 @@ function run({ home, project }, args, envExtra = {}) {
   delete env.VAJRA_TEST_COMMAND
   if (envExtra.VAJRA_HEADLESS !== undefined) env.VAJRA_HEADLESS = envExtra.VAJRA_HEADLESS
   if (envExtra.VAJRA_TEST_TRACE_FAIL === undefined) delete env.VAJRA_TEST_TRACE_FAIL
-  return spawnSync(process.execPath, [cli, 'run', ...args, '--agent', 'none', '--', 'sh', '-c', 'echo hi; ls'], {
+  return spawnSync(process.execPath, [cli, 'run', ...args, '--agent', 'none', '--', 'sh', '-c', script], {
     cwd: project,
     encoding: 'utf-8',
     env,
@@ -72,19 +75,27 @@ function recorded(home) {
 
 const execEvents = events => events.filter(e => e.kind === 'exec')
 
-test('trace default: an interactive run records exec events without --trace', { skip }, t => {
+test('trace default: an interactive run records exec and file events without --trace', { skip }, t => {
   const { home, project } = world(t)
-  const result = run({ home, project }, [])
+  const result = run({ home, project }, [], {}, 'echo hi; ls; touch box/new.txt; echo x >> ro.txt; echo after')
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /hi/)
 
   const { meta, events } = recorded(home)
   assert.equal(meta.sources.exec, true, 'the record says exec was recorded')
-  assert.equal(meta.sources.files, false, 'the default is exec-only, not file operations')
+  assert.equal(meta.sources.files, true, 'the interactive default records file operations too')
   const execs = execEvents(events)
   assert.ok(execs.some(e => /sh$/.test(e.argv[0] ?? '')), 'the sh exec is recorded')
   assert.ok(execs.some(e => e.argv[0] === 'ls'), 'what the session ran is recorded without a flag')
-  assert.equal(events.some(e => e.kind === 'file'), false, 'the default records no file operations')
+  const created = events.find(e => e.kind === 'file' && e.op === 'create' && e.path === join(project, 'box', 'new.txt'))
+  assert.ok(created, 'a write in a writable folder records a file event by default')
+  assert.equal(created.denied, undefined, 'an allowed write carries no verdict')
+  const denied = events.find(e => e.kind === 'file' && e.path === join(project, 'ro.txt'))
+  assert.ok(denied, 'the denied write to a read-only file is recorded by default')
+  assert.equal(denied.denied?.kind, 'refused')
+  assert.match(denied.denied?.rule ?? '', /default gives readable/)
+  assert.match(denied.denied?.fix ?? '', /vajra why/)
+  assert.equal(readFileSync(join(project, 'ro.txt'), 'utf-8'), 'pinned\n', 'the denied write really was denied')
 })
 
 test('trace default: --no-trace records no exec events and says so', { skip }, t => {

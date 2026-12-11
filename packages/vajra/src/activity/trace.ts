@@ -1,5 +1,6 @@
 import { startTraceSupervisor, closeFd, type TraceSupervisor } from '@codekalakaars/vajra-sandbox'
 import { redactArgv, type FileOp, type Zone } from './events.js'
+import { createFileDenialEvaluator, DeniedTracker, MAX_DISTINCT_DENIED, type DenialSnapshot } from './file-denials.js'
 import { getOrStartActivityLog, currentActivityLog, type SessionInit } from './session.js'
 
 /**
@@ -18,6 +19,11 @@ export interface TraceZones {
   agentState: readonly string[]
   toolCache: readonly string[]
   granted: readonly string[]
+  /**
+   * The launch snapshot the file-denial evaluation judges attempts from
+   * (see file-denials.ts). Absent: attempts are recorded without a verdict.
+   */
+  denials?: DenialSnapshot
 }
 
 const SYSTEM_PREFIXES = ['/usr', '/lib', '/lib64', '/bin', '/sbin', '/etc', '/proc', '/sys', '/dev', '/tmp']
@@ -60,16 +66,28 @@ export interface StartTracingOptions {
   onFatal?: (text: string) => void
 }
 
+interface DenialState {
+  tracker: DeniedTracker
+  /** The cap note has been written to the record. */
+  noted: boolean
+}
+
 /** Start recording exec and file events for one confined launch. */
 export function startTracing(options: StartTracingOptions): TraceHandle | null {
   const log = currentActivityLog() ?? getOrStartActivityLog(options.init)
+  // The policy evaluation of each traced attempt (file-denials.ts): computed
+  // here, from the launch snapshot, never printed while the agent runs —
+  // the verdict lands only in the record, like every other recorded event.
+  const denials: DenialState | null = options.zones.denials === undefined
+    ? null
+    : { tracker: new DeniedTracker(createFileDenialEvaluator(options.zones.denials)), noted: false }
   let handle: TraceSupervisor
   try {
     handle = startTraceSupervisor(options.socketFd, { traceReads: options.traceReads ?? false, execOnly: options.execOnly ?? false }, json => {
       // The supervisor's callback is fatal-strategy: an exception escaping
       // into it can take the process down, and recording must never do that.
       try {
-        record(json, options, log !== null ? log : null)
+        record(json, options, log !== null ? log : null, denials)
       } catch { /* a malformed event is dropped, never fatal */ }
     })
   } catch (error) {
@@ -94,7 +112,7 @@ export function startTracing(options: StartTracingOptions): TraceHandle | null {
   }
 }
 
-function record(json: string, options: StartTracingOptions, log: ReturnType<typeof currentActivityLog>): void {
+function record(json: string, options: StartTracingOptions, log: ReturnType<typeof currentActivityLog>, denials: DenialState | null): void {
   let event: unknown
   try { event = JSON.parse(json) as unknown } catch { return }
   if (typeof event !== 'object' || event === null) return
@@ -134,15 +152,27 @@ function record(json: string, options: StartTracingOptions, log: ReturnType<type
     if (typeof op !== 'string' || !(FILE_OPS as readonly string[]).includes(op)) return
     if (typeof raw.path !== 'string' || raw.path === '') return
     const pid = typeof raw.pid === 'number' ? raw.pid : undefined
+    const inView = typeof raw.inView === 'boolean' ? raw.inView : undefined
+    const path2 = typeof raw.path2 === 'string' ? raw.path2 : undefined
+    const denied = denials === null
+      ? null
+      : denials.tracker.verdict(raw.path, op as FileOp, path2, inView)
+    if (denials !== null && denials.tracker.capped && !denials.noted) {
+      // Past the cap the record keeps the plain attempts and says plainly
+      // that their verdicts stopped being marked, once, in the record.
+      denials.noted = true
+      log.note(`file-denial verdicts reached the cap of ${MAX_DISTINCT_DENIED} distinct denied paths; later denied attempts are recorded without a policy verdict`)
+    }
     log.append({
       kind: 'file',
       op: op as FileOp,
       path: raw.path,
-      ...(typeof raw.path2 === 'string' ? { path2: raw.path2 } : {}),
+      ...(path2 !== undefined ? { path2 } : {}),
       ...(pid !== undefined ? { pid } : {}),
       ...(typeof raw.comm === 'string' && raw.comm !== '' ? { comm: raw.comm } : {}),
       zone: classifyZone(raw.path, options.zones),
-      ...(typeof raw.inView === 'boolean' ? { inView: raw.inView } : {}),
+      ...(inView !== undefined ? { inView } : {}),
+      ...(denied !== null ? { denied } : {}),
     })
   }
 }

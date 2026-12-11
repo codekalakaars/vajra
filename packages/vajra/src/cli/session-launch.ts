@@ -191,7 +191,7 @@ export interface SessionLaunchOptions {
   trace?: boolean
   /** `--trace` with reads recorded too; off by default because reads are the expensive half. */
   traceReads?: boolean
-  /** Exec-only tracing (`--trace-exec`, and the interactive default): record commands, no file operations. */
+  /** Exec-only tracing (`--trace-exec`): record commands, no file operations. */
   traceExecOnly?: boolean
 }
 
@@ -927,6 +927,28 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
         agentState: grantPolicy.agentState.flatMap(state => state.paths),
         toolCache: [cacheDir, tmpDir],
         granted: [...resolution.grantRead, ...resolution.grantWrite],
+        // The launch snapshot the recorder evaluates traced attempts
+        // against (activity/file-denials.ts): this launch's own view plan,
+        // policy rights and grant roots, taken once here so recording a
+        // verdict per attempt stays lexical.
+        denials: {
+          project: projectRoot,
+          hidden: view.hidden,
+          protectedPaths: [...view.protectedGit, ...view.gitConfigProtected],
+          creatable: view.creatable,
+          files: policy.config.files ?? {},
+          defaultRights: policy.config.default,
+          fromFile: policy.fromFile,
+          preset: resolution.effectivePreset,
+          git: policy.git,
+          policyFile: join(projectRoot, POLICY_FILE),
+          readOnlyGrants: grants.readOnly,
+          readWriteGrants: grants.readWrite,
+          agentState: grantPolicy.agentState.flatMap(state => state.paths),
+          toolCache: [cacheDir, tmpDir],
+          grantedRead: resolution.grantRead,
+          grantedWrite: resolution.grantWrite,
+        },
       },
     }),
     ...(inbound === undefined ? {} : { inbound }),
