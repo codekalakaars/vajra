@@ -12,6 +12,7 @@ import { safe } from '../activity/sanitize.js'
 import { defaultSessionName } from '../activity/name.js'
 import { displayLine } from './display.js'
 import { diskUsage, freeDiskBytes, startGuardrails, type Limits } from '../session/guardrails.js'
+import { createDiskGrowthPublisher } from '../session/disk-registry.js'
 import { resolveEffectiveLimits, type ResolvedLimits } from '../guard/limits-policy.js'
 import { setPanelBaseNetwork } from '../panel/rights.js'
 import { dedupeLoopbackEndpoints, inboundSocketName, startPublishedPort, type Forwarder, type LoopbackEndpoint } from '../network/forward.js'
@@ -166,6 +167,10 @@ interface Session {
   resolvedLimits: ResolvedLimits
   /** Bytes under the writable roots measured before the confined command started, when a disk cap is on. */
   diskBaselineBytes?: number
+  /** Bytes free on the project's filesystem when this session started, for its registry record. */
+  freeAtStartBytes?: number
+  /** Epoch ms when this session started, for its registry record. */
+  startedAt?: number
   finished: Promise<Ended>
   requestRestart: () => Promise<void>
 }
@@ -284,11 +289,15 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
       // The session limits for this run: a flag wins over the floored file settings, and a field
       // no file set takes the built-in default — the disk cap from the free space on the project's
       // filesystem right now, so the half-free invariant is about the space present at this start.
+      // The free space at this start, sampled once: the built-in disk cap is sized from it, and
+      // the session's registry record carries it so the aggregate cap can be sized from the
+      // smallest free space any live session started with.
+      const freeAtStartBytes = freeDiskBytes(projectRoot)
       const resolvedLimits = resolveEffectiveLimits({
         ...(options.limits !== undefined ? { flag: options.limits } : {}),
         configured: resolution.limits,
         configuredSources: resolution.limitSources,
-        freeBytes: freeDiskBytes(projectRoot),
+        freeBytes: freeAtStartBytes,
       })
       // The disk baseline is measured before the confined command starts, so growth written in
       // its first seconds counts. It is the one `du` every capped session pays at startup (the
@@ -384,7 +393,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         if (!(await waitGone(child.pid, 3000))) child.kill('SIGKILL')
       }
 
-      return { pid: child.pid ?? 0, request, applied, network: policy.network, overload: resolution.overload, resolvedLimits, ...(diskBaselineBytes !== undefined ? { diskBaselineBytes } : {}), finished, requestRestart }
+      return { pid: child.pid ?? 0, request, applied, network: policy.network, overload: resolution.overload, resolvedLimits, ...(diskBaselineBytes !== undefined ? { diskBaselineBytes } : {}), freeAtStartBytes, startedAt: Date.now(), finished, requestRestart }
     } catch (error) {
       // A setup refusal leaves no helper behind, even when the failure was after the
       // proxy started but before the session did.
@@ -651,6 +660,34 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
         stop(early)()
       }
       let breached = false
+      // The aggregate disk warning and the overload guard share one status-visible field
+      // (`meta.overload`, the LOAD column), so this loop is the one writer of it: each guard
+      // reports its own state here, and the worst of the two is what is recorded. Without this,
+      // the two guards would clear each other's warnings as each sees only its own level.
+      let overloadWarning: { level: 'ok' | 'warning' | 'critical'; why: string; actsAt: number | null } = { level: 'ok', why: '', actsAt: null }
+      let diskAggregateWarning: string | null = null
+      const publishWarning = (): void => {
+        if (overloadWarning.level !== 'ok') recordOverload(overloadWarning.level, overloadWarning.why, overloadWarning.actsAt)
+        else if (diskAggregateWarning !== null) recordOverload('warning', diskAggregateWarning)
+        else recordOverload('ok', '')
+      }
+      // The disk-growth registry publisher exists only when this session's disk cap is active:
+      // a session with the cap off (`--max-disk 0`, or `"maxDisk": "0"`) neither publishes a
+      // record nor is counted in any other session's aggregate. Its pid is this vajra process,
+      // the outer pid the registry file is named for.
+      const diskGrowth = current.resolvedLimits.maxDiskBytes !== null && current.diskBaselineBytes !== undefined && current.freeAtStartBytes !== undefined
+        ? createDiskGrowthPublisher({
+            pid: process.pid,
+            procStartTime: procStartTime(process.pid) ?? '',
+            startedAt: current.startedAt ?? Date.now(),
+            freeAtStartBytes: current.freeAtStartBytes,
+            capBytes: current.resolvedLimits.maxDiskBytes,
+            baselineBytes: current.diskBaselineBytes,
+          })
+        : undefined
+      if (diskGrowth !== undefined && !diskGrowth.publish(0)) {
+        process.stderr.write('vajra: warning: this session cannot publish to the disk-growth registry in the state directory, so the aggregate disk cap cannot count it; its own disk cap still applies\n')
+      }
       // The resolved limits are always watched: the disk cap is on by default (its baseline was
       // measured before the command started, in startSession), and the guard no-ops only when
       // the cap was turned off and no process limit was set.
@@ -659,6 +696,18 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
         limits: current.resolvedLimits.limits,
         writableRoots: writableRootsFor(projectRoot),
         ...(current.diskBaselineBytes !== undefined ? { diskBaselineBytes: current.diskBaselineBytes } : {}),
+        ...(diskGrowth !== undefined ? { diskGrowth } : {}),
+        onAggregateWarning: warning => {
+          diskAggregateWarning = warning
+          if (warning !== null) {
+            currentActivityLog()?.note(warning)
+            // Recorded and shown by `vajra status` like an overload warning, and printed only
+            // where nothing is being drawn: a line over a full-screen agent's screen would land
+            // in the middle of it and stay there.
+            if (headless || process.stderr.isTTY !== true) process.stderr.write(displayLine(`vajra: ${warning}`))
+          }
+          publishWarning()
+        },
         onBreach: breach => {
           breached = true
           process.stderr.write(`vajra: limit reached: ${breach.message}; stopping the session\n`)
@@ -687,7 +736,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
           // dashboard and `vajra status` carry the warning there. Where nothing is drawn (headless, a pipe) it is printed.
           if (headless || process.stderr.isTTY !== true || event.type === 'stop') process.stderr.write(displayLine(`vajra: ${text}`))
         },
-        onLevel: (level, why, actsAt) => recordOverload(level, why, actsAt),
+        onLevel: (level, why, actsAt) => { overloadWarning = { level, why, actsAt }; publishWarning() },
         // The reason was already said by onEvent (printed, and recorded as a note): this only ends the session, as a limit does.
         onStop: () => {
           breached = true

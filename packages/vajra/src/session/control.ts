@@ -180,8 +180,8 @@ export function stateInsideProject(projectRoot: string, env: NodeJS.ProcessEnv =
   return rel === '' || (!rel.startsWith(`..${sep}`) && rel !== '..' && !rel.startsWith(sep) && resolve(project, rel) === state)
 }
 
-/** Every existing component from HOME (or an absolute XDG_STATE_HOME) down to `dir` is a real directory owned by this user. */
-function existingComponentsAreRealDirs(dir: string, env: NodeJS.ProcessEnv): boolean {
+/** Every existing component from HOME (or an absolute XDG_STATE_HOME) down to `dir` is a real directory owned by this user. Shared with the disk-growth registry, which makes its own private directory the same way. */
+export function existingComponentsAreRealDirs(dir: string, env: NodeJS.ProcessEnv): boolean {
   const xdg = env.XDG_STATE_HOME
   const root = xdg !== undefined && isAbsolute(xdg) ? xdg : (env.HOME ?? homedir())
   if (dir !== root && !dir.startsWith(`${root}${sep}`)) return false
