@@ -1,6 +1,6 @@
 import { policyDriftOf } from '../session/drift.js'
 import { statSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { findSession, listSessions, type StoredSession } from '../activity/log.js'
 import { loadForExport } from '../activity/export.js'
 import { redactArgv, redactEmbeddedSecrets } from '../activity/events.js'
@@ -34,6 +34,12 @@ import { offerableTargets } from '../panel/network.js'
 
 /** Sessions in one listing: running first, then the most recent ended ones. */
 export const MAX_UI_SESSIONS = 100
+/** Timeline rows in one detail: the newest ones, per the dashboard's "show 300" bound. */
+export const MAX_UI_TIMELINE_ROWS = 300
+/** Distinct command lines kept per program in the grouped Commands view. */
+export const MAX_UI_PROGRAM_LINES = 20
+/** Parent labels kept per program; the rest is counted in `omittedParents`. */
+const MAX_UI_PROGRAM_PARENTS = 10
 /** File-operation paths kept per operation per zone, the panel's per-list bound. */
 const MAX_FILE_OP_PATHS = MAX_ACTIVITY_CHANGES_PER_OP
 const MAX_FILE_ZONES = 20
@@ -79,6 +85,35 @@ export interface UiFileAttempt {
   omitted: number
 }
 
+export type UiTimelineKind = 'cmd' | 'net' | 'file' | 'note'
+
+export interface UiTimelineEntry {
+  kind: UiTimelineKind
+  /** The event's own time; null for the file block, whose change events carry no moment of their own. */
+  t: number | null
+  /** Relative to now ("12s ago"), or "so far" for the file block. */
+  ago: string
+  text: string
+}
+
+export interface UiProgram {
+  name: string
+  count: number
+  /** ISO time of the last run, and its relative form; null when no exec event carried a usable time. */
+  lastSeenAt: string | null
+  lastSeenAgo: string | null
+  /** Distinct redacted command lines, first-seen order, at most {@link MAX_UI_PROGRAM_LINES}. */
+  lines: string[]
+  omittedLines: number
+  /**
+   * Programs (or "pid N" when the parent itself was not recorded) this
+   * program ran under, from the exec events' `ppid`. Null when no exec
+   * event carried a `ppid`, so no parent is ever invented.
+   */
+  parents: string[] | null
+  omittedParents: number
+}
+
 export interface UiSessionDetail {
   session: UiSessionSummary & {
     command: string[] | null
@@ -89,11 +124,20 @@ export interface UiSessionDetail {
   hosts: UiHost[]
   changes: { created: string[]; modified: string[]; deleted: string[] }
   /** Null when the session was not traced: not looked, not "none ran". */
-  commands: { total: number; lines: string[]; programs: { name: string; count: number }[] } | null
+  commands: { total: number; lines: string[]; programs: UiProgram[] } | null
   fileOperations: UiFileAttempt[] | null
   notes: string[]
+  /**
+   * Everything the agent did, merged newest first: the project-file block
+   * first (labelled "so far", at `t: null`), then commands, hosts and notes
+   * by their own times. Net rows are one per first sight and per outcome
+   * change. At most {@link MAX_UI_TIMELINE_ROWS}; `timelineTruncated` and
+   * `omitted.timeline` say when it was cut.
+   */
+  timeline: UiTimelineEntry[]
+  timelineTruncated: boolean
   truncated: boolean
-  omitted: { hosts: number; created: number; modified: number; deleted: number; commands: number; fileOperations: number; notes: number }
+  omitted: { hosts: number; created: number; modified: number; deleted: number; commands: number; fileOperations: number; notes: number; timeline: number }
 }
 
 function boundedString(value: string): string {
@@ -101,6 +145,15 @@ function boundedString(value: string): string {
   // A secret-looking assignment embedded in a name or note is redacted too:
   // the dashboard is a screen a person may show someone else, like an export.
   return safe(redactEmbeddedSecrets(cut))
+}
+
+/**
+ * `boundedString`, cut again afterwards: making a string terminal-safe can
+ * expand it (one raw escape becomes four visible characters), so the bound
+ * the timeline and grouped command lines promise is applied last.
+ */
+function boundedText(value: string): string {
+  return boundedString(value).slice(0, MAX_ACTIVITY_STRING)
 }
 
 function boundedList(values: readonly string[], max: number): { kept: string[]; omitted: number } {
@@ -120,6 +173,16 @@ function ago(ms: number): string {
   const h = Math.round(m / 60)
   if (h < 48) return `${h}h`
   return `${Math.round(h / 24)}d`
+}
+
+/** The timeline's relative form: "12s ago", from the event's own time. */
+function agoText(ms: number): string {
+  return `${ago(ms)} ago`
+}
+
+/** An event's time, falling back to the session start when a hand-edited record carries none. */
+function eventTime(t: unknown, fallback: number): number {
+  return typeof t === 'number' && Number.isFinite(t) ? t : fallback
 }
 
 function stateOf(session: StoredSession): UiSessionState {
@@ -205,8 +268,10 @@ export function getUiSession(selector: string): UiSessionDetail {
   if (cached !== undefined && Date.now() - cached.at < ACTIVITY_CACHE_MS) return cached.value
 
   const loaded = loadForExport(probe.meta.id)
-  const { session, summary, live } = loaded
+  const { session, summary, live, events } = loaded
   const meta = session.meta
+  const now = Date.now()
+  const fallbackT = Number.isFinite(meta.startedAt) ? meta.startedAt : now
 
   const offerable = offerableTargets(
     summary.hosts
@@ -236,11 +301,72 @@ export function getUiSession(selector: string): UiSessionDetail {
   let commandsOmitted = 0
   if (meta.sources.exec === true) {
     const lines = boundedList(summary.commands.lines.map(line => String(line)), MAX_ACTIVITY_COMMAND_LINES)
-    const programs = summary.commands.programs.slice(0, MAX_ACTIVITY_PROGRAMS).map(program => ({
-      name: boundedString(typeof program?.name === 'string' ? program.name : ''),
-      count: count(program?.count),
-    }))
-    commandsOmitted = Math.max(lines.omitted, summary.commands.programs.length - programs.length)
+    // Group by program from the events themselves (already validated and
+    // argv-redacted by loadForExport), so each group can carry its last-seen
+    // time, its distinct lines and — only when the events recorded a ppid —
+    // who ran it. A parent's name is another session's exec record matched
+    // by pid; an unmatched ppid is shown as the number it was recorded as.
+    const pidProgram = new Map<number, string>()
+    for (const event of events) {
+      if (event.kind === 'exec' && Number.isInteger(event.pid) && event.pid > 0 && !pidProgram.has(event.pid)) {
+        pidProgram.set(event.pid, basename(event.argv[0] ?? '?'))
+      }
+    }
+    interface ProgramGroup {
+      name: string
+      count: number
+      lastT: number | null
+      lines: string[]
+      seenLines: Set<string>
+      distinctLines: number
+      parents: string[]
+      seenParents: Set<string>
+      hasPpid: boolean
+    }
+    const groups = new Map<string, ProgramGroup>()
+    for (const event of events) {
+      if (event.kind !== 'exec') continue
+      const name = basename(event.argv[0] ?? '?')
+      let group = groups.get(name)
+      if (group === undefined) {
+        group = { name, count: 0, lastT: null, lines: [], seenLines: new Set(), distinctLines: 0, parents: [], seenParents: new Set(), hasPpid: false }
+        groups.set(name, group)
+      }
+      group.count += 1
+      const t = eventTime(event.t, fallbackT)
+      group.lastT = group.lastT === null ? t : Math.max(group.lastT, t)
+      const line = event.argv.join(' ')
+      if (!group.seenLines.has(line)) {
+        group.seenLines.add(line)
+        group.distinctLines += 1
+        if (group.lines.length < MAX_UI_PROGRAM_LINES) group.lines.push(boundedText(line))
+      }
+      if (Number.isInteger(event.ppid)) {
+        group.hasPpid = true
+        const label = pidProgram.get(event.ppid as number) ?? `pid ${event.ppid}`
+        if (!group.seenParents.has(label)) {
+          group.seenParents.add(label)
+          if (group.parents.length < MAX_UI_PROGRAM_PARENTS) group.parents.push(boundedString(label))
+        }
+      }
+    }
+    const ordered = [...groups.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+    const keptGroups = ordered.slice(0, MAX_ACTIVITY_PROGRAMS)
+    const programs: UiProgram[] = keptGroups.map(group => {
+      const omittedParents = Math.max(0, group.seenParents.size - group.parents.length)
+      return {
+        name: boundedString(group.name),
+        count: group.count,
+        lastSeenAt: group.lastT === null ? null : new Date(group.lastT).toISOString(),
+        lastSeenAgo: group.lastT === null ? null : agoText(now - group.lastT),
+        lines: group.lines,
+        omittedLines: Math.max(0, group.distinctLines - group.lines.length),
+        parents: group.hasPpid ? group.parents : null,
+        omittedParents,
+      }
+    })
+    commandsOmitted = Math.max(lines.omitted, ordered.length - programs.length)
+      + programs.reduce((sum, program) => sum + program.omittedLines + program.omittedParents, 0)
     commands = { total: count(summary.commands.total), lines: lines.kept, programs }
   }
 
@@ -266,6 +392,50 @@ export function getUiSession(selector: string): UiSessionDetail {
 
   const notes = boundedList(summary.notes.map(note => String(note)), MAX_ACTIVITY_NOTES)
 
+  // The timeline: project changes first as one "so far" block — a change
+  // event is stamped when the session ends (or when a running session's
+  // changes are computed now), not when the file changed, so it has no
+  // honest moment of its own — then every timed row newest first. Net rows
+  // collapse repeats: one per first sight of a target and one per change of
+  // its outcome, and a closing tally never adds a row of its own.
+  const fileEntries: UiTimelineEntry[] = []
+  const seenFiles = new Set<string>()
+  for (const op of ['created', 'modified', 'deleted'] as const) {
+    for (const path of summary.changes[op]) {
+      const key = `${op}\n${path}`
+      if (seenFiles.has(key)) continue
+      seenFiles.add(key)
+      fileEntries.push({ kind: 'file', t: null, ago: 'so far', text: boundedText(`${op} ${String(path)}`) })
+    }
+  }
+  const timed: (UiTimelineEntry & { seq: number })[] = []
+  const lastOutcome = new Map<string, string>()
+  let seq = 0
+  // Outcome changes are judged in time order, whatever order a record holds them.
+  const chronological = [...events].sort((a, b) => eventTime(a.t, fallbackT) - eventTime(b.t, fallbackT))
+  for (const event of chronological) {
+    if (event.kind === 'exec') {
+      if (meta.sources.exec !== true) continue
+      const t = eventTime(event.t, fallbackT)
+      timed.push({ kind: 'cmd', t, ago: agoText(now - t), text: boundedText(event.argv.join(' ')), seq: seq++ })
+    } else if (event.kind === 'net') {
+      if (event.tally === true) continue
+      const key = `${typeof event.host === 'string' ? event.host : ''}:${event.port}`
+      if (lastOutcome.get(key) === event.outcome) continue
+      lastOutcome.set(key, event.outcome)
+      const t = eventTime(event.t, fallbackT)
+      const word = event.outcome === 'allowed' ? 'allowed' : event.outcome === 'denied' ? 'refused' : 'failed'
+      timed.push({ kind: 'net', t, ago: agoText(now - t), text: boundedText(`${key} ${word}`), seq: seq++ })
+    } else if (event.kind === 'note') {
+      const t = eventTime(event.t, fallbackT)
+      timed.push({ kind: 'note', t, ago: agoText(now - t), text: boundedText(event.text), seq: seq++ })
+    }
+  }
+  timed.sort((a, b) => (b.t ?? 0) - (a.t ?? 0) || b.seq - a.seq)
+  const allTimeline = [...fileEntries, ...timed.map(({ seq: _seq, ...entry }) => entry)]
+  const timeline = allTimeline.slice(0, MAX_UI_TIMELINE_ROWS)
+  const timelineOmitted = Math.max(0, allTimeline.length - timeline.length)
+
   const command = Array.isArray(meta.command)
     ? redactArgv(meta.command.filter(word => typeof word === 'string')).map(word => boundedString(word))
     : null
@@ -278,6 +448,7 @@ export function getUiSession(selector: string): UiSessionDetail {
     commands: commandsOmitted,
     fileOperations: fileOperationsOmitted,
     notes: notes.omitted,
+    timeline: timelineOmitted,
   }
 
   const value: UiSessionDetail = {
@@ -298,6 +469,8 @@ export function getUiSession(selector: string): UiSessionDetail {
     commands,
     fileOperations,
     notes: notes.kept,
+    timeline,
+    timelineTruncated: timelineOmitted > 0,
     truncated: Object.values(omitted).some(value => value > 0),
     omitted,
   }
