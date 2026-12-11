@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { Command, InvalidArgumentError } from 'commander'
 import { parsePort } from '../network/forward.js'
-import { startUiServer } from '../ui/server.js'
+import { dashboardBrowserUrl, runningDashboard, startUiServer, stopRunningDashboard } from '../ui/server.js'
 
 /**
  * `vajra ui`: one dashboard over every recorded session, where each
@@ -11,7 +11,7 @@ import { startUiServer } from '../ui/server.js'
  * `src/ui/server.ts` for the protections it copies from the control page.
  */
 
-const UI_USAGE = 'Usage: vajra ui [--port <n>] [--open]'
+const UI_USAGE = 'Usage: vajra ui [--port <n>] [--open] [--new] [--stop]'
 
 /** Ask the desktop to open a page. False when there is no way to, so the address printed instead stands. */
 async function openBrowser(url: string): Promise<boolean> {
@@ -33,12 +33,51 @@ export function uiCommand(): Command {
       try { return parsePort(value, '--port') } catch (error) { throw new InvalidArgumentError(error instanceof Error ? error.message : String(error)) }
     })
     .option('--open', 'Open the dashboard in a browser (the address is printed either way)')
-    .addHelpText('after', `\n${UI_USAGE}\n\nPrints one line, "vajra: dashboard: http://127.0.0.1:<port>/#<token>". The token is in the page address's fragment; stop the dashboard with Ctrl-C.\n`)
-    .action(async (options: { port?: number; open?: boolean }) => {
+    .option('--new', 'Start a second dashboard even when one is already running (it is not recorded, so vajra status and a later vajra ui still find the first)')
+    .option('--stop', 'Stop the running dashboard recorded in the state directory, and exit')
+    .addHelpText('after', `\n${UI_USAGE}\n\nPrints one line, "vajra: dashboard: http://127.0.0.1:<port>/#<token>". The token is in the page address's fragment; stop the dashboard with Ctrl-C or \`vajra ui --stop\`. While one is running, another \`vajra ui\` prints its address and starts nothing (unless --new is given).\n`)
+    .action(async (options: { port?: number; open?: boolean; new?: boolean; stop?: boolean }) => {
+      if (options.stop === true) {
+        const { stopped, record } = await stopRunningDashboard()
+        if (!stopped) {
+          process.stderr.write(record === null
+            ? 'vajra: ui: the dashboard is not running\n'
+            : `vajra: ui: the dashboard (process ${record.pid}) is still running after SIGTERM\n`)
+          process.exitCode = 1
+          return
+        }
+        process.stderr.write(`vajra: dashboard stopped: http://127.0.0.1:${record?.port}/\n`)
+        return
+      }
       const wantedPort = options.port
+      const second = options.new === true
+      if (!second) {
+        // One dashboard at a time: a record whose pid is still that vajra
+        // process and whose port still answers names the running one, and
+        // starting another would only fork the token and the port. A
+        // record that fails either check is stale and already cleared.
+        const running = await runningDashboard()
+        if (running !== null) {
+          const url = dashboardBrowserUrl(running)
+          if (wantedPort !== undefined && wantedPort !== running.port) {
+            process.stderr.write(`vajra: dashboard already running: ${url} (port ${wantedPort} was asked for; nothing started)\n`)
+            process.exitCode = 1
+            return
+          }
+          process.stderr.write(`vajra: dashboard already running: ${url}\n`)
+          if (options.open === true && await openBrowser(url)) {
+            process.stderr.write('vajra: dashboard opened in your browser\n')
+          }
+          return
+        }
+      }
       let server
       try {
-        server = await startUiServer(wantedPort !== undefined ? { port: wantedPort } : {})
+        server = await startUiServer({
+          ...(wantedPort !== undefined ? { port: wantedPort } : {}),
+          // A --new dashboard is deliberate and second: it must not take over the record the first one's finders read.
+          record: !second,
+        })
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code
         const detail = code === 'EADDRINUSE'

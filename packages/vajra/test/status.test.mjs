@@ -151,10 +151,11 @@ test('status with no sessions prints one line and exits 0 (human and JSON)', t =
   const fx = fixture(t)
   const human = fx.run(['status'])
   assert.equal(human.status, 0, human.stderr)
-  assert.deepEqual(human.stdout.trim().split('\n'), ['No confined sessions are running.'])
+  // The dashboard line is always last, running or not (see ui-single.test.mjs for the running case).
+  assert.deepEqual(human.stdout.trim().split('\n'), ['No confined sessions are running.', 'dashboard: not running (start it with vajra ui)'])
   const json = fx.run(['status', '--json'])
   assert.equal(json.status, 0, json.stderr)
-  assert.deepEqual(JSON.parse(json.stdout), { sessions: [] })
+  assert.deepEqual(JSON.parse(json.stdout), { sessions: [], dashboard: { running: false, port: null } })
 })
 
 test('a record whose outer process is gone is shown and stopped as stale', async t => {

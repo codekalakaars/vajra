@@ -5,6 +5,7 @@ import { sessionDisplayName } from '../activity/name.js'
 import { redactArgv } from '../activity/events.js'
 import { safe } from '../activity/sanitize.js'
 import { processLive, stopSession } from './session-control.js'
+import { runningDashboard } from '../ui/server.js'
 
 /**
  * `vajra status` and `vajra stop`: see and end the confined sessions running
@@ -97,34 +98,41 @@ function currentSessions(): StoredSession[] {
   return listSessions().filter(session => session.meta.endedAt === undefined)
 }
 
-function printStatus(json: boolean): void {
+async function printStatus(json: boolean): Promise<void> {
   const views = currentSessions().map(session => viewOf(session, Date.now()))
+  // The dashboard record is verified the same way `vajra ui` verifies it
+  // (pid still that vajra process, port still answering), and only its
+  // port is shown: the token in that record is the dashboard's credential
+  // and never belongs in a listing.
+  const running = await runningDashboard()
+  const dashboard = { running: running !== null, port: running?.port ?? null }
   if (json) {
-    console.log(JSON.stringify({ sessions: views }, null, 2))
+    console.log(JSON.stringify({ sessions: views, dashboard }, null, 2))
     return
   }
   if (views.length === 0) {
     out('No confined sessions are running.')
-    return
+  } else {
+    out('ID                        NAME                  STATE   RULES    PID     AGE   STARTED               AGENT   PROJECT  NETWORK              HEADLESS  COMMAND')
+    for (const view of views) {
+      const network = view.network === null ? '-' : view.allowlistSize !== null ? `${view.network} allowlist=${view.allowlistSize}` : view.network
+      out([
+        view.id,
+        view.name ?? '-',
+        view.state,
+        view.rulesChanged === null ? '-' : view.rulesChanged ? 'changed' : 'current',
+        view.pid === null ? '-' : String(view.pid),
+        view.age,
+        view.startedAt ?? '-',
+        view.agent ?? '-',
+        view.project ?? '-',
+        network,
+        view.headless === null ? '-' : view.headless ? 'yes' : 'no',
+        view.command === null || view.command.length === 0 ? '-' : view.command.join(' '),
+      ].join('  '))
+    }
   }
-  out('ID                        NAME                  STATE   RULES    PID     AGE   STARTED               AGENT   PROJECT  NETWORK              HEADLESS  COMMAND')
-  for (const view of views) {
-    const network = view.network === null ? '-' : view.allowlistSize !== null ? `${view.network} allowlist=${view.allowlistSize}` : view.network
-    out([
-      view.id,
-      view.name ?? '-',
-      view.state,
-      view.rulesChanged === null ? '-' : view.rulesChanged ? 'changed' : 'current',
-      view.pid === null ? '-' : String(view.pid),
-      view.age,
-      view.startedAt ?? '-',
-      view.agent ?? '-',
-      view.project ?? '-',
-      network,
-      view.headless === null ? '-' : view.headless ? 'yes' : 'no',
-      view.command === null || view.command.length === 0 ? '-' : view.command.join(' '),
-    ].join('  '))
-  }
+  out(running === null ? 'dashboard: not running (start it with vajra ui)' : `dashboard: http://127.0.0.1:${running.port}/ (vajra ui)`)
 }
 
 async function stopOne(session: StoredSession, force: boolean): Promise<boolean> {
@@ -170,7 +178,7 @@ export function statusCommand(): Command {
     .allowExcessArguments(false)
     .option('--json', 'Print the running sessions as JSON')
     .addHelpText('after', `\n${STATUS_USAGE}\n\nA session whose outer vajra process is gone is shown as stale, not running.\n`)
-    .action((options: { json?: boolean }) => { printStatus(options.json === true) })
+    .action(async (options: { json?: boolean }) => { await printStatus(options.json === true) })
 }
 
 export function stopCommand(): Command {
