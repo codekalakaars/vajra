@@ -6,7 +6,7 @@ import { basename, isAbsolute, join } from 'node:path'
 import type { ActivityEvent, NewActivityEvent, SessionMeta } from './events.js'
 import { cleanSessionName, sessionDisplayName } from './name.js'
 import { defaultRetentionPolicy, planPrune, removeSessionDir, type PruneResult, type RetentionPolicy } from './retention.js'
-import { processExists } from '../platform/processes.js'
+import { processExists, processLive, procStartTime as startedAt } from '../platform/processes.js'
 
 /**
  * Where sessions are recorded: `$XDG_STATE_HOME/vajra/activity` when that is an absolute path, else
@@ -43,17 +43,6 @@ export function newSessionId(now = new Date()): string {
   const pad = (n: number, width = 2) => String(n).padStart(width, '0')
   const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
   return `${stamp}-${randomBytes(2).toString('hex')}`
-}
-
-/** Field 22 of /proc/<pid>/stat (the start time in clock ticks since boot), or null where there is no /proc to read. */
-function procStartTimeFor(pid: number): string | null {
-  try {
-    const stat = readFileSync(`/proc/${pid}/stat`, 'utf-8')
-    // Field 22, counted after the command name, which may itself hold spaces and parentheses.
-    return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19] ?? null
-  } catch {
-    return null
-  }
 }
 
 /** Append-only recorder for one session. Synchronous writes: an event must be on disk before a crash. */
@@ -100,7 +89,7 @@ export class ActivityLog {
     const id = basename(dir)
     chmodSync(dir, 0o700)
     // The start time is taken here, where pid is set, so every recorder path stamps it the same way.
-    const procStartTime = procStartTimeFor(process.pid)
+    const procStartTime = startedAt(process.pid)
     // The name is stored in its cleaned form (or not at all): `--name` already
     // validated it, and a name arriving any other way must not put controls
     // into the record the listings print from.
@@ -252,16 +241,9 @@ export function sessionSizeBytes(dir: string): number {
 function isRunning(meta: SessionMeta): boolean {
   if (meta.endedAt !== undefined) return false
   // Asking the kernel with signal 0 works where there is no `/proc` to look
-  // in, and a process owned by someone else still counts as running.
-  if (!processExists(meta.pid)) return false
-  // The pid existing is not the session existing: the number may have been
-  // reused by an unrelated process after this session died. When the record
-  // kept the process's start time (every record now does), only the same
-  // process counts as the session still running.
-  if (typeof meta.procStartTime === 'string' && meta.procStartTime !== '') {
-    return procStartTimeFor(meta.pid) === meta.procStartTime
-  }
-  return true
+  // in, and a process owned by someone else still counts as running. The
+  // start time the record kept decides whether the process is this session.
+  return processLive(meta.pid, meta.procStartTime)
 }
 
 /** Every recorded session, newest first. Unreadable or foreign entries are skipped, never fatal. */

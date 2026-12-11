@@ -5,7 +5,7 @@ import { sessionDisplayName } from '../activity/name.js'
 import { redactArgv } from '../activity/events.js'
 import { safe } from '../activity/sanitize.js'
 import { briefSafe } from './display.js'
-import { procStartTime, processLive, stopSession } from './session-control.js'
+import { processLive, stopSession } from './session-control.js'
 import { runningDashboard } from '../ui/server.js'
 
 /**
@@ -160,11 +160,7 @@ async function runStop(selector: string, force: boolean): Promise<void> {
     // belongs to a different process) is reported and skipped: `stop all`
     // has done its job when every running session stopped, as it must also
     // work while other sessions are starting or ending around it.
-    const live = sessions.filter(session => {
-      const meta = session.meta
-      if (!processLive(meta.pid)) return false
-      return typeof meta.procStartTime !== 'string' || meta.procStartTime === '' || procStartTime(meta.pid) === meta.procStartTime
-    })
+    const live = sessions.filter(session => processLive(session.meta.pid, session.meta.procStartTime))
     for (const session of sessions) {
       if (!live.includes(session)) process.stderr.write(`vajra: stop: session ${session.meta.id} is stale; nothing to stop\n`)
     }

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { basename } from 'node:path'
 import type { StoredSession } from '../activity/log.js'
-import { processExists } from '../platform/processes.js'
+import { processExists, processLive, procStartTime } from '../platform/processes.js'
 import { setTimeout as delay } from 'node:timers/promises'
 
 /**
@@ -19,32 +19,8 @@ const STOP_WAIT_MS = 10_000
 /** After SIGKILL a process cannot refuse, so a shorter wait to confirm it is gone is enough. */
 const FORCE_WAIT_MS = 5_000
 
-/** Field 22 of /proc/<pid>/stat: the process start time in clock ticks since boot. */
-export function procStartTime(pid: number): string | null {
-  try {
-    const stat = readFileSync(`/proc/${pid}/stat`, 'utf-8')
-    // Field 22, counted after the command name, which may itself hold spaces and parentheses.
-    return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19] ?? null
-  } catch {
-    return null
-  }
-}
-
-/**
- * Whether a pid is a live process, not merely an unreaped one: signal 0 also
- * answers for a zombie, whose parent has not waited for it yet, so the state
- * letter in /proc/<pid>/stat decides ('Z' is gone for every purpose here).
- */
-export function processLive(pid: number): boolean {
-  if (!processExists(pid)) return false
-  try {
-    const stat = readFileSync(`/proc/${pid}/stat`, 'utf-8')
-    const state = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[0]
-    return state !== 'Z'
-  } catch {
-    return true // signal 0 said it exists and /proc cannot say more
-  }
-}
+/** Reading a process's state and start time, kept next to the other process readers; re-exported for the callers that came here for them. */
+export { processLive, procStartTime }
 
 async function waitProcessGone(pid: number, ms: number): Promise<boolean> {
   for (let waited = 0; waited < ms; waited += 100) {
