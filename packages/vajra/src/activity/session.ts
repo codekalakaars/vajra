@@ -46,6 +46,11 @@ export function getOrStartActivityLog(init: SessionInit, write: (line: string) =
   return current
 }
 
+/** The overload level of the running session, for status and the dashboard. */
+export function recordOverload(level: 'ok' | 'warning' | 'critical', why: string): void {
+  current?.setOverload(level, why)
+}
+
 /** The policy text the session is running now, so a later comparison with the file on disk can tell whether it has drifted. */
 export function recordPolicyApplied(text: string): void {
   current?.setPolicyHash(policyHash(text))

@@ -48,6 +48,13 @@ are built and verified (see [docs/releasing.md](docs/releasing.md)) but no
   session to restart from any terminal. Sessions have names (`--name`, else
   `<agent>@<folder>`), shown in `status`, `activity`, the summary and the
   shell prompt.
+- **Overload protection**, on by default: a session that overloads itself or
+  the machine is warned about (in the record, `vajra status` and the
+  dashboard, not onto an agent's screen), then if the overload lasts past a
+  grace period its heaviest branch is stopped, then the session (exit code
+  124). Defaults are relative to the machine, so a long build does not trip
+  them; `--max-memory`, `--max-cpu`, `--overload-grace` and
+  `--no-overload-guard` adjust it. See [docs/overload.md](docs/overload.md).
 - **Safer defaults for the plain shell and the terminal**: a bare `vajra`
   shell grants the agents installed on the machine (or exactly
   `--agent claude,codex`) instead of every agent's login and API hosts;

@@ -65,6 +65,8 @@ export interface UiSessionSummary {
   headless: boolean | null
   /** True when the rules on disk differ from the ones this running session started with; null when it cannot be said or the session is not running. */
   rulesChanged: boolean | null
+  /** The session's worst overload level and why, or null while it is fine. */
+  overload: { level: 'warning' | 'critical'; why: string } | null
 }
 
 export interface UiHost {
@@ -219,6 +221,7 @@ function summaryOf(session: StoredSession, now: number): UiSessionSummary {
     pid: Number.isInteger(meta.pid) && meta.pid > 0 ? meta.pid : null,
     headless: typeof meta.headless === 'boolean' ? meta.headless : null,
     rulesChanged: stateOf(session) === 'running' ? policyDriftOf(meta) : null,
+    overload: stateOf(session) === 'running' && meta.overload !== undefined && (meta.overload.level === 'warning' || meta.overload.level === 'critical') ? { level: meta.overload.level, why: boundedString(String(meta.overload.why ?? '')) } : null,
   }
 }
 

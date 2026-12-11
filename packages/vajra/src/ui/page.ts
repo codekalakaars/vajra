@@ -146,6 +146,7 @@ export function renderUiPage(nonce: string): string {
       top.appendChild(el('span', 'badge ' + session.state, session.state));
       if (session.agent) top.appendChild(el('span', 'badge', session.agent));
       if (session.rulesChanged) top.appendChild(el('span', 'badge changed', 'rules changed'));
+      if (session.overload) top.appendChild(el('span', 'badge changed', 'overload: ' + session.overload.level));
       row.appendChild(top);
       var sub = session.project || session.id;
       var subEl = el('div', 'sub', sub);
@@ -245,6 +246,7 @@ export function renderUiPage(nonce: string): string {
 
   function renderOverview(into, detail) {
     var session = detail.session;
+    if (session.overload) line(into, 'Overload ' + session.overload.level + ': ' + session.overload.why, 'muted');
     fieldList(into, [
       ['Session', session.id],
       ['State', session.state],
@@ -464,6 +466,7 @@ export function renderUiPage(nonce: string): string {
     head.appendChild(el('span', 'badge ' + session.state, session.state));
     if (session.agent) head.appendChild(el('span', 'badge', session.agent));
     if (session.rulesChanged) head.appendChild(el('span', 'badge changed', 'rules changed'));
+    if (session.overload) { head.appendChild(el('span', 'badge changed', 'overload: ' + session.overload.level)); }
     detailEl.appendChild(head);
     line(detailEl, session.id + (session.project ? ' · ' + session.project : ''), 'muted mono');
     renderRestartBox(detailEl, session);

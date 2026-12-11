@@ -5,7 +5,7 @@ import { constants as signalConstants } from 'node:os'
 import { currentCapabilities, judgeEnforcement } from '../guard/enforcement.js'
 import type { NetworkPolicy } from '../guard/network-policy.js'
 import { NetworkSessionManager } from '../network/session.js'
-import { finishActivity, getOrStartActivityLog, recordNet, recordPolicyApplied } from '../activity/session.js'
+import { finishActivity, getOrStartActivityLog, recordNet, recordOverload, recordPolicyApplied } from '../activity/session.js'
 import { redactArgv } from '../activity/events.js'
 import { sessionSummaryLines } from '../activity/session-summary.js'
 import { safe } from '../activity/sanitize.js'
@@ -29,6 +29,9 @@ import { beginNoPolicySession, enclosingPolicyWarnings, rejectPlantedPolicy, typ
 import { loadLaunchPolicy, prepareLaunch, type LaunchPolicyResolution } from './session-launch.js'
 import { timingMark, timingMeasure, timingMeasureAsync } from '../timing.js'
 import { classifyChange, type ChangeReport } from '../session/change.js'
+import { startOverloadGuard } from '../session/overload-guard.js'
+import type { OverloadLimits } from '../session/overload.js'
+import { protectedChain } from '../session/protected.js'
 import { controlSocketPath, prepareControlDir, stateInsideProject } from '../session/control.js'
 import { restartPreview } from '../session/preview.js'
 import { closeFd } from '@codekalakaars/vajra-sandbox'
@@ -79,6 +82,8 @@ export interface SessionRunOptions {
   learnNetwork?: boolean
   /** `--max-processes` and `--max-disk`: stop the session when it crosses a limit. Off unless given. */
   limits?: Limits
+  /** Overload protection (on unless `enabled` is false): the limits it was asked for beyond its defaults. */
+  overload?: { enabled: boolean; limits: Partial<OverloadLimits> }
   /** `--trace` (true) / `--no-trace` (false): record commands and files, or record nothing. Unset is the default in `traceModeFor`. */
   trace?: boolean
   /** `--trace-exec`: record only commands. Also the interactive default when nothing about tracing was named. */
@@ -570,7 +575,30 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
           }
         },
       })
+      // Overload protection: on by default. It warns, then stops the heaviest branch, and only then the session.
+      const stopOverload = options.overload?.enabled === false ? () => {} : startOverloadGuard({
+        rootPid: current.pid,
+        ...(options.overload !== undefined ? { limits: options.overload.limits } : {}),
+        protectedPids: () => protectedChain(current?.pid ?? 0),
+        onEvent: (event, text) => {
+          currentActivityLog()?.note(text)
+          // A line printed onto a terminal an agent is drawing on lands in the middle of its screen; the record, the
+          // dashboard and `vajra status` carry the warning there. Where nothing is drawn (headless, a pipe) it is printed.
+          if (headless || process.stderr.isTTY !== true || event.type === 'stop') process.stderr.write(displayLine(`vajra: ${text}`))
+        },
+        onLevel: (level, why) => recordOverload(level, why),
+        onStop: reason => {
+          breached = true
+          const pid = current?.pid ?? 0
+          if (pid > 0) {
+            try { process.kill(pid, 'SIGTERM') } catch { /* already gone */ }
+            setTimeout(() => { try { process.kill(pid, 'SIGKILL') } catch { /* gone */ } }, 3000).unref()
+          }
+          void reason
+        },
+      })
       const ended = await current.finished
+      stopOverload()
       stopWatch()
       lastCode = breached ? 124 : ended.code
       if (breached) return 124

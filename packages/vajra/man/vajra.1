@@ -81,6 +81,18 @@ Stop the session when its process tree grows past n processes
 .B \-\-max\-disk <size>
 Stop the session when it has written more than this much (for example 2G) under the project and its tool cache
 .TP
+.B \-\-max\-memory <size>
+Warn, then stop the heaviest branch (and finally the session) when the session's memory stays past this size (for example 4G) for the overload grace period
+.TP
+.B \-\-max\-cpu <cores>
+Warn, then stop the heaviest branch (and finally the session) when the session uses more than this many cores for the overload grace period
+.TP
+.B \-\-overload\-grace <seconds>
+How long an overload must last before Vajra stops what causes it (default 60)
+.TP
+.B \-\-no\-overload\-guard
+Turn off overload protection (on by default: it warns when the machine is overloaded and stops what causes it if it lasts)
+.TP
 .B \-\-trace
 Record which commands the session runs and which files it writes, so settings can be tuned from what the agent really did
 .TP
@@ -602,6 +614,18 @@ Stop the session when its process tree grows past n processes
 .TP
 .B \-\-max\-disk <size>
 Stop the session when it has written more than this much (for example 2G) under the project and its tool cache
+.TP
+.B \-\-max\-memory <size>
+Warn, then stop the heaviest branch (and finally the session) when the session's memory stays past this size (for example 4G) for the overload grace period
+.TP
+.B \-\-max\-cpu <cores>
+Warn, then stop the heaviest branch (and finally the session) when the session uses more than this many cores for the overload grace period
+.TP
+.B \-\-overload\-grace <seconds>
+How long an overload must last before Vajra stops what causes it (default 60)
+.TP
+.B \-\-no\-overload\-guard
+Turn off overload protection (on by default: it warns when the machine is overloaded and stops what causes it if it lasts)
 .TP
 .B \-\-trace
 Record which commands the session runs and which files it writes, so settings can be tuned from what the agent really did

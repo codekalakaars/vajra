@@ -76,6 +76,11 @@ export interface CliSessionOptions {
   stopWithParent?: boolean
   publish?: number[]
   maxProcesses?: number
+  maxMemory?: number
+  maxCpu?: number
+  overloadGrace?: number
+  /** Commander sets this to false for `--no-overload-guard`. */
+  overloadGuard?: boolean
   maxDisk?: number
   trace?: boolean
   traceExec?: boolean
@@ -116,6 +121,20 @@ export function addSessionOptions<T extends Command>(command: T): T {
     .addOption(new Option('--max-disk <size>', 'Stop the session when it has written more than this much (for example 2G) under the project and its tool cache').argParser((value: string) => {
       try { return parseSize(value) } catch (error) { throw new InvalidArgumentError(error instanceof Error ? error.message : String(error)) }
     }))
+    .addOption(new Option('--max-memory <size>', 'Warn, then stop the heaviest branch (and finally the session) when the session\'s memory stays past this size (for example 4G) for the overload grace period').argParser((value: string) => {
+      try { return parseSize(value) } catch (error) { throw new InvalidArgumentError(error instanceof Error ? error.message : String(error)) }
+    }))
+    .addOption(new Option('--max-cpu <cores>', 'Warn, then stop the heaviest branch (and finally the session) when the session uses more than this many cores for the overload grace period').argParser((value: string) => {
+      const cores = Number(value)
+      if (!Number.isFinite(cores) || cores <= 0) throw new InvalidArgumentError('--max-cpu must be a positive number of cores, such as 2 or 1.5')
+      return cores
+    }))
+    .addOption(new Option('--overload-grace <seconds>', 'How long an overload must last before Vajra stops what causes it (default 60)').argParser((value: string) => {
+      const seconds = Number(value)
+      if (!Number.isInteger(seconds) || seconds < 1 || seconds > 3600) throw new InvalidArgumentError('--overload-grace must be a whole number of seconds from 1 to 3600')
+      return seconds
+    }))
+    .option('--no-overload-guard', 'Turn off overload protection (on by default: it warns when the machine is overloaded and stops what causes it if it lasts)')
     .option('--trace', 'Record which commands the session runs and which files it writes, so settings can be tuned from what the agent really did')
     .option('--no-trace', 'Do not record commands: turn off the exec recording an interactive session does by default')
     .option('--trace-exec', 'Record only which commands the session runs (no file operations); the default for interactive sessions, and off for headless ones unless asked')
@@ -143,6 +162,9 @@ export function sessionOptions(options: CliSessionOptions) {
     ...(options.stopWithParent ? { stopWithParent: true } : {}),
     ...(options.publish !== undefined && options.publish.length > 0 ? { publishPorts: options.publish } : {}),
     ...(options.maxProcesses !== undefined || options.maxDisk !== undefined ? { limits: { ...(options.maxProcesses !== undefined ? { maxProcesses: options.maxProcesses } : {}), ...(options.maxDisk !== undefined ? { maxDiskBytes: options.maxDisk } : {}) } } : {}),
+    ...(options.overloadGuard === false || options.maxMemory !== undefined || options.maxCpu !== undefined || options.overloadGrace !== undefined
+      ? { overload: { enabled: options.overloadGuard !== false, limits: { ...(options.maxMemory !== undefined ? { maxMemoryBytes: options.maxMemory } : {}), ...(options.maxCpu !== undefined ? { maxCpuCores: options.maxCpu } : {}), ...(options.overloadGrace !== undefined ? { graceMs: options.overloadGrace * 1000 } : {}) } } }
+      : {}),
     ...(options.trace !== undefined ? { trace: options.trace } : {}),
     ...(options.traceExec ? { traceExecOnly: true } : {}),
     ...(options.traceReads ? { traceReads: true } : {}),
@@ -274,7 +296,7 @@ export function buildSessionProgram(): Command {
 }
 
 /** Root options that take the following token as their value (see `addSessionOptions`). */
-const VALUE_OPTIONS = new Set(['--project', '--preset', '--network', '--allow-loopback', '--publish', '--max-processes', '--max-disk', '--name', '--agent'])
+const VALUE_OPTIONS = new Set(['--project', '--preset', '--network', '--allow-loopback', '--publish', '--max-processes', '--max-disk', '--max-memory', '--max-cpu', '--overload-grace', '--name', '--agent'])
 
 /** Words that start a session rather than name another subcommand. */
 const SESSION_WORDS = new Set(['run', ...AGENTS.map(agent => agent.name), 'agy'])

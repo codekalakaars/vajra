@@ -64,6 +64,8 @@ interface StatusView {
   headless: boolean | null
   /** True when the rules on disk differ from the ones the session started with; null when it cannot be said. Only meaningful while running. */
   rulesChanged: boolean | null
+  /** The session's worst overload level and why, or null while it is fine. */
+  overload: { level: 'warning' | 'critical'; why: string } | null
 }
 
 function viewOf(session: StoredSession, now: number): StatusView {
@@ -90,6 +92,7 @@ function viewOf(session: StoredSession, now: number): StatusView {
     pid: Number.isInteger(meta.pid) && meta.pid > 0 ? meta.pid : null,
     headless: typeof meta.headless === 'boolean' ? meta.headless : null,
     rulesChanged: session.running && processLive(meta.pid) ? policyDriftOf(meta) : null,
+    overload: meta.overload !== undefined && (meta.overload.level === 'warning' || meta.overload.level === 'critical') ? { level: meta.overload.level, why: safe(String(meta.overload.why ?? '')) } : null,
   }
 }
 
@@ -113,7 +116,7 @@ async function printStatus(json: boolean): Promise<void> {
   if (views.length === 0) {
     out('No confined sessions are running.')
   } else {
-    out('ID                        NAME                  STATE   RULES    PID     AGE   STARTED               AGENT   PROJECT  NETWORK              HEADLESS  COMMAND')
+    out('ID                        NAME                  STATE   RULES    LOAD      PID     AGE   STARTED               AGENT   PROJECT  NETWORK              HEADLESS  COMMAND')
     for (const view of views) {
       const network = view.network === null ? '-' : view.allowlistSize !== null ? `${view.network} allowlist=${view.allowlistSize}` : view.network
       out([
@@ -121,6 +124,7 @@ async function printStatus(json: boolean): Promise<void> {
         view.name ?? '-',
         view.state,
         view.rulesChanged === null ? '-' : view.rulesChanged ? 'changed' : 'current',
+      view.overload === null ? 'ok' : view.overload.level,
         view.pid === null ? '-' : String(view.pid),
         view.age,
         view.startedAt ?? '-',

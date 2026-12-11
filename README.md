@@ -100,7 +100,7 @@ exec "$HOME/.local/bin/vajra" run --headless --preset balanced --agent claude --
 
 ### Stop a runaway agent
 
-For long unattended runs, `--max-processes 500` and `--max-disk 5G` stop a session that forks without end or fills the disk (exit code 124, the reason on stderr and in `vajra activity`). They are off unless you pass them.
+Overload protection is on by default: it warns when a session, or the machine because of it, crosses a limit, and if the overload is not cleared within a minute it stops the heaviest branch of the session's process tree, then the session (exit code 124). The defaults are relative to the machine (load above 4 per core, memory under 5% available, thousands of processes), so a long build does not trip them. `--max-memory 4G`, `--max-cpu 4`, `--overload-grace 30` and `--no-overload-guard` adjust it; `--max-processes 500` and `--max-disk 5G` stop a runaway session at once. See [docs/overload.md](docs/overload.md).
 
 ### See what an agent did, then tune your settings
 
@@ -126,7 +126,7 @@ A command started by `vajra run` or `vajra <agent>` keeps its own exit code. Vaj
 | Exit code | Meaning |
 |-----------|---------|
 | 0 | success, or help and version were printed |
-| 124 | `--max-processes` or `--max-disk` stopped the session |
+| 124 | `--max-processes`, `--max-disk` or overload protection stopped the session |
 | 125 | a usage error or setup refusal: unknown option or command, missing command, unknown `--agent`, unenforceable policy, no such project |
 | 126 | a directly started command was found but could not be executed |
 | 127 | a directly started command was not found |
@@ -335,7 +335,7 @@ A cache is deliberately not shared between projects. A tool that ignores its var
 - **Open mode isolates abstract Unix sockets only on Linux 6.12 or later** (Landlock ABI 6). On an older kernel a host service listening on one can be reachable. Restricted mode isolates them on every kernel, but a pathname socket inside a granted directory (the project, `TMPDIR`, or agent state) remains reachable in either mode. Keep sockets with authority over the host out of granted directories.
 - **Names and metadata inside granted directories are visible**, including the project, toolchains and agent state.
 - **Git commit mode has fixed costs.** Configuration-changing commands fail. Hidden state such as a new `.git/commondir` or executable rebase todos is detected after the fact, not prevented. A writable tracked `.gitattributes` can activate a filter the developer already configured, and environment variables on the developer side remain trusted.
-- **Resource limits are opt-in and polled.** `--max-processes` and `--max-disk` stop a runaway session (about every 2 seconds); CPU and memory are not capped.
+- **Overload protection is polling, not a kernel limit.** It checks from the host every two seconds, so a fork faster than that can overshoot once; there is no total across sessions and no cgroup limit yet. See [docs/overload.md](docs/overload.md).
 - **The activity record is partial.** `vajra activity` lists the files a session changed and, with a restricted or learning network, the hosts it reached; commands are recorded by default for interactive sessions (`--no-trace` turns them off; headless runs need `--trace-exec` or `--trace`), and file operations need `--trace`. Reads are not recorded unless `--trace-reads` is on.
 - **Linux only, kernel 6.2 or later.** There is no macOS or Windows backend, and the CLI refuses to run elsewhere rather than running unconfined; macOS work is paused and macOS is not supported. A kernel with an older Landlock ABI is refused too, because it cannot enforce every right; `VAJRA_ALLOW_DEGRADED=1` runs it anyway with a loud warning. Development and most testing are on Ubuntu 24.04 on x86-64, and CI also records arm64 and other runners; see [docs/support.md](docs/support.md).
 - **The same kernel and user account.** Vajra is a sandbox for an agent, not a virtual machine. Kernel exploits and a malicious developer are outside its scope.
