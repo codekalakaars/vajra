@@ -111,7 +111,15 @@ Replace `X.Y.Z` with the version being cut, e.g. `0.1.0`.
    heading to `[X.Y.Z] - <date>` and leave a fresh `Unreleased`
    section above it. For the first release, also update the README's
    install section that currently says the packages are not published
-   yet. Work from a clean tree.
+   yet. Work from a clean tree. Before that, the tree must be
+   release-clean: `node packages/vajra/scripts/check-docs.mjs` reports
+   no findings, regenerating the man page
+   (`node packages/vajra/scripts/generate-manpage.mjs` from
+   `packages/vajra`, deterministic output) leaves
+   `packages/vajra/man/vajra.1` unchanged — the manpage test fails
+   when it drifts — and one full test run through
+   `packages/vajra/scripts/run-suite.sh` passes (never a bare full
+   `node --test`; see [testing.md](testing.md)).
 2. **Check the candidate (command 1).** The shell must have no publish
    token in it:
 

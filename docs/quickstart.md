@@ -250,8 +250,10 @@ vajra activity show last
 This summarises the files the session changed, the hosts it reached, and
 settings worth considering. See [activity.md](activity.md).
 
-## Using it with T3 Code
+## Using it with T3 Code (experimental)
 
+The T3 Code integration is experimental and paused, and is not part of the
+0.1.0 support promise (see [support.md](support.md#support-promise-for-010)).
 If you run your agents through T3 Code, `vajra wrappers install` generates
 wrapper scripts for its Claude provider, and
 `vajra opencode-broker` confines OpenCode per thread; Codex gets no wrapper

@@ -2,6 +2,31 @@
 
 Vajra confines files with Landlock, and Landlock gained the controls Vajra relies on in steps. This page says which machines Vajra runs on, what it does on the others, and which combinations have actually been tested. `vajra doctor` is the authority on a given machine: it reports each requirement and exits 1 when Vajra cannot run.
 
+## Support promise for 0.1.0
+
+0.1.0 is the first public release of the CLI. This section is the whole support promise for it: what is supported, what is experimental (present and usable, but may change or be removed without notice — do not build on it), and what is unsupported (refused, or no promise at all). The detail and the dated test evidence behind each line are below and in the linked pages.
+
+**Supported**
+
+- **Platform.** Linux with glibc on x86-64 or arm64, kernel 6.2 or later with Landlock enabled in the active LSMs (Landlock ABI 3 or later; see the Requirements table below for what `vajra doctor` checks). x86-64 is the primary tested platform; arm64 is supported with CI evidence (the dated rows below record a full-suite pass, seccomp tests included, on an arm64 runner). `bubblewrap` must be installed and able to build the view here — Vajra enforces no version floor and probes the installed one; only bubblewrap 0.9.0 has been measured. Node 22 or later runs the installed CLI; building from a checkout additionally needs pnpm and a Rust toolchain.
+- **Agents.** Direct profiles and commands for Claude Code, OpenCode and Codex (`vajra claude`, `vajra opencode`, `vajra codex`), with the network host lists measured for them in [agent-hosts.md](agent-hosts.md) (credential-free measurement, plus the signed-in runs recorded there: Claude's model API and token endpoint, Codex for both API-key and ChatGPT login, OpenCode Go). A different OpenCode provider, a login or update flow, or any other host an agent turns out to need is allowed by adding that exact `host:443` — that is supported, the host list itself is not promised closed.
+- **Ecosystems (measured).** Cache redirects, output folders and registry presets measured in restricted sessions: Node (npm/pnpm; yarn/bun through the npm preset), Python pip, Go, Rust (`cargo fetch`), Maven and Gradle (core resolved from Maven Central; the Gradle plugin portal is not proven sufficient), Composer, Deno, and C/C++ with make/cmake. See the verified table in [ecosystems.md](ecosystems.md).
+- **CLI.** The commands in [cli.md](cli.md) — the confined shell, `run` and the direct agent commands, `init`, `doctor` (including the interactive `--fix`, which changes nothing without a yes), `why`, `config`, `activity`, `status`, `stop`, `restart`, `undo`, `ui`, `completion` and the man page — with `.vajra.json` project policy, per-agent user configuration, the control page, restricted networking with loopback forwarding, read-only git with opt-in commit mode, the activity record, overload protection and the disk caps.
+
+**Experimental**
+
+- **T3 Code integration** (`vajra wrappers`, `vajra opencode-broker`): **experimental, the integration work is paused, and it is not part of the 0.1.0 support promise.** It may change or be removed without notice. Codex through T3 is not confined at all (there is no wrapper for it), and running the whole T3 app in one sandbox ([t3-whole-app.md](t3-whole-app.md)) is a design, not built.
+- **`--cgroup-dir` kernel limits**: opt-in, needs a delegated cgroup2 parent (`vajra doctor`'s Cgroups row reports availability, info-only); bounds processes, memory and CPU — not disk — and imposes no cross-session total.
+- **`VAJRA_ALLOW_DEGRADED=1`** on an ABI 1–2 kernel: refused by default; the opt-in runs with a loud warning and whatever the older ABI cannot enforce (truncation, and on ABI 1 cross-directory moves) unenforced.
+- **Ecosystems (documented, not verified locally):** uv, .NET, Ruby, Dart/Flutter, Elixir, Haskell, Swift and Zig — table entries, cache variables and registry presets ship, but the toolchain was not installed on the measuring machine, so no measured promise is made for them. Zig's HTTP client also ignores `HTTPS_PROXY`.
+
+**Unsupported**
+
+- macOS, Windows, musl systems, and architectures other than x86-64/arm64: no addon exists and the CLI refuses to start rather than run unconfined.
+- A kernel below 6.2 / Landlock ABI 3 (refused; the experimental degraded opt-in above is the only way past, and a kernel with no Landlock is refused even with it), or a kernel without `landlock` in the active LSMs.
+- The Antigravity (`agy`) agent: profile, commands, preset and wrappers were removed. (Running an `agy` binary as a plain command through `vajra run -- …` still works, confined like any other command, with no agent state granted.)
+- Restricted-network destinations beyond exact `host:443`: no wildcards, IP literals, other ports, UDP or QUIC. Open mode (`--network open`) is a deliberate opt-out that shares the host network, with the abstract-socket caveat below ABI 6.
+
 ## Requirements
 
 | Requirement | Needed | Checked by Vajra |

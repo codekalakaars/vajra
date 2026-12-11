@@ -1,5 +1,10 @@
 # OpenCode per thread, through a Vajra broker
 
+> **Status: experimental.** The T3 Code integration is paused and is **not
+> part of the 0.1.0 CLI support promise** (see
+> [support.md](support.md#support-promise-for-010)). It may change or be
+> removed without notice; this document is kept as the record of the work.
+
 Can one shared OpenCode server be replaced by a small Vajra broker, so that
 each T3 thread's OpenCode work runs in its own confined child server, with no
 change to T3 Code except pointing its existing external-server setting at the
