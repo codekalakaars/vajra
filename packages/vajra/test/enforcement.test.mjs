@@ -162,6 +162,34 @@ test('simulated absence of Landlock is refused even with the opt-in', t => {
   assert.deepEqual(run.entries, [])
 })
 
+const canFakeRoot = spawnSync('unshare', ['-Ur', 'true'], { encoding: 'utf-8' }).status === 0
+
+test('as root (faked with a user namespace) a run refuses at 125, and the opt-in reaches the inner guard', { skip: canFakeRoot ? false : 'unshare -Ur is not available here' }, t => {
+  const launchAsRoot = extraEnv => {
+    const scratch = mkdtempSync(join(tmpdir(), 'vajra-floor-root-'))
+    t.after(() => rmSync(scratch, { recursive: true, force: true }))
+    const home = join(scratch, 'home')
+    const project = join(scratch, 'project')
+    mkdirSync(home)
+    mkdirSync(project)
+    spawnSync('git', ['init', '-q', project])
+    writeFileSync(join(project, '.vajra.json'), JSON.stringify({ version: 1 }))
+    return spawnSync('unshare', ['-Ur', process.execPath, cli, 'run', '--no-browser', '--agent', 'none', '--', 'echo', 'ran'], {
+      cwd: project,
+      encoding: 'utf-8',
+      timeout: 120_000,
+      env: { PATH: process.env.PATH, HOME: home, TERM: 'xterm', LANG: 'C.UTF-8', ...extraEnv },
+    })
+  }
+  const refused = launchAsRoot({})
+  assert.equal(refused.status, 125, refused.stderr)
+  assert.match(refused.stderr, /will not run as root \(uid 0\)/)
+  assert.equal(refused.stdout, '')
+  const allowed = launchAsRoot({ [ALLOW_ROOT]: '1' })
+  assert.equal(allowed.status, 0, allowed.stderr)
+  assert.equal(allowed.stdout.trim(), 'ran')
+})
+
 test('a fully capable kernel is unaffected', t => {
   const run = launch(t, {})
   assert.equal(run.status, 0, run.stderr)

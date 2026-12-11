@@ -70,7 +70,7 @@ replaceExact(
       '. There is no addon for this platform/libc, so Vajra cannot confine anything here and refuses to start.'
   }
   if (loadError) {
-    message += \` Underlying error: \${loadError.message}\`
+    message += \` Underlying error: \${loadError.message.split('\\n')[0]}\`
   }
   throw new Error(message)
 }`,
