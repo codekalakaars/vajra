@@ -1,15 +1,23 @@
 import { spawn, type ChildProcess } from 'node:child_process'
-import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, statSync, writeFileSync } from 'node:fs'
+import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { randomBytes } from 'node:crypto'
+import { DEFAULT_LIMITS } from './overload.js'
 
 /**
  * Optional kernel enforcement of a session's own resource limits with cgroup2.
  *
  * The polling overload guard and the process/disk guardrails stay the default and the fallback (see
  * `overload.ts` and `guardrails.ts`): they watch from the host and act after a grace period. This module
- * ADDS an opt-in kernel layer, asked for with `--cgroup-dir <path>`: the outer process creates one child
- * cgroup under a delegated parent the developer named, writes the effective limits into it (`pids.max`
+ * ADDS a kernel layer that is automatic where the machine allows it (`resolveSessionCgroup`, mode
+ * `auto`, the CLI default): the probe the doctor row already runs finds a delegated, writable,
+ * user-owned cgroup2 subtree with the needed controllers enabled for children, and the outer process
+ * creates one child cgroup there. When no such subtree exists the session runs exactly as it would
+ * without cgroups, with the polling guards, and the reason is recorded where `vajra status` and
+ * `vajra doctor` read it. `--cgroup-dir <path>` (mode `explicit`) keeps the older strict behaviour —
+ * the named parent, and a refusal (125) when it cannot be used — and `--no-cgroup` (mode `off`) turns
+ * the automatic layer off. The outer process creates one child
+ * cgroup under the parent, writes the effective limits into it (`pids.max`
  * from the process limit, `cpu.max` from the CPU limit in cores, `memory.max` — with `memory.swap.max`
  * 0, so anonymous memory cannot swap past the cap — from the memory limit), binds that one directory
  * into the bubblewrap view, and the inner process joins it (by writing its own pid to `cgroup.procs`)
@@ -17,9 +25,14 @@ import { randomBytes } from 'node:crypto'
  * no cgroup equivalent here: `io.max` is per-device read/write bandwidth, not a growth cap, so the
  * polling disk guardrail remains the only disk bound.
  *
- * A cgroup that was asked for but cannot be applied is a refusal (the caller maps it to exit 125), never
- * a quieter session without it: that is the same rule every other guard here follows. When `--cgroup-dir`
- * is absent this module is never consulted and nothing changes.
+ * A cgroup that was explicitly asked for (`--cgroup-dir`) but cannot be applied is a refusal (the
+ * caller maps it to exit 125), never a quieter session without it: that is the same rule every other
+ * guard here follows. The automatic mode is the deliberate exception: it is best effort, because the
+ * polling guards are the documented fallback, so a probe or creation failure there degrades to them
+ * with the reason recorded, never to a start refusal. Creation in both modes stays inside the
+ * discovered or named parent: the parent and the finished leaf are resolved to real paths and must
+ * still sit under the cgroup2 mount (and the leaf directly under the parent's real path), so a
+ * symlink or `..` spelling cannot place a session cgroup anywhere unexpected.
  *
  * Measured on kernel 6.8 (Ubuntu 24.04, systemd user-session delegation), which is the evidence the
  * choices below rest on:
@@ -65,6 +78,10 @@ export interface CgroupFs {
   isDirectory(path: string): boolean
   writable(path: string): boolean
   exists(path: string): boolean
+  /** The path with every symlink component resolved, or null when it cannot be resolved (missing). */
+  realpath(path: string): string | null
+  /** The uid owning `path`, or null when it cannot be read. */
+  ownerUid(path: string): number | null
 }
 
 export const nodeCgroupFs: CgroupFs = {
@@ -82,6 +99,12 @@ export const nodeCgroupFs: CgroupFs = {
     try { accessSync(path, constants.W_OK); return true } catch { return false }
   },
   exists(path) { return existsSync(path) },
+  realpath(path) {
+    try { return realpathSync(path) } catch { return null }
+  },
+  ownerUid(path) {
+    try { return statSync(path).uid } catch { return null }
+  },
 }
 
 /** A path made safe to print in a refusal: control characters shown as escapes, length bounded. */
@@ -147,6 +170,44 @@ export function cpuMaxValue(cores: number): string {
   return `${Math.round(cores * CPU_PERIOD_US)} ${CPU_PERIOD_US}`
 }
 
+/**
+ * The built-in process cap written to `pids.max` when a session cgroup is active and the developer
+ * set no process limit of their own: the overload guard's hard process threshold (3000), scaled up
+ * on machines with more cores because legitimate parallelism (build jobs, test shards, language
+ * servers) scales with cores — 250 tasks per core. Measured on a 12-core machine (see
+ * docs/overload.md): `make -j12`, cargo, `node --test` at concurrency 16 and `go test` peaked at
+ * 25-33 processes and at most about 135 tasks, so 3000 tasks is more than twenty times the observed
+ * legitimate peak while still bounding a fork flood in the kernel, at once, instead of at the next
+ * two-second poll. The developer replaces it with `--max-processes` / `limits.maxProcesses`, and `0`
+ * turns this kernel process limit off (see `resolveSessionCgroup` and docs/overload.md).
+ */
+export function defaultProcessCapTasks(cores: number): number {
+  const usable = Number.isFinite(cores) && cores >= 1 ? Math.floor(cores) : 1
+  return Math.max(DEFAULT_LIMITS.processesHard, 250 * usable)
+}
+
+/** The `max` counter from `pids.events` content (`max 3`), or null when it cannot be read. */
+export function parsePidsEvents(content: string | null): number | null {
+  if (content === null) return null
+  const match = /^max\s+(\d+)\s*$/m.exec(content)
+  if (match === null) return null
+  const value = Number(match[1])
+  return Number.isFinite(value) ? value : null
+}
+
+/**
+ * The one line recorded (and summarised at the end) when the kernel process limit actually refused
+ * a fork inside the session: the outer process learns it from the session cgroup's `pids.events`
+ * `max` counter, which the kernel increments on every refusal. It names the setting that owns the
+ * number, so the remedy is one paste away.
+ */
+export function cgroupLimitHitText(limits: { maxProcesses: number; source: 'user' | 'built-in default' }): string {
+  const where = limits.source === 'user'
+    ? 'your --max-processes / limits.maxProcesses limit'
+    : 'the built-in auto default (raise it with --max-processes <n> or limits.maxProcesses)'
+  return `kernel process limit hit: forks inside the session failed with EAGAIN at pids.max ${limits.maxProcesses} (${where}); the kernel refuses new tasks there but does not stop the session; to allow more, raise --max-processes <n> for one run or limits.maxProcesses in your configuration or .vajra.json (0 disables the kernel process limit)`
+}
+
 export interface CgroupProbe {
   /** A child cgroup with cpu, memory and pids could be created under `parentDir` here. */
   available: boolean
@@ -160,8 +221,10 @@ export interface CgroupProbe {
   controllers: string[]
   /** Controllers `parentDir` enables for its children (its `cgroup.subtree_control`). */
   subtreeControllers: string[]
-  /** Desired controllers (cpu, memory, pids) `parentDir` does not enable for children. */
+  /** Desired controllers `parentDir` does not enable for children. */
   missingControllers: string[]
+  /** The controllers this probe was asked to judge (all three by default; a session asks only for the ones its limits need). */
+  neededControllers: string[]
   /** Why it is unavailable, one line, or null when it is available. */
   reason: string | null
 }
@@ -181,6 +244,18 @@ export interface CgroupProbeOptions {
    * the populated own cgroup cannot enable the memory controller for children (see the module note).
    */
   parentDir?: string
+  /** The controllers a usable parent must enable for children (default: cpu, memory and pids). A session asks only for the ones its effective limits need, so a pids-only default does not require memory delegation. */
+  neededControllers?: readonly string[]
+  /**
+   * Automatic discovery only: a usable parent must also be owned by this user (`uid`, defaulting to
+   * this process's uid). The walk from the own cgroup upward stops being "the user's subtree" above
+   * the user slice, and auto mode must never create a cgroup in a directory somebody else owns just
+   * because it happens to be writable. An explicitly named `--cgroup-dir` is not judged this way:
+   * the developer named that exact directory.
+   */
+  requireUserOwned?: boolean
+  /** The uid `requireUserOwned` judges against (a test seam). */
+  uid?: number
 }
 
 function isUnderMount(path: string, mount: string): boolean {
@@ -188,7 +263,7 @@ function isUnderMount(path: string, mount: string): boolean {
 }
 
 /** What one candidate parent offers: whether a child there would get each needed controller, and why not when it would not. */
-function judgeParent(fs: CgroupFs, mount: string, candidate: string, needed: readonly string[] = CGROUP_CONTROLLERS): { usable: boolean; controllers: string[]; subtree: string[]; missing: string[]; why: string | null } {
+function judgeParent(fs: CgroupFs, mount: string, candidate: string, needed: readonly string[] = CGROUP_CONTROLLERS, requireUserOwnedUid?: number): { usable: boolean; controllers: string[]; subtree: string[]; missing: string[]; why: string | null } {
   const controllers = parseControllerList(fs.readFile(join(candidate, 'cgroup.controllers')))
   const subtree = parseControllerList(fs.readFile(join(candidate, 'cgroup.subtree_control')))
   const missing = needed.filter(controller => !subtree.includes(controller))
@@ -198,8 +273,19 @@ function judgeParent(fs: CgroupFs, mount: string, candidate: string, needed: rea
   if (!fs.isDirectory(candidate)) {
     return { usable: false, controllers, subtree, missing, why: `${shown(candidate)} is not a directory` }
   }
+  // Judge the directory the kernel would really use, not its spelling: a symlink component that
+  // resolves outside the mount must not become a place Vajra creates cgroups, however it is spelled.
+  const real = fs.realpath(candidate)
+  const mountReal = fs.realpath(mount) ?? mount
+  if (real !== null && !isUnderMount(real, mountReal)) {
+    return { usable: false, controllers, subtree, missing, why: `${shown(candidate)} resolves to ${shown(real)}, outside the cgroup2 mount at ${shown(mount)}` }
+  }
   if (!fs.writable(candidate)) {
     return { usable: false, controllers, subtree, missing, why: `${shown(candidate)} is not writable by this user` }
+  }
+  if (requireUserOwnedUid !== undefined && fs.ownerUid(candidate) !== requireUserOwnedUid) {
+    const owner = fs.ownerUid(candidate)
+    return { usable: false, controllers, subtree, missing, why: `${shown(candidate)} is owned by uid ${owner ?? 'unknown'}, not by this user (uid ${requireUserOwnedUid})` }
   }
   if (missing.length > 0) {
     return {
@@ -220,12 +306,16 @@ function judgeParent(fs: CgroupFs, mount: string, candidate: string, needed: rea
  */
 export function probeCgroup(options: CgroupProbeOptions = {}): CgroupProbe {
   const fs = options.fs ?? nodeCgroupFs
+  const neededControllers: string[] = [...(options.neededControllers ?? CGROUP_CONTROLLERS)]
+  const requireUserOwnedUid = options.requireUserOwned === true
+    ? (options.uid ?? (typeof process.getuid === 'function' ? process.getuid() : -1))
+    : undefined
   const mountPath = options.mountPath ?? parseCgroupMount(options.mounts ?? fs.readFile('/proc/mounts') ?? '')
   const ownInternal = parseSelfCgroup(options.selfCgroup ?? fs.readFile('/proc/self/cgroup') ?? '')
   if (mountPath === null) {
     return {
       available: false, mountPath: null, parentDir: null, ownCgroupDir: null,
-      controllers: [], subtreeControllers: [], missingControllers: [...CGROUP_CONTROLLERS],
+      controllers: [], subtreeControllers: [], missingControllers: [...neededControllers], neededControllers,
       reason: 'no cgroup2 mount was found in /proc/mounts',
     }
   }
@@ -247,28 +337,33 @@ export function probeCgroup(options: CgroupProbeOptions = {}): CgroupProbe {
   let ownControllers: string[] = []
   let ownSubtree: string[] = []
   let firstWhy: string | null = null
+  // The reason names the first blocker (the own cgroup's), unless a higher ancestor was refused for
+  // ownership: that is the blocker a person can fix, and burying it behind the own cgroup's
+  // (expected) "enables nothing" would send them to the wrong place.
+  let ownedWhy: string | null = null
   for (const candidate of candidates) {
-    const judged = judgeParent(fs, mountPath, candidate)
+    const judged = judgeParent(fs, mountPath, candidate, neededControllers, requireUserOwnedUid)
     if (candidate === ownCgroupDir) { ownControllers = judged.controllers; ownSubtree = judged.subtree }
     if (firstWhy === null && candidates.indexOf(candidate) === 0) { ownControllers = judged.controllers; ownSubtree = judged.subtree }
     firstWhy ??= judged.why
+    if (ownedWhy === null && judged.why !== null && judged.why.includes('owned by uid')) ownedWhy = judged.why
     if (judged.usable) {
       return {
         available: true, mountPath, parentDir: candidate, ownCgroupDir,
-        controllers: judged.controllers, subtreeControllers: judged.subtree, missingControllers: [],
+        controllers: judged.controllers, subtreeControllers: judged.subtree, missingControllers: [], neededControllers,
         reason: null,
       }
     }
   }
-  const missing = CGROUP_CONTROLLERS.filter(controller => !ownSubtree.includes(controller))
+  const missing = neededControllers.filter(controller => !ownSubtree.includes(controller))
   const reason = options.parentDir !== undefined
     ? (firstWhy ?? 'the named cgroup parent cannot be used')
     : candidates.length === 0
       ? 'this process\'s own cgroup could not be read from /proc/self/cgroup, so no default parent can be judged; name one with --cgroup-dir'
-      : `no writable cgroup parent with cpu, memory and pids enabled for child cgroups was found at or above this process's own cgroup (${ownCgroupDir === null ? 'unreadable' : shown(ownCgroupDir)}${firstWhy !== null ? `; ${firstWhy}` : ''}); name a delegated slice with --cgroup-dir`
+      : `no writable cgroup parent with ${neededControllers.join(', ')} enabled for child cgroups was found at or above this process's own cgroup (${ownCgroupDir === null ? 'unreadable' : shown(ownCgroupDir)}${(ownedWhy ?? firstWhy) !== null ? `; ${ownedWhy ?? firstWhy}` : ''}); name a delegated slice with --cgroup-dir`
   return {
     available: false, mountPath, parentDir: null, ownCgroupDir,
-    controllers: ownControllers, subtreeControllers: ownSubtree, missingControllers: missing,
+    controllers: ownControllers, subtreeControllers: ownSubtree, missingControllers: missing, neededControllers,
     reason,
   }
 }
@@ -454,14 +549,28 @@ export function createSessionCgroup(options: {
   if (!judged.usable) {
     throw new CgroupError(`cgroup: cannot create a session cgroup under ${shown(parentDir)}: ${judged.why ?? 'the parent cannot be used'}. Name a writable delegated cgroup2 parent whose subtree_control enables the needed controllers (${needed.join(', ') || CGROUP_CONTROLLERS.join(', ')}); \`vajra doctor\` reports what this machine offers`)
   }
+  // Containment, judged on resolved paths: the directory actually created must sit directly under
+  // the parent's real path, itself still under the mount's real path. The leaf name is generated
+  // here (and shape-checked below), so no spelling of it can climb out; a symlinked parent
+  // component is the remaining escape route, and it closes here, before anything is made.
+  const mountReal = fs.realpath(mountPath) ?? mountPath
+  const parentReal = fs.realpath(parentDir)
+  if (parentReal === null || !isUnderMount(parentReal, mountReal)) {
+    throw new CgroupError(`cgroup: cannot create a session cgroup under ${shown(parentDir)}: it resolves to ${parentReal === null ? 'nothing readable' : shown(parentReal)}, outside the cgroup2 mount at ${shown(mountPath)}; refusing to create a cgroup outside the mount`)
+  }
 
   const name = options.leafName ?? `vajra-${process.pid}-${randomBytes(4).toString('hex')}`
   if (!SESSION_CGROUP_NAME.test(name)) throw new CgroupError(`cgroup: internal error: bad session cgroup name ${shown(name)}`)
-  const path = join(parentDir, name)
+  const path = join(parentReal, name)
   try {
     fs.mkdir(path)
   } catch (error) {
     throw new CgroupError(`cgroup: could not create a session cgroup under ${shown(parentDir)}: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  const leafReal = fs.realpath(path)
+  if (leafReal !== path || !isUnderMount(path, mountReal)) {
+    cleanupCgroupTree(path, fs)
+    throw new CgroupError(`cgroup: the session cgroup created under ${shown(parentDir)} resolves to ${leafReal === null ? 'nothing readable' : shown(leafReal)}, not ${shown(path)} under the cgroup2 mount; refusing to use it`)
   }
   const unregister = options.registerDeadMan === false ? () => {} : registerCgroupIfKilled(path)
   try {
@@ -480,7 +589,7 @@ export function createSessionCgroup(options: {
   return {
     path,
     name,
-    parentDir,
+    parentDir: parentReal,
     cleanup: () => {
       const gone = cleanupCgroupTree(path, fs)
       unregister()
@@ -506,5 +615,115 @@ export function joinSessionCgroup(options: { dir: string; name: string }, fs: Cg
   const unified = parseSelfCgroup(self)
   if (unified === null || !(unified === `/${options.name}` || unified.endsWith(`/${options.name}`))) {
     throw new CgroupError(`joined the session cgroup but /proc/self/cgroup names ${shown(unified ?? (self.trim() || 'nothing'))}, not a cgroup ending /${options.name}`)
+  }
+}
+
+/** How a session's kernel limits are decided: discovered automatically (the CLI default), a named parent, or off. */
+export type CgroupMode = 'auto' | 'explicit' | 'off'
+
+export interface SessionCgroupResolution {
+  mode: CgroupMode
+  /** Whether a session cgroup was created and configured. */
+  active: boolean
+  /** The parent the cgroup was (or would be) created under: the discovered one for `auto`, the named one for `explicit`. */
+  parentDir: string | null
+  /** The created cgroup, when active. Its cleanup is the caller's (the launch removes it on every exit path). */
+  created?: CreatedCgroup
+  /** Why no cgroup is active, one line, when `active` is false. */
+  reason: string | null
+  /** The probe behind the decision, for the record and `vajra doctor`. */
+  probe: CgroupProbe
+}
+
+/** What an `auto` session that could not use the kernel still needs to hear: why not, and the fix. */
+export const AUTO_CGROUP_FIX = 'delegate a writable cgroup2 slice to this user (a systemd user session usually does; `vajra doctor` shows the Cgroups row) or name one with --cgroup-dir'
+
+/**
+ * Decide and, where agreed, create one session's cgroup:
+ *
+ *  - `explicit` (`--cgroup-dir <path>`): create under the named parent, and throw `CgroupError` on
+ *    any failure, exactly as before — the caller refuses to start (125). The strictness is the
+ *    point: the developer asked for this named parent by name.
+ *  - `off` (`--no-cgroup`): create nothing, touch nothing.
+ *  - `auto` (the CLI default): probe for a delegated, writable, user-owned parent enabling the
+ *    controllers these limits need (`requireUserOwned`, ancestors of this process's own cgroup —
+ *    on a systemd session, its user slice subtree). When none exists, or creation fails, return
+ *    inactive with the reason instead of throwing: the session runs on the polling guards, which
+ *    are the documented fallback, and the reason is recorded (activity record, `vajra status`,
+ *    `vajra doctor`) rather than printed over a running agent. A session with no kernel limits to
+ *    enforce at all (every limit off, e.g. the process limit disabled with `0`) is inactive too,
+ *    with that as its reason: making an uncapped cgroup would only add a directory to clean up.
+ */
+export function resolveSessionCgroup(options: {
+  mode: CgroupMode
+  /** The named parent, required for `explicit`. */
+  parentDir?: string
+  limits: CgroupLimits
+  fs?: CgroupFs
+  mounts?: string
+  selfCgroup?: string
+  mountPath?: string
+  leafName?: string
+  registerDeadMan?: boolean
+  uid?: number
+}): SessionCgroupResolution {
+  const fs = options.fs ?? nodeCgroupFs
+  const seams = { fs, ...(options.mounts !== undefined ? { mounts: options.mounts } : {}), ...(options.selfCgroup !== undefined ? { selfCgroup: options.selfCgroup } : {}) }
+  if (options.mode === 'off') {
+    return {
+      mode: 'off', active: false, parentDir: null,
+      reason: 'kernel cgroup limits are off for this session (--no-cgroup); the polling guards still apply',
+      probe: probeCgroup({ ...seams, ...(options.mountPath !== undefined ? { mountPath: options.mountPath } : {}), neededControllers: controllersForLimits(options.limits) }),
+    }
+  }
+  if (options.mode === 'explicit') {
+    if (options.parentDir === undefined || options.parentDir === '') throw new CgroupError('cgroup: --cgroup-dir needs a parent directory')
+    const created = createSessionCgroup({
+      parentDir: options.parentDir, limits: options.limits, fs,
+      ...(options.mountPath !== undefined ? { mountPath: options.mountPath } : {}),
+      ...(options.leafName !== undefined ? { leafName: options.leafName } : {}),
+      ...(options.registerDeadMan !== undefined ? { registerDeadMan: options.registerDeadMan } : {}),
+    })
+    return {
+      mode: 'explicit', active: true, parentDir: created.parentDir, created, reason: null,
+      probe: probeCgroup({ ...seams, ...(options.mountPath !== undefined ? { mountPath: options.mountPath } : {}), parentDir: options.parentDir, neededControllers: controllersForLimits(options.limits) }),
+    }
+  }
+  const needed = controllersForLimits(options.limits)
+  if (needed.length === 0) {
+    return {
+      mode: 'auto', active: false, parentDir: null,
+      reason: 'no kernel limits to enforce for this session (no process, memory or CPU limit is set, or the process limit is disabled with --max-processes 0 / limits.maxProcesses 0)',
+      probe: probeCgroup({ ...seams, ...(options.mountPath !== undefined ? { mountPath: options.mountPath } : {}) }),
+    }
+  }
+  const probe = probeCgroup({
+    ...seams,
+    ...(options.mountPath !== undefined ? { mountPath: options.mountPath } : {}),
+    neededControllers: needed, requireUserOwned: true,
+    ...(options.uid !== undefined ? { uid: options.uid } : {}),
+  })
+  if (!probe.available || probe.parentDir === null) {
+    return {
+      mode: 'auto', active: false, parentDir: null,
+      reason: `${probe.reason ?? 'no usable delegated cgroup2 parent was found'}; kernel limits are not active for this session and the polling guards still apply (fix: ${AUTO_CGROUP_FIX})`,
+      probe,
+    }
+  }
+  try {
+    const created = createSessionCgroup({
+      parentDir: probe.parentDir, limits: options.limits, fs,
+      ...(options.mountPath !== undefined ? { mountPath: options.mountPath } : {}),
+      ...(options.leafName !== undefined ? { leafName: options.leafName } : {}),
+      ...(options.registerDeadMan !== undefined ? { registerDeadMan: options.registerDeadMan } : {}),
+    })
+    return { mode: 'auto', active: true, parentDir: created.parentDir, created, reason: null, probe }
+  } catch (error) {
+    if (!(error instanceof CgroupError)) throw error
+    return {
+      mode: 'auto', active: false, parentDir: probe.parentDir,
+      reason: `${error.message}; kernel limits are not active for this session and the polling guards still apply (fix: ${AUTO_CGROUP_FIX})`,
+      probe,
+    }
   }
 }
