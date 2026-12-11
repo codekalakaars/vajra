@@ -15,7 +15,7 @@ const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const guardCli = join(import.meta.dirname, 'support', 'guard-cli.mjs')
 const {
-  ALLOW_DEGRADED, MINIMUM_KERNEL, MINIMUM_LANDLOCK_ABI, SIMULATE_ABI, currentCapabilities, judgeEnforcement,
+  ALLOW_DEGRADED, ALLOW_ROOT, MINIMUM_KERNEL, MINIMUM_LANDLOCK_ABI, SIMULATE_ABI, currentCapabilities, judgeEnforcement, rootVerdict,
 } = await import(pathToFileURL(join(dist, 'guard', 'enforcement.js')).href)
 
 const real = currentCapabilities({})
@@ -29,6 +29,25 @@ test('the floor is ABI 3, the first release that can restrict truncate', () => {
 
 test('judge: a fully enforced kernel runs, silently', () => {
   assert.deepEqual(judgeEnforcement(caps('enforced', 4), {}), { allowed: true, degraded: false, message: '' })
+})
+
+test('judge: root is refused by default, and the message names the fix and the container opt-in', () => {
+  const verdict = judgeEnforcement(caps('enforced', 4), {}, 0)
+  assert.equal(verdict.allowed, false)
+  assert.equal(verdict.degraded, false)
+  assert.match(verdict.message, /^will not run as root \(uid 0\)/)
+  assert.match(verdict.message, /your normal user/)
+  assert.match(verdict.message, new RegExp(`${ALLOW_ROOT}=1`))
+})
+
+test('judge: root with the opt-in runs on an enforced kernel', () => {
+  assert.deepEqual(judgeEnforcement(caps('enforced', 4), { [ALLOW_ROOT]: '1' }, 0), { allowed: true, degraded: false, message: '' })
+})
+
+test('judge: a non-root uid is never refused for being root, opt-in or not', () => {
+  assert.equal(judgeEnforcement(caps('enforced', 4), {}, 1000).allowed, true)
+  assert.equal(rootVerdict(1000, {}).allowed, true)
+  assert.equal(rootVerdict(null, {}).allowed, true)
 })
 
 test('judge: a partly enforced kernel is refused by default, with the ABI, the needed kernel and the opt-in', () => {

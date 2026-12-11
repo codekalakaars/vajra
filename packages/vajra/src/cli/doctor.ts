@@ -14,6 +14,7 @@ import {
   checkDashboardDir,
   checkOverload,
   checkShellAgents,
+  checkUser,
   checkWrappers,
   doctorOneLine,
   landlockFeatures,
@@ -23,8 +24,8 @@ import {
   type DoctorRow,
 } from './doctor-checks.js'
 
-export { checkActivity, checkAgents, checkCgroup, checkDashboardDir, checkOverload, checkShellAgents, checkWrappers, doctorOneLine, landlockFeatures, landlockFeatureSummary, probeCommandRecording, probeRestrictedNetwork } from './doctor-checks.js'
-export type { CommandRecordingProbeOptions, DashboardDirCheckOptions, DoctorRow, DoctorRowStatus, LandlockFeature, OverloadCheckOptions, RestrictedProbeOptions, ShellAgentsCheckOptions } from './doctor-checks.js'
+export { checkActivity, checkAgents, checkCgroup, checkDashboardDir, checkOverload, checkShellAgents, checkUser, checkWrappers, doctorOneLine, landlockFeatures, landlockFeatureSummary, probeCommandRecording, probeRestrictedNetwork } from './doctor-checks.js'
+export type { CommandRecordingProbeOptions, DashboardDirCheckOptions, DoctorRow, DoctorRowStatus, LandlockFeature, OverloadCheckOptions, RestrictedProbeOptions, ShellAgentsCheckOptions, UserCheckOptions } from './doctor-checks.js'
 
 export const DOCTOR_EXIT_ENFORCED = 0
 export const DOCTOR_EXIT_UNENFORCED = 1
@@ -293,7 +294,9 @@ export function doctorCommand(): Command {
           env: process.env,
           bwrapPath: view.path,
         })
+        const userRow = checkUser({ env: process.env })
         const extraRows: DoctorRow[] = [
+          ...(userRow === null ? [] : [userRow]),
           restricted,
           recording,
           checkOverload({ env: process.env }),

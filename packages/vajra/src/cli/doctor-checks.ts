@@ -542,6 +542,42 @@ export function checkDashboardDir(options: DashboardDirCheckOptions = {}): Docto
   })
 }
 
+// ---------------------------------------------------------------------- user
+
+export interface UserCheckOptions {
+  env?: Readonly<Record<string, string | undefined>>
+  /** The uid to judge; defaults to this process's. Injectable so a test can describe a root machine. */
+  uid?: number | null
+}
+
+/**
+ * The user row, present only when this process runs as root (uid 0): a session
+ * refuses to start as root (see `guard/enforcement.ts` `rootVerdict`), so
+ * doctor says so here, where the one fix is visible before anyone tries. With
+ * `VAJRA_ALLOW_ROOT=1` the row is `info` (the opt-in is named, never silent);
+ * for a normal user there is no row at all.
+ */
+export function checkUser(options: UserCheckOptions = {}): DoctorRow | null {
+  const env = options.env ?? process.env
+  const uid = options.uid !== undefined ? options.uid : (typeof process.getuid === 'function' ? process.getuid() : null)
+  if (uid !== 0) return null
+  if (env.VAJRA_ALLOW_ROOT === '1') {
+    return row({
+      id: 'user', name: 'User', status: 'info',
+      text: 'running as root (uid 0) with VAJRA_ALLOW_ROOT=1; sessions will start as root',
+      fix: 'unset VAJRA_ALLOW_ROOT and run as your normal user to keep Vajra state owned by you',
+      data: { uid, allowRoot: true },
+    })
+  }
+  return row({
+    id: 'user', name: 'User', status: 'problem',
+    text: 'running as root (uid 0); a session will refuse to start',
+    detail: 'Vajra state (activity record, control sockets, caches) created as root would be root-owned, and an escaped agent would start from uid 0',
+    fix: 'run Vajra as your normal user instead; in a disposable container that is root by design, set VAJRA_ALLOW_ROOT=1',
+    data: { uid, allowRoot: false },
+  })
+}
+
 // ------------------------------------------------------------------ overload
 
 export interface OverloadCheckOptions {
