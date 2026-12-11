@@ -3,6 +3,7 @@ import { statSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { findSession, listSessions, type StoredSession } from '../activity/log.js'
 import { loadForExport } from '../activity/export.js'
+import { deniedFileAttempts as deniedFileAttemptEntries } from '../activity/summary.js'
 import { redactArgv, redactEmbeddedSecrets } from '../activity/events.js'
 import { safe } from '../activity/sanitize.js'
 import { processLive } from '../cli/session-control.js'
@@ -67,6 +68,28 @@ export interface UiSessionSummary {
   rulesChanged: boolean | null
   /** The session's worst overload level and why, or null while it is fine. */
   overload: { level: 'warning' | 'critical'; why: string } | null
+  /**
+   * Whether kernel (cgroup2) limits are active for this session, from its
+   * record — the same field `vajra status` shows; null in older records or
+   * when the recorded shape is not trusted.
+   */
+  cgroup: {
+    mode: 'auto' | 'explicit' | 'off'
+    active: boolean
+    path: string | null
+    parentDir: string | null
+    reason: string | null
+    maxProcesses: number | null
+  } | null
+  /**
+   * How many traced file attempts Vajra's policy evaluation denied, summed
+   * over every denied entry (see activity/file-denials.ts and the `denied`
+   * field on file events). Exact in a detail response, where the events are
+   * already loaded; null in a list summary (the events are not read there)
+   * and in a detail whose session was not traced, where it means "not
+   * looked", never "none".
+   */
+  deniedFileAttempts: number | null
 }
 
 export interface UiHost {
@@ -202,6 +225,29 @@ function stateOf(session: StoredSession): UiSessionState {
   return session.running && processLive(session.meta.pid) ? 'running' : 'stale'
 }
 
+/**
+ * The recorded cgroup state, judged defensively like `vajra status` judges
+ * it (cli/status.ts `cgroupViewOf`): anything misshapen is null, and every
+ * recorded string is bounded, secret-redacted and made terminal-safe before
+ * it leaves, exactly as every other recorded string here.
+ */
+function cgroupOf(session: StoredSession): UiSessionSummary['cgroup'] {
+  const raw: unknown = session.meta.cgroup
+  if (typeof raw !== 'object' || raw === null) return null
+  const record = raw as Record<string, unknown>
+  if (record.mode !== 'auto' && record.mode !== 'explicit' && record.mode !== 'off') return null
+  if (typeof record.active !== 'boolean') return null
+  const shown = (value: unknown): string | null => typeof value === 'string' && value !== '' ? boundedString(value) : null
+  return {
+    mode: record.mode,
+    active: record.active,
+    path: shown(record.path),
+    parentDir: shown(record.parentDir),
+    reason: shown(record.reason),
+    maxProcesses: typeof record.maxProcesses === 'number' && Number.isInteger(record.maxProcesses) && record.maxProcesses > 0 ? record.maxProcesses : null,
+  }
+}
+
 function nameOf(session: StoredSession): string | null {
   const extra = (session.meta as unknown as { name?: unknown }).name
   return typeof extra === 'string' && extra !== '' ? boundedString(extra) : null
@@ -229,6 +275,9 @@ function summaryOf(session: StoredSession, now: number): UiSessionSummary {
     headless: typeof meta.headless === 'boolean' ? meta.headless : null,
     rulesChanged: stateOf(session) === 'running' ? policyDriftOf(meta) : null,
     overload: stateOf(session) === 'running' && meta.overload !== undefined && (meta.overload.level === 'warning' || meta.overload.level === 'critical') ? { level: meta.overload.level, why: boundedString(String(meta.overload.why ?? '')) } : null,
+    cgroup: cgroupOf(session),
+    // A list summary never reads the events file: the count is a detail fact.
+    deniedFileAttempts: null,
   }
 }
 
@@ -472,9 +521,17 @@ export function getUiSession(selector: string): UiSessionDetail {
     timeline: timelineOmitted,
   }
 
+  // The exact denied-attempts total comes from the whole summary, not the
+  // bounded lists above: a session past the display bound still reports in
+  // full how much its policy evaluation refused. Untraced means not looked.
+  const deniedFileAttempts = meta.sources.files === true
+    ? deniedFileAttemptEntries(summary).reduce((sum, entry) => sum + count(entry.count), 0)
+    : null
+
   const value: UiSessionDetail = {
     session: {
       ...summaryOf(session, Date.now()),
+      deniedFileAttempts,
       command,
       policy: typeof meta.policy === 'string' ? boundedString(meta.policy) : null,
       sources: {
