@@ -145,10 +145,21 @@ export function renderChecklist(
     : caps.filesystem === 'partial'
       ? `only partly enforced (ABI ${caps.abi}; Vajra needs ABI ${MINIMUM_LANDLOCK_ABI}, Linux ${MINIMUM_KERNEL} or later)`
       : 'not enforced'
+  // A problem row names its one fix on the row itself (rendered as `Fix:` and
+  // carried in --json), not only in the Cause/Fix summary at the end: the
+  // rows are what a reader scans, and the restricted-network row already
+  // pointed at "the Bubblewrap row above" for a fix that row never showed.
+  const problemFix = (id: string): string | null => {
+    const problem = problems.find(candidate => candidate.id === id)
+    if (problem === undefined) return null
+    return problem.fix ? `${problem.fix.title}; run \`vajra doctor --fix\` to apply it` : (problem.manual ?? null)
+  }
+  const bubblewrapProblem = problems.find(candidate => candidate.id.startsWith('bubblewrap-'))
   rows.push(coreRow({
     id: 'landlock', name: 'Landlock', status: landlockOk ? 'ok' : 'problem',
     text: landlockText,
     detail: landlockOk ? null : caps.details,
+    fix: landlockOk ? null : (problemFix('landlock') ?? `upgrade to Linux ${MINIMUM_KERNEL} or later (Landlock ABI ${MINIMUM_LANDLOCK_ABI}); run \`vajra doctor\` to see the details`),
     data: { abi: caps.abi ?? null, filesystem: caps.filesystem },
   }))
   // Not a failure either way, but a developer choosing between an open and a restricted network needs to
@@ -175,6 +186,7 @@ export function renderChecklist(
     rows.push(coreRow({
       id: 'bubblewrap', name: 'Bubblewrap', status: 'problem',
       text: 'not installed',
+      fix: (bubblewrapProblem !== undefined ? problemFix(bubblewrapProblem.id) : null) ?? 'install the "bubblewrap" package with your distribution\'s package manager, then run `vajra doctor` again',
       data: { path: null },
     }))
   } else {
@@ -182,6 +194,7 @@ export function renderChecklist(
       id: 'bubblewrap', name: 'Bubblewrap', status: 'problem',
       text: `installed at ${view.path}, but it cannot build the view`,
       detail: view.reason ?? null,
+      fix: (bubblewrapProblem !== undefined ? problemFix(bubblewrapProblem.id) : null) ?? 'run `vajra doctor --fix` for the repair it offers for this cause, then run `vajra doctor` again',
       data: { path: view.path },
     }))
   }
@@ -191,6 +204,7 @@ export function renderChecklist(
     id: 'network', name: 'Network', status: netns.works ? 'ok' : 'problem',
     text: netns.works ? 'isolation: works' : `isolation: ${netns.detail}`,
     detail: netns.works ? null : (netns.reason ?? netns.detail),
+    fix: netns.works ? null : 'fix bubblewrap first (see the Bubblewrap row above; `vajra doctor --fix` offers the repair), then run `vajra doctor` again',
     data: { works: netns.works },
   }))
   // The user config row names the one file that can refuse every startup;

@@ -43,7 +43,7 @@ export interface Fix {
 }
 
 export interface Problem {
-  id: 'landlock' | 'bubblewrap-missing' | 'bubblewrap-apparmor' | 'bubblewrap-userns-clone' | 'bubblewrap-max-userns' | 'bubblewrap-unknown'
+  id: 'landlock' | 'bubblewrap-missing' | 'bubblewrap-apparmor' | 'bubblewrap-userns-denied' | 'bubblewrap-userns-clone' | 'bubblewrap-max-userns' | 'bubblewrap-unknown'
   message: string
   /** Present when the commands can be run for the person; absent when they have to act themselves. */
   fix?: Fix
@@ -103,6 +103,12 @@ export function diagnose(state: MachineState): Problem[] {
   }
 
   if (!state.bwrapWorks) {
+    // The error bubblewrap itself prints when a user namespace is refused
+    // (`bwrap: setting up uid map: Permission denied`): recognised here so the
+    // AppArmor restriction behind it is named even when the sysctl cannot be
+    // read, or the parser that could load the profile is not installed.
+    const uidMapDenied = /setting up uid map/i.test(state.bwrapDetail)
+      || (/permission denied/i.test(state.bwrapDetail) && /user namespace|uid map|unshare/i.test(state.bwrapDetail))
     if (state.apparmorRestrictsUserns === '1' && state.hasApparmorParser) {
       const path = state.bwrapPath
       problems.push({
@@ -120,6 +126,18 @@ export function diagnose(state: MachineState): Problem[] {
       problems.push({ id: 'bubblewrap-userns-clone', message: 'the kernel does not allow unprivileged user namespaces (kernel.unprivileged_userns_clone=0)', fix: sysctlFix('Allow unprivileged user namespaces', 'kernel.unprivileged_userns_clone', '1') })
     } else if (state.maxUserNamespaces === '0') {
       problems.push({ id: 'bubblewrap-max-userns', message: 'user namespaces are switched off (user.max_user_namespaces=0)', fix: sysctlFix('Allow user namespaces', 'user.max_user_namespaces', '15000') })
+    } else if (state.apparmorRestrictsUserns === '1') {
+      problems.push({
+        id: 'bubblewrap-apparmor',
+        message: 'AppArmor stops programs from making the user namespace bubblewrap needs (kernel.apparmor_restrict_unprivileged_userns=1)',
+        manual: `Write the narrow profile ${PROFILE_PATH} for ${state.bwrapPath} only (its whole content is:\n${bwrapProfile(state.bwrapPath)}), then load it with \`sudo apparmor_parser -r ${PROFILE_PATH}\` (install the \`apparmor-parser\` package first if that command is missing), then run \`vajra doctor --fix\` again. Setting \`kernel.apparmor_restrict_unprivileged_userns=0\` also works, but it is broader than Vajra needs.`,
+      })
+    } else if (uidMapDenied) {
+      problems.push({
+        id: 'bubblewrap-userns-denied',
+        message: `bubblewrap cannot make a user namespace (${state.bwrapDetail})`,
+        manual: 'Something refused bubblewrap a user namespace just now. On Ubuntu 24.04 and later this is usually AppArmor: check `cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns` — if it is 1, `vajra doctor --fix` offers a narrow AppArmor profile that allows only bubblewrap (setting that sysctl to 0 also works, but is broader). If it is 0 or absent, the block is likely the container or seccomp policy around this process: run `bwrap --ro-bind / / true` in an ordinary shell here and see whether it works there.',
+      })
     } else {
       problems.push({ id: 'bubblewrap-unknown', message: state.bwrapDetail, manual: 'Vajra does not recognise this cause. Run `bwrap --ro-bind / / true` and read what it says; the usual causes are a container that blocks user namespaces, or a security policy other than AppArmor.' })
     }

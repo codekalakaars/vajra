@@ -60,6 +60,26 @@ test('the Debian and kernel settings each get their own sysctl fix', () => {
   assert.deepEqual(max.fix.commands[1].argv, ['sysctl', '-w', 'user.max_user_namespaces=15000'])
 })
 
+test('AppArmor restricting user namespaces without the parser still names AppArmor and the exact profile to write', () => {
+  const [problem] = diagnose(machine({ bwrapWorks: false, apparmorRestrictsUserns: '1', hasApparmorParser: false, bwrapDetail: 'bubblewrap at /usr/bin/bwrap cannot build the view: bwrap: setting up uid map: Permission denied' }))
+  assert.equal(problem.id, 'bubblewrap-apparmor')
+  assert.equal(problem.fix, undefined)
+  assert.match(problem.manual, new RegExp(PROFILE_PATH.replace(/\//g, '\\/')))
+  assert.match(problem.manual, /\/usr\/bin\/bwrap flags=\(unconfined\)/)
+  assert.match(problem.manual, /apparmor_parser -r/)
+  assert.match(problem.manual, /vajra doctor --fix/)
+})
+
+test('the uid-map refusal is recognised as a user-namespace block even when the sysctl cannot be read', () => {
+  const [problem] = diagnose(machine({ bwrapWorks: false, bwrapDetail: 'bubblewrap at /usr/bin/bwrap cannot build the view: bwrap: setting up uid map: Permission denied' }))
+  assert.equal(problem.id, 'bubblewrap-userns-denied')
+  assert.equal(problem.fix, undefined)
+  assert.match(problem.message, /setting up uid map: Permission denied/)
+  assert.match(problem.manual, /Ubuntu 24\.04/)
+  assert.match(problem.manual, /kernel\/apparmor_restrict_unprivileged_userns|apparmor_restrict_unprivileged_userns/)
+  assert.match(problem.manual, /vajra doctor --fix/)
+})
+
 test('a cause it does not recognise is shown as it is, with nothing run for the person', () => {
   const [problem] = diagnose(machine({ bwrapWorks: false, bwrapDetail: 'bwrap: something odd' }))
   assert.equal(problem.id, 'bubblewrap-unknown')
