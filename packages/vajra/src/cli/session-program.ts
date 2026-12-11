@@ -421,3 +421,83 @@ export function isSessionInvocation(args: readonly string[]): boolean {
   }
   return true
 }
+
+/**
+ * The first bare word of an invocation, skipping the root options and their
+ * values the way {@link isSessionInvocation} does, or `undefined` when
+ * there is none before `--`. `cli/index.ts` uses it to load only the named
+ * subcommand's module: a value option's argument is never the command
+ * (`--project x status` names `status`), and anything unsure (`--help`
+ * first, an unknown flag) is the caller's to route to the full tree.
+ */
+export function firstCommandWord(args: readonly string[]): string | undefined {
+  for (let i = 0; i < args.length; i += 1) {
+    const token = args[i] as string
+    if (token === '--') return undefined
+    if (token === '--help' || token === '--version') return undefined
+    if (token.startsWith('--')) {
+      if (!token.includes('=') && ANY_VALUE_OPTIONS.has(token)) i += 1
+      continue
+    }
+    if (token.startsWith('-')) {
+      if (token === '--help' || token === '-h' || token === '--version' || token === '-V') return undefined
+      continue
+    }
+    return token
+  }
+  return undefined
+}
+
+/**
+ * Whether a root print flag (`--version`, `-V`) appears before the command
+ * word: the root answers it from the session tree alone, which carries the
+ * same version, so the whole command tree need not load to print it.
+ * `--version` after a subcommand word is that subcommand's own affair and
+ * is not answered here.
+ */
+export function hasRootVersionFlag(args: readonly string[]): boolean {
+  for (let i = 0; i < args.length; i += 1) {
+    const token = args[i] as string
+    if (token === '--') return false
+    if (token === '--version' || token === '-V') return true
+    if (token.startsWith('--')) {
+      if (!token.includes('=') && ANY_VALUE_OPTIONS.has(token)) i += 1
+      continue
+    }
+    if (token.startsWith('-')) continue
+    return false
+  }
+  return false
+}
+
+/**
+ * Whether the invocation asks a session command (`run`, an agent shorthand)
+ * for its help: `--help` or `-h` after the session word and before `--`.
+ * The session tree defines those commands identically to the full tree, so
+ * it can answer without loading every other subcommand; a `--help` before
+ * the word is the root's help, which lists every command and stays with
+ * the full tree.
+ */
+export function isSessionHelpInvocation(args: readonly string[]): boolean {
+  let wordIndex = -1
+  let word = ''
+  for (let i = 0; i < args.length; i += 1) {
+    const token = args[i] as string
+    if (token === '--') return false
+    if (token.startsWith('--')) {
+      if (!token.includes('=') && ANY_VALUE_OPTIONS.has(token)) i += 1
+      continue
+    }
+    if (token.startsWith('-')) continue
+    wordIndex = i
+    word = token
+    break
+  }
+  if (wordIndex < 0 || !SESSION_WORDS.has(word)) return false
+  for (let i = wordIndex + 1; i < args.length; i += 1) {
+    const token = args[i] as string
+    if (token === '--') return false
+    if (token === '--help' || token === '-h') return true
+  }
+  return false
+}
