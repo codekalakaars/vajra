@@ -6,9 +6,10 @@ export type { SandboxCapabilities, SandboxResult, TraceOptions, TraceSupervisor 
 
 /**
  * The native addon, loaded the first time one of its functions is called and not when this module is
- * imported. The addon exists for Linux only (Landlock and seccomp are Linux kernel features); on macOS
- * the confinement is Seatbelt, which needs no addon, and importing this package must still work there.
- * Calling an addon function on a platform without the addon throws the loader's own clear message.
+ * imported. The addon exists for Linux only (Landlock and seccomp are Linux kernel features), and
+ * importing this package must still work where it is absent, because most of the package is pure
+ * policy code. Calling an addon function on a platform without the addon throws the loader's own
+ * clear message.
  */
 const load = createRequire(import.meta.url)
 let addon: typeof Native | undefined

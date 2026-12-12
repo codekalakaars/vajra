@@ -305,6 +305,7 @@ are built and verified (see [docs/releasing.md](docs/releasing.md)) but no
   configuration naming either now refuse as an unknown agent. The generic
   path is unchanged: `vajra run -- <agy binary>` still runs that binary
   confined, with no agent state granted.
+- **macOS support removed from this release scope**: Vajra is Linux only (x86_64 and arm64); the macOS backend, its tests, workflows and docs were removed and remain only in git history.
 
 ### Fixed
 
@@ -346,9 +347,9 @@ are built and verified (see [docs/releasing.md](docs/releasing.md)) but no
 ### Known limitations
 
 - **Linux only**: glibc on x86-64 and aarch64, kernel 6.2 or later with
-  Landlock ABI 3. **macOS is not supported** (macOS work is paused), and
-  neither are Windows nor musl systems; on an unsupported platform the
-  command refuses to start rather than run unconfined.
+  Landlock ABI 3. Windows and musl systems are not supported either; on an
+  unsupported platform the command refuses to start rather than run
+  unconfined.
 - Node 22 or later is required to run the installed command; building
   from source additionally needs pnpm and a Rust toolchain.
 - The disk and overload caps are polling checks, so they can overshoot

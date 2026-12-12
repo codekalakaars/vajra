@@ -85,7 +85,7 @@ export interface NetworkSessionOptions {
   startProxy?: (options: EgressProxyOptions) => Promise<EgressProxy>
 }
 
-/** The longest Unix socket path used, kept under the platform limit (104 on macOS, 108 on Linux) with room to spare. */
+/** The longest Unix socket path used, kept under Linux's 108-byte Unix socket path limit with room to spare. */
 const SOCKET_PATH_LIMIT = 100
 
 /** How many denials are kept for tests and a later status view; the terminal sees one line per target. */

@@ -8,7 +8,8 @@
 // cannot do the one thing it exists to do. The JS entry points already refuse
 // unsupported platforms (see packages/sandbox/src/platform.ts); this makes the
 // refusal a build failure instead of a runtime surprise, so a stray
-// `cargo build` on a Mac cannot quietly produce a macOS artifact.
+// `cargo build` on a non-Linux host cannot quietly produce an artifact
+// for that host.
 #[cfg(not(target_os = "linux"))]
 compile_error!("vajra-core targets Linux only; see packages/sandbox/src/platform.ts");
 

@@ -1,13 +1,12 @@
 /**
  * The vajra package's process-inspection surface: one place that answers
  * "what processes are running, who started whom, and is this one still there?"
- * on Linux and on macOS.
+ * on Linux.
  *
  * Linux is read from `/proc` exactly as the scattered readers in this package
- * used to read it. macOS has no `/proc`, so there the same facts come from
- * parsing `/bin/ps -axo pid=,ppid=,comm=,args=` (see the sandbox module for
- * how the split is made and why `argsExact` is false there). Choosing by the
- * running platform, with an override for tests, lives in the one implementation.
+ * used to read it: `args` comes from the NUL-separated `cmdline`, so it is
+ * exact. Choosing by the running platform, with an override for tests, lives
+ * in the one implementation.
  *
  * The implementation sits in the sandbox package, below this one, because
  * freezing a tree in that package needs the same list and a package cannot
@@ -23,15 +22,7 @@ export {
   listProcesses,
   listLinuxProcesses,
   readLinuxProcesses,
-  listMacosProcesses,
-  listDarwinProcesses,
-  listMacOSProcesses,
   listProcessesForPlatform,
-  parseMacPsLine,
-  parseMacPsOutput,
-  parseDarwinPsOutput,
-  parsePsOutput,
-  parseMacOSPsOutput,
   processExists,
   processGone,
   waitGone,
