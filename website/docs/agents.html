@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en" data-root="../">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0b141d">
+<title>Agents — Vajra docs</title>
+<meta name="description" content="The three known agents, Claude Code, OpenCode and Codex: state each is granted, network presets, environment variables, the sandbox notice, direct commands versus the plain shell, shared logins, first-run state creation and resume options.">
+<meta name="search-keywords" content="Claude Code Codex OpenCode profile state login resume continue agent shared login CLAUDE_CONFIG_DIR CODEX_HOME XDG anthropic openai chatgpt opencode-go">
+<link rel="icon" href="../assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to main content</a>
+<a class="skip-link skip-link-docs" href="#docs-nav">Skip to documentation navigation</a>
+<header class="site-header"><div class="container header-inner">
+<a class="brand" href="../index.html"><svg viewBox="0 0 48 48" role="img" aria-hidden="true" focusable="false" class="logo"><path d="M24 3 40 9v15c0 10-7 17-16 21C15 41 8 34 8 24V9Z" fill="#0f766e"/><path d="M24 11 34 24 24 37 14 24Z" fill="#ecfdf5"/><path d="M24 18.5 28.5 24 24 29.5 19.5 24Z" fill="#0f766e"/></svg><span>Vajra<small>Confined coding agents</small></span></a>
+<nav class="main-nav" aria-label="Main"><ul>
+<li><a href="../index.html">Home</a></li>
+<li><a href="../download.html">Download</a></li>
+<li><a href="overview.html" aria-current="page">Documentation</a></li>
+</ul></nav>
+<button id="theme-toggle" class="theme-toggle" type="button" hidden aria-label="Switch color theme">Dark theme</button>
+</div></header>
+<main id="main" tabindex="-1"><div class="container docs-layout"><aside class="docs-sidebar"><details class="docs-menu" open>
+<summary>Documentation menu</summary>
+<div>
+<form id="docs-search" class="docs-search" role="search" hidden>
+<label for="docs-search-input">Search documentation</label>
+<input id="docs-search-input" type="search" name="q" placeholder="Titles and headings" autocomplete="off">
+<ul id="docs-search-results" class="search-results" aria-live="polite"></ul>
+</form>
+<noscript><p class="noscript-note">Search and the theme toggle need JavaScript. Copy buttons also need JavaScript; the menu and all text work without it.</p></noscript>
+<nav aria-label="Documentation" id="docs-nav" tabindex="-1"><ul class="docs-nav">
+<li><a href="overview.html">Overview and concepts</a></li>
+<li><a href="quickstart.html">Quickstart</a></li>
+<li><a href="commands.html">Commands</a></li>
+<li><a href="agents.html" aria-current="page">Agents</a></li>
+<li><a href="configuration.html">Configuration</a></li>
+<li><a href="network.html">Network policy</a></li>
+<li><a href="limits.html">Resource limits and overload protection</a></li>
+<li><a href="activity.html">Activity and tracing</a></li>
+<li><a href="learn.html">Learn mode</a></li>
+<li><a href="dashboard.html">Dashboard and control page</a></li>
+<li><a href="threat-model.html">Threat model and limits</a></li>
+<li><a href="troubleshooting.html">Troubleshooting and FAQ</a></li>
+<li><a href="reference.html">Reference</a></li>
+</ul></nav>
+</div></details></aside>
+<div class="docs-content"><p><a href="../index.html">← Back to Vajra home</a></p>
+<h1>Agents</h1>
+<p class="lead">Three agents have direct profiles: Claude Code, OpenCode and Codex. Each profile names only that agent&rsquo;s own directories — never a shared parent such as <code>~/.local</code>, <code>~/.config</code> or <code>~/.cache</code> — plus its own environment variables and network presets. Any other command can still run confined through <code>vajra run</code>, with no agent state granted.</p>
+
+<nav class="on-this-page" aria-label="On this page"><p class="on-this-page-title">On this page</p><ul><li><a href="#profiles">What each agent is granted</a></li><li><a href="#env-notice">Environment variables and the sandbox notice</a></li><li><a href="#direct-and-shell">Direct commands vs the plain shell</a></li><li><a href="#first-run">First run and missing state</a></li><li><a href="#resume">Restart and resume options</a></li></ul></nav>
+<h2 id="profiles">What each agent is granted</h2>
+<div class="table-wrap"><table><thead><tr><th scope="col">Agent</th><th scope="col">Writable state</th><th scope="col">Read-only</th><th scope="col">Network presets</th></tr></thead><tbody>
+<tr><td><strong>Claude Code</strong><br><code>claude</code></td><td><code>~/.claude</code>, <code>~/.claude.json</code>, <code>~/.cache/claude-cli-nodejs</code></td><td>Its install directory, through <code>PATH</code> or the command&rsquo;s own directory</td><td><code>anthropic</code>: <code>api.anthropic.com:443</code>, <code>platform.claude.com:443</code></td></tr>
+<tr><td><strong>OpenCode</strong><br><code>opencode</code></td><td><code>~/.local/share/opencode</code>, <code>~/.local/state/opencode</code>, <code>~/.cache/opencode</code></td><td><code>~/.config/opencode</code></td><td><code>opencode-go</code>: <code>models.opencode.ai:443</code>, <code>opencode.ai:443</code></td></tr>
+<tr><td><strong>Codex</strong><br><code>codex</code></td><td><code>~/.codex</code></td><td>Its install directory</td><td><code>openai</code>: <code>api.openai.com:443</code>; <code>chatgpt</code>: <code>chatgpt.com:443</code>, <code>auth.openai.com:443</code></td></tr>
+</tbody></table></div>
+<ul>
+<li>Only paths that exist are granted; a missing directory is skipped (except for first-run creation, below).</li>
+<li><strong>Overrides move the grant.</strong> <code>CLAUDE_CONFIG_DIR</code> moves Claude&rsquo;s config, and removes <code>~/.claude</code> and <code>~/.claude.json</code> from the grant. <code>CODEX_HOME</code> moves Codex&rsquo;s state. <code>XDG_DATA_HOME</code>, <code>XDG_STATE_HOME</code>, <code>XDG_CACHE_HOME</code> and <code>XDG_CONFIG_HOME</code> move OpenCode&rsquo;s data, state, cache and config directories respectively.</li>
+<li>Set an override to an absolute path. A relative value is ignored for every override, so the default is used, and Vajra prints one line saying which variable it ignored and what it used instead, for example <code>vajra: ignoring relative CLAUDE_CONFIG_DIR; using ~/.claude</code>.</li>
+<li>OpenCode&rsquo;s config directory is read-only, so the agent cannot edit its own settings or add plugins. A Claude install directory is read-only, so it cannot rewrite itself. Codex applies a sandbox of its own, which stacks inside this one.</li>
+<li>Claude updates <code>~/.claude.json</code> in place (its lock and temporary files would otherwise land in the closed home directory), so run one Claude session at a time.</li>
+</ul>
+
+<h2 id="env-notice">Environment variables and the sandbox notice</h2>
+<p>Each profile also declares its own environment variables: Claude <code>ANTHROPIC_*</code> and <code>CLAUDE_*</code>, Codex <code>OPENAI_*</code> and <code>CODEX_*</code>, OpenCode <code>OPENCODE_*</code> and <code>XDG_*</code>. In filtered environment mode only the granted agents&rsquo; variables are kept — a list keeps their union, <code>--agent all</code> keeps all three, <code>--agent none</code> keeps none, and a plain shell with no choice keeps its installed agents&rsquo;. See <a href="configuration.html#env-scrubbing">Configuration</a>.</p>
+<p>Every session also carries a short notice for the agent, handed over by a small launcher placed first on <code>PATH</code> inside the session. It says what the agent can write, what is hidden, that a refusal is the policy (not a broken disk for it to work around), and that it should stop and name the path it needed. In restricted network mode the notice also states the exact allowed <code>host:443</code> list, that there is no other route, and that a tool ignoring <code>HTTPS_PROXY</code> fails closed.</p>
+<div class="table-wrap"><table><thead><tr><th scope="col">Agent</th><th scope="col">Notice channel</th></tr></thead><tbody>
+<tr><td><code>claude</code></td><td><code>--append-system-prompt</code></td></tr>
+<tr><td><code>opencode</code></td><td>Its <code>instructions</code> config, through <code>OPENCODE_CONFIG_CONTENT</code> when you have not set one</td></tr>
+<tr><td><code>codex</code></td><td><code>-c developer_instructions=…</code></td></tr>
+</tbody></table></div>
+<p>The same launcher directory holds blockers for the commands an agent reaches for when a write is refused: <code>sudo</code>, <code>su</code>, <code>doas</code>, <code>mount</code> (except a read-only listing), <code>umount</code>, <code>fusermount</code>, <code>fusermount3</code>, <code>unshare</code>, <code>nsenter</code> and <code>chroot</code> answer with the notice and exit 1. A command run by its full path, such as <code>/usr/bin/sudo</code>, gets the kernel&rsquo;s own refusal instead. <code>--no-notice</code> installs none of these shims, so the agent&rsquo;s arguments are exactly what the caller passed. The notice is advice to the agent, not enforcement — the view, Landlock and seccomp are the enforcement.</p>
+
+<h2 id="direct-and-shell">Direct commands vs the plain shell</h2>
+<div class="codeblock"><pre><code>vajra claude
+vajra opencode
+vajra codex
+vajra run --agent claude -- claude --model opus
+vajra --agent claude,codex</code></pre></div>
+<p><code>vajra claude</code>, <code>vajra opencode</code> and <code>vajra codex</code> start one agent directly: shorthand for <code>vajra run --agent &lt;name&gt; -- &lt;name&gt; …</code>. Only that agent&rsquo;s state, environment variables, launcher shims and default network hosts are granted; the other agents&rsquo; directories do not exist in the view at all, so one agent cannot read another&rsquo;s login. <code>vajra run --agent &lt;name&gt;</code> and a <code>vajra run</code> command whose own name is one of the three agents do the same. Everything after the agent name (or after <code>--</code> on <code>run</code>) is passed to the agent unchanged, including its own options — so Vajra&rsquo;s own flags must come <em>before</em> the agent name.</p>
+<p>The plain <code>vajra</code> shell is opened before an agent is chosen, so its scope is decided at startup. With <code>--agent &lt;list&gt;</code> that scope is the list (one name, a comma-separated list, <code>all</code>, or <code>none</code>). With no <code>--agent</code> it is the agents installed on this machine — a binary on <code>PATH</code> (never one supplied by the project), or a state directory that already exists, the same detection <code>vajra doctor</code> reports — and when none is detected it falls back to every agent, so a first login still works.</p>
+<div class="callout warn"><p><strong>Shared logins:</strong> one granted agent can read only its own login; two or more granted can read each other&rsquo;s. The shell warns about that, naming who is granted, who is not, and the <code>--agent</code> flag that changes it. Use a direct agent command (<code>vajra claude</code>) or an explicit single-agent scope when that matters. <code>--agent all</code> on <code>vajra run</code> likewise grants every agent&rsquo;s existing state, prints the same warning, and creates nothing.</p></div>
+<p>A command started with <code>vajra run</code> gets no agent state unless its own basename is one of the three agents or <code>--agent</code> names some; a shell command is a plain command there. See <a href="commands.html">Commands</a> for the flags.</p>
+
+<h2 id="first-run">First run and missing state</h2>
+<p>A direct run creates the missing state directories only when it resolves exactly one agent: <code>vajra &lt;agent&gt;</code>, <code>--agent &lt;name&gt;</code>, or a command whose basename is one of the three agents. <code>--agent all</code>, <code>--agent none</code>, a shell command and any other command create nothing. The plain shell creates no agent state however it is scoped, so log in (or run the agent once outside Vajra first), or use the direct form.</p>
+<ul>
+<li>Creates only directories below the real <code>HOME</code>, mode <code>0700</code>; every existing component must be a real directory owned by you; refuses a symbolic link or a path outside home; never creates a file such as <code>~/.claude.json</code>; prints one line naming what it made.</li>
+<li>A direct run also makes the empty read-only config directory an agent makes itself at every start (OpenCode&rsquo;s <code>~/.config/opencode</code>: its <code>mkdir -p</code> would fail on the read-only home), and the view keeps it read-only.</li>
+</ul>
+
+<h2 id="resume">Restart and resume options</h2>
+<p>When a session restarts (<strong>Apply and restart shell</strong>, or <code>vajra restart</code>), a known agent is resumed with its own continue option, keeping the allowlisted options it was started with — its model, permission mode, settings and config choices, and similar flags its <code>--help</code> documents:</p>
+<div class="table-wrap"><table><thead><tr><th scope="col">Agent</th><th scope="col">Restarted with</th></tr></thead><tbody>
+<tr><td><code>claude</code></td><td><code>claude &lt;kept options&gt; --continue</code></td></tr>
+<tr><td><code>opencode</code></td><td><code>opencode &lt;kept options&gt; --continue</code></td></tr>
+<tr><td><code>codex</code></td><td><code>codex resume &lt;kept options&gt; --last</code></td></tr>
+</tbody></table></div>
+<p>Anything else is not carried over, and the restart line names it: an unknown flag, a print-mode or one-shot placement flag, and a flag or value that turns the agent&rsquo;s own checks off (for example <code>--dangerously-skip-permissions</code>) are dropped. A prompt is never re-sent, a one-shot resume selector is replaced by the continue option above, and a flag that looks like a credential is dropped without its value being printed or passed on. A direct <code>vajra run -- &lt;command&gt;</code> that is not a known agent restarts with the same command and arguments, unchanged. See <a href="dashboard.html#control-page">Dashboard and control page</a>.</p>
+<nav class="prev-next" aria-label="Previous and next documentation pages"><a href="commands.html">← Commands</a><a href="configuration.html">Configuration →</a></nav></div></div></main><footer class="site-footer"><div class="container footer-inner">
+<div><p><strong>Vajra</strong> — free software under the <span>Apache License 2.0</span>.</p>
+<p>Linux only. <a href="#" data-config-href="repositoryUrl">source repository</a> <span class="pill" data-placeholder="repositoryUrl">Placeholder</span></p></div>
+<nav aria-label="Footer"><ul>
+<li><a href="../index.html">Home</a></li>
+<li><a href="../download.html">Download</a></li>
+<li><a href="../docs/overview.html">Documentation</a></li>
+</ul></nav>
+</div></footer>
+<script src="../assets/site-config.js"></script><script src="../assets/search-index.js"></script><script src="../assets/site.js"></script>
+</body>
+</html>

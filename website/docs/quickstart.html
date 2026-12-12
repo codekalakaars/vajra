@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en" data-root="../">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0b141d">
+<title>Quickstart — Vajra docs</title>
+<meta name="search-keywords" content="doctor install first run startup lines refused host init activity show last">
+<meta name="description" content="Install Vajra from a checkout, run vajra doctor, take a first confined run of an agent, and read the startup lines.">
+<link rel="icon" href="../assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to main content</a>
+<a class="skip-link skip-link-docs" href="#docs-nav">Skip to documentation navigation</a>
+<header class="site-header"><div class="container header-inner">
+<a class="brand" href="../index.html"><svg viewBox="0 0 48 48" role="img" aria-hidden="true" focusable="false" class="logo"><path d="M24 3 40 9v15c0 10-7 17-16 21C15 41 8 34 8 24V9Z" fill="#0f766e"/><path d="M24 11 34 24 24 37 14 24Z" fill="#ecfdf5"/><path d="M24 18.5 28.5 24 24 29.5 19.5 24Z" fill="#0f766e"/></svg><span>Vajra<small>Confined coding agents</small></span></a>
+<nav class="main-nav" aria-label="Main"><ul>
+<li><a href="../index.html">Home</a></li>
+<li><a href="../download.html">Download</a></li>
+<li><a href="overview.html" aria-current="page">Documentation</a></li>
+</ul></nav>
+<button id="theme-toggle" class="theme-toggle" type="button" hidden aria-label="Switch color theme">Dark theme</button>
+</div></header>
+<main id="main" tabindex="-1"><div class="container docs-layout"><aside class="docs-sidebar"><details class="docs-menu" open>
+<summary>Documentation menu</summary>
+<div>
+<form id="docs-search" class="docs-search" role="search" hidden>
+<label for="docs-search-input">Search documentation</label>
+<input id="docs-search-input" type="search" name="q" placeholder="Titles and headings" autocomplete="off">
+<ul id="docs-search-results" class="search-results" aria-live="polite"></ul>
+</form>
+<noscript><p class="noscript-note">Search and the theme toggle need JavaScript. Copy buttons also need JavaScript; the menu and all text work without it.</p></noscript>
+<nav aria-label="Documentation" id="docs-nav" tabindex="-1"><ul class="docs-nav">
+<li><a href="overview.html">Overview and concepts</a></li>
+<li><a href="quickstart.html" aria-current="page">Quickstart</a></li>
+<li><a href="commands.html">Commands</a></li>
+<li><a href="agents.html">Agents</a></li>
+<li><a href="configuration.html">Configuration</a></li>
+<li><a href="network.html">Network policy</a></li>
+<li><a href="limits.html">Resource limits and overload protection</a></li>
+<li><a href="activity.html">Activity and tracing</a></li>
+<li><a href="learn.html">Learn mode</a></li>
+<li><a href="dashboard.html">Dashboard and control page</a></li>
+<li><a href="threat-model.html">Threat model and limits</a></li>
+<li><a href="troubleshooting.html">Troubleshooting and FAQ</a></li>
+<li><a href="reference.html">Reference</a></li>
+</ul></nav>
+</div></details></aside>
+<div class="docs-content"><p><a href="../index.html">← Back to Vajra home</a></p>
+<h1>Quickstart</h1>
+<p class="lead">From checking your machine to a first confined agent run in a few commands. Vajra is Linux only (x86_64 and arm64), kernel 6.2 or later (Landlock ABI 3), with bubblewrap and Node 22 or later — see <a href="troubleshooting.html#requirements">Requirements</a>.</p>
+
+<nav class="on-this-page" aria-label="On this page"><p class="on-this-page-title">On this page</p><ul><li><a href="#install">Install from a checkout</a></li><li><a href="#doctor-first">Check the machine</a></li><li><a href="#first-run">First run</a></li><li><a href="#startup-lines">Reading the startup lines</a></li><li><a href="#refused-host">When a host is refused</a></li><li><a href="#save-policy">Save the policy, see what happened</a></li></ul></nav>
+<h2 id="install">Install from a checkout</h2>
+<p>The npm packages are built and checked, but <strong>not published yet</strong>: there is no <code>npm install -g</code> command today. Install placeholders for a future release live on the <a href="../download.html">Download</a> page, filled from <code>assets/site-config.js</code>. From a checkout today:</p>
+<div class="codeblock"><pre><code>pnpm install:global</code></pre></div>
+<p>That builds everything and installs a <code>vajra</code> launcher at <code>~/.local/bin/vajra</code> that runs the checkout. No root is needed, and rebuilding updates the installed command. You need Node 22 or later, pnpm and a Rust toolchain (for the native addon).</p>
+
+<h2 id="doctor-first">Check the machine</h2>
+<div class="codeblock"><pre><code>vajra doctor</code></pre></div>
+<p>This reports the kernel, Landlock, bubblewrap, network-namespace and configuration checks, starts one throwaway restricted run and one tiny traced run, says which agents are installed and which the plain shell would grant, and checks the activity record and dashboard directory. A problem row names the cause and the exact fix beneath it — never a stack trace. It exits 1 when the machine cannot run Vajra or a row is a problem.</p>
+<p>On Ubuntu 24.04 and later, bubblewrap may be blocked from creating user namespaces by AppArmor. Then:</p>
+<div class="codeblock"><pre><code>vajra doctor --fix</code></pre></div>
+<p>shows the exact repair (a narrow AppArmor profile allowing only <code>bwrap</code>), asks before running each command (some use <code>sudo</code>), and checks again afterwards. It changes nothing without a yes, and with no terminal it asks nothing and runs nothing.</p>
+
+<h2 id="first-run">First run</h2>
+<div class="codeblock"><pre><code>cd /path/to/project
+vajra claude</code></pre></div>
+<p><code>vajra claude</code> starts Claude Code confined to this project, with only Claude&rsquo;s own state visible. <code>vajra opencode</code> and <code>vajra codex</code> work the same way. Two other starts:</p>
+<div class="codeblock"><pre><code>vajra                    # a confined shell in this project
+vajra run -- make test   # one command, confined</code></pre></div>
+<p>The plain shell grants the agents installed on this machine (every agent when none is detected), so only their logins and model hosts are reachable inside it — which also means one agent inside it can read another&rsquo;s login. Scope it explicitly when that matters, for example <code>vajra --agent claude,codex</code>; the startup line names who is granted and who is not. A direct run (<code>vajra claude</code>) grants only that one agent and creates its missing state directories.</p>
+<p>If the project has no <code>.vajra.json</code>, nothing is written: the balanced policy that <code>vajra init</code> would save applies in memory for this run (filtered environment and restricted network included). <code>--preset review</code> gives a read-only project instead. If a cloned project came with a <code>.vajra.json</code> that loosens those protections, it is not applied until you review and trust that exact file — see <a href="configuration.html#floor-and-trust">Configuration: the floor and <code>vajra trust</code></a>.</p>
+
+<h2 id="startup-lines">Reading the startup lines</h2>
+<p>A run prints one status line on stderr, something like:</p>
+<div class="codeblock"><pre><code>vajra: /path/to/project: balanced (not saved; run vajra init to save it); writable package.json, src; create in .; 0 hidden; env: filtered; network: restricted to api.anthropic.com:443, platform.claude.com:443, registry.npmjs.org:443</code></pre></div>
+<p>(The writable list, hidden count and hosts depend on the project.) Read it as:</p>
+<ul>
+<li><strong>The policy named after the project</strong> — <code>balanced (not saved; …)</code> when no <code>.vajra.json</code> exists yet, or the file name when one is in use.</li>
+<li><strong>Writable / create</strong> — the project paths the agent may change, and where it may create new names. Everything else in the project is read-only.</li>
+<li><strong>Hidden</strong> — how many paths are removed from the view entirely (such as a detected <code>.env</code>), with their names when there are any.</li>
+<li><strong><code>env: filtered</strong></strong> — your shell&rsquo;s environment is not passed through except for a base set, the chosen agent&rsquo;s own variables, and names the policy allows.</li>
+<li><strong><code>network: restricted to …</strong></strong> — only the listed <code>host:443</code> destinations are reachable.</li>
+</ul>
+<p>No control-page address is printed at startup and no browser is opened for you. Run <code>vajra status</code> in another terminal — it shows each running session&rsquo;s control-page address on demand — or pass <code>--open</code>. <code>--verbose</code> prints the detailed startup lines instead of the one quiet line.</p>
+
+<h2 id="refused-host">When a host is refused</h2>
+<p>The network is restricted by default: the agent&rsquo;s own model API and token endpoint, plus the registries of the ecosystems found in the project. Every other host is refused and named:</p>
+<div class="codeblock"><pre><code>vajra: network denied example.com:443 (not in the allowlist)
+vajra: to add example.com:443: vajra config set claude network.allow example.com:443 (adds the host to the restricted default); for this run only: --network open</code></pre></div>
+<p>Open the control page (from <code>vajra status</code>) and press <strong>Allow</strong> next to the refused host: it works on the agent&rsquo;s next attempt with no restart, and is saved in <code>.vajra.json</code>. To allow a host in every project, for one agent, the printed command adds it to the restricted default:</p>
+<div class="codeblock"><pre><code>vajra config set claude network.allow example.com:443</code></pre></div>
+<p>To check before starting whether a path or host would be allowed, and which rule decides it, use <code>vajra why &lt;path&gt;</code> or <code>vajra why &lt;host&gt;:443</code>. To open the network for one run only: <code>vajra --network open claude</code> (flag before the agent name).</p>
+
+<h2 id="save-policy">Save the policy, see what happened</h2>
+<div class="codeblock"><pre><code>vajra init
+vajra activity show last</code></pre></div>
+<p><code>vajra init</code> inspects the project (ecosystems, likely writable folders, secrets to hide), shows the proposed <code>.vajra.json</code> with the reason for each right, and writes it only after you agree. Until you save one, the balanced policy applies in memory. After a session, <code>vajra activity show last</code> summarises the files it changed, the hosts it reached or was refused, and settings worth considering.</p>
+<div class="callout"><p><strong>Remove Vajra, later:</strong> <code>vajra stop all</code> ends every session and <code>vajra ui --stop</code> ends the dashboard; then remove the command (<code>pnpm uninstall:global</code> from a checkout, or <code>npm uninstall -g</code> once published), delete any completion line you added, and delete Vajra&rsquo;s state, configuration and cache directories. Per-project <code>.vajra.json</code> files are yours to keep or delete.</p></div>
+<nav class="prev-next" aria-label="Previous and next documentation pages"><a href="overview.html">← Overview and concepts</a><a href="commands.html">Commands →</a></nav></div></div></main><footer class="site-footer"><div class="container footer-inner">
+<div><p><strong>Vajra</strong> — free software under the <span>Apache License 2.0</span>.</p>
+<p>Linux only. <a href="#" data-config-href="repositoryUrl">source repository</a> <span class="pill" data-placeholder="repositoryUrl">Placeholder</span></p></div>
+<nav aria-label="Footer"><ul>
+<li><a href="../index.html">Home</a></li>
+<li><a href="../download.html">Download</a></li>
+<li><a href="../docs/overview.html">Documentation</a></li>
+</ul></nav>
+</div></footer>
+<script src="../assets/site-config.js"></script><script src="../assets/search-index.js"></script><script src="../assets/site.js"></script>
+</body>
+</html>

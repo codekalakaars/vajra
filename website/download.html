@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en" data-root="">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0b141d">
+<title>Download Vajra — coming soon</title>
+<meta name="description" content="Download placeholders for Vajra. The first release is not published yet; install methods, version, checksums and SBOM are marked placeholders until then.">
+<link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to main content</a>
+<header class="site-header"><div class="container header-inner">
+<a class="brand" href="index.html"><svg viewBox="0 0 48 48" role="img" aria-hidden="true" focusable="false" class="logo"><path d="M24 3 40 9v15c0 10-7 17-16 21C15 41 8 34 8 24V9Z" fill="#0f766e"/><path d="M24 11 34 24 24 37 14 24Z" fill="#ecfdf5"/><path d="M24 18.5 28.5 24 24 29.5 19.5 24Z" fill="#0f766e"/></svg><span>Vajra<small>Confined coding agents</small></span></a>
+<nav class="main-nav" aria-label="Main"><ul>
+<li><a href="index.html">Home</a></li>
+<li><a href="download.html" aria-current="page">Download</a></li>
+<li><a href="docs/overview.html">Documentation</a></li>
+</ul></nav>
+<button id="theme-toggle" class="theme-toggle" type="button" hidden aria-label="Switch color theme">Dark theme</button>
+<noscript><span class="noscript-note">Theme toggle and copy buttons need JavaScript; your system colour scheme is used and all text works without it.</span></noscript>
+</div></header>
+<main id="main" tabindex="-1"><div class="container">
+<p class="eyebrow">Download <span class="pill" data-placeholder="version">Coming soon</span></p>
+<h1>Download Vajra</h1>
+<p class="lead">Vajra&rsquo;s first release is <strong>not published yet</strong>. This page is a placeholder: every command, version, checksum and link below is marked <span class="pill" data-placeholder="repositoryUrl,version,npmPackage,installScriptUrl,tarballX86_64Url,tarballArm64Url,tarballX86_64File,tarballArm64File,checksumsUrl,sbomUrl">Placeholder</span> and is filled from one small file, <code>assets/site-config.js</code>, when the release exists. Nothing here is a real download link yet, and no version number or hash has been invented.</p>
+<div class="callout warn"><p><strong>Until then:</strong> the documented way to try Vajra is from a source checkout — see <a href="docs/quickstart.html#install">Quickstart: install from a checkout</a>. That step needs Node 22 or later, pnpm and a Rust toolchain.</p></div>
+
+<section aria-labelledby="methods">
+<h2 id="methods">Install methods <span class="pill" data-placeholder="repositoryUrl,npmPackage,installScriptUrl,tarballX86_64Url,tarballArm64Url,tarballX86_64File,tarballArm64File">Placeholder</span></h2>
+<div class="grid">
+<div class="card download-card">
+<h3>npm, global install <span class="pill" data-placeholder="npmPackage">Placeholder</span></h3>
+<p>Planned command once the package is published. It will install the CLI and the prebuilt native addon for your machine, with no Rust toolchain or checkout needed.</p>
+<div class="codeblock"><pre><code>npm install -g <span data-config="npmPackage">&lt;package-name-placeholder&gt;</span></code></pre></div>
+<p class="placeholder-note">Package name to be filled in <code>site-config.js</code> (<code>npmPackage</code>).</p>
+</div>
+<div class="card download-card">
+<h3>Install script <span class="pill" data-placeholder="installScriptUrl">Placeholder</span></h3>
+<p>Planned one-line installer. Review any script before piping it to a shell, and verify the release as below once checksums are published.</p>
+<div class="codeblock"><pre><code>curl -fsSL <span data-config="installScriptUrl">&lt;install-script-url-placeholder&gt;</span> | sh</code></pre></div>
+<p class="placeholder-note">Script URL to be filled in <code>site-config.js</code> (<code>installScriptUrl</code>).</p>
+</div>
+<div class="card download-card">
+<h3>Tarball — x86_64 <span class="pill" data-placeholder="tarballX86_64Url,tarballX86_64File">Placeholder</span></h3>
+<p>Planned tarball for Linux x86_64 with glibc.</p>
+<div class="codeblock"><pre><code><span data-config="tarballX86_64File">&lt;tarball-x86_64-filename-placeholder&gt;</span></code></pre></div>
+<p><a href="#" data-config-href="tarballX86_64Url">Tarball download placeholder</a> <span class="pill" data-placeholder="tarballX86_64Url,tarballX86_64File">Placeholder</span></p>
+<p class="placeholder-note">Fill <code>tarballX86_64Url</code> and <code>tarballX86_64File</code> in <code>site-config.js</code>.</p>
+</div>
+<div class="card download-card">
+<h3>Tarball — arm64 <span class="pill" data-placeholder="tarballArm64Url,tarballArm64File">Placeholder</span></h3>
+<p>Planned tarball for Linux arm64 with glibc.</p>
+<div class="codeblock"><pre><code><span data-config="tarballArm64File">&lt;tarball-arm64-filename-placeholder&gt;</span></code></pre></div>
+<p><a href="#" data-config-href="tarballArm64Url">Tarball download placeholder</a> <span class="pill" data-placeholder="tarballArm64Url,tarballArm64File">Placeholder</span></p>
+<p class="placeholder-note">Fill <code>tarballArm64Url</code> and <code>tarballArm64File</code> in <code>site-config.js</code>.</p>
+</div>
+<div class="card download-card">
+<h3>From source <span class="pill" data-placeholder="repositoryUrl">Placeholder</span></h3>
+<p>Clone the repository, then use the checkout installer (<code>pnpm install:global</code> installs a <code>vajra</code> launcher at <code>~/.local/bin/vajra</code> that runs the checkout; no root needed). Building needs Node 22 or later, pnpm and a Rust toolchain.</p>
+<div class="codeblock"><pre><code>git clone <span data-config="repositoryUrl">&lt;repository-url-placeholder&gt;</span>
+pnpm install:global</code></pre></div>
+<p class="placeholder-note">Repository URL to be filled in <code>site-config.js</code> (<code>repositoryUrl</code>). The footer &ldquo;source repository&rdquo; link uses the same value.</p>
+</div>
+<div class="card download-card">
+<h3>Release details <span class="pill" data-placeholder="version,checksumsUrl,sbomUrl">Placeholder</span></h3>
+<dl class="facts">
+<dt>Version</dt><dd><span data-config="version">PLACEHOLDER — not published yet</span></dd>
+<dt>Checksums</dt><dd><a href="#" data-config-href="checksumsUrl">SHA256SUMS placeholder</a> <span class="pill" data-placeholder="checksumsUrl">Placeholder</span></dd>
+<dt>SBOM</dt><dd><a href="#" data-config-href="sbomUrl">SBOM placeholder</a> <span class="pill" data-placeholder="sbomUrl">Placeholder</span></dd>
+</dl>
+<p class="placeholder-note">The packaging step already writes <code>SHA256SUMS</code> and a CycloneDX SBOM beside the tarballs, so a release can be verified after publication. Fill <code>version</code>, <code>checksumsUrl</code> and <code>sbomUrl</code> in <code>site-config.js</code>.</p>
+</div>
+</div>
+</section>
+
+<section aria-labelledby="requirements-dl">
+<h2 id="requirements-dl">Requirements</h2>
+<div class="callout"><p><strong>Linux only</strong> (x86_64 and arm64), glibc, kernel <strong>6.2 or later</strong> with Landlock enabled (ABI 3), <strong>bubblewrap</strong> installed and able to build the view (no version floor enforced; only 0.9.0 measured), <strong>user namespaces</strong> allowed for it, and <strong>Node 22 or later</strong> to run the command. Building from source additionally needs pnpm and a Rust toolchain. No root is needed to install or build. <code>vajra doctor</code> is the authority on a given machine.</p></div>
+<p><a href="docs/troubleshooting.html#requirements">Requirement-by-requirement detail, including older kernels →</a></p>
+</section>
+
+<section aria-labelledby="verify">
+<h2 id="verify">Verify your download <span class="pill" data-placeholder="checksumsUrl,sbomUrl">Placeholder</span></h2>
+<p>Written generically until a release exists — follow these steps with the published files:</p>
+<ol class="steps">
+<li>Download the tarball for your architecture and the <code>SHA256SUMS</code> file from the same trusted release location.</li>
+<li>Do not fetch checksums from an untrusted mirror separate from the release.</li>
+<li>In the folder containing both files, check the sums, for example with <code>sha256sum -c SHA256SUMS</code>, and confirm the entry for your tarball reports <code>OK</code>.</li>
+<li>If the release publishes a signature, verify it with the published instructions and key before installing.</li>
+<li>Open the SBOM to inspect the files and dependencies shipped in the tarball.</li>
+<li>Install, then run the check below before starting an agent.</li>
+</ol>
+</section>
+
+<section aria-labelledby="after-install">
+<h2 id="after-install">After install: run <code>vajra doctor</code></h2>
+<div class="codeblock"><pre><code>vajra doctor</code></pre></div>
+<p>It reports the kernel, Landlock, bubblewrap, network namespace, configuration, restricted-network probe, each installed agent, the activity record and the dashboard directory — with the exact fix named under any problem row. It exits 1 when the machine cannot run Vajra. Then take a first confined run: <code>vajra claude</code> (or <code>vajra opencode</code>, <code>vajra codex</code>, <code>vajra run -- make test</code>, or plain <code>vajra</code> for a shell).</p>
+<p><a href="docs/quickstart.html">Open the quickstart →</a></p>
+</section>
+</div></main><footer class="site-footer"><div class="container footer-inner">
+<div><p><strong>Vajra</strong> — free software under the <span>Apache License 2.0</span>.</p>
+<p>Linux only. <a href="#" data-config-href="repositoryUrl">source repository</a> <span class="pill" data-placeholder="repositoryUrl">Placeholder</span></p></div>
+<nav aria-label="Footer"><ul>
+<li><a href="index.html">Home</a></li>
+<li><a href="download.html">Download</a></li>
+<li><a href="docs/overview.html">Documentation</a></li>
+</ul></nav>
+</div></footer>
+<script src="assets/site-config.js"></script><script src="assets/site.js"></script>
+</body>
+</html>

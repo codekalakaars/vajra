@@ -93,6 +93,9 @@ jobs:
       - name: Build TypeScript packages
         run: pnpm build:all
 
+      - name: Website checks (links, search index, CLI headings, CSP hash)
+        run: node website/check.mjs
+
       - name: Vajra can confine on this runner
         shell: bash
         run: node packages/vajra/dist/cli/index.js doctor
