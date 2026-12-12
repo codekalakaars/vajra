@@ -14,8 +14,8 @@ import { briefSafe } from './display.js'
  * `vajra run`, the `<agent>` shorthands and the plain shell.
  *
  * This module is kept deliberately light — no command modules, no shell — because
- * `cli/index.ts` builds the session tree for every `run` invocation (one per T3
- * Code turn) and loads the rest only for a command that needs it. The full tree
+ * `cli/index.ts` builds the session tree for every `run` invocation (one per
+ * session turn) and loads the rest only for a command that needs it. The full tree
  * in `program.ts` is this same root plus the other subcommands, built from the
  * pieces here, so the two cannot drift: there is one definition of the session
  * options, the run command and the agent shorthands.
@@ -136,7 +136,7 @@ export function addSessionOptions<T extends Command>(command: T): T {
     .addOption(new Option('--allow-loopback <port>', 'Restricted network: let the shell reach this port on the host\'s 127.0.0.1, or [::1]:<port> for the host\'s ::1 (repeatable)').argParser((value: string, previous: LoopbackEndpoint[] = []) => {
       try { return [...previous, parseLoopbackEndpoint(value, '--allow-loopback')] } catch (error) { throw new InvalidArgumentError(error instanceof Error ? error.message : String(error)) }
     }))
-    .option('--allow-parent-loopback', 'Restricted network: also let the shell reach the loopback ports (127.0.0.1 and ::1, in the family each was found on) the program that started Vajra listens on (for example T3 Code\'s MCP endpoint)')
+    .option('--allow-parent-loopback', 'Restricted network: also let the shell reach the loopback ports (127.0.0.1 and ::1, in the family each was found on) the program that started Vajra listens on (for example an editor or another host program\'s own endpoint)')
     .option('--stop-with-parent', 'End the session when the program that started Vajra exits, however it exits (implied by --allow-parent-loopback; for a host that owns the session\'s lifetime)')
     .addOption(new Option('--publish <port>', 'Restricted network: let the host reach a server the shell runs on this 127.0.0.1 port, at the same port (repeatable)').argParser((value: string, previous: number[] = []) => {
       try { return [...previous, parsePort(value, '--publish')] } catch (error) { throw new InvalidArgumentError(error instanceof Error ? error.message : String(error)) }
@@ -245,11 +245,6 @@ const USAGES: Readonly<Record<string, string>> = {
   'config validate': 'Usage: vajra config validate',
   'config set': 'Usage: vajra config set <section> <key> <value>',
   'config unset': 'Usage: vajra config unset <section> <key> [value]',
-  wrappers: 'Usage: vajra wrappers <install|check|remove|print> [options]',
-  'wrappers install': 'Usage: vajra wrappers install [--dir <path>] [--agent <name>] [--force]',
-  'wrappers check': 'Usage: vajra wrappers check [--dir <path>]',
-  'wrappers remove': 'Usage: vajra wrappers remove [--dir <path>]',
-  'wrappers print': 'Usage: vajra wrappers print [--dir <path>]',
   activity: 'Usage: vajra activity [list | show [id|last] | suggest [id|last] | tail [id|last] | export <id|last> [--format md|json] [--output <file>] [--force] | prune [--keep <n>] [--older-than <days>d] [--max-size <size>] [--dry-run]]',
   'activity list': 'Usage: vajra activity list',
   'activity show': 'Usage: vajra activity show [session] [--json]',
@@ -263,13 +258,12 @@ const USAGES: Readonly<Record<string, string>> = {
   restart: 'Usage: vajra restart [session]',
   undo: 'Usage: vajra undo [--list] [--steps <n>] [--yes]',
   ui: 'Usage: vajra ui [--port <n>] [--open] [--new] [--stop]',
-  'opencode-broker': 'Usage: vajra opencode-broker [--listen <host:port>] [--root <dir>] [--idle-timeout <seconds>] [--allow-loopback <port>] [--password-env <name>]',
   manpage: 'Usage: vajra manpage',
 }
 
 /** Options anywhere in the tree that take the following token as their value, so a value
  * is never mistaken for the command word that follows it (`--project x status`). */
-const ANY_VALUE_OPTIONS = new Set(['--project', '--preset', '--network', '--allow-loopback', '--publish', '--max-processes', '--max-disk', '--max-memory', '--max-cpu', '--overload-grace', '--cgroup-dir', '--name', '--agent', '--dir', '--format', '--output', '--keep', '--older-than', '--max-size', '--steps', '--port', '--listen', '--root', '--idle-timeout', '--password-env', '--git', '--session'])
+const ANY_VALUE_OPTIONS = new Set(['--project', '--preset', '--network', '--allow-loopback', '--publish', '--max-processes', '--max-disk', '--max-memory', '--max-cpu', '--overload-grace', '--cgroup-dir', '--name', '--agent', '--format', '--output', '--keep', '--older-than', '--max-size', '--steps', '--port', '--git', '--session'])
 
 /** The usage line that belongs to a Commander failure: the named command's own, else the root's. */
 export function usageFor(argv: string[]): string {
@@ -416,7 +410,7 @@ const SESSION_WORDS = new Set(['run', ...AGENTS.map(agent => agent.name)])
 /**
  * Whether an invocation opens a session (the shell, `run`, or an agent shorthand)
  * rather than naming another subcommand. `cli/index.ts` uses this to build only
- * the session tree for a session — every T3 Code turn is one — and the full tree
+ * the session tree for a session — every session turn is one — and the full tree
  * for anything else. It reads the same root options the parser defines: a value
  * option's value is never mistaken for the command, `--` ends the search (what
  * follows is the root action's operand, which both trees handle identically),

@@ -39,7 +39,7 @@ function isPurePrint(args: readonly string[]): boolean {
 /**
  * The subcommands a named invocation loads on their own: each entry imports
  * only that command's module, so `vajra status` does not load the dashboard
- * page, the broker proxy or the doctor checks. `completion` and `manpage`
+ * page or the doctor checks. `completion` and `manpage`
  * are not here — they render the whole tree — and neither is `help`, whose
  * answer is the whole tree's listing. The command objects are the very
  * factories `program.ts` registers in the full tree, so a lazy tree and the
@@ -51,7 +51,6 @@ const LAZY_COMMANDS: Readonly<Record<string, () => Promise<ReturnType<typeof imp
   why: async () => (await import('./why.js')).whyCommand(),
   config: async () => (await import('./config.js')).configCommand(),
   init: async () => (await import('./init.js')).initCommand(),
-  wrappers: async () => (await import('./wrappers.js')).wrappersCommand(),
   activity: async () => (await import('./activity.js')).activityCommand(),
   bugreport: async () => (await import('./bugreport.js')).bugreportCommand(),
   status: async () => (await import('./status.js')).statusCommand(),
@@ -60,7 +59,6 @@ const LAZY_COMMANDS: Readonly<Record<string, () => Promise<ReturnType<typeof imp
   undo: async () => (await import('./undo.js')).undoCommand(),
   trust: async () => (await import('./trust.js')).trustCommand(),
   ui: async () => (await import('./ui.js')).uiCommand(),
-  'opencode-broker': async () => (await import('./opencode-broker.js')).opencodeBrokerCommand(),
 }
 
 /** The root both trees start from, plus the one named subcommand. */
@@ -88,12 +86,12 @@ export async function main(): Promise<void> {
   }
   try {
     // A session (`vajra`, `vajra run`, `vajra <agent>`) builds only the session
-    // tree: loading every other subcommand's module for each T3 Code turn was
+    // tree: loading every other subcommand's module for each session turn was
     // pure startup cost. The root's `--version` and a session command's
     // `--help` are answered from that same light tree, and a named
     // subcommand builds the root plus only its own command (see
     // `lazyCommand`): loading every subcommand's module — the dashboard,
-    // the broker, the doctor checks — to run one of them was pure cost too.
+    // the doctor checks — to run one of them was pure cost too.
     // Anything that needs the whole tree's shape (the root `--help`, an
     // unknown command, completion, the man page) still builds it in
     // program.ts, which completion and the man page also walk, so the two

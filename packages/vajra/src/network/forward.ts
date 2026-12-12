@@ -7,7 +7,7 @@ import { createConnection, createServer, type Server, type Socket } from 'node:n
  * real tools need cross that line, each for an exact port the developer named and nothing else:
  *
  *  - Outward (`--allow-loopback <port>`, `--allow-loopback '[::1]:<port>'`): a service on the HOST's
- *    loopback the confined program must use, such as T3 Code's MCP endpoint. Inside the namespace a
+ *    loopback the confined program must use, such as a host program's own MCP endpoint. Inside the namespace a
  *    listener carries each connection to the egress proxy as `CONNECT 127.0.0.1:<port>` (or
  *    `CONNECT [::1]:<port>` for an IPv6 entry), and the proxy, which owns the policy, lets exactly the
  *    named (family, port) pairs through. The address family is kept end to end: a port found on the
@@ -15,7 +15,7 @@ import { createConnection, createServer, type Server, type Socket } from 'node:n
  *    keeps using the same URL it was given.
  *
  *  - Inward (`--publish <port>`): a server the confined program runs that the HOST must reach, such as an
- *    `opencode serve` behind the OpenCode broker. Inside, a listener on a Unix socket in a directory
+ *    `opencode serve` started by a host program. Inside, a listener on a Unix socket in a directory
  *    shared with the host carries each connection to 127.0.0.1:<port> in the namespace; on the host, a
  *    listener on 127.0.0.1:<port> carries each connection to that socket. Unix sockets cross network
  *    namespaces through the filesystem, which is the only reason this works at all.

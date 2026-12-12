@@ -425,8 +425,8 @@ test('--project, headless and a linked project path all reach the same check', {
   assert.match(second.stderr, /moved to \.vajra\.json\.untrusted-/)
   assert.match(second.stdout, /next/)
 
-  // No entry point loads a policy for a session except through runSession: the shell, `vajra run`, the agent sugar, the
-  // wrappers and the OpenCode broker all end there (the broker and the wrappers start `vajra run`).
+  // No entry point loads a policy for a session except through runSession: the shell, `vajra run` and the agent sugar
+  // all end there.
   const callers = readdirSync(join(import.meta.dirname, '..', 'src', 'cli')).filter(name => name.endsWith('.ts') && /\bprepareLaunch\(/.test(readFileSync(join(import.meta.dirname, '..', 'src', 'cli', name), 'utf-8')))
   assert.deepEqual(callers.sort(), ['session-launch.ts', 'shell.ts'])
 })

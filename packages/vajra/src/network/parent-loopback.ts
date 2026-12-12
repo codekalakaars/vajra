@@ -8,8 +8,8 @@ export type { LoopbackEndpoint }
  * The loopback ports the programs that started Vajra are listening on: `--allow-parent-loopback`.
  *
  * A program that runs an agent through Vajra often gives the agent a URL back to itself on 127.0.0.1 after
- * the agent has started (T3 Code hands Claude its MCP endpoint, `http://127.0.0.1:<its own port>/mcp`, over
- * stdin). The port cannot be named when the wrapper is written, but it is a port the caller itself listens
+ * the agent has started (a host program hands the agent its MCP endpoint over
+ * stdin). The port cannot be named ahead of time, but it is a port the caller itself listens
  * on, so it can be found: walk up from this process through its ancestors and collect each one's listening
  * TCP sockets on 127.0.0.1 or ::1. Only ancestors are looked at, never an arbitrary process on the machine,
  * so this opens the services of the program that asked for the agent and nothing else. The family is kept

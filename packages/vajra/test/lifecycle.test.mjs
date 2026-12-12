@@ -9,9 +9,9 @@ import { accepts, cli, descendants, dist, expectGone, fake, fixture, freePort, l
 
 /**
  * A confined agent never outlives what started it. Each case starts `vajra run --headless` with a fake agent
- * that forks children (one of them detached from its process group), ends the session in one of the ways T3
- * Code ends one, and then asks what is left: processes, listeners on the published port, the egress socket
- * and the private directories, and the session's activity record. No T3 and no model are involved.
+ * that forks children (one of them detached from its process group), ends the session in one of the ways a
+ * host program can end one, and then asks what is left: processes, listeners on the published port, the egress socket
+ * and the private directories, and the session's activity record. No host program and no model are involved.
  *
  * Every case has a hard timeout so a stray process cannot hang the suite, and the fixture kills whatever is
  * left that belongs to it.
@@ -120,92 +120,6 @@ for (const flag of ['--allow-parent-loopback', '--stop-with-parent']) {
     await assertNothingLeft(fx, run, { published, closed: false })
   })
 }
-
-// ---- The OpenCode broker -------------------------------------------------------------------------------
-const brokerSupport = await import('./support/lifecycle.mjs')
-
-/** Every child of a broker has gone: processes, published ports, directories, and no session says running. */
-async function assertBrokerGone(fx, broker, snapshot, ports, { within = 15_000, closed = true } = {}) {
-  await until(() => stillAlive(snapshot).length === 0 && related(fx.root).length === 0, 'the broker and every child to be gone', within,
-    () => `alive:\n${[...stillAlive(snapshot), ...related(fx.root)].map(p => `  ${p.pid} ppid ${p.ppid} ${p.cmd}`).join('\n')}\nbroker output:\n${broker.output}`)
-  for (const port of ports) assert.equal(await accepts(port), false, `nothing listens on child port ${port}`)
-  await until(() => leftoverPaths(fx).length === 0, 'sockets and private directories to be removed', 5_000, () => leftoverPaths(fx).join('\n'))
-  const recorded = sessions(fx)
-  assert.ok(recorded.length > 0, 'the children were recorded')
-  assert.ok(recorded.every(s => s.running === false), `no session says running: ${recorded.map(s => `${s.meta.id}:${s.running}`).join(' ')}`)
-  if (closed) assert.ok(recorded.every(s => s.meta.endedAt !== undefined), 'every session has its end mark')
-}
-
-for (const signal of ['SIGTERM', 'SIGINT']) {
-  test(`opencode broker: ${signal} takes every confined child down with it, with its published port and directories`, { skip, timeout: HARD }, async t => {
-    const fx = fixture(t)
-    const broker = await brokerSupport.startBroker(fx)
-    t.after(() => { try { broker.child.kill('SIGKILL') } catch { /* gone */ } })
-    for (const name of ['a', 'b']) assert.equal((await broker.get(join(broker.projects, name))).status, 200)
-    const children = broker.children()
-    assert.ok(children.length >= 2, `children started: ${broker.output}`)
-    for (const child of children) assert.equal(await accepts(child.port), true, `child port ${child.port} is published while it runs`)
-    const snapshot = descendants(broker.pid)
-    broker.child.kill(signal)
-    await broker.exit
-    await assertBrokerGone(fx, broker, snapshot, children.map(c => c.port))
-  })
-}
-
-test('opencode broker: SIGKILL of the broker still takes every confined child down', { skip, timeout: HARD }, async t => {
-  const fx = fixture(t)
-  const broker = await brokerSupport.startBroker(fx)
-  t.after(() => { try { broker.child.kill('SIGKILL') } catch { /* gone */ } })
-  assert.equal((await broker.get(join(broker.projects, 'a'))).status, 200)
-  const children = broker.children()
-  const snapshot = descendants(broker.pid)
-  assert.ok(snapshot.length > 0)
-  broker.child.kill('SIGKILL')
-  await broker.exit
-  await assertBrokerGone(fx, broker, snapshot, children.map(c => c.port), { closed: false })
-})
-
-test('opencode broker: an idle child is reaped after --idle-timeout, taking its port and directories with it, and is started again on demand', { skip, timeout: HARD }, async t => {
-  const fx = fixture(t)
-  const broker = await brokerSupport.startBroker(fx, { idleTimeout: 1 })
-  t.after(() => { try { broker.child.kill('SIGKILL') } catch { /* gone */ } })
-  const dir = join(broker.projects, 'a')
-  assert.equal((await broker.get(dir)).status, 200)
-  const first = broker.children().find(c => c.directory === dir)
-  assert.equal(await accepts(first.port), true)
-  const tree = descendants(broker.pid)
-  await until(async () => !(await accepts(first.port)), 'the idle child to be reaped', 20_000, () => broker.output)
-  // The reaped child's own processes are gone, not only its port: the broker itself is still running.
-  const reaped = tree.filter(p => p.cmd.includes(`--port ${first.port}`) || p.cmd.includes(dir))
-  await until(() => stillAlive(reaped).length === 0, 'the reaped child\'s processes to be gone', 10_000, () => stillAlive(reaped).map(p => `${p.pid} ${p.cmd}`).join('\n'))
-  assert.match(broker.output, /reaping idle child for/)
-  assert.equal((await broker.get(dir)).status, 200, 'the next request starts a new child')
-  assert.ok(broker.children().filter(c => c.directory === dir).length >= 2)
-  // A reaped child leaves its record closed.
-  assert.ok(sessions(fx).filter(s => s.running).length <= broker.children().length)
-})
-
-test('opencode broker: a child killed by hand is noticed, nothing of it is left, and the next request starts a new one', { skip, timeout: HARD }, async t => {
-  const fx = fixture(t)
-  const broker = await brokerSupport.startBroker(fx)
-  t.after(() => { try { broker.child.kill('SIGKILL') } catch { /* gone */ } })
-  const dir = join(broker.projects, 'a')
-  assert.equal((await broker.get(dir)).status, 200)
-  const first = broker.children().find(c => c.directory === dir)
-  const victim = descendants(broker.pid).find(p => p.cmd.includes('--headless') && p.cmd.includes(`--publish ${first.port}`))
-  assert.ok(victim, 'the child vajra run for that directory is a descendant of the broker')
-  const inside = descendants(victim.pid)
-  process.kill(victim.pid, 'SIGKILL')
-  await until(() => stillAlive(inside).length === 0, 'the killed child\'s sandbox to be gone', 10_000, () => stillAlive(inside).map(p => `${p.pid} ${p.cmd}`).join('\n'))
-  await until(async () => !(await accepts(first.port)), 'the killed child\'s port to stop listening', 10_000)
-  assert.equal((await broker.get(dir)).status, 200, 'the next request is answered by a new child')
-  const after = broker.children().filter(c => c.directory === dir)
-  assert.ok(after.length >= 2 && after.at(-1).port !== first.port, broker.output)
-  // The killed child's runtime directory is gone; the new child's exists.
-  await until(() => leftoverPaths(fx).filter(p => p.includes('vajra-net-')).length === 2, 'only the neutral child and the new child to have runtime directories', 5_000, () => leftoverPaths(fx).join('\n'))
-  broker.child.kill('SIGTERM')
-  await broker.exit
-})
 
 test('the cleanup helper removes only directories with the names Vajra makes, and only once its parent is gone', { skip, timeout: HARD }, async t => {
   const fx = fixture(t)

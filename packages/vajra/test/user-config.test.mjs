@@ -356,7 +356,7 @@ test('per-agent separation: one file gives claude, opencode and codex different 
   }
 })
 
-test('the T3 wrapper form (--headless --no-notice --agent) picks up that agent section and nothing else', { skip }, t => {
+test('the headless wrapper form (--headless --no-notice --agent) picks up that agent section and nothing else', { skip }, t => {
   const fx = fixture(t)
   fx.writeConfig({ version: 1, agents: { claude: { env: { mode: 'filtered', allow: ['WRAPPER_VAR'] } } } })
   fx.writeProject({ version: 1 })

@@ -712,7 +712,7 @@ test('restricted network works through vajra run, and its banner is on stderr', 
   assert.ok(await waitFor(() => readdirSync(fx.temp).length === 0), `temporary directories left behind: ${readdirSync(fx.temp).join(', ')}`)
 })
 
-// Found by running T3 Code's OpenCode provider through the broker on a fresh HOME: `opencode serve`
+// Found by running OpenCode through a host program on a fresh HOME: `opencode serve`
 // does `mkdir -p ~/.config/opencode` at startup, and the sandbox home is read-only, so without the
 // directory already on the host it died with EROFS on `~/.config` before serving anything.
 test('a direct opencode run on a fresh home also gets its read-only config directory, so its startup mkdir -p succeeds', { skip }, t => {

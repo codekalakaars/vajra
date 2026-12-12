@@ -33,12 +33,12 @@ export interface ResolvedProject {
 
 const SYSTEM_DIRS = new Set(['/usr', '/etc', '/var', '/bin', '/sbin', '/opt', '/proc', '/sys', '/dev', '/run', '/tmp'])
 
-/** A system directory: the named list, plus every `/lib*` spelling. Exported for the broker's root guard, which applies the same refusals. */
+/** A system directory: the named list, plus every `/lib*` spelling. */
 export function isSystemDir(path: string): boolean {
   return SYSTEM_DIRS.has(path) || /^\/lib[^/]*$/.test(path)
 }
 
-/** Same file by device+inode, so a bind mount cannot disguise a refused directory. Exported for the broker's root guard. */
+/** Same file by device+inode, so a bind mount cannot disguise a refused directory. */
 export function sameFile(a: string, b: string): boolean {
   try {
     const left = statSync(a)

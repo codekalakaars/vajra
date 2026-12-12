@@ -93,7 +93,7 @@ function fakeFs() {
 }
 
 const SLICE = `${MOUNT}/user.slice/user-1000.slice/user@1000.service/app.slice`
-const SCOPE = `${SLICE}/app-t3code.scope`
+const SCOPE = `${SLICE}/app-vajra.scope`
 
 test('the probe parses the mount and the own cgroup path', () => {
   assert.equal(parseCgroupMount(MOUNTS), MOUNT)

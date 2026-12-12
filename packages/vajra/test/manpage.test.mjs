@@ -60,7 +60,7 @@ test('every subcommand appears in the page, by its full path', () => {
     assert.ok(page.includes(command.name()), `man page is missing command "${command.name()}"`)
   }
   // The nested groups the task calls out explicitly.
-  for (const path of ['config', 'config path', 'config show', 'config validate', 'config set', 'config unset', 'activity', 'activity list', 'activity show', 'activity suggest', 'activity tail', 'activity prune', 'wrappers', 'wrappers install', 'wrappers check', 'wrappers remove', 'wrappers print']) {
+  for (const path of ['config', 'config path', 'config show', 'config validate', 'config set', 'config unset', 'activity', 'activity list', 'activity show', 'activity suggest', 'activity tail', 'activity prune']) {
     assert.ok(page.includes(path), `man page is missing "${path}"`)
   }
 })

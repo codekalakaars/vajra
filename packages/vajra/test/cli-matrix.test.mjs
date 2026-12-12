@@ -248,51 +248,6 @@ test('config set: an unwritable config location refuses at 125, not a raw Node e
   refuses(fx, ['config', 'set', 'claude', 'preset', 'review'], 125)
 })
 
-test('wrappers: bare, unknown subcommand/option, extra arguments, missing option values', t => {
-  const fx = fixture(t)
-  for (const args of [
-    ['wrappers'], ['wrappers', 'bogus'],
-    ['wrappers', 'install', 'extra'], ['wrappers', 'install', '--bogus'], ['wrappers', 'install', '--agent'],
-    ['wrappers', 'install', '--dir'],
-    ['wrappers', 'check', 'extra'], ['wrappers', 'check', '--bogus'], ['wrappers', 'check', '--dir'],
-    ['wrappers', 'remove', 'extra'], ['wrappers', 'remove', '--bogus'],
-    ['wrappers', 'print', 'extra'], ['wrappers', 'print', '--bogus'],
-  ]) refuses(fx, args, 125)
-})
-
-test('wrappers install: an unknown or empty --agent is a usage error; codex stays a documented refusal (1)', t => {
-  const fx = fixture(t)
-  refuses(fx, ['wrappers', 'install', '--agent', 'banana'], 125)
-  refuses(fx, ['wrappers', 'install', '--agent', ''], 125)
-  refuses(fx, ['wrappers', 'install', '--agent', 'cl\u0430ude'], 125)
-  refuses(fx, ['wrappers', 'install', '--agent', 'codex'], 1)
-  refuses(fx, ['wrappers', 'install', '--agent', 'opencode'], 1)
-})
-
-test('wrappers: an empty --dir is a usage error everywhere (it used to mean the current directory)', t => {
-  const fx = fixture(t)
-  for (const sub of ['install', 'check', 'remove', 'print']) refuses(fx, ['wrappers', sub, '--dir', ''], 125)
-})
-
-test('wrappers: a --dir that is a file refuses clearly instead of a raw ENOTDIR', t => {
-  const fx = fixture(t)
-  const file = join(fx.root, 'afile')
-  writeFileSync(file, 'x\n')
-  refuses(fx, ['wrappers', 'install', '--dir', file], 1)
-  refuses(fx, ['wrappers', 'check', '--dir', file], 1)
-  refuses(fx, ['wrappers', 'remove', '--dir', file], 1)
-})
-
-test('wrappers install: --agent agy and --agent antigravity are unknown agents now', t => {
-  const fx = fixture(t)
-  const dir = join(fx.root, 'wrappers')
-  for (const name of ['agy', 'antigravity']) {
-    const result = refuses(fx, ['wrappers', 'install', '--dir', dir, '--agent', name], 125)
-    assert.match(result.stderr, new RegExp(`unknown agent '${name}'`))
-  }
-  assert.equal(existsSync(dir), false, 'no wrapper directory is created for an unknown agent')
-})
-
 test('activity: bare is list (documented), but an unknown word or extra argument refuses', t => {
   const fx = fixture(t)
   const bare = fx.run(['activity'])
@@ -381,41 +336,6 @@ test('ui: extra/unknown arguments and bad --port refuse; --stop combines with no
   refuses(fx, ['ui', '--stop'], 1)
 })
 
-test('opencode-broker: missing root, unknown/extra argument, missing option values', t => {
-  const fx = fixture(t)
-  for (const args of [
-    ['opencode-broker'], ['opencode-broker', '--bogus'], ['opencode-broker', 'extra'],
-    ['opencode-broker', '--root'], ['opencode-broker', '--listen'],
-    ['opencode-broker', '--root', fx.roots, 'extra'],
-  ]) refuses(fx, args, 125, { env: { OPENCODE_PASSWORD: 'pw' } })
-})
-
-test('opencode-broker: bad listen, root, idle timeout, password-env and allow-loopback values', t => {
-  const fx = fixture(t)
-  const pw = { OPENCODE_PASSWORD: 'pw' }
-  for (const args of [
-    ['opencode-broker', '--listen', 'banana', '--root', fx.roots],
-    ['opencode-broker', '--listen', '0.0.0.0:1234', '--root', fx.roots],
-    ['opencode-broker', '--listen', '127.0.0.1:99999', '--root', fx.roots],
-    ['opencode-broker', '--root', join(fx.root, 'no-such-dir')],
-    ['opencode-broker', '--root', '/'], ['opencode-broker', '--root', '/usr'],
-    ['opencode-broker', '--root', fx.roots, '--idle-timeout', 'banana'],
-    ['opencode-broker', '--root', fx.roots, '--idle-timeout', '-1'],
-    ['opencode-broker', '--root', fx.roots, '--password-env', 'BAD-NAME'],
-    ['opencode-broker', '--root', fx.roots, '--password-env', ''],
-    ['opencode-broker', '--root', fx.roots, '--allow-loopback', '99999'],
-    ['opencode-broker', '--root', fx.roots, '--allow-loopback', 'banana'],
-  ]) refuses(fx, args, 125, { env: pw })
-})
-
-test('opencode-broker: a root that is a file, and a missing broker password, refuse at 125', t => {
-  const fx = fixture(t)
-  const file = join(fx.root, 'afile')
-  writeFileSync(file, 'x\n')
-  refuses(fx, ['opencode-broker', '--root', file], 125, { env: { OPENCODE_PASSWORD: 'pw' } })
-  refuses(fx, ['opencode-broker', '--root', fx.roots], 125)
-})
-
 test('completion: missing, extra, unknown and empty shell are usage errors', t => {
   const fx = fixture(t)
   for (const args of [
@@ -435,7 +355,7 @@ test('HOME unset: stateful commands refuse at 125 and create nothing; pure print
   const noHome = { HOME: undefined, XDG_STATE_HOME: undefined, XDG_CONFIG_HOME: undefined, XDG_DATA_HOME: undefined }
   for (const args of [
     ['status'], ['config', 'path'], ['config', 'set', 'claude', 'preset', 'review'],
-    ['why', '.'], ['activity', 'list'], ['wrappers', 'print'], ['undo', '--list'],
+    ['why', '.'], ['activity', 'list'], ['undo', '--list'],
   ]) refuses(fx, args, 125, { env: noHome })
   for (const args of [['--help'], ['--version'], ['completion', 'bash'], ['manpage']]) {
     const result = fx.run(args, { env: noHome })
