@@ -1,45 +1,14 @@
 import { dirname } from 'node:path'
 import type { FileOp } from './events.js'
 
-/**
- * Vajra's policy evaluation of one traced file attempt: would the policy this
- * session runs deny this operation on this path, and which rule decided it?
- *
- * This is deliberately NOT an observed kernel verdict. The seccomp
- * user-notification tracer stops at syscall entry and answers CONTINUE, so
- * nobody learns whether Landlock then refused the call (see
- * docs/activity-trace.md). What can be computed — deterministically, from
- * the same launch inputs `vajra why` judges from — is whether the attempt
- * was denied by the policy itself. Every surface that shows a denial here
- * says so in those words.
- *
- * The snapshot is the launch's own data, taken once in `prepareLaunch`: the
- * view plan's hidden, creatable and protected lists, the project policy's
- * rights, and the grant roots the launch built. Evaluating one path is
- * lexical work against those small lists (the nearest folder rule above the
- * path, a prefix check per list) with no filesystem access, so a session
- * that opens a hundred thousand files pays microseconds per attempt, never
- * a view-plan walk per path.
- *
- * The evaluator is conservative: it returns a denial only where the launch
- * inputs decide the answer, and null (no claim either way) everywhere else.
- * In particular a folder the policy lets create new names allows the
- * operations that folder's bind mount allows in practice, so a file made
- * during the session and rewritten there is not misreported; the price is
- * that a denied write to a pre-existing name in such a folder is missed.
- * Symlinks are judged lexically like `resolve_lexical` in the tracer, so a
- * path reached through a link inside the project is judged by its spelling,
- * not its target.
- */
+// This is a policy evaluation, never an observed kernel verdict: the tracer answers CONTINUE at syscall entry, so nobody learns whether Landlock then refused the call.
+// Conservative by design: deny only where the launch inputs decide, null (no claim) everywhere else; symlinks are judged by spelling, not target.
 
 export type DenialKind = 'hidden' | 'refused'
 
 export interface FileDenial {
-  /** `hidden`: the view removes the name, so the attempt fails with ENOENT. `refused`: the name exists in the view but the policy gives no right for this operation. */
   kind: DenialKind
-  /** The deciding rule, in one or two sentences. May name the attempted path; displays sanitize it like every recorded string. */
   rule: string
-  /** The one-line remedy: the right to add, or the check to run. */
   fix: string
 }
 
@@ -51,41 +20,24 @@ export interface PolicyRights {
 }
 
 export interface DenialSnapshot {
-  /** The project root the session runs in (absolute, as the tracer spells paths). */
   project: string
-  /** Project-relative paths the view removes (`read: false` rules), from the launch's view plan. */
   hidden: readonly string[]
-  /** Absolute paths the view pins read-only (protected git metadata and the git configs it points at). */
   protectedPaths: readonly string[]
-  /** Project-relative folders where new names can be made; `.` is the project root. */
   creatable: readonly string[]
-  /** The project policy's per-path rights, as the file states them. */
   files: Readonly<Record<string, PolicyRights>>
-  /** The project policy's default rights. */
   defaultRights: PolicyRights
-  /** Whether a `.vajra.json` file supplied the policy (else a preset default runs in memory). */
   fromFile: boolean
-  /** The preset name, for naming in-memory defaults. */
   preset: string
-  /** Git metadata mode: in `commit` mode the project's own `.git` is writable except where protected. */
   git: 'read-only' | 'commit'
-  /** Absolute path of the policy file itself, which always stays read-only. */
   policyFile: string
-  /** Roots the launch granted read-only (absolute), including the system roots and toolchain homes. */
   readOnlyGrants: readonly string[]
-  /** Roots the launch granted read-write (absolute). */
   readWriteGrants: readonly string[]
-  /** The granted agents' own state directories (writable). */
   agentState: readonly string[]
-  /** The per-project tool cache and the session's private tmp directory (writable). */
   toolCache: readonly string[]
-  /** Extra roots the user's configuration grants read-only. */
   grantedRead: readonly string[]
-  /** Extra roots the user's configuration grants read-write. */
   grantedWrite: readonly string[]
 }
 
-/** Distinct denied paths whose verdict is recorded in one session; past it the record says so once and stops marking new ones. */
 export const MAX_DISTINCT_DENIED = 1000
 
 const MAX_TEXT = 400
@@ -94,7 +46,6 @@ function covers(root: string, path: string): boolean {
   return path === root || path.startsWith(`${root}/`)
 }
 
-/** Project-relative form of an absolute path, or null when outside. `''` is the root itself. */
 function projectRelative(project: string, path: string): string | null {
   if (path === project) return ''
   const prefix = `${project}/`
@@ -115,12 +66,6 @@ interface EffectiveRights {
   ruleKey: string | null
 }
 
-/**
- * The rights one project-relative path gets, the way `vajra why` computes
- * them (`cli/why.ts` projectRights): the exact entry wins, else the longest
- * folder entry above the path, else the default. `write` folds in `edit`,
- * as `why` does.
- */
 function effectiveRights(snapshot: DenialSnapshot, rel: string): EffectiveRights {
   const files = snapshot.files
   const candidates: string[] = []
@@ -150,7 +95,6 @@ function rightWords(rights: EffectiveRights): string {
   return words.length === 0 ? 'no access' : words.join(', ')
 }
 
-/** Where a rule came from, in the why command's words. */
 function sourceOf(snapshot: DenialSnapshot): string {
   return snapshot.fromFile ? '.vajra.json' : `the ${snapshot.preset} default`
 }
@@ -199,11 +143,6 @@ function finish(denial: FileDenial): FileDenial {
 
 export type DenialEvaluator = (path: string, op: FileOp, path2?: string, inView?: boolean) => FileDenial | null
 
-/**
- * Build the evaluator for one session from its launch snapshot. The
- * returned function is pure and lexical: same inputs, same verdict, no
- * filesystem access, so it is safe to call per traced event.
- */
 export function createFileDenialEvaluator(snapshot: DenialSnapshot): DenialEvaluator {
   const hiddenSorted = [...snapshot.hidden].sort((a, b) => b.length - a.length)
   const creatableFolders = snapshot.creatable.map(key => (key === '' ? '.' : key.replace(/\/$/, '')))
@@ -214,13 +153,6 @@ export function createFileDenialEvaluator(snapshot: DenialSnapshot): DenialEvalu
     return creatableFolders.includes(parent)
   }
 
-  /**
-   * The one-line remedy in the project: the right to add, spelled the way
-   * `.vajra.json` holds it — an existing entry when one decided, a folder
-   * entry for a path in a folder, the path's own entry at the root (a
-   * root-level entry is never the empty key), and a `create` default when
-   * the denied operation was making a new name at the root.
-   */
   const entryFix = (rel: string, needed: 'read' | 'write' | 'delete', ruleKey: string | null, op: FileOp): string => {
     if (ruleKey !== null) return `add "${needed}": true to "${ruleKey}" in .vajra.json`
     const folder = dirname(rel)
@@ -245,7 +177,6 @@ export function createFileDenialEvaluator(snapshot: DenialSnapshot): DenialEvalu
       return finish({ kind: 'refused', rule, fix: `${entryFix(rel, 'read', rights.ruleKey, op)}; check: vajra why ${path}` })
     }
 
-    // Everything below changes the project: write-ish operations.
     if (path === snapshot.policyFile) {
       return finish({
         kind: 'refused',
@@ -262,8 +193,6 @@ export function createFileDenialEvaluator(snapshot: DenialSnapshot): DenialEvalu
       })
     }
     if (snapshot.git === 'commit' && (rel === '.git' || rel.startsWith('.git/'))) return null
-    // A create folder's bind mount is shared with the host: names made in the
-    // session can be rewritten and removed there, so no denial is claimed.
     if (inCreatableFolder(rel)) return null
 
     const rights = effectiveRights(snapshot, rel)
@@ -277,8 +206,6 @@ export function createFileDenialEvaluator(snapshot: DenialSnapshot): DenialEvalu
         needed = 'delete'
         break
       case 'rename':
-        // The destination's folder decides whether the name can land there;
-        // judged by the caller with the destination path.
         granted = rights.write
         needed = 'write'
         break
@@ -329,10 +256,6 @@ export function createFileDenialEvaluator(snapshot: DenialSnapshot): DenialEvalu
         fix: `work in the project or the session's tmp directory instead; check: vajra why ${path}`,
       })
     }
-    // Nothing grants it: the private home staging and the rest of the
-    // machine simply are not in the view. The tracer's own inView says
-    // whether the name existed there; a name that did is refused by
-    // Landlock rather than hidden.
     return finish({
       kind: inView === false ? 'hidden' : 'refused',
       rule: `not granted (deny by default): no rule in .vajra.json, your configuration or an agent profile grants "${path}" in this session`,
@@ -344,9 +267,6 @@ export function createFileDenialEvaluator(snapshot: DenialSnapshot): DenialEvalu
     const rel = projectRelative(snapshot.project, path)
     if (rel !== null) {
       if (op === 'rename') {
-        // A rename needs both sides: removing the source name and landing
-        // the destination. The destination is judged as a create there;
-        // when it is allowed, a refused source still denies the rename.
         const source = projectDenial(path, rel, 'delete')
         if (source !== null && source.kind === 'hidden') return source
         if (path2 !== undefined) {
@@ -372,13 +292,6 @@ export function createFileDenialEvaluator(snapshot: DenialSnapshot): DenialEvalu
   }
 }
 
-/**
- * The per-session cap on recorded verdicts, applied where events are
- * recorded. A build that probes ten thousand denied paths must not grow
- * the record without bound (the log's own event cap is the backstop):
- * repeats of a path already marked keep their verdict, new paths past the
- * cap get none, and `capped` tells the recorder to say so once.
- */
 export class DeniedTracker {
   private readonly seen = new Set<string>()
   private cappedFlag = false
@@ -388,12 +301,10 @@ export class DeniedTracker {
     private readonly cap: number = MAX_DISTINCT_DENIED,
   ) {}
 
-  /** True once a new denied path had to go unmarked because the cap was reached. */
   get capped(): boolean {
     return this.cappedFlag
   }
 
-  /** How many distinct denied paths have been marked so far. */
   get distinct(): number {
     return this.seen.size
   }
@@ -412,7 +323,6 @@ export class DeniedTracker {
   }
 }
 
-/** Whether this operation changes anything (used by surfaces that phrase a denial). */
 export function isWriteOp(op: FileOp): boolean {
   return WRITE_OPS.has(op)
 }

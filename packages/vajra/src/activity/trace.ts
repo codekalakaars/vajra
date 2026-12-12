@@ -3,32 +3,17 @@ import { redactArgv, type FileOp, type Zone } from './events.js'
 import { createFileDenialEvaluator, DeniedTracker, MAX_DISTINCT_DENIED, type DenialSnapshot } from './file-denials.js'
 import { getOrStartActivityLog, currentActivityLog, type SessionInit } from './session.js'
 
-/**
- * The TypeScript half of seccomp trace recording. The Rust supervisor delivers
- * raw JSON (argv not yet redacted, no zone yet); this side classifies each path
- * against the session's known places, redacts argv, and appends to the
- * session's ActivityLog. Without a log (recording directory unusable, or the
- * session already finished) events are dropped, but the supervisor still runs:
- * the inner guard is waiting for its handshake, and a trace nobody records is
- * still a session that starts.
- */
+// Without a log, events are dropped but the supervisor still runs: the inner guard is waiting for its handshake, and a trace nobody records is still a session that starts.
 export interface TraceZones {
   project: string
-  /** The developer's home: a path there that no grant named is outside the session's world. */
   home: string
   agentState: readonly string[]
   toolCache: readonly string[]
   granted: readonly string[]
-  /** `--learn`: the user grants split by right, so a write attempt at a read-only grant is still learned. */
   grantRead?: readonly string[]
   grantWrite?: readonly string[]
-  /** `--learn`: the launch's own policy grants (system/toolchain/runtime paths), split by right. */
   policyRead?: readonly string[]
   policyWrite?: readonly string[]
-  /**
-   * The launch snapshot the file-denial evaluation judges attempts from
-   * (see file-denials.ts). Absent: attempts are recorded without a verdict.
-   */
   denials?: DenialSnapshot
 }
 
@@ -38,15 +23,12 @@ function underOrEqual(path: string, root: string): boolean {
   return path === root || path.startsWith(`${root}/`)
 }
 
-/** Where a path sits for this session: the first known place that contains it wins. */
 export function classifyZone(path: string, zones: TraceZones): Zone {
   if (underOrEqual(path, zones.project)) return 'project'
   if (zones.agentState.some(root => underOrEqual(path, root))) return 'agent-state'
   if (zones.toolCache.some(root => underOrEqual(path, root))) return 'tool-cache'
   if (zones.granted.some(root => underOrEqual(path, root))) return 'granted'
-  // Before the /tmp system prefix: a throwaway or real home under /tmp is
-  // still the developer's home, and an ungranted path there is an attempt
-  // outside the session, not a system path.
+  // The home check comes before the /tmp system prefix: a throwaway or real home under /tmp is still the developer's home, not a system path.
   if (underOrEqual(path, zones.home)) return 'outside'
   if (SYSTEM_PREFIXES.some(root => underOrEqual(path, root))) return 'system'
   return 'outside'
@@ -55,58 +37,40 @@ export function classifyZone(path: string, zones: TraceZones): Zone {
 const FILE_OPS: readonly FileOp[] = ['read', 'write', 'create', 'delete', 'rename', 'mkdir', 'rmdir', 'symlink', 'truncate']
 
 export interface TraceHandle {
-  /** Stop the supervisor and let its queued events reach the log before returning. */
   stop: () => Promise<void>
 }
 
 export interface StartTracingOptions {
-  /** The outer end of the trace socketpair, from `prepareLaunch`. */
   socketFd: number
   traceReads?: boolean
-  /** Exec-only: record commands and no file operations (the cheap default). */
   execOnly?: boolean
   zones: TraceZones
-  /** Meta for the log `getOrStartActivityLog` may create; ignored when one is already running. */
   init: SessionInit
-  /** The supervisor gave up mid-session. Pending calls fail with ENOSYS, so end the session. */
   onFatal?: (text: string) => void
-  /**
-   * `--learn`: a file/exec event sink that runs even when no activity log could
-   * be started (the log is a record; learning is the run's whole purpose, so it
-   * must not depend on the record's directory being usable).
-   */
   onFileEvent?: (event: { op: string; path: string; path2?: string; inView?: boolean }) => void
   onExecEvent?: (event: { argv: string[]; cwd?: string }) => void
 }
 
 interface DenialState {
   tracker: DeniedTracker
-  /** The cap note has been written to the record. */
   noted: boolean
 }
 
-/** Start recording exec and file events for one confined launch. */
 export function startTracing(options: StartTracingOptions): TraceHandle | null {
   const log = currentActivityLog() ?? getOrStartActivityLog(options.init)
-  // The policy evaluation of each traced attempt (file-denials.ts): computed
-  // here, from the launch snapshot, never printed while the agent runs —
-  // the verdict lands only in the record, like every other recorded event.
   const denials: DenialState | null = options.zones.denials === undefined
     ? null
     : { tracker: new DeniedTracker(createFileDenialEvaluator(options.zones.denials)), noted: false }
   let handle: TraceSupervisor
   try {
     handle = startTraceSupervisor(options.socketFd, { traceReads: options.traceReads ?? false, execOnly: options.execOnly ?? false }, json => {
-      // The supervisor's callback is fatal-strategy: an exception escaping
-      // into it can take the process down, and recording must never do that.
+      // The supervisor callback must never throw into it: an escaping exception can take the process down, and recording must never stop a session.
       try {
         record(json, options, log !== null ? log : null, denials)
-      } catch { /* a malformed event is dropped, never fatal */ }
+      } catch {   }
     })
   } catch (error) {
-    // Close our end so a guard waiting on the handshake fails fast and runs untraced.
     closeFd(options.socketFd)
-    // The record was started claiming this source; take the claim back, since nothing will be recorded.
     log?.setSources({ exec: false, files: false })
     process.stderr.write(`vajra: tracing could not start (${error instanceof Error ? error.message : String(error)}); continuing without tracing\n`)
     return null
@@ -117,8 +81,6 @@ export function startTracing(options: StartTracingOptions): TraceHandle | null {
       if (stopped) return
       stopped = true
       handle.stop()
-      // Events the supervisor already queued are delivered on this thread's
-      // next turns; give them two turns to land before the caller ends the log.
       await new Promise<void>(resolve => setImmediate(resolve))
       await new Promise<void>(resolve => setImmediate(resolve))
     },
@@ -138,9 +100,6 @@ function record(json: string, options: StartTracingOptions, log: ReturnType<type
   }
   if (raw.kind === 'note') {
     if (log !== null && typeof raw.text === 'string') {
-      // The guard could not install the filter (an old kernel, a refused
-      // handshake): the session runs untraced (the guard already said so on
-      // stderr), and the record must not claim a source that never recorded.
       if (raw.text.startsWith('tracing could not start')) log.setSources({ exec: false, files: false })
       log.note(raw.text)
     }
@@ -178,8 +137,6 @@ function record(json: string, options: StartTracingOptions, log: ReturnType<type
       ? null
       : denials.tracker.verdict(raw.path, op as FileOp, path2, inView)
     if (denials !== null && denials.tracker.capped && !denials.noted) {
-      // Past the cap the record keeps the plain attempts and says plainly
-      // that their verdicts stopped being marked, once, in the record.
       denials.noted = true
       log?.note(`file-denial verdicts reached the cap of ${MAX_DISTINCT_DENIED} distinct denied paths; later denied attempts are recorded without a policy verdict`)
     }

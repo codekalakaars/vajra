@@ -2,12 +2,8 @@ import { basename } from 'node:path'
 import type { ActivityEvent, FileOp, Zone } from './events.js'
 import { networkAllowCommand } from '../guard/network-policy.js'
 
-/** What a session's events add up to, in the shape the `vajra activity` commands print. */
-
 export interface CommandSummary {
-  /** The program, by file name, with how many times it ran. */
   programs: { name: string; count: number }[]
-  /** Distinct command lines in first-seen order. */
   lines: string[]
   total: number
 }
@@ -18,28 +14,19 @@ export interface HostSummary {
   allowed: number
   denied: number
   failed: number
-  /** The first refusal's own reason, in the proxy's full words, when the host was refused or failed; absent for a host only allowed. */
   reason?: string
 }
 
 export interface FileAttemptSummary {
   zone: Zone
-  /** Paths grouped by operation, first-seen order, each path once. */
   byOp: Partial<Record<FileOp, string[]>>
-  /** Paths that did not exist in the view: the attempt failed with ENOENT. */
   notInView: string[]
-  /**
-   * Attempts Vajra's policy evaluation denied, grouped by path and operation
-   * in first-seen order with their attempt counts. An evaluation, not an
-   * observed kernel verdict (see activity/file-denials.ts).
-   */
   denied: DeniedFileAttempt[]
 }
 
 export interface DeniedFileAttempt {
   path: string
   op: FileOp
-  /** The rename destination, when the denied attempt named one. */
   path2?: string
   kind: 'hidden' | 'refused'
   rule: string
@@ -47,7 +34,6 @@ export interface DeniedFileAttempt {
   count: number
 }
 
-/** Every denied attempt in a summary, across zones, in first-seen order per zone. */
 export function deniedFileAttempts(summary: Summary): DeniedFileAttempt[] {
   return summary.attempts.flatMap(attempt => attempt.denied)
 }
@@ -81,12 +67,8 @@ export function summarize(events: readonly ActivityEvent[]): Summary {
       const key = `${event.host}:${event.port}`
       let host = hostMap.get(key)
       if (host === undefined) { host = { host: event.host, port: event.port, allowed: 0, denied: 0, failed: 0 }; hostMap.set(key, host) }
-      // A tally carries the whole count for a repeated target; its first sighting was written separately,
-      // so the tally replaces rather than adds to that one.
       if (event.tally === true) host[event.outcome] = Math.max(host[event.outcome], event.count ?? 0)
       else host[event.outcome] += 1
-      // The first refusal's reason is the one the summary and listings shorten onto their
-      // one line; later sightings of the same target carry the same words.
       if (host.reason === undefined && event.outcome !== 'allowed' && typeof event.reason === 'string' && event.reason !== '') host.reason = event.reason
     } else if (event.kind === 'change') {
       changes[event.op].push(event.path)
@@ -138,16 +120,10 @@ export function summarize(events: readonly ActivityEvent[]): Summary {
 }
 
 export interface Suggestion {
-  /** Why this is offered, in one sentence. */
   why: string
-  /** A command or snippet the developer can run or paste, or null for advice only. */
   command: string | null
 }
 
-/**
- * Settings worth considering after a session. Every suggestion is a starting point to review, not an
- * instruction: the record says what the agent did, not what it should have been allowed to do.
- */
 export function suggest(summary: Summary, agent: string | null, network: 'open' | 'restricted' | 'learning'): Suggestion[] {
   const out: Suggestion[] = []
   const who = agent ?? 'default'

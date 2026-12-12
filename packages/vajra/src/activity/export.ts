@@ -7,46 +7,18 @@ import { safe } from './sanitize.js'
 import { sessionDisplayName } from './name.js'
 import { deniedFileAttempts, summarize, type Summary } from './summary.js'
 
-/**
- * A shareable export of one recorded session (`vajra activity export`).
- *
- * The record is private (mode 0600 under the state home); an export is made to
- * be attached to a pull request or sent to a reviewer, so it leaves that
- * protection. Two consequences shape the code below:
- *
- * - Every recorded string is untrusted. The agent chose its file names, host
- *   names and command lines, and the log could also have been hand-edited, so
- *   malformed events are skipped and nothing reaches the output unexamined.
- * - Command lines are redacted again with `redactArgv`, the same redaction
- *   the trace recorder applies before storing them. Re-running it is
- *   idempotent on an already-redacted record, and it means a secret that
- *   reached an older or hand-edited log still cannot leak into a report the
- *   developer is about to share more widely than the record itself.
- *
- * Markdown output escapes recorded text (see `mdInline` and the fenced
- * command block) so a hostile name cannot break out of a table cell, forge a
- * heading, or inject HTML/link markup into the rendered report. JSON output
- * carries the exact stored strings, escaped by JSON itself, and documents
- * that consumers must treat them as untrusted text.
- */
+// Every recorded string is untrusted (agent-chosen file/host/command names, or a hand-edited log): validate events, skip malformed ones, and re-run argv redaction before quoting any of them.
+// Markdown output escapes recorded text, so a hostile name cannot forge headings, table cells or markup.
 
 export type ExportFormat = 'md' | 'json'
 
 interface LoadedExport {
   session: StoredSession
-  /** Events after validation and argv redaction: the only events a report may quote. */
   events: ActivityEvent[]
   summary: Summary
-  /** True when the project changes were computed now against the stored baseline rather than read from the log. */
   live: boolean
 }
 
-/**
- * Keep only events shaped the way `summarize` expects. The log is private and
- * written by Vajra alone, but a torn or hand-edited line must not crash — or
- * smuggle a non-string into — an export, so a malformed event is skipped
- * rather than summarised. (The same guard the control page applies.)
- */
 function usableEvents(events: readonly ActivityEvent[]): ActivityEvent[] {
   const out: ActivityEvent[] = []
   for (const event of events) {
@@ -60,13 +32,6 @@ function usableEvents(events: readonly ActivityEvent[]): ActivityEvent[] {
   return out
 }
 
-/**
- * Load one session by id, unique prefix or `last` — exactly as `show` does,
- * including computing a still-running or never-finished session's project
- * changes now against its stored baseline — with command lines redacted.
- * Throws the same errors `findSession` throws for an unknown or ambiguous
- * selector; the caller turns those into exit 1.
- */
 export function loadForExport(selector: string, root?: string): LoadedExport {
   const session = root === undefined ? findSession(selector) : findSession(selector, root)
   const events = usableEvents(readEvents(session.dir))
@@ -84,10 +49,7 @@ export function loadForExport(selector: string, root?: string): LoadedExport {
   return { session, events: redacted, summary: summarize(redacted), live }
 }
 
-/** Where the stored policy line came from: a file, an in-memory preset, or not known. */
 export function policySource(policy: string): 'file' | 'preset' | 'unknown' {
-  // The launch code stores exactly these spellings (see cli/shell.ts): the
-  // file name, a preset name, or `unknown` when the line could not be made.
   if (policy === 'balanced' || policy === 'review') return 'preset'
   if (policy === '.vajra.json' || policy.endsWith('.vajra.json') || policy.includes('/')) return 'file'
   return 'unknown'
@@ -97,7 +59,6 @@ function iso(ms: number | undefined): string | null {
   return ms !== undefined && Number.isFinite(ms) ? new Date(ms).toISOString() : null
 }
 
-/** `65_000` → `1m 5s`; a sub-second session keeps its milliseconds rather than rounding to nothing. */
 export function formatDuration(ms: number): string {
   const total = Math.max(0, Math.floor(ms))
   if (total < 1000) return `${total}ms`
@@ -112,19 +73,7 @@ export function formatDuration(ms: number): string {
   return parts.join(' ')
 }
 
-/**
- * Recorded text made safe to render as Markdown: a table cell, a list item,
- * or a heading can no longer be broken out of, and no HTML or link markup can
- * be injected by a file or host name.
- *
- * `safe()` (sanitize.ts) runs first, so control characters — newlines and ESC
- * among them — become visible `\xNN` text and can forge neither a new line
- * nor a terminal escape. Backslashes are then escaped before the characters
- * that gain a backslash here, so an original `\|` stays a literal backslash
- * plus a literal pipe in the render instead of escaping the escape. Pipes
- * (table cells), backticks (code spans) and brackets (links) are escaped, and
- * `&`, `<` and `>` become entities, so embedded markup renders as text.
- */
+// Escape backslashes before the characters that gain a backslash here, or an original `\|` would escape the escape; safe() first turns controls into visible \xNN text.
 export function mdInline(value: unknown): string {
   return safe(value ?? '')
     .replace(/\\/g, '\\\\')
@@ -137,13 +86,7 @@ export function mdInline(value: unknown): string {
     .replace(/>/g, '&gt;')
 }
 
-/**
- * Distinct redacted command lines in a fenced block. A fence is only broken
- * by a run of backticks at least as long as itself, so the fence is made one
- * longer than the longest backtick run any line holds; newlines and controls
- * are already `\xNN` text via `safe`, so no line can close the fence early by
- * starting one.
- */
+// The fence must be one longer than the longest backtick run any line holds, or a line could close the fence early.
 function commandBlock(lines: readonly string[]): string[] {
   let longest = 0
   for (const line of lines) for (const run of line.match(/`+/g) ?? []) longest = Math.max(longest, run.length)
@@ -153,10 +96,8 @@ function commandBlock(lines: readonly string[]): string[] {
 
 interface ExportSession {
   id: string
-  /** The stored name, else the derived default for an older record, else null. JSON carries it exact (escaped by JSON); Markdown escapes it like every recorded string. */
   name: string | null
   agent: string | null
-  /** The launch command, redacted again here; null for a plain shell or a record made before commands were kept. */
   command: string[] | null
   project: string
   startedAt: string | null
@@ -171,7 +112,6 @@ interface ExportSession {
   liveChanges: boolean
 }
 
-/** The stable JSON shape. Keys are documented in docs/activity.md; add keys, never remove or rename them. */
 export function exportObject(loaded: LoadedExport, now = Date.now()): Record<string, unknown> {
   const { session, summary, live } = loaded
   const meta = session.meta
@@ -206,9 +146,6 @@ export function exportObject(loaded: LoadedExport, now = Date.now()): Record<str
       refused: hosts.filter(host => host.denied > 0),
       failed: hosts.filter(host => host.failed > 0),
     },
-    // Commands and file operations exist only for a session recorded with
-    // --trace; null (not an empty list) says "not looked", so an empty trace
-    // and no trace at all can never be confused.
     commands: meta.sources.exec ? { total: summary.commands.total, programs: summary.commands.programs, lines: [...summary.commands.lines] } : null,
     fileOperations: meta.sources.files ? summary.attempts : null,
     notes: [...summary.notes],
@@ -229,7 +166,6 @@ function renderMarkdown(loaded: LoadedExport, now = Date.now()): string {
   lines.push(`| Session | ${mdInline(meta.id)} |`)
   lines.push(`| Name | ${mdInline(sessionDisplayName(meta) ?? '-')} |`)
   lines.push(`| Agent | ${mdInline(meta.agent ?? 'none recorded')} |`)
-  // Records made before the launch command was kept have no field at all; null means a plain shell.
   const command = meta.command === undefined ? 'not recorded' : meta.command === null ? 'a shell (vajra with no command)' : redactArgv(meta.command).join(' ')
   lines.push(`| Command | ${mdInline(command)} |`)
   lines.push(`| Project | ${mdInline(meta.project)} |`)
@@ -288,9 +224,6 @@ function renderMarkdown(loaded: LoadedExport, now = Date.now()): string {
     lines.push('')
   }
 
-  // Commands and file operations are sections only for a session recorded
-  // with --trace: their absence means the tracer was off, not that the
-  // agent did nothing, and the Recorded row above says which it was.
   if (meta.sources.exec) {
     lines.push(`## Commands run (${summary.commands.total})`, '')
     if (summary.commands.lines.length === 0) {
@@ -322,9 +255,6 @@ function renderMarkdown(loaded: LoadedExport, now = Date.now()): string {
       }
       lines.push('')
     }
-    // The grouped denials, with the deciding rule and fix for each path,
-    // named as Vajra's policy evaluation: the kernel's verdict is not
-    // observed (see docs/activity-trace.md).
     const denied = deniedFileAttempts(summary)
     if (meta.sources.files && denied.length > 0) {
       lines.push(`## File attempts denied by policy evaluation (${denied.length})`, '')
@@ -346,22 +276,15 @@ function renderMarkdown(loaded: LoadedExport, now = Date.now()): string {
   return `${lines.join('\n')}\n`
 }
 
-/** Render one loaded session in the chosen format. `now` is injectable so a running session's duration is testable. */
 export function renderExport(loaded: LoadedExport, format: ExportFormat, now = Date.now()): string {
   return format === 'json' ? `${JSON.stringify(exportObject(loaded, now), null, 2)}\n` : renderMarkdown(loaded, now)
 }
 
-/** Load, redact and render one session. Throws for an unknown or ambiguous selector. `root` is the activity directory to read, for a caller that resolved its own environment. */
 export function sessionExport(selector: string, format: ExportFormat, now = Date.now(), root?: string): string {
   return renderExport(loadForExport(selector, root), format, now)
 }
 
-/**
- * Write an export to `output` with mode 0600, refusing to overwrite an
- * existing file unless `force` is given. A symbolic link or a non-regular
- * file at the path is refused either way, so `--force` can never be used to
- * write through a link to somewhere the developer did not name.
- */
+// Refuse a symlink or non-regular file at the output even with force, so --force can never write through a link to a path the developer did not name.
 export function writeSessionExport(content: string, output: string, force: boolean): void {
   if (output === '') throw new Error('the output path is empty; give --output <file> a file to write')
   let exists = false
@@ -373,8 +296,6 @@ export function writeSessionExport(content: string, output: string, force: boole
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
   }
-  // Narrow an existing file before writing over it, so its contents are
-  // never held at the wider mode it happened to have.
   if (force && exists) chmodSync(output, 0o600)
   try {
     writeFileSync(output, content, { encoding: 'utf-8', mode: 0o600, flag: force ? 'w' : 'wx' })
