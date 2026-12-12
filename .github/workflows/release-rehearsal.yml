@@ -1,19 +1,5 @@
 name: Release rehearsal
 
-# Manual rehearsal of a release build for both platforms — and nothing
-# more. This is the ONLY workflow allowed to mention `npm publish` at
-# all (scripts/check-workflows.mjs enforces that, and the test in
-# packages/vajra/test/release-scripts.test.mjs runs the same check):
-# it invokes scripts/release-check.sh, whose every publish line
-# carries --dry-run, against the version named in the dispatch input.
-# It triggers only on workflow_dispatch (never on push, tag or pull
-# request), references no secrets, and its only permission is
-# `contents: read`. There is deliberately no `id-token: write`:
-# provenance attestations are minted only by a real publish from a
-# trusted-publishing workflow (see "Publishing with provenance" in
-# docs/releasing.md), so a dry-run rehearsal needs no OIDC identity
-# and must not gain one by habit. Nothing here tags, publishes or
-# creates a GitHub release.
 on:
   workflow_dispatch:
     inputs:
@@ -37,8 +23,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # ubuntu-22.04 for x86-64, as in package.yml: its older glibc
-          # is what makes the linux-x64 addon the publishable one.
+          # ubuntu-22.04 for x86-64, as in package.yml: its older glibc is what makes the linux-x64 addon the publishable one.
           - { platform: linux-x64-gnu, os: ubuntu-22.04, artifact: vajra-release-rehearsal-linux-x64-gnu }
           - { platform: linux-arm64-gnu, os: ubuntu-24.04-arm, artifact: vajra-release-rehearsal-linux-arm64-gnu }
     steps:
@@ -63,9 +48,7 @@ jobs:
             packages/native/target
           key: cargo-release-rehearsal-${{ matrix.os }}-${{ hashFiles('packages/native/Cargo.lock') }}
 
-      # release-check.sh runs scripts/verify-install.sh, whose confined
-      # run needs bubblewrap able to make user namespaces — the same
-      # guarded setup package.yml and ci.yml use.
+      # release-check.sh's confined run needs bubblewrap able to make user namespaces — the same guarded setup package.yml and ci.yml use.
       - name: Install bubblewrap
         shell: bash
         run: |
@@ -86,12 +69,7 @@ jobs:
             sudo apparmor_parser -r /etc/apparmor.d/vajra-bwrap
           fi
 
-      # The dispatch input reaches the shell through the environment,
-      # never interpolated into the script text. release-check.sh
-      # validates the version shape, refuses to run with any publish
-      # token in the environment, builds and packs both the tarballs
-      # and their SHA256SUMS/SBOM, verifies the install without a Rust
-      # toolchain, and dry-runs every publish. It cannot publish.
+      # The dispatch input reaches the shell through the environment, never interpolated into the script text.
       - name: Rehearse the release (dry-run only)
         shell: bash
         env:

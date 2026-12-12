@@ -1,21 +1,6 @@
 #!/usr/bin/env node
-// Make the napi-rs generated loader (packages/native/index.js) fail usefully.
-//
-// `napi build` regenerates index.js from scratch, so the friendly error has
-// to be re-applied after every build: the native package's build scripts and
-// scripts/package.sh both run this. The patterns below are the exact strings
-// the generated loader uses today; if a napi-rs upgrade changes them this
-// script fails loudly instead of silently shipping the old bare
-// "Failed to load native binding" / MODULE_NOT_FOUND error, which names
-// neither the platform nor the package that is missing.
-//
-// Why it matters: in an installed layout there is no .node file next to the
-// loader, so the loader requires the per-platform package
-// (@codekalakaars/vajra-native-linux-x64-gnu and ...-linux-arm64-gnu).
-// npm only installs the one matching os/cpu/libc, so on an unsupported
-// machine that require fails. The user should hear which machine this is,
-// which package is missing, and that Vajra is Linux/glibc only today —
-// not a raw stack mentioning an internal package name.
+// Re-apply the friendly loader error after every napi build (it regenerates index.js from scratch); the patterns are the exact generated strings, so a napi-rs upgrade fails loudly here instead of silently shipping the bare loader error.
+// On an unsupported machine the per-platform require fails (npm installs only the matching os/cpu/libc): the user should hear which machine and package are missing, not a raw stack.
 
 import { readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -41,12 +26,7 @@ function replaceExact(before, after, what) {
   source = source.replace(before, after)
 }
 
-// Remove the generated loader's case for the one unsupported platform it
-// still tries to load an addon for on principle: Vajra is Linux only, and
-// that case must not come back on the next `napi build`. The needle is
-// assembled in pieces so this script does not itself name the platform it
-// strips — a repo-wide grep for that name must stay clean. The case runs
-// up to the generated FreeBSD case, which stays.
+// The needle is assembled in pieces so this script does not itself name the platform it strips — a repo-wide grep for that name must stay clean.
 const unsupportedCase = "  case '" + ['dar', 'win'].join('') + "':"
 {
   const start = source.indexOf(unsupportedCase)
@@ -60,7 +40,6 @@ const unsupportedCase = "  case '" + ['dar', 'win'].join('') + "':"
   source = source.slice(0, start) + source.slice(end)
 }
 
-// The generated loader's fallback when no binding loaded.
 replaceExact(
   `if (!nativeBinding) {
   if (loadError) {
@@ -96,8 +75,6 @@ replaceExact(
   'the missing-binding fallback',
 )
 
-// The generated loader's own unsupported-OS/architecture throws happen before
-// the fallback above, so give them the same facts.
 replaceExact(
   "throw new Error(`Unsupported architecture on Linux: ${arch}`)",
   "throw new Error(`Vajra supports Linux with glibc on x86_64 and aarch64 only today, and this machine is linux/${arch}; there is no native addon for it, so Vajra cannot confine anything here and refuses to start.`)",

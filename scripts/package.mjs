@@ -1,48 +1,6 @@
 #!/usr/bin/env node
-// Stage publishable npm tarballs under dist-packages/ for the CURRENT
-// platform. Called by scripts/package.sh after everything is built; see
-// docs/releasing.md for the release this feeds.
-//
-// Why staging instead of `npm pack` in each package directory: the repo
-// package.json files use pnpm's `workspace:*` protocol, which only pnpm
-// rewrites on publish. A tarball must carry real versions
-// ("@codekalakaars/vajra-sandbox": "0.0.1"), so each staged manifest is
-// rewritten here, build scripts and devDependencies are dropped (a
-// published tarball needs neither), and the root LICENSE (plus, for the
-// CLI, the root README) is copied in because the individual packages
-// carry no copies of their own.
-//
-// What ships, and why this split (the standard napi-rs layout):
-//   @codekalakaars/vajra                        the CLI (dist + bin). It
-//                                               depends on the sandbox
-//                                               library and lists both
-//                                               platform addons as
-//                                               optionalDependencies, so
-//                                               npm installs exactly the
-//                                               addon for this machine.
-//   @codekalakaars/vajra-sandbox                the policy library,
-//                                               published as its own
-//                                               package instead of being
-//                                               bundled into the CLI:
-//                                               bundling would mean copying
-//                                               its dist into the CLI and
-//                                               rewriting its imports,
-//                                               which breaks the moment
-//                                               either side moves.
-//   @codekalakaars/vajra-native                 the napi loader only
-//                                               (index.js/index.d.ts). It
-//                                               also lists the platform
-//                                               addons as optional, because
-//                                               it is the package that
-//                                               requires them and sandbox
-//                                               users may not have the CLI.
-//   @codekalakaars/vajra-native-<platform>      one per platform, each
-//                                               carrying only its .node
-//                                               binary plus os/cpu/libc
-//                                               fields so npm installs
-//                                               just the matching one.
-// Only the current platform's addon tarball is produced here; the other
-// platform is built on its own runner (see .github/workflows/package.yml).
+// Stage publishable npm tarballs under dist-packages/ for the CURRENT platform (called by scripts/package.sh after everything is built).
+// Staging exists because repo package.json files use pnpm's `workspace:*` protocol, which only pnpm rewrites on publish: staged manifests carry real versions, no build scripts/devDependencies, plus the root LICENSE (and README for the CLI).
 
 import { execFileSync } from 'node:child_process'
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -76,10 +34,6 @@ function readJson(path) {
   return JSON.parse(readFileSync(path, 'utf-8'))
 }
 
-// Versions of the workspace packages, for rewriting workspace:* specs.
-// Both platform packages are listed even though only the current one's
-// tarball is built here: the published manifests of the CLI and the
-// loader name both as optionalDependencies.
 const versions = new Map()
 for (const dir of [
   ...Object.values(PKG),
@@ -90,9 +44,6 @@ for (const dir of [
   versions.set(pkg.name, pkg.version)
 }
 
-// A staged manifest: real versions instead of workspace:*, and no build
-// scripts or devDependencies (publishing the tarball must not try to
-// rebuild anything, and consumers never install devDependencies anyway).
 function publishManifest(dir) {
   const pkg = readJson(join(dir, 'package.json'))
   delete pkg.scripts
@@ -146,8 +97,6 @@ aarch64 only today.
 rmSync(stagingRoot, { recursive: true, force: true })
 mkdirSync(stagingRoot, { recursive: true })
 mkdirSync(outDir, { recursive: true })
-// Stale tarballs (and their stale sums/SBOM) from an earlier run must
-// not be uploaded by mistake.
 for (const entry of readdirSync(outDir)) {
   if (entry.endsWith('.tgz') || entry === SUMS_FILE || entry === SBOM_FILE) rmSync(join(outDir, entry))
 }
@@ -161,16 +110,12 @@ function stage(name, fill) {
 
 const stages = []
 
-// The CLI: compiled TypeScript and its bin. The root README is the user
-// documentation npm shows on the package page.
 stages.push(stage('vajra', (dir) => {
   if (!existsSync(join(PKG.vajra, 'dist'))) throw new Error('package: packages/vajra/dist is missing; build first (scripts/package.sh does)')
   cpSync(join(PKG.vajra, 'dist'), join(dir, 'dist'), { recursive: true })
-  // The man page the package's `man` field names: without it npm would
-  // install no page (or point at a missing file), so stage it with dist.
+  // The man page the package's `man` field names: without it npm would install no page (or point at a missing file), so stage it with dist.
   if (existsSync(join(PKG.vajra, 'man'))) cpSync(join(PKG.vajra, 'man'), join(dir, 'man'), { recursive: true })
-  // npm fixes the bin's executable bit on install, but keep the staged
-  // copy executable too so the tarball is correct however it is unpacked.
+  // npm fixes the bin's executable bit on install, but keep the staged copy executable too so the tarball is correct however it is unpacked.
   const bin = join(dir, 'dist', 'cli', 'index.js')
   if (!existsSync(bin)) throw new Error('package: packages/vajra/dist/cli/index.js is missing after build')
   chmodSync(bin, 0o755)
@@ -206,8 +151,6 @@ stages.push(stage(`vajra-native-${platformSuffix}`, (dir) => {
   cpSync(from, join(dir, nodeFile))
   copyLicense(dir)
   writeFileSync(join(dir, 'README.md'), PLATFORM_README)
-  // The platform manifest carries no workspace references, so staging it
-  // is already the publishable form.
   writeManifest(dir, PKG.platformPkg)
 }))
 
@@ -225,9 +168,6 @@ for (const dir of stages) {
   for (const line of listing.trim().split('\n')) console.log(`  ${line}`)
 }
 
-// Checksums and SBOM beside the tarballs, from the tarballs just
-// packed. Basenames only, so neither file can carry a build path;
-// scripts/package.sh greps and verifies both before keeping them.
 const supply = writeSupplyChainFiles({ root, distDir: outDir })
 console.log(`package: wrote ${SUMS_FILE} (${supply.entries.length} tarballs) and ${SBOM_FILE}`)
 

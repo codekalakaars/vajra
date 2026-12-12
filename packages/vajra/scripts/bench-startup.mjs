@@ -1,32 +1,6 @@
 #!/usr/bin/env node
-/**
- * Startup benchmark for `vajra run --headless`.
- *
- * Runs `vajra run --headless --no-notice --agent none -- true` N times per
- * case in a temporary project with a temporary HOME, and reports the median
- * and p90 wall time. A host program that starts one confined run per agent
- * thread and per turn pays this cost constantly; this script is how a change to the
- * startup path is judged.
- *
- * Cases: network open vs the restricted default, no `.vajra.json` vs one,
- * and a small project vs a large one (about 20,000 files, created here).
- *
- * Usage:
- *   node scripts/bench-startup.mjs [--runs N] [--files N] [--keep] [--timing] [case ...]
- *
- * `--files N` sizes the large project (default 20,000 files); 150000 gives
- * the very large tree the phase timings in docs/performance.md were taken
- * on, at the cost of creating it once per invocation.
- *
- * Case names: small-restricted, small-open, small-policy-restricted,
- * small-policy-open, large-restricted, large-open, large-policy-restricted,
- * large-policy-open. With none named, all run. `--timing` also sets
- * VAJRA_TIMING=1 for the runs and prints the last run's phase timings per
- * case. Temporary directories are removed afterwards unless `--keep`.
- *
- * The vajra under test is this package's built entry point
- * (`dist/cli/index.js`): build first (`pnpm -r build` from the repo root).
- */
+// Startup benchmark for `vajra run --headless` in a temporary project/HOME (build first).
+// Usage: node scripts/bench-startup.mjs [--runs N] [--files N] [--keep] [--timing] [case ...]
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -64,8 +38,6 @@ function makeSmallProject(dir) {
 }
 
 function makeLargeProject(dir) {
-  // About `--files` files (20,000 by default): folders of about 200 files,
-  // plus a manifest so the project also exercises ecosystem detection.
   writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'bench-large', version: '0.0.0' }))
   mkdirSync(join(dir, 'src'), { recursive: true })
   writeFileSync(join(dir, 'src', 'index.js'), 'console.log(1)\n')
@@ -124,7 +96,6 @@ function median(sorted) {
 }
 
 function p90(sorted) {
-  // Nearest-rank p90: the value at position ceil(0.9 * n).
   return sorted[Math.min(sorted.length - 1, Math.ceil(0.9 * sorted.length) - 1)]
 }
 
@@ -157,8 +128,7 @@ try {
   const rows = []
   for (const c of selected) {
     const project = projects[c.policy ? `${c.size}-policy` : c.size]
-    // One warm-up run so first-touch costs (page cache, the project cache
-    // directory) are not charged to the case; it is not measured.
+    // One warm-up run so first-touch costs (page cache, project cache directory) are not charged to the case; it is not measured.
     const warm = await runOnce(project, home, c.network)
     if (warm.code !== 0) {
       console.error(`case ${c.name}: warm-up run failed with exit ${warm.code}\n${warm.stderr}`)

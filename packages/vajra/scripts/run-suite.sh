@@ -1,29 +1,7 @@
 #!/usr/bin/env bash
-# Run the whole vajra test suite, one run at a time on this machine.
-#
-# Several agents and developers can work in different worktrees at once, and each full run starts a dozen test
-# processes that each start sandboxes. Five at the same time took a 12-core machine to a load of 52 and made
-# timing-sensitive tests fail for no reason. All runs take the same machine-wide lock instead, so a second run waits
-# for the first, and they run at low priority with limited parallelism.
-#
-#   scripts/run-suite.sh                         # everything
-#   scripts/run-suite.sh test/status.test.mjs    # extra arguments replace the default file pattern
-#
-# VAJRA_TEST_CONCURRENCY sets the number of test files run at once (default 4). Run from packages/vajra, after a build.
-#
-# Watchdog: the runner's output goes to a log file (forwarded live to this script's stdout), and if no new output
-# appears for VAJRA_SUITE_IDLE_TIMEOUT seconds (default 600, safely above the 300 s per-test timeout, so a merely
-# slow test is never mistaken for a hung one) the script names the test file still running, dumps a short process
-# tree, terminates the runner's own process group (SIGTERM, then SIGKILL after VAJRA_SUITE_KILL_GRACE_SECONDS,
-# default 10), and exits 124. The runner starts in its own session (setsid), so its group is exactly this run's
-# processes: signalling it can never touch another suite, another user, or a real `opencode serve` or other app on the
-# machine. The same group is cleaned up on interrupt (trap), and after every run a one-line leftover check reports
-# (without failing) processes of this group still alive, vajra-* temp dirs created during the run, and vajra
-# cgroups; group leftovers are then terminated.
-#
-# VAJRA_SUITE_COMMAND (test knob) replaces the `node --test ...` runner with the given bash -c command string
-# (script arguments still become its "$@"), so the watchdog can be tested against a tiny hanging fixture instead
-# of the real suite. VAJRA_SUITE_WATCHDOG_POLL_SECONDS sets how often the log is checked (default 5).
+# Run the whole vajra test suite, one run at a time on this machine (machine-wide lock, low priority; run from packages/vajra after a build).
+#   scripts/run-suite.sh [test files...]   # default: test/**/*.test.mjs
+# Watchdog: the idle timeout (default 600s) must stay above the 300s per-test timeout, or a merely slow test is mistaken for a hung one.
 set -uo pipefail
 unset DISPLAY WAYLAND_DISPLAY XAUTHORITY
 
@@ -47,10 +25,7 @@ if [ "$IDLE_TIMEOUT" -lt 1 ] || [ "$KILL_GRACE" -lt 1 ]; then
   echo "run-suite.sh: idle timeout and kill grace must be at least 1 second" >&2; exit 2
 fi
 
-# Take the machine-wide lock on a descriptor this supervisor holds for the whole run. The runner and the tail
-# follower close the descriptor before exec (below), so no descendant can keep holding the lock after this
-# supervisor exits, and a signal sent to this script's own pid always reaches the trap that cleans up the run's
-# group — there is no flock parent in between to orphan the supervisor.
+# Hold the machine-wide lock on a descriptor this supervisor keeps for the whole run (no flock parent to orphan it; the runner closes the descriptor before exec, so no descendant can hold the lock after we exit).
 if [ ! -d "$(dirname "$LOCK")" ]; then
   echo "run-suite.sh: lock file directory does not exist: $(dirname "$LOCK") (VAJRA_TEST_LOCK=$LOCK)" >&2
   exit 1
@@ -73,14 +48,11 @@ tail_pid=""
 runner_cgroup=""
 cleaning=0
 
-# Read /proc/<pid>/stat into ST_STATE/ST_PPID/ST_PGRP (fields 3/4/5; the comm
-# in parentheses may contain spaces, so strip up to the last ')'). Returns 1
-# when the process is gone.
+# Read /proc/<pid>/stat fields 3/4/5; the comm in parentheses may contain spaces, so strip up to the last ')'.
 ST_STATE=""; ST_PPID=""; ST_PGRP=""
 read_stat() {
   local stat rest
-  # `read` in this shell, not a `cat` subshell per pid: the group scans below walk every pid on
-  # the machine, and forking `cat` for each one took seconds of cleanup on a busy host.
+  # `read` in this shell, not a `cat` subshell per pid: the group scans below walk every pid on the machine, and forking `cat` for each took seconds on a busy host.
   { IFS= read -r stat || return 1; } 2>/dev/null < "/proc/$1/stat" || return 1
   rest=${stat##*) }
   local -a f=($rest)
@@ -107,7 +79,6 @@ group_alive() {
   [ -n "$(group_pids "$1")" ]
 }
 
-# Every descendant of $1, breadth-first, one pid per line.
 descendant_pids() {
   local -A kids=()
   local d pid cur child i=0
@@ -127,8 +98,7 @@ descendant_pids() {
   done
 }
 
-# SIGTERM the group, wait up to the grace, then SIGKILL it. The group is the
-# runner's own session (setsid below), so this names only this run.
+# SIGTERM the group, wait up to the grace, then SIGKILL it. The group is the runner's own session (setsid below), so this names only this run — never another suite or app.
 terminate_group() {
   local deadline
   kill -TERM -- "-$1" 2>/dev/null || true
@@ -151,8 +121,6 @@ dump_tree() {
   fi
 }
 
-# The test file(s) still running, from descendant command lines: the runner's
-# node children carry the actual file path as an argument.
 running_files() {
   local pid cmd arg found=0
   for pid in $(descendant_pids "$1"); do
@@ -254,7 +222,6 @@ done
 wait "$runner_pid" 2>/dev/null
 runner_status=$?
 
-# Let the tail follower drain the last output before it is stopped.
 for _ in 1 2 3 4 5 6 7 8 9 10; do
   size=$(stat -c%s "$log_file" 2>/dev/null || echo 0)
   if [ "$size" = "$last_size" ]; then break; fi

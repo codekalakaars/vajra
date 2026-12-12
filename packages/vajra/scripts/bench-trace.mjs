@@ -1,36 +1,6 @@
 #!/usr/bin/env node
-/**
- * Exec-only tracing benchmark: what recording just the commands a session
- * runs (`--trace-exec`) costs, against no tracing at all.
- *
- * The same four workloads run under `vajra run --headless --no-trace` and
- * under `--headless --trace-exec`, about 15 times each (one warm-up per
- * case and mode, not measured), in a temporary project and HOME, and the
- * median and p90 wall time are reported per case with the overhead of
- * exec-only tracing over no tracing. Headless is used amain so both modes
- * take the identical path except for the trace filter and supervisor; the
- * interactive default is exactly this exec-only mode.
- *
- * Workloads:
- *  - spawn500: a shell loop spawning 500 short processes (/bin/true, an
- *    external binary, so every iteration really execs);
- *  - git: `git status --porcelain` and `git log` over a repo of about
- *    2000 files (read-mostly; execs are a rounding error here);
- *  - npm: an npm-style install of a local tarball (no network: a tiny
- *    package packed here, installed with scripts, audit and fund off,
- *    after removing the previous install so every run really installs);
- *  - build: a build-like loop writing 2000 small files (shell builtins
- *    only, so almost no execs; file writes are not traced exec-only).
- *
- * Usage:
- *   node scripts/bench-trace.mjs [--runs N] [--keep] [case ...]
- *
- * Case names: spawn500, git, npm, build. With none named, all run.
- * Temporary directories are removed afterwards unless `--keep`.
- *
- * The vajra under test is this package's built entry point
- * (`dist/cli/index.js`): build first (`pnpm -r build` from the repo root).
- */
+// Exec-only tracing benchmark: (--trace-exec vs no tracing), in a temporary project/HOME (build first).
+// Usage: node scripts/bench-trace.mjs [--runs N] [--keep] [case ...]
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir, release } from 'node:os'
@@ -64,12 +34,8 @@ function cleanEnv(home) {
   return env
 }
 
-/** Run one workload under vajra in one tracing mode; resolve with its wall time in ms. */
 function runOnce(project, home, mode, script) {
   return new Promise((resolve, reject) => {
-    // The network is open in both modes: this measures tracing, and an open
-    // network keeps the npm case from spending its time on the proxy or,
-    // worse, on a registry the local tarball never needs.
     const argv = [vajraBin, 'run', '--headless', '--no-notice', '--network', 'open', '--agent', 'none', mode === 'off' ? '--no-trace' : '--trace-exec', '--', 'sh', '-c', script]
     const started = performance.now()
     const child = spawn(process.execPath, argv, { cwd: project, env: cleanEnv(home), stdio: ['ignore', 'pipe', 'pipe'] })
@@ -129,13 +95,10 @@ function runOrFail(producer, producerArgs, options, what) {
 }
 
 try {
-  // One writable folder for the workloads that write (npm install, the
-  // build loop); everything else is the read-only default view.
   writeFileSync(join(project, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'out/': { write: true, delete: true } } }))
   mkdirSync(join(project, 'out'), { recursive: true })
   writeFileSync(join(project, 'out', 'package.json'), JSON.stringify({ name: 'bench-app', version: '0.0.0', private: true }))
 
-  // A repo of about 2000 files for `git status`/`git log`.
   const repo = join(project, 'repo')
   mkdirSync(repo, { recursive: true })
   runOrFail('git', ['init', '-q'], { cwd: repo }, 'git init')
@@ -147,7 +110,6 @@ try {
   runOrFail('git', ['add', '-A'], { cwd: repo }, 'git add')
   runOrFail('git', ['-c', 'user.email=bench@example.invalid', '-c', 'user.name=bench', 'commit', '-qm', 'bench'], { cwd: repo }, 'git commit')
 
-  // A tiny local package, packed once; installing it needs no network.
   const pkg = join(root, 'pkg-src')
   mkdirSync(pkg, { recursive: true })
   writeFileSync(join(pkg, 'package.json'), JSON.stringify({ name: 'bench-pkg', version: '0.0.0', main: 'index.js' }))
@@ -176,8 +138,7 @@ try {
         process.exit(1)
       }
     }
-    // The modes alternate run by run, so a machine that drifts over the
-    // minute this takes drifts both ways alike instead of favouring one.
+    // The modes alternate run by run, so a machine that drifts over the minute this takes drifts both ways alike instead of favouring one.
     for (let i = 0; i < runs; i += 1) {
       for (const mode of ['off', 'exec']) {
         try {
@@ -188,9 +149,6 @@ try {
         }
       }
     }
-    // Paired overhead: the modes alternated, so each exec run has an off run
-    // beside it under the same machine load; the median of those pairs is
-    // stabler than the difference of two medians on a shared machine.
     const paired = stats.off.map((offMs, i) => (stats.exec[i] / offMs - 1) * 100).sort((a, b) => a - b)
     const pairedMedian = median(paired)
     for (const mode of ['off', 'exec']) {

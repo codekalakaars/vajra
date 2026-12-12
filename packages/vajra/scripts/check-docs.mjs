@@ -1,13 +1,7 @@
 #!/usr/bin/env node
-// Check that the docs do not claim things the tree cannot back up.
-//
-// Run from packages/vajra:  node scripts/check-docs.mjs
-// Exits 1 and prints one `file:line: message` line per finding on stdout.
-// Rows in docs/threat-model.md that need no test (the row says "not stopped",
-// or its Test cell says "not covered yet") are listed on stderr as notes.
-//
-// Plain Node, no dependencies: this runs in the test suite, where a new
-// dependency would be one more thing to install before docs can be checked.
+// Check that the docs do not claim things the tree cannot back up. Run from packages/vajra: node scripts/check-docs.mjs
+// Exits 1 with file:line findings on stdout; threat-model rows allowed untested are notes on stderr.
+// Plain Node, no dependencies: it runs in the test suite.
 
 import { spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
@@ -19,36 +13,22 @@ const packageDir = resolve(scriptDir, '..')
 const defaultRoot = resolve(packageDir, '..', '..')
 const defaultCli = join(packageDir, 'dist', 'cli', 'index.js')
 
-// Flags that are not vajra's, written in backticks in README.md / docs/cli.md
-// anyway. Keep this list short: add an entry only when the docs name another
-// program's flag in its own context.
-//   Agents vajra launches or restarts (their options pass through, or are
-//   kept across a restart): claude, opencode, codex.
-//   Other tools named in passing: bwrap, pnpm, and this repo's bench script.
-//   Examples of an unknown option, in docs about exit 125 / dropped flags.
 export const OTHER_PROGRAM_FLAGS = new Set([
-  // claude / opencode / codex options
   '--add-dir', '--append-system-prompt', '--ask-for-approval', '--auto', '--cd',
   '--config', '--continue', '--dangerously-skip-permissions',
   '--hostname', '--last', '--log-level', '--model', '--permission-mode',
   '--profile', '--prompt', '--resume', '--sandbox', '--session', '--session-id',
   '--setting-sources', '--settings',
-  // bwrap, pnpm, packages/vajra/scripts/bench-startup.mjs
   '--die-with-parent', '--prefix', '--runs', '--timing',
-  // shown as what vajra rejects
   '--bogus', '--bogus-flag',
 ])
 
-// The words that may follow `vajra` in a bash example: every subcommand, the
-// hidden manpage command, `help`, and the agent shortcuts.
 export const KNOWN_COMMANDS = new Set([
   'doctor', 'why', 'init', 'config', 'activity', 'bugreport', 'status', 'stop',
   'restart', 'undo', 'trust', 'ui', 'completion', 'manpage', 'run',
   'help', 'claude', 'opencode', 'codex',
 ])
 
-// Session/command options that take the next word as their value. Used only
-// to find the command word in `vajra --network open claude` style examples.
 const VALUE_FLAGS = new Set([
   '--agent', '--project', '--name', '--preset', '--network', '--allow-loopback',
   '--publish', '--max-processes', '--max-disk', '--max-memory', '--max-cpu',
@@ -63,7 +43,6 @@ function readLines(path) {
   return readFileSync(path, utf8).split('\n')
 }
 
-/** GitHub's heading slug, without the `-1`, `-2` suffixes for repeats. */
 export function slugifyHeading(text) {
   const plain = text
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
@@ -109,7 +88,6 @@ function fenceMarker(line) {
   return m ? { char: m[1][0], length: m[1].length, lang: m[1].length >= 3 ? line.trim().slice(m[1].length).trim().split(/\s+/)[0] ?? '' : '' } : null
 }
 
-/** Lines outside fenced blocks, with their 1-based numbers. */
 function* outsideFence(lines) {
   let fence = null
   for (let i = 0; i < lines.length; i++) {
@@ -166,11 +144,6 @@ function helpCommands(text) {
   return commands
 }
 
-/**
- * Real `--help` for every command path: `[{ args, flags, subs }]` from
- * actually spawning the built CLI. This is what check (f) compares
- * docs/cli.md against, command by command.
- */
 export function collectCliHelp(cliPath = defaultCli) {
   const env = { ...process.env }
   delete env.DISPLAY
@@ -195,7 +168,6 @@ export function collectCliHelp(cliPath = defaultCli) {
   return out
 }
 
-/** Every `--flag` any vajra command or subcommand accepts, from real `--help`. */
 export function collectCliFlags(cliPath = defaultCli) {
   const flags = new Set()
   const commands = new Set(KNOWN_COMMANDS)
@@ -206,7 +178,6 @@ export function collectCliFlags(cliPath = defaultCli) {
   return { flags, commands }
 }
 
-/** Split a shell line into words, honouring single and double quotes. */
 function shellWords(line) {
   const words = []
   let word = ''
@@ -252,17 +223,6 @@ function splitSegments(line) {
   return segments
 }
 
-/**
- * Check one tree. `root` is the repository root (the folder holding README.md
- * and docs/). Options, used by the unit tests on a fixture tree:
- *   knownFlags  a Set of flags, instead of reading the built CLI's --help
- *   knownCommands  a Set of command words for the bash-example check
- *   helpByCommand  [{args, flags, subs}] real --help per command, instead of
- *                  spawning the built CLI (check (f)); when given without
- *                  knownFlags, knownFlags is their union
- *   cliPath     where the built CLI is, for the flag and command lists
- * Returns { findings, untestedAllowed }.
- */
 export function checkDocs(root, options = {}) {
   const findings = []
   const untestedAllowed = []
@@ -291,7 +251,6 @@ export function checkDocs(root, options = {}) {
     return slugsCache.get(key)
   }
 
-  // (a) Relative links and their anchors.
   const linkRe = /!?\[[^\]]*\]\(\s*(<[^>]+>|[^)\s]+)(?:\s+"[^"]*")?\s*\)/g
   for (const file of scope) {
     for (const { line, number } of outsideFence(file.lines)) {
@@ -313,17 +272,12 @@ export function checkDocs(root, options = {}) {
     }
   }
 
-  // (b) Backticked repo paths. A `packages/<name>/` path is checked only when
-  // <name> is a package in this repo: another project's docs may name a
-  // `packages/provider-…` tree, which is not here to check against. A
-  // trailing `:line` or `:line-line,…` is a line reference, not part of the
-  // path, and `{a,b}` groups are expanded. `scripts/…` may be written from
-  // the repo root or from packages/vajra (run-suite.sh lives in the latter).
+  // A `packages/<name>/` path is checked only when <name> is a package in this repo: another project's docs may name a `packages/provider-…` tree that is not here to check against.
   const packagesHere = new Set()
   const packagesDir = join(root, 'packages')
   if (existsSync(packagesDir)) {
     for (const name of readdirSync(packagesDir)) {
-      try { if (existsSync(join(packagesDir, name))) packagesHere.add(name) } catch { /* not a folder */ }
+      try { if (existsSync(join(packagesDir, name))) packagesHere.add(name) } catch {   }
     }
   }
   for (const file of scope) {
@@ -351,8 +305,6 @@ export function checkDocs(root, options = {}) {
     }
   }
 
-  // (c) Every threat-model row names a test that exists, or is allowed
-  // untested because the row says so ("not stopped", or "not covered yet").
   const threat = scope.find(f => f.name === 'docs/threat-model.md')
   if (threat) {
     for (const { line, number } of outsideFence(threat.lines)) {
@@ -376,15 +328,9 @@ export function checkDocs(root, options = {}) {
     }
   }
 
-  // (d) Backticked flags in README.md and docs/cli.md exist in some command's
-  // real --help output, or are another program's flag (allow-list above).
   const flagFiles = scope.filter(f => f.name === 'README.md' || f.name === 'docs/cli.md')
   let knownFlags = options.knownFlags
-  // Per-command real --help, for check (f). Tests pass it in directly; the
-  // default collects it by spawning the built CLI once, here.
   let helpByCommand = options.helpByCommand
-  // The bash-example check uses the static command list: it is the same list
-  // collectCliFlags builds, without spawning the CLI for every fixture tree.
   const knownCommands = options.knownCommands ?? KNOWN_COMMANDS
   if (!knownFlags && !helpByCommand) {
     if (!existsSync(options.cliPath ?? defaultCli)) {
@@ -412,8 +358,6 @@ export function checkDocs(root, options = {}) {
     }
   }
 
-  // (e) `vajra <command>` in fenced bash blocks parses: the word after any
-  // leading session options is a known command (or absent: the plain shell).
   for (const name of ['README.md', 'docs/quickstart.md']) {
     const file = scope.find(f => f.name === name)
     if (!file) continue
@@ -451,19 +395,9 @@ export function checkDocs(root, options = {}) {
     })
   }
 
-  // (f) Real `--help` matches docs/cli.md command by command: every long
-  // flag a command's --help offers (besides --help/--version, which the
-  // intro prose covers) is named in that command's cli.md section, and
-  // every subcommand --help lists is named somewhere in cli.md. Headings
-  // map to commands: `## \`vajra run\`` covers `run`, the "running under
-  // another program" options table and the "`vajra` and the direct agent
-  // commands" section cover the top level, `run` and the agent shortcuts,
-  // and a nested command (config set, activity prune, ...) is covered by
-  // its parent command's section. A command with no section of its own
-  // (completion) falls back to the whole page.
   const cliFile = scope.find(f => f.name === 'docs/cli.md')
   if (helpByCommand && cliFile) {
-    const sections = [] // { keys:Set<string>, line, text }
+    const sections = []
     let current = null
     cliFile.lines.forEach((line, index) => {
       const heading = /^#{1,6}\s+(.*)$/.exec(line)
@@ -510,9 +444,6 @@ export function checkDocs(root, options = {}) {
     }
   }
 
-  // (g) The documentation index lists every page in docs/. Links resolving
-  // is check (a); this is completeness: a new page nobody can find from
-  // docs/README.md fails here.
   const indexFile = scope.find(f => f.name === 'docs/README.md')
   if (indexFile) {
     const indexText = indexFile.lines.join('\n')
