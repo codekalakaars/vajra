@@ -20,7 +20,7 @@ export interface RunningAgent {
    * it is kept here because by restart time nobody else remembers what was typed in the shell.
    */
   argv: string[]
-  /** False when argv was split from `ps` text on macOS, so a word may have held spaces. */
+  /** False when a supplied process list says its argv boundaries are not trusted, so a word may have held spaces. */
   argvExact: boolean
 }
 
@@ -52,14 +52,14 @@ export function agentOf(argv: readonly string[]): AgentName | null {
 interface Proc {
   pid: number
   parent: number
-  /** Process group, when the platform's list gives one (Linux does; macOS `ps` here does not). */
+  /** Process group, when the platform's list gives one. */
   group: number | undefined
   /** The foreground process group of the terminal this process is on, when known. */
   foreground: number | undefined
   argv: string[]
-  /** The executable name from the platform list, kept for the macOS fallback in findAgent. */
+  /** The executable name from the platform list, kept for the inexact-argv fallback in findAgent. */
   name: string
-  /** False when argv was split from `ps` output on whitespace, so a word may have held spaces. */
+  /** False when a supplied list says its argv boundaries are not trusted, so a word may have held spaces. */
   argsExact: boolean
 }
 
@@ -78,8 +78,8 @@ function toProc(proc: ProcessInfo): Proc {
 /**
  * The process table to search: the platform's own list by default, a `/proc`
  * directory when a path is given (the Linux reader, as before), or a fixed
- * table or lister a test supplies. Reading the table goes through the portable
- * module so Linux keeps reading `/proc` and macOS reads `ps` instead.
+ * table or lister a test supplies. Reading the table goes through the
+ * platform module, which reads `/proc`.
  */
 function processes(source?: ProcessListSource): Proc[] {
   const list = source === undefined ? listProcesses() : resolveProcessLister(source)()
@@ -114,9 +114,10 @@ export function findAgent(rootPid: number, source?: ProcessListSource): RunningA
   const found = all
     .filter(proc => below.has(proc.pid))
     .flatMap(proc => {
-      // On macOS the words were split from `ps` output, so a path holding a
-      // space can break argv[0]; the executable name from `comm` still names
-      // the agent then. Linux argv is exact, so this fallback never fires there.
+      // When a supplied list marks argv inexact, a path holding a space may
+      // already have been split, breaking argv[0]; the executable name from
+      // the list still names the agent then. The `/proc` list is exact, so
+      // this fallback never fires for it.
       const name = agentOf(proc.argv) ?? (!proc.argsExact && proc.name !== '' ? agentOf([proc.name]) : null)
       // Foreground needs both numbers; where the platform list has neither,
       // nobody is marked foreground and the newest agent wins, as before.
@@ -441,8 +442,8 @@ function pushUnique(list: string[], item: string): void {
 /**
  * What a restart starts for a known agent, rebuilt from its running argv, plus the flags that
  * were not carried over (names only: for a secret-looking flag, the word "secret" but never
- * its value, and never a positional's text). With `exact` false the argv came from split `ps`
- * text, where a value holding spaces has already been broken into words, so rebuilding could
+ * its value, and never a positional's text). With `exact` false the argv's boundaries are not
+ * trusted — a value holding spaces may already have been broken into words — so rebuilding could
  * mangle it; the plain resume command is returned instead, as before.
  */
 export interface RebuiltRestart {

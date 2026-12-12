@@ -1,8 +1,8 @@
 // Vajra ships on Linux only.
 //
 // Confinement is the entire product, and it is Landlock: a Linux LSM. Nothing
-// equivalent exists on macOS any more (Apple deprecated the Seatbelt SPI), on
-// Windows, or anywhere else — so an unsupported platform has nothing to enforce
+// equivalent exists on Windows, or anywhere else — so an unsupported platform
+// has nothing to enforce
 // and no addon to load. Rather than degrade into a best-effort run that reads
 // like a sandbox and is not one, both binaries refuse at startup.
 
@@ -28,7 +28,7 @@ export function unsupportedPlatformMessage(platform: string = process.platform):
   ]
 
   // Only Windows has a documented route back to a supported platform. Telling
-  // a FreeBSD or macOS user about WSL2 would be noise.
+  // a FreeBSD user about WSL2 would be noise.
   if (platform === 'win32') {
     lines.push('', 'On Windows, run Vajra from WSL2 against a Linux filesystem.')
   }
