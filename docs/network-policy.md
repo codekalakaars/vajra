@@ -87,10 +87,10 @@ is refused until you allow it. The refusal names it.
 Entries are exact ASCII names and ports. Malformed or duplicate entries, IP
 literals, wildcards and ports other than 443 are refused. Presets are local,
 versioned data: they are never fetched or updated while a shell runs.
-`vajra config show` and the [control page](control-page.md) show the resulting
+`vajra config show` and the [dashboard](dashboard.md) show the resulting
 list.
 
-**Changing it while running:** adding a host on the control page or dashboard
+**Changing it while running:** adding a host in the dashboard
 works at once. Removing a host or switching mode waits for a restart.
 
 ### Agent presets
@@ -135,7 +135,7 @@ once, how to allow it.
 
 | Situation | Where you see it |
 |-----------|------------------|
-| A terminal with an agent on screen | Not printed (it would corrupt the screen). See the dashboard, the control page, or the end-of-session summary |
+| A terminal with an agent on screen | Not printed (it would corrupt the screen). See the dashboard or the end-of-session summary |
 | A pipe, a log, `--headless`, or a plain shell | Printed as it happens |
 
 `vajra status` also lists refused hosts. Tested on a real terminal in
@@ -188,7 +188,7 @@ The same namespace and proxy, but any host on port 443 is let through and
 recorded. At the end you get a `network` key to paste into `.vajra.json`.
 
 - It keeps the other checks, and there is still no direct route out.
-- It is **not** restricted: the status line says `network: learning` and warns.
+- It is **not** restricted: the status lines say `network: learning (…)` and warn.
 - A host the run did not reach, such as an update or login, is not listed.
 
 After an ordinary session, `vajra activity suggest` turns its refusals into

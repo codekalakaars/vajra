@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { request } from 'node:http'
 import { createServer } from 'node:net'
@@ -161,13 +161,112 @@ test('a busy port is warned about and another one is used', { skip }, async t =>
   assert.ok(output.includes(`port ${wanted} is not available; the dashboard is on port ${record.port}`), output)
 })
 
-test('--no-browser starts the dashboard without opening it; headless starts nothing', { skip }, async t => {
+test('--no-browser starts the dashboard without opening it; headless starts nothing, even with --open', { skip }, async t => {
   const fx = await fixture(t)
-  await session(t, fx, ['--headless'])
-  assert.equal(fx.record(), null)
+  await session(t, fx, ['--headless', '--open'])
+  assert.equal(fx.record(), null, 'headless started a dashboard for --open')
+  assert.deepEqual(fx.openedUrls(), [], 'headless opened a browser for --open')
   await session(t, fx, ['--no-browser'])
   assert.ok(fx.record())
   assert.deepEqual(fx.openedUrls(), [])
+})
+
+test('session --open opens a tab even when one is already watching, once per command, and --no-browser still wins', { skip }, async t => {
+  const fx = await fixture(t)
+  await session(t, fx)
+  const record = fx.record()
+  assert.ok(record)
+  assert.equal(fx.openedUrls().length, 1)
+
+  assert.equal(await watchOnce(record), 200)
+  const output = await session(t, fx, ['--open'])
+  assert.equal(fx.openedUrls().length, 2, 'an explicit --open did not open a tab while one was watching')
+  assert.equal(fx.openedUrls()[1], fx.openedUrls()[0], '--open started another dashboard instead of opening the running one')
+  assert.equal(fx.record().pid, record.pid)
+  assert.ok(!output.includes(record.token), output)
+
+  await session(t, fx, ['--open', '--no-browser'])
+  assert.equal(fx.openedUrls().length, 2, '--no-browser --open opened a tab')
+
+  await session(t, fx, ['--headless', '--open'])
+  assert.equal(fx.openedUrls().length, 2, '--headless --open opened a tab')
+})
+
+test('session --open starts the dashboard despite VAJRA_DASHBOARD=0, where the automatic start stays off', { skip }, async t => {
+  const fx = await fixture(t)
+  fx.env.VAJRA_DASHBOARD = '0'
+  await session(t, fx)
+  assert.equal(fx.record(), null, 'the automatic start ran under VAJRA_DASHBOARD=0')
+  assert.deepEqual(fx.openedUrls(), [])
+
+  await session(t, fx, ['--open'])
+  const record = fx.record()
+  assert.ok(record, '--open under VAJRA_DASHBOARD=0 started no dashboard')
+  assert.deepEqual(fx.openedUrls(), [`http://127.0.0.1:${record.port}/#${record.token}`])
+
+  await session(t, fx)
+  assert.equal(fx.openedUrls().length, 1, 'a later automatic session opened a tab under VAJRA_DASHBOARD=0')
+
+  await session(t, fx, ['--open'])
+  assert.equal(fx.openedUrls().length, 2, 'a second explicit --open did not open exactly one more tab')
+  assert.equal(fx.record().pid, record.pid)
+})
+
+test('vajra ui --open opens the browser in every path: foreground, background start, already running, and --new', { skip }, async t => {
+  const fx = await fixture(t)
+  const runUi = args => spawnSync(process.execPath, [cli, 'ui', ...args], { cwd: fx.project, env: fx.env, encoding: 'utf-8', timeout: 30_000 })
+  async function waitFor(predicate, label, ms = 20_000) {
+    const deadline = Date.now() + ms
+    while (Date.now() < deadline) {
+      if (predicate()) return
+      await delay(100)
+    }
+    throw new Error(`timed out waiting for ${label}; opened so far: ${fx.openedUrls().join(', ')}`)
+  }
+  async function serveForeground(args, openedCount) {
+    const child = spawn(process.execPath, [cli, 'ui', ...args], { cwd: fx.project, env: fx.env, stdio: ['ignore', 'pipe', 'pipe'] })
+    t.after(() => { try { child.kill('SIGKILL') } catch {} })
+    let text = ''
+    child.stdout.on('data', chunk => { text += chunk })
+    child.stderr.on('data', chunk => { text += chunk })
+    const exited = new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal })))
+    await waitFor(() => fx.openedUrls().length === openedCount && /vajra: dashboard: http:\/\/127\.0\.0\.1:\d+\/#[A-Za-z0-9_-]+/.test(text), `opened tab ${openedCount} for ${args.join(' ')}`)
+    const url = fx.openedUrls()[openedCount - 1]
+    assert.ok(text.includes(`vajra: dashboard: ${url}`), `the served dashboard line names the opened address:\n${text}`)
+    child.kill('SIGTERM')
+    const end = await Promise.race([exited, delay(10_000).then(() => null)])
+    assert.ok(end !== null && end.code === 0, `ui ${args.join(' ')} did not exit cleanly on SIGTERM:\n${text}`)
+    return url
+  }
+
+  // --foreground serving from this terminal.
+  const foregroundUrl = await serveForeground(['--foreground', '--open'], 1)
+  assert.equal(fx.record(), null, 'the foreground dashboard record was left behind')
+
+  // Starting in the background: the command returns and its one opener call is the parent's.
+  const background = runUi(['--open'])
+  assert.equal(background.status, 0, `${background.stdout}\n${background.stderr}`)
+  assert.equal(fx.openedUrls().length, 2, 'the background start did not open exactly one tab')
+  const backgroundUrl = fx.openedUrls()[1]
+  assert.ok(background.stderr.includes(`vajra: dashboard: ${backgroundUrl}`), background.stderr)
+  assert.ok(background.stderr.includes('dashboard opened in your browser'), background.stderr)
+  assert.ok(fx.record(), 'the background start recorded no dashboard')
+
+  // Already running: no new dashboard, but the tab still opens.
+  const running = runUi(['--open'])
+  assert.equal(running.status, 0, `${running.stdout}\n${running.stderr}`)
+  assert.equal(fx.openedUrls().length, 3, 'the already-running path did not open exactly one tab')
+  assert.equal(fx.openedUrls()[2], backgroundUrl)
+  assert.ok(running.stderr.includes(`vajra: dashboard already running: ${backgroundUrl}`), running.stderr)
+
+  // --new: a second dashboard in this terminal, opened once, beside the first.
+  const newUrl = await serveForeground(['--new', '--open'], 4)
+  assert.notEqual(newUrl, backgroundUrl)
+  assert.equal(fx.openedUrls().length, 4, '--new --open did not open exactly one tab')
+
+  const stopped = runUi(['--stop'])
+  assert.equal(stopped.status, 0, stopped.stderr)
+  assert.notEqual(foregroundUrl, backgroundUrl)
 })
 
 test('a crashed dashboard is restarted while a session runs; a stopped one is left stopped', { skip }, async t => {

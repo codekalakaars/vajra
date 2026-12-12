@@ -18,24 +18,29 @@ export function autoDashboardWanted(input: { headless: boolean; stdinTty: boolea
   return !input.headless && input.stdinTty && input.stderrTty && env.VAJRA_DASHBOARD !== '0'
 }
 
-interface Started {
+export interface Started {
   record: DashboardRecord
   /** True only for the process whose spawn won, so two sessions starting together warn once. */
   byUs: boolean
 }
 
-async function startDashboard(): Promise<Started | null> {
+/** The running dashboard, or a new one in the background. `args` are passed on to the `vajra ui` it spawns. */
+export async function startDashboard(args: readonly string[]): Promise<Started | null> {
   const running = await runningDashboard()
   if (running !== null) return { record: running, byUs: false }
   const cli = fileURLToPath(new URL('../cli/index.js', import.meta.url))
   // Detached into its own session and with no terminal, so Ctrl-C or a closed terminal ends this session and not the dashboard the other sessions are on.
-  const child = spawn(process.execPath, [cli, 'ui', '--idle-exit', String(DASHBOARD_IDLE_EXIT_SECONDS)], { cwd: homedir(), stdio: 'ignore', detached: true })
-  child.on('error', () => {})
+  const child = spawn(process.execPath, [cli, 'ui', '--foreground', ...args], { cwd: homedir(), stdio: 'ignore', detached: true })
+  let gone = false
+  child.on('error', () => { gone = true })
+  child.on('exit', () => { gone = true })
   child.unref()
   for (let waited = 0; waited < START_TIMEOUT_MS; waited += 100) {
     await delay(100)
     const record = readDashboardRecord()
     if (record !== null && isVerifiedVajraPid(record.pid, record.procStartTime)) return { record, byUs: record.pid === child.pid }
+    // Checked after the record: a child that lost to another dashboard exits, and that one's record is the answer.
+    if (gone) return null
   }
   return null
 }
@@ -65,6 +70,8 @@ function viewerPresent(record: DashboardRecord): Promise<boolean> {
 export interface EnsureDashboardOptions {
   /** False under --no-browser: the dashboard still runs, nothing is opened. */
   browser: boolean
+  /** True only for an explicit session `--open`: open a tab from this call even when one is already watching (exactly once — this function opens at most one tab). */
+  explicitOpen?: boolean
   write?: (line: string) => void
 }
 
@@ -72,7 +79,7 @@ export interface EnsureDashboardOptions {
 export async function ensureDashboard(options: EnsureDashboardOptions): Promise<void> {
   const write = options.write ?? ((line: string) => { process.stderr.write(line) })
   try {
-    const started = await startDashboard()
+    const started = await startDashboard(['--idle-exit', String(DASHBOARD_IDLE_EXIT_SECONDS)])
     if (started === null) {
       write('vajra: warning: the dashboard did not start; the session runs without it (run `vajra ui` to see why)\n')
       return
@@ -81,10 +88,10 @@ export async function ensureDashboard(options: EnsureDashboardOptions): Promise<
     const wanted = preferredDashboardPort()
     if (byUs && record.port !== wanted) write(`vajra: warning: port ${wanted} is not available; the dashboard is on port ${record.port}\n`)
     if (!options.browser) return
-    // A dashboard another session just started is being opened by that session; one already up is opened only when no tab is watching it.
-    if (!byUs && await viewerPresent(record)) return
+    // A dashboard another session just started is being opened by that session; one already up is opened only when no tab is watching it — unless this call is an explicit `--open`, which asked for a tab of its own.
+    if (options.explicitOpen !== true && !byUs && await viewerPresent(record)) return
     if (await openBrowser(dashboardBrowserUrl(record))) write('vajra: dashboard opened in your browser\n')
-    else if (byUs) write('vajra: dashboard is running; `vajra ui` prints its address\n')
+    else write('vajra: dashboard is running; run `vajra ui` for the address\n')
   } catch (error) {
     write(`vajra: warning: the dashboard did not start (${error instanceof Error ? error.message.replace(/[^\x20-\x7e]/g, '?') : 'unknown error'}); the session runs without it\n`)
   }

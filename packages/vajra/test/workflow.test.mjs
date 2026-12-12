@@ -158,8 +158,10 @@ test('a writable dependency or build folder gets the startup warning', t => {
   process.env.GIT_CONFIG_SYSTEM = '/dev/null'
   const launch = prepareLaunch(root, bwrap, null, { networkMode: 'open', verbose: true })
   try {
-    assert.ok(launch.messages.includes('vajra: warning: packages/app/node_modules/ is writable. Changes there do not show in git diff, and run when you build or test.\n'))
-    assert.ok(launch.messages.includes('vajra: warning: target/ is writable. Changes there do not show in git diff, and run when you build or test.\n'))
+    assert.equal(launch.messages.filter(line => line.includes('these folders are writable')).length, 1, launch.messages.join(''))
+    assert.ok(launch.messages.some(line => /these folders are writable\. Changes there do not show in git diff, and run when you build or test:/.test(line)))
+    assert.ok(launch.messages.some(line => line.includes('packages/app/node_modules/')), launch.messages.join(''))
+    assert.ok(launch.messages.some(line => line.includes('target/')), launch.messages.join(''))
     assert.ok(launch.messages.some(line => /git commit mode is on.*blocked by policy/.test(line)))
     assert.ok(launch.messages.some(line => /repositories found at startup/.test(line)))
   } finally {

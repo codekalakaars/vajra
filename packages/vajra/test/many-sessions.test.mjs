@@ -101,7 +101,7 @@ function fixture(t) {
     return session
   }
   const startUi = cwd => {
-    const child = track(spawn(process.execPath, [cli, 'ui'], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] }))
+    const child = track(spawn(process.execPath, [cli, 'ui', '--foreground'], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] }))
     let text = ''
     const ui = { child, pid: child.pid, text: () => text, exited: new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal }))) }
     child.stdout.on('data', chunk => { text += chunk })
@@ -572,7 +572,7 @@ test('9. two dashboards started at the same instant: exactly one wins and the re
     const proj = fx.project('project')
     const uiFile = join(fx.state, 'vajra', 'ui.json')
     const spawnUi = () => {
-      const child = fx.track(spawn(process.execPath, [cli, 'ui'], { cwd: proj, env: fx.env, stdio: ['ignore', 'pipe', 'pipe'] }))
+      const child = fx.track(spawn(process.execPath, [cli, 'ui', '--foreground'], { cwd: proj, env: fx.env, stdio: ['ignore', 'pipe', 'pipe'] }))
       const record = { child, text: '', exited: new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal }))) }
       child.stdout.on('data', chunk => { record.text += chunk })
       child.stderr.on('data', chunk => { record.text += chunk })

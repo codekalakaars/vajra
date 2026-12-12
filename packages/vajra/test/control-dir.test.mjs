@@ -1,12 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:net'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-const { prepareControlDir, controlDir, panelRecordPath, writePanelRecord, readPanelRecord } = await import(pathToFileURL(join(import.meta.dirname, '..', 'dist', 'session', 'control.js')).href)
+const { prepareControlDir, controlDir } = await import(pathToFileURL(join(import.meta.dirname, '..', 'dist', 'session', 'control.js')).href)
 
 async function socketAt(t, path) {
   const server = createServer()
@@ -43,34 +43,6 @@ test('the control directory is made private, and a dead session\'s socket is rem
   assert.equal(existsSync(join(dir, 'notes.txt')), true, 'only sockets are removed')
   assert.equal(existsSync(join(dir, '888888888.sock.tmp')), true)
   assert.equal(existsSync(join(dir, '777777777.sock')), true, 'a folder named like a socket is left alone')
-})
-
-// The staging name must be unguessable and opened exclusively: a link planted at a predictable staging name must not be written through (that would clobber its target).
-test('a link planted at the panel record staging name is not written through', (t) => {
-  const { root, env } = state(t)
-  const dir = prepareControlDir(env)
-  const victim = join(root, 'victim')
-  writeFileSync(victim, 'keep me\n')
-  const record = { version: 1, pid: 424242, port: 43111, token: 'token-for-the-test-0123456789', procStartTime: '12345' }
-  symlinkSync(victim, `${panelRecordPath(record.pid, env)}.${process.pid}.tmp`)
-  assert.equal(writePanelRecord(record, env), true, 'the record is still written')
-  assert.equal(readFileSync(victim, 'utf-8'), 'keep me\n', 'the link target is untouched')
-  assert.deepEqual(readPanelRecord(record.pid, env), record, 'the record reads back as a plain file')
-  assert.equal(statSync(dir).mode & 0o777, 0o700)
-})
-
-test('panel records carry version 1, an unversioned older record still reads, and a newer version is not trusted', t => {
-  const { env } = state(t)
-  const record = { version: 1, pid: 424242, port: 4321, token: 'token-value-1234567890', procStartTime: '111' }
-  assert.equal(writePanelRecord(record, env), true)
-  const path = panelRecordPath(record.pid, env)
-  assert.equal(JSON.parse(readFileSync(path, 'utf-8')).version, 1, 'the writer stamps the format version')
-  assert.deepEqual(readPanelRecord(record.pid, env), record)
-  const { version: _dropped, ...unversioned } = record
-  writeFileSync(path, `${JSON.stringify(unversioned)}\n`)
-  assert.deepEqual(readPanelRecord(record.pid, env), record, 'a record written before the version field reads as version 1')
-  writeFileSync(path, `${JSON.stringify({ ...record, version: 2 })}\n`)
-  assert.equal(readPanelRecord(record.pid, env), null, 'a newer format version is refused, not half-read')
 })
 
 test('a link in the control directory is never followed or removed through', async t => {

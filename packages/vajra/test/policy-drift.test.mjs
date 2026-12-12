@@ -105,7 +105,7 @@ test('a real session records its rules; status and the dashboard say when the fi
   assert.match(vajra(['status']).stdout, /RULES/)
   assert.match(vajra(['status']).stdout, /changed/)
 
-  const ui = spawn(process.execPath, [cli, 'ui'], { cwd: projectDir, env, stdio: ['ignore', 'ignore', 'pipe'] })
+  const ui = spawn(process.execPath, [cli, 'ui', '--foreground'], { cwd: projectDir, env, stdio: ['ignore', 'ignore', 'pipe'] })
   t.after(() => ui.kill('SIGKILL'))
   let uiErr = ''
   ui.stderr.on('data', chunk => { uiErr += chunk })

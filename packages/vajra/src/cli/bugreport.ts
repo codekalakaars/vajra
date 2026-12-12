@@ -19,6 +19,7 @@ import { userConfigPath } from '../guard/user-config.js'
 import { resolveProject, canonicalHome } from './project-root.js'
 import { loadLaunchPolicy, type LaunchPolicyResolution } from './session-launch.js'
 import { briefSafe, displaySafe } from './display.js'
+import { printWrapped } from './format.js'
 
 // Privacy is the point: nothing prints a file's contents or an env value (the policy contributes only source, keys and enum modes), doctor's session-starting probes are skipped so gathering starts no session, and the finished text is scrubbed as a whole last.
 // The file is written 0600, never through a symlink and never over an existing file.
@@ -531,7 +532,7 @@ async function runBugreport(options: { session?: string; output?: string; json?:
     const { writeSessionExport } = await import('../activity/export.js')
     writeSessionExport(result.content, output, false)
   } catch (error) {
-    process.stderr.write(`vajra: bugreport: ${briefSafe(error instanceof Error ? error.message : String(error), 1000)}\n`)
+    printWrapped(`vajra: bugreport: ${briefSafe(error instanceof Error ? error.message : String(error), 1000)}`, process.stderr, { indent: ' '.repeat(17) })
     process.exitCode = 1
     return
   }
@@ -539,8 +540,8 @@ async function runBugreport(options: { session?: string; output?: string; json?:
     console.log(JSON.stringify({ path: output, sessionIncluded: result.sessionIncluded, truncated: result.truncated }))
     return
   }
-  console.log(`Wrote ${displaySafe(output)}`)
-  for (const line of BUGREPORT_REMINDER) console.log(displaySafe(line))
+  printWrapped(`Wrote ${displaySafe(output)}`, process.stdout)
+  for (const line of BUGREPORT_REMINDER) printWrapped(displaySafe(line), process.stdout)
 }
 
 export function bugreportCommand(): Command {

@@ -1,8 +1,8 @@
 <!-- Generated from docs/dashboard.html by website/build.mjs. Do not edit by hand; edit the HTML and run node build.mjs. -->
 
-# Dashboard and control page
+# Dashboard
 
-The dashboard is one page over all your sessions. Each session also has its own control page, where you change its rules.
+The dashboard is one page over all your sessions — and, for the selected session, where you change its rules. It is the only web page Vajra opens.
 
 On this page
 
@@ -10,7 +10,7 @@ On this page
 - [What you see](#what-you-see)
 - [What you can do](#actions)
 - [Automatic start and ports](#automatic)
-- [The control page](#control-page)
+- [Changing rules](#changing-rules)
 - [Security](#security)
 
 ## Open the dashboard
@@ -19,16 +19,21 @@ A session you start in a terminal starts it and opens it for you. You can also r
 
 ```
 vajra ui --open    # start it (or find the running one) and open it
-vajra ui           # print its address
+vajra ui           # start it in the background and print its address
 vajra ui --stop    # stop it
-vajra ui --new     # start a second one
+vajra ui --new     # start a second one, in this terminal
+vajra ui --foreground   # serve from this terminal until Ctrl-C
 ```
 
 The address is `http://127.0.0.1:7717/#<token>`. The token is the key to the page, so keep it private.
 
+`vajra ui` returns as soon as the dashboard is up; `vajra ui --stop` ends it.
+
+The token is there because listening on `127.0.0.1` keeps out other machines, not other programs on yours. A confined shell in open network mode can reach the port, and the dashboard can change rules, so every API call needs authentication. The token sits after `#` so the browser never sends it in a request line or `Referer`. The page sends it once to a login route and then forgets it: login sets a signed session cookie (with the port in its name) and returns a second secret, derived from a signing key that exists only in the server’s memory for that run and is wiped when it closes. The tab keeps only that second secret in `sessionStorage` and sends it in a custom header beside the cookie; a browser request needs both, because a `127.0.0.1` cookie alone is handed by the browser to every port. Every login to one run hands out the same pair, so tabs do not log each other out, reloading works, and after a restart the old pair is refused with a message to run `vajra ui --open`.
+
 ## What you see
 
-**On the left**, your sessions, grouped **Running** then **Earlier** (at most 100). Search them, or filter by status.
+**On the left**, an **Agents** / **Commands** switch at the top chooses which kind of session the list shows, grouped **Running** then **Earlier** (at most 100). **Agents** (the default) holds sessions whose record names an agent (`claude`, `opencode` or `codex`), including a headless `vajra run -- claude`; **Commands** holds one-off commands and plain shells, titled by the command that ran (a plain shell is titled simply “shell”). Each switch button shows its view’s count and whether anything there is running. Search (by project, agent, name, id or command) and the status filter act only within the shown view, and the header counts the shown view.
 
 **On the right**, the selected session: its actions, any alerts, then five tabs. An alert such as “2 hosts refused” opens the tab that explains it.
 
@@ -36,33 +41,39 @@ The address is `http://127.0.0.1:7717/#<token>`. The token is the key to the pag
 | --- | --- |
 | **Timeline** | Everything in one list, newest first, with filters. |
 | **Overview** | State, command, network and notes. The rest is under *More details*. |
-| **Network** | Hosts reached and refused. |
-| **Files** | Files changed, and denied attempts if the session was traced. |
+| **Network** | **Rules** (applied against on disk, denials, add a host, mode switch), then **Traffic**: hosts reached and refused. |
+| **Files** | **File permissions** and Git access, then **Changes**: files changed, and denied attempts if the session was traced. |
 | **Commands** | Commands run, grouped by program. |
 
 ## What you can do
 
-- **Configure** — opens the session’s [control page](#control-page).
+- **File permissions and Git access** (Files tab) — tick rights or choose the Git mode for the selected running session; saved to `.vajra.json` at once, applied on restart.
+- **Network rules** (Network tab) — allow a refused host or add one (works at once), or switch open/restricted after the session’s own confirmation (applied on restart).
+- **Apply and restart shell** — shown when a change needs a restart, with its reasons and preview; a live host change instead gets **Apply the network change now**, with no restart.
 - **Restart session** — rereads `.vajra.json` and resumes the agent.
 - **Stop session** — asks you to confirm, then stops it.
+- **Remove** (in the Earlier list) — deletes a finished session’s record, after a confirmation. **Remove all** on the Earlier heading deletes the earlier sessions shown in the current view (Agents or Commands; only those shown, when a filter is on). Running sessions cannot be removed.
 - **Allow now** — adds a refused host, with no restart.
 - **Export Markdown** or **JSON** — downloads the session report.
 
-Headless sessions have no control page, so they cannot be configured or restarted here. The dashboard itself never changes file rights, Git access or the environment.
+Editing appears only for a running session the dashboard can reach. Ended, stale, headless and unreachable sessions are read-only here, with the reason named in one line. Rule changes are sent to the selected session itself, which validates them; the dashboard never writes `.vajra.json` itself.
 
 ## Automatic start and ports
 
 - It starts when you run a session in a terminal (not headless).
 - It opens a tab unless one is already watching, or you pass `--no-browser`.
-- `VAJRA_DASHBOARD=0` stops it starting.
+- A session `--open` (`vajra --open`, `vajra run --open`, or before an agent name) asks explicitly: the dashboard starts if needed and one tab opens for that command even if a tab is already watching, also under `VAJRA_DASHBOARD=0` or without a terminal. `--no-browser` still wins, and `--headless` wins over both. The token address is never printed; if the browser cannot be opened, the session says to run `vajra ui` for the address.
+- `VAJRA_DASHBOARD=0` stops it starting automatically; the session still opens its control socket, so a `vajra ui` you run yourself later can edit it.
 - It exits after 10 minutes with no running session and no open tab.
 - If it crashes, the session that started it restarts it. After `vajra ui --stop` it stays stopped.
 - It tries port 7717 (or `VAJRA_DASHBOARD_PORT`, or `--port <n>`). If that is taken it warns and uses another.
 - If one is already running, `vajra ui` prints its address instead of starting another.
 
-## The control page
+## Changing rules
 
-This is the only place that changes rules while Vajra runs. Open it with **Configure** on the dashboard, from the address `vajra status` shows, or by starting with `--open`.
+While Vajra runs, rules change here in the dashboard, for the selected session, through its private control socket. There is no second page to open for a session. A session started with `VAJRA_DASHBOARD=0` still opens that socket, so run `vajra ui` yourself when you want to change its rules.
+
+The controls sit in the selected session’s Files tab (permissions and Git) and Network tab (rules above traffic), with the overload and problem banners above its tabs. A refused host that can be allowed is counted on the Network tab.
 
 | Change | When it applies |
 | --- | --- |
@@ -77,8 +88,8 @@ Before a restart the page tells you which agent will be resumed and which other 
 
 ## Security
 
-- Both pages listen on `127.0.0.1` only and need a token on every API call, with `Host` and `Origin` checks.
+- It listens on `127.0.0.1` only. A browser API call needs both halves of the login — the signed cookie and the derived header secret — while the command line’s own calls use the bearer token; `Host` and `Origin` checks apply either way, login included. A session opens no TCP listener of its own: only its control socket, mode `0600` in a private `0700` directory.
 - Recorded names, hosts and commands are shown as plain text, never as HTML.
-- A restricted shell cannot reach either page. A shell in open network mode can reach the port but has no token.
+- A restricted shell cannot reach the page. A shell in open network mode can reach the port but has no token and no login pair.
 
-> **Know the trade-off.** The dashboard’s address, token included, is passed to the browser on its command line, where other local users may be able to read it. With the token they can reach each session’s control page. Use `--no-browser` to avoid it.
+> **Know the trade-off.** The dashboard’s address, token included, is passed to the browser on its command line, where other local users may be able to read it. With the token they can change each running session’s rules in the dashboard itself. Use `--no-browser` to avoid it.

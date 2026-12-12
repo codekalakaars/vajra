@@ -24,7 +24,7 @@ Each layer has a distinct job. Together they decide what the confined command ca
 | **Resource limits** | Polling overload protection (warn, stop the heaviest branch, stop the session), a disk-growth cap on by default, an optional process limit, and kernel cgroup2 limits automatically where the machine delegates a cgroup2 parent. |
 | **Activity record** | A private record outside the sandbox: files changed, hosts reached or refused, and — depending on tracing flags — commands run and file attempts the policy evaluation denied, each with its deciding rule. |
 
-Two supporting pieces sit around the layers: a per-session **control page** (and the `vajra ui` dashboard) where a refused host can be allowed live and rights can be edited for the next start, and a **policy floor** so a cloned project’s `.vajra.json` cannot loosen your network, environment, resource or Git protections until you trust that exact file.
+Two supporting pieces sit around the layers: the `vajra ui` dashboard, where a refused host can be allowed live and rights can be edited for the next start, and a **policy floor** so a cloned project’s `.vajra.json` cannot loosen your network, environment, resource or Git protections until you trust that exact file.
 
 ## Hidden, read-only and writable
 

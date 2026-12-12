@@ -10,6 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
+const { controlSocketPath } = await import(pathToFileURL(join(dist, 'session', 'control.js')).href)
 const view = probeBubblewrap()
 const skip = view.works ? false : `bubblewrap cannot build the view here: ${view.detail}`
 
@@ -95,16 +96,16 @@ function listeningSocketInodes(pid) {
   return [...inodes].filter(inode => listening.has(inode))
 }
 
-test('headless: stdout carries only the command output, one status line on stderr, exit code kept', { skip }, t => {
+test('headless: stdout carries only the command output, labelled status lines on stderr, exit code kept', { skip }, t => {
   const fx = fixture(t)
   const result = fx.run(['run', '--headless', '--network', 'open', '--agent', 'none', '--', 'sh', '-c', 'printf "{\\"k\\":1}\\n{\\"k\\":2}\\n"; exit 7'])
   assert.equal(result.status, 7, result.stderr)
   assert.equal(result.stdout, '{"k":1}\n{"k":2}\n')
   const statusLines = result.stderr.split('\n').filter(line => line.startsWith('vajra: headless:'))
   assert.equal(statusLines.length, 1, result.stderr)
-  assert.match(statusLines[0], /writable/)
-  assert.match(statusLines[0], /0 hidden/)
-  assert.match(statusLines[0], /network: open/)
+  assert.match(result.stderr, /^ {2}writable: /m)
+  assert.match(result.stderr, /^ {2}hidden: none$/m)
+  assert.match(result.stderr, /^ {2}network: open$/m)
   assert.doesNotMatch(result.stderr, /control page/)
   assert.doesNotMatch(result.stderr, /#token=/)
 })
@@ -118,7 +119,7 @@ test('headless from VAJRA_HEADLESS=1 needs no flag', { skip }, t => {
   assert.doesNotMatch(result.stderr, /control page/)
 })
 
-test('headless starts no control-page listener, and a policy edit restarts nothing', { skip }, async t => {
+test('headless starts no control socket or listener, and a policy edit restarts nothing', { skip }, async t => {
   const fx = fixture(t)
   writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'out/': { write: true } } }))
   fx.fake('looper', '#!/bin/sh\necho started > out/started.txt\nexec sleep 1000\n')
@@ -129,6 +130,8 @@ test('headless starts no control-page listener, and a policy edit restarts nothi
   child.stdout.on('data', () => {})
   assert.ok(await waitFor(() => existsSync(join(fx.project, 'out', 'started.txt'))), stderr)
   assert.deepEqual(listeningSocketInodes(child.pid), [], 'the headless process must own no listening socket')
+  const socket = controlSocketPath(child.pid, fx.env)
+  assert.ok(socket === null || !existsSync(socket), 'a headless session opens no control socket for the dashboard to edit through')
   assert.doesNotMatch(stderr, /control page/)
   writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'out/': { write: true }, 'a.txt': { write: true } } }))
   // Proving a negative needs a window, but poll inside it: if a restart ever did happen, fail at once with the output instead of after a blind sleep.
@@ -254,7 +257,7 @@ test('--preset balanced applies the init proposal in memory: edits and a test ru
   assert.match(result.stdout, /env-unreadable/)
   assert.doesNotMatch(result.stdout, /hunter2/)
   assert.match(result.stderr, /vajra: headless:/)
-  assert.match(result.stderr, /1 hidden/)
+  assert.match(result.stderr, /^ {2}hidden: \.env$/m)
   assert.equal(readFileSync(join(fx.project, 'src', 'note.txt'), 'utf-8'), 'edited\n')
   assert.equal(existsSync(join(fx.project, '.vajra.json')), false, 'the preset wrote no file')
 })
@@ -301,7 +304,7 @@ test('no .vajra.json: a project .env is hidden by default', { skip }, t => {
   assert.match(result.stdout, /env-unreadable/)
   assert.doesNotMatch(result.stdout, /\.env\b/)
   assert.doesNotMatch(result.stdout, /sentinel-not-real/)
-  assert.match(result.stderr, /1 hidden/)
+  assert.match(result.stderr, /^ {2}hidden: \.env$/m)
 })
 
 test('no .vajra.json: secret-looking environment variables do not reach the command, essentials do', { skip }, t => {

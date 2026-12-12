@@ -43,7 +43,7 @@
 <li><a href="limits.html">Resource limits and overload protection</a></li>
 <li><a href="activity.html">Activity and tracing</a></li>
 <li><a href="learn.html">Learn mode</a></li>
-<li><a href="dashboard.html">Dashboard and control page</a></li>
+<li><a href="dashboard.html">Dashboard</a></li>
 <li><a href="threat-model.html">Threat model and limits</a></li>
 <li><a href="troubleshooting.html">Troubleshooting and FAQ</a></li>
 <li><a href="reference.html">Reference</a></li>
@@ -66,7 +66,7 @@
 <tr><td><strong>Resource limits</strong></td><td>Polling overload protection (warn, stop the heaviest branch, stop the session), a disk-growth cap on by default, an optional process limit, and kernel cgroup2 limits automatically where the machine delegates a cgroup2 parent.</td></tr>
 <tr><td><strong>Activity record</strong></td><td>A private record outside the sandbox: files changed, hosts reached or refused, and — depending on tracing flags — commands run and file attempts the policy evaluation denied, each with its deciding rule.</td></tr>
 </tbody></table></div>
-<p>Two supporting pieces sit around the layers: a per-session <strong>control page</strong> (and the <code>vajra ui</code> dashboard) where a refused host can be allowed live and rights can be edited for the next start, and a <strong>policy floor</strong> so a cloned project&rsquo;s <code>.vajra.json</code> cannot loosen your network, environment, resource or Git protections until you trust that exact file.</p>
+<p>Two supporting pieces sit around the layers: the <code>vajra ui</code> dashboard, where a refused host can be allowed live and rights can be edited for the next start, and a <strong>policy floor</strong> so a cloned project&rsquo;s <code>.vajra.json</code> cannot loosen your network, environment, resource or Git protections until you trust that exact file.</p>
 
 <h2 id="hidden-readonly-writable">Hidden, read-only and writable</h2>
 <p>Inside a session, three things are true at once. With the balanced default (the in-memory policy used when a project has no <code>.vajra.json</code>):</p>

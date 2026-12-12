@@ -49,7 +49,7 @@ test('--headless and --name before run are honoured', { skip }, t => {
   const fx = fixture(t)
   const result = fx.run(['--headless', '--name', 'placed', 'run', '--agent', 'none', '--', 'true'])
   assert.equal(result.status, 0, result.stderr)
-  assert.doesNotMatch(result.stderr, /control page/, 'headless: no control page')
+  assert.doesNotMatch(result.stderr, /control page/, 'headless: no dashboard or page line')
   assert.equal(JSON.parse(fx.run(['activity', 'show', 'last', '--json']).stdout).meta.name, 'placed')
 })
 

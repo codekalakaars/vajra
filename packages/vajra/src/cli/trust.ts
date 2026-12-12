@@ -5,6 +5,7 @@ import { listProjectTrust, recordProjectTrust, revokeProjectTrust, canonicalProj
 import { AGENTS, resolveAgents, UnknownAgentError } from '../guard/agents.js'
 import { stateInsideProject } from '../session/control.js'
 import { briefSafe } from './display.js'
+import { printWrapped } from './format.js'
 import { askYesNo, looseKeyLines, tildePath } from './consent.js'
 import { resolveProject } from './project-root.js'
 import { loadLaunchPolicy } from './session-launch.js'
@@ -21,12 +22,12 @@ interface TrustOptions {
 }
 
 function fail(message: string): number {
-  process.stderr.write(`vajra: trust: ${briefSafe(message)}\n`)
+  printWrapped(`vajra: trust: ${briefSafe(message)}`, process.stderr, { indent: ' '.repeat(14) })
   return 1
 }
 
 function out(line = ''): void {
-  console.log(safe(line))
+  printWrapped(safe(line), process.stdout)
 }
 
 function listTrusted(): number {
@@ -95,7 +96,7 @@ async function runTrust(options: TrustOptions): Promise<number> {
   try {
     resolution = loadLaunchPolicy(projectRoot, { ...(command !== undefined ? { command, agent: options.agent as string } : {}) })
   } catch (error) {
-    process.stderr.write(`vajra: trust: ${briefSafe(error instanceof Error ? error.message : String(error), 1000)}\n`)
+    printWrapped(`vajra: trust: ${briefSafe(error instanceof Error ? error.message : String(error), 1000)}`, process.stderr, { indent: ' '.repeat(14) })
     return 125
   }
   const consent = resolution.consent
@@ -120,7 +121,7 @@ async function runTrust(options: TrustOptions): Promise<number> {
   }
   if (options.yes !== true) {
     if (process.stdin.isTTY !== true || process.stdout.isTTY !== true) {
-      process.stderr.write('vajra: trust: no terminal is available. Nothing was trusted; review the keys above and pass --yes to apply them for this project.\n')
+      printWrapped('vajra: trust: no terminal is available. Nothing was trusted; review the keys above and pass --yes to apply them for this project.', process.stderr, { indent: ' '.repeat(14) })
       return 1
     }
     const yes = await askYesNo('Apply these for this project? [y/N] ', process.stdin, process.stderr)

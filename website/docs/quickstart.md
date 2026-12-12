@@ -71,17 +71,23 @@ If a cloned project came with a `.vajra.json` that loosens those protections, it
 
 ## Reading the startup lines
 
-A run prints one status line on stderr, something like:
+A run prints labelled status lines on stderr, something like (wrapped to the terminal when there is one):
 
 ```
-vajra: /path/to/project: balanced (not saved; run vajra init to save it); writable package.json, src; create in .; 0 hidden; env: filtered; network: restricted to api.anthropic.com:443, platform.claude.com:443, registry.npmjs.org:443
+vajra: project: /path/to/project
+  policy: balanced (not saved; run vajra init to save it)
+  writable: package.json, src
+  create in: .
+  hidden: none
+  env: filtered
+  network: restricted to api.anthropic.com:443, platform.claude.com:443, registry.npmjs.org:443
 ```
 
-(The writable list, hidden count and hosts depend on the project.) Read it as:
+(The writable list, hidden paths and hosts depend on the project.) Read it as:
 
-- **The policy named after the project** — `balanced (not saved; …)` when no `.vajra.json` exists yet, or the file name when one is in use.
+- **The policy line** — `balanced (not saved; …)` when no `.vajra.json` exists yet, or the file name when one is in use.
 - **Writable / create** — the project paths the agent may change, and where it may create new names. Everything else in the project is read-only.
-- **Hidden** — how many paths are removed from the view entirely (such as a detected `.env`), with their names when there are any.
+- **Hidden** — the paths removed from the view entirely (such as a detected `.env`), or `none`.
 - **`env: filtered`** — your shell’s environment is not passed through except for a base set, the chosen agent’s own variables, and names the policy allows.
 - **`network: restricted to …`** — only the listed `host:443` destinations are reachable.
 
@@ -89,10 +95,10 @@ vajra: /path/to/project: balanced (not saved; run vajra init to save it); writab
 
 At a terminal, the [dashboard](dashboard.md) starts and opens in your browser. Select a session to see what it did, then:
 
-- **Configure** to change its rights, network and Git access;
+- change its rights, network and Git access in its Files and Network tabs;
 - **Restart session** or **Stop session**.
 
-If it did not open, run `vajra ui` for the address. `--no-browser` stops it opening. `--verbose` prints detailed startup lines.
+If it did not open, run `vajra ui` for the address, or start a session with `--open` to ask for it explicitly (even under `VAJRA_DASHBOARD=0`). `--no-browser` stops it opening, and `--headless` wins over `--open`. `--verbose` prints detailed startup lines.
 
 ## When a host is refused
 
@@ -103,7 +109,7 @@ vajra: network denied example.com:443 (not in the allowlist)
 vajra: to add example.com:443: vajra config set claude network.allow example.com:443 (adds the host to the restricted default); for this run only: --network open
 ```
 
-Press **Allow now** in the dashboard, or **Allow** on the control page: it works on the agent’s next attempt with no restart, and is saved in `.vajra.json`. To allow a host in every project, for one agent, the printed command adds it to the restricted default:
+Press **Allow now** in the dashboard: it works on the agent’s next attempt with no restart, and is saved in `.vajra.json`. To allow a host in every project, for one agent, the printed command adds it to the restricted default:
 
 ```
 vajra config set claude network.allow example.com:443

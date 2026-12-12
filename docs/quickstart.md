@@ -52,10 +52,17 @@ vajra claude              # or: vajra opencode, vajra codex
 The plain shell grants every agent installed on the machine; narrow it with
 `vajra --agent claude,codex`. Give a session a name with `--name <label>`.
 
-Vajra prints one status line first:
+Vajra prints a short labelled status first (wrapped to your terminal; when stderr is piped, each label is one stable line):
 
 ```text
-vajra: /path/to/project: balanced (not saved; run vajra init to save it); writable package.json, src; create in .; 0 hidden; env: filtered; network: restricted to api.anthropic.com:443, platform.claude.com:443, registry.npmjs.org:443
+vajra: project: /path/to/project
+  policy: balanced (not saved; run vajra init to save it)
+  writable: package.json, src
+  create in: .
+  hidden: none
+  env: filtered
+  network: restricted to api.anthropic.com:443, platform.claude.com:443,
+                         registry.npmjs.org:443
 ```
 
 | Part | Meaning |
@@ -78,14 +85,18 @@ its own. On a terminal Vajra lists what it asks for and prompts
 At a terminal, the [dashboard](dashboard.md) starts and opens in your browser.
 It lists every session. Select one to see what it did, and:
 
-- **Configure** to change its rights, network and git access;
+- change its rights (Files tab), network and git access there;
 - **Restart session** or **Stop session**.
 
 If the page did not open, run `vajra ui` to get its address.
-`--no-browser` stops it opening, and `VAJRA_DASHBOARD=0` stops it starting.
+`--no-browser` stops it opening, and `VAJRA_DASHBOARD=0` stops it starting
+automatically; the session still opens its control socket, so run `vajra ui`
+yourself when you want to change its rules. A session `--open` asks for the
+dashboard explicitly instead: it starts if needed and opens a tab even under
+`VAJRA_DASHBOARD=0` (but `--no-browser`, and `--headless`, still win).
 
-Rights changes need **Apply and restart shell** on the
-[control page](control-page.md). Allowing a host works at once.
+Rights changes need **Apply and restart shell** in the dashboard. Allowing a
+host works at once.
 
 ## 5. When something is blocked
 
@@ -99,7 +110,7 @@ To allow it:
 
 | For | Do this |
 |-----|---------|
-| This project, now | **Allow now** in the dashboard, or **Allow** on the control page |
+| This project, now | **Allow now** in the dashboard |
 | Every project, for one agent | `vajra config set claude network.allow example.com:443` |
 | This run only, open the whole network | `vajra --network open claude` |
 
@@ -129,7 +140,7 @@ question). A file it writes is trusted. An agent cannot write its own policy: a
 ## 7. Manage sessions
 
 ```bash
-vajra status              # what is running, control-page addresses, refused hosts
+vajra status              # what is running, refused hosts, the dashboard
 vajra restart [session]   # reread .vajra.json and resume the agent
 vajra stop <session|all>  # end sessions
 vajra activity show last  # files changed and hosts reached

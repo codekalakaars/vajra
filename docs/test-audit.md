@@ -246,11 +246,11 @@ not listed as SPEED UP is KEEP, including all files that prove a `docs/threat-mo
 | page-runtime.test.mjs | KEEP |
 | panel-activity.test.mjs | KEEP |
 | panel-base-network.test.mjs | KEEP |
-| panel-live.test.mjs | KEEP |
+| control-live.test.mjs | KEEP |
 | panel-network-page.test.mjs | KEEP |
 | panel-network.test.mjs | KEEP |
 | panel-rights.test.mjs | KEEP |
-| panel-server.test.mjs | KEEP |
+| control-server.test.mjs | KEEP |
 | platform-processes.test.mjs | KEEP |
 | policy-drift.test.mjs | KEEP |
 | policy-history.test.mjs | KEEP |

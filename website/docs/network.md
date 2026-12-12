@@ -79,7 +79,7 @@ When a project uses an ecosystem, its registry preset joins the default restrict
 Documented presets also ship for the ecosystems whose toolchains were not measured locally — `nuget` (`api.nuget.org:443`), `rubygems` (`rubygems.org:443`, `index.rubygems.org:443`), `pub` (`pub.dev:443`, plus `storage.googleapis.com:443` for signed archive redirects) and `hex` (`repo.hex.pm:443`, `hex.pm:443`); truth for those is present but not locally verified.
 
 - SwiftPM, Zig and C/C++ have no registry preset, because they fetch the repositories or URLs their manifests name, on whatever hosts those are — add those exact `host:443` entries.
-- `vajra config show` prints the resulting list for your machine, and the control page shows the same hosts grouped by preset.
+- `vajra config show` prints the resulting list for your machine, and the dashboard shows the same hosts grouped by preset.
 - Caches and output folders for these ecosystems are covered in [Configuration](configuration.md#ecosystems-caches).
 
 ## Open mode
@@ -94,9 +94,9 @@ Landlock scoping on ABI 6 and later closes that gap, and a restricted network cl
 
 When a host is refused, Vajra names it — `vajra: network denied example.com:443 (not in the allowlist)` — and prints how to allow it.
 
-On a terminal where a known agent is drawing the screen, those lines are not printed over it: refusals are recorded and shown live on the control page and dashboard instead, and named again in the session-end summary (`vajra status` lists refused hosts with reasons from any terminal).
+On a terminal where a known agent is drawing the screen, those lines are not printed over it: refusals are recorded and shown live in the dashboard instead, and named again in the session-end summary (`vajra status` lists refused hosts with reasons from any terminal).
 
-Pressing **Allow** on the control page — or **Allow now** on the dashboard — adds exactly that `host:443` to the running proxy and saves it in `.vajra.json`.
+Pressing **Allow now** in the dashboard adds exactly that `host:443` to the running proxy and saves it in `.vajra.json`.
 
 - It works on the agent’s next attempt, with no restart.
 - The shell cannot extend its own allowlist: the proxy’s allow operation is a method only the host process holds, and CONNECT requests from inside cannot add an entry. Only additions are live.

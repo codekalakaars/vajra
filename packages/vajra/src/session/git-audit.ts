@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { displayContentLine, displaySafe, labelledLines, wrapText } from '../cli/display.js'
 
 export interface GitAuditSnapshot {
   version: 3
@@ -134,8 +135,46 @@ export function compareGitState(project: string, before: GitAuditSnapshot, after
   return findings
 }
 
-export function formatGitAudit(findings: readonly GitAuditFinding[]): string[] {
-  return findings.map(finding => `vajra: GIT ${finding.kind === 'security-failure' ? 'SECURITY FAILURE' : 'AUDIT FINDING'}: ${finding.path}\n  ${finding.detail}\n  Make safe: ${finding.remedy}\n`)
+// Everything a finding quotes carries this mark. Vajra's own lines (the headline and `Make safe:`) never do, so recorded file content cannot imitate the advice that follows it.
+const QUOTE = '  | '
+
+// Cut into pieces that fit the terminal, so the terminal itself never wraps recorded text back to the left edge, where it would look like a line of Vajra's own. Anything outside ASCII counts as two columns: overestimating only cuts early.
+function quotedLines(text: string, width: number | null): string[] {
+  if (width === null) return [`${QUOTE}${text}`.trimEnd()]
+  const room = Math.max(2, width - QUOTE.length)
+  const lines: string[] = []
+  let piece = ''
+  let used = 0
+  for (const ch of text) {
+    const cells = (ch.codePointAt(0) as number) < 128 ? 1 : 2
+    if (used + cells > room) {
+      lines.push(`${QUOTE}${piece}`)
+      piece = ''
+      used = 0
+    }
+    piece += ch
+    used += cells
+  }
+  lines.push(`${QUOTE}${piece}`.trimEnd())
+  return lines
+}
+
+// One finding as physical lines, each ending in `\n`, so the printer's per-line escaping keeps the line breaks Vajra itself put there instead of collapsing the whole report into one line of `\x0a` markers. The path and the remedy are made terminal-safe; every line of the detail is made safe and quoted. The first detail line (what changed, in most findings) wraps between words; file lines keep their spacing.
+export function formatGitAudit(findings: readonly GitAuditFinding[], width: number | null = null): string[] {
+  const lines: string[] = []
+  for (const finding of findings) {
+    lines.push(`vajra: GIT ${finding.kind === 'security-failure' ? 'SECURITY FAILURE' : 'AUDIT FINDING'}: ${displaySafe(finding.path)}\n`)
+    const detail = finding.detail.split(/\r\n|\r|\n/)
+    while (detail.length > 0 && detail.at(-1) === '') detail.pop()
+    detail.forEach((raw, index) => {
+      const safeLines = index === 0 && width !== null
+        ? wrapText(displayContentLine(raw), '', '', width - QUOTE.length)
+        : [displayContentLine(raw).trimEnd()]
+      for (const safe of safeLines) for (const line of quotedLines(safe, width)) lines.push(`${line}\n`)
+    })
+    for (const line of labelledLines('  Make safe:', finding.remedy, width)) lines.push(`${line}\n`)
+  }
+  return lines
 }
 
 export function writeGitAuditSnapshot(path: string, snapshot: GitAuditSnapshot): void {

@@ -57,7 +57,7 @@ function fixture(t) {
     return dir
   }
   async function startUi(args = [], envExtra = {}) {
-    const child = track(spawn(process.execPath, [cli, 'ui', ...args], { cwd: project, env: { ...env, ...envExtra }, stdio: ['ignore', 'pipe', 'pipe'] }))
+    const child = track(spawn(process.execPath, [cli, 'ui', '--foreground', ...args], { cwd: project, env: { ...env, ...envExtra }, stdio: ['ignore', 'pipe', 'pipe'] }))
     const exited = new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal })))
     let text = ''
     const found = new Promise((resolve, reject) => {
@@ -327,92 +327,42 @@ test('GET /api/viewers over the command line: same auth, page loads do not count
   assert.ok(end !== null, 'ui did not exit on SIGTERM')
 })
 
-test('GET /api/sessions/:id/panel offers a verified control page and refuses the rest without leaking its token', async t => {
+test('GET /api/sessions/:id/panel is gone: no per-session page address exists to offer or leak', async t => {
   const fx = fixture(t)
-  const panel = createServer((req, res) => { res.writeHead(200, { 'Content-Type': 'text/plain' }); res.end('panel ok') })
-  await listenOn(panel, 0)
-  t.after(() => closeServer(panel))
-  const panelPort = panel.address().port
-  const panelToken = 'panel-token-0123456789abcdef'
-
-  const second = await fx.startUi(['--new'])
-  const third = await fx.startUi(['--new'])
-  const sleeper = fx.track(spawn('sleep', ['30'], { env: fx.env, stdio: 'ignore' }))
-  const gone = await fx.gonePid()
   const ui = await fx.startUi()
-
+  const panelToken = 'panel-token-0123456789abcdef'
+  // A stale panel record from before the control page was removed must be ignored entirely:
+  // its token is never offered, because there is no per-session page any more.
   const controlDir = join(fx.state, 'vajra', 'control')
-  const writePanelRecord = (pid, port, token) => {
-    mkdirSync(controlDir, { recursive: true })
-    writeFileSync(join(controlDir, `${pid}.panel.json`), JSON.stringify({
-      version: 1, pid, port, token, procStartTime: procStartTime(pid),
-    }), { mode: 0o600 })
-  }
-  writePanelRecord(second.child.pid, panelPort, panelToken)
-
-  fx.record('20260101-000100-a001', { pid: second.child.pid, procStartTime: procStartTime(second.child.pid) })
-  fx.record('20260101-000101-a002', { pid: third.child.pid, procStartTime: procStartTime(third.child.pid) })
-  fx.record('20260101-000102-a003', { pid: second.child.pid, procStartTime: procStartTime(second.child.pid), headless: true })
-  fx.record('20260101-000103-a004', { pid: second.child.pid, procStartTime: procStartTime(second.child.pid), endedAt: Date.now() - 1000 })
-  fx.record('20260101-000104-a005', { pid: gone, procStartTime: '1' })
-  fx.record('20260101-000105-a006', { pid: sleeper.pid, procStartTime: procStartTime(sleeper.pid) })
+  mkdirSync(controlDir, { recursive: true })
+  writeFileSync(join(controlDir, `${ui.child.pid}.panel.json`), JSON.stringify({
+    version: 1, pid: ui.child.pid, port: 43111, token: panelToken, procStartTime: procStartTime(ui.child.pid),
+  }), { mode: 0o600 })
+  fx.record('20260101-000100-a001', { pid: ui.child.pid, procStartTime: procStartTime(ui.child.pid) })
 
   const panelPath = id => `/api/sessions/${id}/panel`
-
   const unauthenticated = await ui.call(panelPath('20260101-000100-a001'), { token: null })
   assert.equal(unauthenticated.status, 401)
-  assert.ok(!(await unauthenticated.text()).includes(panelToken), 'the panel token reached a refused answer')
+  assert.ok(!(await unauthenticated.text()).includes(panelToken), 'a refused answer leaked the old panel token')
   assert.equal((await ui.call(panelPath('20260101-000100-a001'), { token: 'wrong' })).status, 401)
   const auth = { Authorization: `Bearer ${ui.token}` }
   assert.equal(await ui.raw(panelPath('20260101-000100-a001'), { ...auth, Host: 'evil.example' }), 403)
   assert.equal(await ui.raw(panelPath('20260101-000100-a001'), { ...auth, Host: `127.0.0.1:${ui.port}`, Origin: 'http://evil.example' }), 403)
-  assert.equal((await ui.call(panelPath('no-such-session'))).status, 404)
-  assert.equal((await ui.call(panelPath('20260101-000100-a001'), { method: 'POST', body: {} })).status, 404)
-
-  const good = await ui.call(panelPath('20260101-000100-a001'))
-  assert.equal(good.status, 200)
-  const goodBody = await good.json()
-  assert.deepEqual(goodBody, { available: true, url: `http://127.0.0.1:${panelPort}/#token=${panelToken}` })
-  assert.ok(!ui.text.includes(panelToken), 'the panel token reached the dashboard output')
-
-  // Spawned rather than spawnSync so this process stays free to answer as the fake panel while status verifies it.
-  const statusRun = await new Promise((resolve, reject) => {
-    const child = fx.track(spawn(process.execPath, [cli, 'status', '--json'], { cwd: fx.project, env: fx.env, stdio: ['ignore', 'pipe', 'pipe'] }))
-    let stdout = ''
-    let stderr = ''
-    child.stdout.on('data', chunk => { stdout += chunk })
-    child.stderr.on('data', chunk => { stderr += chunk })
-    child.once('error', reject)
-    child.once('exit', code => resolve({ code, stdout, stderr }))
-  })
-  assert.equal(statusRun.code, 0, statusRun.stderr)
-  const views = JSON.parse(statusRun.stdout).sessions
-  assert.equal(views.find(view => view.id === '20260101-000100-a001')?.controlPage, goodBody.url, 'vajra status no longer shows the shared verified panel address')
-  assert.equal(views.find(view => view.id === '20260101-000102-a003')?.controlPage, null)
-
-  const unavailable = async (id, pattern) => {
+  for (const id of ['20260101-000100-a001', 'no-such-session']) {
     const res = await ui.call(panelPath(id))
-    assert.equal(res.status, 200, id)
-    const body = await res.json()
-    assert.equal(body.available, false, id)
-    assert.match(body.reason, pattern, id)
-    assert.ok(body.reason.endsWith('.'), `${id}: reason is not a plain sentence: ${body.reason}`)
-    assert.ok(!JSON.stringify(body).includes(panelToken), `${id}: panel token leaked`)
+    assert.equal(res.status, 404, `${id}: the panel route still answers`)
+    assert.ok(!(await res.text()).includes(panelToken), `${id}: the old panel token leaked`)
   }
-  await unavailable('20260101-000101-a002', /no control page record/)
-  await unavailable('20260101-000102-a003', /headless/)
-  await unavailable('20260101-000103-a004', /already ended/)
-  await unavailable('20260101-000104-a005', /stale|already gone/)
-  await unavailable('20260101-000105-a006', /not a vajra process/)
+  assert.equal((await ui.call(panelPath('20260101-000100-a001'), { method: 'POST', body: {} })).status, 404)
+  assert.ok(!ui.text.includes(panelToken), 'the old panel token reached the dashboard output')
 
-  const deadPortServer = createServer()
-  await listenOn(deadPortServer, 0)
-  const deadPort = deadPortServer.address().port
-  await closeServer(deadPortServer)
-  writePanelRecord(third.child.pid, deadPort, 'dead-panel-token-0123456789')
-  await unavailable('20260101-000101-a002', /could not be verified as answering/)
+  const listed = spawnSync(process.execPath, [cli, 'status', '--json'], { cwd: fx.project, env: fx.env, encoding: 'utf-8', timeout: 30_000 })
+  assert.equal(listed.status, 0, listed.stderr)
+  const view = JSON.parse(listed.stdout).sessions.find(session => session.id === '20260101-000100-a001')
+  assert.ok(view, 'status did not list the recorded session')
+  assert.equal('controlPage' in view, false, 'status still carries a control-page address')
+  assert.ok(!listed.stdout.includes(panelToken), 'status leaked the old panel token')
 
-  assert.ok(!ui.text.includes(panelToken), 'the panel token reached the dashboard output')
   ui.child.kill('SIGTERM')
   const end = await Promise.race([ui.exited, delay(10_000).then(() => null)])
   assert.ok(end !== null, 'ui did not exit on SIGTERM')
@@ -456,6 +406,125 @@ test('--idle-exit stays up while a viewer polls and exits once polling stops', a
   const end = await Promise.race([ui.exited, delay(15_000).then(() => null)])
   assert.ok(end !== null && end.code === 0, 'the dashboard did not idle-exit after polling stopped')
   assert.ok(await waitFor(() => !existsSync(fx.uiFile)), 'ui.json was left behind by the idle exit')
+})
+
+test('POST /api/sessions/:id/remove removes an ended and a stale record with their companion files, and leaves the rest alone', async t => {
+  const fx = fixture(t)
+  const endedDir = fx.record('20260101-000200-b001', { endedAt: Date.now() - 2000, exitCode: 3 })
+  writeFileSync(join(endedDir, 'baseline.json'), '{"companion":true}\n')
+  const gone = await fx.gonePid()
+  const staleDir = fx.record('20260101-000201-b002', { pid: gone, procStartTime: '1' })
+  writeFileSync(join(staleDir, 'baseline.json'), '{"companion":true}\n')
+  const keepDir = fx.record('20260101-000202-b003', { endedAt: Date.now() - 1000, exitCode: 0 })
+  const ui = await fx.startUi()
+
+  const ended = await ui.call('/api/sessions/20260101-000200-b001/remove', { method: 'POST', body: {} })
+  assert.equal(ended.status, 200)
+  assert.deepEqual(await ended.json(), { ok: true, message: 'Removed session 20260101-000200-b001.' })
+  assert.ok(!existsSync(endedDir), 'the ended record directory, companion files included, is gone')
+
+  const stale = await ui.call('/api/sessions/20260101-000201-b002/remove', { method: 'POST', body: {} })
+  assert.equal(stale.status, 200)
+  assert.ok(!existsSync(staleDir), 'the stale record directory, companion files included, is gone')
+
+  assert.ok(existsSync(join(keepDir, 'meta.json')), 'a neighbouring record was left alone')
+  assert.equal((await ui.call('/api/sessions/20260101-000202-b003/remove', { method: 'POST', body: {} })).status, 200)
+  assert.ok(!existsSync(keepDir))
+
+  ui.child.kill('SIGTERM')
+  const end = await Promise.race([ui.exited, delay(10_000).then(() => null)])
+  assert.ok(end !== null, 'ui did not exit on SIGTERM')
+})
+
+test('POST /api/sessions/:id/remove refuses a running session, bad and traversal ids, wrong token/Host/Origin, and an unknown id', async t => {
+  const fx = fixture(t)
+  const sleeper = fx.track(spawn('sleep', ['30'], { env: fx.env, stdio: 'ignore' }))
+  const runningDir = fx.record('20260101-000210-b010', { pid: sleeper.pid, procStartTime: procStartTime(sleeper.pid) })
+  const endedDir = fx.record('20260101-000211-b011', { endedAt: Date.now() - 1000, exitCode: 0 })
+  const ui = await fx.startUi()
+  const auth = { Authorization: `Bearer ${ui.token}` }
+
+  // A running session is refused on the server's check, whatever a page might claim.
+  const running = await ui.call('/api/sessions/20260101-000210-b010/remove', { method: 'POST', body: {} })
+  assert.equal(running.status, 409)
+  assert.match((await running.json()).error, /still running/)
+  assert.ok(existsSync(join(runningDir, 'meta.json')), 'the running record was kept')
+
+  // GET does not remove anything.
+  assert.equal((await ui.call('/api/sessions/20260101-000211-b011/remove')).status, 404)
+  assert.ok(existsSync(join(endedDir, 'meta.json')))
+
+  // Bad and traversal ids are refused before any path is built from them.
+  for (const bad of ['not-an-id', '20260101-000211', '../etc', '../../ui.json', '20260101-000211-b011/extra', '20260101_000211-b011', '20260101-000211-B011']) {
+    const res = await ui.call(`/api/sessions/${encodeURIComponent(bad)}/remove`, { method: 'POST', body: {} })
+    assert.equal(res.status, 400, bad)
+    await res.text()
+  }
+  assert.ok(existsSync(join(endedDir, 'meta.json')), 'a bad id removed nothing')
+
+  // An unknown but well-formed id is 404.
+  const unknown = await ui.call('/api/sessions/20260101-000299-b099/remove', { method: 'POST', body: {} })
+  assert.equal(unknown.status, 404)
+  assert.match((await unknown.json()).error, /no session matches/)
+
+  // The token, Host and Origin checks are the same as every other state-changing route.
+  assert.equal((await ui.call('/api/sessions/20260101-000211-b011/remove', { method: 'POST', body: {}, token: null })).status, 401)
+  assert.equal((await ui.call('/api/sessions/20260101-000211-b011/remove', { method: 'POST', body: {}, token: 'wrong' })).status, 401)
+  assert.equal(await ui.raw('/api/sessions/20260101-000211-b011/remove', { ...auth, Host: 'evil.example' }, 'POST'), 403)
+  assert.equal(await ui.raw('/api/sessions/20260101-000211-b011/remove', { ...auth, Host: `127.0.0.1:${ui.port}`, Origin: 'http://evil.example' }, 'POST'), 403)
+  assert.ok(existsSync(join(endedDir, 'meta.json')), 'a refused request removed nothing')
+
+  // The same call with the right token, Host and Origin still works afterwards.
+  assert.equal((await ui.call('/api/sessions/20260101-000211-b011/remove', { method: 'POST', body: {} })).status, 200)
+  assert.ok(!existsSync(endedDir))
+
+  ui.child.kill('SIGTERM')
+  const end = await Promise.race([ui.exited, delay(10_000).then(() => null)])
+  assert.ok(end !== null, 'ui did not exit on SIGTERM')
+})
+
+test('GET /api/sessions carries each recorded command redacted and bounded, and null for a plain shell', async t => {
+  const fx = fixture(t)
+  // The agent record is what a headless `vajra run -- claude` leaves: an agent name and its command, headless or not.
+  fx.record('20260101-000300-c001', {
+    pid: await fx.gonePid(), endedAt: Date.now() - 1000, agent: 'claude', headless: true,
+    command: ['claude', '--token=supersecretvalue', 'x'.repeat(2000)],
+  })
+  fx.record('20260101-000301-c002', {
+    pid: await fx.gonePid(), endedAt: Date.now() - 2000, agent: null,
+    command: ['curl', 'https://example.com', '--api-key', 'supersecretvalue', 42, null],
+  })
+  fx.record('20260101-000302-c003', {
+    pid: await fx.gonePid(), endedAt: Date.now() - 3000, agent: null, command: null,
+  })
+  const ui = await fx.startUi()
+
+  const res = await ui.call('/api/sessions')
+  assert.equal(res.status, 200)
+  const text = await res.text()
+  assert.ok(!text.includes('supersecretvalue'), 'no recorded secret reached the list answer')
+  const { sessions } = JSON.parse(text)
+  const byId = Object.fromEntries(sessions.map(session => [session.id, session]))
+
+  const agent = byId['20260101-000300-c001']
+  assert.equal(agent.agent, 'claude')
+  assert.equal(agent.headless, true)
+  assert.equal(agent.command[0], 'claude')
+  assert.equal(agent.command[1], '--token=<redacted>')
+  assert.ok(agent.command[2].length <= 1024, 'a long command word is bounded in the list answer')
+
+  const command = byId['20260101-000301-c002']
+  assert.equal(command.agent, null)
+  assert.deepEqual(command.command, ['curl', 'https://example.com', '--api-key', '<redacted>'], 'the command is redacted as the detail view redacts it, and non-string words are dropped')
+
+  assert.equal(byId['20260101-000302-c003'].command, null, 'a plain shell ran no command')
+
+  const detail = await (await ui.call('/api/sessions/20260101-000301-c002')).json()
+  assert.deepEqual(detail.session.command, command.command, 'the detail view shows the same command the list carried')
+
+  ui.child.kill('SIGTERM')
+  const end = await Promise.race([ui.exited, delay(10_000).then(() => null)])
+  assert.ok(end !== null, 'ui did not exit on SIGTERM')
 })
 
 test('--idle-exit is hidden, needs a positive whole number, and does not combine with --stop', async t => {

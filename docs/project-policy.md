@@ -131,7 +131,7 @@ exactly what is enforced.
 
 - An empty restricted list is allowed: no hosts at all.
 - Tools that ignore the proxy variables get no network.
-- **While running**, adding a host on the control page or dashboard works at
+- **While running**, adding a host in the dashboard works at
   once. Removing one, or switching mode, waits for a restart.
 
 ## The `env` key
@@ -284,10 +284,10 @@ Cargo's output folder needs both rights:
 
 ## Reading the rights
 
-- The status line lists writable paths, create folders and hidden paths.
-  `--verbose` prints them as separate lines.
+- The status lines list writable paths, create folders and hidden paths, one
+  labelled line each. `--verbose` prints them as separate `vajra:` lines.
 - `vajra why <path>` explains one path.
-- The [control page](control-page.md) shows every file and folder, where each
+- The [dashboard](dashboard.md) shows every file and folder, where each
   right comes from, and lets you change them.
 
 ## A policy file the command wrote
@@ -303,7 +303,7 @@ Trust is separate:
 - Consent is stored in Vajra's state folder, which the shell cannot see.
 - It covers the exact bytes of the file (SHA-256). Any change asks again.
 - A file the agent wrote is never trusted.
-- Saving from the control page or `vajra undo` trusts the new text only if the
+- Saving from the dashboard or `vajra undo` trusts the new text only if the
   old text was trusted, asked for nothing looser than the defaults, or did not
   exist.
 
@@ -320,7 +320,7 @@ is written unless you agree or pass `--learn-write`. See [learn.md](learn.md).
 
 ## Undoing a change
 
-Each save from the control page (and `vajra init --force`) keeps the previous
+Each save from the dashboard (and `vajra init --force`) keeps the previous
 text, up to 20 copies, where the shell cannot see them. A hand edit keeps no
 copy.
 

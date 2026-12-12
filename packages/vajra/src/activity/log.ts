@@ -338,6 +338,45 @@ export function pruneActivity(root = activityRoot(), policy: RetentionPolicy = {
   }
 }
 
+export type RemoveSessionResult =
+  | { ok: true; message: string }
+  | { ok: false; reason: 'bad-id' | 'not-found' | 'running' | 'not-removable'; message: string }
+
+// Remove one named session's whole record directory, companion files included, through the same checked
+// removal pruning uses. The id must be exactly the shape newSessionId makes, so a traversal or prefix
+// spelling can never name a directory outside this session's own record.
+export function removeSessionRecord(id: string, root = activityRoot()): RemoveSessionResult {
+  if (!/^\d{8}-\d{6}-[0-9a-f]{4}$/.test(id)) {
+    return { ok: false, reason: 'bad-id', message: 'bad session id' }
+  }
+  const dir = join(root, id)
+  let meta: SessionMeta
+  try {
+    const dirInfo = lstatSync(dir)
+    if (dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) {
+      return { ok: false, reason: 'not-found', message: `no session matches "${id}"` }
+    }
+    const metaInfo = lstatSync(join(dir, 'meta.json'))
+    if (metaInfo.isSymbolicLink() || !metaInfo.isFile()) {
+      return { ok: false, reason: 'not-found', message: `no session matches "${id}"` }
+    }
+    meta = JSON.parse(readFileSync(join(dir, 'meta.json'), 'utf-8')) as SessionMeta
+  } catch {
+    return { ok: false, reason: 'not-found', message: `no session matches "${id}"` }
+  }
+  if (meta.version !== 1 || meta.id !== id) {
+    return { ok: false, reason: 'not-removable', message: `session ${id} is not a recognisable session record; left alone` }
+  }
+  // Re-check liveness at removal time, as pruning does: what a caller saw earlier may be stale by now.
+  if (meta.endedAt === undefined && Number.isInteger(meta.pid) && isRunning(meta)) {
+    return { ok: false, reason: 'running', message: `session ${id} is still running; its record cannot be removed` }
+  }
+  if (!removeSessionDir(dir)) {
+    return { ok: false, reason: 'not-removable', message: `session ${id} could not be removed; left alone` }
+  }
+  return { ok: true, message: `Removed session ${id}.` }
+}
+
 const MAX_EVENT_BYTES = 64 * 1024 * 1024
 const MAX_EVENT_LINE = 4 * 1024 * 1024
 

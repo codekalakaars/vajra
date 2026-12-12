@@ -9,6 +9,7 @@ import { plantedPolicyAwaitsCheck } from '../guard/policy-trust.js'
 import { NETWORK_PRESETS, networkAllowHint } from '../guard/network-policy.js'
 import { safe } from '../activity/sanitize.js'
 import { briefSafe } from './display.js'
+import { printWrapped } from './format.js'
 import { ScrubbedConfigStore } from '../view/scrubbed-git-config.js'
 import { planView, type ViewPlan } from '../view/plan.js'
 import { projectCacheDir } from '../session/caches.js'
@@ -65,7 +66,8 @@ interface HostAnswer {
 }
 
 function usageError(message: string): number {
-  process.stderr.write(`vajra: ${briefSafe(message)}\n${USAGE}\n`)
+  printWrapped(`vajra: ${briefSafe(message)}`, process.stderr, { indent: ' '.repeat(7) })
+  printWrapped(USAGE, process.stderr, { indent: '' })
   return WHY_EXIT_USAGE
 }
 
@@ -594,16 +596,16 @@ function printPath(answer: PathAnswer, agents: string): void {
     : answer.hidden ? 'not granted (deny by default)'
       : answer.allowed ? [answer.visible ? 'visible' : null, answer.readable ? 'readable' : null, answer.writable ? 'writable' : null].filter(Boolean).join(', ')
         : 'visible'
-  console.log(`${safe(answer.target)}: ${verdict}`)
-  console.log(`  rule: ${safe(answer.rule)}`)
-  console.log(`  ${safe(agents)}`)
+  printWrapped(`${safe(answer.target)}: ${verdict}`, process.stdout)
+  printWrapped(`  rule: ${safe(answer.rule)}`, process.stdout)
+  printWrapped(`  ${safe(agents)}`, process.stdout)
 }
 
 function printHost(answer: HostAnswer, agents: string): void {
-  console.log(`${safe(answer.target)}: ${answer.allowed ? 'allowed' : 'refused'}`)
-  console.log(`  rule: ${safe(answer.rule)}`)
-  console.log(`  ${safe(agents)}`)
-  if (answer.hint !== null) console.log(`  hint: ${safe(answer.hint)}`)
+  printWrapped(`${safe(answer.target)}: ${answer.allowed ? 'allowed' : 'refused'}`, process.stdout)
+  printWrapped(`  rule: ${safe(answer.rule)}`, process.stdout)
+  printWrapped(`  ${safe(agents)}`, process.stdout)
+  if (answer.hint !== null) printWrapped(`  hint: ${safe(answer.hint)}`, process.stdout)
 }
 
 function parseHostTarget(target: string): { host: string; port: number } | 'invalid' | null {
@@ -657,7 +659,7 @@ function runWhy(target: string, options: WhyOptions): number {
   }
 
   if (plantedPolicyAwaitsCheck(projectRoot)) {
-    process.stderr.write(`vajra: warning: ${POLICY_FILE} appeared while a session ran here without one, so the confined command may have written it. The next vajra here will move it aside and not use it, and this answer is from it\n`)
+    printWrapped(`vajra: warning: ${POLICY_FILE} appeared while a session ran here without one, so the confined command may have written it. The next vajra here will move it aside and not use it, and this answer is from it`, process.stderr, { indent: ' '.repeat(16) })
   }
 
   let resolution: LaunchPolicyResolution
@@ -669,7 +671,7 @@ function runWhy(target: string, options: WhyOptions): number {
   } catch (error) {
     return usageError(error instanceof Error ? error.message : String(error))
   }
-  if (resolution.consent.line !== null) process.stderr.write(resolution.consent.line)
+  if (resolution.consent.line !== null) printWrapped(resolution.consent.line, process.stderr, { indent: ' '.repeat(7) })
   const profiles: readonly AgentProfile[] = resolution.chosen
   if (agentName === null && resolution.chosen.length === 1) {
     agentName = resolution.chosen[0]!.name

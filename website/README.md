@@ -67,7 +67,7 @@ docs/network.html           Network policy and ecosystem presets
 docs/limits.html            Resource limits and overload protection
 docs/activity.html          Activity and tracing
 docs/learn.html             Learn mode
-docs/dashboard.html         Dashboard and control page
+docs/dashboard.html         Dashboard
 docs/threat-model.html      Threat model and limits
 docs/troubleshooting.html   Troubleshooting and FAQ
 docs/reference.html         Reference tables (exit codes, env vars, files, flags)
@@ -80,7 +80,7 @@ docs/network.md             Network policy and ecosystem presets (Markdown, gene
 docs/limits.md              Resource limits and overload protection (Markdown, generated — do not edit by hand)
 docs/activity.md            Activity and tracing (Markdown, generated — do not edit by hand)
 docs/learn.md               Learn mode (Markdown, generated — do not edit by hand)
-docs/dashboard.md           Dashboard and control page (Markdown, generated — do not edit by hand)
+docs/dashboard.md           Dashboard (Markdown, generated — do not edit by hand)
 docs/threat-model.md        Threat model and limits (Markdown, generated — do not edit by hand)
 docs/troubleshooting.md     Troubleshooting and FAQ (Markdown, generated — do not edit by hand)
 docs/reference.md           Reference tables (exit codes, env vars, files, flags) (Markdown, generated — do not edit by hand)

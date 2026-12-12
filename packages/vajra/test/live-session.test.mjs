@@ -1,15 +1,17 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { trustPolicyFile } from './support/trust.mjs'
+import { controlCall } from './support/control-socket.mjs'
 
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
+const { controlSocketPath } = await import(pathToFileURL(join(dist, 'session', 'control.js')).href)
 const { probeBubblewrap, probeNetworkNamespace } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
 const view = probeBubblewrap()
 const netns = view.path === null ? { works: false, detail: 'no bubblewrap' } : probeNetworkNamespace(view.path)
@@ -34,23 +36,33 @@ async function session(t, script = 'touch src/ready; sleep 60 & sleep 61 & wait'
     await delay(200)
     rmSync(root, { recursive: true, force: true })
   })
-  let address = null
+  const socket = controlSocketPath(child.pid, env)
+  assert.ok(socket !== null, `no control socket path for the session:\n${stderr}`)
   const deadline = Date.now() + 30_000
-  while (address === null && Date.now() < deadline) {
+  while (!existsSync(socket) && Date.now() < deadline) {
     assert.doesNotMatch(stderr, /#token=/, 'no token URL was printed at startup')
-    const listed = spawnSync(process.execPath, [cli, 'status', '--json'], { cwd: project, env, encoding: 'utf-8', timeout: 15_000 })
-    try {
-      const views = JSON.parse(listed.stdout).sessions ?? []
-      const page = views.find(view => typeof view.controlPage === 'string')?.controlPage
-      const match = page === undefined ? null : /127\.0\.0\.1:(\d+)\/#token=([A-Za-z0-9_-]+)/.exec(page)
-      if (match !== null) address = match
-    } catch {}
-    if (address === null) await delay(200)
+    await delay(200)
   }
-  assert.ok(address, `no control page address from vajra status:\n${stderr}`)
-  const base = `http://127.0.0.1:${address[1]}`
+  assert.ok(existsSync(socket), `no control socket for the session:\n${stderr}`)
+  // No session opens a TCP listener for control any more: the session process owns no listening
+  // TCP socket at all (its proxy and control both speak over Unix sockets).
+  {
+    const inodes = new Set()
+    for (const fd of readdirSync(`/proc/${child.pid}/fd`)) {
+      try {
+        const match = /^socket:\[(\d+)\]$/.exec(readlinkSync(`/proc/${child.pid}/fd/${fd}`).trim())
+        if (match) inodes.add(match[1])
+      } catch {}
+    }
+    const listening = new Set()
+    for (const line of readFileSync('/proc/net/tcp', 'utf-8').split('\n').slice(1)) {
+      const fields = line.trim().split(/\s+/)
+      if (fields[3] === '0A' && fields[9]) listening.add(fields[9])
+    }
+    assert.deepEqual([...inodes].filter(inode => listening.has(inode)), [], 'the running session owns a TCP listening socket')
+  }
   const call = async (path, body) => {
-    const res = await fetch(base + path, { method: body === undefined ? 'GET' : 'POST', headers: { Authorization: `Bearer ${address[2]}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
+    const res = await controlCall(socket, path, body === undefined ? {} : { method: 'POST', body })
     return { status: res.status, body: await res.json() }
   }
   const safeCall = async (path, body) => { try { return await call(path, body) } catch (error) { throw new Error(`${path} failed: ${error.cause?.code ?? error.message}\n--- session stderr ---\n${stderr}`) } }

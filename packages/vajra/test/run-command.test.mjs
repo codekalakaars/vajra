@@ -6,10 +6,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
+import { controlCall } from './support/control-socket.mjs'
 
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
+const { controlSocketPath } = await import(pathToFileURL(join(dist, 'session', 'control.js')).href)
 const view = probeBubblewrap()
 const skip = view.works ? false : `bubblewrap cannot build the view here: ${view.detail}`
 
@@ -461,20 +463,13 @@ while :; do sleep 1; done
     assert.fail(`never saw ${pattern} in:\n${output}`)
   }
 
-  let port = null
-  let token = null
-  for (let waited = 0; waited < 25_000 && token === null; waited += 200) {
-    const listed = spawnSync(process.execPath, [cli, 'status'], { cwd: project, env, encoding: 'utf-8', timeout: 15_000 })
-    const match = /127\.0\.0\.1:(\d+)\/#token=([\w-]+)/.exec(listed.stdout ?? '')
-    if (match !== null) { [, port, token] = match }
-    if (token === null) await delay(200)
-  }
-  assert.ok(token !== null, `vajra status never showed a control page:\n${output}`)
-  const api = (path, body) => fetch(`http://127.0.0.1:${port}${path}`, {
-    method: body ? 'POST' : 'GET',
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: body ? JSON.stringify(body) : undefined,
-  })
+  const socket = controlSocketPath(child.pid, env)
+  assert.ok(socket !== null, `no control socket path for the session:
+${output}`)
+  for (let waited = 0; waited < 25_000 && !existsSync(socket); waited += 200) await delay(200)
+  assert.ok(existsSync(socket), `no control socket for the session:
+${output}`)
+  const api = (path, body) => controlCall(socket, path, body ? { method: 'POST', body } : {})
   assert.ok(await waitFor(() => existsSync(join(project, 'out', 'first-started'))), output)
 
   assert.equal((await api('/api/rights', { path: 'a.txt', isDir: false, read: true, write: true, delete: false })).status, 200)
@@ -525,20 +520,13 @@ while :; do sleep 1; done
     }
     assert.fail(`never saw ${pattern} in:\n${output}`)
   }
-  let port = null
-  let token = null
-  for (let waited = 0; waited < 25_000 && token === null; waited += 200) {
-    const listed = spawnSync(process.execPath, [cli, 'status'], { cwd: project, env, encoding: 'utf-8', timeout: 15_000 })
-    const match = /127\.0\.0\.1:(\d+)\/#token=([\w-]+)/.exec(listed.stdout ?? '')
-    if (match !== null) { [, port, token] = match }
-    if (token === null) await delay(200)
-  }
-  assert.ok(token !== null, `vajra status never showed a control page:\n${output}`)
-  const api = (path, body) => fetch(`http://127.0.0.1:${port}${path}`, {
-    method: body ? 'POST' : 'GET',
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: body ? JSON.stringify(body) : undefined,
-  })
+  const socket = controlSocketPath(child.pid, env)
+  assert.ok(socket !== null, `no control socket path for the session:
+${output}`)
+  for (let waited = 0; waited < 25_000 && !existsSync(socket); waited += 200) await delay(200)
+  assert.ok(existsSync(socket), `no control socket for the session:
+${output}`)
+  const api = (path, body) => controlCall(socket, path, body ? { method: 'POST', body } : {})
   assert.ok(await waitFor(() => existsSync(join(project, 'out', 'first-started'))), output)
 
   assert.equal((await api('/api/rights', { path: 'a.txt', isDir: false, read: true, write: true, delete: false })).status, 200)
@@ -592,20 +580,13 @@ while :; do sleep 1; done
     }
     assert.fail(`never saw ${pattern} in:\n${output}`)
   }
-  let port = null
-  let token = null
-  for (let waited = 0; waited < 25_000 && token === null; waited += 200) {
-    const listed = spawnSync(process.execPath, [cli, 'status'], { cwd: project, env, encoding: 'utf-8', timeout: 15_000 })
-    const match = /127\.0\.0\.1:(\d+)\/#token=([\w-]+)/.exec(listed.stdout ?? '')
-    if (match !== null) { [, port, token] = match }
-    if (token === null) await delay(200)
-  }
-  assert.ok(token !== null, `vajra status never showed a control page:\n${output}`)
-  const api = (path, body) => fetch(`http://127.0.0.1:${port}${path}`, {
-    method: body ? 'POST' : 'GET',
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: body ? JSON.stringify(body) : undefined,
-  })
+  const socket = controlSocketPath(child.pid, env)
+  assert.ok(socket !== null, `no control socket path for the session:
+${output}`)
+  for (let waited = 0; waited < 25_000 && !existsSync(socket); waited += 200) await delay(200)
+  assert.ok(existsSync(socket), `no control socket for the session:
+${output}`)
+  const api = (path, body) => controlCall(socket, path, body ? { method: 'POST', body } : {})
   assert.ok(await waitFor(() => existsSync(join(project, 'out', 'first-started'))), output)
   assert.equal((await api('/api/rights', { path: 'a.txt', isDir: false, read: true, write: true, delete: false })).status, 200)
   assert.equal((await api('/api/apply', {})).status, 202)

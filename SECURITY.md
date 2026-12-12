@@ -9,7 +9,7 @@ In scope, and welcome:
 - escaping the filesystem policy of `vajra` on Linux, including reaching a path that the policy, the view or the built-in rules should deny;
 - a `.vajra.json` that is accepted but not enforced as written;
 - an escape from restricted network mode, including reaching a host outside the allowlist, a private address through DNS, or the host's loopback or filesystem sockets;
-- a way for the confined shell to authenticate to the control page, change its rules through it, or obtain its token from inside the sandbox;
+- a way for the confined shell to reach a session's control socket, change its rules through it, or obtain the dashboard token from inside the sandbox;
 - a secret value surviving `redact` in the native API;
 - path traversal or command injection through `runShell` or another exposed library function.
 

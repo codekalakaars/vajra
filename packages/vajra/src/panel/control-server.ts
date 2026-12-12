@@ -1,25 +1,25 @@
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { chmodSync, lstatSync, unlinkSync } from 'node:fs'
-import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { PolicyFileError } from '../guard/project-policy.js'
 import type { NetworkPolicy } from '../guard/network-policy.js'
 import type { NetworkDenial } from '../network/session.js'
 import type { ChangeReport } from '../session/change.js'
 import type { RestartPreview } from '../session/preview.js'
-import { renderPage } from './page.js'
 import { boundPanelActivity, boundPanelOverload, loadRunningActivity, runningOverload, type PanelActivity, type PanelOverload } from './activity.js'
 import { modeConfirmation, offerableTargets, saveNetworkAllow, saveNetworkMode, summariseDenials } from './network.js'
 import { cleanRelative, listFolder, loadPanelPolicy, policyProblem, policyText, RightsError, saveGitMode, saveRights, type PanelPreset, type Rights } from './rights.js'
 
-// Loopback only, and every API call needs a random token only the person at the terminal is given.
-// The shell shares the machine's network, so it can reach this port; the token, the Host check and the Origin check are what stop it from changing its own rules.
+// A session's rule changes only through this private Unix socket, which the dashboard reaches after
+// verifying the session's process. The socket file's permissions (0600, in a 0700 state directory the
+// shell cannot see) are the authority, so there is no token and no TCP listener per session: a session
+// opens no port for control at all.
 
 export interface PanelNetwork {
   applied: NetworkPolicy | null
   denials: readonly NetworkDenial[]
 }
 
-export interface PanelOptions {
+export interface ControlServerOptions {
   projectRoot: string
   preset?: PanelPreset
   appliedPolicy: () => string
@@ -28,8 +28,8 @@ export interface PanelOptions {
   change?: () => ChangeReport
   applyLive?: () => boolean
   preview?: () => RestartPreview | null
-  // A Unix socket path for the same API with no token: the file's permissions are the authority. It lives in the 0700 state directory the shell cannot see.
-  controlSocket?: string
+  // The Unix socket the dashboard talks to. It lives in the 0700 state directory the shell cannot see.
+  controlSocket: string
   // False until the shell is up: a policy file rewritten while the view is still being laid down is not the file the view pinned, so the start refuses it. Edits wait.
   ready?: () => boolean
   network?: () => PanelNetwork | null
@@ -37,12 +37,7 @@ export interface PanelOptions {
   overload?: () => PanelOverload | null
 }
 
-export interface Panel {
-  port: number
-  token: string
-  /** Where to send the browser: the token is in the fragment, which the browser never sends over HTTP. */
-  browserUrl: string
-  listenControl: (socketPath: string) => Promise<void>
+export interface ControlServer {
   close: () => Promise<void>
 }
 
@@ -52,16 +47,14 @@ function fallbackChange(pending: boolean): ChangeReport {
   return pending ? { kind: 'restart', reasons: ['the rules changed'], added: [] } : { kind: 'none', reasons: [], added: [] }
 }
 
-function send(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
-  const text = typeof body === 'string' ? body : JSON.stringify(body)
+function send(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, {
-    'Content-Type': typeof body === 'string' ? 'text/html; charset=utf-8' : 'application/json',
+    'Content-Type': 'application/json',
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
     'X-Frame-Options': 'DENY',
-    ...headers,
   })
-  res.end(text)
+  res.end(typeof body === 'string' ? body : JSON.stringify(body))
 }
 
 function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
@@ -95,34 +88,10 @@ function flag(body: Record<string, unknown>, name: string): boolean {
   return body[name] as boolean
 }
 
-export async function startPanel(options: PanelOptions): Promise<Panel> {
-  const token = randomBytes(32).toString('base64url')
-  const expected = Buffer.from(`Bearer ${token}`)
-  let port = 0
-
-  const sameOrigin = (req: IncomingMessage): boolean => {
-    if (req.headers.host !== `127.0.0.1:${port}`) return false
-    const origin = req.headers.origin
-    return origin === undefined || origin === `http://127.0.0.1:${port}`
-  }
-  const hasToken = (req: IncomingMessage): boolean => {
-    const given = Buffer.from(req.headers.authorization ?? '')
-    return given.length === expected.length && timingSafeEqual(given, expected)
-  }
-
-  // `trusted` is a request that came in on the control socket: the socket's permissions already decided who may talk to it.
-  const handle = async (req: IncomingMessage, res: ServerResponse, trusted = false): Promise<void> => {
-    if (!trusted && !sameOrigin(req)) return send(res, 403, { error: 'wrong host or origin' })
-    const url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`)
-
-    if (req.method === 'GET' && url.pathname === '/') {
-      const nonce = randomBytes(16).toString('base64')
-      return send(res, 200, renderPage(nonce), {
-        'Content-Security-Policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
-      })
-    }
+export async function startControlServer(options: ControlServerOptions): Promise<ControlServer> {
+  const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1')
     if (!url.pathname.startsWith('/api/')) return send(res, 404, { error: 'not found' })
-    if (!trusted && !hasToken(req)) return send(res, 401, { error: 'missing or wrong token' })
 
     try {
       if (req.method === 'POST' && options.ready?.() === false) {
@@ -214,70 +183,30 @@ export async function startPanel(options: PanelOptions): Promise<Panel> {
     }
   }
 
-  const server: Server = createServer((req, res) => {
+  const path = options.controlSocket
+  try {
+    const existing = lstatSync(path)
+    if (!existing.isSocket()) throw new Error(`refusing to use ${path} as the control socket: it exists and is not a socket`)
+    unlinkSync(path)
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith('refusing')) throw error
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+  }
+  const server = createServer((req, res) => {
     void handle(req, res).catch(() => {
       if (!res.headersSent) send(res, 500, { error: 'internal error' })
     })
   })
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject)
-    server.listen(0, '127.0.0.1', resolve)
+    server.listen(path, resolve)
   })
-  port = (server.address() as { port: number }).port
-
-  let control: Server | null = null
-  let socketPath: string | undefined
-  const listenControl = async (path: string): Promise<void> => {
-    if (control !== null) return
-    try {
-      try {
-        const existing = lstatSync(path)
-        if (!existing.isSocket()) throw new Error(`refusing to use ${path} as the control socket: it exists and is not a socket`)
-        unlinkSync(path)
-      } catch (error) {
-        if (error instanceof Error && error.message.startsWith('refusing')) throw error
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-      }
-      const listener = createServer((req, res) => {
-        void handle(req, res, true).catch(() => {
-          if (!res.headersSent) send(res, 500, { error: 'internal error' })
-        })
-      })
-      await new Promise<void>((resolve, reject) => {
-        listener.once('error', reject)
-        listener.listen(path, resolve)
-      })
-      chmodSync(path, 0o600)
-      control = listener
-      socketPath = path
-    } catch (error) {
-      if (error instanceof Error && error.message.startsWith('refusing')) throw error
-      process.stderr.write(`vajra: warning: the dashboard cannot control this session (${error instanceof Error ? error.message : String(error)})\n`)
-    }
-  }
-  if (options.controlSocket !== undefined) {
-    try {
-      await listenControl(options.controlSocket)
-    } catch (error) {
-      await new Promise<void>(resolve => server.close(() => resolve()))
-      throw error
-    }
-  }
+  chmodSync(path, 0o600)
   return {
-    port,
-    token,
-    browserUrl: `http://127.0.0.1:${port}/#token=${token}`,
-    listenControl,
     close: async () => {
-      if (control !== null && socketPath !== undefined) {
-        control.closeAllConnections()
-        await new Promise<void>(resolve => control!.close(() => resolve()))
-        try { unlinkSync(socketPath) } catch {}
-      }
-      await new Promise<void>(resolve => {
-        server.closeAllConnections()
-        server.close(() => resolve())
-      })
+      server.closeAllConnections()
+      await new Promise<void>(resolve => server.close(() => resolve()))
+      try { unlinkSync(path) } catch {}
     },
   }
 }

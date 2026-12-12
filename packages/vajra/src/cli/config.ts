@@ -7,6 +7,7 @@ import { effectiveUserNetwork } from '../guard/default-network.js'
 import { detectEcosystemPresets } from './init-proposal.js'
 import { resolveProject } from './project-root.js'
 import { briefSafe, displaySafe } from './display.js'
+import { printWrapped } from './format.js'
 import { usageError } from './session-program.js'
 import { PolicyFileError } from '../guard/policy-error.js'
 import { defaultDiskCapAt, parseSize } from '../session/guardrails.js'
@@ -32,7 +33,7 @@ const UNSET_KEYS = [...SET_KEYS, 'git'] as const
 type SectionName = 'default' | 'claude' | 'opencode' | 'codex'
 
 function refuse(message: string): void {
-  process.stderr.write(`vajra: ${briefSafe(message)}\n`)
+  printWrapped(`vajra: ${briefSafe(message)}`, process.stderr, { indent: ' '.repeat(7) })
   process.exitCode = 125
 }
 
@@ -458,7 +459,7 @@ export function configCommand(): Command {
       }
       const loaded = loadOrRefuse()
       if (loaded === undefined) return
-      for (const line of showLines(loaded, process.env, agent)) process.stdout.write(`${line}\n`)
+      for (const line of showLines(loaded, process.env, agent)) printWrapped(line, process.stdout)
     })))
 
   config.addCommand(strictLeaf(new Command('validate')
@@ -467,7 +468,7 @@ export function configCommand(): Command {
       const path = userConfigPath(process.env)
       const loaded = loadOrRefuse()
       if (loaded === undefined) return
-      process.stdout.write(loaded === null ? `${path}: not present (built-in defaults apply)\n` : `${path}: valid\n`)
+      printWrapped(loaded === null ? `${path}: not present (built-in defaults apply)` : `${path}: valid`, process.stdout)
     })))
 
   config.addCommand(strictLeaf(new Command('set')
@@ -487,7 +488,7 @@ export function configCommand(): Command {
       }
       const path = userConfigPath(process.env)
       const done = mutate(path, top => applySet(top, section, key, value, path), true)
-      if (done) process.stdout.write(`vajra: set ${section} ${displaySafe(key)} ${displaySafe(value)} in ${path}\n`)
+      if (done) printWrapped(`vajra: set ${section} ${displaySafe(key)} ${displaySafe(value)} in ${path}`, process.stdout, { indent: ' '.repeat(7) })
     })))
 
   config.addCommand(strictLeaf(new Command('unset')
@@ -510,7 +511,7 @@ export function configCommand(): Command {
         ? value
         : (() => { try { return validateGrantPath(value, path, `"${key}"`, canonicalUserHome(process.env)) } catch { return value } })()
       const done = mutate(path, top => applyUnset(top, section, key, effectiveValue, path), false)
-      if (done) process.stdout.write(`vajra: unset ${section} ${displaySafe(key)}${value === undefined ? '' : ` ${displaySafe(value)}`} in ${path}\n`)
+      if (done) printWrapped(`vajra: unset ${section} ${displaySafe(key)}${value === undefined ? '' : ` ${displaySafe(value)}`} in ${path}`, process.stdout, { indent: ' '.repeat(7) })
     })))
 
   return config

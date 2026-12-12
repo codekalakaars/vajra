@@ -7,56 +7,9 @@ import { FakePageHarness, extractScript } from './support/fake-dom.mjs'
 // Pages run in node:vm over a fake DOM that throws on anything it does not provide, and async page failures are collected by the harness flush, so a typo'd field fails a test rather than silently showing nothing.
 
 const dist = join(import.meta.dirname, '..', 'dist')
-const { renderPage } = await import(pathToFileURL(join(dist, 'panel', 'page.js')).href)
 const { renderUiPage } = await import(pathToFileURL(join(dist, 'ui', 'page.js')).href)
 
 const HOSTILE = '<img src=x onerror=alert(1)>.example'
-
-function controlStatus(overrides = {}) {
-  return {
-    project: '/tmp/proj',
-    git: 'read-only',
-    pending: false,
-    change: { kind: 'none', reasons: [], added: [] },
-    preview: null,
-    agent: 'claude',
-    problem: null,
-    overload: null,
-    ...overrides,
-  }
-}
-
-function controlNetwork(overrides = {}) {
-  const policy = mode => ({ mode, presets: ['npm'], allow: ['allowed.example:443'], effective: ['allowed.example:443'] })
-  return {
-    applied: policy('restricted'),
-    pending: policy('restricted'),
-    problem: null,
-    denials: [],
-    confirm: { open: 'switching to open text', restricted: 'switching to restricted text' },
-    ...overrides,
-  }
-}
-
-function controlActivity(overrides = {}) {
-  return {
-    running: true,
-    sessionId: 'sess-1',
-    agent: 'claude',
-    network: 'restricted',
-    traced: true,
-    sources: { net: true, exec: true, files: true, changes: true },
-    hosts: [
-      { host: 'api.example', port: 443, target: 'api.example:443', allowed: 3, denied: 0, failed: 0, offerable: false },
-    ],
-    changes: { created: ['new.txt'], modified: ['a.txt'], deleted: [] },
-    commands: { total: 2, lines: ['make test', 'git status'], programs: [{ name: 'make', count: 1 }, { name: 'git', count: 1 }] },
-    notes: ['a helpful note'],
-    truncated: false,
-    omitted: { hosts: 0, created: 0, modified: 0, deleted: 0, commands: 0, notes: 0 },
-    ...overrides,
-  }
-}
 
 function listEntry(overrides = {}) {
   return {
@@ -72,329 +25,12 @@ function listEntry(overrides = {}) {
   }
 }
 
-function bootControl({ status, network, activity, list, confirm = () => true } = {}) {
-  const routes = {
-    '/api/status': status ?? controlStatus(),
-    '/api/network': network ?? controlNetwork(),
-    '/api/activity': activity ?? controlActivity(),
-    '/api/list': list ?? { entries: [listEntry(), listEntry({ name: 'src', path: 'src', isDir: true })], create: true, read: true },
-  }
-  const harness = new FakePageHarness(renderPage('nonce'), { routes, hash: '#token=sekret', confirm })
-  harness.run(renderPage('nonce'))
-  return { harness, routes }
-}
-
-test('control page: nothing pending renders status, network, activity and the file tree', async () => {
-  const { harness: h } = bootControl()
-  await h.flush()
-
-  assert.equal(h.byId('banner').hidden, true, 'banner stays hidden when nothing is pending')
-  assert.equal(h.byId('overload-banner').hidden, true)
-  assert.equal(h.textOf('project'), '/tmp/proj')
-  assert.equal(h.byId('git-mode').value, 'read-only')
-  assert.match(h.textOf('network-mode'), /^Applied: restricted$/)
-  assert.match(h.textOf('network-applied'), /Mode: restricted/)
-  assert.match(h.textOf('activity'), /Session sess-1/)
-  assert.match(h.textOf('activity'), /api\.example:443/)
-  assert.match(h.textOf('activity'), /\$ make test/)
-  assert.match(h.textOf('activity'), /Created: 1/)
-  assert.match(h.visibleText(), /a\.txt/)
-  assert.match(h.visibleText(), /\(project root\)/)
-  for (const call of h.fetchCalls) assert.equal(call.headers.Authorization, 'Bearer sekret')
-  assert.ok(h.fetchCalls.some(c => c.url === '/api/status'))
-  assert.ok(h.fetchCalls.some(c => c.url === '/api/network'))
-  assert.ok(h.fetchCalls.some(c => c.url === '/api/activity'))
-  assert.ok(h.fetchCalls.some(c => c.url.startsWith('/api/list')))
-})
-
-test('control page: a live network change offers Apply now and posts /api/apply', async () => {
-  const { harness: h, routes } = bootControl({
-    status: controlStatus({
-      pending: true,
-      change: { kind: 'live', reasons: [], added: ['new.example:443'] },
-    }),
-  })
-  routes['/api/apply'] = () => { routes['/api/status'] = controlStatus(); return { ok: true, restarted: false, live: true } }
-  await h.flush()
-
-  assert.equal(h.byId('banner').hidden, false)
-  assert.match(h.textOf('message'), /does not need a restart/)
-  assert.equal(h.byId('apply').hidden, false)
-  assert.equal(h.textOf('apply'), 'Apply now')
-
-  h.click(h.button('Apply now'))
-  await h.flush()
-  const apply = h.fetchCalls.find(c => c.url === '/api/apply')
-  assert.ok(apply, 'apply was posted')
-  assert.equal(apply.method, 'POST')
-  assert.deepEqual(apply.body, {})
-  assert.match(h.textOf('message'), /Applied now, with no restart/)
-})
-
-test('control page: a restart shows reasons, the resume preview and what ends, then posts /api/apply', async () => {
-  const { harness: h, routes } = bootControl({
-    status: controlStatus({
-      pending: true,
-      change: { kind: 'restart', reasons: ['the rules file changed', 'network mode changed'], added: [] },
-      preview: { agent: 'claude', resume: 'claude --resume abc', dropped: ['--token'], others: ['vite', 'esbuild'] },
-    }),
-  })
-  routes['/api/apply'] = { ok: true, restarted: true }
-  await h.flush()
-
-  assert.match(h.textOf('message'), /Rules changed\. The shell is still using the old ones\./)
-  const detail = h.textOf('detail')
-  assert.match(detail, /Why a restart: the rules file changed; network mode changed\./)
-  assert.match(detail, /Restart resumes claude with: claude --resume abc\./)
-  assert.match(detail, /Not carried over: --token\./)
-  assert.match(detail, /These will end and are not resumed: vite, esbuild\./)
-
-  h.click(h.button('Apply and restart shell'))
-  await h.flush()
-  assert.ok(h.fetchCalls.some(c => c.url === '/api/apply' && c.method === 'POST'))
-  assert.match(h.textOf('message'), /Restarting the shell/)
-
-  routes['/api/status'] = controlStatus()
-  await h.runTimeouts()
-  assert.equal(h.byId('banner').hidden, true)
-})
-
-test('control page: a policy problem is shown as an error banner (status and network)', async () => {
-  const { harness: h } = bootControl({
-    status: controlStatus({ problem: '".vajra.json" entries must be ... the rules cannot be used', pending: true }),
-  })
-  await h.flush()
-  assert.equal(h.byId('banner').hidden, false)
-  assert.equal(h.byId('banner').className, 'error')
-  assert.match(h.textOf('message'), /The rules cannot be used:/)
-
-  const { harness: h2 } = bootControl({
-    network: controlNetwork({ problem: 'the network section is not valid', pending: null, applied: null }),
-  })
-  await h2.flush()
-  assert.match(h2.textOf('network-pending'), /The rules cannot be used: the network section is not valid/)
-  assert.match(h2.textOf('network-mode'), /No shell is running yet/)
-})
-
-test('control page: overload warning and critical banners, then clearing', async () => {
-  const { harness: h, routes } = bootControl()
-  await h.flush()
-  assert.equal(h.byId('overload-banner').hidden, true)
-
-  routes['/api/status'] = controlStatus({ overload: { level: 'warning', why: 'memory is high' } })
-  await h.runIntervals()
-  assert.equal(h.byId('overload-banner').hidden, false)
-  assert.equal(h.textOf('overload-message'), 'Overload warning: memory is high')
-
-  routes['/api/status'] = controlStatus({ overload: { level: 'critical', why: 'the host is thrashing', actsInMs: 29_500 } })
-  await h.runIntervals()
-  assert.equal(h.textOf('overload-message'), 'Overload critical: the host is thrashing Vajra will act in about 30s if this does not clear.')
-
-  routes['/api/status'] = controlStatus({ overload: null })
-  await h.runIntervals()
-  assert.equal(h.byId('overload-banner').hidden, true)
-  assert.equal(h.textOf('overload-message'), '')
-})
-
-test('control page: a denied host gets an Allow button that posts the right body; a non-offerable one explains itself', async () => {
-  const denial = (target, over = {}) => ({
-    target, kind: 'denied', reason: `refused ${target}`, count: 2, lastSeen: 1_700_000_000_000, offerable: true, ...over,
-  })
-  const { harness: h, routes } = bootControl({
-    network: controlNetwork({
-      denials: [
-        denial('denied.example:443'),
-        denial('weird.example:8443', { offerable: false }),
-        denial('failed.example:443', { kind: 'failed', offerable: false, reason: 'could not resolve' }),
-      ],
-    }),
-    activity: controlActivity({
-      hosts: [{ host: 'denied.example', port: 443, target: 'denied.example:443', allowed: 0, denied: 1, failed: 0, offerable: true }],
-    }),
-  })
-  routes['/api/network/allow-denied'] = { ok: true, live: true, network: {} }
-  await h.flush()
-
-  assert.match(h.textOf('network-denials'), /Recent denials/)
-  assert.match(h.textOf('network-denials'), /not a valid host:443 denial, so it cannot be allowed here/)
-  assert.match(h.textOf('network-denials'), /Allowed hosts that failed to connect/)
-  assert.match(h.textOf('network-denials'), /could not resolve/)
-
-  const allow = h.buttons('Allow denied.example:443')[0]
-  assert.ok(allow, 'Allow button is rendered')
-  h.click(allow)
-  await h.flush()
-  const post = h.fetchCalls.find(c => c.url === '/api/network/allow-denied')
-  assert.ok(post, 'allow-denied was posted')
-  assert.equal(post.method, 'POST')
-  assert.deepEqual(post.body, { host: 'denied.example:443' })
-  assert.match(h.textOf('message'), /Allowed denied\.example:443 now, with no restart/)
-})
-
-test('control page: the network mode toggle asks window.confirm and posts mode + confirm text', async () => {
-  const refused = bootControl({ confirm: () => false })
-  await refused.harness.flush()
-  refused.harness.click(refused.harness.byId('network-mode-toggle'))
-  await refused.harness.flush()
-  assert.deepEqual(refused.harness.confirmCalls, ['switching to restricted text'].length ? refused.harness.confirmCalls : [])
-  assert.ok(!refused.harness.fetchCalls.some(c => c.url === '/api/network/mode'))
-
-  const { harness: h, routes } = bootControl({
-    network: controlNetwork({
-      applied: { mode: 'open', presets: [], allow: [], effective: [] },
-      pending: { mode: 'open', presets: [], allow: [], effective: [] },
-    }),
-  })
-  routes['/api/network/mode'] = { ok: true }
-  await h.flush()
-  assert.equal(h.textOf('network-mode-toggle'), 'Switch to restricted networking')
-  h.click(h.byId('network-mode-toggle'))
-  await h.flush()
-  assert.deepEqual(h.confirmCalls, ['switching to restricted text'])
-  const post = h.fetchCalls.find(c => c.url === '/api/network/mode')
-  assert.ok(post)
-  assert.deepEqual(post.body, { mode: 'restricted', confirm: 'switching to restricted text' })
-})
-
-test('control page: the add-host box posts the trimmed host', async () => {
-  const { harness: h, routes } = bootControl()
-  routes['/api/network/allow'] = { ok: true, live: false }
-  await h.flush()
-  h.byId('network-add-host').value = '  extra.example:443 '
-  h.click(h.button('Add host'))
-  await h.flush()
-  const post = h.fetchCalls.find(c => c.url === '/api/network/allow')
-  assert.ok(post)
-  assert.deepEqual(post.body, { host: 'extra.example:443' })
-  assert.equal(h.byId('network-add-host').value, '')
-})
-
-test('control page: hostile strings in every field appear only as text', async () => {
-  const { harness: h } = bootControl({
-    status: controlStatus({
-      project: HOSTILE,
-      change: { kind: 'restart', reasons: [`why ${HOSTILE}`], added: [] },
-      preview: { agent: HOSTILE, resume: `resume ${HOSTILE}`, dropped: [HOSTILE], others: [HOSTILE] },
-    }),
-    network: controlNetwork({
-      applied: { mode: 'restricted', presets: [HOSTILE], allow: [HOSTILE], effective: [HOSTILE] },
-      pending: { mode: 'restricted', presets: [HOSTILE], allow: [HOSTILE], effective: [HOSTILE] },
-      denials: [{ target: HOSTILE, kind: 'denied', reason: HOSTILE, count: 1, lastSeen: 0, offerable: false }],
-    }),
-    activity: controlActivity({
-      hosts: [{ host: HOSTILE, port: 443, target: HOSTILE, allowed: 0, denied: 2, failed: 0, offerable: false }],
-      changes: { created: [HOSTILE], modified: [HOSTILE], deleted: [HOSTILE] },
-      commands: { total: 1, lines: [HOSTILE], programs: [] },
-      notes: [HOSTILE],
-    }),
-    list: { entries: [listEntry({ name: HOSTILE, path: HOSTILE })], create: false, read: true },
-  })
-  await h.flush()
-
-  const visible = h.visibleText()
-  assert.ok(visible.includes(HOSTILE), 'hostile text is shown (as text)')
-  assert.ok(h.textWrites.some(w => w.text.includes(HOSTILE) && w.text !== HOSTILE || w.text === HOSTILE), 'it arrived through textContent writes')
-  const tags = new Set()
-  const collect = el => { tags.add(el.tagName); for (const child of el.childNodes) if (child._isElement) collect(child) }
-  collect(h.document.body)
-  assert.ok(!tags.has('IMG'), `no IMG element was created (tags: ${[...tags].join(',')})`)
-})
-
-test('control page: 401, 500 and network failures show the error banner and do not throw', async () => {
-  const unauth = bootControl()
-  await unauth.harness.flush()
-  for (const url of ['/api/status', '/api/network', '/api/activity', '/api/list']) {
-    unauth.routes[url] = { status: 401, body: { error: 'missing or wrong token' } }
-  }
-  await unauth.harness.runIntervals()
-  assert.equal(unauth.harness.byId('banner').hidden, false)
-  assert.equal(unauth.harness.byId('banner').className, 'error')
-  assert.match(unauth.harness.textOf('message'), /missing or wrong token|Vajra has ended/)
-
-  const broken = bootControl()
-  await broken.harness.flush()
-  for (const url of ['/api/status', '/api/network', '/api/activity', '/api/list']) {
-    broken.routes[url] = { status: 500, statusText: 'Internal Server Error', body: {} }
-  }
-  await broken.harness.runIntervals()
-  assert.equal(broken.harness.byId('banner').hidden, false)
-  assert.match(broken.harness.textOf('message'), /Internal Server Error|Vajra has ended/)
-
-  const gone = bootControl()
-  await gone.harness.flush()
-  gone.routes['/api/status'] = { networkError: new Error('fetch failed') }
-  await gone.harness.runIntervals()
-  assert.equal(gone.harness.byId('banner').hidden, false)
-  assert.match(gone.harness.textOf('message'), /Vajra has ended, or this page lost its session/)
-  assert.equal(gone.harness.byId('overload-banner').hidden, true)
-})
-
-test('control page: changing the git mode posts /api/git', async () => {
-  const { harness: h, routes } = bootControl()
-  routes['/api/git'] = { ok: true }
-  await h.flush()
-  h.change(h.byId('git-mode'), 'commit')
-  await h.flush()
-  const post = h.fetchCalls.find(c => c.url === '/api/git')
-  assert.ok(post, 'git mode change was posted')
-  assert.deepEqual(post.body, { git: 'commit' })
-})
-
-test('control page: no shell running yet, and an expandable folder loads its children', async () => {
-  const entry = (name, path, isDir, expandable = false) => ({
-    name, path, isDir,
-    rights: { read: true, write: false, delete: false, create: false },
-    source: 'default', locked: null, createLocked: null, expandable,
-  })
-  const { harness: h } = bootControl({
-    status: controlStatus({
-      pending: true,
-      change: { kind: 'restart', reasons: [], added: [] },
-      preview: { agent: null, resume: null, dropped: [], others: [] },
-      agent: null,
-    }),
-    network: controlNetwork({ applied: null, pending: null }),
-    activity: { running: false },
-    list: url => (url.includes('path=src')
-      ? { entries: [entry('in.txt', 'src/in.txt', false)], read: true }
-      : { entries: [entry('src', 'src', true, true)], create: true, read: true }),
-  })
-  await h.flush()
-
-  assert.match(h.textOf('activity'), /No activity record is running for this session/)
-  assert.match(h.textOf('network-mode'), /No shell is running yet/)
-  assert.match(h.textOf('network-applied'), /No shell is running yet/)
-  assert.match(h.textOf('detail'), /Nothing else is running in the shell\./)
-
-  const folder = h.all('.name').find(el => el.textContent.includes('src'))
-  assert.ok(folder, 'the folder row is rendered')
-  h.click(folder)
-  await h.flush()
-  assert.ok(h.fetchCalls.some(c => c.url === '/api/list?path=src'), 'expanding fetches the folder')
-  assert.match(h.textOf('tree'), /in\.txt/)
-})
-
-test('control page: toggling a file right posts /api/rights', async () => {
-  const { harness: h, routes } = bootControl()
-  routes['/api/rights'] = { ok: true }
-  await h.flush()
-  const boxes = h.all('input').filter(el => el.type === 'checkbox')
-  assert.ok(boxes.length >= 4, 'the root and file rows render checkboxes')
-  const writeBox = boxes[2]
-  writeBox.checked = true
-  h.change(writeBox)
-  await h.flush()
-  const post = h.fetchCalls.find(c => c.url === '/api/rights')
-  assert.ok(post, 'rights change was posted')
-  assert.equal(post.body.path, '')
-  assert.equal(post.body.isDir, true)
-})
-
 function uiSummary(id, overrides = {}) {
   return {
     id,
     state: 'running',
     agent: 'claude',
+    command: ['claude'],
     project: '/tmp/proj',
     name: null,
     startedAt: '2026-01-01T00:00:00.000Z',
@@ -462,29 +98,117 @@ function uiControl(overrides = {}) {
     problem: null,
     denials: [],
     applied: { mode: 'restricted', presets: [], allow: [], effective: [] },
+    pending: null,
+    git: 'read-only',
+    overload: null,
+    confirm: { open: 'switching to open text', restricted: 'switching to restricted text' },
     ...overrides,
   }
 }
 
-function bootDashboard({ sessions, details = {}, control = null, posts = {} } = {}) {
-  const routes = url => {
-    if (url === '/api/sessions') return { sessions: sessions ?? [] }
-    let m = url.match(/^\/api\/sessions\/([^/]+)\/control\/allow$/)
-    if (m) return posts.allow ?? { ok: true, live: true }
-    m = url.match(/^\/api\/sessions\/([^/]+)\/control\/apply$/)
-    if (m) return posts.apply ?? { ok: true, restarted: false, live: true }
-    m = url.match(/^\/api\/sessions\/([^/]+)\/control$/)
-    if (m) {
-      const id = decodeURIComponent(m[1])
-      const value = typeof control === 'function' ? control(id) : control?.[id] ?? uiControl()
-      return value ?? { status: 409, body: { error: 'no control socket' } }
+function bootDashboard({ sessions, details = {}, control = null, posts = {}, statuses = null, networks = null, lists = null, confirm = () => true } = {}) {
+  const isErrorShape = value => value !== null && typeof value === 'object' && 'status' in value && 'body' in value
+  const controlFor = id => {
+    const value = typeof control === 'function' ? control(id) : control?.[id] ?? uiControl()
+    return value ?? { status: 409, body: { error: 'no control socket' } }
+  }
+  const pickOverride = (source, id) => (typeof source === 'function' ? source(id) : source?.[id])
+  const statusFor = id => {
+    const base = controlFor(id)
+    if (isErrorShape(base)) return base
+    const build = override => {
+      if (isErrorShape(override)) return override
+      return {
+        project: '/tmp/proj',
+        git: base.git ?? 'read-only',
+        pending: (base.change?.kind ?? 'none') !== 'none',
+        change: base.change ?? { kind: 'none', reasons: [], added: [] },
+        preview: base.preview ?? null,
+        agent: 'claude',
+        problem: base.problem ?? null,
+        overload: base.overload ?? null,
+        ...(override ?? {}),
+      }
     }
+    const override = pickOverride(statuses, id)
+    return override && typeof override.then === 'function' ? override.then(build) : build(override)
+  }
+  const networkFor = id => {
+    const base = controlFor(id)
+    if (isErrorShape(base)) return base
+    const build = override => {
+      if (isErrorShape(override)) return override
+      return {
+        applied: base.applied ?? null,
+        pending: base.pending ?? base.applied ?? null,
+        problem: null,
+        denials: base.denials ?? [],
+        confirm: base.confirm ?? { open: 'switching to open text', restricted: 'switching to restricted text' },
+        ...(override ?? {}),
+      }
+    }
+    const override = pickOverride(networks, id)
+    return override && typeof override.then === 'function' ? override.then(build) : build(override)
+  }
+  const defaultList = path => {
+    if (path === 'src') {
+      return { entries: [listEntry({ name: 'in.txt', path: 'src/in.txt', rights: { read: true, write: false, delete: false, create: false } })], read: true }
+    }
+    if (path === '') {
+      return {
+        entries: [
+          listEntry({ rights: { read: true, write: false, delete: false, create: false } }),
+          listEntry({ name: 'src', path: 'src', isDir: true, expandable: true, rights: { read: true, write: true, delete: true, create: false } }),
+        ],
+        create: true,
+        read: true,
+      }
+    }
+    return { entries: [], read: true }
+  }
+  const listFor = (id, path) => {
+    if (typeof lists === 'function') return lists(id, path)
+    return lists?.[`${id}:${path}`] ?? lists?.[path] ?? defaultList(path)
+  }
+  const routes = url => {
+    if (url === '/api/login') return { ok: true, secret: 'login-secret' }
+    if (url === '/api/sessions') return { sessions: sessions ?? [] }
+    let m = url.match(/^\/api\/sessions\/([^/]+)\/control\/status$/)
+    if (m) return statusFor(decodeURIComponent(m[1]))
+    m = url.match(/^\/api\/sessions\/([^/]+)\/control\/network$/)
+    if (m) return networkFor(decodeURIComponent(m[1]))
+    m = url.match(/^\/api\/sessions\/([^/]+)\/control\/network\/allow-denied$/)
+    if (m) return typeof posts.networkAllowDenied === 'function' ? posts.networkAllowDenied(decodeURIComponent(m[1])) : posts.networkAllowDenied ?? { ok: true, live: true }
+    m = url.match(/^\/api\/sessions\/([^/]+)\/control\/network\/allow$/)
+    if (m) return typeof posts.networkAllow === 'function' ? posts.networkAllow(decodeURIComponent(m[1])) : posts.networkAllow ?? { ok: true, live: false }
+    m = url.match(/^\/api\/sessions\/([^/]+)\/control\/network\/mode$/)
+    if (m) return typeof posts.networkMode === 'function' ? posts.networkMode(decodeURIComponent(m[1])) : posts.networkMode ?? { ok: true }
+    m = url.match(/^\/api\/sessions\/([^/]+)\/control\/rights$/)
+    if (m) return typeof posts.rights === 'function' ? posts.rights(decodeURIComponent(m[1])) : posts.rights ?? { ok: true }
+    m = url.match(/^\/api\/sessions\/([^/]+)\/control\/git$/)
+    if (m) return typeof posts.git === 'function' ? posts.git(decodeURIComponent(m[1])) : posts.git ?? { ok: true }
+    m = url.match(/^\/api\/sessions\/([^/]+)\/control\/list(?:\?(.*))?$/)
+    if (m) {
+      const path = new URLSearchParams(m[2] ?? '').get('path') ?? ''
+      return listFor(decodeURIComponent(m[1]), path)
+    }
+    m = url.match(/^\/api\/sessions\/([^/]+)\/control\/allow$/)
+    if (m) return typeof posts.allow === 'function' ? posts.allow(decodeURIComponent(m[1])) : posts.allow ?? { ok: true, live: true }
+    m = url.match(/^\/api\/sessions\/([^/]+)\/control\/apply$/)
+    if (m) return typeof posts.apply === 'function' ? posts.apply(decodeURIComponent(m[1])) : posts.apply ?? { ok: true, restarted: false, live: true }
+    m = url.match(/^\/api\/sessions\/([^/]+)\/control$/)
+    if (m) return controlFor(decodeURIComponent(m[1]))
     m = url.match(/^\/api\/sessions\/([^/]+)\/export(?:\?.*)?$/)
     if (m) {
       if (posts.export !== undefined) return posts.export
       const id = decodeURIComponent(m[1])
       const format = url.includes('format=json') ? 'json' : 'md'
       return { status: 200, text: format === 'json' ? `{"session":"${id}"}\n` : `# export of ${id}\n` }
+    }
+    m = url.match(/^\/api\/sessions\/([^/]+)\/remove$/)
+    if (m) {
+      if (typeof posts.remove === 'function') return posts.remove(decodeURIComponent(m[1]))
+      return posts.remove ?? { ok: true, message: 'removed the session' }
     }
     m = url.match(/^\/api\/sessions\/([^/]+)\/restart$/)
     if (m) return posts.restart ?? { ok: true, message: 'restart requested' }
@@ -498,7 +222,7 @@ function bootDashboard({ sessions, details = {}, control = null, posts = {} } = 
     }
     return undefined
   }
-  const harness = new FakePageHarness(renderUiPage('nonce'), { routes, hash: '#token=sekret' })
+  const harness = new FakePageHarness(renderUiPage('nonce'), { routes, hash: '#token=sekret', confirm })
   harness.run(renderUiPage('nonce'))
   return { harness, routes }
 }
@@ -519,7 +243,7 @@ test('dashboard: zero sessions shows the empty state', async () => {
   const { harness: h } = bootDashboard({ sessions: [] })
   await h.flush()
   assert.match(h.textOf('session-list'), /No sessions yet\. Start one with vajra/)
-  assert.equal(h.textOf('status'), '0 sessions')
+  assert.equal(h.textOf('status'), '0 agent sessions')
   assert.match(h.textOf('detail'), /No sessions yet\. Start one with vajra \(a confined shell\), vajra run -- <command>, or vajra claude; then it appears here/)
   assert.match(h.textOf('session-list'), /vajra run -- <command>/)
   assert.match(h.textOf('session-list'), /vajra claude/)
@@ -532,7 +256,7 @@ test('dashboard: one running session renders timeline, overview, commands, netwo
   })
   await h.flush()
 
-  assert.match(h.textOf('status'), /1 session, 1 running/)
+  assert.match(h.textOf('status'), /1 agent session, 1 running/)
   assert.match(h.textOf('session-list'), /my session/)
   assert.match(h.textOf('session-list'), /running/)
   assert.equal(tabButton(h, 'Timeline').className, 'tab active')
@@ -785,7 +509,7 @@ test('dashboard: a long list of 100 sessions renders all of them', async () => {
   const { harness: h } = bootDashboard({ sessions, details })
   await h.flush()
   assert.equal(h.all('.session').length, 100)
-  assert.match(h.textOf('status'), /^100 sessions, 1 running$/)
+  assert.match(h.textOf('status'), /^100 agent sessions, 1 running$/)
   assert.match(h.textOf('session-list'), /session 99/)
 })
 
@@ -814,6 +538,9 @@ test('dashboard: hostile strings in every field appear only as text', async () =
     details: { [id]: detail },
   })
   await h.flush()
+  // The hostile agent name is none of the known agents, so this record sits under Commands; switch to reach its detail pane.
+  h.click(h.byId('view-commands'))
+  await h.flush()
   for (const tab of ['Overview', 'Commands', 'Network', 'Files', 'Timeline']) {
     await clickTab(h, tab)
     assert.ok(h.visibleText().includes(HOSTILE), `${tab} shows the hostile string as text`)
@@ -840,6 +567,9 @@ test('dashboard: a session recorded before exec recording renders every tab with
   }
   detail.omitted = { hosts: 0, created: 0, modified: 0, deleted: 0, commands: 0, fileOperations: 0, notes: 0, timeline: 5 }
   const { harness: h } = bootDashboard({ sessions: [summary], details: { 'sess-1': detail } })
+  await h.flush()
+  // This old record names no agent, so it sits under Commands rather than the default Agents view.
+  h.click(h.byId('view-commands'))
   await h.flush()
   assert.equal(tabButton(h, 'Overview').className, 'tab active')
   assert.ok(!h.visibleText().includes('undefined'), 'no invented "undefined" text on the overview')
@@ -921,7 +651,7 @@ test('dashboard: session rows are keyboard-operable buttons, and the list contro
   const labelled = Object.fromEntries(labels.map(el => [el.getAttribute('for'), el.textContent]))
   assert.match(labelled.search, /Search sessions/)
   assert.match(labelled['status-filter'], /Status/)
-  assert.equal(h.byId('search').getAttribute('aria-label'), 'Filter sessions by project, agent or name')
+  assert.equal(h.byId('search').getAttribute('aria-label'), 'Filter sessions by project, agent, name or command')
   assert.deepEqual(h.byId('status-filter').children.map(el => el.value), ['all', 'running', 'ended', 'stale', 'failed'])
 
   const timeline = tabButton(h, 'Timeline')
@@ -1068,7 +798,10 @@ test('dashboard: export buttons download the export text with a safe filename', 
   const md = h.fetchCalls.find(c => c.url === '/api/sessions/sess-1/export?format=md')
   assert.ok(md, 'markdown export was fetched')
   assert.equal(md.method, 'GET')
-  assert.equal(md.headers.Authorization, 'Bearer sekret')
+  assert.equal(md.headers['X-Vajra-Dashboard-Secret'], 'login-secret')
+  assert.equal(md.headers.Authorization, undefined, 'the export sent the access token instead of the login secret')
+  const login = h.fetchCalls.find(c => c.url === '/api/login')
+  assert.equal(login.headers.Authorization, 'Bearer sekret', 'the fragment token was not exchanged at login')
   assert.equal(h.blobs.length, 1)
   assert.equal(await h.blobs[0].text(), '# export of sess-1\n')
   assert.equal(h.anchorClicks.length, 1)
@@ -1180,41 +913,40 @@ test('dashboard: losing the server shows a retry banner with tick-counted backof
   h.routes = routes
   for (let i = 0; i < 8; i += 1) await h.runIntervals()
   assert.equal(h.byId('banner').hidden, true, 'the connection banner clears on recovery')
-  assert.match(h.textOf('status'), /1 session, 1 running/)
+  assert.match(h.textOf('status'), /1 agent session, 1 running/)
   assert.ok(!/console\.(log|warn|error|info|debug)/.test(extractScript(renderUiPage('nonce'))), 'the page script never logs to the console')
 })
 
-test('dashboard: a running session links to its control page, and only to a loopback token address', async () => {
-  const good = 'http://127.0.0.1:41000/#token=abc_DEF-123'
-  for (const [url, linked] of [
-    [good, true],
-    ['https://127.0.0.1:41000/#token=abc', false],
-    ['http://evil.example/#token=abc', false],
-    ['http://127.0.0.1:41000@evil.example/#token=abc', false],
-    ['http://127.0.0.1:41000/x#token=abc', false],
-    ['javascript:alert(1)', false],
-  ]) {
-    const { harness: h, routes } = bootDashboard({ sessions: [uiSummary('sess-1')], details: { 'sess-1': uiDetail() } })
-    h.routes = asked => asked === '/api/sessions/sess-1/panel' ? { available: true, url } : routes(asked)
-    await h.flush()
-    const links = h.all('a').filter(link => link.textContent.includes('Configure'))
-    assert.equal(links.length, linked ? 1 : 0, url)
-    if (linked) {
-      assert.equal(links[0].href, good)
-      assert.equal(links[0].getAttribute('rel'), 'noopener noreferrer')
-    }
-  }
+test('dashboard: there is no Configure link to a second page, and the panel address is never asked for', async () => {
+  const { harness: h } = bootDashboard({ sessions: [uiSummary('sess-1')], details: { 'sess-1': uiDetail() } })
+  await h.flush()
+  assert.equal(h.buttons('Configure').length, 0, 'the selected session is configured here, not on another page')
+  assert.ok(!h.fetchCalls.some(call => call.url.endsWith('/panel')), 'the dashboard no longer asks for the separate page address')
+  await clickTab(h, 'Files')
+  assert.match(h.visibleText(), /File permissions/)
+  assert.match(h.visibleText(), /Git access/)
+  await clickTab(h, 'Network')
+  assert.match(h.visibleText(), /Rules/)
+  assert.match(h.visibleText(), /Traffic/)
 })
 
-test('dashboard: a session with no control page says why, and an ended one is not asked', async () => {
-  const running = bootDashboard({ sessions: [uiSummary('sess-1')], details: { 'sess-1': uiDetail() } })
-  running.harness.routes = asked => asked === '/api/sessions/sess-1/panel' ? { available: false, reason: 'its control page does not answer' } : running.routes(asked)
+test('dashboard: a session the dashboard cannot reach is read-only and says why, and an ended one is not asked', async () => {
+  const running = bootDashboard({
+    sessions: [uiSummary('sess-1')],
+    details: { 'sess-1': uiDetail() },
+    control: { 'sess-1': { status: 409, body: { error: 'this session does not answer on its control socket' } } },
+  })
   await running.harness.flush()
-  assert.match(running.harness.textOf('detail'), /its control page does not answer/)
+  await clickTab(running.harness, 'Files')
+  assert.match(running.harness.visibleText(), /cannot reach this session to change its rules: this session does not answer/)
+  assert.equal(running.harness.all('input').filter(el => el.type === 'checkbox').length, 0, 'no rights boxes for an unreachable session')
+  assert.equal(running.harness.document.getElementById('git-mode'), null, 'no Git selector for an unreachable session')
 
   const ended = bootDashboard({ sessions: [uiSummary('sess-1', { state: 'ended' })], details: { 'sess-1': uiDetail({ state: 'ended' }) } })
   await ended.harness.flush()
-  assert.ok(!ended.harness.fetchCalls.some(call => call.url.endsWith('/panel')))
+  assert.ok(!ended.harness.fetchCalls.some(call => call.url.includes('/control')), 'an ended session is never asked over its control socket')
+  await clickTab(ended.harness, 'Files')
+  assert.match(ended.harness.visibleText(), /has ended, so its rules cannot be changed here/)
 })
 
 test('dashboard: an alert opens the tab that explains it', async () => {
@@ -1224,4 +956,779 @@ test('dashboard: an alert opens the tab that explains it', async () => {
   await h.flush()
   assert.equal(tabButton(h, 'Network').className, 'tab active')
   assert.match(h.visibleText(), /denied\.example:443/)
+})
+
+function removeButtonFor(h, id) {
+  const found = h.buttons('Remove').filter(el => (el.getAttribute('aria-label') ?? '').startsWith('Remove session') && el.getAttribute('aria-label').includes(id))
+  assert.equal(found.length, 1, `one Remove control for ${id}`)
+  return found[0]
+}
+
+function splicingRemove(sessions) {
+  return id => {
+    const at = sessions.findIndex(session => session.id === id)
+    if (at >= 0) sessions.splice(at, 1)
+    return { ok: true, message: `Removed session ${id}.` }
+  }
+}
+
+test('dashboard: Remove controls appear only on finished sessions, as sibling buttons with accessible names', async () => {
+  const { harness: h } = bootDashboard({
+    sessions: [
+      uiSummary('run-1', { name: 'runner work', state: 'running' }),
+      uiSummary('end-1', { name: 'finished work', state: 'ended', exitCode: 2, endedAt: '2026-01-01T00:05:00.000Z' }),
+      uiSummary('stale-1', { name: 'stale work', state: 'stale' }),
+    ],
+    details: {
+      'run-1': uiDetail({ id: 'run-1', name: 'runner work' }),
+      'end-1': uiDetail({ id: 'end-1', name: 'finished work', state: 'ended' }),
+      'stale-1': uiDetail({ id: 'stale-1', name: 'stale work', state: 'stale' }),
+    },
+  })
+  await h.flush()
+
+  const removes = h.buttons('Remove').filter(el => (el.getAttribute('aria-label') ?? '').startsWith('Remove session'))
+  assert.equal(removes.length, 2, 'one Remove per finished session')
+  assert.ok(removes.some(el => el.getAttribute('aria-label').includes('end-1')))
+  assert.ok(removes.some(el => el.getAttribute('aria-label').includes('stale-1')))
+  assert.ok(!removes.some(el => el.getAttribute('aria-label').includes('run-1')), 'the running session has no Remove control')
+  for (const button of removes) {
+    assert.equal(button.tagName, 'BUTTON', 'Remove is a native button: focusable and keyboard-operable')
+    assert.match(button.getAttribute('aria-label'), /Remove session .+ \(.+\)/)
+  }
+  removeButtonFor(h, 'end-1').focus()
+  assert.equal(h.focusedElement, removeButtonFor(h, 'end-1'))
+
+  const removeAll = h.buttons('Remove all')
+  assert.equal(removeAll.length, 1, 'the Earlier heading has one Remove all')
+  assert.match(removeAll[0].getAttribute('aria-label'), /Remove all 2 earlier sessions shown/)
+
+  // No button is nested inside another button anywhere on the page.
+  const visit = el => {
+    if (el.tagName === 'BUTTON') {
+      const nested = []
+      const walkButtons = node => { for (const child of node.childNodes) if (child._isElement) { if (child.tagName === 'BUTTON') nested.push(child); walkButtons(child) } }
+      walkButtons(el)
+      assert.equal(nested.length, 0, `button ${JSON.stringify(el.textContent.slice(0, 40))} contains no nested button`)
+    }
+    for (const child of el.childNodes) if (child._isElement) visit(child)
+  }
+  visit(h.document.body)
+})
+
+test('dashboard: removing one session asks in-page, cancel posts nothing, and confirming removes it and selects another', async () => {
+  const sessions = [
+    uiSummary('end-1', { name: 'finished work', state: 'ended', exitCode: 1, endedAt: '2026-01-01T00:05:00.000Z' }),
+    uiSummary('run-1', { name: 'runner work', state: 'running' }),
+  ]
+  const { harness: h } = bootDashboard({
+    sessions,
+    details: {
+      'end-1': uiDetail({ id: 'end-1', name: 'finished work', state: 'ended' }),
+      'run-1': uiDetail({ id: 'run-1', name: 'runner work' }),
+    },
+    posts: { remove: splicingRemove(sessions) },
+  })
+  await h.flush()
+  h.click(h.all('.session').find(row => row.textContent.includes('finished work')))
+  await h.flush()
+  assert.equal(h.all('.selected').length, 1)
+  assert.match(h.all('.selected')[0].textContent, /finished work/)
+
+  h.click(removeButtonFor(h, 'end-1'))
+  await h.flush()
+  assert.match(h.visibleText(), /Remove finished work\?/)
+  assert.match(h.visibleText(), /record will be deleted and cannot be undone/)
+  assert.ok(!h.fetchCalls.some(call => call.url.endsWith('/remove')), 'nothing posted before confirming')
+
+  h.click(h.button('Cancel'))
+  await h.flush()
+  assert.equal(h.buttons('Yes, remove it').length, 0, 'cancel closes the confirmation')
+  assert.ok(!h.fetchCalls.some(call => call.url.endsWith('/remove')), 'cancel posted nothing')
+  assert.ok(removeButtonFor(h, 'end-1'), 'the Remove control is back after cancel')
+
+  h.click(removeButtonFor(h, 'end-1'))
+  await h.flush()
+  h.click(h.button('Yes, remove it'))
+  await h.flush()
+  const post = h.fetchCalls.find(call => call.url === '/api/sessions/end-1/remove')
+  assert.ok(post, 'removal was posted after confirming')
+  assert.equal(post.method, 'POST')
+  assert.deepEqual(post.body, {})
+  assert.match(h.textOf('banner-text'), /Removed session end-1\./)
+  assert.ok(!h.textOf('session-list').includes('finished work'), 'the removed session leaves the list at once')
+  assert.match(h.all('.selected')[0].textContent, /runner work/, 'another session is selected')
+  assert.match(h.textOf('detail'), /runner work/)
+})
+
+test('dashboard: removing the only session shows the empty state', async () => {
+  const sessions = [uiSummary('end-1', { name: 'only work', state: 'ended', endedAt: '2026-01-01T00:05:00.000Z' })]
+  const { harness: h } = bootDashboard({
+    sessions,
+    details: { 'end-1': uiDetail({ id: 'end-1', name: 'only work', state: 'ended' }) },
+    posts: { remove: splicingRemove(sessions) },
+  })
+  await h.flush()
+  h.click(removeButtonFor(h, 'end-1'))
+  await h.flush()
+  h.click(h.button('Yes, remove it'))
+  await h.flush()
+  assert.match(h.textOf('session-list'), /No sessions yet/)
+  assert.match(h.textOf('detail'), /No sessions yet/)
+  assert.equal(h.all('.session').length, 0)
+})
+
+test('dashboard: Remove all with a search filter acts only on the sessions currently shown, and says so', async () => {
+  const sessions = [
+    uiSummary('run-1', { name: 'runner work', state: 'running' }),
+    uiSummary('end-a', { name: 'alpha one', state: 'ended', endedAt: '2026-01-01T00:05:00.000Z' }),
+    uiSummary('end-b', { name: 'beta two', state: 'ended', endedAt: '2026-01-01T00:04:00.000Z' }),
+    uiSummary('stale-a', { name: 'alpha old', state: 'stale' }),
+  ]
+  const { harness: h } = bootDashboard({
+    sessions,
+    details: {
+      'run-1': uiDetail({ id: 'run-1', name: 'runner work' }),
+      'end-a': uiDetail({ id: 'end-a', name: 'alpha one', state: 'ended' }),
+      'end-b': uiDetail({ id: 'end-b', name: 'beta two', state: 'ended' }),
+      'stale-a': uiDetail({ id: 'stale-a', name: 'alpha old', state: 'stale' }),
+    },
+    posts: { remove: splicingRemove(sessions) },
+  })
+  await h.flush()
+  h.input(h.byId('search'), 'alpha')
+  await h.flush()
+  assert.equal(h.all('.session').length, 2, 'only the alpha sessions are shown')
+
+  h.click(h.button('Remove all'))
+  await h.flush()
+  assert.match(h.visibleText(), /Remove all 2 earlier sessions currently shown\?/)
+  assert.match(h.visibleText(), /records will be deleted and cannot be undone/)
+  assert.ok(!h.fetchCalls.some(call => call.url.endsWith('/remove')), 'nothing posted before confirming')
+
+  h.click(h.button('Yes, remove them'))
+  await h.flush()
+  const removedIds = h.fetchCalls.filter(call => call.url.endsWith('/remove')).map(call => call.url)
+  assert.deepEqual(removedIds.sort(), ['/api/sessions/end-a/remove', '/api/sessions/stale-a/remove'], 'only the shown earlier sessions were removed')
+
+  h.input(h.byId('search'), '')
+  await h.flush()
+  assert.match(h.textOf('session-list'), /beta two/, 'the filtered-out session remains')
+  assert.match(h.textOf('session-list'), /runner work/, 'the running session remains')
+  assert.ok(!h.textOf('session-list').includes('alpha one'))
+})
+
+test('dashboard: Remove all with a status filter acts only on the sessions currently shown', async () => {
+  const sessions = [
+    uiSummary('run-1', { name: 'runner work', state: 'running' }),
+    uiSummary('clean-1', { name: 'clean work', state: 'ended', exitCode: 0, endedAt: '2026-01-01T00:05:00.000Z' }),
+    uiSummary('fail-1', { name: 'failed work', state: 'ended', exitCode: 2, endedAt: '2026-01-01T00:04:00.000Z' }),
+  ]
+  const { harness: h } = bootDashboard({
+    sessions,
+    details: {
+      'run-1': uiDetail({ id: 'run-1', name: 'runner work' }),
+      'clean-1': uiDetail({ id: 'clean-1', name: 'clean work', state: 'ended' }),
+      'fail-1': uiDetail({ id: 'fail-1', name: 'failed work', state: 'ended' }),
+    },
+    posts: { remove: splicingRemove(sessions) },
+  })
+  await h.flush()
+  h.change(h.byId('status-filter'), 'failed')
+  await h.flush()
+  assert.equal(h.all('.session').length, 1)
+
+  h.click(h.button('Remove all'))
+  await h.flush()
+  assert.match(h.visibleText(), /Remove all 1 earlier session currently shown\?/)
+  h.click(h.button('Yes, remove them'))
+  await h.flush()
+  assert.deepEqual(h.fetchCalls.filter(call => call.url.endsWith('/remove')).map(call => call.url), ['/api/sessions/fail-1/remove'])
+
+  h.change(h.byId('status-filter'), 'all')
+  await h.flush()
+  assert.match(h.textOf('session-list'), /clean work/, 'the ended session the filter hid remains')
+})
+
+test('dashboard: a removal confirmation survives a poll, for one session and for all', async () => {
+  const sessions = [
+    uiSummary('end-1', { name: 'first old', state: 'ended', endedAt: '2026-01-01T00:05:00.000Z' }),
+    uiSummary('end-2', { name: 'second old', state: 'ended', endedAt: '2026-01-01T00:04:00.000Z' }),
+  ]
+  const { harness: h } = bootDashboard({
+    sessions,
+    details: {
+      'end-1': uiDetail({ id: 'end-1', name: 'first old', state: 'ended' }),
+      'end-2': uiDetail({ id: 'end-2', name: 'second old', state: 'ended' }),
+    },
+    posts: { remove: splicingRemove(sessions) },
+  })
+  await h.flush()
+
+  h.click(removeButtonFor(h, 'end-1'))
+  await h.flush()
+  assert.ok(h.buttons('Yes, remove it').length === 1)
+  await h.runIntervals()
+  assert.ok(h.buttons('Yes, remove it').length === 1, 'the single confirmation survives the poll re-render')
+  assert.match(h.visibleText(), /cannot be undone/)
+  assert.ok(!h.fetchCalls.some(call => call.url.endsWith('/remove')))
+  h.click(h.button('Cancel'))
+  await h.flush()
+  assert.equal(h.buttons('Yes, remove it').length, 0)
+
+  h.click(h.button('Remove all'))
+  await h.flush()
+  assert.match(h.visibleText(), /Remove all 2 earlier sessions\?/)
+  await h.runIntervals()
+  assert.ok(h.buttons('Yes, remove them').length === 1, 'the Remove-all confirmation survives the poll re-render')
+  assert.match(h.visibleText(), /Remove all 2 earlier sessions\?/)
+  h.click(h.button('Cancel'))
+  await h.flush()
+  assert.equal(h.buttons('Yes, remove them').length, 0)
+  assert.ok(!h.fetchCalls.some(call => call.url.endsWith('/remove')), 'cancelling both confirmations posted nothing')
+})
+
+function detailsFor(list) {
+  const details = {}
+  for (const session of list) {
+    details[session.id] = uiDetail({
+      id: session.id, name: session.name, agent: session.agent, state: session.state,
+      headless: session.headless, exitCode: session.exitCode, endedAt: session.endedAt,
+    })
+  }
+  return details
+}
+
+function rowTitles(h) {
+  return h.all('.title').map(el => el.textContent)
+}
+
+test('dashboard: Agents is the default view, Commands holds one-off runs, and the switch reports counts and running sessions', async () => {
+  const sessions = [
+    uiSummary('agent-run', { name: 'claude work', agent: 'claude', command: ['claude'], state: 'running' }),
+    uiSummary('agent-end', { name: 'opencode work', agent: 'opencode', command: ['opencode'], state: 'ended', exitCode: 0, endedAt: '2026-01-01T00:05:00.000Z' }),
+    uiSummary('cmd-run', { name: 'shell@proj', agent: null, command: ['curl', 'https://example.com'], state: 'running' }),
+    uiSummary('cmd-end', { name: 'shell@proj', agent: null, command: ['ls', '~/.ssh'], state: 'ended', exitCode: 0, endedAt: '2026-01-01T00:04:00.000Z' }),
+  ]
+  const { harness: h } = bootDashboard({ sessions, details: detailsFor(sessions) })
+  await h.flush()
+
+  assert.deepEqual(rowTitles(h), ['claude work', 'opencode work'], 'only agent sessions are listed by default')
+  assert.ok(!h.textOf('session-list').includes('curl https://example.com'), 'a one-off command is not listed under Agents')
+  assert.ok(!h.textOf('session-list').includes('ls ~/.ssh'), 'a one-off command is not listed under Agents')
+  assert.equal(h.textOf('status'), '2 agent sessions, 1 running', 'the header counts the shown view')
+
+  const agentsButton = h.byId('view-agents')
+  const commandsButton = h.byId('view-commands')
+  assert.equal(agentsButton.textContent, 'Agents · 2 · 1 running')
+  assert.equal(agentsButton.getAttribute('aria-pressed'), 'true')
+  assert.equal(agentsButton.getAttribute('aria-label'), 'Show agent sessions: 2 sessions, 1 running')
+  assert.equal(commandsButton.textContent, 'Commands · 2 · 1 running')
+  assert.equal(commandsButton.getAttribute('aria-pressed'), 'false')
+  assert.equal(commandsButton.getAttribute('aria-label'), 'Show command sessions: 2 sessions, 1 running')
+  assert.ok(commandsButton.className.includes('has-running'), 'the running command session is marked on the hidden view switch')
+
+  assert.equal(commandsButton.tagName, 'BUTTON', 'the switch is a native button: focusable and Enter/Space operable')
+  commandsButton.focus()
+  assert.equal(h.focusedElement, commandsButton)
+  h.click(commandsButton)
+  await h.flush()
+
+  assert.deepEqual(rowTitles(h), ['curl https://example.com', 'ls ~/.ssh'], 'command rows are titled by the command that ran, not by shell@project')
+  assert.equal(h.textOf('status'), '2 commands, 1 running')
+  assert.equal(h.byId('view-commands').getAttribute('aria-pressed'), 'true')
+  assert.equal(h.byId('view-agents').getAttribute('aria-pressed'), 'false')
+  assert.ok(h.byId('view-agents').className.includes('has-running'), 'the running agent session is marked while Commands is shown')
+  assert.ok(!h.byId('view-commands').className.includes('has-running'), 'the shown view needs no running mark on its own switch')
+  assert.match(h.all('.selected')[0].textContent, /curl https:\/\/example\.com/, 'switching selects a session in the new view')
+
+  h.click(h.byId('view-agents'))
+  await h.flush()
+  assert.deepEqual(rowTitles(h), ['claude work', 'opencode work'])
+  assert.match(h.all('.selected')[0].textContent, /claude work/, 'switching back selects an agent session')
+})
+
+test('dashboard: an empty Agents view says so, offers Commands, and a plain shell is labelled as a shell', async () => {
+  const sessions = [
+    uiSummary('cmd-1', { name: 'shell@proj', agent: null, command: ['curl', 'https://example.com'], state: 'ended', endedAt: '2026-01-01T00:05:00.000Z' }),
+    uiSummary('shell-1', { name: 'shell@proj', agent: null, command: null, state: 'ended', endedAt: '2026-01-01T00:04:00.000Z' }),
+  ]
+  const { harness: h } = bootDashboard({ sessions, details: detailsFor(sessions) })
+  await h.flush()
+
+  assert.equal(h.all('.session').length, 0, 'no agent rows are shown')
+  assert.match(h.textOf('session-list'), /No agent sessions\. You have 2 command sessions instead\./)
+  assert.equal(h.textOf('status'), '0 agent sessions')
+  assert.match(h.textOf('detail'), /No agent sessions\. Switch to Commands/)
+  assert.equal(h.byId('view-commands').textContent, 'Commands · 2')
+
+  h.click(h.button('Show commands'))
+  await h.flush()
+  assert.deepEqual(rowTitles(h), ['curl https://example.com', 'shell'], 'a session with no command is labelled as a shell')
+  assert.equal(h.textOf('status'), '2 commands')
+  assert.equal(h.focusedElement, h.byId('view-commands'), 'the empty-state offer moves focus to the switch it pressed')
+  assert.match(h.all('.selected')[0].textContent, /curl https:\/\/example\.com/)
+})
+
+test('dashboard: a long command is shortened in its row, kept whole in the tooltip, searchable, and shown only as text', async () => {
+  const longTail = 'x'.repeat(200)
+  const full = `curl ${HOSTILE} ${longTail}`
+  const sessions = [
+    uiSummary('cmd-1', { name: 'shell@proj', agent: null, command: ['curl', HOSTILE, longTail], state: 'ended', endedAt: '2026-01-01T00:05:00.000Z' }),
+  ]
+  const detail = uiDetail({ id: 'cmd-1', agent: null, state: 'ended', endedAt: '2026-01-01T00:05:00.000Z' })
+  detail.session.command = ['curl', HOSTILE, longTail]
+  const { harness: h } = bootDashboard({ sessions, details: { 'cmd-1': detail } })
+  await h.flush()
+  h.click(h.byId('view-commands'))
+  await h.flush()
+
+  const title = rowTitles(h)[0]
+  assert.ok(title.endsWith('…'), 'the visible command is shortened with an ellipsis')
+  assert.equal(title.length, 48, 'the visible command is cut at a fixed length')
+  assert.ok(title.includes(HOSTILE), 'the hostile part is shown as text')
+  assert.ok(!title.includes(longTail), 'the whole long command is not in the visible title')
+  assert.ok(h.all('.session')[0].title.includes(full), 'the tooltip carries the full command line')
+  assert.ok(h.textWrites.some(w => w.text.includes(HOSTILE)), 'the command arrived through textContent writes')
+  const tags = new Set()
+  const collect = el => { tags.add(el.tagName); for (const child of el.childNodes) if (child._isElement) collect(child) }
+  collect(h.document.body)
+  assert.ok(!tags.has('IMG'), `no IMG element was created (tags: ${[...tags].join(',')})`)
+
+  h.input(h.byId('search'), 'onerror')
+  await h.flush()
+  assert.equal(h.all('.session').length, 1, 'the command text is searchable in the Commands view')
+  h.input(h.byId('search'), 'nothing-matches-this')
+  await h.flush()
+  assert.equal(h.all('.session').length, 0)
+  assert.match(h.textOf('session-list'), /No command sessions match that filter\. Clear the search or the status filter to see all 1 command sessions\./)
+})
+
+test('dashboard: Remove all acts only on the shown view, agents first and then commands', async () => {
+  const sessions = [
+    uiSummary('agent-a', { name: 'agent alpha', agent: 'claude', command: ['claude'], state: 'ended', endedAt: '2026-01-01T00:05:00.000Z' }),
+    uiSummary('agent-b', { name: 'agent beta', agent: 'opencode', command: ['opencode'], state: 'ended', endedAt: '2026-01-01T00:04:00.000Z' }),
+    uiSummary('cmd-a', { name: 'shell@proj', agent: null, command: ['ls'], state: 'ended', endedAt: '2026-01-01T00:03:00.000Z' }),
+    uiSummary('cmd-b', { name: 'shell@proj', agent: null, command: ['curl', 'x'], state: 'ended', endedAt: '2026-01-01T00:02:00.000Z' }),
+  ]
+  const { harness: h } = bootDashboard({
+    sessions,
+    details: detailsFor(sessions),
+    posts: { remove: splicingRemove(sessions) },
+  })
+  await h.flush()
+
+  h.click(h.button('Remove all'))
+  await h.flush()
+  assert.match(h.visibleText(), /Remove all 2 earlier sessions currently shown\?/, 'the hidden view counts as not shown')
+  h.click(h.button('Yes, remove them'))
+  await h.flush()
+  assert.deepEqual(
+    h.fetchCalls.filter(call => call.url.endsWith('/remove')).map(call => call.url).sort(),
+    ['/api/sessions/agent-a/remove', '/api/sessions/agent-b/remove'],
+    'only the agent sessions were removed',
+  )
+  assert.match(h.textOf('session-list'), /No agent sessions\. You have 2 command sessions instead\./)
+
+  h.click(h.byId('view-commands'))
+  await h.flush()
+  assert.equal(h.all('.session').length, 2)
+  h.click(h.button('Remove all'))
+  await h.flush()
+  h.click(h.button('Yes, remove them'))
+  await h.flush()
+  assert.deepEqual(
+    h.fetchCalls.filter(call => call.url.endsWith('/remove')).map(call => call.url).sort(),
+    ['/api/sessions/agent-a/remove', '/api/sessions/agent-b/remove', '/api/sessions/cmd-a/remove', '/api/sessions/cmd-b/remove'],
+    'the command sessions were removed only when Commands was shown',
+  )
+  assert.match(h.textOf('session-list'), /No sessions yet\./)
+})
+
+test('dashboard: a Remove-all confirmation is dropped when the view changes', async () => {
+  const sessions = [
+    uiSummary('agent-a', { name: 'agent alpha', agent: 'claude', command: ['claude'], state: 'ended', endedAt: '2026-01-01T00:05:00.000Z' }),
+    uiSummary('cmd-a', { name: 'shell@proj', agent: null, command: ['ls'], state: 'ended', endedAt: '2026-01-01T00:04:00.000Z' }),
+  ]
+  const { harness: h } = bootDashboard({
+    sessions,
+    details: detailsFor(sessions),
+    posts: { remove: splicingRemove(sessions) },
+  })
+  await h.flush()
+
+  h.click(h.button('Remove all'))
+  await h.flush()
+  assert.equal(h.buttons('Yes, remove them').length, 1)
+
+  h.click(h.byId('view-commands'))
+  await h.flush()
+  assert.equal(h.buttons('Yes, remove them').length, 0, 'the confirmation does not follow into the other view')
+  assert.ok(!/Remove all 1 earlier/.test(h.visibleText()))
+
+  h.click(h.byId('view-agents'))
+  await h.flush()
+  assert.equal(h.buttons('Yes, remove them').length, 0, 'switching back does not resurrect the dropped confirmation')
+  assert.ok(!h.fetchCalls.some(call => call.url.endsWith('/remove')), 'nothing was removed')
+
+  h.click(h.button('Remove all'))
+  await h.flush()
+  assert.equal(h.buttons('Yes, remove them').length, 1, 'Remove all can be asked again in the view it belongs to')
+})
+
+test('dashboard: the chosen view and its selection survive a poll, and a vanished selection is replaced within the view', async () => {
+  const sessions = [
+    uiSummary('agent-run', { name: 'claude work', agent: 'claude', command: ['claude'], state: 'running' }),
+    uiSummary('cmd-run', { name: 'shell@proj', agent: null, command: ['curl', 'https://example.com'], state: 'running' }),
+    uiSummary('cmd-end', { name: 'shell@proj', agent: null, command: ['ls', '~/.ssh'], state: 'ended', endedAt: '2026-01-01T00:04:00.000Z' }),
+  ]
+  const details = detailsFor(sessions)
+  const { harness: h } = bootDashboard({ sessions, details })
+  await h.flush()
+
+  h.click(h.byId('view-commands'))
+  await h.flush()
+  h.click(h.all('.session').find(row => row.textContent.includes('ls ~/.ssh')))
+  await h.flush()
+  assert.match(h.all('.selected')[0].textContent, /ls ~\/\.ssh/)
+
+  await h.runIntervals()
+  assert.equal(h.byId('view-commands').getAttribute('aria-pressed'), 'true', 'the view survives the poll')
+  assert.equal(h.all('.session').length, 2)
+  assert.equal(h.textOf('status'), '2 commands, 1 running')
+  assert.match(h.all('.selected')[0].textContent, /ls ~\/\.ssh/, 'the selection survives the poll')
+
+  const added = uiSummary('cmd-new', { name: 'shell@proj', agent: null, command: ['make', 'test'], state: 'ended', endedAt: '2026-01-01T00:03:00.000Z' })
+  sessions.push(added)
+  details[added.id] = uiDetail({ id: added.id, agent: null, state: 'ended' })
+  await h.runIntervals()
+  assert.equal(h.all('.session').length, 3, 'a new command session joins the shown view on the next poll')
+  assert.match(h.all('.selected')[0].textContent, /ls ~\/\.ssh/, 'the selection is not reset by the new arrival')
+  assert.equal(h.byId('view-agents').textContent, 'Agents · 1 · 1 running')
+
+  sessions.splice(sessions.findIndex(session => session.id === 'cmd-end'), 1)
+  await h.runIntervals()
+  assert.match(h.all('.selected')[0].textContent, /curl https:\/\/example\.com/, 'a selection that vanishes is replaced by a running session in the same view')
+})
+
+test('dashboard: search and the status filter act only on the shown view', async () => {
+  const sessions = [
+    uiSummary('agent-alpha', { name: 'alpha agent', agent: 'claude', command: ['claude'], state: 'running' }),
+    uiSummary('cmd-alpha', { name: 'shell@proj', agent: null, command: ['alpha-tool', '--go'], state: 'ended', endedAt: '2026-01-01T00:05:00.000Z' }),
+    uiSummary('cmd-run', { name: 'shell@proj', agent: null, command: ['curl', 'https://example.com'], state: 'running' }),
+  ]
+  const { harness: h } = bootDashboard({ sessions, details: detailsFor(sessions) })
+  await h.flush()
+
+  h.input(h.byId('search'), 'alpha')
+  await h.flush()
+  assert.deepEqual(rowTitles(h), ['alpha agent'], 'search in Agents matches only agent sessions')
+
+  h.click(h.byId('view-commands'))
+  await h.flush()
+  assert.deepEqual(rowTitles(h), ['alpha-tool --go'], 'the same search in Commands matches by command text')
+  assert.equal(h.textOf('status'), '2 commands, 1 running', 'the header counts the view, not the filtered rows')
+
+  h.change(h.byId('status-filter'), 'running')
+  await h.flush()
+  assert.equal(h.all('.session').length, 0, 'status and search combine within the view')
+
+  h.input(h.byId('search'), '')
+  await h.flush()
+  assert.deepEqual(rowTitles(h), ['curl https://example.com'], 'the status filter alone narrows Commands to its running session')
+
+  h.change(h.byId('status-filter'), 'all')
+  await h.flush()
+  assert.equal(h.all('.session').length, 2)
+})
+
+test('dashboard: a headless run of an agent binary is an agent session, and an empty Commands view offers Agents', async () => {
+  const headless = uiSummary('headless-claude', {
+    name: 'claude@proj', agent: 'claude', command: ['claude', '--print'], headless: true,
+    state: 'ended', endedAt: '2026-01-01T00:05:00.000Z',
+  })
+  const command = uiSummary('cmd-1', { name: 'shell@proj', agent: null, command: ['ls'], state: 'ended', endedAt: '2026-01-01T00:04:00.000Z' })
+  const sessions = [headless, command]
+  const { harness: h } = bootDashboard({ sessions, details: detailsFor(sessions) })
+  await h.flush()
+  assert.deepEqual(rowTitles(h), ['claude@proj'], 'a headless vajra run -- claude record names its agent and lists under Agents')
+  assert.equal(h.byId('view-commands').textContent, 'Commands · 1')
+
+  const only = bootDashboard({ sessions: [headless], details: detailsFor([headless]) })
+  await only.harness.flush()
+  only.harness.click(only.harness.byId('view-commands'))
+  await only.harness.flush()
+  assert.match(only.harness.textOf('session-list'), /No command sessions\. You have 1 agent session instead\./)
+  assert.match(only.harness.textOf('detail'), /No command sessions\. Switch to Agents/)
+  only.harness.click(only.harness.button('Show agents'))
+  await only.harness.flush()
+  assert.deepEqual(rowTitles(only.harness), ['claude@proj'])
+})
+
+function rightsBoxes(h) {
+  return h.all('input').filter(el => el.type === 'checkbox')
+}
+
+test('dashboard: the Files tab edits rights and Git mode for the selected running session', async () => {
+  const { harness: h } = bootDashboard({ sessions: [uiSummary('sess-1')], details: { 'sess-1': uiDetail() } })
+  await h.flush()
+  await clickTab(h, 'Files')
+
+  assert.match(h.visibleText(), /\(project root\)/)
+  assert.match(h.visibleText(), /a\.txt/)
+  assert.match(h.visibleText(), /Git access/)
+  assert.equal(h.byId('git-mode').value, 'read-only')
+
+  // Root first (4 boxes), then a.txt: its Write box is the sixth. Ticking it posts that path's new rights.
+  assert.ok(rightsBoxes(h).length >= 8)
+  const writeBox = rightsBoxes(h)[5]
+  assert.equal(writeBox.checked, false)
+  writeBox.checked = true
+  h.change(writeBox)
+  await h.flush()
+  const rightsPost = h.fetchCalls.find(c => c.url === '/api/sessions/sess-1/control/rights')
+  assert.ok(rightsPost, 'rights were posted to the selected session')
+  assert.equal(rightsPost.method, 'POST')
+  assert.deepEqual(rightsPost.body, { path: 'a.txt', isDir: false, read: true, write: true, delete: false, create: false })
+
+  // Unticking Read on the re-rendered row clears the rights that depend on it.
+  const readBox = rightsBoxes(h)[4]
+  readBox.checked = false
+  h.change(readBox)
+  await h.flush()
+  const secondPost = h.fetchCalls.filter(c => c.url === '/api/sessions/sess-1/control/rights').at(-1)
+  assert.deepEqual(secondPost.body, { path: 'a.txt', isDir: false, read: false, write: false, delete: false, create: false })
+
+  // A folder expands through the control list route for this session.
+  const folder = h.all('.name').find(el => el.textContent.includes('src'))
+  const caret = folder.children.find(el => el.tagName === 'BUTTON')
+  assert.ok(caret, 'the folder expander is a button')
+  h.click(caret)
+  await h.flush()
+  assert.ok(h.fetchCalls.some(c => c.url === '/api/sessions/sess-1/control/list?path=src'), 'expanding fetched the folder from this session')
+  assert.match(h.textOf('perm-tree'), /in\.txt/)
+
+  h.change(h.byId('git-mode'), 'commit')
+  await h.flush()
+  const gitPost = h.fetchCalls.find(c => c.url === '/api/sessions/sess-1/control/git')
+  assert.ok(gitPost, 'git mode was posted to the selected session')
+  assert.deepEqual(gitPost.body, { git: 'commit' })
+})
+
+test('dashboard: the Network tab shows applied against on-disk rules, confirms a mode switch with the server text, adds a host and allows a denial', async () => {
+  const policy = (allow, effective) => ({ mode: 'restricted', presets: ['npm'], allow, effective })
+  const control = {
+    'sess-1': uiControl({
+      applied: policy(['a.example:443'], ['a.example:443']),
+      pending: policy(['a.example:443', 'b.example:443'], ['a.example:443', 'b.example:443']),
+      denials: [
+        { target: 'refused2.example:443', kind: 'denied', reason: 'not in the allowlist', count: 2, lastSeen: 1_700_000_000_000, offerable: true },
+        { target: 'odd.example:8443', kind: 'denied', reason: 'refused', count: 1, lastSeen: 1_700_000_000_000, offerable: false },
+      ],
+    }),
+  }
+  const declined = bootDashboard({ sessions: [uiSummary('sess-1')], details: { 'sess-1': uiDetail() }, control, confirm: () => false })
+  await declined.harness.flush()
+  await clickTab(declined.harness, 'Network')
+  assert.match(declined.harness.visibleText(), /Applied: restricted/)
+  assert.match(declined.harness.visibleText(), /On disk \(takes effect after Apply and restart shell\)/)
+  assert.match(declined.harness.visibleText(), /Recent denials from the running shell/)
+  assert.match(declined.harness.visibleText(), /not a valid host:443 denial, so it cannot be allowed here/)
+  declined.harness.click(declined.harness.button('Switch to open networking'))
+  await declined.harness.flush()
+  assert.deepEqual(declined.harness.confirmCalls, ['switching to open text'], 'the server confirmation text is what was asked')
+  assert.ok(!declined.harness.fetchCalls.some(c => c.url.endsWith('/control/network/mode')), 'declining confirmed nothing')
+
+  const { harness: h } = bootDashboard({ sessions: [uiSummary('sess-1')], details: { 'sess-1': uiDetail() }, control })
+  await h.flush()
+  await clickTab(h, 'Network')
+
+  h.input(h.byId('ctl-network-add-host'), '  extra.example:443 ')
+  await h.flush()
+  h.click(h.button('Add host'))
+  await h.flush()
+  const addPost = h.fetchCalls.find(c => c.url === '/api/sessions/sess-1/control/network/allow')
+  assert.ok(addPost, 'the typed host was posted')
+  assert.deepEqual(addPost.body, { host: 'extra.example:443' }, 'the host is trimmed')
+  assert.equal(h.byId('ctl-network-add-host').value, '', 'the box is cleared after a successful add')
+
+  h.click(h.button('Allow refused2.example:443'))
+  await h.flush()
+  const allowPost = h.fetchCalls.find(c => c.url === '/api/sessions/sess-1/control/network/allow-denied')
+  assert.ok(allowPost, 'the denial was allowed through its own route')
+  assert.deepEqual(allowPost.body, { host: 'refused2.example:443' })
+
+  h.click(h.button('Switch to open networking'))
+  await h.flush()
+  assert.deepEqual(h.confirmCalls, ['switching to open text'])
+  const modePost = h.fetchCalls.find(c => c.url === '/api/sessions/sess-1/control/network/mode')
+  assert.ok(modePost, 'the mode switch was posted')
+  assert.deepEqual(modePost.body, { mode: 'open', confirm: 'switching to open text' })
+
+  const same = bootDashboard({ sessions: [uiSummary('sess-1')], details: { 'sess-1': uiDetail() } })
+  await same.harness.flush()
+  await clickTab(same.harness, 'Network')
+  assert.match(same.harness.visibleText(), /Running shell and on disk \(the same rules\)/, 'identical rules are shown once')
+})
+
+test('dashboard: a pending restart explains itself and applies through the control socket, with overload and problem banners', async () => {
+  const control = {
+    'sess-1': uiControl({
+      change: { kind: 'restart', reasons: ['rights changed'], added: [] },
+      preview: { agent: 'claude', resume: 'claude --resume abc', dropped: ['--token'], others: ['vite'] },
+      problem: 'the policy file cannot be used',
+      overload: { level: 'critical', why: 'the session uses too much memory', actsInMs: 29_500 },
+    }),
+  }
+  const { harness: h } = bootDashboard({ sessions: [uiSummary('sess-1')], details: { 'sess-1': uiDetail() }, control })
+  await h.flush()
+  assert.match(h.visibleText(), /Why a restart: rights changed\./)
+  assert.match(h.visibleText(), /Restart resumes claude with: claude --resume abc\./)
+  assert.match(h.visibleText(), /Not carried over: --token\./)
+  assert.match(h.visibleText(), /These will end and are not resumed: vite\./)
+  assert.match(h.visibleText(), /Overload critical: the session uses too much memory/)
+  assert.match(h.visibleText(), /Vajra will act in about 30s if this does not clear\./)
+  assert.match(h.visibleText(), /The rules cannot be used: the policy file cannot be used/)
+
+  h.click(h.button('Apply and restart shell'))
+  await h.flush()
+  const post = h.fetchCalls.find(c => c.url === '/api/sessions/sess-1/control/apply')
+  assert.ok(post, 'apply was posted to the selected session')
+  assert.equal(post.method, 'POST')
+  assert.deepEqual(post.body, {})
+})
+
+test('dashboard: headless and stale sessions are read-only in Files and Network, with the reason in one line', async () => {
+  for (const [overrides, pattern] of [
+    [{ headless: true }, /headless, so its rules cannot be changed here/],
+    [{ state: 'stale' }, /stale: its recorded process is gone, so its rules cannot be changed here/],
+  ]) {
+    const { harness: h } = bootDashboard({
+      sessions: [uiSummary('sess-1', overrides)],
+      details: { 'sess-1': uiDetail(overrides) },
+    })
+    await h.flush()
+    await clickTab(h, 'Files')
+    assert.match(h.visibleText(), pattern)
+    assert.equal(rightsBoxes(h).length, 0, 'no rights boxes when read-only')
+    assert.equal(h.document.getElementById('git-mode'), null, 'no Git selector when read-only')
+    await clickTab(h, 'Network')
+    assert.match(h.visibleText(), pattern)
+    assert.equal(h.document.getElementById('ctl-network-add-host'), null, 'no add-host box when read-only')
+  }
+})
+
+test('dashboard: an edit in flight, an expanded folder and a half-typed host survive a poll', async () => {
+  let resolveRights
+  const rightsAnswer = new Promise(resolve => { resolveRights = resolve })
+  const { harness: h } = bootDashboard({
+    sessions: [uiSummary('sess-1')],
+    details: { 'sess-1': uiDetail() },
+    posts: { rights: () => rightsAnswer.then(() => ({ ok: true })) },
+  })
+  await h.flush()
+  await clickTab(h, 'Files')
+
+  const folder = h.all('.name').find(el => el.textContent.includes('src'))
+  h.click(folder.children.find(el => el.tagName === 'BUTTON'))
+  await h.flush()
+  assert.match(h.textOf('perm-tree'), /in\.txt/)
+
+  const writeBox = rightsBoxes(h)[5]
+  writeBox.checked = true
+  h.change(writeBox)
+
+  await h.runIntervals()
+  assert.match(h.textOf('perm-tree'), /in\.txt/, 'the expanded folder stays expanded across the poll')
+  assert.equal(rightsBoxes(h)[5].checked, true, 'the edit still in flight is not unticked by the poll')
+  resolveRights()
+  await h.flush()
+  assert.deepEqual(h.fetchCalls.find(c => c.url.endsWith('/control/rights')).body, { path: 'a.txt', isDir: false, read: true, write: true, delete: false, create: false })
+
+  await clickTab(h, 'Network')
+  h.input(h.byId('ctl-network-add-host'), 'half-typed.example:44')
+  await h.flush()
+  await h.runIntervals()
+  assert.equal(h.byId('ctl-network-add-host').value, 'half-typed.example:44', 'the half-typed host survives the poll rebuild')
+  assert.equal(tabButton(h, 'Network').className, 'tab active')
+})
+
+test('dashboard: switching session while requests are in flight never shows the old session answer under the new one', async () => {
+  const alpha = uiSummary('sess-a', { name: 'alpha work', project: '/tmp/alpha' })
+  const beta = uiSummary('sess-b', { name: 'beta work', project: '/tmp/beta' })
+  const { harness: h, routes } = bootDashboard({
+    sessions: [alpha, beta],
+    details: { 'sess-a': uiDetail({ id: 'sess-a', name: 'alpha work', project: '/tmp/alpha' }), 'sess-b': uiDetail({ id: 'sess-b', name: 'beta work', project: '/tmp/beta' }) },
+  })
+  await h.flush()
+  assert.match(h.textOf('detail-title'), /alpha work/)
+
+  let resolveStatus
+  const held = new Promise(resolve => { resolveStatus = resolve })
+  h.routes = url => (url === '/api/sessions/sess-a/control/status' ? held.then(() => routes(url)) : routes(url))
+  await h.runIntervals()
+
+  h.click(h.all('.session').find(row => row.textContent.includes('beta work')))
+  await h.flush()
+  assert.match(h.textOf('detail-title'), /beta work/)
+
+  resolveStatus()
+  await h.flush()
+  assert.match(h.textOf('detail-title'), /beta work/, 'the late alpha answer did not replace beta')
+  assert.equal(h.all('.selected').length, 1)
+  assert.match(h.all('.selected')[0].textContent, /beta work/)
+})
+
+test('dashboard: a rights edit in flight for one session is sent only to that session when the selection moves', async () => {
+  const alpha = uiSummary('sess-a', { name: 'alpha work', project: '/tmp/alpha' })
+  const beta = uiSummary('sess-b', { name: 'beta work', project: '/tmp/beta' })
+  let resolveRights
+  const held = new Promise(resolve => { resolveRights = resolve })
+  const { harness: h } = bootDashboard({
+    sessions: [alpha, beta],
+    details: { 'sess-a': uiDetail({ id: 'sess-a', name: 'alpha work' }), 'sess-b': uiDetail({ id: 'sess-b', name: 'beta work' }) },
+    posts: { rights: () => held.then(() => ({ ok: true })) },
+  })
+  await h.flush()
+  await clickTab(h, 'Files')
+  const writeBox = rightsBoxes(h)[5]
+  writeBox.checked = true
+  h.change(writeBox)
+
+  h.click(h.all('.session').find(row => row.textContent.includes('beta work')))
+  await h.flush()
+  resolveRights()
+  await h.flush()
+
+  const rightsPosts = h.fetchCalls.filter(c => c.url.endsWith('/control/rights'))
+  assert.equal(rightsPosts.length, 1)
+  assert.equal(rightsPosts[0].url, '/api/sessions/sess-a/control/rights', 'the edit went to alpha only, never to beta')
+  assert.match(h.textOf('detail-title'), /beta work/)
+})
+
+test('dashboard: hostile strings from the control socket appear only as text', async () => {
+  const hostileControl = uiControl({
+    change: { kind: 'restart', reasons: [`why ${HOSTILE}`], added: [] },
+    preview: { agent: HOSTILE, resume: HOSTILE, dropped: [HOSTILE], others: [HOSTILE] },
+    problem: HOSTILE,
+    overload: { level: 'warning', why: HOSTILE },
+    applied: { mode: 'restricted', presets: [HOSTILE], allow: [HOSTILE], effective: [HOSTILE] },
+    denials: [{ target: HOSTILE, kind: 'denied', reason: HOSTILE, count: 1, lastSeen: 0, offerable: false }],
+  })
+  const { harness: h } = bootDashboard({
+    sessions: [uiSummary('sess-1')],
+    details: { 'sess-1': uiDetail() },
+    control: { 'sess-1': hostileControl },
+    lists: { 'sess-1:': { entries: [listEntry({ name: HOSTILE, path: HOSTILE, locked: HOSTILE })], create: false, read: true } },
+  })
+  await h.flush()
+  await clickTab(h, 'Files')
+  assert.ok(h.visibleText().includes(HOSTILE), 'Files shows the hostile text as text')
+  await clickTab(h, 'Network')
+  assert.ok(h.visibleText().includes(HOSTILE), 'Network shows the hostile text as text')
+  assert.ok(h.textWrites.some(w => w.text.includes(HOSTILE)))
+  const tags = new Set()
+  const collect = el => { tags.add(el.tagName); for (const child of el.childNodes) if (child._isElement) collect(child) }
+  collect(h.document.body)
+  assert.ok(!tags.has('IMG'), `no IMG element was created (tags: ${[...tags].join(',')})`)
 })

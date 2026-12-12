@@ -43,7 +43,7 @@
 <li><a href="limits.html">Resource limits and overload protection</a></li>
 <li><a href="activity.html">Activity and tracing</a></li>
 <li><a href="learn.html">Learn mode</a></li>
-<li><a href="dashboard.html">Dashboard and control page</a></li>
+<li><a href="dashboard.html">Dashboard</a></li>
 <li><a href="threat-model.html">Threat model and limits</a></li>
 <li><a href="troubleshooting.html">Troubleshooting and FAQ</a></li>
 <li><a href="reference.html">Reference</a></li>
@@ -82,29 +82,35 @@ vajra run -- make test   # one command, confined</code></pre></div>
 <p>If a cloned project came with a <code>.vajra.json</code> that loosens those protections, it is not applied until you review and trust that exact file — see <a href="configuration.html#floor-and-trust">Configuration: the floor and <code>vajra trust</code></a>.</p>
 
 <h2 id="startup-lines">Reading the startup lines</h2>
-<p>A run prints one status line on stderr, something like:</p>
-<div class="codeblock"><pre><code>vajra: /path/to/project: balanced (not saved; run vajra init to save it); writable package.json, src; create in .; 0 hidden; env: filtered; network: restricted to api.anthropic.com:443, platform.claude.com:443, registry.npmjs.org:443</code></pre></div>
-<p>(The writable list, hidden count and hosts depend on the project.) Read it as:</p>
+<p>A run prints labelled status lines on stderr, something like (wrapped to the terminal when there is one):</p>
+<div class="codeblock"><pre><code>vajra: project: /path/to/project
+  policy: balanced (not saved; run vajra init to save it)
+  writable: package.json, src
+  create in: .
+  hidden: none
+  env: filtered
+  network: restricted to api.anthropic.com:443, platform.claude.com:443, registry.npmjs.org:443</code></pre></div>
+<p>(The writable list, hidden paths and hosts depend on the project.) Read it as:</p>
 <ul>
-<li><strong>The policy named after the project</strong> — <code>balanced (not saved; …)</code> when no <code>.vajra.json</code> exists yet, or the file name when one is in use.</li>
+<li><strong>The policy line</strong> — <code>balanced (not saved; …)</code> when no <code>.vajra.json</code> exists yet, or the file name when one is in use.</li>
 <li><strong>Writable / create</strong> — the project paths the agent may change, and where it may create new names. Everything else in the project is read-only.</li>
-<li><strong>Hidden</strong> — how many paths are removed from the view entirely (such as a detected <code>.env</code>), with their names when there are any.</li>
+<li><strong>Hidden</strong> — the paths removed from the view entirely (such as a detected <code>.env</code>), or <code>none</code>.</li>
 <li><strong><code>env: filtered</strong></strong> — your shell&rsquo;s environment is not passed through except for a base set, the chosen agent&rsquo;s own variables, and names the policy allows.</li>
 <li><strong><code>network: restricted to …</strong></strong> — only the listed <code>host:443</code> destinations are reachable.</li>
 </ul>
 <h3 id="watch">Watch and control it</h3>
 <p>At a terminal, the <a href="dashboard.html">dashboard</a> starts and opens in your browser. Select a session to see what it did, then:</p>
 <ul>
-<li><strong>Configure</strong> to change its rights, network and Git access;</li>
+<li>change its rights, network and Git access in its Files and Network tabs;</li>
 <li><strong>Restart session</strong> or <strong>Stop session</strong>.</li>
 </ul>
-<p>If it did not open, run <code>vajra ui</code> for the address. <code>--no-browser</code> stops it opening. <code>--verbose</code> prints detailed startup lines.</p>
+<p>If it did not open, run <code>vajra ui</code> for the address, or start a session with <code>--open</code> to ask for it explicitly (even under <code>VAJRA_DASHBOARD=0</code>). <code>--no-browser</code> stops it opening, and <code>--headless</code> wins over <code>--open</code>. <code>--verbose</code> prints detailed startup lines.</p>
 
 <h2 id="refused-host">When a host is refused</h2>
 <p>The network is restricted by default: the agent&rsquo;s own model API and token endpoint, plus the registries of the ecosystems found in the project. Every other host is refused and named:</p>
 <div class="codeblock"><pre><code>vajra: network denied example.com:443 (not in the allowlist)
 vajra: to add example.com:443: vajra config set claude network.allow example.com:443 (adds the host to the restricted default); for this run only: --network open</code></pre></div>
-<p>Press <strong>Allow now</strong> in the dashboard, or <strong>Allow</strong> on the control page: it works on the agent&rsquo;s next attempt with no restart, and is saved in <code>.vajra.json</code>. To allow a host in every project, for one agent, the printed command adds it to the restricted default:</p>
+<p>Press <strong>Allow now</strong> in the dashboard: it works on the agent&rsquo;s next attempt with no restart, and is saved in <code>.vajra.json</code>. To allow a host in every project, for one agent, the printed command adds it to the restricted default:</p>
 <div class="codeblock"><pre><code>vajra config set claude network.allow example.com:443</code></pre></div>
 <p>To check before starting whether a path or host would be allowed, and which rule decides it, use <code>vajra why &lt;path&gt;</code> or <code>vajra why &lt;host&gt;:443</code>. To open the network for one run only: <code>vajra --network open claude</code> (flag before the agent name).</p>
 

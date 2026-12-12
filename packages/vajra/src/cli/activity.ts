@@ -1,6 +1,7 @@
 import { Command, InvalidArgumentError, Option } from 'commander'
 import { closeSync, fstatSync, lstatSync, openSync, readSync } from 'node:fs'
 import { briefSafe, displaySafe } from './display.js'
+import { formatTable, printWrapped, terminalWidth, visibleLength } from './format.js'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { activityRoot, findSession, listSessions, pruneActivity, readEvents, type StoredSession } from '../activity/log.js'
@@ -16,7 +17,7 @@ const USAGE = 'Usage: vajra activity [list | show [id|last] | suggest [id|last] 
 
 /** Every human-readable line passes through here: recorded text is untrusted (see sanitize.ts). */
 function out(line = ''): void {
-  console.log(displaySafe(line))
+  printWrapped(displaySafe(line), process.stdout)
 }
 
 function ago(ms: number): string {
@@ -73,9 +74,26 @@ function printList(): void {
     out('No recorded sessions yet. Run an agent with vajra, then run: vajra activity')
     return
   }
-  out('ID                        STATE         AGE   AGENT        PROJECT  NAME')
-  for (const session of sessions.slice(0, 30)) {
-    out(`${session.meta.id.padEnd(25)} ${state(session).padEnd(13)} ${ago(Date.now() - session.meta.startedAt).padEnd(5)} ${(session.meta.agent ?? '-').padEnd(12)} ${session.meta.project}  ${sessionDisplayName(session.meta) ?? '-'}`)
+  const cellsOf = (session: StoredSession): string[] => [
+    session.meta.id,
+    state(session),
+    ago(Date.now() - session.meta.startedAt),
+    session.meta.agent ?? '-',
+    session.meta.project,
+    sessionDisplayName(session.meta) ?? '-',
+  ]
+  const table = formatTable(['ID', 'STATE', 'AGE', 'AGENT', 'PROJECT', 'NAME'], sessions.slice(0, 30).map(cellsOf))
+  const width = terminalWidth(process.stdout)
+  if (width === null || table.every(line => visibleLength(line) <= width)) {
+    for (const line of table) printWrapped(line, process.stdout)
+  } else {
+    for (const session of sessions.slice(0, 30)) {
+      const cells = cellsOf(session)
+      out(`${cells[0]}  ${cells[1]}`)
+      out(`  age: ${cells[2]} · agent: ${cells[3]}`)
+      out(`  project: ${cells[4]}`)
+      out(`  name: ${cells[5]}`)
+    }
   }
   if (sessions.length > 30) out(`… ${sessions.length - 30} older sessions not shown`)
   const total = sessions.reduce((sum, session) => sum + session.sizeBytes, 0)
@@ -134,10 +152,11 @@ function printShow(loaded: Loaded): void {
   }
 
   if (meta.sources.net || summary.hosts.length > 0) {
+    const hostWidth = Math.max(0, ...summary.hosts.map(host => displaySafe(`${host.host}:${host.port}`).length))
     printSection('Hosts reached', summary.hosts.map(host => {
       const bits = [host.allowed > 0 ? `allowed ×${host.allowed}` : '', host.denied > 0 ? `DENIED ×${host.denied}` : '', host.failed > 0 ? `failed ×${host.failed}` : ''].filter(bit => bit !== '')
       const why = host.reason === undefined ? '' : ` (${shortNetworkReason(host.reason)})`
-      return `${`${host.host}:${host.port}`.padEnd(40)} ${bits.join(', ')}${why}`
+      return `${displaySafe(`${host.host}:${host.port}`).padEnd(hostWidth)}  ${bits.join(', ')}${why}`
     }))
     if (summary.hosts.length === 0) out('  none')
   }
@@ -203,7 +222,7 @@ async function tail(selector: string): Promise<void> {
 }
 
 function fail(message: string): void {
-  process.stderr.write(`vajra: activity: ${briefSafe(message)}\n`)
+  printWrapped(`vajra: activity: ${briefSafe(message)}`, process.stderr, { indent: ' '.repeat(17) })
   process.exitCode = 1
 }
 

@@ -12,7 +12,7 @@ import { sessionSummaryLines } from '../activity/session-summary.js'
 import { changeScopeForPolicy } from '../activity/scope.js'
 import { safe } from '../activity/sanitize.js'
 import { defaultSessionName } from '../activity/name.js'
-import { displayLine } from './display.js'
+import { displayLine, proseLines, terminalWidth } from './display.js'
 import { diskUsage, freeDiskBytes, pollingLimits, startGuardrails, type Limits } from '../session/guardrails.js'
 import { createDiskGrowthPublisher } from '../session/disk-registry.js'
 import { resolveEffectiveLimits, type ResolvedLimits } from '../guard/limits-policy.js'
@@ -30,7 +30,7 @@ import {
   type LearnCollector,
 } from './learn.js'
 import type { TraceZones } from '../activity/trace.js'
-// The control page server is imported lazily below: a headless run never starts it.
+// The control socket server is imported lazily below: a headless run never starts it.
 import { agentOf, findAgent, findCommand, findShellInnerPid, planRestart, resumeCommand, type RunningAgent } from '../session/resume.js'
 import { procStartTime, waitGone } from '../platform/processes.js'
 import { auditGitState, formatGitAudit } from '../session/git-audit.js'
@@ -45,8 +45,7 @@ import { startOverloadGuard } from '../session/overload-guard.js'
 import { DEFAULT_LIMITS, type OverloadLimits } from '../session/overload.js'
 import type { OverloadSettings } from '../guard/overload-policy.js'
 import { protectedChain } from '../session/protected.js'
-import { openBrowser } from '../ui/browser.js'
-import { controlSocketPath, prepareControlDir, removePanelRecord, stateInsideProject, writePanelRecord } from '../session/control.js'
+import { controlSocketPath, prepareControlDir, stateInsideProject } from '../session/control.js'
 import { restartPreview } from '../session/preview.js'
 import { closeFd } from '@codekalakaars/vajra-sandbox'
 import { startTracing } from '../activity/trace.js'
@@ -188,7 +187,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
     if (!options.headless && process.stderr.isTTY === true && (knownAgent !== null || (childPid > 0 && findAgent(childPid) !== null))) return
     process.stderr.write(displayLine(line))
   }
-  // The control page's first edit must start from the network this session really has, except for a one-run --network: that is not a setting, and writing it into .vajra.json would keep the network open (or closed) after the run.
+  // The dashboard's first edit (through the control socket) must start from the network this session really has, except for a one-run --network: that is not a setting, and writing it into .vajra.json would keep the network open (or closed) after the run.
   setPanelBaseNetwork(resolution.standingNetwork)
   const loopbackPorts = dedupeLoopbackEndpoints([...(options.loopbackPorts ?? []), ...(options.parentLoopback ? parentLoopbackPorts() : [])])
   return (async (): Promise<Session> => {
@@ -321,7 +320,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
           void (async () => {
             await stop()
             const audit = launch.gitAudit ? auditGitState(projectRoot, launch.gitAudit) : []
-            for (const line of formatGitAudit(audit)) process.stderr.write(displayLine(line))
+            for (const line of formatGitAudit(audit, terminalWidth(process.stderr))) process.stderr.write(displayLine(line))
             const securityFailure = audit.some(finding => finding.kind === 'security-failure')
             const known = request.kind === 'command' ? agentOf(request.command) : null
             resolve({
@@ -434,14 +433,18 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
     }
   }
 
-  let panel: Awaited<ReturnType<(typeof import('../panel/server.js'))['startPanel']>> | null = null
-  let panelAttempted = false
-  const startPanelOnce = async (): Promise<typeof panel> => {
-    if (headless || panelAttempted) return null
-    panelAttempted = true
+  let control: Awaited<ReturnType<(typeof import('../panel/control-server.js'))['startControlServer']>> | null = null
+  let controlAttempted = false
+  const startControlOnce = async (): Promise<typeof control> => {
+    if (headless || controlAttempted) return null
+    controlAttempted = true
     try {
-      const startedPanel = await (await import('../panel/server.js')).startPanel({
+      if (prepareControlDir() === null) throw new Error('the control directory cannot be made private')
+      const socket = controlSocketPath(process.pid)
+      if (socket === null) throw new Error('the state directory path is too long for a control socket')
+      return await (await import('../panel/control-server.js')).startControlServer({
         projectRoot,
+        controlSocket: socket,
         ...(options.preset !== undefined ? { preset: options.preset } : {}),
         appliedPolicy: () => current?.applied ?? '',
         agent: () => (current ? findAgent(current.pid)?.name ?? null : null),
@@ -465,15 +468,8 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
           ? null
           : { applied: current.network, denials: network.current?.denials ?? [] },
       })
-      const started = procStartTime(process.pid)
-      if (started !== null) writePanelRecord({ version: 1, pid: process.pid, port: startedPanel.port, token: startedPanel.token, procStartTime: started })
-      const asked = options.open === true && options.browser !== false
-      const opened = asked && await openBrowser(startedPanel.browserUrl)
-      if (opened) process.stderr.write('vajra: control page opened in your browser\n')
-      else if (asked) process.stderr.write(`vajra: control page: ${startedPanel.browserUrl}\n`)
-      return startedPanel
     } catch (error) {
-      process.stderr.write(displayLine(`vajra: warning: the control page could not start (${error instanceof Error ? error.message : String(error)}); the session runs without it\n`))
+      process.stderr.write(displayLine(`vajra: warning: the dashboard cannot control this session (${error instanceof Error ? error.message : String(error)}); the session runs without it\n`))
       return null
     }
   }
@@ -556,20 +552,20 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
       if (!headless && !dashboardAttempted) {
         dashboardAttempted = true
         const { autoDashboardWanted, ensureDashboard, watchDashboard } = await import('../ui/autostart.js')
-        if (autoDashboardWanted({ headless, stdinTty: process.stdin.isTTY === true, stderrTty: process.stderr.isTTY === true })) {
+        const autoWanted = autoDashboardWanted({ headless, stdinTty: process.stdin.isTTY === true, stderrTty: process.stderr.isTTY === true })
+        // An explicit --open asked for a tab, so it is honoured even where the automatic start would not happen (VAJRA_DASHBOARD=0, no terminal): the dashboard starts if needed and this one call opens one tab even if another is already watching. --no-browser still wins, and this whole block is skipped under --headless, which means no dashboard or browser at all, so --headless wins over --open too.
+        const explicitOpen = options.open === true && options.browser !== false
+        if (autoWanted || explicitOpen) {
           const browser = options.browser !== false
-          await ensureDashboard({ browser })
+          await ensureDashboard({ browser, ...(explicitOpen ? { explicitOpen: true } : {}) })
+          // Crash recovery keeps the automatic rule (open only when nothing is watching the restarted dashboard); the explicit tab above is this command's one.
           stopWatchingDashboard = watchDashboard({ browser })
         }
       }
       current = await startSession(projectRoot, bubblewrap.path, next, network, { ...options, headless, workingDir: resolved.workingDir, ...(learnCollector !== null ? { learnCollector } : {}) })
       learnSessionStarted = true
       recordPolicyApplied(current.applied)
-      panel ??= await startPanelOnce()
-      if (panel !== null) {
-        const socket = prepareControlDir() === null ? null : controlSocketPath(process.pid)
-        if (socket !== null) await panel.listenControl(socket).catch(() => {})
-      }
+      control ??= await startControlOnce()
       if (pendingSignal !== null) {
         const early = pendingSignal
         pendingSignal = null
@@ -695,10 +691,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
     if (parentWatch !== null) clearInterval(parentWatch)
     stopWatchingDashboard?.()
     await network.close()
-    if (panel !== null) {
-      removePanelRecord(process.pid, panel.token)
-      await panel.close()
-    }
+    if (control !== null) await control.close()
     resetTerminal()
     if (noPolicy !== null) {
       try {
@@ -720,7 +713,9 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
     }
     try {
       if (finished !== null && (!headless || options.summary === true)) {
-        for (const line of sessionSummaryLines(finished)) process.stderr.write(displayLine(line))
+        for (const line of sessionSummaryLines(finished)) {
+          for (const physical of proseLines(line, terminalWidth(process.stderr))) process.stderr.write(displayLine(physical))
+        }
       }
     } catch {}
     timingMark('session-done')

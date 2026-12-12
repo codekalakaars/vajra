@@ -20,7 +20,7 @@ import { buildConfinedEnv } from '../guard/env-policy.js'
 import { createAgentState } from '../session/agent-state.js'
 import { removeTree } from '../session/remove-tree.js'
 import { removeIfKilled } from '../session/reaper.js'
-import { displaySafe } from './display.js'
+import { compactPaths, displaySafe, labelledLines, listLines, proseLines, terminalWidth, wrapUnits } from './display.js'
 import { ensureProjectCache, projectCacheDir } from '../session/caches.js'
 import { auditGitStateAgainstPrevious, formatGitAudit, readGitAuditSnapshot, snapshotGitState, writeGitAuditSnapshot, type GitAuditSnapshot } from '../session/git-audit.js'
 import { SHIM_DIR, refreshNotice, writeNotice, type NoticeInput } from '../session/notice.js'
@@ -484,11 +484,13 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
 
   const cacheDir = projectCacheDir(projectRoot, home)
   ensureProjectCache(cacheDir)
+  // Startup lines are built for the terminal they will be printed on: wrapped to its width there, and one stable line per label when stderr is piped.
+  const outputWidth = terminalWidth(process.stderr)
   const auditFile = join(cacheDir, 'git-audit.json')
   const previousAudit = readGitAuditSnapshot(auditFile)
   const hasGitMetadata = existsSync(join(projectRoot, '.git'))
   const gitAudit = hasGitMetadata ? snapshotGitState(projectRoot, [...view.protectedGit, ...view.gitConfigProtected]) : null
-  const auditMessages = hasGitMetadata || previousAudit ? formatGitAudit(auditGitStateAgainstPrevious(projectRoot, previousAudit)) : []
+  const auditMessages = hasGitMetadata || previousAudit ? formatGitAudit(auditGitStateAgainstPrevious(projectRoot, previousAudit), outputWidth) : []
   if (gitAudit) writeGitAuditSnapshot(auditFile, gitAudit)
 
   const shims = mkdtempSync(join(outerTmpdir(), 'vajra-shims-'))
@@ -547,14 +549,13 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   const inner = [nodeBinary, join(dirname(fileURLToPath(import.meta.url)), 'shell-inner.js'), projectRoot, JSON.stringify(view.hidden), JSON.stringify(resume ?? []), cacheDir, tmpDir, JSON.stringify(grantPolicy), restricted ? SANDBOX_EGRESS_SOCKET : '', JSON.stringify(learning ? ['*:443'] : restricted ? [...(options.network?.allow ?? [])] : []), JSON.stringify(direct ? options.command : []), resolution.innerOverride === undefined ? '' : JSON.stringify(resolution.innerOverride), workingDir, options.headless ? '1' : '', quiet ? '1' : '', traceSocket === undefined ? '' : '3', options.traceReads === true ? '1' : '', JSON.stringify(restricted ? [...loopbackPorts] : []), JSON.stringify(inbound === undefined ? [] : inbound.ports), JSON.stringify(effectiveSessionName), options.traceExecOnly === true ? '1' : '', policy.fromFile ? '1' : '']
   const grantedNames = AGENTS.filter(agent => grantPolicy.agentState.some(state => state.name === agent.name)).map(agent => agent.name)
   const everyAgent = grantedNames.length === AGENTS.length
-  const createdLine = createdStateMessage(madeState.created, home)
-  const messages: string[] = createdLine === null ? [] : [createdLine]
+  const messages: string[] = createdStateMessage(madeState.created, home, outputWidth).map(line => `${line}\n`)
   const resolved = new Set(grantPolicy.agentState.map(state => state.name))
   for (const note of relativeOverrideNotes(rawShellEnv)) {
     if (resolved.has(note.agent)) messages.push(`${note.message}\n`)
   }
   messages.push(direct ? `vajra: run on ${projectRoot}\n` : `vajra: shell on ${projectRoot}\n`)
-  messages.push(agentStateMessage(grantPolicy.agentState, home, everyAgent))
+  messages.push(...agentStateMessage(grantPolicy.agentState, home, everyAgent, outputWidth).map(line => `${line}\n`))
   if (!direct || chosen.length > 1) messages.push(`vajra: ${agentScopeLine(chosen)}\n`)
   if (grantedNames.length > 1) {
     messages.push(everyAgent
@@ -570,10 +571,10 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
       ? 'vajra: no .vajra.json here, so the --preset balanced policy applies in memory and nothing was written\n'
       : 'vajra: no .vajra.json here, so the balanced policy from your configuration applies in memory and nothing was written\n')
   else if (!policy.fromFile) messages.push(options.preset === undefined && resolution.user?.preset === 'review'
-    ? 'vajra: no .vajra.json here, so the review policy from your configuration applies in memory and nothing was written. Add rules on the control page, or see docs/project-policy.md\n'
-    : 'vajra: no .vajra.json here, so the project is read-only (--preset review). Add rules on the control page, or see docs/project-policy.md\n')
-  if (view.hidden.length > 0) messages.push(`vajra: hidden: ${view.hidden.join(', ')}\n`)
-  if (view.writable.length > 0) messages.push(`vajra: writable: ${view.writable.join(', ')}\n`)
+    ? 'vajra: no .vajra.json here, so the review policy from your configuration applies in memory and nothing was written. Add rules in the dashboard (vajra ui), or see docs/project-policy.md\n'
+    : 'vajra: no .vajra.json here, so the project is read-only (--preset review). Add rules in the dashboard (vajra ui), or see docs/project-policy.md\n')
+  if (view.hidden.length > 0) messages.push(...listLines('vajra: hidden:', view.hidden, outputWidth, { compact: true }).map(line => `${line}\n`))
+  if (view.writable.length > 0) messages.push(...listLines('vajra: writable:', view.writable, outputWidth, { compact: true }).map(line => `${line}\n`))
   if (policy.git === 'commit') messages.push('vajra: git commit mode is on; git configuration changes and worktree/submodule setup commands are blocked by policy. Ask the developer to run them outside this shell.\n')
   if (linkedWorktree && policy.git === 'commit') messages.push(`vajra: linked worktree commit mode: this worktree's admin directory and the common objects, refs and logs/refs at ${linkedWorktree.commonDir} are writable, so any branch of the main repository can be moved; its config is shown scrubbed of credentials, and config, hooks, packed-refs and the pointer files stay read-only or absent.\n`)
   else if (linkedWorktree) messages.push(`vajra: linked worktree: read-only git metadata at ${linkedWorktree.commonDir} (its config is shown scrubbed of credentials); git commands that write under .git will fail unless git commit mode is enabled for this project.\n`)
@@ -584,55 +585,85 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   if (view.gitScanDirectories > 0) messages.push(`vajra: protected git metadata in repositories found at startup (${view.gitScanDirectories} writable-folder directories scanned). Repositories created later need a shell restart to be protected.\n`)
   for (const path of view.gitConfigProtected) messages.push(`vajra: git config points at ${JSON.stringify(path)}, kept read-only\n`)
   messages.push(...view.gitWarnings)
-  for (const path of view.writable.filter(path => ['node_modules', 'target'].includes(path.split('/').at(-1) ?? ''))) {
-    messages.push(`vajra: warning: ${path}/ is writable. Changes there do not show in git diff, and run when you build or test.\n`)
+  // Said once for every such folder, with the folders listed after it, instead of repeating the same sentence per folder.
+  const riskyFolders = compactPaths(view.writable.filter(path => ['node_modules', 'target'].includes(path.split('/').at(-1) ?? '')).map(path => `${path}/`))
+  if (riskyFolders.length > 0) {
+    const words = 'vajra: warning: these folders are writable. Changes there do not show in git diff, and run when you build or test:'.split(' ')
+    const units = [
+      ...words.map(word => ({ text: word, sep: ' ' })),
+      ...riskyFolders.map((path, index) => ({ text: path, sep: index < riskyFolders.length - 1 ? ', ' : '' })),
+    ]
+    messages.push(...wrapUnits(units, '', '  ', outputWidth).map(line => `${line}\n`))
   }
-  if (view.creatable.length > 0) messages.push(`vajra: new files allowed in: ${view.creatable.join(', ')}\n`)
+  if (view.creatable.length > 0) messages.push(...listLines('vajra: new files allowed in:', view.creatable, outputWidth, { compact: true }).map(line => `${line}\n`))
   messages.push(`vajra: tool caches for this project: ${cacheDir}\n`)
-  for (const line of confinedEnv.lines) messages.push(`${line}\n`)
+  // The first physical line of each env line the quiet filter keeps, judged on the whole logical line before wrapping.
+  const keptEnvFirstLines = new Set<string>()
+  for (const line of confinedEnv.lines) {
+    const physical = proseLines(line, outputWidth).map(physicalLine => `${physicalLine}\n`)
+    if (options.headless === true || line.includes('secret-looking')) keptEnvFirstLines.add(physical[0]!)
+    messages.push(...physical)
+  }
   messages.push(...auditMessages)
   if (resume) messages.push(`vajra: resuming ${resume[0]}\n`)
   // The restricted banner is printed by shell-inner only after the relay is listening and the guard has been applied, so a failed setup never looks like a restricted shell.
   if (options.learn === true) messages.push('vajra: warning: LEARNING RUN (--learn): file attempts are being recorded to propose policy rights at the end. Confinement is unchanged — nothing is loosened by learning, and this is not a weaker sandbox. Nothing will be written unless you ask with --learn-write or answer yes at the end.\n')
   if (learning) messages.push('vajra: warning: network learning: every host on port 443 is allowed and recorded; this is not a restricted network\n')
-  else if (restricted) messages.push('vajra: denied hosts can be allowed on the control page\n')
+  else if (restricted) messages.push('vajra: denied hosts can be allowed in the dashboard (vajra ui)\n')
   else if (options.networkMode === 'open') messages.push('vajra: warning: --network open: the network is not restricted for this run\n')
   else messages.push('vajra: network: NOT restricted\n')
   if (!direct) messages.push('vajra: Type exit to leave.\n')
 
+  let quietStatusCount = 0
   if (quiet) {
-    const writableShown = view.writable.length > 0 ? view.writable.join(', ') : 'none (read-only)'
-    const creatableShown = view.creatable.length > 0 ? `; create in ${view.creatable.join(', ')}` : ''
-    const hiddenShown = view.hidden.length > 0 ? `${view.hidden.length} hidden (${view.hidden.join(', ')})` : '0 hidden'
-    const networkShown = learning
-      ? 'learning (every host on 443 allowed and logged)'
-      : restricted
-      ? policy.network.effective.length > 0 ? `restricted to ${policy.network.effective.join(', ')}` : 'restricted: no hosts allowed'
-      : 'open'
+    // One labelled line per fact (wrapped to the terminal when there is one), instead of every fact joined into a single line that runs off the screen on a large project. No path or host is dropped: long lists wrap, and shared parents are compacted by compactPaths.
     const policyShown = policy.fromFile
       ? POLICY_FILE
       : effectivePreset === 'balanced'
         ? 'balanced (not saved; run vajra init to save it)'
         : 'review (read-only, not saved)'
-    const configShown = resolution.configName !== null ? `; config: ${resolution.configName}` : ''
-    const agentsShown = !direct || chosen.length > 1 ? `; agents: ${chosen.map(profile => profile.name).join(', ') || 'none'}` : ''
-    const status = options.headless
-      ? `vajra: headless: writable ${writableShown}${creatableShown}; ${hiddenShown}; network: ${networkShown}${agentsShown}${configShown}\n`
-      : `vajra: ${projectRoot}: ${policyShown}; writable ${writableShown}${creatableShown}; ${hiddenShown}; env: ${policy.env.mode}; network: ${networkShown}${agentsShown}${configShown}\n`
-    const envLines = new Set(confinedEnv.lines.map(line => `${line}\n`))
-    const kept = messages.filter(line =>
-      line.includes('warning:')
-      || line.includes('ignoring relative')
-      || line.includes('ignored because this project has a')
-      || line.includes('ignored .vajra.json')
-      || (envLines.has(line) && (options.headless === true || line.includes('secret-looking')))
-      || auditMessages.includes(line)
-      || view.gitWarnings.includes(line)
-      || line.startsWith('vajra: git config points at')
-      || line.startsWith('vajra: cgroup:'),
-    )
+    const statusLines: string[] = []
+    if (options.headless) {
+      statusLines.push('vajra: headless:')
+    } else {
+      statusLines.push(...labelledLines('vajra: project:', projectRoot, outputWidth))
+      statusLines.push(...labelledLines('  policy:', policyShown, outputWidth))
+    }
+    statusLines.push(...listLines('  writable:', view.writable.length > 0 ? view.writable : ['none (read-only)'], outputWidth, { compact: true }))
+    if (view.creatable.length > 0) statusLines.push(...listLines('  create in:', view.creatable, outputWidth, { compact: true }))
+    statusLines.push(...listLines('  hidden:', view.hidden.length > 0 ? view.hidden : ['none'], outputWidth, { compact: true }))
+    if (!options.headless) statusLines.push(...labelledLines('  env:', policy.env.mode, outputWidth))
+    if (learning) {
+      statusLines.push(...labelledLines('  network:', 'learning (every host on 443 allowed and logged)', outputWidth))
+    } else if (restricted && policy.network.effective.length > 0) {
+      statusLines.push(...listLines('  network: restricted to', policy.network.effective, outputWidth))
+    } else if (restricted) {
+      statusLines.push(...labelledLines('  network:', 'restricted: no hosts allowed', outputWidth))
+    } else {
+      statusLines.push(...labelledLines('  network:', 'open', outputWidth))
+    }
+    if (!direct || chosen.length > 1) statusLines.push(...listLines('  agents:', chosen.length > 0 ? chosen.map(profile => profile.name) : ['none'], outputWidth))
+    if (resolution.configName !== null) statusLines.push(...labelledLines('  config:', resolution.configName, outputWidth))
+    // A wrapped message is several physical lines: the first decides whether it is kept in quiet mode, and its indented continuations follow it.
+    const kept: string[] = []
+    let keeping = false
+    for (const line of messages) {
+      if (line.startsWith('vajra:')) {
+        keeping = line.includes('warning:')
+          || line.includes('ignoring relative')
+          || line.includes('ignored because this project has a')
+          || line.includes('ignored .vajra.json')
+          || keptEnvFirstLines.has(line)
+          || auditMessages.includes(line)
+          || view.gitWarnings.includes(line)
+          || line.startsWith('vajra: git config points at')
+          || line.startsWith('vajra: cgroup:')
+      }
+      if (keeping) kept.push(line)
+    }
     messages.length = 0
-    messages.push(status, ...kept)
+    quietStatusCount = statusLines.length
+    messages.push(...statusLines.map(line => `${line}\n`), ...kept)
   }
 
   let noticeInput: NoticeInput | null = null
@@ -700,10 +731,10 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
       ...(cgroupOptions.limits.maxCpuCores !== undefined ? [`cpu.max ${cpuMaxValue(cgroupOptions.limits.maxCpuCores)}`] : []),
       ...(cgroupOptions.limits.maxMemoryBytes !== undefined ? [`memory.max ${cgroupOptions.limits.maxMemoryBytes} bytes (swap off)`] : []),
     ]
-    const line = `vajra: cgroup: kernel limits under ${createdCgroup.parentDir} (${mode}; ${parts.length > 0 ? parts.join(', ') : 'no process, memory or CPU limit set to enforce'}); the polling guards still apply\n`
+    const cgroupLines = proseLines(`vajra: cgroup: kernel limits under ${createdCgroup.parentDir} (${mode}; ${parts.length > 0 ? parts.join(', ') : 'no process, memory or CPU limit set to enforce'}); the polling guards still apply`, outputWidth).map(line => `${line}\n`)
     if (mode === 'explicit' || !quiet) {
-      if (quiet) messages.splice(1, 0, line)
-      else messages.push(line)
+      if (quiet) messages.splice(quietStatusCount, 0, ...cgroupLines)
+      else messages.push(...cgroupLines)
     }
     return { path: createdCgroup.path, name: createdCgroup.name, parentDir: createdCgroup.parentDir, mode, limits: cgroupOptions.limits }
   })()
@@ -773,17 +804,17 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   }
 }
 
-function agentStateMessage(state: { name: string; paths: string[] }[], home: string, everyAgent: boolean): string {
-  if (state.length === 0) return 'vajra: agent state granted: none\n'
+function agentStateMessage(state: { name: string; paths: string[] }[], home: string, everyAgent: boolean, width: number | null): string[] {
+  if (state.length === 0) return ['vajra: agent state granted: none']
   const shown = (path: string) => (path.startsWith(`${home}/`) ? `~/${path.slice(home.length + 1)}` : path)
   const parts = state.map(agent => agent.paths.length > 0
     ? `${agent.name} (${agent.paths.map(shown).join(', ')})`
     : `${agent.name} (none of its directories exist yet)`)
-  return `vajra: agent state granted: ${parts.join(', ')}${everyAgent ? ' (all known agents)' : ''}\n`
+  return proseLines(`vajra: agent state granted: ${parts.join(', ')}${everyAgent ? ' (all known agents)' : ''}`, width)
 }
 
-function createdStateMessage(created: { agent: string; path: string }[], home: string): string | null {
-  if (created.length === 0) return null
+function createdStateMessage(created: { agent: string; path: string }[], home: string, width: number | null): string[] {
+  if (created.length === 0) return []
   const shown = (path: string) => (path.startsWith(`${home}/`) ? `~/${path.slice(home.length + 1)}` : path)
   const byAgent = new Map<string, string[]>()
   for (const item of created) {
@@ -792,7 +823,7 @@ function createdStateMessage(created: { agent: string; path: string }[], home: s
     byAgent.set(item.agent, paths)
   }
   const parts = [...byAgent].map(([agent, paths]) => `${agent} state ${paths.length === 1 ? 'directory' : 'directories'} ${paths.join(', ')}`)
-  return `vajra: created ${parts.join('; ')}\n`
+  return proseLines(`vajra: created ${parts.join('; ')}`, width)
 }
 
 function isUnder(root: string, path: string): boolean {

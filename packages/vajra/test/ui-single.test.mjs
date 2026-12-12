@@ -32,7 +32,7 @@ function fixture(t) {
   const uiFile = join(state, 'vajra', 'ui.json')
   const run = args => spawnSync(process.execPath, [cli, ...args], { cwd: project, env, encoding: 'utf-8', timeout: 30_000 })
   async function startUi(args = []) {
-    const child = track(spawn(process.execPath, [cli, 'ui', ...args], { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] }))
+    const child = track(spawn(process.execPath, [cli, 'ui', '--foreground', ...args], { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] }))
     let text = ''
     const found = new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error(`no dashboard line after 15s; got:\n${text}`)), 15_000)
@@ -264,4 +264,21 @@ test('vajra status names the dashboard without its token, in text and JSON', asy
 
   const humanAfter = fx.run(['status'])
   assert.equal(humanAfter.stdout.trim().split('\n').at(-1), 'dashboard: not running (start it with vajra ui)')
+})
+
+test('a plain `vajra ui` leaves the dashboard in the background and returns; --stop ends it', async t => {
+  const fx = fixture(t)
+  t.after(() => fx.run(['ui', '--stop']))
+  const started = fx.run(['ui'])
+  assert.equal(started.status, 0, started.stderr)
+  const record = JSON.parse(readFileSync(fx.uiFile, 'utf-8'))
+  assert.ok(started.stderr.includes(`vajra: dashboard: http://127.0.0.1:${record.port}/#${record.token}`), started.stderr)
+  assert.match(started.stderr, /runs in the background/)
+  assert.ok(!processGone(record.pid), 'the dashboard ended with the command that started it')
+  const res = await fetch(`http://127.0.0.1:${record.port}/api/sessions`, { headers: { Authorization: `Bearer ${record.token}` } })
+  assert.equal(res.status, 200)
+
+  const stopped = fx.run(['ui', '--stop'])
+  assert.equal(stopped.status, 0, stopped.stderr)
+  assert.ok(await waitFor(() => processGone(record.pid)), 'the background dashboard survived --stop')
 })

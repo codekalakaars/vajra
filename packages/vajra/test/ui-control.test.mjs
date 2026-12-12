@@ -44,6 +44,7 @@ async function setup(t) {
   writeFileSync(join(project, '.vajra.json'), JSON.stringify(policy))
   const env = { ...process.env, HOME: home, XDG_STATE_HOME: join(root, 'state'), XDG_CONFIG_HOME: '', XDG_CACHE_HOME: '', XDG_DATA_HOME: '', XDG_RUNTIME_DIR: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', DISPLAY: '', WAYLAND_DISPLAY: '', XAUTHORITY: '' }
   delete env.VAJRA_HEADLESS
+  delete env.VAJRA_DASHBOARD
   trustPolicyFile(project, env)
   const children = []
   t.after(async () => { for (const child of children) child.kill('SIGKILL'); await delay(200); rmSync(root, { recursive: true, force: true }) })
@@ -51,12 +52,14 @@ async function setup(t) {
   const last = () => (existsSync(join(project, 'src', 'last')) ? readFileSync(join(project, 'src', 'last'), 'utf-8') : '')
   const runs = () => (existsSync(join(project, 'src', 'runs')) ? readFileSync(join(project, 'src', 'runs'), 'utf-8').split('\n').filter(Boolean).length : 0)
 
-  const session = spawn(process.execPath, [cli, 'run', '--agent', 'none', '--name', 'ctl', '--', 'node', 'asker.mjs'], { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] })
+  // VAJRA_DASHBOARD=0: no dashboard is started for this session, yet its control socket must
+  // still answer once `vajra ui` is run by hand below, or the dashboard could not edit it.
+  const session = spawn(process.execPath, [cli, 'run', '--agent', 'none', '--name', 'ctl', '--', 'node', 'asker.mjs'], { cwd: project, env: { ...env, VAJRA_DASHBOARD: '0' }, stdio: ['ignore', 'pipe', 'pipe'] })
   children.push(session)
   let sessionErr = ''
   session.stderr.on('data', chunk => { sessionErr += chunk })
 
-  const ui = spawn(process.execPath, [cli, 'ui'], { cwd: project, env, stdio: ['ignore', 'ignore', 'pipe'] })
+  const ui = spawn(process.execPath, [cli, 'ui', '--foreground'], { cwd: project, env, stdio: ['ignore', 'ignore', 'pipe'] })
   children.push(ui)
   let uiErr = ''
   ui.stderr.on('data', chunk => { uiErr += chunk })
@@ -90,7 +93,7 @@ test('the dashboard sees what a session was refused, allows it at once, and the 
   assert.deepEqual(JSON.parse(readFileSync(join(s.project, '.vajra.json'), 'utf-8')).network.allow, ['first.example:443', 'later.test:443'])
 })
 
-test('the dashboard applies a pending restart through the socket, and only for what the panel would refuse or accept', { skip }, async t => {
+test('the dashboard applies a pending restart through the socket, and only for what the session would refuse or accept', { skip }, async t => {
   const s = await setup(t)
   writeFileSync(join(s.project, '.vajra.json'), JSON.stringify({ ...s.policy, paths: { ...s.policy.paths, 'docs/': { write: true } } }))
   await s.until(async () => (await s.api(`/api/sessions/${s.id}/control`)).body.change?.kind === 'restart', 'the pending change to be seen')
@@ -106,6 +109,76 @@ test('the dashboard applies a pending restart through the socket, and only for w
   const never = await s.api(`/api/sessions/${s.id}/control/allow`, { host: 'never-asked.test:443' })
   assert.equal(never.status, 400)
   assert.match(never.body.error, /was not denied/)
+})
+
+const PROBE = `
+import net from 'node:net'
+import http from 'node:http'
+import { appendFileSync, readdirSync } from 'node:fs'
+const [controlDir, port] = process.argv.slice(2)
+const log = line => appendFileSync('src/probe.log', line + '\\n')
+try { readdirSync(controlDir); log('control-dir listed') } catch (error) { log('control-dir ' + error.code) }
+await new Promise(resolve => {
+  const socket = net.connect(controlDir + '/1.sock')
+  socket.once('connect', () => { log('socket connected'); socket.destroy(); resolve() })
+  socket.once('error', error => { log('socket ' + error.code); resolve() })
+})
+const ask = (method, path, body) => new Promise(resolve => {
+  const req = http.request({ host: '127.0.0.1', port: Number(port), path, method, headers: body ? { 'Content-Type': 'application/json' } : {} }, res => {
+    res.resume()
+    res.on('end', () => { log(method + ' ' + path + ' ' + res.statusCode); resolve() })
+  })
+  req.on('error', error => { log(method + ' ' + path + ' error ' + error.code); resolve() })
+  if (body) req.write(JSON.stringify(body))
+  req.end()
+})
+await ask('GET', '/api/sessions')
+await ask('POST', '/api/sessions/x/control/rights', { path: 'docs', isDir: true, read: true, write: true, delete: false, create: false })
+await ask('POST', '/api/sessions/x/control/network/mode', { mode: 'open', confirm: 'x' })
+setInterval(() => {}, 1000)
+`
+
+test('from inside the shell, the control socket does not exist and the dashboard refuses tokenless rule changes', { skip }, async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-uictl-inside-')))
+  const project = join(root, 'project')
+  const home = join(root, 'home')
+  const state = join(root, 'state')
+  mkdirSync(join(project, 'src'), { recursive: true })
+  mkdirSync(join(project, 'docs'))
+  mkdirSync(home, { recursive: true })
+  writeFileSync(join(project, 'probe.mjs'), PROBE)
+  const policy = { version: 1, default: { create: true }, env: { mode: 'filtered' }, network: { mode: 'restricted', allow: ['first.example:443'] }, paths: { 'src/': { write: true, delete: true } } }
+  const policyText = JSON.stringify(policy)
+  writeFileSync(join(project, '.vajra.json'), policyText)
+  const env = { ...process.env, HOME: home, XDG_STATE_HOME: state, XDG_CONFIG_HOME: '', XDG_CACHE_HOME: '', XDG_DATA_HOME: '', XDG_RUNTIME_DIR: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', DISPLAY: '', WAYLAND_DISPLAY: '', XAUTHORITY: '' }
+  delete env.VAJRA_HEADLESS
+  trustPolicyFile(project, env)
+  const children = []
+  t.after(async () => { for (const child of children) child.kill('SIGKILL'); await delay(200); rmSync(root, { recursive: true, force: true }) })
+  const until = async (predicate, what, ms = 20_000) => { for (let waited = 0; waited < ms; waited += 50) { if (await predicate()) return; await delay(50) } assert.fail(`timed out waiting for ${what}`) }
+
+  const ui = spawn(process.execPath, [cli, 'ui', '--foreground'], { cwd: project, env, stdio: ['ignore', 'ignore', 'pipe'] })
+  children.push(ui)
+  let uiErr = ''
+  ui.stderr.on('data', chunk => { uiErr += chunk })
+  await until(() => /vajra: dashboard: http:\/\/127\.0\.0\.1:\d+\/#/.test(uiErr), 'the dashboard address')
+  const [, port] = /vajra: dashboard: http:\/\/127\.0\.0\.1:(\d+)\/#/.exec(uiErr)
+
+  const controlDir = join(state, 'vajra', 'control')
+  const session = spawn(process.execPath, [cli, 'run', '--agent', 'none', '--network', 'open', '--name', 'probe', '--', 'node', 'probe.mjs', controlDir, port], { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] })
+  children.push(session)
+  let sessionErr = ''
+  session.stderr.on('data', chunk => { sessionErr += chunk })
+  const probeLog = () => (existsSync(join(project, 'src', 'probe.log')) ? readFileSync(join(project, 'src', 'probe.log'), 'utf-8') : '')
+  await until(() => probeLog().includes('control/network/mode'), `the in-shell probe to finish\n${sessionErr}\n${probeLog()}`)
+
+  const lines = probeLog()
+  assert.match(lines, /^control-dir ENOENT$/m, 'the control directory is not in the shell view')
+  assert.match(lines, /^socket ENOENT$/m, 'the session control socket cannot be reached from inside')
+  assert.match(lines, /^GET \/api\/sessions 401$/m, 'the dashboard list needs the token')
+  assert.match(lines, /^POST \/api\/sessions\/x\/control\/rights 401$/m, 'a tokenless rights change is refused')
+  assert.match(lines, /^POST \/api\/sessions\/x\/control\/network\/mode 401$/m, 'a tokenless mode change is refused')
+  assert.equal(readFileSync(join(project, '.vajra.json'), 'utf-8'), policyText, 'no in-shell attempt changed the policy')
 })
 
 test('a session the dashboard cannot verify is never contacted, and an unknown one is 404', { skip }, async t => {

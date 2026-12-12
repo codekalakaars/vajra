@@ -4,6 +4,12 @@ Every command, option and exit code. New to Vajra? Start with the
 [quick start](quickstart.md). The policy format is in
 [project-policy.md](project-policy.md).
 
+On a terminal, long lines wrap to its width with a hanging indent, and
+lists of sessions print as labelled blocks when a table cannot fit.
+Piped to a file or another program, output is unwrapped and stable:
+one logical line per row, with aligned columns where the command
+prints a table. JSON output is unchanged either way.
+
 **Jump to:** [run](#vajra-run) · [init](#vajra-init) · [doctor](#vajra-doctor) ·
 [why](#vajra-why) · [config](#vajra-config) · [activity](#vajra-activity) ·
 [status and stop](#vajra-status-and-vajra-stop) · [ui](#vajra-ui) ·
@@ -24,7 +30,7 @@ Every command, option and exit code. New to Vajra? Start with the
 | `vajra activity list\|show\|suggest\|tail\|export\|prune` | See what past sessions did ([activity.md](activity.md)) |
 | `vajra status [--json]` | List running sessions |
 | `vajra stop <session\|all> [--force]` | Stop sessions |
-| `vajra ui [--port <n>] [--open] [--new] [--stop]` | Run the [dashboard](dashboard.md) |
+| `vajra ui [--port <n>] [--open] [--new] [--stop] [--foreground]` | Run the [dashboard](dashboard.md) |
 | `vajra restart [session]` | Restart a session with the rules now on disk |
 | `vajra undo [--list] [--steps <n>] [--yes]` | Restore an earlier `.vajra.json` |
 | `vajra trust` | Review and accept a `.vajra.json` that loosens the defaults |
@@ -50,7 +56,7 @@ or pipe `vajra manpage` to `man -l -`. The npm package installs it.
 ### Options for running under another program
 
 These are the session options. They work on `vajra`, on `vajra run` (before the
-`--`) and before an agent name (`vajra --open claude`). A bad value prints the
+`--`) and before an agent name (`vajra --no-browser claude`). A bad value prints the
 reason and usage, exits 125 and starts nothing. An option given both before and
 after `run` takes the value after `run`.
 
@@ -70,11 +76,11 @@ after `run` takes the value after `run`.
 
 | Option | Effect |
 |--------|--------|
-| `--headless` | No pages, browser or restart loop; run once. Also `VAJRA_HEADLESS=1` |
+| `--headless` | No dashboard, browser or restart loop; run once. Also `VAJRA_HEADLESS=1`. Wins over `--open` |
 | `--verbose` | Print detailed startup lines |
 | `--summary` | Print what changed and what was refused at the end |
-| `--open` | Open the session's control page |
-| `--no-browser` | Open no browser tab at all; overrides `--open` |
+| `--open` | Open the dashboard in a browser: start it if needed and open one tab for this command even if a tab is already watching, also under `VAJRA_DASHBOARD=0` or without a terminal. `--no-browser` still wins; `--headless` turns it off |
+| `--no-browser` | Open no browser tab at all (the dashboard still starts) |
 
 **Network**
 
@@ -135,6 +141,15 @@ flag. See [git-access.md](git-access.md).
 
 **Headless.** Stdout carries only the command's output. SIGINT, SIGTERM and
 SIGHUP are forwarded; a signal *n* exits 128+*n*. Confinement is unchanged.
+Headless means no dashboard or browser at all, so it wins over `--open`:
+`--headless --open` starts no dashboard and opens nothing.
+
+**Open.** `--open` on a session asks for the dashboard in a browser: it
+starts if needed (even under `VAJRA_DASHBOARD=0` or with no terminal) and
+opens exactly one tab for that command, even if a tab is already watching.
+The token address is still never printed at session start; if the browser
+cannot be opened, the session says to run `vajra ui` for the address.
+`--no-browser` wins over `--open`.
 
 **Network.** `restricted` allows only the agent's model API and the registries
 of what the project uses. `open` shares the host network and warns. Comes from
@@ -220,7 +235,8 @@ own variables. Values are never printed.
 
 ### The dashboard at a terminal (`VAJRA_DASHBOARD`, `VAJRA_DASHBOARD_PORT`)
 
-- `VAJRA_DASHBOARD=0` stops a terminal session starting the dashboard.
+- `VAJRA_DASHBOARD=0` stops a terminal session starting the dashboard
+  automatically. An explicit session `--open` still starts it and opens a tab.
 - `VAJRA_DASHBOARD_PORT` is the port it tries first (default 7717; an invalid
   value is ignored). `vajra ui --port` wins over it.
 
@@ -327,13 +343,17 @@ Checks the whole setup and prints one row per check.
 ```
 Vajra doctor
 
-  ✔  Kernel      6.8.0-136-generic (linux)
-  ✔  Landlock    enforced (ABI 4)
-  ✔  Bubblewrap  works (/usr/bin/bwrap)
-  ℹ  opencode    not installed (no opencode on PATH)
+  ✔  Kernel         6.8.0-136-generic (linux)
+  ✔  Landlock       enforced (ABI 4)
+  ✔  Bubblewrap     works (/usr/bin/bwrap)
+  ℹ  opencode       not installed (no opencode on PATH)
   …
 ok: Vajra can run on this machine.
 ```
+
+Row text aligns in one column (padded to the longest row name, which is
+why the sample's column sits where it does). On a terminal a long row
+wraps under that column.
 
 A row is `ok`, `problem` (✘, with the cause and fix) or `info` (ℹ).
 
@@ -493,9 +513,10 @@ vajra stop <session|all> [--force]
 ```
 
 `status` lists running sessions (id, name, state, pid, age, agent, project,
-network). `stale` means its process is gone. Under the table it shows:
+network) as an aligned table; on a terminal too narrow for every column,
+each session prints as a labelled block instead. `stale` means its process
+is gone. Under the table it shows:
 
-- each session's **control-page address** (with its token);
 - **refused hosts**, with the reason;
 - whether **kernel limits** are active;
 - any `.vajra.json` keys ignored until trusted;
@@ -518,7 +539,7 @@ a reused pid is never hit.
 ## `vajra ui`
 
 ```
-vajra ui [--port <n>] [--open] [--new] [--stop]
+vajra ui [--port <n>] [--open] [--new] [--stop] [--foreground]
 ```
 
 Runs the [dashboard](dashboard.md), which covers what it shows and does.
@@ -526,17 +547,19 @@ Runs the [dashboard](dashboard.md), which covers what it shows and does.
 | Option | Effect |
 |--------|--------|
 | `--port <n>` | Try this port first (default 7717); move on, with a warning, if taken |
-| `--open` | Open it in a browser |
-| `--new` | Start an extra dashboard beside the running one |
+| `--open` | Open it in a browser, in every path: a background start, one already running, `--foreground`, and `--new` (the address is printed either way) |
+| `--new` | Start an extra dashboard beside the running one; it stays in the terminal |
 | `--stop` | Stop the running dashboard |
+| `--foreground` | Serve from the terminal until Ctrl-C, not in the background |
 
-If one is already running, `vajra ui` prints its address and exits 0. A
-terminal session starts one in the background by itself.
+The dashboard runs in the background: `vajra ui` prints its address and exits,
+and `vajra ui --stop` ends it. If one is already running, `vajra ui` prints its
+address and exits 0. A terminal session also starts one by itself.
 
 | Exit code | Meaning |
 |-----------|---------|
-| 0 | Ctrl-C, already running, or stopped |
-| 1 | No port, a `--port` that differs from the running one, or nothing to stop |
+| 0 | Started, already running, stopped, or Ctrl-C in the foreground |
+| 1 | Did not start, no port, a `--port` that differs from the running one, or nothing to stop |
 | 125 | Usage error |
 
 ## `vajra restart`
@@ -561,7 +584,7 @@ cannot be restarted.
 vajra undo [--list] [--steps <n>] [--yes]
 ```
 
-The control page keeps the last 20 versions of `.vajra.json`.
+Edits made in the dashboard keep the last 20 versions of `.vajra.json`.
 
 | Option | Effect |
 |--------|--------|
@@ -600,7 +623,7 @@ environment through, commit mode, and higher or disabled limits
 
 `vajra`, `vajra <agent>` and `vajra run` ask the same question on a terminal.
 Elsewhere the looser keys are ignored, with one line saying so. `vajra init` and
-control-page saves are trusted; a file the agent writes never is.
+saves made through the dashboard (over a session's control socket) are trusted; a file the agent writes never is.
 
 | Exit code | Meaning |
 |-----------|---------|
@@ -610,7 +633,8 @@ control-page saves are trusted; a file the agent writes never is.
 
 ## Restarting after a policy change
 
-Only the [control page](control-page.md) changes rules while Vajra runs. **Apply
+Rules change while Vajra runs only in the [dashboard](dashboard.md), for the
+selected session, through its private control socket. **Apply
 and restart shell** starts a new shell from the new file and resumes the agent:
 
 | Agent | Restarted with |

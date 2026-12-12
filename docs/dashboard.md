@@ -1,7 +1,11 @@
 # The dashboard (`vajra ui`)
 
-One local web page over all your sessions: what each one did, and buttons to
-configure, restart or stop it.
+One local web page over all your sessions: what each one did, and — for the
+selected running session — where its rules are changed, plus buttons to
+restart or stop it. This is the only web page Vajra opens: a session keeps no
+page of its own, only a private control socket the dashboard talks to. A
+session started with `VAJRA_DASHBOARD=0` (so no dashboard was started for it)
+still opens that socket, so running `vajra ui` later can edit it.
 
 ## Open it
 
@@ -10,22 +14,71 @@ You can also run it yourself:
 
 ```bash
 vajra ui --open           # start it (or find the running one) and open it
-vajra ui                  # start it and print its address
+vajra ui                  # start it in the background and print its address
 vajra ui --port 4319      # try this port first
 vajra ui --stop           # stop it
-vajra ui --new            # start a second one beside the first
+vajra ui --new            # start a second one beside the first, in this terminal
+vajra ui --foreground     # serve from this terminal until Ctrl-C
 ```
 
 The address looks like `http://127.0.0.1:7717/#<token>`. The token is the key
-to the page, so keep it private. A `vajra ui` you run yourself stays up until
-Ctrl-C.
+to the page, so keep it private.
+
+`vajra ui` returns as soon as the dashboard is up. One you start yourself stays
+up until `vajra ui --stop`. If it does not start, `vajra ui --foreground` shows
+why.
+
+### Why the address has a token, and how the page logs in
+
+Listening on `127.0.0.1` keeps other machines out, but not other programs on
+this one. A confined shell in `open` network mode shares the host network and
+can connect to the port. The dashboard can stop sessions and change their rules,
+so without a secret an agent could widen its own limits. Every API call needs
+the token, which is kept in `ui.json` in the state directory, readable only by
+you.
+
+It follows `#` because a browser never sends that part to a server, so it does
+not end up in request lines or `Referer` headers. The page reads it, removes it
+from the address bar, and sends it once to `POST /api/login` as a bearer token
+(the same `Host`, `Origin` and body-size checks as every other route). That
+exchange is the only time the page sends the access token: it is then
+forgotten and never kept in storage.
+
+Login sets a signed session cookie (`HttpOnly`, `Secure`, `SameSite=Strict`,
+`Path=/api`, no `Max-Age` or `Expires`, with the port in its name) and returns a
+second secret derived from a signing key made fresh on every dashboard start.
+The key lives only in the server's memory, is never written anywhere, and is
+wiped when the server closes; there is no permanent or reused password. The
+page keeps that second secret in `sessionStorage` (port-scoped, for the tab's
+life) and sends it in a custom header on every API call, beside the cookie the
+browser sends itself. A browser request is authorised only with both halves,
+compared in constant time: a cookie alone is never enough, because a browser
+hands a `127.0.0.1` cookie to every port, so any other local server you visit
+receives it. Both halves are the same for every login to one server run, so
+several tabs — and the same link opened in a second tab — do not log each other
+out. Reloading the tab with no fragment keeps working from the stored secret
+and the cookie. After the server restarts, the old cookie and secret are
+refused and the page says to run `vajra ui --open` for a new link, then stops
+polling. The command line's own calls (for example the viewers route) keep
+using `Authorization: Bearer <token>`.
 
 ## What you see
 
-**On the left**, your sessions, grouped **Running** then **Earlier** (100 at
-most). Search by project, agent, name or id, or filter by status: all,
-running, ended, stale (the process is gone) or failed (ended with a non-zero
-exit code).
+**On the left**, at the top, a small **Agents** / **Commands** switch chooses
+which kind of session the list shows, grouped **Running** then **Earlier**
+(100 at most). **Agents** is the default: sessions whose record names an
+agent (`claude`, `opencode` or `codex`), including a headless
+`vajra run -- claude`. **Commands** holds everything else: one-off commands
+such as `vajra run -- curl https://example.com`, and plain `vajra` shells. A
+command row is titled by the command that ran, shortened (the full line is
+in its tooltip and on the Overview tab); a plain shell is titled simply
+`shell`. Each switch button shows how many sessions its view holds and
+whether any of them is running, and a running session in the hidden view is
+marked on its button, so it is noticed while the other view is shown. The
+header line counts the sessions in the view being shown. Search by project,
+agent, name, id or command, or filter by status (all, running, ended, stale
+— the process is gone — or failed, ended with a non-zero exit code); search
+and filter act only within the shown view.
 
 **On the right**, the selected session: its actions, then any alerts, then five
 tabs. An alert such as "2 hosts refused" is a button that opens the tab that
@@ -35,29 +88,114 @@ explains it.
 |-----|---------------|
 | **Timeline** | Everything in one list, newest first. Filter by kind (`cmd`, `net`, `file`, `note`) or search the text. A running session opens here. |
 | **Overview** | State, start time, command and network mode, with notes. Ids, paths and limits are under **More details**. An ended session opens here. |
-| **Network** | Hosts reached and refused, with counts. |
-| **Files** | Files created, modified and deleted, and, for a traced session, the attempts the policy denied. |
+| **Network** | **Rules** first (see below), then **Traffic**: hosts reached and refused, with counts. |
+| **Files** | **File permissions** first (see below), then **Changes**: files created, modified and deleted, and, for a traced session, the attempts the policy denied. |
 | **Commands** | Commands the session ran, grouped by program. |
 
-The page refreshes every 2 seconds and keeps your selection and filters. If it
-loses the server it says so and retries by itself.
+The page refreshes every 2 seconds and keeps your selection, your filters and
+your Agents/Commands choice. If it loses the server it says so and retries by
+itself.
+
+## Machine resources
+
+Under the header, the page shows one line for the machine itself: memory used
+of total (from `MemAvailable`), CPU use, load against the core count, swap
+when there is any, and each relevant disk as a percentage (the filesystems
+holding the state directory, home and running sessions' projects, each
+listed once). **Details** opens the exact used/free figures, all three load
+averages and uptime. A value is marked high, in words and not colour alone,
+only when it is a concern (memory or disk at 90% or more, load above the
+core count). The strip refreshes with the page poll and its backoff; when
+the server cannot be reached the last figures are labelled stale, and a
+figure that cannot be read is shown as unavailable, never as zero. They come
+from `GET /api/system`, behind the same authentication, `Host` and `Origin` checks as
+every other API route, and the route takes no input: it returns only the
+aggregates above and role labels (`state`, `home`, `project`), with no
+paths, processes, command lines, environment or mount table.
 
 ## What you can do
 
 | Action | What it does |
 |--------|--------------|
-| **Configure** | Opens the session's own [control page](control-page.md), where rights, network and git access are changed. |
+| **File permissions** (Files tab) | Tick Read, Write, Delete or Create for a path. Saved to `.vajra.json` at once; takes effect after Apply and restart. |
+| **Git access** (Files tab) | Read-only or commit mode, saved at once and applied on restart. |
+| **Network rules** (Network tab) | The mode applied to the running shell against the one on disk, recent denials with **Allow**, adding a host, and switching open/restricted (asked with the session's own confirmation text). Allowing works at once; removing a host or switching mode waits for a restart. |
+| **Apply and restart shell** | Shown when a pending change needs a restart, with the reasons and the restart preview (what resumes, what ends). **Apply the network change now** is shown instead when only a live host change is pending. |
 | **Restart session** | Restarts it so it reads `.vajra.json` again and resumes the agent. The button reads **Restart to apply the new rules** when the file has changed. |
 | **Stop session** | Asks you to confirm, then stops it, as `vajra stop` does. |
+| **Remove** (Earlier list) | Deletes that finished session's record, after asking you to confirm. Running sessions have no Remove. **Remove all** on the Earlier heading deletes the earlier sessions shown in the current view (Agents or Commands); with a search or status filter on, only those shown. |
 | **Allow now** (Network tab) | Adds a refused host to this project's `.vajra.json`. It works on the agent's next attempt, with no restart. |
 | **Copy** (Network tab) | Copies the `vajra config set <agent> network.allow <host>:443` command, which allows the host in every project. |
 | **Export Markdown / JSON** | Downloads the same report `vajra activity export` writes. |
 
-The dashboard itself never changes rights, git access or the environment.
+Changing rules here talks to the selected session itself, over the private
+control socket described under [API](#api), and only after the dashboard has
+verified that session's process. The session validates every change itself;
+the dashboard sends only the fields each change needs and refuses anything
+misshapen before sending. It never writes `.vajra.json` itself, and it cannot
+change the environment.
 
-A **headless** session has no control page, so it has no Configure or Restart.
+Editing controls appear only for a running session the dashboard can actually
+reach. An ended or stale session, a **headless** session (which has no control
+socket), and a running session whose socket does not answer are read-only:
+their Files and Network tabs say why in one line and show no editing controls.
 The same applies to **Allow now** when the state directory path is too long for
-a Unix socket (about 100 bytes).
+a Unix socket (about 100 bytes). Your chosen tab, expanded folders, an edit
+still in flight and a half-typed host survive the page's refreshes, and
+switching sessions starts that state again, so one session's half-typed host
+is never offered to another.
+
+Above the tabs, a running session's overload and a policy file that cannot be
+used are bannered on every tab.
+
+### Changing a running session's rules
+
+Every change is saved to the session's `.vajra.json`. With no file yet, the
+first edit starts from the policy the session is running (the balanced
+default, or `--preset review`) and creates the file. Edits made while the
+shell is still starting are refused with "try again in a moment".
+
+In **File permissions** there is one row per file and folder, and the
+**Source** column says where the rights come from: a rule, the folder above,
+or `default`; a path with `read: false` shows as `hidden`. Some rows are
+locked, with the reason on the row: the policy file is always read-only for
+the shell, a symbolic link cannot have a rule, a path inside `.git` cannot
+have a rule (use the Git access setting), a path deeper than eight folders
+cannot unless a dependency-folder rule targets it, and anything inside
+`node_modules/` or `target/` cannot (only the folder itself can). A box that
+does not apply is disabled: Delete and Create on a file, and Create on
+`node_modules/` and `target/`.
+
+For **Network**, the page shows the mode, presets and your `allow` entries,
+with the resulting effective list behind a collapsed heading. When the
+running shell and the file on disk agree, the rules are shown once; when they
+differ, the on-disk list names only the fields that changed. Refused hosts
+are listed with the reason, count and last time, and **Allow** adds exactly
+that `host:443` for a valid lowercase DNS name on port 443: the agent's next
+attempt works, with no restart. The add box accepts one such entry; an
+invalid one is refused and the file is left unchanged. Only additions are
+live — removing a host or switching mode waits for a restart, because an open
+connection is not cut quietly and a running shell cannot move into or out of
+its network namespace — and a host added while a restart is already pending
+waits for that restart too. Switching to open mode clears `presets` and
+`allow`, which open mode does not accept.
+
+Before restarting, the banner tells you why a restart is needed (rights
+changed, git access changed, a host was removed), which agent is **resumed**
+and with what command (options that look like secrets are named, never
+shown), and which other processes **end and are not resumed**, such as a dev
+server. From a terminal, `vajra restart [session]` does the same. A headless
+session cannot be restarted.
+
+A save you make here is recorded as **trusted** for the project (see
+[`vajra trust`](cli.md#vajra-trust)), if it replaces no file, a trusted file,
+or a file no looser than the defaults; looser settings from a cloned file you
+never trusted stay ignored. The file is written atomically, then checked like
+at startup: if it could not start, the old text is put back and the page says
+why. The previous text is saved first, keeping 20 copies under
+`$XDG_STATE_HOME/vajra/policy-history/<project>/` (else `~/.local/state/…`),
+which the shell cannot see; if saving the copy fails you get a warning and
+the edit still applies. Restore a copy with `vajra undo`.
 
 ## Automatic start
 
@@ -67,12 +205,22 @@ it is not headless, and `VAJRA_DASHBOARD` is not `0`.
 - It starts in the background, before the sandbox.
 - It opens a browser tab, unless a tab is already watching or you passed
   `--no-browser`.
-- The token address is not printed. Run `vajra ui` to see it.
+- Passing `--open` to a session (`vajra --open`, `vajra run --open`, or before
+  an agent name) asks for a tab explicitly: the dashboard starts if needed and
+  one tab opens for that command even if another is already watching, also
+  when `VAJRA_DASHBOARD=0` or stderr is not a terminal. `--no-browser` still
+  wins over `--open`, and `--headless` wins over both — a headless run has no
+  dashboard or browser at all, so it starts none for `--open` either.
+- The token address is not printed, `--open` included. If the browser cannot
+  be opened, the session says to run `vajra ui` for the address.
 - If it cannot start, you get a warning and the session runs without it.
 - It exits after 10 minutes with no running session and no open tab.
 - If it crashes, the session that started it restarts it.
 - If you stop it with `vajra ui --stop`, it stays stopped until another session
   starts.
+- `VAJRA_DASHBOARD=0` only turns this automatic start off. The session still
+  opens its private control socket, so a `vajra ui` you run yourself later
+  can show and edit it.
 
 ## Ports and running copies
 
@@ -96,22 +244,45 @@ Only one dashboard runs by default:
 ## Security
 
 - It listens on `127.0.0.1` only.
-- Every API call needs the token. A wrong `Host` or `Origin` is refused.
+- Every API call needs the token, or — from the browser — the login cookie
+  plus its derived header secret together. A wrong `Host` or `Origin` is
+  refused, at the login route too.
+- Changing a selected session's rules needs that authentication too, and the dashboard
+  contacts that session's socket only after verifying its recorded process is
+  still that same `vajra` process; the session then judges the change itself.
+- Removing a record needs that authentication too, and the server refuses a session whose process is still running.
 - The token is kept in `ui.json` under the state directory
   (`$XDG_STATE_HOME/vajra/`, else `~/.local/state/vajra/`), mode `0600`. The
-  confined shell cannot see that directory.
+  confined shell cannot see that directory. The login signing key is never
+  written there (or anywhere): it exists only in the running server's memory
+  and is wiped when it closes, so neither it nor the values derived from it —
+  the cookie signature or the header secret — appear in any state file.
+- The page removes the token from the address bar, sends it once to the login
+  route, and forgets it: the access token is kept nowhere in the browser, not
+  in `sessionStorage`, `localStorage` or a cookie. What the tab keeps in
+  `sessionStorage` only, for its life, is the login's derived header secret,
+  so reloading the tab works. A token in a newly opened link exchanges again
+  for the same pair, and a pair the server rejects (for example after a
+  restart) is dropped, with a message to run `vajra ui --open` for a new
+  link.
 - A record is trusted only if its process is still that same `vajra` process
   and the port answers.
 - Recorded names, hosts and commands come from inside the sandbox, so they are
   treated as untrusted: bounded, secrets redacted, and shown as plain text.
 - The page's Content Security Policy allows only its own script. It loads
   nothing external and works offline.
-- A shell in open network mode can reach the port, but has no token.
+- A shell in open network mode can reach the port, but has no token and no login pair.
+- A session opens no TCP listener of its own. Its control socket is a Unix
+  socket at `<state>/control/<pid>.sock`, mode `0600` in a `0700` directory
+  the confined shell cannot see, and its permissions are the authority on
+  that side; the dashboard's authentication, `Host` and `Origin` checks and its
+  process verification guard the forwarding side.
 
 **Know the trade-off:** the address, token included, is passed to the browser on
 its command line, where other local users may be able to read it. With the
-token they can reach each session's control page. See the
-[threat model](threat-model.md). Use `--no-browser` to avoid it.
+token they can change each running session's rules here, in the dashboard
+itself. See the [threat model](threat-model.md). Use `--no-browser` to avoid
+it.
 
 ## Limits
 
@@ -122,41 +293,69 @@ its commands and file operations as "not recorded", not as empty.
 
 ## API
 
-All `/api/` calls need `Authorization: Bearer <token>`.
+Browser calls need both browser-login halves: the signed session cookie the
+login route set, and the derived secret it returned, sent as
+`X-Vajra-Dashboard-Secret`. The command line's own calls instead send
+`Authorization: Bearer <token>`, which is also how the page logs in.
 
 | Request | Result |
 |---------|--------|
-| `GET /api/sessions` | Every listed session. |
+| `POST /api/login` | The one exchange: `Authorization: Bearer <token>` with a bounded JSON body returns `{"ok": true, "secret": …}` and sets the signed cookie. A wrong token is 401 and sets nothing. |
+| `GET /api/sessions` | Every listed session, each with its recorded `agent` and its redacted `command` (`null` for a plain shell). |
 | `GET /api/sessions/<id>` | One session's detail. |
-| `GET /api/sessions/<id>/panel` | Its control-page address, only after verifying it; otherwise the reason. |
 | `GET /api/sessions/<id>/export?format=md\|json` | The export (`md` by default; another format is 400). |
 | `GET /api/sessions/<id>/control` | What a pending change needs, and refused hosts. |
-| `POST /api/sessions/<id>/control/allow` | Body `{"host": "<host>:443"}`; only a host that was refused. |
+| `GET /api/sessions/<id>/control/status` | The session's status: pending change and preview, Git mode, problem, overload. |
+| `GET /api/sessions/<id>/control/network` | Applied and on-disk network rules, recent denials, and the mode confirmation texts. |
+| `GET /api/sessions/<id>/control/activity` | The running session's bounded activity answer. |
+| `GET /api/sessions/<id>/control/list?path=<rel>` | One folder's entries with their rights, for the permissions tree. Only `path` is taken from the query. |
+| `POST /api/sessions/<id>/control/rights` | Body `{"path": "<rel>", "isDir": bool, "read": bool, "write": bool, "delete": bool, "create": bool}`; the session judges the path and the rights. |
+| `POST /api/sessions/<id>/control/git` | Body `{"git": "read-only"}` or `{"git": "commit"}`. |
+| `POST /api/sessions/<id>/control/network/allow` | Body `{"host": "<host>:443"}`; adds a host, live when nothing else is pending. |
+| `POST /api/sessions/<id>/control/network/allow-denied` | Body `{"host": "<host>:443"}`; only a host that was refused. `POST .../control/allow` is the same call. |
+| `POST /api/sessions/<id>/control/network/mode` | Body `{"mode": "open"\|"restricted", "confirm": "<the session's text>"}`. |
 | `POST /api/sessions/<id>/control/apply` | Applies the pending change, restarting if needed. |
 | `POST /api/sessions/<id>/restart` | Restarts the session; 409 if it cannot. |
 | `POST /api/sessions/<id>/stop` | Stops it. `{"force": true}` adds SIGKILL after the wait. 409 if it cannot. |
+| `POST /api/sessions/<id>/remove` | Deletes that finished session's record. 409 if it is still running; 404 if unknown. |
 | `GET /api/viewers` | Whether a tab has polled recently. |
 
 An unknown session is 404. Request bodies are JSON, 8 KiB at most.
 
 The `control` calls go to a private Unix socket each interactive session opens
 (`<state>/control/<pid>.sock`, in a `0700` directory the shell cannot see). The
-dashboard contacts it only after verifying the session's process.
+dashboard contacts it only after verifying the session's process, and forwards
+only the routes above: each request is parsed and only its known fields, with
+checked types and bounded sizes, are sent; each answer is rebuilt field by
+field and its error text is sanitized, bounded at 1 MiB. The session remains
+the authority — the confirmation text for a mode switch, which hosts may be
+allowed from the denial list, and the rights rules are all judged there. An
+unknown sub-route or a wrong method is 404 and forwards nothing.
 
 ## Source and tests
 
 Code: [`server.ts`](../packages/vajra/src/ui/server.ts),
 [`data.ts`](../packages/vajra/src/ui/data.ts),
 [`page.ts`](../packages/vajra/src/ui/page.ts),
+[`control-render.ts`](../packages/vajra/src/panel/control-render.ts) (the rights tree and network rendering the dashboard reuses),
+[`control-server.ts`](../packages/vajra/src/panel/control-server.ts) (the session's control socket),
 [`autostart.ts`](../packages/vajra/src/ui/autostart.ts),
 [`browser.ts`](../packages/vajra/src/ui/browser.ts),
-[`panel-link.ts`](../packages/vajra/src/ui/panel-link.ts),
 [`cli/ui.ts`](../packages/vajra/src/cli/ui.ts).
 
 Tests: [`ui`](../packages/vajra/test/ui.test.mjs),
+[`ui-login`](../packages/vajra/test/ui-login.test.mjs),
 [`ui-server`](../packages/vajra/test/ui-server.test.mjs),
 [`ui-autostart`](../packages/vajra/test/ui-autostart.test.mjs),
 [`ui-control`](../packages/vajra/test/ui-control.test.mjs),
+[`ui-control-forward`](../packages/vajra/test/ui-control-forward.test.mjs),
 [`ui-single`](../packages/vajra/test/ui-single.test.mjs),
 [`ui-timeline`](../packages/vajra/test/ui-timeline.test.mjs),
-[`page-runtime`](../packages/vajra/test/page-runtime.test.mjs).
+[`page-runtime`](../packages/vajra/test/page-runtime.test.mjs),
+[`page-token-reload`](../packages/vajra/test/page-token-reload.test.mjs),
+[`control-server`](../packages/vajra/test/control-server.test.mjs),
+[`control-live`](../packages/vajra/test/control-live.test.mjs),
+[`panel-rights`](../packages/vajra/test/panel-rights.test.mjs),
+[`panel-network`](../packages/vajra/test/panel-network.test.mjs),
+[`panel-network-page`](../packages/vajra/test/panel-network-page.test.mjs),
+[`panel-activity`](../packages/vajra/test/panel-activity.test.mjs).
