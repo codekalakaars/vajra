@@ -10,6 +10,7 @@
 <meta name="description" content="The restricted-by-default network: exact host:443 allowlist through an egress proxy, presets and registries, live Allow, open mode, and loopback forwarding options.">
 <link rel="icon" href="../assets/logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../assets/style.css">
+<link rel="alternate" type="text/markdown" href="network.md">
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to main content</a>
@@ -67,13 +68,26 @@ host egress proxy (Unix socket only; no host TCP listener)
   |  resolves, validates every answer, pins one checked address
   v
 approved hostname:443</code></pre></div>
-<p>The proxy accepts CONNECT only, for exact hostname-and-port entries. It resolves names itself, refuses any answer in a loopback, private, link-local or special-use range, and connects to a checked address rather than resolving again. IP literals, wildcards, subdomain rules, malformed names and ports other than 443 are refused. Tools that ignore the proxy variables have no direct route and fail closed; Vajra sets <code>NODE_USE_ENV_PROXY=1</code> so Node&rsquo;s built-in <code>fetch</code> uses them too.</p>
+<p>The proxy accepts CONNECT only, for exact hostname-and-port entries.</p>
+<ul>
+<li>It resolves names itself, refuses any answer in a loopback, private, link-local or special-use range, and connects to a checked address rather than resolving again.</li>
+<li>IP literals, wildcards, subdomain rules, malformed names and ports other than 443 are refused.</li>
+<li>Tools that ignore the proxy variables have no direct route and fail closed; Vajra sets <code>NODE_USE_ENV_PROXY=1</code> so Node&rsquo;s built-in <code>fetch</code> uses them too.</li>
+</ul>
 
 <h2 id="presets">Presets and the allowlist</h2>
 <p>Presets are versioned, local data expanded into visible exact hosts — never fetched or silently updated while a shell runs. Agent presets:</p>
 <div class="table-wrap"><table><thead><tr><th scope="col">Preset</th><th scope="col">Hosts it expands to</th></tr></thead><tbody><tr><td><code>anthropic</code></td><td><code>api.anthropic.com:443</code>, <code>platform.claude.com:443</code></td></tr><tr><td><code>openai</code></td><td><code>api.openai.com:443</code></td></tr><tr><td><code>chatgpt</code></td><td><code>chatgpt.com:443</code>, <code>auth.openai.com:443</code></td></tr><tr><td><code>opencode-go</code></td><td><code>models.opencode.ai:443</code>, <code>opencode.ai:443</code></td></tr></tbody></table></div>
-<p>Ecosystem presets (such as <code>npm</code> → <code>registry.npmjs.org:443</code>, <code>pypi</code> → <code>pypi.org:443</code> and <code>files.pythonhosted.org:443</code>, <code>crates</code> → <code>crates.io:443</code>, <code>index.crates.io:443</code>, <code>static.crates.io:443</code>) widen the default only when the project uses that ecosystem, or when you name the preset yourself. A host an agent needs that was not measured — a login page, another provider&rsquo;s API, an update check — is refused until you allow that exact <code>host:443</code>; the refusal names it. Measure first with <a href="learn.html#learn-network">--learn-network</a> if you would rather see everything a program uses.</p>
-<p>Where the list comes from, in short: <code>--network open|restricted</code> on the command line replaces every other source for that run (and comes from the command line only). Your configuration&rsquo;s <code>network.allow</code> <strong>adds</strong> to the default list; an explicit <code>network.presets</code> list of your own defines the base instead. A project file that names its own <code>network</code> states that project&rsquo;s <strong>complete</strong> list, intersected with your effective list as the floor — a host you allowed everywhere reaches such a project only when it is also in its <code>.vajra.json</code>. <code>vajra config show</code> prints the built-in hosts, your added hosts, and the resulting list; <code>vajra why &lt;host&gt;:443</code> shows the result without starting anything.</p>
+<p>Ecosystem presets (such as <code>npm</code> → <code>registry.npmjs.org:443</code>, <code>pypi</code> → <code>pypi.org:443</code> and <code>files.pythonhosted.org:443</code>, <code>crates</code> → <code>crates.io:443</code>, <code>index.crates.io:443</code>, <code>static.crates.io:443</code>) widen the default only when the project uses that ecosystem, or when you name the preset yourself.</p>
+<p>A host an agent needs that was not measured — a login page, another provider&rsquo;s API, an update check — is refused until you allow that exact <code>host:443</code>; the refusal names it.</p>
+<p>Measure first with <a href="learn.html#learn-network">--learn-network</a> if you would rather see everything a program uses.</p>
+<p>Where the list comes from, in short: <code>--network open|restricted</code> on the command line replaces every other source for that run (and comes from the command line only).</p>
+<ul>
+<li>Your configuration&rsquo;s <code>network.allow</code> <strong>adds</strong> to the default list; an explicit <code>network.presets</code> list of your own defines the base instead.</li>
+<li>A project file that names its own <code>network</code> states that project&rsquo;s <strong>complete</strong> list, intersected with your effective list as the floor — a host you allowed everywhere reaches such a project only when it is also in its <code>.vajra.json</code>.</li>
+<li><code>vajra config show</code> prints the built-in hosts, your added hosts, and the resulting list;</li>
+<li><code>vajra why &lt;host&gt;:443</code> shows the result without starting anything.</li>
+</ul>
 
 <h2 id="ecosystem-presets">Ecosystem presets in the default list</h2>
 <p>When a project uses an ecosystem, its registry preset joins the default restricted list. These are the main measured presets — a host below that was observed in a restricted run and then proven sufficient by a succeeding rerun:</p>
@@ -87,13 +101,26 @@ approved hostname:443</code></pre></div>
 <tr><td><code>packagist</code></td><td><code>repo.packagist.org:443</code>, <code>api.github.com:443</code>, <code>codeload.github.com:443</code>, <code>packagist.org:443</code></td></tr>
 <tr><td><code>jsr</code></td><td><code>jsr.io:443</code>, plus <code>deno.land:443</code> and <code>registry.npmjs.org:443</code></td></tr>
 </tbody></table></div>
-<p>Documented presets also ship for the ecosystems whose toolchains were not measured locally — <code>nuget</code> (<code>api.nuget.org:443</code>), <code>rubygems</code> (<code>rubygems.org:443</code>, <code>index.rubygems.org:443</code>), <code>pub</code> (<code>pub.dev:443</code>, plus <code>storage.googleapis.com:443</code> for signed archive redirects) and <code>hex</code> (<code>repo.hex.pm:443</code>, <code>hex.pm:443</code>); truth for those is present but not locally verified. SwiftPM, Zig and C/C++ have no registry preset, because they fetch the repositories or URLs their manifests name, on whatever hosts those are — add those exact <code>host:443</code> entries. <code>vajra config show</code> prints the resulting list for your machine, and the control page shows the same hosts grouped by preset. Caches and output folders for these ecosystems are covered in <a href="configuration.html#ecosystems-caches">Configuration</a>.</p>
+<p>Documented presets also ship for the ecosystems whose toolchains were not measured locally — <code>nuget</code> (<code>api.nuget.org:443</code>), <code>rubygems</code> (<code>rubygems.org:443</code>, <code>index.rubygems.org:443</code>), <code>pub</code> (<code>pub.dev:443</code>, plus <code>storage.googleapis.com:443</code> for signed archive redirects) and <code>hex</code> (<code>repo.hex.pm:443</code>, <code>hex.pm:443</code>); truth for those is present but not locally verified.</p>
+<ul>
+<li>SwiftPM, Zig and C/C++ have no registry preset, because they fetch the repositories or URLs their manifests name, on whatever hosts those are — add those exact <code>host:443</code> entries.</li>
+<li><code>vajra config show</code> prints the resulting list for your machine, and the control page shows the same hosts grouped by preset.</li>
+<li>Caches and output folders for these ecosystems are covered in <a href="configuration.html#ecosystems-caches">Configuration</a>.</li>
+</ul>
 <h2 id="open-mode">Open mode</h2>
-<p>Only an explicit <code>&quot;mode&quot;: &quot;open&quot;</code> (in your own configuration, in a trusted project file, or <code>--network open</code> for one run) shares the host network, printing <code>network: NOT restricted</code>. In open mode the shell shares host abstract Unix sockets (the X11 server, and on many desktops the D-Bus session bus) below Linux 6.12; Landlock scoping on ABI 6 and later closes that gap, and a restricted network closes it on every kernel.</p>
+<p>Only an explicit <code>&quot;mode&quot;: &quot;open&quot;</code> (in your own configuration, in a trusted project file, or <code>--network open</code> for one run) shares the host network, printing <code>network: NOT restricted</code>.</p>
+<p>In open mode the shell shares host abstract Unix sockets (the X11 server, and on many desktops the D-Bus session bus) below Linux 6.12;</p>
+<p>Landlock scoping on ABI 6 and later closes that gap, and a restricted network closes it on every kernel.</p>
 
 <h2 id="live-allow">Live Allow</h2>
-<p>When a host is refused, Vajra names it — <code>vajra: network denied example.com:443 (not in the allowlist)</code> — and prints how to allow it. On a terminal where a known agent is drawing the screen, those lines are not printed over it: refusals are recorded and shown live on the control page and dashboard instead, and named again in the session-end summary (<code>vajra status</code> lists refused hosts with reasons from any terminal).</p>
-<p>Pressing <strong>Allow</strong> on the control page — or <strong>Allow now</strong> on the dashboard — adds exactly that <code>host:443</code> to the running proxy and saves it in <code>.vajra.json</code>. It works on the agent&rsquo;s next attempt, with no restart. The shell cannot extend its own allowlist: the proxy&rsquo;s allow operation is a method only the host process holds, and CONNECT requests from inside cannot add an entry. Only additions are live. Removing a host, switching modes, and rights, Git or environment changes wait for <strong>Apply and restart shell</strong>.</p>
+<p>When a host is refused, Vajra names it — <code>vajra: network denied example.com:443 (not in the allowlist)</code> — and prints how to allow it.</p>
+<p>On a terminal where a known agent is drawing the screen, those lines are not printed over it: refusals are recorded and shown live on the control page and dashboard instead, and named again in the session-end summary (<code>vajra status</code> lists refused hosts with reasons from any terminal).</p>
+<p>Pressing <strong>Allow</strong> on the control page — or <strong>Allow now</strong> on the dashboard — adds exactly that <code>host:443</code> to the running proxy and saves it in <code>.vajra.json</code>.</p>
+<ul>
+<li>It works on the agent&rsquo;s next attempt, with no restart.</li>
+<li>The shell cannot extend its own allowlist: the proxy&rsquo;s allow operation is a method only the host process holds, and CONNECT requests from inside cannot add an entry. Only additions are live.</li>
+<li>Removing a host, switching modes, and rights, Git or environment changes wait for <strong>Apply and restart shell</strong>.</li>
+</ul>
 <div class="callout warn"><p><strong>An allowed host is a data channel.</strong> The agent can send any readable project data to every allowed API. The proxy sees the requested name, resolved address and timing — CONNECT leaves TLS end-to-end — but cannot judge whether a request is appropriate.</p></div>
 
 <h2 id="loopback">Loopback options</h2>

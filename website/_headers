@@ -7,3 +7,56 @@
 
 /assets/*
   Cache-Control: public, max-age=3600
+
+# Agent-readable text files. The /* block above still applies to these paths
+# (matching rules inherit together), so the security headers are unchanged;
+# only the Content-Type is named here. Paths are listed one by one rather
+# than with a mid-path wildcard. check.mjs requires an entry for every
+# generated Markdown file.
+/llms.txt
+  Content-Type: text/plain; charset=utf-8
+
+/llms-full.txt
+  Content-Type: text/plain; charset=utf-8
+
+/robots.txt
+  Content-Type: text/plain; charset=utf-8
+
+/docs/overview.md
+  Content-Type: text/markdown; charset=utf-8
+
+/docs/quickstart.md
+  Content-Type: text/markdown; charset=utf-8
+
+/docs/commands.md
+  Content-Type: text/markdown; charset=utf-8
+
+/docs/agents.md
+  Content-Type: text/markdown; charset=utf-8
+
+/docs/configuration.md
+  Content-Type: text/markdown; charset=utf-8
+
+/docs/network.md
+  Content-Type: text/markdown; charset=utf-8
+
+/docs/limits.md
+  Content-Type: text/markdown; charset=utf-8
+
+/docs/activity.md
+  Content-Type: text/markdown; charset=utf-8
+
+/docs/learn.md
+  Content-Type: text/markdown; charset=utf-8
+
+/docs/dashboard.md
+  Content-Type: text/markdown; charset=utf-8
+
+/docs/threat-model.md
+  Content-Type: text/markdown; charset=utf-8
+
+/docs/troubleshooting.md
+  Content-Type: text/markdown; charset=utf-8
+
+/docs/reference.md
+  Content-Type: text/markdown; charset=utf-8

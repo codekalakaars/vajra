@@ -9,6 +9,7 @@ import { controlRefusal, isVerifiedVajraPid, processLive, procStartTime, restart
 import { request as httpRequest } from 'node:http'
 import { controlSocketPath } from '../session/control.js'
 import { renderUiPage } from './page.js'
+import { panelLinkForSession } from './panel-link.js'
 import { findUiSession, getUiSession, listUiSessions } from './data.js'
 import { sessionExport, type ExportFormat } from '../activity/export.js'
 
@@ -18,6 +19,25 @@ import { sessionExport, type ExportFormat } from '../activity/export.js'
 export interface UiServerOptions {
   port?: number
   record?: boolean
+  /** Close on its own after this many seconds with no running session and no viewer; the command that waits on the server uses onIdleExit to stop waiting. */
+  idleExitSeconds?: number
+  onIdleExit?: () => void
+  /** How long an authenticated request counts as a viewer for the viewers route; library callers and tests may shorten it, the command line never does. */
+  viewerRecentMs?: number
+}
+
+// A stable first port lets a bookmark and hand-written links keep working, while the fallback in startUiServer means a busy preferred port never stops the dashboard from starting at all.
+export const DEFAULT_DASHBOARD_PORT = 7717
+const PORT_FALLBACK_TRIES = 20
+const VIEWER_RECENT_MS = 90_000
+
+export function preferredDashboardPort(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.VAJRA_DASHBOARD_PORT
+  if (raw !== undefined && /^[0-9]{1,5}$/.test(raw)) {
+    const port = Number(raw)
+    if (port >= 1 && port <= 65535) return port
+  }
+  return DEFAULT_DASHBOARD_PORT
 }
 
 export interface DashboardRecord {
@@ -210,6 +230,8 @@ export async function stopRunningDashboard(env: NodeJS.ProcessEnv = process.env)
 
 export interface UiServer {
   port: number
+  /** The port the caller asked for (0 when any free port was acceptable), so a fallback to a following port can be reported instead of hidden. */
+  requestedPort: number
   token: string
   browserUrl: string
   close: () => Promise<void>
@@ -307,10 +329,25 @@ function callControl(pid: number, method: 'GET' | 'POST', path: string, body?: u
 }
 
 export async function startUiServer(options: UiServerOptions = {}): Promise<UiServer> {
+  const wantedPort = options.port ?? 0
+  if (!Number.isInteger(wantedPort) || wantedPort < 0 || wantedPort > 65535) {
+    throw new Error(`the dashboard port must be a whole number from 0 to 65535, not ${String(wantedPort)}`)
+  }
+  if (options.idleExitSeconds !== undefined && (!Number.isInteger(options.idleExitSeconds) || options.idleExitSeconds < 1)) {
+    throw new Error('the dashboard idle exit must be a positive whole number of seconds')
+  }
+  const viewerRecentMs = options.viewerRecentMs ?? VIEWER_RECENT_MS
+  if (!Number.isFinite(viewerRecentMs) || viewerRecentMs <= 0) {
+    throw new Error('the dashboard viewer window must be a positive number of milliseconds')
+  }
   const token = randomBytes(32).toString('base64url')
   const expected = Buffer.from(`Bearer ${token}`)
-  const wantedPort = options.port ?? 0
   let port = wantedPort
+  // The last authenticated request that was not the viewers route itself: a tab asks that route precisely to learn whether anyone is viewing, so counting it would make every such question its own answer.
+  let lastApiAt: number | null = null
+  // When a session was last seen running, or a viewer last arrived, whichever is later: the idle exit counts from there, so a session that ends after the last viewer still gets its full quiet period afterwards.
+  let lastBusyAt = Date.now()
+  const viewerRecent = (): boolean => lastApiAt !== null && Date.now() - lastApiAt < viewerRecentMs
 
   const sameOrigin = (req: IncomingMessage): boolean => {
     if (req.headers.host !== `127.0.0.1:${port}`) return false
@@ -334,14 +371,23 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
     }
     if (!url.pathname.startsWith('/api/')) return send(res, 404, { error: 'not found' })
     if (!hasToken(req)) return send(res, 401, { error: 'missing or wrong token' })
+    const viewersRoute = req.method === 'GET' && url.pathname === '/api/viewers'
+    if (!viewersRoute) {
+      lastApiAt = Date.now()
+      lastBusyAt = lastApiAt
+    }
 
     try {
       const stopMatch = /^\/api\/sessions\/([^/]+)\/stop$/.exec(url.pathname)
       const restartMatch = /^\/api\/sessions\/([^/]+)\/restart$/.exec(url.pathname)
       const controlMatch = /^\/api\/sessions\/([^/]+)\/control(?:\/(allow|apply))?$/.exec(url.pathname)
       const exportMatch = /^\/api\/sessions\/([^/]+)\/export$/.exec(url.pathname)
+      const panelMatch = /^\/api\/sessions\/([^/]+)\/panel$/.exec(url.pathname)
       const detailMatch = /^\/api\/sessions\/([^/]+)$/.exec(url.pathname)
 
+      if (viewersRoute) {
+        return send(res, 200, { recent: viewerRecent() })
+      }
       if (req.method === 'GET' && url.pathname === '/api/sessions') {
         return send(res, 200, listUiSessions())
       }
@@ -377,6 +423,27 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
         })
         res.end(content)
         return
+      }
+      if (req.method === 'GET' && panelMatch !== null) {
+        let id: string
+        try {
+          id = decodeURIComponent(panelMatch[1] as string)
+        } catch {
+          return send(res, 400, { error: 'bad session id' })
+        }
+        let session
+        try {
+          session = findUiSession(id)
+        } catch (error) {
+          if (error instanceof Error && /no session matches|no recorded sessions/.test(error.message)) {
+            return send(res, 404, { error: safe(error.message) })
+          }
+          throw error
+        }
+        // The token in a verified panel address goes only in this authenticated answer, never in a log line or a page.
+        const link = await panelLinkForSession(session)
+        if (link.available) return send(res, 200, { available: true, url: link.url })
+        return send(res, 200, { available: false, reason: safe(link.reason) })
       }
       if (req.method === 'GET' && detailMatch !== null) {
         let id: string
@@ -488,15 +555,40 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
     }
   }
 
-  const server: Server = createServer((req, res) => {
-    void handle(req, res).catch(() => {
-      if (!res.headersSent) send(res, 500, { error: 'internal error' })
+  // A wanted port that is taken (or not ours to use) should not stop the dashboard: try the following ports, then any free port. Any other failure still throws, so a real fault is reported rather than papered over with a different port.
+  const candidates: number[] = []
+  if (wantedPort === 0) {
+    candidates.push(0)
+  } else {
+    for (let offset = 0; offset < PORT_FALLBACK_TRIES; offset += 1) {
+      const candidate = wantedPort + offset
+      if (candidate > 65535) break
+      candidates.push(candidate)
+    }
+    candidates.push(0)
+  }
+  let listening: Server | null = null
+  for (const candidate of candidates) {
+    const attempt: Server = createServer((req, res) => {
+      void handle(req, res).catch(() => {
+        if (!res.headersSent) send(res, 500, { error: 'internal error' })
+      })
     })
-  })
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject)
-    server.listen(wantedPort, '127.0.0.1', resolve)
-  })
+    try {
+      await new Promise<void>((resolve, reject) => {
+        attempt.once('error', reject)
+        attempt.listen(candidate, '127.0.0.1', resolve)
+      })
+      listening = attempt
+      break
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (candidate !== 0 && (code === 'EADDRINUSE' || code === 'EACCES')) continue
+      throw error
+    }
+  }
+  if (listening === null) throw new Error('the dashboard could not be started on any port')
+  const server: Server = listening
   port = (server.address() as { port: number }).port
   let record: DashboardRecord | null = null
   if (options.record !== false) {
@@ -517,16 +609,43 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
   }
   const written = record
   let closed = false
+  let idleTimer: NodeJS.Timeout | null = null
+  const close = (): Promise<void> => new Promise<void>(resolve => {
+    if (closed) { resolve(); return }
+    closed = true
+    if (idleTimer !== null) { clearInterval(idleTimer); idleTimer = null }
+    if (written !== null) removeDashboardRecord(process.env, written)
+    server.closeAllConnections()
+    server.close(() => resolve())
+  })
+  if (options.idleExitSeconds !== undefined) {
+    const idleMs = options.idleExitSeconds * 1000
+    const intervalMs = Math.min(1000, Math.max(50, Math.floor(idleMs / 10)))
+    idleTimer = setInterval(() => {
+      let running: boolean
+      try {
+        running = listUiSessions().sessions.some(session => session.state === 'running')
+      } catch {
+        // A record that cannot be read now is not evidence that nothing is running, so the quiet period starts over rather than closing on a guess.
+        lastBusyAt = Date.now()
+        return
+      }
+      const now = Date.now()
+      if (running) { lastBusyAt = now; return }
+      if (now - lastBusyAt >= idleMs) {
+        if (idleTimer !== null) { clearInterval(idleTimer); idleTimer = null }
+        void close().then(() => {
+          try { options.onIdleExit?.() } catch {}
+        })
+      }
+    }, intervalMs)
+    idleTimer.unref()
+  }
   return {
     port,
+    requestedPort: wantedPort,
     token,
     browserUrl: `http://127.0.0.1:${port}/#${token}`,
-    close: () => new Promise<void>(resolve => {
-      if (closed) { resolve(); return }
-      closed = true
-      if (written !== null) removeDashboardRecord(process.env, written)
-      server.closeAllConnections()
-      server.close(() => resolve())
-    }),
+    close,
   }
 }

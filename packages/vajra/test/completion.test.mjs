@@ -41,6 +41,8 @@ function parserFlags() {
   const flags = new Set()
   const walk = command => {
     for (const option of command.options) {
+      // A hidden flag is internal (the dashboard starts itself with one), so completion must not offer it.
+      if (option.hidden) continue
       if (option.long) flags.add(option.long)
       if (option.short) flags.add(option.short)
     }

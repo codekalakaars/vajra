@@ -65,27 +65,39 @@ are built and verified (see [docs/releasing.md](docs/releasing.md)) but no
   failure. See [docs/cli.md](docs/cli.md#vajra-bugreport).
 - **A dashboard for many sessions**: `vajra ui` serves one local page over
   every recorded session: what each did (commands, hosts reached and
-  refused, files changed), a **rules changed** badge, and buttons to stop a
-  session, restart it, **Allow now** a refused host, and apply a pending
-  change. It acts through a private Unix socket each interactive session
-  keeps in the 0700 state directory, after verifying the session's process.
-  Rights, git and environment edits stay on each session's own page. The
-  detail view has a **Timeline** tab merging commands, hosts, file changes
-  and notes by time, and a Commands tab grouping traced commands by
-  program. The session list can be searched and filtered by status (with
-  failed meaning an ended session with a non-zero exit) and sorted by start
-  time or name; each detail tab filters its own rows client-side, the
-  Network and Files tabs have a denied-only toggle, and a session's
-  Overview shows its kernel-limits (cgroup) status and how many traced
-  file attempts its policy evaluation denied. **Export Markdown** and
-  **Export JSON** buttons download exactly what `vajra activity export`
-  writes, through the same authenticated route. If the page loses its
-  server it says so in a banner and retries with a growing wait, and the
-  page is keyboard- and phone-usable with no external resources. One
-  dashboard runs at a time by default: it records itself in
-  `ui.json`, a second `vajra ui` reports the running one instead of
-  starting another, and `vajra ui --stop` (or `--new` for a second) manages
-  it.
+  refused, files changed), a **rules changed** badge, and one action row
+  per running session — **Configure** (a link to its own control page),
+  **Restart session** and **Stop session** — plus **Allow now** for a
+  refused host and applying a pending change. It acts through a private
+  Unix socket each interactive session keeps in the 0700 state directory,
+  after verifying the session's process. Rights, git and environment edits
+  stay on each session's own page (the one **Configure** links to). The
+  detail view has five tabs — **Timeline** (merging commands, hosts, file
+  changes and notes by time), **Overview**, **Network**, **Files** and
+  **Commands** (grouping traced commands by program) — with **Notes** as a
+  section inside Overview and the rest of its facts under **More details**;
+  alerts jump to the tab that explains them. The session list is grouped
+  Running then Earlier and can be searched and filtered by status (with
+  failed meaning an ended session with a non-zero exit), with no sort
+  control; each detail tab filters its own rows client-side, the Network
+  and Files tabs have a denied-only toggle, and a session's Overview shows
+  its kernel-limits (cgroup) status and how many traced file attempts its
+  policy evaluation denied. **Export Markdown** and **Export JSON** buttons
+  at the bottom of the detail download exactly what `vajra activity
+  export` writes, through the same authenticated route. If the page loses
+  its server it says so in a banner and retries with a growing wait, and
+  the page is keyboard- and phone-usable with no external resources. One
+  dashboard runs at a time by default: it records itself in `ui.json`, a
+  second `vajra ui` reports the running one instead of starting another,
+  and `vajra ui --stop` (or `--new` for a second) manages it. It prefers
+  port 7717 (`VAJRA_DASHBOARD_PORT`, or `--port` for `vajra ui`), warns and
+  moves to a following port when that one is taken instead of failing, and
+  a session started in a real terminal starts it in the background and
+  opens it unless a tab is watching or `--no-browser` is given (with
+  `VAJRA_DASHBOARD=0` or headless, it starts none automatically). The
+  background dashboard exits after 10 minutes with no running session and
+  no viewer, a running session restarts it if it crashes, and
+  `vajra ui --stop` leaves it stopped.
 - **Changes take effect with as little disruption as possible**: a host
   allowed on the control page or the dashboard reaches the running proxy
   and works on the agent's next attempt, with no restart. A change that
@@ -135,9 +147,11 @@ are built and verified (see [docs/releasing.md](docs/releasing.md)) but no
   cgroup equivalent and no cross-session total is imposed; the polling
   guards still run.
 - **Quiet startup, denials named**: no control-page address is printed and
-  no browser opened at startup (`--open` still opens it; `--verbose` shows
-  the detailed lines). `vajra status` shows each running session's control
-  page on demand. Refusals name what and why everywhere they reach the
+  the control page is not opened at startup (`--open` still opens it;
+  `vajra status` shows its address on demand). A terminal session does open
+  the dashboard tab by default, though, and never prints the dashboard
+  token address at session start (`vajra ui` prints it; `--verbose` shows
+  the detailed lines). Refusals name what and why everywhere they reach the
   user — `vajra status`, the session-end summary, `vajra activity`, the
   control page and the dashboard — and the first-denial hint prints a
   pasteable `vajra config set <agent> network.allow <host>:443` command.
@@ -243,6 +257,16 @@ are built and verified (see [docs/releasing.md](docs/releasing.md)) but no
   "Verifying a Release" in [SECURITY.md](SECURITY.md).
 - **Nightly end-to-end tests**: a workflow runs the opt-in tests that
   install real packages through the restricted network.
+- **Agent-readable website documentation**: the website also serves plain
+  Markdown generated from its HTML documentation by `website/build.mjs` —
+  one Markdown page per docs page beside its HTML, an `llms.txt` index at
+  the site root, and `llms-full.txt` with all of it in one file — linked
+  from each docs page with `<link rel="alternate" type="text/markdown">`,
+  allowed by `robots.txt`, and served with explicit text Content-Type
+  headers that keep the existing security headers. The HTML remains the
+  single source of truth (`node website/check.mjs` fails while the Markdown
+  is stale); all links stay relative because the site has no known domain,
+  and download/changelog placeholders stay placeholders.
 
 ### Changed
 

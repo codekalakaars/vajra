@@ -4,14 +4,19 @@
    with the HTML, sidebar, prev/next chain), placeholder pills, basic page
    accessibility landmarks, banned unsupported-platform mentions, README
    file coverage, and docs command headings against the built CLI help when
-   that file exists. */
+   that file exists. It also verifies the agent-readable Markdown files
+   (llms.txt, llms-full.txt and one Markdown page per docs page) are exactly
+   what build-markdown.mjs derives from the HTML, that every docs page links
+   to its Markdown version, and that robots.txt and the _headers
+   Content-Type rules let crawlers and agents read them. */
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { dirname, join, resolve, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildIndex, docsOrder } from './build-search-index.mjs';
+import { buildIndex, docsOrder, headingText } from './build-search-index.mjs';
 import { pendingChanges } from './build.mjs';
+import { buildMarkdownFiles } from './build-markdown.mjs';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const problems = [];
@@ -136,7 +141,7 @@ try {
   fail('pages.json: ' + e.message);
 }
 try {
-  for (const c of pendingChanges()) fail(c.file + ': the shared header, footer, sidebar or previous/next links differ from pages.json — run: node build.mjs');
+  for (const c of pendingChanges()) fail(c.file + ': generated parts (shared header, footer, sidebar, previous/next links, alternate Markdown link, or Markdown files) differ — run: node build.mjs');
 } catch (e) {
   fail('build.mjs: ' + e.message);
 }
@@ -289,9 +294,182 @@ if (!existsSync(cliPath)) {
   console.log('check: CLI commands verified against --help (' + [...listed].sort().join(', ') + ')');
 }
 
+// 8. Agent-readable Markdown: llms.txt, llms-full.txt and one Markdown page
+//    per docs page, generated from the HTML by build-markdown.mjs; the
+//    alternate link on each docs page; robots.txt; and the Content-Type
+//    headers _headers sets for the text files. No absolute URL is required
+//    anywhere in these files (there is no known site domain to invent).
+{
+  let generated = [];
+  try {
+    generated = buildMarkdownFiles();
+  } catch (e) {
+    fail('build-markdown.mjs: ' + e.message);
+  }
+  const generatedByFile = new Map(generated.map((f) => [f.file, f.text]));
+  for (const f of generated) {
+    const p = join(root, f.file);
+    if (!existsSync(p)) { fail(f.file + ': generated Markdown file is missing — run: node build.mjs'); continue; }
+    if (readFileSync(p, 'utf8') !== f.text) fail(f.file + ': out of date with the docs HTML — run: node build.mjs');
+  }
+
+  const outsideFences = (text) => {
+    let inFence = false;
+    const kept = [];
+    for (const line of text.split('\n')) {
+      if (/^\s*(```|~~~)/.test(line)) { inFence = !inFence; continue; }
+      if (!inFence) kept.push(line);
+    }
+    return kept.join('\n');
+  };
+  const mdHeadingsOf = (text) => [...outsideFences(text || '').matchAll(/^(#{1,6})\s+(.+?)\s*$/gm)].map((m) => ({
+    level: m[1].length,
+    text: m[2]
+      .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/\\([\\`*_[\]<>|~])/g, '$1')
+      .replace(/[*`]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim(),
+  }));
+
+  // Each docs page carries exactly one alternate link to its Markdown file,
+  // and the Markdown headings are the HTML headings (levels and text, with
+  // placeholder pills excluded exactly as in the search index).
+  for (const name of docPages) {
+    const html = pageText.get(join(docsDir, name)) || '';
+    const base = name.replace(/\.html$/, '');
+    const alternates = [...html.matchAll(/<link\b[^>]*>/gi)].map((m) => m[0])
+      .filter((t) => /\brel="alternate"/i.test(t) && /\btype="text\/markdown"/i.test(t));
+    if (alternates.length !== 1) {
+      fail('docs/' + name + ': expected exactly one <link rel="alternate" type="text/markdown">, found ' + alternates.length);
+    } else if (!new RegExp('\\bhref="' + base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\.md"').test(alternates[0])) {
+      fail('docs/' + name + ': alternate Markdown link must point at ' + base + '.md (found: ' + alternates[0] + ')');
+    }
+    const expectedHeadings = [...html.matchAll(/<h([1-3])[^>]*>([\s\S]*?)<\/h[1-3]>/gi)]
+      .map((m) => ({ level: Number(m[1]), text: headingText(m[2]) }));
+    const actualHeadings = mdHeadingsOf(generatedByFile.get('docs/' + base + '.md') || '');
+    if (JSON.stringify(actualHeadings) !== JSON.stringify(expectedHeadings)) {
+      fail('docs/' + base + '.md: headings do not match docs/' + name + ' (level and text, pills excluded)');
+    }
+  }
+
+  // llms.txt lists every Markdown docs page; llms-full.txt holds every page
+  // title (its h1) in pages.json order, after its own opening title.
+  const llmsText = generatedByFile.get('llms.txt') || '';
+  for (const name of docPages) {
+    const target = 'docs/' + name.replace(/\.html$/, '.md');
+    if (!llmsText.includes('](' + target + ')')) fail('llms.txt: does not link to ' + target);
+  }
+  try {
+    const expectedTitles = buildIndex().map((e) => e.title);
+    const fullTitles = mdHeadingsOf(generatedByFile.get('llms-full.txt') || '').filter((h) => h.level === 1).map((h) => h.text);
+    if (JSON.stringify(fullTitles.slice(1)) !== JSON.stringify(expectedTitles)) {
+      fail('llms-full.txt: page headings are not every docs page title in pages.json order');
+    }
+  } catch (e) {
+    fail('llms-full.txt: could not be checked against the docs titles (' + e.message + ')');
+  }
+
+  // Every link in the generated files resolves, and a fragment names a real
+  // heading id in the HTML page it points at (fragments are kept as the
+  // HTML ids). Inline code spans are removed first so bracketed code such
+  // as [--agent <name>] is never mistaken for a link.
+  const idsOfHtml = (htmlPath) => {
+    let text = '';
+    try { text = readFileSync(htmlPath, 'utf8'); } catch (e) { return new Set(); }
+    return new Set([...text.matchAll(/\bid="([^"]+)"/gi)].map((m) => m[1]));
+  };
+  const allDocsIds = new Set();
+  for (const name of docPages) for (const id of idsOfHtml(join(docsDir, name))) allDocsIds.add(id);
+  for (const [file, text] of generatedByFile) {
+    const at = file + ': ';
+    const scannable = outsideFences(text).replace(/`[^`\n]*`/g, '');
+    for (const m of scannable.matchAll(/\[([^\]]*)\]\(([^)\s]+)\)/g)) {
+      const rawTarget = m[2].startsWith('<') && m[2].endsWith('>') ? m[2].slice(1, -1) : m[2];
+      if (/^(https?:)?\/\//i.test(rawTarget) || /^(mailto|data):/i.test(rawTarget)) continue;
+      const hashAt = rawTarget.indexOf('#');
+      const pathPart = (hashAt === -1 ? rawTarget : rawTarget.slice(0, hashAt)).split('?')[0];
+      const frag = hashAt === -1 ? '' : rawTarget.slice(hashAt + 1);
+      if (pathPart === '') {
+        if (!frag) continue;
+        const ids = file === 'llms-full.txt' ? allDocsIds
+          : file.startsWith('docs/') ? idsOfHtml(join(docsDir, file.slice('docs/'.length).replace(/\.md$/, '.html')))
+          : allDocsIds;
+        if (!ids.has(frag)) fail(at + 'fragment "#' + frag + '" has no matching heading id');
+        continue;
+      }
+      let decoded;
+      try { decoded = decodeURIComponent(pathPart); } catch (e) { decoded = pathPart; }
+      const target = resolve(root, dirname(file), decoded);
+      if (!existsSync(target)) { fail(at + 'unresolved link "' + rawTarget + '"'); continue; }
+      let targetHtmlPath = null;
+      if (frag && target.endsWith('.md')) targetHtmlPath = target.slice(0, -'.md'.length) + '.html';
+      else if (frag && target.endsWith('.html')) targetHtmlPath = target;
+      if (frag && targetHtmlPath && !idsOfHtml(targetHtmlPath).has(frag)) {
+        fail(at + 'link "' + rawTarget + '" — no id "' + frag + '" in ' + relative(root, targetHtmlPath));
+      }
+    }
+  }
+
+  // robots.txt allows crawling and invents no absolute URL.
+  const robotsPath = join(root, 'robots.txt');
+  if (!existsSync(robotsPath)) {
+    fail('robots.txt: missing');
+  } else {
+    const robots = readFileSync(robotsPath, 'utf8');
+    if (!/^\s*User-agent:\s*\*\s*$/im.test(robots)) fail('robots.txt: must allow every crawler (User-agent: *)');
+    if (!/^\s*Allow:\s*\/\s*$/im.test(robots)) fail('robots.txt: must allow crawling of the site (Allow: /)');
+    if (/^\s*Disallow:\s*\/\s*$/im.test(robots)) fail('robots.txt: blanket Disallow prevents the crawling it is meant to allow');
+    if (/^Sitemap:/im.test(robots)) fail('robots.txt: a Sitemap line needs an absolute URL, and the site has no known domain — remove it');
+  }
+
+  // _headers: the security headers stay on /* (matching rules inherit
+  // together, so txt/md responses keep them), and each text file names its
+  // Content-Type. The text-file blocks may set nothing else.
+  const headersPath = join(root, '_headers');
+  if (!existsSync(headersPath)) {
+    fail('_headers: missing');
+  } else {
+    const blocks = new Map();
+    let current = null;
+    for (const line of readFileSync(headersPath, 'utf8').split('\n')) {
+      if (/^\s*#/.test(line) || line.trim() === '') continue;
+      if (/^\s/.test(line)) {
+        if (!current) continue;
+        const colon = line.indexOf(':');
+        if (colon === -1) { fail('_headers: malformed header line "' + line.trim() + '"'); continue; }
+        if (!blocks.has(current)) blocks.set(current, new Map());
+        blocks.get(current).set(line.slice(0, colon).trim().toLowerCase(), line.slice(colon + 1).trim());
+      } else {
+        current = line.trim();
+      }
+    }
+    const rootBlock = blocks.get('/*') || new Map();
+    for (const name of ['content-security-policy', 'x-content-type-options', 'referrer-policy', 'permissions-policy', 'cross-origin-opener-policy']) {
+      if (!rootBlock.has(name)) fail('_headers: /* block no longer sets ' + name + ' (the text files inherit the security headers from it)');
+    }
+    const requiredTypes = [['/llms.txt', 'text/plain; charset=utf-8'], ['/llms-full.txt', 'text/plain; charset=utf-8'], ['/robots.txt', 'text/plain; charset=utf-8']];
+    for (const name of docPages) requiredTypes.push(['/docs/' + name.replace(/\.html$/, '.md'), 'text/markdown; charset=utf-8']);
+    for (const [pattern, type] of requiredTypes) {
+      const block = blocks.get(pattern);
+      if (!block) { fail('_headers: no block for ' + pattern + ' — add its Content-Type'); continue; }
+      if ((block.get('content-type') || '').toLowerCase() !== type) fail('_headers: ' + pattern + ' must set Content-Type: ' + type);
+      for (const key of block.keys()) {
+        if (key !== 'content-type') fail('_headers: ' + pattern + ' block sets ' + key + ' — text-file blocks set only Content-Type, so no security header can be weakened there');
+      }
+    }
+  }
+
+  // The generated text carries no unsupported-platform mention beyond what
+  // the HTML itself carries (and the HTML is scanned above).
+  for (const [file, text] of generatedByFile) {
+    for (const re of banned) if (re.test(text)) fail(file + ': mentions an unsupported platform/agent (' + re.source + ')');
+  }
+}
+
 if (problems.length) {
   console.error('check: FAILED with ' + problems.length + ' problem(s):');
   for (const p of problems) console.error('  - ' + p);
   process.exit(1);
 }
-console.log('check: OK — ' + pages.length + ' pages, ' + docPages.length + ' docs pages; all internal links/assets resolve, search index in sync with the HTML, sidebars mark the current page, prev/next covers every docs page once, placeholder pills are wired to site-config.js, no unsupported-platform mentions, README mentions every file, no external resource references, every page has title/description/lang/main/one h1.');
+console.log('check: OK — ' + pages.length + ' pages, ' + docPages.length + ' docs pages; all internal links/assets resolve, search index in sync with the HTML, sidebars mark the current page, prev/next covers every docs page once, placeholder pills are wired to site-config.js, no unsupported-platform mentions, README mentions every file, no external resource references, every page has title/description/lang/main/one h1, Markdown files (llms.txt, llms-full.txt, one per docs page) in sync with the HTML and linked from it, robots.txt allows crawling, _headers sets text Content-Types without weakening the security headers.');

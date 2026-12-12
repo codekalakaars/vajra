@@ -35,7 +35,9 @@ That builds everything and installs a `vajra` launcher at
 `~/.local/bin/vajra` that runs the checkout (no root; rebuilding with
 `pnpm build:all` updates it). It needs Node 22 or later, pnpm and a Rust
 toolchain. The [one-page quick start](docs/quickstart.md) walks through
-install, `vajra doctor`, a first confined run and saving a policy.
+install, `vajra doctor`, a first confined run and saving a policy, and
+[docs/development.md](docs/development.md) is the full setup guide for a
+checkout (tools per distribution, build, tests, checks).
 
 ## Requirements
 
@@ -62,13 +64,20 @@ vajra                       # a confined shell in this project
 vajra run -- make test      # one command, confined
 ```
 
-With no `.vajra.json`, the balanced policy that `vajra init` would save
-applies in memory and nothing is written; run `vajra init` when you want
-the policy saved. A `.vajra.json` that came with a cloned project cannot loosen those protections (open network, the whole environment, commit mode, raised limits) until you review and trust that exact file: `vajra` asks on a terminal, and `vajra trust` records it. `vajra why <path-or-host:port>` says what a confined
-agent may do with one path or host, and `vajra status` shows each running
-session's control page, where a refused host can be allowed live. The full
-reference, including exit codes, is in [docs/cli.md](docs/cli.md) and the
-`vajra(1)` man page (`vajra manpage | man -l -`).
+Good to know:
+
+- **No policy file needed.** A balanced policy applies in memory. Run
+  `vajra init` to save it.
+- **A cloned `.vajra.json` cannot loosen those protections** until you trust
+  that exact file (`vajra trust`).
+- **A dashboard opens** when you start a session in a terminal. Configure,
+  restart or stop your sessions there; `--no-browser` stops it opening.
+- **Blocked on something?** `vajra why <path-or-host:port>` explains it, and a
+  refused host can be allowed live.
+
+The [quick start](docs/quickstart.md) walks through it, and the
+[command reference](docs/cli.md) lists every option and exit code (also in
+`vajra manpage | man -l -`).
 
 ## What it protects
 
@@ -111,6 +120,13 @@ Read this before trusting Vajra with an agent you do not trust:
   pathname Unix socket inside a granted directory remains reachable.
 - **Git commit mode** lets the agent move any branch, and some hidden Git
   state is detected after the fact rather than prevented.
+- **The dashboard token is powerful, and sits on a command line.** Anyone
+  holding it can reach each running session's control page (the dashboard's
+  **Configure** link) and change its rules; at a terminal the token address
+  is handed to the browser opener, where other local users can read it from
+  `/proc` unless it is hidden. A confined shell in open network mode can
+  reach the dashboard port but has no token. See
+  [docs/threat-model.md](docs/threat-model.md).
 - **Polling limits can overshoot.** Overload and disk checks poll, so a
   fast fork or write burst can pass a cap before the next poll. Kernel
   (cgroup2) process limits are automatic where the machine delegates a

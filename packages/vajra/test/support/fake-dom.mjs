@@ -16,7 +16,7 @@ const VOID_TAGS = new Set(['meta', 'input', 'br', 'hr', 'link', 'img'])
 const ELEMENT_PROPS = [
   'tagName', 'className', 'id', 'hidden', 'disabled', 'value', 'checked', 'type',
   'title', 'placeholder', 'readOnly', 'scrollTop', 'onclick', 'oninput', 'onchange', 'onkeydown',
-  'href', 'download',
+  'href', 'download', 'open', 'ontoggle',
   'style', 'dataset', '_attributes', '_nodes', '_text', '_parent', '_harness', '_isElement', '_focused', '_selected', '_selection',
 ]
 
@@ -66,6 +66,8 @@ class FakeElement {
     this.readOnly = false
     this.href = ''
     this.download = ''
+    this.open = false
+    this.ontoggle = null
     this.scrollTop = 0
     this.onclick = null
     this.oninput = null

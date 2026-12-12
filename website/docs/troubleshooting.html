@@ -10,6 +10,7 @@
 <meta name="description" content="Requirements (kernel 6.2+, Landlock ABI 3, bubblewrap, Node 22), older-kernel refusal, AppArmor and user namespaces, bubblewrap resolution, common doctor findings, FAQ and the changelog placeholder.">
 <link rel="icon" href="../assets/logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../assets/style.css">
+<link rel="alternate" type="text/markdown" href="troubleshooting.md">
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to main content</a>
@@ -58,15 +59,33 @@
 <p>Distributions move their default kernels, and some ship kernels without Landlock in the active modules — always check with <code>vajra doctor</code> rather than trusting a table.</p>
 
 <h2 id="older-kernels">Kernel too old, or no Landlock</h2>
-<p>Vajra <strong>refuses</strong> below Landlock ABI 3, before creating a proxy, cache or agent state folder, and exits 125 — because before ABI 3 a process that may read a file can still empty it with <code>truncate(2)</code>, so a “read-only” project would not truly be read-only. A kernel with no Landlock at all is refused with no way around it. For a partly-enforcing kernel (ABI 1–2) only, <code>VAJRA_ALLOW_DEGRADED=1</code> in the environment of the <code>vajra</code> command opts in to running with a loud <code>DEGRADED SANDBOX</code> warning naming what is not enforced (on ABI 2 and below, truncating files; on ABI 1 also moving files between directories). It is deliberately not a <code>.vajra.json</code> key: accepting a weaker sandbox is the starter&rsquo;s decision, never the project&rsquo;s. Above the floor, <code>vajra doctor</code>&rsquo;s Sockets row lists each newer Landlock feature and whether Vajra uses it — of the above-floor features, only ABI 6 abstract-unix-socket scoping (Linux 6.12+) is turned on.</p>
+<p>Vajra <strong>refuses</strong> below Landlock ABI 3, before creating a proxy, cache or agent state folder, and exits 125 — because before ABI 3 a process that may read a file can still empty it with <code>truncate(2)</code>, so a “read-only” project would not truly be read-only.</p>
+<ul>
+<li>A kernel with no Landlock at all is refused with no way around it.</li>
+<li>For a partly-enforcing kernel (ABI 1–2) only, <code>VAJRA_ALLOW_DEGRADED=1</code> in the environment of the <code>vajra</code> command opts in to running with a loud <code>DEGRADED SANDBOX</code> warning naming what is not enforced (on ABI 2 and below, truncating files; on ABI 1 also moving files between directories).</li>
+<li>It is deliberately not a <code>.vajra.json</code> key: accepting a weaker sandbox is the starter&rsquo;s decision, never the project&rsquo;s.</li>
+<li>Above the floor, <code>vajra doctor</code>&rsquo;s Sockets row lists each newer Landlock feature and whether Vajra uses it — of the above-floor features, only ABI 6 abstract-unix-socket scoping (Linux 6.12+) is turned on.</li>
+</ul>
 
 <h2 id="user-namespaces">User namespaces disabled (AppArmor)</h2>
 <p>On Ubuntu 24.04 and later, AppArmor can block bubblewrap from creating user namespaces. Run:</p>
 <div class="codeblock"><pre><code>vajra doctor --fix</code></pre></div>
-<p>It shows the exact repair — a narrow AppArmor profile that allows only <code>bwrap</code> — asks before running each command (some use <code>sudo</code>), and checks again afterwards. It changes nothing without a yes; with no terminal it asks nothing and runs nothing. Only the kernel/bubblewrap problems have repairs <code>--fix</code> runs for you: setup rows are reported with their exact fixes, and if only setup rows are problems, <code>--fix</code> says there is nothing it can run and still exits 1. Two rows never fail <code>doctor</code>: Recording, when exec tracing cannot start here (sessions then run without recording commands, confinement unchanged), and Dashboard, when a session&rsquo;s control socket path would exceed about 100 bytes (shorten <code>XDG_STATE_HOME</code>; the dashboard then cannot control sessions — they still run).</p>
+<p>It shows the exact repair — a narrow AppArmor profile that allows only <code>bwrap</code> — asks before running each command (some use <code>sudo</code>), and checks again afterwards.</p>
+<ul>
+<li>It changes nothing without a yes; with no terminal it asks nothing and runs nothing.</li>
+<li>Only the kernel/bubblewrap problems have repairs <code>--fix</code> runs for you: setup rows are reported with their exact fixes, and if only setup rows are problems, <code>--fix</code> says there is nothing it can run and still exits 1.</li>
+<li>Two rows never fail <code>doctor</code>: Recording, when exec tracing cannot start here (sessions then run without recording commands, confinement unchanged), and Dashboard, when a session&rsquo;s control socket path would exceed about 100 bytes (shorten <code>XDG_STATE_HOME</code>; the dashboard then cannot control sessions — they still run).</li>
+</ul>
 
 <h2 id="bwrap">“No trusted bubblewrap” and refused candidates</h2>
-<p><code>bwrap</code> builds the whole view, so Vajra never trusts the first <code>bwrap</code> on <code>PATH</code> — a repository&rsquo;s <code>node_modules/.bin</code> or a direnv <code>PATH_add</code> could otherwise put the project&rsquo;s own program first. Resolution order: the <code>VAJRA_BWRAP</code> pin (absolute path in the outer environment only, never from a project file; a refused pin refuses the launch instead of falling back), then system locations, then <code>PATH</code> entries. A candidate is refused when its real path is inside the project, it is not owned by root or by you, it is group- or world-writable, or an ancestor directory is writable by other users (a sticky directory such as <code>/tmp</code> is exempt). When only refused candidates exist, a launch refuses at 125 naming the refused path, why, and the fix — install bubblewrap from your distribution&rsquo;s package manager, remove the refused <code>PATH</code> entry, or unset <code>VAJRA_BWRAP</code>. <code>vajra doctor</code>&rsquo;s Bubblewrap row says the same instead of “not installed”, and <code>--fix</code> runs nothing for it. User-owned installs outside the project (such as <code>~/.local/bin</code> or a nix profile) pass, because you put them there.</p>
+<p><code>bwrap</code> builds the whole view, so Vajra never trusts the first <code>bwrap</code> on <code>PATH</code> — a repository&rsquo;s <code>node_modules/.bin</code> or a direnv <code>PATH_add</code> could otherwise put the project&rsquo;s own program first.</p>
+<ul>
+<li>Resolution order: the <code>VAJRA_BWRAP</code> pin (absolute path in the outer environment only, never from a project file; a refused pin refuses the launch instead of falling back), then system locations, then <code>PATH</code> entries.</li>
+<li>A candidate is refused when its real path is inside the project, it is not owned by root or by you, it is group- or world-writable, or an ancestor directory is writable by other users (a sticky directory such as <code>/tmp</code> is exempt).</li>
+<li>When only refused candidates exist, a launch refuses at 125 naming the refused path, why, and the fix — install bubblewrap from your distribution&rsquo;s package manager, remove the refused <code>PATH</code> entry, or unset <code>VAJRA_BWRAP</code>.</li>
+<li><code>vajra doctor</code>&rsquo;s Bubblewrap row says the same instead of “not installed”, and <code>--fix</code> runs nothing for it.</li>
+<li>User-owned installs outside the project (such as <code>~/.local/bin</code> or a nix profile) pass, because you put them there.</li>
+</ul>
 
 <h2 id="common">Common findings</h2>
 <ul>
@@ -76,7 +95,11 @@
 <li><strong>Path refused:</strong> <code>vajra why &lt;path&gt;</code> names the deciding rule and the fix (a <code>.vajra.json</code> right, or a user-config <code>grants</code> entry outside the project). Rules Landlock cannot express exactly — a right taken away below a granted folder, <code>delete</code> on one file, a hidden name inside a writable folder — are refused at startup, never loosened: restructure the grant instead.</li>
 <li><strong>Session shows <code>stale</code> in <code>vajra status</code>:</strong> its outer process is gone (crashed, or killed so no end mark was written). It is history, not running; <code>vajra stop</code> reports and skips it without signalling anything.</li>
 <li><strong><code>changed</code> rules marker:</strong> the <code>.vajra.json</code> on disk differs from the rules the session started with. Run <code>vajra restart</code> (or Apply on the control page/dashboard) to apply them; the agent is resumed.</li>
-<li><strong>Kernel limits not active:</strong> automatic cgroup2 limits need a delegated, writable, user-owned parent. <code>vajra doctor</code>&rsquo;s Cgroups row says <code>auto: unavailable (&lt;reason&gt;; fix)</code> — info-only; sessions run on the polling guards either way. Name a parent with <code>--cgroup-dir</code> only if every limit must be kernel-enforced (it then refuses, 125, when one cannot be applied).</li>
+<li><strong>Kernel limits not active:</strong> automatic cgroup2 limits need a delegated, writable, user-owned parent.
+<ul>
+<li><code>vajra doctor</code>&rsquo;s Cgroups row says <code>auto: unavailable (&lt;reason&gt;; fix)</code> — info-only; sessions run on the polling guards either way.</li>
+<li>Name a parent with <code>--cgroup-dir</code> only if every limit must be kernel-enforced (it then refuses, 125, when one cannot be applied).</li>
+</ul></li>
 <li><strong>Tracer could not start:</strong> the session runs untraced with one stderr line and the record says so (<code>sources.exec</code>/<code>sources.files</code> false). Confinement is unchanged; only recording is missing.</li>
 </ul>
 

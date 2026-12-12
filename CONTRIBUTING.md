@@ -4,6 +4,8 @@ Read [AGENTS.md](AGENTS.md) for the map of the code, [README.md](README.md) for 
 
 ## Prerequisites
 
+The full setup walk-through, with install commands per distribution, is [docs/development.md](docs/development.md).
+
 - Node.js 22+ and pnpm
 - A stable Rust toolchain ([rustup](https://rustup.rs/)): the sandbox is a Rust addon
 - Linux, kernel 6.2+ (Landlock ABI 3; older kernels are refused, see [docs/support.md](docs/support.md))

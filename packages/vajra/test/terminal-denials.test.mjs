@@ -36,7 +36,7 @@ function fixture(t) {
   writeFileSync(join(project, '.vajra.json'), JSON.stringify({ version: 1, default: { create: true }, env: { mode: 'filtered' }, network: { mode: 'restricted', allow: ['first.example:443'] }, paths: { 'src/': { write: true, delete: true } } }))
   writeFileSync(join(bin, 'claude'), `#!${process.execPath}\n${ASK}`)
   chmodSync(join(bin, 'claude'), 0o755)
-  const env = { ...process.env, HOME: home, XDG_STATE_HOME: join(root, 'state'), XDG_CONFIG_HOME: '', XDG_CACHE_HOME: '', XDG_DATA_HOME: '', XDG_RUNTIME_DIR: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', PATH: `${bin}:${process.env.PATH}`, DISPLAY: '', WAYLAND_DISPLAY: '', XAUTHORITY: '', TERM: 'xterm' }
+  const env = { ...process.env, HOME: home, XDG_STATE_HOME: join(root, 'state'), XDG_CONFIG_HOME: '', XDG_CACHE_HOME: '', XDG_DATA_HOME: '', XDG_RUNTIME_DIR: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', PATH: `${bin}:${process.env.PATH}`, DISPLAY: '', WAYLAND_DISPLAY: '', XAUTHORITY: '', TERM: 'xterm', VAJRA_DASHBOARD: '0' }
   delete env.VAJRA_HEADLESS
   trustPolicyFile(project, env)
   mkdirSync(join(home, '.claude'), { recursive: true })

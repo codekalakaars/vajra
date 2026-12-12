@@ -82,7 +82,7 @@ export interface CliSessionOptions {
 export function addSessionOptions<T extends Command>(command: T): T {
   return command
     .option('--verbose', 'Print the detailed startup lines instead of one quiet status line')
-    .option('--headless', 'No control page or browser, no restart loop; one status line on stderr, and the command runs once')
+    .option('--headless', 'No control page, dashboard or browser, no restart loop; one status line on stderr, and the command runs once')
     .option('--summary', 'Print the short session-end summary (files changed, hosts refused) even when headless; interactive runs print it by default')
     .option('--project <path>', 'Project root instead of the current directory')
     .addOption(new Option('--name <label>', 'Name this session (1 to 40 printable characters): shown in status, the activity record and the shell prompt, and accepted by stop and activity show in place of the id; without it the name is derived as <agent-or-shell>@<project folder>').argParser((value: string) => {
@@ -232,7 +232,7 @@ export function baseProgram(): Command {
     .version(readPackageVersion())
     .enablePositionalOptions()
     .option('--open', 'Open the control page in a browser (it is not opened automatically)')
-    .option('--no-browser', 'Do not open the control page in a browser; the default now, kept for existing scripts')
+    .option('--no-browser', 'Open no browser tab: neither the control page nor the dashboard (which still starts)')
     .option('--allow-unscrubbed-git-config', 'Show git config unscrubbed (credentials readable inside)')
     .option('--agent <list>', `Plain shell only: which agents' state to grant, as one name or a comma-separated list such as claude,codex, plus all or none (default: the agents installed on this machine, or all when none is detected: ${known}, all, none)`)
 
@@ -246,7 +246,7 @@ export function addSessionCommands(program: Command): void {
       .argument('<command...>', 'The command and its arguments. Put them after -- so Vajra options stay Vajra\'s')
       .passThroughOptions()
       .option('--open', 'Open the control page in a browser (it is not opened automatically)')
-      .option('--no-browser', 'Do not open the control page in a browser; the default now, kept for existing scripts')
+      .option('--no-browser', 'Open no browser tab: neither the control page nor the dashboard (which still starts)')
       .option('--allow-unscrubbed-git-config', 'Show git config files to the shell unscrubbed; credentials in them become readable in the shell')
       .option('--agent <list>', `Which agents' state to grant, one name or a comma-separated list such as claude,codex, plus all or none: ${known}, all, none (default: the command's own name, or none)`)
       .addHelpText(

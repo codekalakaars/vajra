@@ -10,6 +10,7 @@
 <meta name="description" content="Learn mode: --learn and --learn-write propose .vajra.json file rights from traced attempts without loosening anything; --learn-network records the hosts a program uses.">
 <link rel="icon" href="../assets/logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../assets/style.css">
+<link rel="alternate" type="text/markdown" href="learn.md">
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to main content</a>
@@ -57,17 +58,39 @@
 vajra --learn claude -p &quot;fix the tests&quot;
 vajra run --learn --learn-write --agent claude -- claude -p &quot;fix the tests&quot;</code></pre></div>
 <p>On <code>vajra run</code> the flags go before the <code>--</code>; on an agent shorthand they go before the agent name, like <code>--learn-network</code>. After the agent name or the <code>--</code> they belong to the enclosed command.</p>
-<p>A learning run is confined <strong>exactly as usual</strong> — same view, same Landlock rules, same private home — and says so in a warning at the start and a headed report at the end. Every operation the normal policy denies stays denied during learning: the output folder the build tried to write is not written. In place of outcomes, Vajra forces full file tracing on (reads included, even headless and even beside <code>--no-trace</code>) and records the paths the command <em>tried</em> to use outside its current rights. Attempts are noisier evidence than outcomes — a tool may probe several config locations and need only one — so the proposal is printed with its evidence (path, operation, count) for you to trim, and each proposed rule is checked by the real policy parser and view planner before it is printed.</p>
+<p>A learning run is confined <strong>exactly as usual</strong> — same view, same Landlock rules, same private home — and says so in a warning at the start and a headed report at the end.</p>
 <ul>
-<li><strong>Proposed rights</strong> — in the real <code>.vajra.json</code> grammar, after the run, on stderr (stdout still carries only the command&rsquo;s output). Attempts under an ecosystem output folder collapse to that folder; otherwise to the smallest enclosing existing folder. Never proposed: the project root&rsquo;s write or delete (only <code>default.create</code> for new root names), the home directory, or <code>/</code>.</li>
+<li>Every operation the normal policy denies stays denied during learning: the output folder the build tried to write is not written.</li>
+<li>In place of outcomes, Vajra forces full file tracing on (reads included, even headless and even beside <code>--no-trace</code>) and records the paths the command <em>tried</em> to use outside its current rights.</li>
+<li>Attempts are noisier evidence than outcomes — a tool may probe several config locations and need only one — so the proposal is printed with its evidence (path, operation, count) for you to trim, and each proposed rule is checked by the real policy parser and view planner before it is printed.</li>
+</ul>
+<ul>
+<li><strong>Proposed rights</strong> — in the real <code>.vajra.json</code> grammar, after the run, on stderr (stdout still carries only the command&rsquo;s output).
+<ul>
+<li>Attempts under an ecosystem output folder collapse to that folder; otherwise to the smallest enclosing existing folder.</li>
+<li>Never proposed: the project root&rsquo;s write or delete (only <code>default.create</code> for new root names), the home directory, or <code>/</code>.</li>
+</ul></li>
 <li><strong>Touched, not proposed</strong> — secret-looking paths (such as <code>~/.ssh</code>, <code>~/.aws</code>, browser profiles, other agents&rsquo; state, <code>.env</code> files and key files) and paths the policy hides are reported as touched, never turned into rights. Hidden stays hidden.</li>
 <li><strong>Outside the project, reported separately</strong> — <code>.vajra.json</code> cannot grant those at all. If a path there is genuinely needed, add a grant yourself (see <a href="configuration.html#grants">Configuration</a>); learning never writes one.</li>
 </ul>
-<p>Nothing is written by printing. <code>--learn-write</code> writes the proposed rights to <code>.vajra.json</code> at the end, through the same validate-before-keep path as <code>vajra init</code>, with the previous file kept in policy history so <code>vajra undo</code> reverts it. Without it, an interactive terminal is asked first and a non-terminal run never prompts. On its own (without <code>--learn</code>), <code>--learn-write</code> writes nothing. The flags come from the command line only: a <code>learn</code> key in <code>.vajra.json</code> is refused as unknown (125). A path the run did not exercise — an update check, a login flow — is not listed. And learning never changes the enclosed command&rsquo;s exit code.</p>
+<p>Nothing is written by printing.</p>
+<ul>
+<li><code>--learn-write</code> writes the proposed rights to <code>.vajra.json</code> at the end, through the same validate-before-keep path as <code>vajra init</code>, with the previous file kept in policy history so <code>vajra undo</code> reverts it.</li>
+<li>Without it, an interactive terminal is asked first and a non-terminal run never prompts.</li>
+<li>On its own (without <code>--learn</code>), <code>--learn-write</code> writes nothing.</li>
+<li>The flags come from the command line only: a <code>learn</code> key in <code>.vajra.json</code> is refused as unknown (125).</li>
+<li>A path the run did not exercise — an update check, a login flow — is not listed.</li>
+<li>And learning never changes the enclosed command&rsquo;s exit code.</li>
+</ul>
 
 <h2 id="learn-network">Network learning: <code>--learn-network</code></h2>
 <div class="codeblock"><pre><code>vajra run --learn-network --agent claude -- claude -p &quot;…&quot;</code></pre></div>
-<p>Runs behind the egress proxy in learning mode: every host on port 443 is let through and recorded, and at the end Vajra lists the hosts the program used with a ready-to-paste <code>network</code> key for a restricted run. It is a way to build an allowlist for an agent — and it is <strong>not</strong> a restricted network, so the status line says <code>network: learning</code> and a warning is printed. It widens what the proxy allows, not what the shell can reach: there is still no direct route out, and the other proxy checks still apply (only port 443, no IP literals, no name resolving to a loopback, private or special-use address). It comes from the command line only, never a project file, and replaces the policy&rsquo;s own network mode for that run. Review the list, then run restricted with it.</p>
+<p>Runs behind the egress proxy in learning mode: every host on port 443 is let through and recorded, and at the end Vajra lists the hosts the program used with a ready-to-paste <code>network</code> key for a restricted run.</p>
+<ul>
+<li>It is a way to build an allowlist for an agent — and it is <strong>not</strong> a restricted network, so the status line says <code>network: learning</code> and a warning is printed.</li>
+<li>It widens what the proxy allows, not what the shell can reach: there is still no direct route out, and the other proxy checks still apply (only port 443, no IP literals, no name resolving to a loopback, private or special-use address).</li>
+<li>It comes from the command line only, never a project file, and replaces the policy&rsquo;s own network mode for that run. Review the list, then run restricted with it.</li>
+</ul>
 <div class="callout"><p><strong>Rule of thumb:</strong> learn on a throwaway or example task first, read the evidence, and only then write. The proposal is a starting point for your review, not a verdict that every attempted path should be granted.</p></div>
 <nav class="prev-next" aria-label="Previous and next documentation pages"><a href="activity.html">← Activity and tracing</a><a href="dashboard.html">Dashboard and control page →</a></nav></div></div></main><footer class="site-footer"><div class="container footer-inner">
 <div><p><strong>Vajra</strong> — free software under the <span>Apache License 2.0</span>.</p>

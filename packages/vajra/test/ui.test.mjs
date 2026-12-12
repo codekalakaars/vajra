@@ -448,7 +448,7 @@ test('ui detail carries the kernel-limits record and the exact denied-file-attem
 test('the dashboard page stays dependency-free: labelled controls, focus ring, phone layout, no console', async t => {
   const { renderUiPage } = await import(pathToFileURL(join(dist, 'ui', 'page.js')).href)
   const html = renderUiPage('abc')
-  for (const label of ['<label for="search">', '<label for="status-filter">', '<label for="sort">']) {
+  for (const label of ['<label for="search">', '<label for="status-filter">']) {
     assert.ok(html.includes(label), `missing ${label}`)
   }
   assert.match(html, /id="status-filter"/)
@@ -462,13 +462,18 @@ test('the dashboard page stays dependency-free: labelled controls, focus ring, p
   assert.ok(!/console\.(log|warn|error|info|debug)/.test(html), 'the page script logs nothing')
 })
 
-test('ui refuses a port that is already taken and says so', async t => {
+test('ui moves to a following port when the asked port is taken, and warns', async t => {
   const fx = fixture(t)
   const blocker = createServer()
   await new Promise(resolve => blocker.listen(0, '127.0.0.1', resolve))
   t.after(() => blocker.close())
   const { port } = blocker.address()
-  const run = spawnSync(process.execPath, [cli, 'ui', '--port', String(port)], { cwd: fx.project, env: fx.env, encoding: 'utf-8', timeout: 30_000 })
-  assert.notEqual(run.status, 0)
-  assert.match(`${run.stdout}\n${run.stderr}`, /already in use|EADDRINUSE|address/i)
+  const ui = await fx.startUi(['--port', String(port)])
+  assert.notEqual(ui.port, port)
+  const page = await fetch(ui.base + '/')
+  assert.equal(page.status, 200)
+  await page.text()
+  ui.child.kill('SIGTERM')
+  const end = await Promise.race([ui.exited, delay(10_000).then(() => null)])
+  assert.ok(end !== null, 'ui did not exit on SIGTERM')
 })

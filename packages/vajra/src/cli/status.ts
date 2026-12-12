@@ -1,15 +1,14 @@
 import { policyDriftOf } from '../session/drift.js'
 import { Command } from 'commander'
-import { request as httpRequest } from 'node:http'
 import { findSession, listSessions, readEvents, type StoredSession } from '../activity/log.js'
 import { sessionDisplayName } from '../activity/name.js'
 import { redactArgv, redactEmbeddedSecrets } from '../activity/events.js'
 import { safe } from '../activity/sanitize.js'
 import { summarize } from '../activity/summary.js'
 import { shortNetworkReason } from '../guard/network-policy.js'
-import { readPanelRecord } from '../session/control.js'
 import { briefSafe } from './display.js'
-import { isVerifiedVajraPid, processLive, stopSession } from './session-control.js'
+import { processLive, stopSession } from './session-control.js'
+import { verifiedPanelUrl } from '../ui/panel-link.js'
 import { runningDashboard } from '../ui/server.js'
 
 const STATUS_USAGE = 'Usage: vajra status [--json]'
@@ -117,32 +116,9 @@ function viewOf(session: StoredSession, now: number): StatusView {
   }
 }
 
-function panelAnswers(port: number): Promise<boolean> {
-  return new Promise(resolve => {
-    const req = httpRequest({ host: '127.0.0.1', port, path: '/', method: 'GET', timeout: 1000 }, res => {
-      const ok = res.statusCode === 200
-      res.resume()
-      res.on('end', () => resolve(ok))
-      res.on('error', () => resolve(ok))
-    })
-    req.on('timeout', () => { req.destroy(); resolve(false) })
-    req.on('error', () => resolve(false))
-    req.end()
-  })
-}
-
 async function enrichLive(view: StatusView, session: StoredSession): Promise<void> {
   if (view.state !== 'running') return
-  const meta = session.meta
-  if (view.headless !== true && Number.isInteger(meta.pid) && meta.pid > 0) {
-    const record = readPanelRecord(meta.pid)
-    if (record !== null
-      && (typeof meta.procStartTime !== 'string' || meta.procStartTime === '' || record.procStartTime === meta.procStartTime)
-      && isVerifiedVajraPid(record.pid, record.procStartTime)
-      && await panelAnswers(record.port)) {
-      view.controlPage = `http://127.0.0.1:${record.port}/#token=${record.token}`
-    }
-  }
+  view.controlPage = await verifiedPanelUrl(session)
   try {
     const summary = summarize(readEvents(session.dir))
     view.refusedHosts = summary.hosts

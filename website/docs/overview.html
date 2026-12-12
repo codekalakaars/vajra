@@ -10,6 +10,7 @@
 <meta name="description" content="How Vajra confines a shell or agent to one project folder: the filesystem view, Landlock, seccomp, restricted network, limits and activity record, and what is hidden, read-only or writable.">
 <link rel="icon" href="../assets/logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../assets/style.css">
+<link rel="alternate" type="text/markdown" href="overview.md">
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to main content</a>
@@ -82,10 +83,14 @@
 <li>your home directory, a parent of it, or <code>/</code>;</li>
 <li>a system directory — <code>/usr</code>, <code>/etc</code>, <code>/var</code>, <code>/bin</code>, <code>/sbin</code>, <code>/lib*</code>, <code>/opt</code>, <code>/proc</code>, <code>/sys</code>, <code>/dev</code>, <code>/run</code>, or <code>/tmp</code> itself.</li>
 </ul>
-<p>Paths are compared after resolving symlinks (and by inode, so a bind mount of home does not disguise it). <code>--allow-home-project</code> is the only way past the home-directory refusal, and it prints a warning; parents of home, <code>/</code> and system directories stay refused even with it. Each session also has a name — derived as <code>&lt;agent-or-shell&gt;@&lt;project folder&gt;</code> unless you pass <code>--name</code> — shown by <code>vajra status</code>, in the activity record and in the plain shell&rsquo;s prompt.</p>
+<p>Paths are compared after resolving symlinks (and by inode, so a bind mount of home does not disguise it).</p>
+<p><code>--allow-home-project</code> is the only way past the home-directory refusal, and it prints a warning; parents of home, <code>/</code> and system directories stay refused even with it.</p>
+<p>Each session also has a name — derived as <code>&lt;agent-or-shell&gt;@&lt;project folder&gt;</code> unless you pass <code>--name</code> — shown by <code>vajra status</code>, in the activity record and in the plain shell&rsquo;s prompt.</p>
 
 <h2 id="no-weaker-fallback">If a layer cannot be enforced</h2>
-<p>Vajra refuses to start (exit 125, before anything is created) and says why: a kernel without the Landlock ABI it needs, no trusted bubblewrap, a policy the kernel cannot express exactly, or a state directory inside the project. There is no quieter, weaker mode that merely looks like a sandbox. The one explicit exception is the degraded opt-in for partly-enforcing kernels — see <a href="troubleshooting.html#older-kernels">Troubleshooting</a>.</p>
+<p>Vajra refuses to start (exit 125, before anything is created) and says why: a kernel without the Landlock ABI it needs, no trusted bubblewrap, a policy the kernel cannot express exactly, or a state directory inside the project.</p>
+<p>There is no quieter, weaker mode that merely looks like a sandbox.</p>
+<p>The one explicit exception is the degraded opt-in for partly-enforcing kernels — see <a href="troubleshooting.html#older-kernels">Troubleshooting</a>.</p>
 <div class="callout"><p><strong>Next:</strong> <a href="quickstart.html">Quickstart</a> takes you from <code>vajra doctor</code> to a first confined run. For what is <em>not</em> protected, read <a href="threat-model.html">Threat model and limits</a> honestly and early.</p></div>
 <nav class="prev-next" aria-label="Previous and next documentation pages"><span class="spacer"></span><a href="quickstart.html">Quickstart →</a></nav></div></div></main><footer class="site-footer"><div class="container footer-inner">
 <div><p><strong>Vajra</strong> — free software under the <span>Apache License 2.0</span>.</p>

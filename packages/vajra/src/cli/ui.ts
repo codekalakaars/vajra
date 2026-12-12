@@ -1,35 +1,30 @@
-import { spawn } from 'node:child_process'
-import { Command, InvalidArgumentError } from 'commander'
+import { Command, InvalidArgumentError, Option } from 'commander'
 import { parsePort } from '../network/forward.js'
+import { openBrowser } from '../ui/browser.js'
 import { usageError } from './session-program.js'
 
 const UI_USAGE = 'Usage: vajra ui [--port <n>] [--open] [--new] [--stop]'
-
-async function openBrowser(url: string): Promise<boolean> {
-  if (!process.env.DISPLAY && !process.env.WAYLAND_DISPLAY && !process.env.BROWSER) return false
-  return new Promise<boolean>(resolve => {
-    const opener = spawn('xdg-open', [url], { stdio: 'ignore', detached: true })
-    const timer = setTimeout(() => resolve(true), 3000)
-    opener.once('error', () => { clearTimeout(timer); resolve(false) })
-    opener.once('exit', code => { clearTimeout(timer); resolve(code === 0) })
-    opener.unref()
-  })
-}
 
 export function uiCommand(): Command {
   return new Command('ui')
     .description('Serve a local dashboard over every confined session: what each did, with buttons to stop or restart one, allow a refused host, and apply a pending change; stays up until Ctrl-C')
     .allowExcessArguments(false)
-    .option('--port <n>', 'Listen on this loopback port instead of a free one (1 to 65535)', (value: string) => {
+    .option('--port <n>', 'Listen on this loopback port instead of the preferred one (1 to 65535); if it is taken, the dashboard moves to a following free port', (value: string) => {
       try { return parsePort(value, '--port') } catch (error) { throw new InvalidArgumentError(error instanceof Error ? error.message : String(error)) }
     })
     .option('--open', 'Open the dashboard in a browser (the address is printed either way)')
     .option('--new', 'Start a second dashboard even when one is already running (it is not recorded, so vajra status and a later vajra ui still find the first)')
     .option('--stop', 'Stop the running dashboard recorded in the state directory, and exit')
+    .addOption(new Option('--idle-exit <seconds>', 'Close after this many seconds with no running session and no viewer (for a dashboard started in the background)').hideHelp().argParser((value: string) => {
+      if (!/^[0-9]+$/.test(value)) throw new InvalidArgumentError('--idle-exit needs a positive whole number of seconds')
+      const seconds = Number(value)
+      if (!Number.isSafeInteger(seconds) || seconds < 1) throw new InvalidArgumentError('--idle-exit needs a positive whole number of seconds')
+      return seconds
+    }))
     .addHelpText('after', `\n${UI_USAGE}\n\nPrints one line, "vajra: dashboard: http://127.0.0.1:<port>/#<token>". The token is in the page address's fragment; stop the dashboard with Ctrl-C or \`vajra ui --stop\`. While one is running, another \`vajra ui\` prints its address and starts nothing (unless --new is given).\n`)
-    .action(async (options: { port?: number; open?: boolean; new?: boolean; stop?: boolean }) => {
-      if (options.stop === true && (options.open === true || options.new === true || options.port !== undefined)) {
-        usageError('--stop cannot be combined with --open, --new or --port: it only stops the running dashboard', UI_USAGE)
+    .action(async (options: { port?: number; open?: boolean; new?: boolean; stop?: boolean; idleExit?: number }) => {
+      if (options.stop === true && (options.open === true || options.new === true || options.port !== undefined || options.idleExit !== undefined)) {
+        usageError('--stop cannot be combined with --open, --new, --port or --idle-exit: it only stops the running dashboard', UI_USAGE)
         return
       }
       if (options.stop === true) {
@@ -51,15 +46,17 @@ export function uiCommand(): Command {
       process.once('SIGINT', onSignal)
       process.once('SIGTERM', onSignal)
       process.once('SIGHUP', onSignal)
-      const wantedPort = options.port
+      const explicitPort = options.port
       const second = options.new === true
-      const { DashboardAlreadyRunningError, dashboardBrowserUrl, runningDashboard, startUiServer } = await import('../ui/server.js')
+      const { DashboardAlreadyRunningError, dashboardBrowserUrl, preferredDashboardPort, runningDashboard, startUiServer } = await import('../ui/server.js')
+      // Only a port the person actually asked for counts as asked for: the preferred default must not turn "already running" into a clash when that dashboard had to move.
+      const wantedPort = explicitPort ?? preferredDashboardPort()
       if (!second) {
         const running = await runningDashboard()
         if (running !== null) {
           const url = dashboardBrowserUrl(running)
-          if (wantedPort !== undefined && wantedPort !== running.port) {
-            process.stderr.write(`vajra: dashboard already running: ${url} (port ${wantedPort} was asked for; nothing started)\n`)
+          if (explicitPort !== undefined && explicitPort !== running.port) {
+            process.stderr.write(`vajra: dashboard already running: ${url} (port ${explicitPort} was asked for; nothing started)\n`)
             process.exitCode = 1
             return
           }
@@ -73,16 +70,17 @@ export function uiCommand(): Command {
       let server
       try {
         server = await startUiServer({
-          ...(wantedPort !== undefined ? { port: wantedPort } : {}),
+          port: wantedPort,
           record: !second,
+          ...(options.idleExit !== undefined ? { idleExitSeconds: options.idleExit, onIdleExit: () => resolveStop() } : {}),
         })
       } catch (error) {
         if (error instanceof DashboardAlreadyRunningError) {
           const running = await runningDashboard()
           if (running !== null) {
             const url = dashboardBrowserUrl(running)
-            if (wantedPort !== undefined && wantedPort !== running.port) {
-              process.stderr.write(`vajra: dashboard already running: ${url} (port ${wantedPort} was asked for; nothing started)\n`)
+            if (explicitPort !== undefined && explicitPort !== running.port) {
+              process.stderr.write(`vajra: dashboard already running: ${url} (port ${explicitPort} was asked for; nothing started)\n`)
               process.exitCode = 1
               return
             }
@@ -100,6 +98,9 @@ export function uiCommand(): Command {
         process.stderr.write(`vajra: ui: could not start the dashboard: ${detail}\n`)
         process.exitCode = 1
         return
+      }
+      if (server.port !== server.requestedPort) {
+        process.stderr.write(`vajra: warning: port ${server.requestedPort} is not available; the dashboard is on port ${server.port}\n`)
       }
       process.stderr.write(`vajra: dashboard: ${server.browserUrl}\n`)
       if (options.open === true && await openBrowser(server.browserUrl)) {

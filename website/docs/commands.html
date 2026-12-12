@@ -10,6 +10,7 @@
 <meta name="description" content="Every vajra command and its main flags: run, the agent shortcuts, shell, doctor, init, why, config, activity, status, stop, restart, undo, trust, ui, bugreport, completion and the man page.">
 <link rel="icon" href="../assets/logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../assets/style.css">
+<link rel="alternate" type="text/markdown" href="commands.md">
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to main content</a>
@@ -57,16 +58,26 @@
 <div class="codeblock"><pre><code>vajra
 vajra --agent claude,codex
 vajra --project /path/to/project</code></pre></div>
-<p>Starts <code>$SHELL</code> (or <code>/bin/sh</code>) confined to the current project. Its usual startup files are skipped because the home directory is closed, and the prompt is <code>vajra(&lt;name&gt;):\w$ </code> with the session name. With no <code>--agent</code>, the shell grants every agent installed on this machine — a binary on <code>PATH</code> (never one supplied by the project), or an existing state directory — falling back to every agent when none is detected. <code>--agent &lt;name&gt;</code>, a comma-separated list, <code>all</code>, or <code>none</code> scopes that deliberately.</p>
+<p>Starts <code>$SHELL</code> (or <code>/bin/sh</code>) confined to the current project.</p>
+<ul>
+<li>Its usual startup files are skipped because the home directory is closed, and the prompt is <code>vajra(&lt;name&gt;):\w$ </code> with the session name.</li>
+<li>With no <code>--agent</code>, the shell grants every agent installed on this machine — a binary on <code>PATH</code> (never one supplied by the project), or an existing state directory — falling back to every agent when none is detected.</li>
+<li><code>--agent &lt;name&gt;</code>, a comma-separated list, <code>all</code>, or <code>none</code> scopes that deliberately.</li>
+</ul>
 <div class="callout warn"><p><strong>Shared logins:</strong> two or more granted agents can read each other&rsquo;s login, and the shell warns about that. Use a direct agent command (below) when that matters.</p></div>
 
 <h2 id="run">vajra run — one command, confined</h2>
 <div class="codeblock"><pre><code>vajra run [options] -- &lt;command&gt; [args...]
 vajra run -- make test
 vajra run --agent claude -- claude --model opus</code></pre></div>
-<p>Runs one command confined to the current project. The command inherits stdin, stdout and stderr, so pipes and non-interactive runs work. Options go <em>before</em> the <code>--</code>; everything after it belongs to the command, even if it starts with a dash. The exit code is the command&rsquo;s own, except: <strong>124</strong> when a session limit or overload protection stopped the session, <strong>125</strong> when Vajra refused to start, <strong>126</strong> when the command was found but could not be executed, <strong>127</strong> when it was not found, and <strong>128+<em>n</em></strong> when a signal killed it.</p>
+<p>Runs one command confined to the current project.</p>
+<ul>
+<li>The command inherits stdin, stdout and stderr, so pipes and non-interactive runs work.</li>
+<li>Options go <em>before</em> the <code>--</code>; everything after it belongs to the command, even if it starts with a dash.</li>
+<li>The exit code is the command&rsquo;s own, except: <strong>124</strong> when a session limit or overload protection stopped the session, <strong>125</strong> when Vajra refused to start, <strong>126</strong> when the command was found but could not be executed, <strong>127</strong> when it was not found, and <strong>128+<em>n</em></strong> when a signal killed it.</li>
+</ul>
 <p>Session options may also be given before <code>run</code> (<code>vajra --project ~/code/app run -- make test</code>); when both name an option, the one after <code>run</code> wins. The flags that matter most:</p>
-<div class="table-wrap"><table><thead><tr><th scope="col">Option</th><th scope="col">Effect</th></tr></thead><tbody><tr><td><code>--agent &lt;list&gt;</code></td><td>Grant only those agents&rsquo; state (one name, a comma-separated list such as <code>claude,codex</code>, <code>all</code>, or <code>none</code>). Without it, a command named <code>claude</code>, <code>opencode</code> or <code>codex</code> gets that agent&rsquo;s profile; anything else gets none.</td></tr><tr><td><code>--project &lt;path&gt;</code></td><td>Project root instead of the current directory. Must be an existing directory.</td></tr><tr><td><code>--name &lt;label&gt;</code></td><td>Name the session (1–40 printable characters). Shown in <code>vajra status</code>, the activity record and the shell prompt; accepted by <code>vajra stop</code> and <code>vajra activity show</code> in place of the id.</td></tr><tr><td><code>--preset balanced|review</code></td><td>In-memory policy only when the project has no <code>.vajra.json</code>; nothing is written. <code>balanced</code> is the default (the <code>vajra init</code> proposal, filtered environment included); <code>review</code> is read-only. A project&rsquo;s own file always wins.</td></tr><tr><td><code>--network open|restricted</code></td><td>This run&rsquo;s network only — never from a project file. <code>restricted</code> is the default: only the agent&rsquo;s model API and the project&rsquo;s registries, as exact hosts, through the proxy. <code>open</code> shares the host network and prints a warning. See <a href="network.html">Network policy</a>.</td></tr><tr><td><code>--headless</code></td><td>No control page, no restart loop: the command runs once and Vajra exits with its code. One status line on stderr; stdout is only the command&rsquo;s output. <code>VAJRA_HEADLESS=1</code> in the outer environment means the same.</td></tr><tr><td><code>--verbose</code> / <code>--summary</code> / <code>--open</code> / <code>--no-browser</code></td><td>Detailed startup lines instead of the quiet one; the short session-end summary (files changed, hosts refused) even when headless; open the control page in a browser at start (<code>--no-browser</code> is the default, kept for existing scripts). No browser opens by default, and <code>vajra status</code> shows the address on demand.</td></tr><tr><td><code>--no-notice</code></td><td>Do not install the per-agent launcher shims, so the agent&rsquo;s arguments are exactly what the caller passed.</td></tr><tr><td><code>--allow-loopback &lt;port&gt;</code>, <code>--allow-parent-loopback</code>, <code>--publish &lt;port&gt;</code>, <code>--stop-with-parent</code></td><td>Restricted network only: reach a named host loopback port (or the starting program&rsquo;s own loopback ports), let the host reach a server the shell runs, or end the session when the starting program exits. See <a href="network.html#loopback">Network policy</a>.</td></tr><tr><td><code>--learn</code>, <code>--learn-write</code>, <code>--learn-network</code></td><td>Learning runs: propose file rights from traced attempts, optionally write them, or record which hosts a program uses. Nothing is loosened by learning. See <a href="learn.html">Learn mode</a>.</td></tr><tr><td><code>--max-processes</code>, <code>--max-disk</code>, <code>--max-memory</code>, <code>--max-cpu</code>, <code>--overload-grace</code>, <code>--no-overload-guard</code>, <code>--cgroup-dir</code>, <code>--no-cgroup</code></td><td>Resource guardrails: polling stops and overload stages, plus optional kernel cgroup2 limits. See <a href="limits.html">Resource limits</a>.</td></tr><tr><td><code>--trace</code>, <code>--trace-exec</code>, <code>--trace-reads</code>, <code>--no-trace</code></td><td>What the activity record captures beyond file changes and hosts. See <a href="activity.html#tracing">Activity and tracing</a>.</td></tr><tr><td><code>--allow-home-project</code>, <code>--allow-unscrubbed-git-config</code></td><td>Deliberate exceptions: allow the project to be the home directory itself (with a warning), or show Git config unscrubbed so credentials in it become readable inside.</td></tr></tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th scope="col">Option</th><th scope="col">Effect</th></tr></thead><tbody><tr><td><code>--agent &lt;list&gt;</code></td><td>Grant only those agents&rsquo; state (one name, a comma-separated list such as <code>claude,codex</code>, <code>all</code>, or <code>none</code>). Without it, a command named <code>claude</code>, <code>opencode</code> or <code>codex</code> gets that agent&rsquo;s profile; anything else gets none.</td></tr><tr><td><code>--project &lt;path&gt;</code></td><td>Project root instead of the current directory. Must be an existing directory.</td></tr><tr><td><code>--name &lt;label&gt;</code></td><td>Name the session (1–40 printable characters). Shown in <code>vajra status</code>, the activity record and the shell prompt; accepted by <code>vajra stop</code> and <code>vajra activity show</code> in place of the id.</td></tr><tr><td><code>--preset balanced|review</code></td><td>In-memory policy only when the project has no <code>.vajra.json</code>; nothing is written. <code>balanced</code> is the default (the <code>vajra init</code> proposal, filtered environment included); <code>review</code> is read-only. A project&rsquo;s own file always wins.</td></tr><tr><td><code>--network open|restricted</code></td><td>This run&rsquo;s network only — never from a project file. <code>restricted</code> is the default: only the agent&rsquo;s model API and the project&rsquo;s registries, as exact hosts, through the proxy. <code>open</code> shares the host network and prints a warning. See <a href="network.html">Network policy</a>.</td></tr><tr><td><code>--headless</code></td><td>No control page, no restart loop: the command runs once and Vajra exits with its code. One status line on stderr; stdout is only the command&rsquo;s output. <code>VAJRA_HEADLESS=1</code> in the outer environment means the same.</td></tr><tr><td><code>--verbose</code> / <code>--summary</code> / <code>--open</code> / <code>--no-browser</code></td><td>Detailed startup lines instead of the quiet one; the short session-end summary (files changed, hosts refused) even when headless; open the control page in a browser at start (<code>--no-browser</code> is the default, kept for existing scripts).<br><br>No browser opens by default, and <code>vajra status</code> shows the address on demand.</td></tr><tr><td><code>--no-notice</code></td><td>Do not install the per-agent launcher shims, so the agent&rsquo;s arguments are exactly what the caller passed.</td></tr><tr><td><code>--allow-loopback &lt;port&gt;</code>, <code>--allow-parent-loopback</code>, <code>--publish &lt;port&gt;</code>, <code>--stop-with-parent</code></td><td>Restricted network only: reach a named host loopback port (or the starting program&rsquo;s own loopback ports), let the host reach a server the shell runs, or end the session when the starting program exits. See <a href="network.html#loopback">Network policy</a>.</td></tr><tr><td><code>--learn</code>, <code>--learn-write</code>, <code>--learn-network</code></td><td>Learning runs: propose file rights from traced attempts, optionally write them, or record which hosts a program uses. Nothing is loosened by learning. See <a href="learn.html">Learn mode</a>.</td></tr><tr><td><code>--max-processes</code>, <code>--max-disk</code>, <code>--max-memory</code>, <code>--max-cpu</code>, <code>--overload-grace</code>, <code>--no-overload-guard</code>, <code>--cgroup-dir</code>, <code>--no-cgroup</code></td><td>Resource guardrails: polling stops and overload stages, plus optional kernel cgroup2 limits. See <a href="limits.html">Resource limits</a>.</td></tr><tr><td><code>--trace</code>, <code>--trace-exec</code>, <code>--trace-reads</code>, <code>--no-trace</code></td><td>What the activity record captures beyond file changes and hosts. See <a href="activity.html#tracing">Activity and tracing</a>.</td></tr><tr><td><code>--allow-home-project</code>, <code>--allow-unscrubbed-git-config</code></td><td>Deliberate exceptions: allow the project to be the home directory itself (with a warning), or show Git config unscrubbed so credentials in it become readable inside.</td></tr></tbody></table></div>
 <p>There is no <code>vajra allow</code> command. Hosts are allowed with <code>vajra config set &lt;agent&gt; network.allow &lt;host&gt;:443</code>, live from the control page or dashboard, or for one run with <code>--network open</code>.</p>
 
 <h2 id="claude">vajra claude — Claude Code, confined</h2>
@@ -87,78 +98,140 @@ vajra --open claude</code></pre></div>
 <div class="codeblock"><pre><code>vajra doctor
 vajra doctor --fix
 vajra doctor --json</code></pre></div>
-<p>Prints a checklist of the whole setup: kernel and Landlock ABI, bubblewrap, network namespace, your configuration, a throwaway restricted run, command recording, the overload guard, cgroup2 delegation, one row per known agent, the activity record and the dashboard directory. Each row is <code>ok</code>, a <code>problem</code> (with cause and exact fix, never a stack trace), or <code>info</code>. Exit 0 when Vajra can run and no row is a problem; 1 otherwise. <code>--json</code> prints the same rows as structured data for scripts. All probes run outside the project&rsquo;s <code>PATH</code> tricks and change no real state.</p>
+<p>Prints a checklist of the whole setup: kernel and Landlock ABI, bubblewrap, network namespace, your configuration, a throwaway restricted run, command recording, the overload guard, cgroup2 delegation, one row per known agent, the activity record and the dashboard directory.</p>
+<ul>
+<li>Each row is <code>ok</code>, a <code>problem</code> (with cause and exact fix, never a stack trace), or <code>info</code>.</li>
+<li>Exit 0 when Vajra can run and no row is a problem; 1 otherwise.</li>
+<li><code>--json</code> prints the same rows as structured data for scripts.</li>
+<li>All probes run outside the project&rsquo;s <code>PATH</code> tricks and change no real state.</li>
+</ul>
 <p><code>--fix</code> shows each kernel/bubblewrap problem, the exact repair commands, and asks before running any (some use <code>sudo</code>), then checks again. Setup rows have no automatic repair — <code>--fix</code> reports their exact fixes for you to run. <code>--json</code> combined with <code>--fix</code> is a usage error (125).</p>
 
 <h2 id="init">vajra init — propose a project policy</h2>
 <div class="codeblock"><pre><code>vajra init
 vajra init --print
 vajra init --yes</code></pre></div>
-<p>Inspects the current project, prints the detected ecosystems, one row per proposed path with its rights and the reason, and the risks — then writes <code>.vajra.json</code> only after a yes. The proposal is checked with the same parser and view planner used at startup, so a proposal that could not start is refused before it is written. Flags: <code>--print</code> (show only), <code>--yes</code> (write without asking; required with no terminal), <code>--force</code> (replace an existing <code>.vajra.json</code>), <code>--git commit</code> (the only accepted value: add commit mode), <code>--create-output-dirs</code> (create missing literal output folders of detected ecosystems, such as <code>dist</code> or <code>target</code>; nothing is created from a pattern). Without <code>--force</code>, an existing file is kept and the differences are printed. The file <code>vajra init</code> writes — filtered environment, restricted network — is recorded as trusted for the project.</p>
+<p>Inspects the current project, prints the detected ecosystems, one row per proposed path with its rights and the reason, and the risks — then writes <code>.vajra.json</code> only after a yes.</p>
+<ul>
+<li>The proposal is checked with the same parser and view planner used at startup, so a proposal that could not start is refused before it is written.</li>
+<li>Flags: <code>--print</code> (show only), <code>--yes</code> (write without asking; required with no terminal), <code>--force</code> (replace an existing <code>.vajra.json</code>), <code>--git commit</code> (the only accepted value: add commit mode), <code>--create-output-dirs</code> (create missing literal output folders of detected ecosystems, such as <code>dist</code> or <code>target</code>; nothing is created from a pattern).</li>
+<li>Without <code>--force</code>, an existing file is kept and the differences are printed.</li>
+<li>The file <code>vajra init</code> writes — filtered environment, restricted network — is recorded as trusted for the project.</li>
+</ul>
 
 <h2 id="why">vajra why — what would be allowed, and why</h2>
 <div class="codeblock"><pre><code>vajra why src/app.ts
 vajra why example.com:443
 vajra why --agent claude --json ~/.ssh/id_rsa</code></pre></div>
-<p>Answers, without starting a session, what a confined agent could do with one path (visible, readable, writable — or hidden) or one host (<code>allowed</code> or <code>refused</code>), and which rule decided it, using the same policy resolution as a real launch. <code>--agent &lt;list&gt;</code> answers for those agents&rsquo; launch instead of a plain shell; <code>--network open|restricted</code> answers for that mode for this question only; <code>--json</code> gives stable structured keys. Exit 0 when allowed or visible, 1 when refused or hidden, 125 for a usage error or a policy a launch would refuse. A refusal prints the remedy line a session denial uses, such as <code>vajra config set claude network.allow example.com:443</code>.</p>
+<p>Answers, without starting a session, what a confined agent could do with one path (visible, readable, writable — or hidden) or one host (<code>allowed</code> or <code>refused</code>), and which rule decided it, using the same policy resolution as a real launch.</p>
+<ul>
+<li><code>--agent &lt;list&gt;</code> answers for those agents&rsquo; launch instead of a plain shell; <code>--network open|restricted</code> answers for that mode for this question only; <code>--json</code> gives stable structured keys.</li>
+<li>Exit 0 when allowed or visible, 1 when refused or hidden, 125 for a usage error or a policy a launch would refuse.</li>
+<li>A refusal prints the remedy line a session denial uses, such as <code>vajra config set claude network.allow example.com:443</code>.</li>
+</ul>
 
 <h2 id="config">vajra config — your per-agent configuration</h2>
 <div class="codeblock"><pre><code>vajra config path
 vajra config show --agent claude
 vajra config set claude network.allow example.com:443
 vajra config unset claude network.allow example.com:443</code></pre></div>
-<p>Reads and changes the one user-level file outside every project (<code>$XDG_CONFIG_HOME/vajra/config.json</code>, else <code>~/.config/vajra/config.json</code>) — the only command that writes it. Subcommands: <code>path</code> prints the file&rsquo;s path; <code>show [--agent &lt;name&gt;]</code> prints effective settings with their source and never prints a variable&rsquo;s value; <code>validate</code> checks it the way startup would (exit 0 valid or absent, 125 refused); <code>set &lt;agent|default&gt; &lt;key&gt; &lt;value&gt;</code> and <code>unset &lt;agent|default&gt; &lt;key&gt; [value]</code> edit whitelisted keys atomically. For the effective network list, <code>show</code> prints the built-in hosts and your added <code>network.allow</code> hosts separately, then the resulting list. See <a href="configuration.html#user-config">Configuration</a> for every key.</p>
+<p>Reads and changes the one user-level file outside every project (<code>$XDG_CONFIG_HOME/vajra/config.json</code>, else <code>~/.config/vajra/config.json</code>) — the only command that writes it.</p>
+<ul>
+<li>Subcommands: <code>path</code> prints the file&rsquo;s path; <code>show [--agent &lt;name&gt;]</code> prints effective settings with their source and never prints a variable&rsquo;s value;</li>
+<li><code>validate</code> checks it the way startup would (exit 0 valid or absent, 125 refused); <code>set &lt;agent|default&gt; &lt;key&gt; &lt;value&gt;</code> and <code>unset &lt;agent|default&gt; &lt;key&gt; [value]</code> edit whitelisted keys atomically.</li>
+<li>For the effective network list, <code>show</code> prints the built-in hosts and your added <code>network.allow</code> hosts separately, then the resulting list. See <a href="configuration.html#user-config">Configuration</a> for every key.</li>
+</ul>
 
 <h2 id="activity-cmd">vajra activity — what sessions did</h2>
 <div class="codeblock"><pre><code>vajra activity
 vajra activity show last
 vajra activity export last --output report.md</code></pre></div>
-<p>Subcommands: <code>list</code> (recorded sessions, newest first, with the record&rsquo;s total size), <code>show [id|last] [--json]</code> (one session: files changed, hosts reached, recorded commands and file operations when traced, suggestions), <code>suggest [id|last]</code> (only the suggestions), <code>tail [id|last]</code> (follow events until the session ends), <code>export &lt;id|last&gt; [--format md|json] [--output &lt;file&gt;] [--force]</code> (a shareable report; a file is written mode <code>0600</code> and is not overwritten without <code>--force</code>), and <code>prune [--keep &lt;n&gt;] [--older-than &lt;days&gt;d] [--max-size &lt;size&gt;] [--dry-run]</code> (remove old sessions; defaults keep 200, ended within 30 days, under 500M in total; a running session is never removed). Sessions are named by id, by name, by a unique prefix of either, or <code>last</code>. See <a href="activity.html">Activity and tracing</a>.</p>
+<p>Subcommands: <code>list</code> (recorded sessions, newest first, with the record&rsquo;s total size), <code>show [id|last] [--json]</code> (one session: files changed, hosts reached, recorded commands and file operations when traced, suggestions), <code>suggest [id|last]</code> (only the suggestions), <code>tail [id|last]</code> (follow events until the session ends), <code>export &lt;id|last&gt; [--format md|json] [--output &lt;file&gt;] [--force]</code> (a shareable report; a file is written mode <code>0600</code> and is not overwritten without <code>--force</code>), and <code>prune [--keep &lt;n&gt;] [--older-than &lt;days&gt;d] [--max-size &lt;size&gt;] [--dry-run]</code> (remove old sessions; defaults keep 200, ended within 30 days, under 500M in total; a running session is never removed).</p>
+<p>Sessions are named by id, by name, by a unique prefix of either, or <code>last</code>. See <a href="activity.html">Activity and tracing</a>.</p>
 
 <h2 id="status">vajra status — what is running now</h2>
 <div class="codeblock"><pre><code>vajra status
 vajra status --json</code></pre></div>
-<p>Lists confined sessions running now, cross-checked against <code>/proc</code> (a session whose process is gone shows as <code>stale</code>, not running). Each row names the session, its project, agent, network mode and — under the rows — its control-page address (the on-demand place it is shown), any refused hosts with reasons, whether kernel (cgroup2) limits are active, and whether the rules on disk have changed since the session started (<code>changed</code>: restart to apply). The last line always reports the dashboard. With none running it prints <code>No confined sessions are running.</code> and exits 0. <code>--json</code> carries the same facts with stable keys; the dashboard token is never printed.</p>
+<p>Lists confined sessions running now, cross-checked against <code>/proc</code> (a session whose process is gone shows as <code>stale</code>, not running).</p>
+<ul>
+<li>Each row names the session, its project, agent, network mode and — under the rows — its control-page address (the on-demand place it is shown), any refused hosts with reasons, whether kernel (cgroup2) limits are active, and whether the rules on disk have changed since the session started (<code>changed</code>: restart to apply). The last line always reports the dashboard.</li>
+<li>With none running it prints <code>No confined sessions are running.</code> and exits 0.</li>
+<li><code>--json</code> carries the same facts with stable keys; the dashboard token is never printed.</li>
+</ul>
 
 <h2 id="stop">vajra stop — end a session</h2>
 <div class="codeblock"><pre><code>vajra stop &lt;session&gt;
 vajra stop all
 vajra stop &lt;session&gt; --force</code></pre></div>
-<p>Sends SIGTERM to the session&rsquo;s outer <code>vajra</code> process — the same path a parent&rsquo;s SIGTERM takes, so the agent&rsquo;s own cleanup runs — waits up to 10 seconds, and reports whether it stopped. With <code>--force</code>, a session still running gets SIGKILL. <code>all</code> stops every running session. Before signalling anything, <code>stop</code> verifies from <code>/proc</code> that the recorded pid is still the same process (same owner, still a <code>vajra</code> command line, same start time), so a reused pid is never signalled; a stale session is reported and skipped, not signalled.</p>
+<p>Sends SIGTERM to the session&rsquo;s outer <code>vajra</code> process — the same path a parent&rsquo;s SIGTERM takes, so the agent&rsquo;s own cleanup runs — waits up to 10 seconds, and reports whether it stopped.</p>
+<p>With <code>--force</code>, a session still running gets SIGKILL. <code>all</code> stops every running session.</p>
+<p>Before signalling anything, <code>stop</code> verifies from <code>/proc</code> that the recorded pid is still the same process (same owner, still a <code>vajra</code> command line, same start time), so a reused pid is never signalled; a stale session is reported and skipped, not signalled.</p>
 
 <h2 id="restart">vajra restart — apply rules on disk</h2>
 <div class="codeblock"><pre><code>vajra restart
 vajra restart &lt;session&gt;</code></pre></div>
-<p>Asks a running session to restart: the rules on disk are read again, the agent is resumed with its own continue option (Claude <code>--continue</code>, OpenCode <code>--continue</code>, Codex <code>resume … --last</code>), and the session keeps its <code>vajra</code> process. With no argument it means the one running session in this project; with several, it lists them and asks which. Use it after editing <code>.vajra.json</code> by hand. Like <code>stop</code>, it signals only a verified session; a headless session has no restart loop and is refused.</p>
+<p>Asks a running session to restart: the rules on disk are read again, the agent is resumed with its own continue option (Claude <code>--continue</code>, OpenCode <code>--continue</code>, Codex <code>resume … --last</code>), and the session keeps its <code>vajra</code> process.</p>
+<p>With no argument it means the one running session in this project; with several, it lists them and asks which. Use it after editing <code>.vajra.json</code> by hand.</p>
+<p>Like <code>stop</code>, it signals only a verified session; a headless session has no restart loop and is refused.</p>
 
 <h2 id="undo">vajra undo — restore a saved policy copy</h2>
 <div class="codeblock"><pre><code>vajra undo --list
 vajra undo
 vajra undo --steps 2 --yes</code></pre></div>
-<p>Every control-page edit first saves the <code>.vajra.json</code> text it replaces (newest 20 copies, mode <code>0600</code>, outside the shell&rsquo;s view); a <code>--learn-write</code> write and <code>vajra init --force</code> likewise keep the text they replace. <code>--list</code> shows the copies newest first with a one-line summary of what restoring each would change. Without <code>--list</code>, <code>undo</code> restores the copy <code>--steps &lt;n&gt;</code> back (default 1), shows the summary, and asks — <code>--yes</code> skips the question and is required with no terminal. The current text is saved first, so an undo is itself undoable, and a saved copy that can no longer start is refused with the file left unchanged. A running session keeps its rules until restarted.</p>
+<p>Every control-page edit first saves the <code>.vajra.json</code> text it replaces (newest 20 copies, mode <code>0600</code>, outside the shell&rsquo;s view); a <code>--learn-write</code> write and <code>vajra init --force</code> likewise keep the text they replace.</p>
+<ul>
+<li><code>--list</code> shows the copies newest first with a one-line summary of what restoring each would change.</li>
+<li>Without <code>--list</code>, <code>undo</code> restores the copy <code>--steps &lt;n&gt;</code> back (default 1), shows the summary, and asks — <code>--yes</code> skips the question and is required with no terminal.</li>
+<li>The current text is saved first, so an undo is itself undoable, and a saved copy that can no longer start is refused with the file left unchanged.</li>
+<li>A running session keeps its rules until restarted.</li>
+</ul>
 
 <h2 id="trust">vajra trust — consent to one exact file</h2>
 <div class="codeblock"><pre><code>vajra trust
 vajra trust --revoke
 vajra trust --list</code></pre></div>
-<p>Reviews this project&rsquo;s <code>.vajra.json</code> when it asks for more than the built-in protections allow — an open network or extra hosts, a passthrough environment, commit mode, raised limits — prints each looser key in one plain line (<code>network: open — the agent can reach any host</code>), and asks <code>Apply these for this project? [y/N]</code>. A yes records the SHA-256 of the file&rsquo;s exact bytes for this project, outside the project; any change, even one byte, revokes it. <code>--yes</code> answers without asking (the keys are still printed) and is required with no terminal. <code>--revoke</code> removes the record; <code>--list</code> prints trusted projects. <code>--agent &lt;list&gt;</code> judges the keys for that launch; <code>--project &lt;dir&gt;</code> names the project. See <a href="configuration.html#floor-and-trust">Configuration</a>.</p>
+<p>Reviews this project&rsquo;s <code>.vajra.json</code> when it asks for more than the built-in protections allow — an open network or extra hosts, a passthrough environment, commit mode, raised limits — prints each looser key in one plain line (<code>network: open — the agent can reach any host</code>), and asks <code>Apply these for this project? [y/N]</code>.</p>
+<ul>
+<li>A yes records the SHA-256 of the file&rsquo;s exact bytes for this project, outside the project; any change, even one byte, revokes it.</li>
+<li><code>--yes</code> answers without asking (the keys are still printed) and is required with no terminal.</li>
+<li><code>--revoke</code> removes the record; <code>--list</code> prints trusted projects.</li>
+<li><code>--agent &lt;list&gt;</code> judges the keys for that launch; <code>--project &lt;dir&gt;</code> names the project. See <a href="configuration.html#floor-and-trust">Configuration</a>.</li>
+</ul>
 
 <h2 id="ui-cmd">vajra ui — the dashboard</h2>
 <div class="codeblock"><pre><code>vajra ui
 vajra ui --port 4319 --open
 vajra ui --stop</code></pre></div>
-<p>Serves one local dashboard over every recorded session — running and stale first, then recent ended ones — on loopback, printing <code>vajra: dashboard: http://127.0.0.1:&lt;port&gt;/#&lt;token&gt;</code> and staying up until Ctrl-C. A second <code>vajra ui</code> finds the running one instead of starting another (unless <code>--new</code>); <code>--stop</code> stops it after the same verified-pid check <code>stop</code> uses. From the page you can stop a session, restart one, <strong>Allow now</strong> for a refused host, and <strong>Apply</strong> a pending change. Rights, Git and environment edits stay on each session&rsquo;s own control page. See <a href="dashboard.html">Dashboard and control page</a>.</p>
+<p>Runs one local dashboard over all your sessions, on port 7717 by default.</p>
+<div class="table-wrap"><table><thead><tr><th scope="col">Option</th><th scope="col">Effect</th></tr></thead><tbody>
+<tr><td><code>--port &lt;n&gt;</code></td><td>Try this port first. If it is taken, warn and use another.</td></tr>
+<tr><td><code>--open</code></td><td>Open it in a browser.</td></tr>
+<tr><td><code>--new</code></td><td>Start a second dashboard beside the running one.</td></tr>
+<tr><td><code>--stop</code></td><td>Stop the running dashboard.</td></tr>
+</tbody></table></div>
+<p>A session in a terminal starts it for you. See <a href="dashboard.html">Dashboard and control page</a>.</p>
 
 <h2 id="bugreport">vajra bugreport — a private support bundle</h2>
 <div class="codeblock"><pre><code>vajra bugreport
 vajra bugreport --session last --output report.md</code></pre></div>
-<p>Writes one Markdown support bundle (default <code>vajra-bugreport-&lt;timestamp&gt;.md</code> in the current directory, mode <code>0600</code>, refusing to overwrite or follow a link): system versions, the <code>vajra doctor --json</code> rows, the effective policy source and limits for the current project (never policy values), and one sanitised session summary. Privacy is applied to the whole finished text — project paths, home directory, user and host names, secret-looking environment values and credential shapes are replaced. A part that cannot be gathered becomes a one-line note in the file; the command still writes the report and starts no session. <code>--json</code> prints the output path as one JSON object instead of the reminder lines. Read the file before sharing it, and remove anything private to you.</p>
+<p>Writes one Markdown support bundle (default <code>vajra-bugreport-&lt;timestamp&gt;.md</code> in the current directory, mode <code>0600</code>, refusing to overwrite or follow a link): system versions, the <code>vajra doctor --json</code> rows, the effective policy source and limits for the current project (never policy values), and one sanitised session summary.</p>
+<ul>
+<li>Privacy is applied to the whole finished text — project paths, home directory, user and host names, secret-looking environment values and credential shapes are replaced.</li>
+<li>A part that cannot be gathered becomes a one-line note in the file; the command still writes the report and starts no session.</li>
+<li><code>--json</code> prints the output path as one JSON object instead of the reminder lines.</li>
+<li>Read the file before sharing it, and remove anything private to you.</li>
+</ul>
 
 <h2 id="completion">vajra completion — shell completion</h2>
 <div class="codeblock"><pre><code>vajra completion bash &gt;&gt; ~/.bashrc
 vajra completion zsh &gt; &quot;${fpath[1]}/_vajra&quot;
 vajra completion fish &gt; ~/.config/fish/completions/vajra.fish</code></pre></div>
-<p>Prints a completion script for <code>bash</code>, <code>zsh</code> or <code>fish</code> to stdout: subcommands, agent names, and the flags of <code>run</code>, the agent shortcuts and the other commands. The lists are generated from the same command tree the parser runs, so they cannot drift from what the CLI accepts. A missing or unknown shell is a usage error (125). For zsh, restart the shell afterwards so <code>compinit</code> picks the file up.</p>
+<p>Prints a completion script for <code>bash</code>, <code>zsh</code> or <code>fish</code> to stdout: subcommands, agent names, and the flags of <code>run</code>, the agent shortcuts and the other commands.</p>
+<ul>
+<li>The lists are generated from the same command tree the parser runs, so they cannot drift from what the CLI accepts.</li>
+<li>A missing or unknown shell is a usage error (125).</li>
+<li>For zsh, restart the shell afterwards so <code>compinit</code> picks the file up.</li>
+</ul>
 
 <h2 id="manpage">Man page</h2>
 <p>The manual page is generated from the same command tree. View the hidden <code>vajra manpage</code> command&rsquo;s output through a pager — <code>vajra manpage | man -l -</code> — or your copy of the <code>vajra(1)</code> page; it ships in the npm package as its <code>man</code> page. <code>vajra --version</code> prints the package version, and <code>--help</code> anywhere before <code>--</code> asks for help and wins over the surrounding words.</p>

@@ -1,9 +1,11 @@
 #!/usr/bin/env node
-/* Regenerate the parts every page shares, and the search index. No dependencies.
+/* Regenerate the parts every page shares, the search index, and the
+   agent-readable Markdown files. No dependencies.
 
      node build.mjs            rewrite the shared header, footer, documentation sidebar and
                                previous/next links of every page from pages.json, then rewrite
-                               assets/search-index.js
+                               assets/search-index.js and the Markdown files
+                               (build-markdown.mjs: docs/<page>.md, llms.txt, llms-full.txt)
      node build.mjs --check    change nothing; exit 1 and name the files that are out of date
 
    The page content between the sidebar and the previous/next links is never touched. To add
@@ -12,6 +14,7 @@ import { readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildIndex, renderIndex } from './build-search-index.mjs';
+import { buildMarkdownFiles } from './build-markdown.mjs';
 
 const root = dirname(fileURLToPath(import.meta.url));
 
@@ -89,6 +92,11 @@ export function syncPage(file, html, docs) {
     if (!docs.some((d) => d.file === name)) throw new Error(file + ': not listed in pages.json');
     out = replaceOnce(out, /<ul class="docs-nav">[\s\S]*?<\/ul>/, renderSidebarList(docs, name), 'the documentation sidebar list', file);
     out = replaceOnce(out, /<nav class="prev-next"[^>]*>[\s\S]*?<\/nav>/, renderPrevNext(docs, name), 'the previous/next links', file);
+    // Discovery for agents and crawlers: the Markdown version of this page,
+    // generated beside it by build-markdown.mjs. Any existing alternate link
+    // is replaced, so hand edits cannot leave a stale or duplicate one.
+    out = out.replace(/<link\b(?=[^>]*\brel="alternate")(?=[^>]*\btype="text\/markdown")[^>]*>\n?/g, '');
+    out = replaceOnce(out, /<\/head>/, '<link rel="alternate" type="text/markdown" href="' + name.replace(/\.html$/, '.md') + '">\n</head>', 'the closing </head> tag', file);
   }
   return out;
 }
@@ -102,7 +110,8 @@ export function pageFiles(docs) {
   return ['index.html', 'download.html', '404.html', ...docs.map((d) => 'docs/' + d.file)];
 }
 
-/** Every file whose committed text differs from what the generator would write. */
+/** Every generated file whose committed text differs from what the generator would write:
+ *  the HTML pages (shared parts), and the Markdown files derived from the docs HTML. */
 export function pendingChanges() {
   const docs = readPages();
   const changed = [];
@@ -111,6 +120,12 @@ export function pendingChanges() {
     const html = readFileSync(path, 'utf8');
     const next = syncPage(file, html, docs);
     if (next !== html) changed.push({ file, path, next });
+  }
+  for (const generated of buildMarkdownFiles()) {
+    const path = join(root, generated.file);
+    let current = '';
+    try { current = readFileSync(path, 'utf8'); } catch (e) { current = ''; }
+    if (current !== generated.text) changed.push({ file: generated.file, path, next: generated.text });
   }
   return changed;
 }
@@ -129,5 +144,5 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   for (const c of changed) writeFileSync(c.path, c.next);
   // The search index is read from the pages as they are now, so it follows any change above.
   writeFileSync(indexPath, renderIndex(buildIndex()));
-  console.log('build: updated ' + changed.length + ' page(s); search index rewritten');
+  console.log('build: updated ' + changed.length + ' file(s); search index rewritten');
 }
