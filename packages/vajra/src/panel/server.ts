@@ -11,79 +11,29 @@ import { boundPanelActivity, boundPanelOverload, loadRunningActivity, runningOve
 import { modeConfirmation, offerableTargets, saveNetworkAllow, saveNetworkMode, summariseDenials } from './network.js'
 import { cleanRelative, listFolder, loadPanelPolicy, policyProblem, policyText, RightsError, saveGitMode, saveRights, type PanelPreset, type Rights } from './rights.js'
 
-/**
- * The control page's server. It listens on loopback only, and every API call needs a random token that
- * only the person at the terminal is given (in the printed address, or the browser `--open` opens).
- * The shell shares the machine's network, so it can reach this
- * port; the token, the Host check and the Origin check are what stop it from changing its own rules.
- */
+// Loopback only, and every API call needs a random token only the person at the terminal is given.
+// The shell shares the machine's network, so it can reach this port; the token, the Host check and the Origin check are what stop it from changing its own rules.
 
-/**
- * What the network section may read from the running shell. It is a plain snapshot
- * callback on purpose: the panel never gets the proxy or the session object, so it
- * cannot close the socket, start a proxy or read anything the proxy did not report.
- */
 export interface PanelNetwork {
-  /** The policy the running shell was started from, or null before the first shell starts. */
   applied: NetworkPolicy | null
-  /** The running proxy's bounded denial log, newest last. */
   denials: readonly NetworkDenial[]
 }
 
 export interface PanelOptions {
   projectRoot: string
-  /**
-   * The in-memory policy the running session uses when the project has no
-   * `.vajra.json`. Omitted means `balanced`, the session default; a
-   * project's own file always wins over either. The page shows and edits
-   * from this policy, so a first edit keeps the rights already running.
-   */
   preset?: PanelPreset
-  /** The policy text the running shell was started from, to tell whether the file has changed since. */
   appliedPolicy: () => string
-  /** The agent that would be resumed by a restart, or null. */
   agent: () => string | null
-  /** Called when the person asks to apply the rules. */
   onApply: () => void
-  /**
-   * What the pending change needs from the running session: nothing, a live network addition, or a restart. Omitted
-   * means any difference from the applied text needs a restart, which is what every page did before live edits.
-   */
   change?: () => ChangeReport
-  /**
-   * Apply a live-able change to the running session now and say whether it did. Called after an Allow, so a host the
-   * developer approves works on the agent's next attempt with no restart. False means nothing was applied (the change
-   * needs a restart, or there is nothing running).
-   */
   applyLive?: () => boolean
-  /** What a restart would do, for the confirmation: the agent resumed and the other processes that would end. */
   preview?: () => RestartPreview | null
-  /**
-   * A Unix socket path for the same API with no token: the file's permissions are the authority. It is for the dashboard
-   * (`vajra ui`) to act on this session, and it lives in the 0700 state directory the shell cannot see; the caller makes
-   * that directory. A stale socket from an earlier life of the same pid is replaced; any other file there is refused.
-   */
+  // A Unix socket path for the same API with no token: the file's permissions are the authority. It lives in the 0700 state directory the shell cannot see.
   controlSocket?: string
-  /**
-   * False until the shell is up. The page address is printed before the shell starts, and a policy file rewritten
-   * while the view is still being laid down is not the file the view pinned, so the start refuses it. Edits wait.
-   */
+  // False until the shell is up: a policy file rewritten while the view is still being laid down is not the file the view pinned, so the start refuses it. Edits wait.
   ready?: () => boolean
-  /** Read-only view of the running shell's network state and denials, or null when unavailable. */
   network?: () => PanelNetwork | null
-  /**
-   * Read-only snapshot of the running session's activity for `/api/activity`,
-   * or omitted to read the session's stored activity record (the default, so
-   * a real session shows its activity with no extra wiring). A snapshot
-   * callback on purpose, like `network`: the panel never gets the log, so it
-   * cannot write to it. Whatever a provider returns is bounded again here.
-   */
   activity?: () => PanelActivity
-  /**
-   * Read-only snapshot of the running session's overload level for `/api/status`,
-   * or omitted to read the activity record's `meta.overload` (the default, the
-   * same record `vajra status` and the dashboard read). Bounded again here.
-   */
   overload?: () => PanelOverload | null
 }
 
@@ -92,14 +42,12 @@ export interface Panel {
   token: string
   /** Where to send the browser: the token is in the fragment, which the browser never sends over HTTP. */
   browserUrl: string
-  /** Start answering the page API on a private Unix socket (see `PanelOptions.controlSocket`). Safe to call once the shell is up. */
   listenControl: (socketPath: string) => Promise<void>
   close: () => Promise<void>
 }
 
 const MAX_BODY = 8 * 1024
 
-/** Without a classifier every difference needs the restart, as before live edits. */
 function fallbackChange(pending: boolean): ChangeReport {
   return pending ? { kind: 'restart', reasons: ['the rules changed'], added: [] } : { kind: 'none', reasons: [], added: [] }
 }
@@ -124,7 +72,6 @@ function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
     req.on('data', (chunk: Buffer) => {
       size += chunk.length
       if (size > MAX_BODY) {
-        // Keep reading and throw the rest away, so the reply can still be sent instead of the connection dropping.
         if (size - chunk.length <= MAX_BODY) reject(new RightsError('the request is too large'))
         return
       }
@@ -184,7 +131,7 @@ export async function startPanel(options: PanelOptions): Promise<Panel> {
       if (req.method === 'GET' && url.pathname === '/api/status') {
         const problem = policyProblem(options.projectRoot, options.preset)
         let git: 'read-only' | 'commit' = 'read-only'
-        try { git = loadPanelPolicy(options.projectRoot, options.preset).git } catch { /* problem carries the policy error */ }
+        try { git = loadPanelPolicy(options.projectRoot, options.preset).git } catch {   }
         const change = options.change?.() ?? fallbackChange(policyText(options.projectRoot) !== options.appliedPolicy())
         const overload = boundPanelOverload(options.overload !== undefined ? options.overload() : runningOverload())
         return send(res, 200, { project: options.projectRoot, git, pending: change.kind !== 'none', change, preview: change.kind === 'restart' ? options.preview?.() ?? null : null, agent: options.agent(), problem, overload })
@@ -224,23 +171,17 @@ export async function startPanel(options: PanelOptions): Promise<Panel> {
         })
       }
       if (req.method === 'GET' && url.pathname === '/api/activity') {
-        // Read-only by construction: this route runs no save and writes no file,
-        // so polling it cannot change rules. The names in it are untrusted, so
-        // they travel only as JSON strings, are bounded whatever the record
-        // holds, and the page puts them on screen with textContent.
+        // Read-only by construction: this route runs no save and writes no file, so polling it cannot change rules; the untrusted names travel only as bounded JSON strings for textContent.
         const activity = options.activity ? options.activity() : loadRunningActivity(options.projectRoot)
         return send(res, 200, boundPanelActivity(activity))
       }
       if (req.method === 'POST' && url.pathname === '/api/network/allow') {
-        // The typed "add a host" box. The parser is the only authority; the shell start check follows the write.
         const body = await readJson(req)
         const network = saveNetworkAllow(options.projectRoot, body.host, options.preset)
         return send(res, 200, { ok: true, network, live: options.applyLive?.() ?? false })
       }
       if (req.method === 'POST' && url.pathname === '/api/network/allow-denied') {
-        // One-click allow: the entry must be in the running proxy's denial log as a policy
-        // denial (a host whose only records are upstream failures is already allowed) and be
-        // a valid DNS name on port 443. Re-checked here, not trusted from the page.
+        // One-click allow: the entry must be in the running proxy's denial log as a policy denial and a valid DNS name on port 443. Re-checked here, not trusted from the page.
         const body = await readJson(req)
         const entry = body.host
         const denials = options.network?.()?.denials ?? []
@@ -260,7 +201,6 @@ export async function startPanel(options: PanelOptions): Promise<Panel> {
         const problem = policyProblem(options.projectRoot, options.preset)
         if (problem !== null) return send(res, 409, { error: `the rules cannot be used, so the shell was not restarted: ${problem}` })
         const change = options.change?.() ?? fallbackChange(true)
-        // Nothing to do, or only an allowlist that grew: say so and leave the shell running.
         if (change.kind === 'none') return send(res, 200, { ok: true, restarted: false })
         if (change.kind === 'live' && options.applyLive?.() === true) return send(res, 200, { ok: true, restarted: false, live: true })
         send(res, 202, { ok: true, restarted: true })
@@ -312,7 +252,6 @@ export async function startPanel(options: PanelOptions): Promise<Panel> {
       socketPath = path
     } catch (error) {
       if (error instanceof Error && error.message.startsWith('refusing')) throw error
-      // No control socket is a lost convenience, not a lost session: the page itself still works.
       process.stderr.write(`vajra: warning: the dashboard cannot control this session (${error instanceof Error ? error.message : String(error)})\n`)
     }
   }
@@ -333,7 +272,7 @@ export async function startPanel(options: PanelOptions): Promise<Panel> {
       if (control !== null && socketPath !== undefined) {
         control.closeAllConnections()
         await new Promise<void>(resolve => control!.close(() => resolve()))
-        try { unlinkSync(socketPath) } catch { /* already gone */ }
+        try { unlinkSync(socketPath) } catch {   }
       }
       await new Promise<void>(resolve => {
         server.closeAllConnections()

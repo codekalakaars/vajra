@@ -1,8 +1,4 @@
-/**
- * The control page. File names come from inside the shell, so they are untrusted: everything
- * is put on the page with textContent and never as HTML, and the page's policy allows only its
- * own inline script (by nonce) and requests back to this server.
- */
+// File names come from inside the shell, so they are untrusted: everything is put on the page with textContent, never as HTML, under a nonce-only inline-script CSP.
 export function renderPage(nonce: string): string {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
