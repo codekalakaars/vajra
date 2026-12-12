@@ -18,30 +18,12 @@ import {
 } from '../panel/activity.js'
 import { offerableTargets } from '../panel/network.js'
 
-/**
- * What the dashboard may show about every recorded session: the same
- * activity record `vajra activity` and `vajra status` read, bounded the
- * way the control page bounds one session, because the page polls it.
- *
- * Everything recorded is untrusted — file names, hosts and command lines
- * were chosen inside the confined shell, and a hand-edited record could
- * hold anything — so every string is cut at the panel's bound and made
- * terminal-safe here, travels only as a JSON string, and reaches the
- * page only through `textContent`. Command lines are redacted again on
- * the way out, as `vajra activity export` does. Nothing here writes:
- * the only write the dashboard can cause is the verified stop, in
- * `cli/session-control.ts`.
- */
+// Everything recorded is untrusted (file names, hosts and command lines chosen inside the confined shell, or a hand-edited record): strings are bounded and terminal-safe, travel only as JSON strings for textContent, and command lines are redacted again on the way out.
 
-/** Sessions in one listing: running first, then the most recent ended ones. */
 export const MAX_UI_SESSIONS = 100
-/** Timeline rows in one detail: the newest ones, per the dashboard's "show 300" bound. */
 export const MAX_UI_TIMELINE_ROWS = 300
-/** Distinct command lines kept per program in the grouped Commands view. */
 export const MAX_UI_PROGRAM_LINES = 20
-/** Parent labels kept per program; the rest is counted in `omittedParents`. */
 const MAX_UI_PROGRAM_PARENTS = 10
-/** File-operation paths kept per operation per zone, the panel's per-list bound. */
 const MAX_FILE_OP_PATHS = MAX_ACTIVITY_CHANGES_PER_OP
 const MAX_FILE_ZONES = 20
 
@@ -52,7 +34,6 @@ export interface UiSessionSummary {
   state: UiSessionState
   agent: string | null
   project: string | null
-  /** A session name only when the record carries one; older records have none. */
   name: string | null
   startedAt: string | null
   endedAt: string | null
@@ -64,15 +45,8 @@ export interface UiSessionSummary {
   allowlistSize: number | null
   pid: number | null
   headless: boolean | null
-  /** True when the rules on disk differ from the ones this running session started with; null when it cannot be said or the session is not running. */
   rulesChanged: boolean | null
-  /** The session's worst overload level and why, or null while it is fine. */
   overload: { level: 'warning' | 'critical'; why: string } | null
-  /**
-   * Whether kernel (cgroup2) limits are active for this session, from its
-   * record — the same field `vajra status` shows; null in older records or
-   * when the recorded shape is not trusted.
-   */
   cgroup: {
     mode: 'auto' | 'explicit' | 'off'
     active: boolean
@@ -81,14 +55,6 @@ export interface UiSessionSummary {
     reason: string | null
     maxProcesses: number | null
   } | null
-  /**
-   * How many traced file attempts Vajra's policy evaluation denied, summed
-   * over every denied entry (see activity/file-denials.ts and the `denied`
-   * field on file events). Exact in a detail response, where the events are
-   * already loaded; null in a list summary (the events are not read there)
-   * and in a detail whose session was not traced, where it means "not
-   * looked", never "none".
-   */
   deniedFileAttempts: number | null
 }
 
@@ -99,9 +65,7 @@ export interface UiHost {
   allowed: number
   denied: number
   failed: number
-  /** The first refusal's reason, bounded; null when the host was only allowed. */
   reason: string | null
-  /** True only for a refused, valid DNS name on port 443 the policy could accept. */
   offerable: boolean
 }
 
@@ -109,10 +73,6 @@ export interface UiFileAttempt {
   zone: string
   byOp: Partial<Record<string, string[]>>
   notInView: string[]
-  /**
-   * Attempts Vajra's policy evaluation denied (see activity/file-denials.ts),
-   * grouped by path and operation. Bounded like the path lists beside it.
-   */
   denied: { path: string; op: string; kind: string; rule: string; fix: string; count: number }[]
   omitted: number
 }
@@ -121,9 +81,7 @@ export type UiTimelineKind = 'cmd' | 'net' | 'file' | 'note'
 
 export interface UiTimelineEntry {
   kind: UiTimelineKind
-  /** The event's own time; null for the file block, whose change events carry no moment of their own. */
   t: number | null
-  /** Relative to now ("12s ago"), or "so far" for the file block. */
   ago: string
   text: string
 }
@@ -131,17 +89,10 @@ export interface UiTimelineEntry {
 export interface UiProgram {
   name: string
   count: number
-  /** ISO time of the last run, and its relative form; null when no exec event carried a usable time. */
   lastSeenAt: string | null
   lastSeenAgo: string | null
-  /** Distinct redacted command lines, first-seen order, at most {@link MAX_UI_PROGRAM_LINES}. */
   lines: string[]
   omittedLines: number
-  /**
-   * Programs (or "pid N" when the parent itself was not recorded) this
-   * program ran under, from the exec events' `ppid`. Null when no exec
-   * event carried a `ppid`, so no parent is ever invented.
-   */
   parents: string[] | null
   omittedParents: number
 }
@@ -155,17 +106,9 @@ export interface UiSessionDetail {
   }
   hosts: UiHost[]
   changes: { created: string[]; modified: string[]; deleted: string[] }
-  /** Null when the session was not traced: not looked, not "none ran". */
   commands: { total: number; lines: string[]; programs: UiProgram[] } | null
   fileOperations: UiFileAttempt[] | null
   notes: string[]
-  /**
-   * Everything the agent did, merged newest first: the project-file block
-   * first (labelled "so far", at `t: null`), then commands, hosts and notes
-   * by their own times. Net rows are one per first sight and per outcome
-   * change. At most {@link MAX_UI_TIMELINE_ROWS}; `timelineTruncated` and
-   * `omitted.timeline` say when it was cut.
-   */
   timeline: UiTimelineEntry[]
   timelineTruncated: boolean
   truncated: boolean
@@ -174,16 +117,10 @@ export interface UiSessionDetail {
 
 function boundedString(value: string): string {
   const cut = value.length > MAX_ACTIVITY_STRING ? value.slice(0, MAX_ACTIVITY_STRING) : value
-  // A secret-looking assignment embedded in a name or note is redacted too:
-  // the dashboard is a screen a person may show someone else, like an export.
   return safe(redactEmbeddedSecrets(cut))
 }
 
-/**
- * `boundedString`, cut again afterwards: making a string terminal-safe can
- * expand it (one raw escape becomes four visible characters), so the bound
- * the timeline and grouped command lines promise is applied last.
- */
+// Cut again afterwards: making a string terminal-safe can expand it (one raw escape becomes four visible characters), so the promised bound is applied last.
 function boundedText(value: string): string {
   return boundedString(value).slice(0, MAX_ACTIVITY_STRING)
 }
@@ -207,30 +144,19 @@ function ago(ms: number): string {
   return `${Math.round(h / 24)}d`
 }
 
-/** The timeline's relative form: "12s ago", from the event's own time. */
 function agoText(ms: number): string {
   return `${ago(ms)} ago`
 }
 
-/** An event's time, falling back to the session start when a hand-edited record carries none. */
 function eventTime(t: unknown, fallback: number): number {
   return typeof t === 'number' && Number.isFinite(t) ? t : fallback
 }
 
 function stateOf(session: StoredSession): UiSessionState {
   if (session.meta.endedAt !== undefined) return 'ended'
-  // StoredSession.running already cross-checks the pid with the kernel;
-  // a record with no end mark whose process is gone (or only a zombie is
-  // left) is stale, exactly as `vajra status` shows it.
   return session.running && processLive(session.meta.pid) ? 'running' : 'stale'
 }
 
-/**
- * The recorded cgroup state, judged defensively like `vajra status` judges
- * it (cli/status.ts `cgroupViewOf`): anything misshapen is null, and every
- * recorded string is bounded, secret-redacted and made terminal-safe before
- * it leaves, exactly as every other recorded string here.
- */
 function cgroupOf(session: StoredSession): UiSessionSummary['cgroup'] {
   const raw: unknown = session.meta.cgroup
   if (typeof raw !== 'object' || raw === null) return null
@@ -276,16 +202,10 @@ function summaryOf(session: StoredSession, now: number): UiSessionSummary {
     rulesChanged: stateOf(session) === 'running' ? policyDriftOf(meta) : null,
     overload: stateOf(session) === 'running' && meta.overload !== undefined && (meta.overload.level === 'warning' || meta.overload.level === 'critical') ? { level: meta.overload.level, why: boundedString(String(meta.overload.why ?? '')) } : null,
     cgroup: cgroupOf(session),
-    // A list summary never reads the events file: the count is a detail fact.
     deniedFileAttempts: null,
   }
 }
 
-/**
- * Every session, running and stale ones first (newest first within each
- * group, as the record lists them), then recent ended ones, capped at
- * {@link MAX_UI_SESSIONS}; `truncated` says the record held more.
- */
 export function listUiSessions(now = Date.now()): { sessions: UiSessionSummary[]; truncated: boolean } {
   const all = listSessions()
   const current = all.filter(session => session.meta.endedAt === undefined)
@@ -297,11 +217,6 @@ export function listUiSessions(now = Date.now()): { sessions: UiSessionSummary[]
   }
 }
 
-// A detail poll recomputes a running session's project diff, a synchronous
-// walk that can take seconds on a large project — the same reason the
-// control page caches its activity snapshot. The cache key also carries
-// the events file's mtime, so a session that records something new is
-// re-read at once; the TTL only bounds the project-tree walk.
 const detailCache = new Map<string, { at: number; value: UiSessionDetail }>()
 
 function eventsMtime(dir: string): number {
@@ -312,14 +227,6 @@ function eventsMtime(dir: string): number {
   }
 }
 
-/**
- * One session in full: its header, the files changed so far (computed
- * now against the stored baseline for a running session, exactly as
- * `vajra activity show` does), hosts reached and refused with counts,
- * and — only when the session was traced — commands and file
- * operations. Every list is bounded as the control page bounds them.
- * Throws the errors `findSession` throws for an unknown selector.
- */
 export function getUiSession(selector: string): UiSessionDetail {
   const probe = findSession(selector)
   const key = `${probe.dir}:${eventsMtime(probe.dir)}:${probe.meta.endedAt ?? ''}`
@@ -361,11 +268,6 @@ export function getUiSession(selector: string): UiSessionDetail {
   let commandsOmitted = 0
   if (meta.sources.exec === true) {
     const lines = boundedList(summary.commands.lines.map(line => String(line)), MAX_ACTIVITY_COMMAND_LINES)
-    // Group by program from the events themselves (already validated and
-    // argv-redacted by loadForExport), so each group can carry its last-seen
-    // time, its distinct lines and — only when the events recorded a ppid —
-    // who ran it. A parent's name is another session's exec record matched
-    // by pid; an unmatched ppid is shown as the number it was recorded as.
     const pidProgram = new Map<number, string>()
     for (const event of events) {
       if (event.kind === 'exec' && Number.isInteger(event.pid) && event.pid > 0 && !pidProgram.has(event.pid)) {
@@ -462,12 +364,6 @@ export function getUiSession(selector: string): UiSessionDetail {
 
   const notes = boundedList(summary.notes.map(note => String(note)), MAX_ACTIVITY_NOTES)
 
-  // The timeline: project changes first as one "so far" block — a change
-  // event is stamped when the session ends (or when a running session's
-  // changes are computed now), not when the file changed, so it has no
-  // honest moment of its own — then every timed row newest first. Net rows
-  // collapse repeats: one per first sight of a target and one per change of
-  // its outcome, and a closing tally never adds a row of its own.
   const fileEntries: UiTimelineEntry[] = []
   const seenFiles = new Set<string>()
   for (const op of ['created', 'modified', 'deleted'] as const) {
@@ -481,7 +377,6 @@ export function getUiSession(selector: string): UiSessionDetail {
   const timed: (UiTimelineEntry & { seq: number })[] = []
   const lastOutcome = new Map<string, string>()
   let seq = 0
-  // Outcome changes are judged in time order, whatever order a record holds them.
   const chronological = [...events].sort((a, b) => eventTime(a.t, fallbackT) - eventTime(b.t, fallbackT))
   for (const event of chronological) {
     if (event.kind === 'exec') {
@@ -521,9 +416,6 @@ export function getUiSession(selector: string): UiSessionDetail {
     timeline: timelineOmitted,
   }
 
-  // The exact denied-attempts total comes from the whole summary, not the
-  // bounded lists above: a session past the display bound still reports in
-  // full how much its policy evaluation refused. Untraced means not looked.
   const deniedFileAttempts = meta.sources.files === true
     ? deniedFileAttemptEntries(summary).reduce((sum, entry) => sum + count(entry.count), 0)
     : null
@@ -560,7 +452,6 @@ export function getUiSession(selector: string): UiSessionDetail {
   return value
 }
 
-/** Find one stored session for stopping, with `findSession`'s selector rules. */
 export function findUiSession(selector: string): StoredSession {
   return findSession(selector)
 }
