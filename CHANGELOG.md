@@ -299,6 +299,7 @@ are built and verified (see [docs/releasing.md](docs/releasing.md)) but no
 
 ### Removed
 
+- **T3 Code integration** (`vajra wrappers`, `vajra opencode-broker`): removed, to focus on the CLI; a host program can still start confined runs with `--headless`, `--allow-loopback`, `--allow-parent-loopback` and `--stop-with-parent`.
 - **Antigravity (`agy`) agent support**: the profile, its network preset,
   resume handling and T3 wrapper are gone. `vajra agy`,
   `vajra antigravity`, `--agent agy`/`--agent antigravity` and a user

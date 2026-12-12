@@ -9,10 +9,9 @@ import { pathToFileURL } from 'node:url'
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const doctor = await import(pathToFileURL(join(dist, 'cli', 'doctor.js')).href)
-const wrappers = await import(pathToFileURL(join(dist, 'cli', 'wrappers.js')).href)
 const { sandboxCapabilities } = await import('@codekalakaars/vajra-sandbox')
 
-const { renderChecklist, checkAgents, checkActivity, checkWrappers, probeRestrictedNetwork, probeCommandRecording, checkDashboardDir, checkShellAgents, checkUser, landlockFeatures } = doctor
+const { renderChecklist, checkAgents, checkActivity, probeRestrictedNetwork, probeCommandRecording, checkDashboardDir, checkShellAgents, checkUser, landlockFeatures } = doctor
 
 function throwaway(t) {
   const root = mkdtempSync(join(tmpdir(), 'vajra-doctor-rows-'))
@@ -173,75 +172,6 @@ test('activity: a permissive mode is a problem naming the exact chmod; a symboli
   assert.match(linked.text, /symbolic link/)
   assert.equal(linked.data.sessions, 0)
   assert.match(linked.fix, /unlink/)
-})
-
-// ----------------------------------------------------------------- wrappers
-
-function writeWrapper(root, env, { agent = 'claude', marker = true, probeBody = null } = {}) {
-  const defs = wrappers.WRAPPER_AGENTS
-  const def = defs.find(d => d.id === agent)
-  const dir = wrappers.defaultWrappersDir(env)
-  const targetDir = join(dir, def.id)
-  mkdirSync(targetDir, { recursive: true })
-  const target = join(targetDir, def.exeName)
-  // The embedded launcher path must exist, exactly as `wrappers check` requires.
-  const launcher = [process.execPath]
-  const realBinary = fakeScript(join(root, 'realbin'), def.binaryName, probeBody ?? 'printf "real %s\\n" "$1"')
-  const content = marker
-    ? wrappers.wrapperScriptContent(launcher, def, realBinary)
-    : '#!/bin/sh\necho not a wrapper\n'
-  writeFileSync(target, content)
-  chmodSync(target, 0o755)
-  return { dir, target, realBinary, launcher }
-}
-
-test('wrappers: none installed is one informational row saying how to install them', (t) => {
-  const root = throwaway(t)
-  const env = envFor(root)
-  const rows = checkWrappers({ env })
-  assert.equal(rows.length, 1)
-  assert.equal(rows[0].status, 'info')
-  assert.equal(rows[0].id, 'wrappers')
-  assert.match(rows[0].text, /none in/)
-  assert.match(rows[0].fix, /vajra wrappers install/)
-})
-
-test('wrappers: an installed wrapper is verified like `wrappers check` — matching --version ok, differing stdout a problem', (t) => {
-  const root = throwaway(t)
-  const env = envFor(root)
-  const { target, realBinary, launcher } = writeWrapper(root, env)
-  const matching = checkWrappers({
-    env,
-    expectedLauncher: launcher,
-    runVersion: path => ({ status: 0, stdout: Buffer.from('same version\n'), error: null }),
-  })
-  assert.equal(matching.length, 1)
-  assert.equal(matching[0].status, 'ok')
-  assert.match(matching[0].text, /--version matches/)
-  assert.equal(matching[0].data.path, target)
-  assert.equal(matching[0].data.realBinary, realBinary)
-  const differing = checkWrappers({
-    env,
-    expectedLauncher: launcher,
-    runVersion: path => ({ status: 0, stdout: Buffer.from(path === target ? 'wrapper says other\n' : 'same version\n'), error: null }),
-  })
-  assert.equal(differing[0].status, 'problem')
-  assert.match(differing[0].detail, /differs/)
-  assert.match(differing[0].fix, /vajra wrappers install/)
-})
-
-test('wrappers: a file without the marker, and a wrapper embedding another build\'s launcher, are problems', (t) => {
-  const root = throwaway(t)
-  const env = envFor(root)
-  writeWrapper(root, env, { marker: false })
-  const noMarker = checkWrappers({ env, expectedLauncher: [process.execPath] })
-  assert.equal(noMarker[0].status, 'problem')
-  assert.match(`${noMarker[0].text} ${noMarker[0].detail ?? ''}`, /marker/)
-  const env2 = envFor(join(root, 'second'))
-  writeWrapper(root, env2)
-  const wrongLauncher = checkWrappers({ env: env2, expectedLauncher: ['/some/other/vajra'] })
-  assert.equal(wrongLauncher[0].status, 'problem')
-  assert.match(`${wrongLauncher[0].text} ${wrongLauncher[0].detail ?? ''}`, /not this build's launcher/)
 })
 
 // ---------------------------------------------------------- restricted probe
@@ -551,7 +481,7 @@ test('`vajra doctor --json` prints the documented stable shape with a throwaway 
   assert.equal(result.status, report.ready ? 0 : 1)
   assert.ok(Array.isArray(report.rows) && Array.isArray(report.problems))
   const ids = report.rows.map(r => r.id)
-  for (const expected of ['kernel', 'landlock', 'sockets', 'bubblewrap', 'network', 'config', 'restricted-network', 'command-recording', 'activity', 'dashboard-dir', 'agents.claude', 'agents.opencode', 'agents.codex', 'agents.shell', 'wrappers']) {
+  for (const expected of ['kernel', 'landlock', 'sockets', 'bubblewrap', 'network', 'config', 'restricted-network', 'command-recording', 'activity', 'dashboard-dir', 'agents.claude', 'agents.opencode', 'agents.codex', 'agents.shell']) {
     assert.ok(ids.includes(expected), `${expected} is a row`)
   }
   for (const item of report.rows) {
@@ -567,9 +497,6 @@ test('`vajra doctor --json` prints the documented stable shape with a throwaway 
   const claudeRow = report.rows.find(r => r.id === 'agents.claude')
   assert.equal(claudeRow.status, 'ok')
   assert.match(claudeRow.data.version, /fake-claude 9\.9\.9/)
-  const wrapperRow = report.rows.find(r => r.id === 'wrappers')
-  assert.equal(wrapperRow.status, 'info')
-  assert.match(wrapperRow.fix, /vajra wrappers install/)
   const socketsRow = report.rows.find(r => r.id === 'sockets')
   assert.ok(Array.isArray(socketsRow.data.features))
   const recordingRow = report.rows.find(r => r.id === 'command-recording')

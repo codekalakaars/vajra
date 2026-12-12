@@ -10,7 +10,7 @@ import { runInView } from './support/run-in-view.mjs'
 import { trustPolicyFile } from './support/trust.mjs'
 
 /**
- * A linked worktree (`git worktree add`, as T3 Code makes per thread) through the full stack:
+ * A linked worktree (`git worktree add`, as a host program makes per thread) through the full stack:
  * the project's `.git` is a pointer file at metadata outside the project. Read-only git must work
  * there, writes under the main repository's git directory must fail, the main working tree and
  * other worktrees' admin directories must not be visible, and a pointer at anything that is not

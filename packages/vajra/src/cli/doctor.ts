@@ -18,7 +18,6 @@ import {
   checkShellAgents,
   checkUser,
   projectFileRow,
-  checkWrappers,
   doctorOneLine,
   landlockFeatures,
   landlockFeatureSummary,
@@ -27,7 +26,7 @@ import {
   type DoctorRow,
 } from './doctor-checks.js'
 
-export { checkActivity, checkAgents, checkCgroup, checkDashboardDir, checkOverload, checkShellAgents, checkUser, checkWrappers, doctorOneLine, landlockFeatures, landlockFeatureSummary, probeCommandRecording, probeRestrictedNetwork } from './doctor-checks.js'
+export { checkActivity, checkAgents, checkCgroup, checkDashboardDir, checkOverload, checkShellAgents, checkUser, doctorOneLine, landlockFeatures, landlockFeatureSummary, probeCommandRecording, probeRestrictedNetwork } from './doctor-checks.js'
 export type { CommandRecordingProbeOptions, DashboardDirCheckOptions, DoctorRow, DoctorRowStatus, LandlockFeature, OverloadCheckOptions, RestrictedProbeOptions, ShellAgentsCheckOptions, UserCheckOptions } from './doctor-checks.js'
 
 export const DOCTOR_EXIT_ENFORCED = 0
@@ -103,7 +102,7 @@ export interface Checklist {
   rows: DoctorRow[]
 }
 
-/** Extra rows beyond the kernel/bubblewrap floor (restricted run, agents, wrappers, activity). */
+/** Extra rows beyond the kernel/bubblewrap floor (restricted run, agents, activity). */
 export interface DoctorExtra {
   rows?: readonly DoctorRow[]
 }
@@ -139,8 +138,8 @@ function renderRowLines(item: DoctorRow, color: boolean): string[] {
  *
  * The first seven parameters are the original kernel/bubblewrap checklist and
  * keep their exact meaning; `extra` appends the setup rows (restricted run,
- * agents, wrappers, activity). A `problem` extra row makes the checklist not
- * ready; an `info` row (an agent that is not installed, no T3 wrappers)
+ * agents, activity). A `problem` extra row makes the checklist not
+ * ready; an `info` row (an agent that is not installed)
  * never does.
  */
 export function renderChecklist(
@@ -291,7 +290,7 @@ export interface CollectDoctorOptions {
   color?: boolean
   /**
    * Run the probes that start a session: the Restricted and Recording rows (each a
-   * throwaway confined `true`) and the T3 wrappers row (verifying a wrapper runs it).
+   * throwaway confined `true`).
    * The default is true, which is what `vajra doctor` itself does. A caller that must
    * never start a session (`vajra bugreport`) passes false: those rows then come back
    * as `info` rows saying they were skipped here, with their ids unchanged, instead
@@ -339,7 +338,7 @@ export async function collectDoctorReport(options: CollectDoctorOptions = {}): P
   const problems = diagnose(gatherState(view))
   // The setup rows come after the floor: restricted networking first,
   // because it is the default every session now starts with, then the
-  // agents, wrappers and activity record a developer looks at daily.
+  // agents and activity record a developer looks at daily.
   const sessionProbes = options.sessionProbes ?? true
   const bwrapRejection = view.path === null && (view.rejected?.length ?? 0) > 0
     ? bwrapRefusalMessage({ path: null, rejected: view.rejected ?? [] })
@@ -374,9 +373,6 @@ export async function collectDoctorReport(options: CollectDoctorOptions = {}): P
     checkCgroup(),
     ...checkAgents({ env: process.env }),
     checkShellAgents({ env: process.env }),
-    ...(sessionProbes
-      ? checkWrappers({ env: process.env })
-      : [skippedSessionProbeRow('wrappers', 'T3 wrappers', 'verifying a wrapper')]),
     checkActivity({ env: process.env }),
     checkDashboardDir({ env: process.env }),
   ]
@@ -387,11 +383,11 @@ export async function collectDoctorReport(options: CollectDoctorOptions = {}): P
 /**
  * `vajra doctor`: report whether this machine can run Vajra and what a
  * developer depending on it day to day would hit — the restricted network
- * end to end, each known agent, the T3 wrappers and the activity record.
+ * end to end, each known agent and the activity record.
  * `--fix` walks through the kernel/bubblewrap repairs it knows how to run
  * (asking before each, and never for the setup rows, whose fixes are printed
  * for the developer to run). `--json` prints the same rows as structured
- * data for scripts and for hosts such as T3 Code.
+ * data for scripts.
  */
 export function doctorCommand(): Command {
   return new Command('doctor')

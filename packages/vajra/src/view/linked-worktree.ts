@@ -5,7 +5,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 export class LinkedWorktreeError extends Error {}
 
 /**
- * A linked worktree (`git worktree add`, as T3 Code makes per thread): the project's `.git` is a
+ * A linked worktree (`git worktree add`, as a host program makes per thread): the project's `.git` is a
  * one-line file pointing at the per-worktree admin directory in ANOTHER repository's git dir,
  * `<common>/worktrees/<id>`, whose `commondir` file points back at that common git directory.
  *

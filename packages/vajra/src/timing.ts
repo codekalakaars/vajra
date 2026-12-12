@@ -1,8 +1,8 @@
 /**
  * Opt-in startup phase timings, for `VAJRA_TIMING=1`.
  *
- * T3 Code starts one confined `vajra run --headless` per agent thread and per
- * turn, so startup time is paid constantly. With `VAJRA_TIMING=1` in the
+ * A host program that starts one confined `vajra run --headless` per agent
+ * thread and per turn pays startup time constantly. With `VAJRA_TIMING=1` in the
  * environment, the startup path writes one `vajra-timing:` line per measured
  * phase to stderr, naming the phase and how long it took. It is a diagnostic
  * only: it changes no decision, and with the variable unset every call here

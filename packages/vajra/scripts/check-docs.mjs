@@ -42,8 +42,8 @@ export const OTHER_PROGRAM_FLAGS = new Set([
 // The words that may follow `vajra` in a bash example: every subcommand, the
 // hidden manpage command, `help`, and the agent shortcuts.
 export const KNOWN_COMMANDS = new Set([
-  'doctor', 'why', 'init', 'config', 'wrappers', 'activity', 'bugreport', 'status', 'stop',
-  'restart', 'undo', 'trust', 'ui', 'completion', 'manpage', 'run', 'opencode-broker',
+  'doctor', 'why', 'init', 'config', 'activity', 'bugreport', 'status', 'stop',
+  'restart', 'undo', 'trust', 'ui', 'completion', 'manpage', 'run',
   'help', 'claude', 'opencode', 'codex',
 ])
 
@@ -52,8 +52,8 @@ export const KNOWN_COMMANDS = new Set([
 const VALUE_FLAGS = new Set([
   '--agent', '--project', '--name', '--preset', '--network', '--allow-loopback',
   '--publish', '--max-processes', '--max-disk', '--max-memory', '--max-cpu',
-  '--overload-grace', '--cgroup-dir', '--listen', '--root', '--port', '--password-env',
-  '--idle-timeout', '--dir', '--format', '--output', '--keep', '--max-size',
+  '--overload-grace', '--cgroup-dir', '--port',
+  '--format', '--output', '--keep', '--max-size',
   '--older-than', '--steps', '--git', '--session',
 ])
 
@@ -314,7 +314,7 @@ export function checkDocs(root, options = {}) {
   }
 
   // (b) Backticked repo paths. A `packages/<name>/` path is checked only when
-  // <name> is a package in this repo: the T3 docs name that other project's
+  // <name> is a package in this repo: another project's docs may name a
   // `packages/provider-…` tree, which is not here to check against. A
   // trailing `:line` or `:line-line,…` is a line reference, not part of the
   // path, and `{a,b}` groups are expanded. `scripts/…` may be written from

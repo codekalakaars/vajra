@@ -1,8 +1,8 @@
 import { spawnSync } from 'node:child_process'
 import { cpus } from 'node:os'
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, closeSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { basename, dirname, isAbsolute, join, parse as parsePath } from 'node:path'
+import { basename, dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { AGENTS, defaultShellAgents, detectInstalledAgents, executablesOnPath, pathInsideDir, type AgentProfile } from '../guard/agents.js'
 import { controlDir } from '../session/control.js'
@@ -17,17 +17,10 @@ import { activityRoot, listSessions, uncreatableAncestor } from '../activity/log
 import { resolveProject } from './project-root.js'
 import { startNetworkSession, type NetworkSession } from '../network/session.js'
 import { AUTO_CGROUP_FIX, defaultProcessCapTasks, probeCgroup, type CgroupProbe } from '../session/cgroup.js'
-import {
-  WRAPPER_AGENTS,
-  defaultWrappersDir,
-  hasWrapperMarker,
-  parseWrapper,
-  resolveVajraLauncher,
-} from './wrappers.js'
 
 /**
  * The extra rows `vajra doctor` builds below the kernel/bubblewrap floor:
- * a real restricted run, the known agents, the T3 wrappers, the activity
+ * a real restricted run, the known agents, the activity
  * record and the Landlock features above ABI 3. Every probe here takes its
  * environment and its process starters as options, so a test can describe
  * any machine with fake agent scripts and a throwaway HOME/XDG tree instead
@@ -829,224 +822,6 @@ export function checkCgroup(options: CgroupCheckOptions = {}): DoctorRow {
     fix: `${AUTO_CGROUP_FIX}; without it the polling overload guard still applies`,
     data,
   })
-}
-
-// ----------------------------------------------------------------- wrappers
-
-export interface WrapperVersionRun {
-  status: number | null
-  stdout: Buffer
-  error: string | null
-}
-
-export interface WrappersCheckOptions {
-  env?: Readonly<Record<string, string | undefined>>
-  dir?: string
-  /** The launcher this build resolves right now; a wrapper embedding any other was not written by this build. Injectable for tests. */
-  expectedLauncher?: readonly string[]
-  /** Per-probe timeout, matching `vajra wrappers check` (20s). */
-  timeoutMs?: number
-  /** Injectable for tests; the default runs `<path> --version` in a scratch directory with display variables removed. */
-  runVersion?: (path: string, cwd: string, env: NodeJS.ProcessEnv) => WrapperVersionRun
-}
-
-function readHead(path: string, limit = 65536): string {
-  const fd = openSync(path, 'r')
-  try {
-    const buffer = Buffer.alloc(limit)
-    const read = readSync(fd, buffer, 0, limit, 0)
-    return buffer.subarray(0, read).toString('utf-8')
-  } finally {
-    closeSync(fd)
-  }
-}
-
-interface FoundWrapper {
-  path: string
-  hint: string
-}
-
-/** The wrappers to judge: the known install paths, plus any marked file at the depths `vajra wrappers install` writes — the same discovery `wrappers check` uses. */
-function discoverWrappers(dir: string): FoundWrapper[] {
-  const byPath = new Map<string, FoundWrapper>()
-  const exists = (path: string): boolean => {
-    try {
-      lstatSync(path)
-      return true
-    } catch {
-      return false
-    }
-  }
-  for (const def of WRAPPER_AGENTS) {
-    const path = join(dir, def.id, def.exeName)
-    if (exists(path)) byPath.set(path, { path, hint: def.id })
-  }
-  let entries: string[] = []
-  try {
-    entries = readdirSync(dir).sort()
-  } catch {
-    entries = []
-  }
-  const consider = (path: string, hint: string): void => {
-    if (byPath.has(path)) return
-    try {
-      if (lstatSync(path).isFile() && hasWrapperMarker(readHead(path))) byPath.set(path, { path, hint })
-    } catch { /* raced away */ }
-  }
-  for (const entry of entries) {
-    const full = join(dir, entry)
-    let stat
-    try {
-      stat = lstatSync(full)
-    } catch {
-      continue
-    }
-    if (stat.isDirectory()) {
-      let sub: string[] = []
-      try {
-        sub = readdirSync(full).sort()
-      } catch {
-        sub = []
-      }
-      for (const name of sub) {
-        const subPath = join(full, name)
-        try {
-          if (!lstatSync(subPath).isDirectory()) consider(subPath, entry)
-        } catch { /* raced away */ }
-      }
-    } else {
-      consider(full, basename(full))
-    }
-  }
-  return [...byPath.values()].sort((a, b) => a.path.localeCompare(b.path))
-}
-
-/**
- * The T3 wrappers, verified the same way `vajra wrappers check` verifies
- * them (marker, exact confined exec form, this build's launcher, and a
- * `--version` stdout comparison against the real binary) — reimplemented
- * here over the exported parsing helpers because doctor must report one
- * row per wrapper with the launcher identity of the doctor process itself,
- * which a spawned `wrappers check` subprocess could not reproduce. When no
- * wrapper exists this is one informational line, never a failure.
- */
-export function checkWrappers(options: WrappersCheckOptions = {}): DoctorRow[] {
-  const env = options.env ?? process.env
-  const dir = options.dir ?? defaultWrappersDir(env)
-  const expectedLauncher = options.expectedLauncher ?? resolveVajraLauncher(env.PATH ?? '')
-  const timeoutMs = options.timeoutMs ?? 20_000
-  const wrappers = discoverWrappers(dir)
-  if (wrappers.length === 0) {
-    return [row({
-      id: 'wrappers',
-      name: 'T3 wrappers',
-      status: 'info',
-      text: `none in ${dir}`,
-      fix: `run \`vajra wrappers install\` to create wrappers T3 Code can use as a provider binary path`,
-      data: { dir, wrappers: [] },
-    })]
-  }
-  const runVersion: (path: string, cwd: string, runEnv: NodeJS.ProcessEnv) => WrapperVersionRun = options.runVersion ?? ((path, cwd, runEnv) => {
-    const result = spawnSync(path, ['--version'], { cwd, env: runEnv, input: '', timeout: timeoutMs, maxBuffer: 10 * 1024 * 1024 })
-    const stdout = Buffer.isBuffer(result.stdout) ? result.stdout : Buffer.from(result.stdout ?? '')
-    let error: string | null = null
-    if (result.error !== undefined) {
-      error = (result.error as NodeJS.ErrnoException).code === 'ETIMEDOUT'
-        ? `${path} did not answer --version within ${Math.round(timeoutMs / 1000)} seconds`
-        : `${path} could not be run: ${doctorOneLine(result.error.message)}`
-    }
-    return { status: result.status, stdout, error }
-  })
-  const runEnv = sanitizedEnv(env)
-  // Probes run in a scratch directory, as in `wrappers check`: the caller's
-  // project must not decide whether a wrapper's --version looks broken.
-  const scratch = mkdtempSync(join(tmpdir(), 'vajra-doctor-wrappers-'))
-  const rows: DoctorRow[] = []
-  try {
-    for (const wrapper of wrappers) {
-      const reasons: string[] = []
-      let parsed: ReturnType<typeof parseWrapper> = null
-      let stat: ReturnType<typeof lstatSync> | null = null
-      try {
-        stat = lstatSync(wrapper.path)
-      } catch {
-        reasons.push('the wrapper no longer exists')
-      }
-      if (stat !== null) {
-        if (stat.isSymbolicLink()) reasons.push('the wrapper is a symbolic link, not a generated regular file')
-        if (!stat.isFile()) reasons.push('the wrapper is not a regular file')
-        else if ((stat.mode & 0o111) === 0) reasons.push('the wrapper is not executable')
-        if (stat.isFile()) {
-          const content = readHead(wrapper.path)
-          if (!hasWrapperMarker(content)) reasons.push('the wrapper has no vajra-wrapper marker line')
-          parsed = parseWrapper(content)
-          if (parsed === null) reasons.push('could not read the launcher and real binary paths embedded in the wrapper')
-        }
-      }
-      let realBinary = ''
-      let wrapperProbe: WrapperVersionRun | null = null
-      if (parsed !== null) {
-        realBinary = parsed.realBinary
-        for (const embedded of [...parsed.launcherTokens, parsed.realBinary]) {
-          if (!parsePath(embedded).root || !existsSync(embedded)) reasons.push(`embedded path does not exist: ${embedded}`)
-        }
-        const def = WRAPPER_AGENTS.find(candidate => candidate.id === wrapper.hint)
-        const namedAgent = WRAPPER_AGENTS.find(candidate => candidate.id === parsed.agent)
-        const checkDef = def ?? namedAgent
-        if (checkDef !== undefined && basename(parsed.realBinary) !== checkDef.binaryName) {
-          reasons.push(`embedded real binary is named '${basename(parsed.realBinary)}', not '${checkDef.binaryName}'`)
-        }
-        if (def !== undefined && parsed.agent !== def.id) {
-          reasons.push(`embedded --agent is '${parsed.agent ?? 'missing'}', not '${def.id}'`)
-        }
-        if (checkDef === undefined) reasons.push(`embedded --agent '${parsed.agent ?? 'missing'}' is not a wrapper agent`)
-        const expectedRest = ['--headless', '--no-notice', '--allow-parent-loopback', '--agent', parsed.agent ?? '', '--', parsed.realBinary, '$@']
-        if (JSON.stringify(parsed.rest) !== JSON.stringify(expectedRest)) {
-          reasons.push('the embedded command is not the confined form a generated wrapper writes (vajra run --headless --no-notice --allow-parent-loopback --agent <agent> -- <binary> "$@")')
-        }
-        if (JSON.stringify(parsed.launcherTokens) !== JSON.stringify(expectedLauncher)) {
-          reasons.push(`embedded vajra launcher '${parsed.launcherTokens.join(' ')}' is not this build's launcher`)
-        }
-      }
-      if (reasons.length === 0 && parsed !== null) {
-        const realProbe = runVersion(realBinary, scratch, runEnv)
-        wrapperProbe = runVersion(wrapper.path, scratch, runEnv)
-        if (realProbe.error !== null) reasons.push(realProbe.error)
-        else if (realProbe.status !== 0) reasons.push(`the real binary's --version exited ${realProbe.status ?? 'with an error'}`)
-        if (wrapperProbe.error !== null) reasons.push(wrapperProbe.error)
-        else if (wrapperProbe.status !== 0) reasons.push(`the wrapper's --version exited ${wrapperProbe.status ?? 'with an error'}`)
-        if (realProbe.error === null && wrapperProbe.error === null && !wrapperProbe.stdout.equals(realProbe.stdout)) {
-          reasons.push("the wrapper's --version stdout differs from the real binary's")
-        }
-      }
-      const label = wrapper.hint
-      if (reasons.length === 0) {
-        const version = doctorOneLine(firstLine((wrapperProbe?.stdout.toString('utf-8') ?? '')), 120)
-        rows.push(row({
-          id: `wrappers.${label}`,
-          name: `T3 ${label}`,
-          status: 'ok',
-          text: `${wrapper.path}: --version matches ${realBinary}${version === '' ? '' : ` (${version})`}`,
-          data: { dir, path: wrapper.path, agent: parsed?.agent ?? label, realBinary },
-        }))
-      } else {
-        rows.push(row({
-          id: `wrappers.${label}`,
-          name: `T3 ${label}`,
-          status: 'problem',
-          text: `${wrapper.path}: ${doctorOneLine(reasons[0] ?? 'check failed')}`,
-          detail: reasons.length > 1 ? doctorOneLine(reasons.slice(1).join('; ')) : doctorOneLine(reasons[0] ?? 'check failed'),
-          fix: `run \`vajra wrappers check\` for the full list, then \`vajra wrappers install\` to regenerate this wrapper (remove a non-wrapper file at that path yourself first if it has no marker)`,
-          data: { dir, path: wrapper.path, agent: parsed?.agent ?? label, realBinary: realBinary === '' ? null : realBinary },
-        }))
-      }
-    }
-  } finally {
-    try {
-      rmSync(scratch, { recursive: true, force: true })
-    } catch { /* best effort */ }
-  }
-  return rows
 }
 
 //------------------------------------------------------- restricted network

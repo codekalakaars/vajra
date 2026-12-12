@@ -31,7 +31,7 @@ export interface CompletionCommandSpec {
 }
 
 /** Flags whose value is a path, so completion offers files instead of nothing. */
-const FILE_VALUE_FLAGS = new Set(['--project', '--dir', '--root', '--output'])
+const FILE_VALUE_FLAGS = new Set(['--project', '--output'])
 
 /** Agent names. */
 const agentNames = (): string[] => AGENTS.map(agent => agent.name)
@@ -116,7 +116,6 @@ function valueCompletion(path: string, option: CompletionOptionSpec): ValueCompl
   if (option.long === '--agent') {
     if (path === 'run') return { kind: 'choices', values: [...new Set([...agentNames(), 'all', 'none'])] }
     if (path === 'config show') return { kind: 'choices', values: [...new Set([...agentNames(), 'default'])] }
-    if (path === 'wrappers install') return { kind: 'choices', values: [...new Set([...agentNames()])] }
   }
   if (FILE_VALUE_FLAGS.has(option.long)) return { kind: 'files' }
   return { kind: 'none' }

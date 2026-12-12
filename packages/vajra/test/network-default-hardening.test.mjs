@@ -90,7 +90,7 @@ test('nothing a repository contains names a host: detection can only add table p
 test('the default is never widened by the environment', t => {
   const fx = fixture(t)
   const before = fx.resolve({ command: ['claude'], agent: 'claude' }).effective
-  const keys = ['VAJRA_NETWORK', 'VAJRA_NETWORK_ALLOW', 'VAJRA_ALLOW', 'VAJRA_PRESETS', 'VAJRA_PRESET', 'HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'NO_PROXY', 'npm_config_registry', 'PIP_INDEX_URL', 'GOPROXY', 'CARGO_REGISTRIES_EVIL_INDEX', 'T3CODE_NETWORK']
+  const keys = ['VAJRA_NETWORK', 'VAJRA_NETWORK_ALLOW', 'VAJRA_ALLOW', 'VAJRA_PRESETS', 'VAJRA_PRESET', 'HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'NO_PROXY', 'npm_config_registry', 'PIP_INDEX_URL', 'GOPROXY', 'CARGO_REGISTRIES_EVIL_INDEX', 'OTHERHOST_NETWORK']
   const saved = Object.fromEntries(keys.map(key => [key, process.env[key]]))
   t.after(() => { for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value } })
   for (const key of keys) process.env[key] = 'open,evil.example:443,*'

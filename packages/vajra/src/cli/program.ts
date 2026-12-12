@@ -1,8 +1,6 @@
 import { configCommand } from './config.js'
 import { doctorCommand } from './doctor.js'
 import { initCommand } from './init.js'
-import { opencodeBrokerCommand } from './opencode-broker.js'
-import { wrappersCommand } from './wrappers.js'
 import { activityCommand } from './activity.js'
 import { bugreportCommand } from './bugreport.js'
 import { whyCommand } from './why.js'
@@ -55,7 +53,6 @@ and the package registries the project uses. Docs: docs/quickstart.md in the Vaj
   program.addCommand(strict(whyCommand()))
   program.addCommand(strict(configCommand()))
   program.addCommand(strict(initCommand()))
-  program.addCommand(strict(wrappersCommand()))
   program.addCommand(strict(activityCommand()))
   program.addCommand(strict(bugreportCommand()))
   program.addCommand(strict(statusCommand()))
@@ -64,7 +61,6 @@ and the package registries the project uses. Docs: docs/quickstart.md in the Vaj
   program.addCommand(strict(undoCommand()))
   program.addCommand(strict(trustCommand()))
   program.addCommand(strict(uiCommand()))
-  program.addCommand(strict(opencodeBrokerCommand()))
   program.addCommand(strict(completionCommand(() => buildProgram(), usageError)))
   program.addCommand(strict(manpageCommand(() => buildProgram())), { hidden: true })
 

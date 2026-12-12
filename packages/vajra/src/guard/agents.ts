@@ -133,7 +133,7 @@ export const AGENTS: readonly AgentProfile[] = [
       join(xdg(e, 'XDG_CACHE_HOME', '.cache'), 'opencode'),
     ],
     read: e => [join(xdg(e, 'XDG_CONFIG_HOME', '.config'), 'opencode')],
-    // Measured on a fresh home (T3 Code's OpenCode through the broker): `opencode serve` died with EROFS on `mkdir ~/.config`.
+    // Measured on a fresh home: `opencode serve` died with EROFS on `mkdir ~/.config`.
     readDirs: e => [join(xdg(e, 'XDG_CONFIG_HOME', '.config'), 'opencode')],
     env: ['OPENCODE_*', 'XDG_*'],
     note: 'its config directory is read-only: an agent that could edit it could change its own permissions or add plugins',

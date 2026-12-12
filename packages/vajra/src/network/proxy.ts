@@ -114,7 +114,7 @@ export interface EgressProxyOptions {
   learn?: boolean
   /**
    * Exact (family, port) pairs on the host's own loopback the shell may reach, for a program that runs a
-   * local service the confined agent must talk to, such as T3 Code's MCP endpoint. `127.0.0.1:<port>` is
+   * local service the confined agent must talk to, such as a host program's own MCP endpoint. `127.0.0.1:<port>` is
    * let through only for a family-4 pair and dialled on 127.0.0.1; `[::1]:<port>` only for a family-6
    * pair, dialled on ::1; `localhost:<port>` resolves to an allowed pair for that port, preferring
    * family 4. A bare number is a family-4 pair (the original `--allow-loopback <port>`). Nothing is ever

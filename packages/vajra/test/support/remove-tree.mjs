@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises'
  * file under the tree) and EBUSY (a file is still being written). A bare
  * `rmSync(..., { force: true })` throws ENOTEMPTY in that window; thrown
  * from a `t.after` hook it also skips every later cleanup hook, which is
- * how one removal failure used to orphan a whole broker tree. Retrying
+ * how one removal failure used to orphan a whole session tree. Retrying
  * for a bounded window turns that race into a wait for the writers to
  * actually finish. Any other error, or a tree still failing at the
  * deadline, is thrown as-is: a permanent failure must stay visible.

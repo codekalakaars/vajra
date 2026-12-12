@@ -10,7 +10,7 @@ import { removeTree } from './remove-tree.mjs'
 /**
  * Helpers for the lifecycle tests: a throwaway project, home, runtime directory and activity record per
  * test, a fake agent that forks children, and a way to ask "what is still alive that belongs to this
- * fixture" by reading /proc. Nothing here touches the developer's home, T3 Code or a display.
+ * fixture" by reading /proc. Nothing here touches the developer's home, a host program or a display.
  */
 
 export const dist = join(import.meta.dirname, '..', '..', 'dist')
@@ -87,7 +87,7 @@ export function fake(fx, name, body) {
  * A fake agent. It records its own pid, starts a direct child, a grandchild and a child that has
  * detached from its process group, then says it is ready. `mode` is its first argument:
  *   loop        keep running until signalled
- *   stdin       read stdin until it closes, then exit (what a real agent does when T3 closes its pipe)
+ *   stdin       read stdin until it closes, then exit (what a real agent does when its host closes its pipe)
  *   fork-exit   leave the background children running and exit after the test has looked at the tree
  */
 export const FAKE_AGENT = `#!/bin/sh
@@ -232,7 +232,7 @@ export async function startRun(fx, { mode = 'loop', publish, loopback, extra = [
   const run = { output: '', exited: null, parent: null }
   let child
   if (viaParent) {
-    // A stand-in for the program that starts the wrapper (T3 Code): it starts vajra, says its pid, and stays
+    // A stand-in for the program that starts vajra (an editor or another host program): it starts vajra, says its pid, and stays
     // alive until the test ends it, in whatever way the test is about.
     const script = `const { spawn } = require('node:child_process'); const c = spawn(process.execPath, ${JSON.stringify(args)}, { cwd: ${JSON.stringify(fx.project)}, stdio: ['pipe', 'ignore', 'ignore'] }); console.log(c.pid); setInterval(() => {}, 1000)`
     run.parent = spawn(process.execPath, ['-e', script], { env: { ...fx.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] })
@@ -267,42 +267,4 @@ export async function expectGone(fx, run, { within = 10_000, what = 'the session
   }
   await until(() => survivors().length === 0, `${what} to leave nothing running`, within, () => `still alive:\n${survivors().map(p => `  ${p.pid} ppid ${p.ppid} ${p.cmd}`).join('\n')}\nvajra output:\n${run.output}`)
   return Date.now() - started
-}
-
-/** A stand-in for `opencode serve`: answers every request on --port, and holds its event stream open. */
-export const FAKE_OPENCODE = `#!/usr/bin/env node
-const http = require('node:http')
-const args = process.argv.slice(2)
-const port = Number(args[args.indexOf('--port') + 1])
-http.createServer((req, res) => {
-  if (req.url.startsWith('/api/event')) { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write('data: {"type":"server.connected","data":{}}\\n\\n'); return }
-  res.writeHead(200, { 'content-type': 'application/json' })
-  res.end(JSON.stringify({ version: 'fake', data: [] }))
-}).listen(port, '127.0.0.1')
-`
-
-export const BROKER_PASSWORD = 'lifecycle-test-password'
-
-/** Start `vajra opencode-broker` on the fixture, with a fake opencode, and wait until it listens. */
-export async function startBroker(fx, { idleTimeout = 300, extra = [] } = {}) {
-  fake(fx, 'opencode', FAKE_OPENCODE)
-  const projects = join(fx.root, 'projects')
-  for (const name of ['a', 'b']) mkdirSync(join(projects, name), { recursive: true })
-  for (const dir of ['.config', '.local/share', '.local/state', '.cache']) mkdirSync(join(fx.home, dir, 'opencode'), { recursive: true })
-  const child = spawn(process.execPath, [cli, 'opencode-broker', '--listen', '127.0.0.1:0', '--root', projects, '--password-env', 'LIFECYCLE_BROKER_PW', '--idle-timeout', String(idleTimeout), ...extra], {
-    cwd: fx.root, env: { ...fx.env, LIFECYCLE_BROKER_PW: BROKER_PASSWORD }, stdio: ['ignore', 'pipe', 'pipe'],
-  })
-  const broker = { child, pid: child.pid, output: '', projects, exited: null, port: 0 }
-  const onData = chunk => { broker.output += chunk }
-  child.stdout.on('data', onData)
-  child.stderr.on('data', onData)
-  broker.exit = new Promise(resolve => child.once('exit', (code, signal) => { broker.exited = { code, signal }; resolve(broker.exited) }))
-  broker.port = Number((await until(() => /listening on http:\/\/127\.0\.0\.1:(\d+)/.exec(broker.output), 'the broker to listen', 30_000, () => broker.output))[1])
-  /** A request the way T3's driver makes one, for a directory under the broker's root. */
-  broker.get = (dir) => fetch(`http://127.0.0.1:${broker.port}/api/provider?location%5Bdirectory%5D=${encodeURIComponent(dir)}`, {
-    headers: { authorization: `Basic ${Buffer.from(`opencode:${BROKER_PASSWORD}`).toString('base64')}` }, signal: AbortSignal.timeout(30_000),
-  })
-  /** The children the broker has started so far: directory and published port, from the line it logs for each. */
-  broker.children = () => [...broker.output.matchAll(/child for (\S+) on 127\.0\.0\.1:(\d+)/g)].map(match => ({ directory: match[1], port: Number(match[2]) }))
-  return broker
 }

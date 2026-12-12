@@ -126,15 +126,6 @@ The full threat model — each attack, the layer that stops it, the test
 that proves it, and the residual risks — is in
 [docs/threat-model.md](docs/threat-model.md).
 
-## Experimental: T3 Code
-
-Confining the agents T3 Code starts (`vajra wrappers`, `vajra opencode-broker`)
-is **experimental, paused, and not part of the 0.1.0 CLI support promise**.
-It is still in the tree and documented in
-[docs/t3-integration.md](docs/t3-integration.md), but it may change or be
-removed without notice; the support promise in
-[docs/support.md](docs/support.md) states exactly what 0.1.0 covers.
-
 ## Documentation
 
 - [Quick start](docs/quickstart.md) — install from a checkout, first run,

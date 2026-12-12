@@ -4,8 +4,8 @@
  *
  * Runs `vajra run --headless --no-notice --agent none -- true` N times per
  * case in a temporary project with a temporary HOME, and reports the median
- * and p90 wall time. T3 Code starts one confined run per agent thread and per
- * turn, so this cost is paid constantly; this script is how a change to the
+ * and p90 wall time. A host program that starts one confined run per agent
+ * thread and per turn pays this cost constantly; this script is how a change to the
  * startup path is judged.
  *
  * Cases: network open vs the restricted default, no `.vajra.json` vs one,

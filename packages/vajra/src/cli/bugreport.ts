@@ -495,7 +495,7 @@ export async function buildBugreport(options: BugreportBuildOptions = {}): Promi
 
   // --------------------------------------------------------------- doctor
   lines.push('## Doctor', '')
-  lines.push('The rows `vajra doctor --json` prints, gathered by the same code without starting a session: the Restricted, Recording and T3 wrappers rows are marked skipped here because probing them would start one (run `vajra doctor` for those rows).', '')
+  lines.push('The rows `vajra doctor --json` prints, gathered by the same code without starting a session: the Restricted and Recording rows are marked skipped here because probing them would start one (run `vajra doctor` for those rows).', '')
   try {
     const report = await (options.doctorReport ?? (() => collectDoctorReport({ sessionProbes: false })))()
     lines.push(`- Ready: ${report.checklist.ready ? 'yes' : 'no'}; enforced: ${report.caps.filesystem === 'enforced' ? 'yes' : 'no'}`, '')

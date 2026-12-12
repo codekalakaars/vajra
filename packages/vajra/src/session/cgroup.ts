@@ -472,7 +472,7 @@ process.stdin.on('end', async () => {
  * reparented out of this process's tree (to init/a subreaper) within moments of starting: a host
  * that stops a session by killing its whole process tree — every descendant, deepest first —
  * cannot find stage two by ancestry and kill it before it can clean up, which is exactly the
- * sweep the broker's teardown (and real session-tree kills) perform. Two details make the pipe
+ * sweep a session-tree teardown (and real session-tree kills) perform. Two details make the pipe
  * survive the intermediate's exit: stage one stays alive (Node closes this process's stdin
  * stream when its direct child exits — measured), never reading stdin itself, only watching for
  * this process's death via its parent pid; and the shell saves fd 0 to fd 3 before backgrounding,

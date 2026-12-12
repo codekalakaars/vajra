@@ -6,13 +6,6 @@ name: Nightly e2e
 # packages/vajra/test/registry-presets.e2e.test.mjs). They need public
 # registries and take minutes, so they run nightly and on manual
 # dispatch instead of on every push. They need no secrets.
-#
-# The other opt-in gate stays out, deliberately: VAJRA_E2E_T3=1
-# (packages/vajra/test/t3-e2e.test.mjs) starts a real T3 Code server and
-# makes real model calls through a signed-in Claude and OpenCode. A
-# hosted runner has no T3 install, no signed-in agent and no licence
-# for model calls, and this workflow must not gain secrets to fake one.
-#
 # The setup below mirrors ci.yml (Rust, pnpm, Node, bubblewrap and the
 # AppArmor user-namespace profile, then `pnpm build:all`) rather than
 # sharing a composite action: ci.yml's jobs interleave steps between
@@ -141,8 +134,7 @@ jobs:
         run: node packages/vajra/dist/cli/index.js doctor
 
       # The opt-in tests, with the one gate that is safe without
-      # secrets turned on. VAJRA_E2E_T3 is deliberately not set (see
-      # the header). A case whose tool is not on the runner skips with
+      # secrets turned on. A case whose tool is not on the runner skips with
       # "<tool> is not installed" and says so in the summary below.
       - name: Opt-in e2e tests (real network, no secrets)
         shell: bash

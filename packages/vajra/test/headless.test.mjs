@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 
 /**
- * Headless runs for a host program that owns the lifecycle (T3 Code):
+ * Headless runs for a host program that owns the lifecycle:
  * `--headless` / `VAJRA_HEADLESS=1`, `--project`, `--preset`, `--no-notice`
  * and `--allow-home-project`, plus the home-directory refusal that applies
  * in every mode. Successful runs need bubblewrap; refusals happen before

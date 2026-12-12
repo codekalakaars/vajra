@@ -163,7 +163,7 @@ function exitStatusSection(lines: string[]): void {
   para(lines, 'For vajra run and the direct agent commands, the exit code is the confined command\'s own, except as listed here. Other subcommands report their own outcome through 0, 1 and 125.')
   const entries: ReadonlyArray<readonly [string, string]> = [
     ['0', 'Success. Help and version output also exit 0.'],
-    ['1', 'A general failure: vajra doctor found a problem, vajra init had no terminal and no --yes or the proposal was refused, a wrappers check or install was refused, vajra activity could not complete, vajra why answered refused or hidden, or an unexpected error stopped the command.'],
+    ['1', 'A general failure: vajra doctor found a problem, vajra init had no terminal and no --yes or the proposal was refused, vajra activity could not complete, vajra why answered refused or hidden, or an unexpected error stopped the command.'],
     ['124', 'A session limit was reached: --max-processes or --max-disk stopped the session (SIGTERM, then SIGKILL after 3 seconds).'],
     ['125', 'A usage error or a setup refusal: an unknown option or command, a missing command or argument, an invalid option value, no such project, a refused project (the home directory itself, a parent of home, /, or a system directory), a policy or user configuration Vajra cannot enforce or parse, or any other reason Vajra would not start. Nothing is started.'],
     ['126', 'The command was found but could not be executed.'],
@@ -186,7 +186,6 @@ function environmentSection(lines: string[]): void {
     ['VAJRA_PRESET', 'Not read. A preset never comes from the environment: use --preset on the command line, or the preset key in your user configuration. A project .vajra.json always wins over both.'],
     ['XDG_CONFIG_HOME', 'When set to an absolute path, the user configuration is $XDG_CONFIG_HOME/vajra/config.json; otherwise ~/.config/vajra/config.json. A relative value is ignored.'],
     ['XDG_STATE_HOME', 'When set to an absolute path, session activity records are kept under $XDG_STATE_HOME/vajra/activity; otherwise ~/.local/state/vajra/activity. A relative value is ignored.'],
-    ['XDG_DATA_HOME', 'When set to an absolute path, the default directory for vajra wrappers is $XDG_DATA_HOME/vajra/wrappers; otherwise ~/.local/share/vajra/wrappers. A relative value is ignored.'],
   ]
   for (const [name, meaning] of entries) {
     lines.push('.TP')
@@ -201,7 +200,6 @@ function filesSection(lines: string[]): void {
     ['<project>/.vajra.json', 'The project policy: the rights a confined shell has inside this project. Written by vajra init, or by saving rules in the control page. Stays read-only and undeletable inside the shell.'],
     ['$XDG_CONFIG_HOME/vajra/config.json (else ~/.config/vajra/config.json)', 'Your user-level configuration: per-agent preset, network, environment and grants, acting as a floor over a project .vajra.json. See vajra config.'],
     ['$XDG_STATE_HOME/vajra/activity (else ~/.local/state/vajra/activity)', 'The session activity record, private to you (directories mode 0700, files mode 0600) and unreachable from the confined shell. See vajra activity.'],
-    ['$XDG_DATA_HOME/vajra/wrappers (else ~/.local/share/vajra/wrappers)', 'The default directory holding the wrapper scripts written by vajra wrappers install.'],
   ]
   for (const [path, meaning] of entries) {
     lines.push('.TP')

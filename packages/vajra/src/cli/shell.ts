@@ -31,7 +31,7 @@ import {
 } from './learn.js'
 import type { TraceZones } from '../activity/trace.js'
 // The control page server is imported lazily below: a headless run never starts it,
-// and loading its module graph for every T3 Code turn would be pure startup cost.
+// and loading its module graph for every session turn would be pure startup cost.
 import { agentOf, findAgent, findCommand, findShellInnerPid, planRestart, resumeCommand, type RunningAgent } from '../session/resume.js'
 import { procStartTime, waitGone } from '../platform/processes.js'
 import { auditGitState, formatGitAudit } from '../session/git-audit.js'
@@ -83,7 +83,7 @@ export interface SessionRunOptions {
   allowUnscrubbedGitConfig?: boolean
   /** `--allow-loopback`: exact host loopback (family, port) pairs a restricted shell may reach. */
   loopbackPorts?: LoopbackEndpoint[]
-  /** `--allow-parent-loopback`: also the loopback ports the programs that started Vajra listen on (T3 Code's MCP). */
+  /** `--allow-parent-loopback`: also the loopback ports the programs that started Vajra listen on (for example a host program's own MCP endpoint). */
   parentLoopback?: boolean
   /**
    * `--stop-with-parent`: end the session when the program that started Vajra exits, however it exits. Implied by
@@ -145,7 +145,7 @@ export type TraceMode = 'off' | 'exec' | 'full' | 'reads'
  * 0.2 ms, which a create-heavy install (tens of thousands of files) feels as
  * several seconds, so that is a choice rather than a tax on every session
  * (measured in docs/activity-trace.md). Headless ones stay off unless tracing
- * was asked for, so the T3 wrappers are unchanged. `--trace-reads` implies
+ * was asked for, so a host program's own runs are unchanged. `--trace-reads` implies
  * the full trace, `--trace` is exec plus file writes, `--trace-exec` is
  * commands only, and `--no-trace` (`trace: false`) turns the default off.
  */
@@ -302,7 +302,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
   // that is not a setting, and writing it into `.vajra.json` would keep the network open (or closed) after the run.
   setPanelBaseNetwork(resolution.standingNetwork)
   // Host loopback ports the shell may reach: the ones named, plus (asked for by a wrapper) the ports the
-  // programs that started Vajra listen on, found now because a caller such as T3 picks its port at start.
+  // programs that started Vajra listen on, found now because a caller such as an editor or another host program picks its port at start.
   const loopbackPorts = dedupeLoopbackEndpoints([...(options.loopbackPorts ?? []), ...(options.parentLoopback ? parentLoopbackPorts() : [])])
   return (async (): Promise<Session> => {
     try {
@@ -760,7 +760,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
   process.on('SIGHUP', onHangup)
   process.on('SIGUSR2', onRestartRequest)
 
-  // The program that started this one can die without a signal (T3 Code killed, or crashed): nothing then tells the
+  // The program that started this one can die without a signal (killed, or crashed): nothing then tells the
   // session to stop, and the confined agent would run on with nobody to read its output. The parent changing is how
   // that is seen. Polled because a process cannot ask the kernel for a notification here without a native helper,
   // and half a second is short next to the 5 s grace a host gives an agent anyway. Once the parent is gone nobody
