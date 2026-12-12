@@ -187,6 +187,30 @@ spuriously, except where noted):
   after an awaited child; detached helpers of a finished session can still be writing, the same race
   `removeTree` retries elsewhere (the sync helper cannot await).
 
+## Keeping the suite fast
+
+The spec reporter prints every test's duration, so the slowest tests are visible in one full run
+(`./scripts/run-suite.sh` from `packages/vajra`); a single file's wall time is its `duration_ms`
+under `time node --test --test-timeout=300000 test/<file>`. Note that work done at module load
+(`write-matrix.test.mjs` runs its batched shells there) is in no test's duration.
+
+- **No fixed sleep as synchronisation.** Wait on the condition (a file appears, a record is
+  published, a process exits) with a short poll interval and a generous deadline. Fixed waits
+  remain only as named negative windows, proving something did *not* happen.
+- **One launch for independent cases.** Cases that do not interfere (read-only probes, per-folder
+  operations on disjoint folders) belong in one confined session with a marker per case, as
+  `test/support/write-matrix.mjs` does; keep separate launches when the host must observe or
+  reset state between cases (a snapshot comparison, a planted file).
+- **Tie durations to the mechanism, at its minimum.** A hog test costs one guard sample plus the
+  configured grace; use the smallest grace that still proves warn-then-act, and a workload's
+  length in whole samples, not margin beyond them.
+- **Test knobs default to production.** If a timer must shorten in tests, expose it the way
+  `VAJRA_DISK_POLL_MS` does (see above): unset, malformed or out of range means the production
+  value, and the test still measures and assesses the real thing, only more often.
+- **A slow test is a finding, not a constant.** Profile before accepting a duration: the audit in
+  `docs/test-audit.md` found a quadratic production regex and per-pid `cat` forks in
+  `run-suite.sh` hiding inside test times.
+
 ## Opt-in gates
 
 One end-to-end group is off by default and skips with the reason printed:
