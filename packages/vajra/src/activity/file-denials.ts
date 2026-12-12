@@ -181,7 +181,7 @@ export function createFileDenialEvaluator(snapshot: DenialSnapshot): DenialEvalu
       return finish({
         kind: 'refused',
         rule: `.vajra.json itself stays read-only and undeletable under the policy default`,
-        fix: `edit .vajra.json from outside the shell, on the control page; check: vajra why ${path}`,
+        fix: `edit .vajra.json from outside the shell, in the dashboard (vajra ui); check: vajra why ${path}`,
       })
     }
     const protectedHit = protectedSorted.find(root => covers(root, path))
@@ -235,7 +235,7 @@ export function createFileDenialEvaluator(snapshot: DenialSnapshot): DenialEvalu
       return finish({
         kind: 'refused',
         rule: `"${readOnlyHit}" is granted read-only in this session, so a ${op} there is refused by the policy`,
-        fix: `grant it writable in your configuration or on the control page only if the agent really needs it; check: vajra why ${path}`,
+        fix: `grant it writable in your configuration or in the dashboard (vajra ui) only if the agent really needs it; check: vajra why ${path}`,
       })
     }
     const systemRoot = READ_ONLY_SYSTEM.find(root => covers(root, path))
@@ -259,7 +259,7 @@ export function createFileDenialEvaluator(snapshot: DenialSnapshot): DenialEvalu
     return finish({
       kind: inView === false ? 'hidden' : 'refused',
       rule: `not granted (deny by default): no rule in .vajra.json, your configuration or an agent profile grants "${path}" in this session`,
-      fix: `grant it in your configuration or on the control page only if the agent really needs it; check: vajra why ${path}`,
+      fix: `grant it in your configuration or in the dashboard (vajra ui) only if the agent really needs it; check: vajra why ${path}`,
     })
   }
 

@@ -7,13 +7,14 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { runInView, runInViewAsync } from './support/run-in-view.mjs'
+import { controlCall } from './support/control-socket.mjs'
 
 const dist = join(import.meta.dirname, '..', 'dist')
 const { probeBubblewrap, probeNetworkNamespace, requireNetworkNamespace } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
 const { prepareLaunch } = await import(pathToFileURL(join(dist, 'cli', 'session-launch.js')).href)
 const { loadProjectPolicy } = await import(pathToFileURL(join(dist, 'guard', 'project-policy.js')).href)
 const { prepareRuntimeDirectory, startNetworkSession, NetworkSessionManager } = await import(pathToFileURL(join(dist, 'network', 'session.js')).href)
-const { startPanel } = await import(pathToFileURL(join(dist, 'panel', 'server.js')).href)
+const { startControlServer } = await import(pathToFileURL(join(dist, 'panel', 'control-server.js')).href)
 
 const view = probeBubblewrap()
 const netns = view.path === null ? { works: false, detail: 'bubblewrap is not installed' } : probeNetworkNamespace(view.path)
@@ -152,10 +153,10 @@ console.log(await attempt())
   assert.equal((result.stdout.match(/HTTP\/1\.1 403 Forbidden/g) ?? []).length, 2)
   assert.equal(result.denials.filter(denial => denial.host === 'denied.test').length, 2, 'both attempts are in the bounded log')
   assert.equal(result.networkLog.filter(line => /network denied denied\.test:443 \(not in the allowlist\)/.test(line)).length, 1, 'the terminal sees the distinct denial once')
-  assert.match(result.stderr, /vajra: denied hosts can be allowed on the control page/)
+  assert.match(result.stderr, /vajra: denied hosts can be allowed in the dashboard \(vajra ui\)/)
 })
 
-test('restricted: a denied CONNECT reaches the panel denial list and one click allows it', { skip }, async t => {
+test('restricted: a denied CONNECT reaches the control socket denial list and one click allows it', { skip }, async t => {
   const root = project(t, { mode: 'restricted', allow: ['allowed.test:443'] })
   const echo = await hostEcho(t)
   const command = writeScript(root, 'panel-denied-probe.mjs', `
@@ -174,22 +175,20 @@ await new Promise(resolve => {
 `)
   const result = await runInViewAsync(root, command, bwrap, { ...injected(echo.port), printLaunchMessages: true, verbose: true })
   assert.equal(result.status, 0, result.stderr)
-  assert.match(result.stderr, /vajra: denied hosts can be allowed on the control page/)
+  assert.match(result.stderr, /vajra: denied hosts can be allowed in the dashboard \(vajra ui\)/)
   assert.ok(result.denials.some(denial => denial.host === 'denied.test' && denial.port === 443), JSON.stringify(result.denials))
 
-  const server = await startPanel({
+  const socket = join(root, 'control.sock')
+  const server = await startControlServer({
     projectRoot: root,
+    controlSocket: socket,
     appliedPolicy: () => '',
     agent: () => null,
     onApply: () => {},
     network: () => ({ applied: loadProjectPolicy(root).network, denials: result.denials }),
   })
   t.after(async () => { await server.close() })
-  const call = (path, body) => fetch(`http://127.0.0.1:${server.port}${path}`, {
-    method: body ? 'POST' : 'GET',
-    headers: { Authorization: `Bearer ${server.token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
-    body: body ? JSON.stringify(body) : undefined,
-  })
+  const call = (path, body) => controlCall(socket, path, body === undefined ? {} : { method: 'POST', body })
   const state = await (await call('/api/network')).json()
   const denied = state.denials.find(denial => denial.target === 'denied.test:443')
   assert.ok(denied, JSON.stringify(state.denials))
@@ -246,7 +245,7 @@ test('open mode is unchanged: the host loopback is reachable and the banner says
   assert.match(result.stdout, /open-connected/, result.stdout)
   assert.match(result.stderr, /not restricted/i)
   assert.doesNotMatch(result.stderr, /vajra: network: restricted/)
-  assert.doesNotMatch(result.stderr, /denied hosts can be allowed on the control page/)
+  assert.doesNotMatch(result.stderr, /denied hosts can be allowed in the dashboard/)
 })
 
 test('a setup failure refuses before a shell exists', { skip }, async t => {

@@ -316,7 +316,7 @@ test('ui: extra/unknown arguments and bad --port refuse; --stop combines with no
   for (const args of [
     ['ui', 'extra'], ['ui', '--bogus'], ['ui', '--port'], ['ui', '--port', '99999'],
     ['ui', '--port', 'banana'], ['ui', '--port', '0'], ['ui', '--port', '-1'],
-    ['ui', '--stop', 'extra'], ['ui', '--stop', '--open'], ['ui', '--stop', '--new'], ['ui', '--stop', '--port', '12345'],
+    ['ui', '--stop', 'extra'], ['ui', '--stop', '--open'], ['ui', '--stop', '--new'], ['ui', '--stop', '--port', '12345'], ['ui', '--stop', '--foreground'],
   ]) refuses(fx, args, 125)
   refuses(fx, ['ui', '--stop'], 1)
 })

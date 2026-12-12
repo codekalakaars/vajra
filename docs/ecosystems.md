@@ -72,7 +72,7 @@ telemetry. The one exception in form is Maven's
 
 Each host is **measured** (seen refused in a restricted run, then proven enough
 by a rerun) or **documented** (from the tool's docs, not tested here). The same
-labels appear on the control page.
+labels appear in the dashboard.
 
 | Preset | Measured | Documented only |
 |---|---|---|

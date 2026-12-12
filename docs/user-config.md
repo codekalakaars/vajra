@@ -101,7 +101,7 @@ Stricter settings are honoured, for example a project's `"read-only"` over your
 `"commit"`, or a narrower host list. A command-line flag beats both files for that
 run. With no `.vajra.json`, your settings simply apply.
 
-The status line shows `config: claude` or `config: default` when your file
+The status lines show `config: claude` or `config: default` when your file
 contributed.
 
 ### Your consent to one file
@@ -120,7 +120,7 @@ Consent is the SHA-256 of the file's exact bytes for that project, stored in
 `$XDG_STATE_HOME/vajra/project-trust/`, out of the shell's reach. **Any change
 asks again.** Files the agent writes are never trusted
 ([details](project-policy.md#a-policy-file-the-command-wrote)). Links, pipes and
-files over 1 MiB cannot be trusted. `vajra init`, the control page and
+files over 1 MiB cannot be trusted. `vajra init`, a save in the dashboard and
 `vajra undo` record their own saves as trusted, but not on top of a file you never
 trusted.
 
@@ -197,7 +197,7 @@ vajra config set claude network.preset npm               # replace the base: npm
   opens.
 - A **project's** `network` key is that project's complete list. Only hosts in
   both lists work, so add a new host to its `.vajra.json` too. The **Allow**
-  button on the [control page](control-page.md) does that for you.
+  button in the [dashboard](dashboard.md) does that for you.
 
 Check with `vajra why --agent claude host.example:443` or
 `vajra config show --agent claude`.

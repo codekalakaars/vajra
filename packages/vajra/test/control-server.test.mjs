@@ -1,12 +1,15 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { request } from 'node:http'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { Script } from 'node:vm'
+import { controlCall } from './support/control-socket.mjs'
 
-const { startPanel } = await import(pathToFileURL(join(import.meta.dirname, '..', 'dist', 'panel', 'server.js')).href)
+const dist = join(import.meta.dirname, '..', 'dist')
+const { startControlServer } = await import(pathToFileURL(join(dist, 'panel', 'control-server.js')).href)
+const { renderUiPage } = await import(pathToFileURL(join(dist, 'ui', 'page.js')).href)
 
 async function panel(t, { policy, applied = '' } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-server-')))
@@ -15,55 +18,24 @@ async function panel(t, { policy, applied = '' } = {}) {
   writeFileSync(join(root, 'secret.txt'), 'x')
   if (policy) writeFileSync(join(root, '.vajra.json'), JSON.stringify(policy))
   const calls = { applied: 0 }
-  const server = await startPanel({ projectRoot: root, appliedPolicy: () => applied, agent: () => 'claude', onApply: () => { calls.applied++ } })
+  const socket = join(root, 'control.sock')
+  const server = await startControlServer({ projectRoot: root, controlSocket: socket, appliedPolicy: () => applied, agent: () => 'claude', onApply: () => { calls.applied++ } })
   t.after(async () => { await server.close(); rmSync(root, { recursive: true, force: true }) })
-  const base = `http://127.0.0.1:${server.port}`
-  const call = (path, { method = 'GET', body, headers = {}, token = server.token } = {}) => fetch(base + path, {
-    method,
-    headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}), ...headers },
-    body: body ? JSON.stringify(body) : undefined,
-  })
-  return { root, server, base, call, calls }
+  const call = (path, options = {}) => controlCall(socket, path, options)
+  return { root, server, socket, call, calls }
 }
 
-test('the page is served without a token, with a policy that allows only its own script', async (t) => {
-  const { base } = await panel(t)
-  const res = await fetch(base + '/')
-  assert.equal(res.status, 200)
-  const csp = res.headers.get('content-security-policy')
-  assert.match(csp, /default-src 'none'/)
-  assert.match(csp, /script-src 'nonce-/)
-  assert.doesNotMatch(csp, /unsafe-eval/)
-  assert.equal(res.headers.get('x-frame-options'), 'DENY')
-  assert.match(await res.text(), /<title>Vajra<\/title>/)
-})
-
-test('the browser address carries the token in the fragment, which is never sent to the server', async (t) => {
-  const { server } = await panel(t)
-  assert.match(server.browserUrl, new RegExp(`^http://127\\.0\\.0\\.1:${server.port}/#token=[A-Za-z0-9_-]{40,}$`))
-})
-
-test('every API call needs the token', async (t) => {
-  const { call } = await panel(t)
-  assert.equal((await call('/api/status', { token: null })).status, 401)
-  assert.equal((await call('/api/status', { token: 'wrong' })).status, 401)
-  assert.equal((await call('/api/list?path=', { token: null })).status, 401)
-  assert.equal((await call('/api/rights', { method: 'POST', body: { path: 'a' }, token: null })).status, 401)
-  assert.equal((await call('/api/apply', { method: 'POST', body: {}, token: null })).status, 401)
+test('a session opens no TCP listener and serves no page: only the private control socket answers the API', async (t) => {
+  const { server, socket, call } = await panel(t)
+  assert.equal('port' in server, false, 'no TCP port is opened for control')
+  assert.equal('token' in server, false, 'no per-session token exists any more')
+  assert.equal('browserUrl' in server, false)
+  assert.equal(lstatSync(socket).isSocket(), true)
+  assert.equal(lstatSync(socket).mode & 0o777, 0o600, 'the socket file is owner-only')
+  assert.equal((await call('/')).status, 404, 'there is no page to serve')
+  // The socket's permissions are the authority, so its API needs no token; the dashboard still
+  // verifies the session's process before it forwards anything to this socket (ui-control-forward).
   assert.equal((await call('/api/status')).status, 200)
-})
-
-test('a request for another host or from another origin is refused, even with the token', async (t) => {
-  const { server } = await panel(t)
-  const raw = (headers) => new Promise((resolve, reject) => {
-    const req = request({ host: '127.0.0.1', port: server.port, path: '/api/status', headers: { Authorization: `Bearer ${server.token}`, ...headers } }, res => { res.resume(); resolve(res.statusCode) })
-    req.on('error', reject)
-    req.end()
-  })
-  assert.equal(await raw({ Host: 'evil.example' }), 403)
-  assert.equal(await raw({ Host: `127.0.0.1:${server.port}`, Origin: 'http://evil.example' }), 403)
-  assert.equal(await raw({ Host: `localhost:${server.port}` }), 403, 'only the exact loopback address, so a hostname that resolves there later is refused too')
-  assert.equal(await raw({ Host: `127.0.0.1:${server.port}`, Origin: `http://127.0.0.1:${server.port}` }), 200)
 })
 
 test('a listing shows the rights of each entry', async (t) => {
@@ -96,19 +68,17 @@ test('changing a right writes the file, and it shows as waiting to be applied', 
   assert.equal(status.problem, null)
 })
 
-test('the Git access control saves only validated modes and uses the token protected API', async t => {
+test('the Git access control saves only validated modes through the control socket', async t => {
   const { call, root } = await panel(t)
   mkdirSync(join(root, '.git'))
   assert.equal((await (await call('/api/status')).json()).git, 'read-only')
-  assert.equal((await call('/api/git', { method: 'POST', body: { git: 'commit' }, token: null })).status, 401)
   assert.equal((await call('/api/git', { method: 'POST', body: { git: 'commit' } })).status, 200)
   assert.equal(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf-8')).git, 'commit')
   assert.equal((await (await call('/api/status')).json()).git, 'commit')
   const before = readFileSync(join(root, '.vajra.json'), 'utf-8')
   assert.equal((await call('/api/git', { method: 'POST', body: { git: 'writable' } })).status, 400)
   assert.equal(readFileSync(join(root, '.vajra.json'), 'utf-8'), before)
-  assert.match(renderPage('abc'), /Allow commits/)
-  assert.match(renderPage('abc'), /api\/git/)
+  assert.match(extractDashboardScript(), /control\/git/, 'the dashboard posts the Git mode to the control socket route')
 })
 
 test('a change the shell could not start from is a 400 with the reason, and the file is unchanged', async (t) => {
@@ -122,8 +92,8 @@ test('a change the shell could not start from is a 400 with the reason, and the 
 })
 
 test('requests must be well-formed JSON of a sensible size', async (t) => {
-  const { call, base, server } = await panel(t)
-  const post = (body, type = 'application/json') => fetch(base + '/api/rights', { method: 'POST', headers: { Authorization: `Bearer ${server.token}`, 'Content-Type': type }, body })
+  const { call, socket } = await panel(t)
+  const post = (rawBody, contentType = 'application/json') => controlCall(socket, '/api/rights', { method: 'POST', rawBody, headers: { 'Content-Type': contentType } })
   assert.equal((await post('{not json')).status, 400)
   assert.equal((await post('[]')).status, 400)
   assert.equal((await post('{}', 'text/plain')).status, 400, 'a form post from another page cannot be JSON')
@@ -143,24 +113,24 @@ test('apply restarts the shell, but not into rules it could not start from', asy
   assert.equal(calls.applied, 1, 'the shell was left running')
 })
 
-test('closing the server frees the port', async (t) => {
-  const { server, base } = await panel(t)
+test('closing the server removes the socket', async (t) => {
+  const { server, socket, call } = await panel(t)
   await server.close()
-  await assert.rejects(fetch(base + '/'))
+  assert.equal(existsSync(socket), false)
+  await assert.rejects(call('/api/status'))
 })
 
-const { renderPage } = await import(pathToFileURL(join(import.meta.dirname, '..', 'dist', 'panel', 'page.js')).href)
-import { Script } from 'node:vm'
+function extractDashboardScript() {
+  const html = renderUiPage('nonce')
+  return html.match(/<script nonce="nonce">([\s\S]*)<\/script>/)[1]
+}
 
-test('the page script is valid JavaScript', () => {
-  const html = renderPage('abc')
-  const script = html.match(/<script nonce="abc">([\s\S]*)<\/script>/)[1]
-  assert.doesNotThrow(() => new Script(script))
+test('the dashboard page script is valid JavaScript', () => {
+  assert.doesNotThrow(() => new Script(extractDashboardScript()))
 })
 
-test('the page never turns a file name into HTML', () => {
-  const html = renderPage('abc')
-  const script = html.match(/<script nonce="abc">([\s\S]*)<\/script>/)[1]
+test('the dashboard page never turns a file name into HTML', () => {
+  const script = extractDashboardScript()
   for (const unsafe of ['innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write', 'eval(', 'new Function']) assert.ok(!script.includes(unsafe), `uses ${unsafe}`)
   assert.match(script, /textContent/)
 })

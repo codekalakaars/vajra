@@ -215,7 +215,7 @@ test('the loader JSON preserves network and its position', (t) => {
   assert.deepEqual(parsed.network, restricted)
 })
 
-test('saving rights from the control page keeps network and its position', (t) => {
+test('saving rights through the control socket keeps network and its position', (t) => {
   const root = project(t, {
     version: 1,
     network: restricted,
@@ -228,7 +228,7 @@ test('saving rights from the control page keeps network and its position', (t) =
   assert.deepEqual(saved.paths, { 'a.txt': { write: true } })
 })
 
-test('saving the Git mode from the control page keeps network and its position', (t) => {
+test('saving the Git mode through the control socket keeps network and its position', (t) => {
   const root = project(t, {
     version: 1,
     network: restricted,

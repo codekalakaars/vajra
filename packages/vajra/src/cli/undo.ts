@@ -8,6 +8,7 @@ import { replacePolicyFile } from '../guard/policy-trust.js'
 import { planView } from '../view/plan.js'
 import { safe } from '../activity/sanitize.js'
 import { briefSafe } from './display.js'
+import { printWrapped } from './format.js'
 import { resolveProject } from './project-root.js'
 import { usageError } from './session-program.js'
 
@@ -22,12 +23,12 @@ interface UndoOptions {
 }
 
 function fail(message: string): number {
-  process.stderr.write(`vajra: undo: ${briefSafe(message)}\n`)
+  printWrapped(`vajra: undo: ${briefSafe(message)}`, process.stderr, { indent: ' '.repeat(13) })
   return 1
 }
 
-function out(line = ''): void {
-  console.log(safe(line))
+function out(line = '', indent?: string): void {
+  printWrapped(safe(line), process.stdout, indent === undefined ? undefined : { indent })
 }
 
 function currentPolicyText(file: string): string | null {
@@ -112,11 +113,12 @@ async function runUndo(options: UndoOptions): Promise<number> {
 
   if (options.list === true) {
     if (entries.length === 0) {
-      out('No saved copies of .vajra.json for this project yet. A copy is saved before each control-page edit.')
+      out('No saved copies of .vajra.json for this project yet. A copy is saved before each edit made in the dashboard.')
       return 0
     }
     entries.forEach((entry, index) => {
-      out(`${index + 1}. ${when(entry.time)}  ${entry.name}  ${diffSummary(current, entry.text)}`)
+      const prefix = `${index + 1}. ${when(entry.time)}  ${entry.name}  `
+      out(`${prefix}${diffSummary(current, entry.text)}`, ' '.repeat(prefix.length))
     })
     return 0
   }
@@ -124,7 +126,7 @@ async function runUndo(options: UndoOptions): Promise<number> {
   const entry = entries[steps - 1]
   if (entry === undefined) {
     return fail(entries.length === 0
-      ? `nothing to restore: no saved copies of ${POLICY_FILE} for this project yet (a copy is saved before each control-page edit)`
+      ? `nothing to restore: no saved copies of ${POLICY_FILE} for this project yet (a copy is saved before each edit made in the dashboard)`
       : `nothing to restore: only ${entries.length} saved ${entries.length === 1 ? 'copy' : 'copies'} of ${POLICY_FILE} for this project, and --steps ${steps} asks for one ${steps} back`)
   }
 
@@ -134,7 +136,7 @@ async function runUndo(options: UndoOptions): Promise<number> {
 
   if (options.yes !== true) {
     if (!process.stdin.isTTY) {
-      process.stderr.write('vajra: undo: no terminal is available. Nothing was restored; pass --yes to restore this copy.\n')
+      printWrapped('vajra: undo: no terminal is available. Nothing was restored; pass --yes to restore this copy.', process.stderr, { indent: ' '.repeat(13) })
       return 1
     }
     const input = createInterface({ input: process.stdin, output: process.stdout })
@@ -177,7 +179,6 @@ async function runUndo(options: UndoOptions): Promise<number> {
   }
 
   out(`Restored ${POLICY_FILE} from ${when(entry.time)}.`)
-  out('A running session is not changed by an undo; run `vajra restart` to apply the restored rules to it.')
   return 0
 }
 
@@ -190,7 +191,7 @@ function parseSteps(value: string): number {
 
 export function undoCommand(): Command {
   return new Command('undo')
-    .description('List the saved copies of .vajra.json from control-page edits, or restore one of them')
+    .description('List the saved copies of .vajra.json from edits made in the dashboard, or restore one of them')
     .allowExcessArguments(false)
     .option('--list', 'List the saved copies, newest first, and restore nothing')
     .option('--steps <n>', 'Restore the copy <n> steps back (default: 1)', parseSteps)

@@ -7,19 +7,19 @@ import { safe } from '../activity/sanitize.js'
 import { summarize } from '../activity/summary.js'
 import { shortNetworkReason } from '../guard/network-policy.js'
 import { briefSafe } from './display.js'
+import { formatTable, printWrapped, terminalWidth, visibleLength } from './format.js'
 import { processLive, stopSession } from './session-control.js'
-import { verifiedPanelUrl } from '../ui/panel-link.js'
 import { runningDashboard } from '../ui/server.js'
 
 const STATUS_USAGE = 'Usage: vajra status [--json]'
 const STOP_USAGE = 'Usage: vajra stop <session|all> [--force]'
 
 function out(line = ''): void {
-  console.log(safe(line))
+  printWrapped(safe(line), process.stdout)
 }
 
 function fail(message: string): void {
-  process.stderr.write(`vajra: ${briefSafe(message)}\n`)
+  printWrapped(`vajra: ${briefSafe(message)}`, process.stderr, { indent: ' '.repeat(7) })
 }
 
 export { procStartTime } from './session-control.js'
@@ -52,7 +52,6 @@ interface StatusView {
   headless: boolean | null
   rulesChanged: boolean | null
   overload: { level: 'warning' | 'critical'; why: string } | null
-  controlPage: string | null
   refusedHosts: RefusedHostView[]
   cgroup: CgroupView | null
 }
@@ -110,7 +109,6 @@ function viewOf(session: StoredSession, now: number): StatusView {
     headless: typeof meta.headless === 'boolean' ? meta.headless : null,
     rulesChanged: session.running && processLive(meta.pid) ? policyDriftOf(meta) : null,
     overload: meta.overload !== undefined && (meta.overload.level === 'warning' || meta.overload.level === 'critical') ? { level: meta.overload.level, why: safe(String(meta.overload.why ?? '')) } : null,
-    controlPage: null,
     refusedHosts: [],
     cgroup: cgroupViewOf(meta.cgroup),
   }
@@ -118,7 +116,6 @@ function viewOf(session: StoredSession, now: number): StatusView {
 
 async function enrichLive(view: StatusView, session: StoredSession): Promise<void> {
   if (view.state !== 'running') return
-  view.controlPage = await verifiedPanelUrl(session)
   try {
     const summary = summarize(readEvents(session.dir))
     view.refusedHosts = summary.hosts
@@ -150,15 +147,14 @@ async function printStatus(json: boolean): Promise<void> {
   if (views.length === 0) {
     out('No confined sessions are running.')
   } else {
-    out('ID                        NAME                  STATE   RULES    LOAD      PID     AGE   STARTED               AGENT   PROJECT  NETWORK              HEADLESS  COMMAND')
-    for (const view of views) {
+    const cellsOf = (view: StatusView): string[] => {
       const network = view.network === null ? '-' : view.allowlistSize !== null ? `${view.network} allowlist=${view.allowlistSize}` : view.network
-      out([
+      return [
         view.id,
         view.name ?? '-',
         view.state,
         view.rulesChanged === null ? '-' : view.rulesChanged ? 'changed' : 'current',
-      view.overload === null ? 'ok' : view.overload.level,
+        view.overload === null ? 'ok' : view.overload.level,
         view.pid === null ? '-' : String(view.pid),
         view.age,
         view.startedAt ?? '-',
@@ -167,7 +163,27 @@ async function printStatus(json: boolean): Promise<void> {
         network,
         view.headless === null ? '-' : view.headless ? 'yes' : 'no',
         view.command === null || view.command.length === 0 ? '-' : view.command.join(' '),
-      ].join('  '))
+      ]
+    }
+    const headers = ['ID', 'NAME', 'STATE', 'RULES', 'LOAD', 'PID', 'AGE', 'STARTED', 'AGENT', 'PROJECT', 'NETWORK', 'HEADLESS', 'COMMAND']
+    const table = formatTable(headers, views.map(cellsOf))
+    const width = terminalWidth(process.stdout)
+    if (width === null || table.every(line => visibleLength(line) <= width)) {
+      for (const line of table) printWrapped(line, process.stdout)
+    } else {
+      // All 13 columns cannot fit: one labelled block per session instead of a ragged table.
+      for (const view of views) {
+        const cells = cellsOf(view)
+        out(`${cells[0]}  ${cells[1]}  ${cells[2]}`)
+        out(`  rules: ${cells[3]}`)
+        out(`  load: ${cells[4]}`)
+        out(`  pid: ${cells[5]} · age: ${cells[6]} · started: ${cells[7]}`)
+        out(`  agent: ${cells[8]}`)
+        out(`  project: ${cells[9]}`)
+        out(`  network: ${cells[10]}`)
+        out(`  headless: ${cells[11]}`)
+        out(`  command: ${cells[12]}`)
+      }
     }
     for (const view of views) {
       const label = view.name ?? view.id
@@ -176,7 +192,6 @@ async function printStatus(json: boolean): Promise<void> {
           ? `kernel limits ${label}: active (${view.cgroup.mode}${view.cgroup.maxProcesses !== null ? `, pids.max ${view.cgroup.maxProcesses}` : ''})${view.cgroup.path !== null ? ` at ${view.cgroup.path}` : ''}`
           : `kernel limits ${label}: not active (${view.cgroup.mode === 'off' ? 'off (--no-cgroup)' : view.cgroup.reason ?? 'unavailable'})`)
       }
-      if (view.controlPage !== null) out(`control page ${label}: ${view.controlPage}`)
       for (const refused of view.refusedHosts) {
         const bits = [refused.denied > 0 ? `denied ×${refused.denied}` : '', refused.failed > 0 ? `failed ×${refused.failed}` : ''].filter(bit => bit !== '').join(', ')
         const why = refused.reason === null ? '' : ` (${shortNetworkReason(refused.reason)})`
@@ -199,7 +214,7 @@ async function stopOne(session: StoredSession, force: boolean): Promise<boolean>
 
 async function runStop(selector: string, force: boolean): Promise<void> {
   if (selector.trim() === '') {
-    process.stderr.write('vajra: stop: a session id, a session name or "all" is required\n')
+    printWrapped('vajra: stop: a session id, a session name or "all" is required', process.stderr, { indent: ' '.repeat(13) })
     process.exitCode = 125
     return
   }
@@ -207,7 +222,7 @@ async function runStop(selector: string, force: boolean): Promise<void> {
     const sessions = currentSessions()
     const live = sessions.filter(session => processLive(session.meta.pid, session.meta.procStartTime))
     for (const session of sessions) {
-      if (!live.includes(session)) process.stderr.write(`vajra: stop: session ${session.meta.id} is stale; nothing to stop\n`)
+      if (!live.includes(session)) printWrapped(`vajra: stop: session ${briefSafe(session.meta.id)} is stale; nothing to stop`, process.stderr, { indent: ' '.repeat(13) })
     }
     if (live.length === 0) {
       fail('stop: no running sessions to stop')

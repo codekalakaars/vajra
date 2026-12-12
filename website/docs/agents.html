@@ -43,7 +43,7 @@
 <li><a href="limits.html">Resource limits and overload protection</a></li>
 <li><a href="activity.html">Activity and tracing</a></li>
 <li><a href="learn.html">Learn mode</a></li>
-<li><a href="dashboard.html">Dashboard and control page</a></li>
+<li><a href="dashboard.html">Dashboard</a></li>
 <li><a href="threat-model.html">Threat model and limits</a></li>
 <li><a href="troubleshooting.html">Troubleshooting and FAQ</a></li>
 <li><a href="reference.html">Reference</a></li>
@@ -127,7 +127,7 @@ vajra --agent claude,codex</code></pre></div>
 </tbody></table></div>
 <p>Anything else is not carried over, and the restart line names it: an unknown flag, a print-mode or one-shot placement flag, and a flag or value that turns the agent&rsquo;s own checks off (for example <code>--dangerously-skip-permissions</code>) are dropped.</p>
 <p>A prompt is never re-sent, a one-shot resume selector is replaced by the continue option above, and a flag that looks like a credential is dropped without its value being printed or passed on.</p>
-<p>A direct <code>vajra run -- &lt;command&gt;</code> that is not a known agent restarts with the same command and arguments, unchanged. See <a href="dashboard.html#control-page">Dashboard and control page</a>.</p>
+<p>A direct <code>vajra run -- &lt;command&gt;</code> that is not a known agent restarts with the same command and arguments, unchanged. See <a href="dashboard.html#changing-rules">Dashboard</a>.</p>
 <nav class="prev-next" aria-label="Previous and next documentation pages"><a href="commands.html">← Commands</a><a href="configuration.html">Configuration →</a></nav></div></div></main><footer class="site-footer"><div class="container footer-inner">
 <div><p><strong>Vajra</strong> — free software under the <span>Apache License 2.0</span>.</p>
 <p>Linux only. <a href="#" data-config-href="repositoryUrl">source repository</a> <span class="pill" data-placeholder="repositoryUrl">Placeholder</span></p></div>

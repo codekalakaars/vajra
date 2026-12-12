@@ -1,20 +1,23 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
-import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { closeSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync, chmodSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { safe } from '../activity/sanitize.js'
-import { activityRoot, assertDirCreatable } from '../activity/log.js'
+import { activityRoot, assertDirCreatable, removeSessionRecord } from '../activity/log.js'
 import { controlRefusal, isVerifiedVajraPid, processLive, procStartTime, restartSession, stopSession } from '../cli/session-control.js'
 import { request as httpRequest } from 'node:http'
 import { controlSocketPath } from '../session/control.js'
 import { renderUiPage } from './page.js'
-import { panelLinkForSession } from './panel-link.js'
 import { findUiSession, getUiSession, listUiSessions } from './data.js'
 import { sessionExport, type ExportFormat } from '../activity/export.js'
+import { collectSystemSnapshot } from './system.js'
 
-// Loopback only, a random token, exact Host/Origin checks and a nonce CSP: a confined session in open network mode shares the host network and can reach this port, and everything it recorded is untrusted text the page displays.
-// Read-only apart from stopping a session through the same verified stop `vajra stop` uses; the dashboard never changes policy.
+// Loopback only, a random token (exchanged once at login for a signed session cookie plus a derived header secret), exact Host/Origin checks and a nonce CSP: a confined session in open network mode shares the host network and can reach this port, and everything it recorded is untrusted text the page displays.
+// Apart from stopping a session through the same verified stop `vajra stop` uses and removing a finished
+// session's record through the same checked removal pruning uses, the only writes are the explicit control
+// routes below: each is forwarded, after verifying the session's process, to that session's own control
+// socket with only its known fields, and the session itself stays the authority that validates the change.
 
 export interface UiServerOptions {
   port?: number
@@ -239,6 +242,9 @@ export interface UiServer {
 
 const MAX_BODY = 8 * 1024
 
+// The custom header a logged-in browser sends beside its cookie (see startUiServer): a browser hands a 127.0.0.1 cookie to every port, so the cookie alone can never be enough.
+export const DASHBOARD_LOGIN_HEADER = 'x-vajra-dashboard-secret'
+
 class UiError extends Error {
   constructor(readonly status: number, message: string) {
     super(message)
@@ -296,7 +302,10 @@ function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
 }
 
 const CONTROL_TIMEOUT_MS = 5000
-const CONTROL_MAX_RESPONSE = 64 * 1024
+// A folder listing or a bounded activity answer can be larger than the status and network answers this cap
+// was first sized for, so the bound is roomy; it still stops a session (or a socket that is not one) from
+// making the dashboard buffer without limit.
+const CONTROL_MAX_RESPONSE = 1024 * 1024
 
 function callControl(pid: number, method: 'GET' | 'POST', path: string, body?: unknown): Promise<{ status: number; body: Record<string, unknown> }> {
   const socketPath = controlSocketPath(pid)
@@ -328,6 +337,242 @@ function callControl(pid: number, method: 'GET' | 'POST', path: string, body?: u
   })
 }
 
+// Forwarding is an explicit allowlist, never a pass-through: a request field is checked here (type and
+// size) before anything is sent, and a session answer is rebuilt field by field, so an extra or misshapen
+// field on either side cannot ride through. Displayed text goes through safe() like every other recorded
+// string; the few strings a page sends back as identifiers (a file path, a host) are passed as they are,
+// because escaping one would change the name it round-trips to, and the pages write them with textContent.
+function recordOf(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null
+}
+
+function shownText(value: unknown): string | null {
+  return typeof value === 'string' ? safe(value).slice(0, 1024) : null
+}
+
+function shownList(value: unknown, max = 200): string[] {
+  if (!Array.isArray(value)) return []
+  const out: string[] = []
+  for (const item of value.slice(0, max)) if (typeof item === 'string') out.push(safe(item).slice(0, 1024))
+  return out
+}
+
+function countOf(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0
+}
+
+function pickChange(value: unknown, pending = false): Record<string, unknown> {
+  const change = recordOf(value)
+  if (change === null || typeof change.kind !== 'string') {
+    return { kind: pending ? 'restart' : 'none', reasons: [], added: [] }
+  }
+  return { kind: change.kind, reasons: shownList(change.reasons), added: shownList(change.added) }
+}
+
+function pickPreview(value: unknown): Record<string, unknown> | null {
+  const preview = recordOf(value)
+  if (preview === null) return null
+  return {
+    agent: shownText(preview.agent),
+    resume: shownText(preview.resume),
+    dropped: shownList(preview.dropped),
+    others: shownList(preview.others),
+  }
+}
+
+function pickOverload(value: unknown): Record<string, unknown> | null {
+  const overload = recordOf(value)
+  if (overload === null || (overload.level !== 'warning' && overload.level !== 'critical')) return null
+  const actsInMs = countOf(overload.actsInMs)
+  return {
+    level: overload.level,
+    why: shownText(overload.why) ?? '',
+    ...(actsInMs > 0 ? { actsInMs } : {}),
+  }
+}
+
+function pickStatus(body: Record<string, unknown>): Record<string, unknown> {
+  const pending = body.pending === true
+  return {
+    project: shownText(body.project),
+    git: typeof body.git === 'string' ? body.git : 'read-only',
+    pending,
+    change: pickChange(body.change, pending),
+    preview: pickPreview(body.preview),
+    agent: shownText(body.agent),
+    problem: shownText(body.problem),
+    overload: pickOverload(body.overload),
+  }
+}
+
+function pickNetworkPolicy(value: unknown): Record<string, unknown> | null {
+  const policy = recordOf(value)
+  if (policy === null || typeof policy.mode !== 'string') return null
+  return {
+    mode: policy.mode,
+    presets: shownList(policy.presets, 500),
+    allow: shownList(policy.allow, 500),
+    effective: shownList(policy.effective, 1000),
+  }
+}
+
+function pickDenials(value: unknown): Record<string, unknown>[] {
+  if (!Array.isArray(value)) return []
+  const out: Record<string, unknown>[] = []
+  for (const item of value.slice(0, 200)) {
+    const denial = recordOf(item)
+    if (denial === null) continue
+    out.push({
+      host: typeof denial.host === 'string' ? denial.host.slice(0, 1024) : '',
+      port: countOf(denial.port),
+      target: typeof denial.target === 'string' ? denial.target.slice(0, 1024) : '',
+      kind: denial.kind === 'failed' ? 'failed' : 'denied',
+      reason: shownText(denial.reason) ?? '',
+      count: countOf(denial.count),
+      lastSeen: countOf(denial.lastSeen),
+      offerable: denial.offerable === true,
+    })
+  }
+  return out
+}
+
+function pickNetwork(body: Record<string, unknown>): Record<string, unknown> {
+  const confirm = recordOf(body.confirm)
+  return {
+    applied: pickNetworkPolicy(body.applied),
+    pending: pickNetworkPolicy(body.pending),
+    problem: shownText(body.problem),
+    denials: pickDenials(body.denials),
+    confirm: {
+      open: confirm !== null && typeof confirm.open === 'string' ? confirm.open : '',
+      restricted: confirm !== null && typeof confirm.restricted === 'string' ? confirm.restricted : '',
+    },
+  }
+}
+
+function pickActivity(body: Record<string, unknown>): Record<string, unknown> {
+  if (body.running !== true) return { running: false }
+  const hostsIn = Array.isArray(body.hosts) ? body.hosts : []
+  const hosts: Record<string, unknown>[] = []
+  for (const item of hostsIn.slice(0, 100)) {
+    const host = recordOf(item)
+    if (host === null) continue
+    hosts.push({
+      host: typeof host.host === 'string' ? safe(host.host).slice(0, 1024) : '',
+      port: countOf(host.port),
+      target: typeof host.target === 'string' ? safe(host.target).slice(0, 1024) : '',
+      allowed: countOf(host.allowed),
+      denied: countOf(host.denied),
+      failed: countOf(host.failed),
+      reason: shownText(host.reason),
+      offerable: host.offerable === true,
+    })
+  }
+  const changes = recordOf(body.changes)
+  const shownPaths = (value: unknown): string[] => shownList(value, 100)
+  const commands = recordOf(body.commands)
+  const programsIn = commands !== null && Array.isArray(commands.programs) ? commands.programs : []
+  const sources = recordOf(body.sources)
+  const omitted = recordOf(body.omitted)
+  const omittedCount = (name: string): number => (omitted === null ? 0 : countOf(omitted[name]))
+  return {
+    running: true,
+    sessionId: shownText(body.sessionId) ?? '',
+    agent: shownText(body.agent),
+    network: body.network === 'restricted' || body.network === 'learning' ? body.network : 'open',
+    traced: body.traced === true,
+    sources: {
+      net: sources?.net === true,
+      exec: sources?.exec === true,
+      files: sources?.files === true,
+      changes: sources?.changes === true,
+    },
+    hosts,
+    changes: {
+      created: shownPaths(changes?.created),
+      modified: shownPaths(changes?.modified),
+      deleted: shownPaths(changes?.deleted),
+    },
+    commands: {
+      total: commands === null ? 0 : countOf(commands.total),
+      lines: commands === null ? [] : shownList(commands.lines, 100),
+      programs: programsIn.slice(0, 50).flatMap(item => {
+        const program = recordOf(item)
+        return program === null ? [] : [{ name: shownText(program.name) ?? '', count: countOf(program.count) }]
+      }),
+    },
+    notes: shownList(body.notes, 50),
+    truncated: body.truncated === true,
+    omitted: {
+      hosts: omittedCount('hosts'),
+      created: omittedCount('created'),
+      modified: omittedCount('modified'),
+      deleted: omittedCount('deleted'),
+      commands: omittedCount('commands'),
+      notes: omittedCount('notes'),
+    },
+  }
+}
+
+function pickList(body: Record<string, unknown>): Record<string, unknown> {
+  const entriesIn = Array.isArray(body.entries) ? body.entries : []
+  const entries: Record<string, unknown>[] = []
+  for (const item of entriesIn.slice(0, 5000)) {
+    const entry = recordOf(item)
+    if (entry === null || typeof entry.name !== 'string' || typeof entry.path !== 'string') continue
+    const rights = recordOf(entry.rights)
+    entries.push({
+      name: entry.name,
+      path: entry.path,
+      isDir: entry.isDir === true,
+      rights: {
+        read: rights?.read === true,
+        write: rights?.write === true,
+        delete: rights?.delete === true,
+        create: rights?.create === true,
+      },
+      source: typeof entry.source === 'string' ? entry.source : 'default',
+      locked: shownText(entry.locked),
+      createLocked: shownText(entry.createLocked),
+      expandable: entry.expandable === true,
+    })
+  }
+  return {
+    entries,
+    ...(typeof body.create === 'boolean' ? { create: body.create } : {}),
+    ...(typeof body.read === 'boolean' ? { read: body.read } : {}),
+  }
+}
+
+function sessionError(status: number, body: Record<string, unknown>): { status: number; body: Record<string, unknown> } {
+  const text = typeof body.error === 'string' && body.error !== '' ? body.error : 'the session could not answer that request'
+  return { status, body: { error: safe(text) } }
+}
+
+function pickPostAnswer(answer: { status: number; body: Record<string, unknown> }): { status: number; body: Record<string, unknown> } {
+  if (typeof answer.body.error === 'string') return sessionError(answer.status, answer.body)
+  if (answer.status < 200 || answer.status >= 300) return sessionError(answer.status, answer.body)
+  const out: Record<string, unknown> = { ok: answer.body.ok === true }
+  if ('live' in answer.body) out.live = answer.body.live === true
+  if ('restarted' in answer.body) out.restarted = answer.body.restarted === true
+  const network = pickNetworkPolicy(answer.body.network)
+  if (network !== null) out.network = network
+  return { status: answer.status, body: out }
+}
+
+function requiredString(body: Record<string, unknown>, name: string, max: number): string {
+  const value = body[name]
+  if (typeof value !== 'string') throw new UiError(400, `"${name}" must be a string`)
+  if (value.length > max) throw new UiError(400, `"${name}" is too long`)
+  return value
+}
+
+function requiredBool(body: Record<string, unknown>, name: string): boolean {
+  const value = body[name]
+  if (typeof value !== 'boolean') throw new UiError(400, `"${name}" must be true or false`)
+  return value
+}
+
 export async function startUiServer(options: UiServerOptions = {}): Promise<UiServer> {
   const wantedPort = options.port ?? 0
   if (!Number.isInteger(wantedPort) || wantedPort < 0 || wantedPort > 65535) {
@@ -342,6 +587,13 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
   }
   const token = randomBytes(32).toString('base64url')
   const expected = Buffer.from(`Bearer ${token}`)
+  // The browser login's signing key is made with the run and dies with it: it is never written anywhere, and close() below wipes this buffer. Both login values are derived from it (never stored), so every login to this run hands out the same pair and a second tab cannot log the first out, while the previous run's pair is worthless to the next.
+  const signingKey = randomBytes(32)
+  const deriveLoginValue = (purpose: string, valuePort: number): string =>
+    createHmac('sha256', signingKey).update(`vajra-dashboard-${purpose}-v1:${valuePort}`).digest('base64url')
+  const loginHeaderValue = (valuePort: number): string => deriveLoginValue('header', valuePort)
+  const loginCookieValue = (valuePort: number): string => `1.${deriveLoginValue('cookie', valuePort)}`
+  const loginCookieName = (valuePort: number): string => `vajra-ui-${valuePort}`
   let port = wantedPort
   // The last authenticated request that was not the viewers route itself: a tab asks that route precisely to learn whether anyone is viewing, so counting it would make every such question its own answer.
   let lastApiAt: number | null = null
@@ -354,10 +606,31 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
     const origin = req.headers.origin
     return origin === undefined || origin === `http://127.0.0.1:${port}`
   }
-  const hasToken = (req: IncomingMessage): boolean => {
-    const given = Buffer.from(req.headers.authorization ?? '')
-    return given.length === expected.length && timingSafeEqual(given, expected)
+  const secretEqual = (given: string, wanted: string): boolean => {
+    const givenBuffer = Buffer.from(given)
+    const wantedBuffer = Buffer.from(wanted)
+    return givenBuffer.length === wantedBuffer.length && timingSafeEqual(givenBuffer, wantedBuffer)
   }
+  // The CLI's own calls (the viewers route, tests and scripts) keep using the bearer token.
+  const hasToken = (req: IncomingMessage): boolean => secretEqual(req.headers.authorization ?? '', expected.toString())
+  const cookieValueOf = (req: IncomingMessage): string => {
+    const header = req.headers.cookie
+    const text = Array.isArray(header) ? header.join('; ') : header ?? ''
+    const name = `${loginCookieName(port)}=`
+    for (const part of text.split(';')) {
+      const trimmed = part.trim()
+      if (trimmed.startsWith(name)) return trimmed.slice(name.length)
+    }
+    return ''
+  }
+  // A browser request needs both halves: the signed cookie (which any other loopback server the person visits also receives, because cookies are not port-scoped) and the derived secret only this dashboard's page holds, in a custom header a cross-origin request cannot silently add. Both are compared before either is trusted.
+  const hasBrowserLogin = (req: IncomingMessage): boolean => {
+    const cookieOk = secretEqual(cookieValueOf(req), loginCookieValue(port))
+    const givenHeader = req.headers[DASHBOARD_LOGIN_HEADER]
+    const headerOk = secretEqual(Array.isArray(givenHeader) ? givenHeader[0] ?? '' : givenHeader ?? '', loginHeaderValue(port))
+    return cookieOk && headerOk
+  }
+  const authorized = (req: IncomingMessage): boolean => hasToken(req) || hasBrowserLogin(req)
 
   const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     if (!sameOrigin(req)) return send(res, 403, { error: 'wrong host or origin' })
@@ -370,7 +643,21 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
       })
     }
     if (!url.pathname.startsWith('/api/')) return send(res, 404, { error: 'not found' })
-    if (!hasToken(req)) return send(res, 401, { error: 'missing or wrong token' })
+    // The one exchange: the fragment token arrives as a bearer token, is checked like every other credential, and is then forgotten by the page — afterwards the browser carries the signed cookie plus the derived secret below instead. The body is bounded exactly as every other JSON route's is.
+    if (req.method === 'POST' && url.pathname === '/api/login') {
+      if (!hasToken(req)) return send(res, 401, { error: 'missing or wrong token' })
+      try {
+        await readJson(req)
+      } catch (error) {
+        if (error instanceof UiError) return send(res, error.status, { error: safe(error.message) })
+        return send(res, 500, { error: 'internal error' })
+      }
+      lastApiAt = Date.now()
+      lastBusyAt = lastApiAt
+      const cookie = `${loginCookieName(port)}=${loginCookieValue(port)}; HttpOnly; Secure; SameSite=Strict; Path=/api`
+      return send(res, 200, { ok: true, secret: loginHeaderValue(port) }, { 'Set-Cookie': cookie })
+    }
+    if (!authorized(req)) return send(res, 401, { error: 'missing or wrong token' })
     const viewersRoute = req.method === 'GET' && url.pathname === '/api/viewers'
     if (!viewersRoute) {
       lastApiAt = Date.now()
@@ -379,10 +666,10 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
 
     try {
       const stopMatch = /^\/api\/sessions\/([^/]+)\/stop$/.exec(url.pathname)
+      const removeMatch = /^\/api\/sessions\/([^/]+)\/remove$/.exec(url.pathname)
       const restartMatch = /^\/api\/sessions\/([^/]+)\/restart$/.exec(url.pathname)
-      const controlMatch = /^\/api\/sessions\/([^/]+)\/control(?:\/(allow|apply))?$/.exec(url.pathname)
+      const controlMatch = /^\/api\/sessions\/([^/]+)\/control(?:\/(.*))?$/.exec(url.pathname)
       const exportMatch = /^\/api\/sessions\/([^/]+)\/export$/.exec(url.pathname)
-      const panelMatch = /^\/api\/sessions\/([^/]+)\/panel$/.exec(url.pathname)
       const detailMatch = /^\/api\/sessions\/([^/]+)$/.exec(url.pathname)
 
       if (viewersRoute) {
@@ -390,6 +677,9 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
       }
       if (req.method === 'GET' && url.pathname === '/api/sessions') {
         return send(res, 200, listUiSessions())
+      }
+      if (req.method === 'GET' && url.pathname === '/api/system') {
+        return send(res, 200, await collectSystemSnapshot())
       }
       if (req.method === 'GET' && exportMatch !== null) {
         let id: string
@@ -423,27 +713,6 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
         })
         res.end(content)
         return
-      }
-      if (req.method === 'GET' && panelMatch !== null) {
-        let id: string
-        try {
-          id = decodeURIComponent(panelMatch[1] as string)
-        } catch {
-          return send(res, 400, { error: 'bad session id' })
-        }
-        let session
-        try {
-          session = findUiSession(id)
-        } catch (error) {
-          if (error instanceof Error && /no session matches|no recorded sessions/.test(error.message)) {
-            return send(res, 404, { error: safe(error.message) })
-          }
-          throw error
-        }
-        // The token in a verified panel address goes only in this authenticated answer, never in a log line or a page.
-        const link = await panelLinkForSession(session)
-        if (link.available) return send(res, 200, { available: true, url: link.url })
-        return send(res, 200, { available: false, reason: safe(link.reason) })
       }
       if (req.method === 'GET' && detailMatch !== null) {
         let id: string
@@ -484,6 +753,25 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
         if (!result.ok) return send(res, 409, { error: safe(result.message) })
         return send(res, 200, { ok: true, message: safe(result.message) })
       }
+      if (req.method === 'POST' && removeMatch !== null) {
+        let id: string
+        try {
+          id = decodeURIComponent(removeMatch[1] as string)
+        } catch {
+          return send(res, 400, { error: 'bad session id' })
+        }
+        await readJson(req)
+        // Only the exact id shape is accepted, so the id can never be a traversal or a prefix naming another record.
+        if (!/^\d{8}-\d{6}-[0-9a-f]{4}$/.test(id)) return send(res, 400, { error: 'bad session id' })
+        // Removal re-checks liveness here, at removal time: what the page claims about a session is not evidence it has finished.
+        const result = removeSessionRecord(id)
+        if (!result.ok) {
+          if (result.reason === 'not-found') return send(res, 404, { error: safe(result.message) })
+          if (result.reason === 'bad-id') return send(res, 400, { error: safe(result.message) })
+          return send(res, 409, { error: safe(result.message) })
+        }
+        return send(res, 200, { ok: true, message: safe(result.message) })
+      }
       if (controlMatch !== null) {
         let id: string
         try {
@@ -502,28 +790,99 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
         }
         const refused = controlRefusal(session)
         if (refused !== null) return send(res, 409, { error: safe(refused) })
-        const action = controlMatch[2]
-        if (req.method === 'GET' && action === undefined) {
-          const [status, network] = await Promise.all([callControl(session.meta.pid, 'GET', '/api/status'), callControl(session.meta.pid, 'GET', '/api/network')])
+        const action = controlMatch[2] ?? ''
+        const pid = session.meta.pid
+        // The combined answer first offered is kept: it is what an older page asks for, and its fields are
+        // rebuilt by the same pickers as the separate routes below.
+        if (req.method === 'GET' && action === '') {
+          const [status, network] = await Promise.all([callControl(pid, 'GET', '/api/status'), callControl(pid, 'GET', '/api/network')])
+          if (status.status !== 200) { const failed = sessionError(status.status, status.body); return send(res, failed.status, failed.body) }
+          if (network.status !== 200) { const failed = sessionError(network.status, network.body); return send(res, failed.status, failed.body) }
+          const pickedStatus = pickStatus(status.body)
+          const pickedNetwork = pickNetwork(network.body)
           return send(res, 200, {
             available: true,
-            change: status.body.change ?? null,
-            preview: status.body.preview ?? null,
-            problem: status.body.problem ?? null,
-            denials: network.body.denials ?? [],
-            applied: network.body.applied ?? null,
+            change: pickedStatus.change,
+            preview: pickedStatus.preview,
+            problem: pickedStatus.problem,
+            denials: pickedNetwork.denials,
+            applied: pickedNetwork.applied,
           })
         }
-        if (req.method === 'POST' && action === 'allow') {
+        if (req.method === 'GET' && action === 'status') {
+          const answer = await callControl(pid, 'GET', '/api/status')
+          if (answer.status !== 200) { const failed = sessionError(answer.status, answer.body); return send(res, failed.status, failed.body) }
+          return send(res, 200, pickStatus(answer.body))
+        }
+        if (req.method === 'GET' && action === 'activity') {
+          const answer = await callControl(pid, 'GET', '/api/activity')
+          if (answer.status !== 200) { const failed = sessionError(answer.status, answer.body); return send(res, failed.status, failed.body) }
+          return send(res, 200, pickActivity(answer.body))
+        }
+        if (req.method === 'GET' && action === 'network') {
+          const answer = await callControl(pid, 'GET', '/api/network')
+          if (answer.status !== 200) { const failed = sessionError(answer.status, answer.body); return send(res, failed.status, failed.body) }
+          return send(res, 200, pickNetwork(answer.body))
+        }
+        if (req.method === 'GET' && action === 'list') {
+          // Only the path is taken from the query, re-encoded on the way out: any other parameter a caller
+          // adds is dropped here, and the session still judges the path itself.
+          const rel = url.searchParams.get('path') ?? ''
+          if (rel.length > 4096) throw new UiError(400, '"path" is too long')
+          const answer = await callControl(pid, 'GET', `/api/list?path=${encodeURIComponent(rel)}`)
+          if (answer.status !== 200) { const failed = sessionError(answer.status, answer.body); return send(res, failed.status, failed.body) }
+          return send(res, 200, pickList(answer.body))
+        }
+        if (req.method === 'POST' && action === 'rights') {
           const body = await readJson(req)
-          if (typeof body.host !== 'string') throw new UiError(400, '"host" must be a string')
-          const answer = await callControl(session.meta.pid, 'POST', '/api/network/allow-denied', { host: body.host })
-          return send(res, answer.status, typeof answer.body.error === 'string' ? { error: safe(answer.body.error) } : { ok: answer.body.ok === true, live: answer.body.live === true })
+          const forwarded = {
+            path: requiredString(body, 'path', 4096),
+            isDir: requiredBool(body, 'isDir'),
+            read: requiredBool(body, 'read'),
+            write: requiredBool(body, 'write'),
+            delete: requiredBool(body, 'delete'),
+            create: body.create === undefined ? false : requiredBool(body, 'create'),
+          }
+          const answer = await callControl(pid, 'POST', '/api/rights', forwarded)
+          const picked = pickPostAnswer(answer)
+          return send(res, picked.status, picked.body)
+        }
+        if (req.method === 'POST' && action === 'git') {
+          const body = await readJson(req)
+          const git = requiredString(body, 'git', 32)
+          if (git !== 'read-only' && git !== 'commit') throw new UiError(400, '"git" must be "read-only" or "commit"')
+          const answer = await callControl(pid, 'POST', '/api/git', { git })
+          const picked = pickPostAnswer(answer)
+          return send(res, picked.status, picked.body)
+        }
+        if (req.method === 'POST' && (action === 'allow' || action === 'network/allow-denied')) {
+          const body = await readJson(req)
+          const host = requiredString(body, 'host', 512)
+          const answer = await callControl(pid, 'POST', '/api/network/allow-denied', { host })
+          const picked = pickPostAnswer(answer)
+          return send(res, picked.status, picked.body)
+        }
+        if (req.method === 'POST' && action === 'network/allow') {
+          const body = await readJson(req)
+          const host = requiredString(body, 'host', 512)
+          const answer = await callControl(pid, 'POST', '/api/network/allow', { host })
+          const picked = pickPostAnswer(answer)
+          return send(res, picked.status, picked.body)
+        }
+        if (req.method === 'POST' && action === 'network/mode') {
+          const body = await readJson(req)
+          const mode = requiredString(body, 'mode', 32)
+          if (mode !== 'open' && mode !== 'restricted') throw new UiError(400, '"mode" must be "open" or "restricted"')
+          const confirm = requiredString(body, 'confirm', 4096)
+          const answer = await callControl(pid, 'POST', '/api/network/mode', { mode, confirm })
+          const picked = pickPostAnswer(answer)
+          return send(res, picked.status, picked.body)
         }
         if (req.method === 'POST' && action === 'apply') {
           await readJson(req)
-          const answer = await callControl(session.meta.pid, 'POST', '/api/apply', {})
-          return send(res, answer.status, typeof answer.body.error === 'string' ? { error: safe(answer.body.error) } : { ok: answer.body.ok === true, restarted: answer.body.restarted === true, live: answer.body.live === true })
+          const answer = await callControl(pid, 'POST', '/api/apply', {})
+          const picked = pickPostAnswer(answer)
+          return send(res, picked.status, picked.body)
         }
         return send(res, 404, { error: 'not found' })
       }
@@ -614,6 +973,8 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
     if (closed) { resolve(); return }
     closed = true
     if (idleTimer !== null) { clearInterval(idleTimer); idleTimer = null }
+    // The signing key dies with this run: wiping it here is what makes a previous run's cookie and header secret refused by the next, rather than a promise in a comment.
+    signingKey.fill(0)
     if (written !== null) removeDashboardRecord(process.env, written)
     server.closeAllConnections()
     server.close(() => resolve())

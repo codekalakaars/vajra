@@ -43,7 +43,7 @@
 <li><a href="limits.html">Resource limits and overload protection</a></li>
 <li><a href="activity.html">Activity and tracing</a></li>
 <li><a href="learn.html">Learn mode</a></li>
-<li><a href="dashboard.html">Dashboard and control page</a></li>
+<li><a href="dashboard.html">Dashboard</a></li>
 <li><a href="threat-model.html">Threat model and limits</a></li>
 <li><a href="troubleshooting.html" aria-current="page">Troubleshooting and FAQ</a></li>
 <li><a href="reference.html">Reference</a></li>
@@ -91,10 +91,10 @@
 <ul>
 <li><strong>Project refused (125):</strong> the project is the home directory, a parent of it, <code>/</code>, or a system directory. Move into a project folder inside home, or — for home itself only — pass <code>--allow-home-project</code> (with a warning; then make sure the state directory is outside the project, for example by setting <code>XDG_STATE_HOME</code>).</li>
 <li><strong>Root start refused (125):</strong> a confined start as uid 0 is refused so state is never created root-owned. <code>VAJRA_ALLOW_ROOT=1</code> opts in for a disposable root container only.</li>
-<li><strong>Host refused:</strong> check with <code>vajra why &lt;host&gt;:443</code>, allow it live on the control page/dashboard, or add it everywhere with <code>vajra config set &lt;agent&gt; network.allow &lt;host&gt;:443</code>. A tool that ignores proxy variables fails closed by design — it has no route out at all.</li>
+<li><strong>Host refused:</strong> check with <code>vajra why &lt;host&gt;:443</code>, allow it live in the dashboard, or add it everywhere with <code>vajra config set &lt;agent&gt; network.allow &lt;host&gt;:443</code>. A tool that ignores proxy variables fails closed by design — it has no route out at all.</li>
 <li><strong>Path refused:</strong> <code>vajra why &lt;path&gt;</code> names the deciding rule and the fix (a <code>.vajra.json</code> right, or a user-config <code>grants</code> entry outside the project). Rules Landlock cannot express exactly — a right taken away below a granted folder, <code>delete</code> on one file, a hidden name inside a writable folder — are refused at startup, never loosened: restructure the grant instead.</li>
 <li><strong>Session shows <code>stale</code> in <code>vajra status</code>:</strong> its outer process is gone (crashed, or killed so no end mark was written). It is history, not running; <code>vajra stop</code> reports and skips it without signalling anything.</li>
-<li><strong><code>changed</code> rules marker:</strong> the <code>.vajra.json</code> on disk differs from the rules the session started with. Run <code>vajra restart</code> (or Apply on the control page/dashboard) to apply them; the agent is resumed.</li>
+<li><strong><code>changed</code> rules marker:</strong> the <code>.vajra.json</code> on disk differs from the rules the session started with. Run <code>vajra restart</code> (or Apply in the dashboard) to apply them; the agent is resumed.</li>
 <li><strong>Kernel limits not active:</strong> automatic cgroup2 limits need a delegated, writable, user-owned parent.
 <ul>
 <li><code>vajra doctor</code>&rsquo;s Cgroups row says <code>auto: unavailable (&lt;reason&gt;; fix)</code> — info-only; sessions run on the polling guards either way.</li>

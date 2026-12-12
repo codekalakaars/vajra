@@ -516,7 +516,7 @@ function panelSave(fx, script) {
   return spawnSync(process.execPath, ['--input-type=module', '-e', source], { cwd: fx.project, env: fx.env, encoding: 'utf-8', timeout: 60_000 })
 }
 
-test('a control-page save by the developer is recorded as trusted when it builds on a file that asked for nothing looser, and not when it builds on an untrusted looser one', { skip }, t => {
+test('a save through the control socket by the developer is recorded as trusted when it builds on a file that asked for nothing looser, and not when it builds on an untrusted looser one', { skip }, t => {
   const fx = fixture(t)
   assert.equal(spawnSync('git', ['init', '-q', '.'], { cwd: fx.project, env: fx.env }).status, 0)
   mkdirSync(join(fx.project, 'src'), { recursive: true })

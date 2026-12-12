@@ -20,7 +20,7 @@ test('the notice tells the agent not to work around the policy, and what to do i
   const text = buildNotice({ writable: [], hidden: [] })
   for (const trick of ['sudo', 'remount', 'unshare', 'chmod', 'ptrace', 'copy the project somewhere else']) assert.match(text, new RegExp(trick), trick)
   assert.match(text, /stop\. Say which path/)
-  assert.match(text, /Vajra control page/)
+  assert.match(text, /dashboard \(the user runs `vajra ui`\)/)
   assert.match(text, /resumed with your conversation/)
 })
 
@@ -33,7 +33,7 @@ test('a restricted network notice states the exact list, that there is no other 
   assert.match(text, /ignores the proxy environment variables has no route and fails closed/)
   assert.match(text, /`HTTPS_PROXY` is already set/)
   assert.match(text, /Say the exact host:443 you needed/)
-  assert.match(text, /allow it on the Vajra control page/)
+  assert.match(text, /allow it in the dashboard \(the user runs `vajra ui`\)/)
   assert.match(text, /resumed with your conversation/)
 })
 
@@ -169,7 +169,7 @@ test('the commands an agent reaches for to get around a refusal answer with the 
     assert.equal(result.status, 1, command)
     assert.match(result.stderr, /not available in this sandbox/, command)
     assert.match(result.stderr, /Read-only file system" or "Permission denied" is its policy working/, command)
-    assert.match(result.stderr, /ask them to allow it on the Vajra control page/, command)
+    assert.match(result.stderr, /ask them to allow it in the dashboard \(the user runs `vajra ui`\)/, command)
     assert.match(result.stderr, new RegExp(`you ran: ${command} -n mount`), 'it says what it was asked to do')
   }
 })

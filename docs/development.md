@@ -122,7 +122,7 @@ vajra activity show last   # what the session changed and which hosts it reached
 
 `vajra claude`, `vajra codex` and `vajra opencode` start those agents confined
 once they are installed and signed in. The [quick start](quickstart.md) covers
-the plain shell, restarts and the control page.
+the plain shell, restarts and the dashboard.
 
 ## 6. Run the tests
 
@@ -202,7 +202,7 @@ How a release is cut, signed and verified is in [releasing.md](releasing.md).
 
 | Folder | What |
 |--------|------|
-| `packages/vajra` | The `vajra` command: CLI, shell, bubblewrap view, guard, control page, dashboard, network proxy |
+| `packages/vajra` | The `vajra` command: CLI, shell, bubblewrap view, guard, dashboard, network proxy |
 | `packages/sandbox` | TypeScript policy library, platform check, change history |
 | `packages/native` | Rust (napi) addon: Landlock, seccomp, command execution, path and environment handling |
 | `docs` | Documentation; the index is [README.md](README.md) |

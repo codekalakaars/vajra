@@ -5,9 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
 <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0b141d">
-<title>Dashboard and control page — Vajra docs</title>
-<meta name="search-keywords" content="dashboard ui control page Allow Apply restart stop token headless">
-<meta name="description" content="The dashboard over every session and each session control page: what you see, what you can change, when it applies, and how it is protected.">
+<title>Dashboard — Vajra docs</title>
+<meta name="search-keywords" content="dashboard ui Allow Apply restart stop token headless rules">
+<meta name="description" content="The dashboard over every session: what you see, what you can change, when it applies, and how it is protected.">
 <link rel="icon" href="../assets/logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../assets/style.css">
 <link rel="alternate" type="text/markdown" href="dashboard.md">
@@ -43,59 +43,67 @@
 <li><a href="limits.html">Resource limits and overload protection</a></li>
 <li><a href="activity.html">Activity and tracing</a></li>
 <li><a href="learn.html">Learn mode</a></li>
-<li><a href="dashboard.html" aria-current="page">Dashboard and control page</a></li>
+<li><a href="dashboard.html" aria-current="page">Dashboard</a></li>
 <li><a href="threat-model.html">Threat model and limits</a></li>
 <li><a href="troubleshooting.html">Troubleshooting and FAQ</a></li>
 <li><a href="reference.html">Reference</a></li>
 </ul></nav>
 </div></details></aside>
 <div class="docs-content"><p><a href="../index.html">← Back to Vajra home</a></p>
-<h1>Dashboard and control page</h1>
-<p class="lead">The dashboard is one page over all your sessions. Each session also has its own control page, where you change its rules.</p>
+<h1>Dashboard</h1>
+<p class="lead">The dashboard is one page over all your sessions — and, for the selected session, where you change its rules. It is the only web page Vajra opens.</p>
 
-<nav class="on-this-page" aria-label="On this page"><p class="on-this-page-title">On this page</p><ul><li><a href="#ui">Open the dashboard</a></li><li><a href="#what-you-see">What you see</a></li><li><a href="#actions">What you can do</a></li><li><a href="#automatic">Automatic start and ports</a></li><li><a href="#control-page">The control page</a></li><li><a href="#security">Security</a></li></ul></nav>
+<nav class="on-this-page" aria-label="On this page"><p class="on-this-page-title">On this page</p><ul><li><a href="#ui">Open the dashboard</a></li><li><a href="#what-you-see">What you see</a></li><li><a href="#actions">What you can do</a></li><li><a href="#automatic">Automatic start and ports</a></li><li><a href="#changing-rules">Changing rules</a></li><li><a href="#security">Security</a></li></ul></nav>
 <h2 id="ui">Open the dashboard</h2>
 <p>A session you start in a terminal starts it and opens it for you. You can also run it yourself:</p>
 <div class="codeblock"><pre><code>vajra ui --open    # start it (or find the running one) and open it
-vajra ui           # print its address
+vajra ui           # start it in the background and print its address
 vajra ui --stop    # stop it
-vajra ui --new     # start a second one</code></pre></div>
+vajra ui --new     # start a second one, in this terminal
+vajra ui --foreground   # serve from this terminal until Ctrl-C</code></pre></div>
 <p>The address is <code>http://127.0.0.1:7717/#&lt;token&gt;</code>. The token is the key to the page, so keep it private.</p>
+<p><code>vajra ui</code> returns as soon as the dashboard is up; <code>vajra ui --stop</code> ends it.</p>
+<p>The token is there because listening on <code>127.0.0.1</code> keeps out other machines, not other programs on yours. A confined shell in open network mode can reach the port, and the dashboard can change rules, so every API call needs authentication. The token sits after <code>#</code> so the browser never sends it in a request line or <code>Referer</code>. The page sends it once to a login route and then forgets it: login sets a signed session cookie (with the port in its name) and returns a second secret, derived from a signing key that exists only in the server&rsquo;s memory for that run and is wiped when it closes. The tab keeps only that second secret in <code>sessionStorage</code> and sends it in a custom header beside the cookie; a browser request needs both, because a <code>127.0.0.1</code> cookie alone is handed by the browser to every port. Every login to one run hands out the same pair, so tabs do not log each other out, reloading works, and after a restart the old pair is refused with a message to run <code>vajra ui --open</code>.</p>
 
 <h2 id="what-you-see">What you see</h2>
-<p><strong>On the left</strong>, your sessions, grouped <strong>Running</strong> then <strong>Earlier</strong> (at most 100). Search them, or filter by status.</p>
+<p><strong>On the left</strong>, an <strong>Agents</strong> / <strong>Commands</strong> switch at the top chooses which kind of session the list shows, grouped <strong>Running</strong> then <strong>Earlier</strong> (at most 100). <strong>Agents</strong> (the default) holds sessions whose record names an agent (<code>claude</code>, <code>opencode</code> or <code>codex</code>), including a headless <code>vajra run -- claude</code>; <strong>Commands</strong> holds one-off commands and plain shells, titled by the command that ran (a plain shell is titled simply &ldquo;shell&rdquo;). Each switch button shows its view&rsquo;s count and whether anything there is running. Search (by project, agent, name, id or command) and the status filter act only within the shown view, and the header counts the shown view.</p>
 <p><strong>On the right</strong>, the selected session: its actions, any alerts, then five tabs. An alert such as &ldquo;2 hosts refused&rdquo; opens the tab that explains it.</p>
 <div class="table-wrap"><table><thead><tr><th scope="col">Tab</th><th scope="col">What is in it</th></tr></thead><tbody>
 <tr><td><strong>Timeline</strong></td><td>Everything in one list, newest first, with filters.</td></tr>
 <tr><td><strong>Overview</strong></td><td>State, command, network and notes. The rest is under <em>More details</em>.</td></tr>
-<tr><td><strong>Network</strong></td><td>Hosts reached and refused.</td></tr>
-<tr><td><strong>Files</strong></td><td>Files changed, and denied attempts if the session was traced.</td></tr>
+<tr><td><strong>Network</strong></td><td><strong>Rules</strong> (applied against on disk, denials, add a host, mode switch), then <strong>Traffic</strong>: hosts reached and refused.</td></tr>
+<tr><td><strong>Files</strong></td><td><strong>File permissions</strong> and Git access, then <strong>Changes</strong>: files changed, and denied attempts if the session was traced.</td></tr>
 <tr><td><strong>Commands</strong></td><td>Commands run, grouped by program.</td></tr>
 </tbody></table></div>
 
 <h2 id="actions">What you can do</h2>
 <ul>
-<li><strong>Configure</strong> &mdash; opens the session&rsquo;s <a href="#control-page">control page</a>.</li>
+<li><strong>File permissions and Git access</strong> (Files tab) &mdash; tick rights or choose the Git mode for the selected running session; saved to <code>.vajra.json</code> at once, applied on restart.</li>
+<li><strong>Network rules</strong> (Network tab) &mdash; allow a refused host or add one (works at once), or switch open/restricted after the session&rsquo;s own confirmation (applied on restart).</li>
+<li><strong>Apply and restart shell</strong> &mdash; shown when a change needs a restart, with its reasons and preview; a live host change instead gets <strong>Apply the network change now</strong>, with no restart.</li>
 <li><strong>Restart session</strong> &mdash; rereads <code>.vajra.json</code> and resumes the agent.</li>
 <li><strong>Stop session</strong> &mdash; asks you to confirm, then stops it.</li>
+<li><strong>Remove</strong> (in the Earlier list) &mdash; deletes a finished session&rsquo;s record, after a confirmation. <strong>Remove all</strong> on the Earlier heading deletes the earlier sessions shown in the current view (Agents or Commands; only those shown, when a filter is on). Running sessions cannot be removed.</li>
 <li><strong>Allow now</strong> &mdash; adds a refused host, with no restart.</li>
 <li><strong>Export Markdown</strong> or <strong>JSON</strong> &mdash; downloads the session report.</li>
 </ul>
-<p>Headless sessions have no control page, so they cannot be configured or restarted here. The dashboard itself never changes file rights, Git access or the environment.</p>
+<p>Editing appears only for a running session the dashboard can reach. Ended, stale, headless and unreachable sessions are read-only here, with the reason named in one line. Rule changes are sent to the selected session itself, which validates them; the dashboard never writes <code>.vajra.json</code> itself.</p>
 
 <h2 id="automatic">Automatic start and ports</h2>
 <ul>
 <li>It starts when you run a session in a terminal (not headless).</li>
 <li>It opens a tab unless one is already watching, or you pass <code>--no-browser</code>.</li>
-<li><code>VAJRA_DASHBOARD=0</code> stops it starting.</li>
+<li>A session <code>--open</code> (<code>vajra --open</code>, <code>vajra run --open</code>, or before an agent name) asks explicitly: the dashboard starts if needed and one tab opens for that command even if a tab is already watching, also under <code>VAJRA_DASHBOARD=0</code> or without a terminal. <code>--no-browser</code> still wins, and <code>--headless</code> wins over both. The token address is never printed; if the browser cannot be opened, the session says to run <code>vajra ui</code> for the address.</li>
+<li><code>VAJRA_DASHBOARD=0</code> stops it starting automatically; the session still opens its control socket, so a <code>vajra ui</code> you run yourself later can edit it.</li>
 <li>It exits after 10 minutes with no running session and no open tab.</li>
 <li>If it crashes, the session that started it restarts it. After <code>vajra ui --stop</code> it stays stopped.</li>
 <li>It tries port 7717 (or <code>VAJRA_DASHBOARD_PORT</code>, or <code>--port &lt;n&gt;</code>). If that is taken it warns and uses another.</li>
 <li>If one is already running, <code>vajra ui</code> prints its address instead of starting another.</li>
 </ul>
 
-<h2 id="control-page">The control page</h2>
-<p>This is the only place that changes rules while Vajra runs. Open it with <strong>Configure</strong> on the dashboard, from the address <code>vajra status</code> shows, or by starting with <code>--open</code>.</p>
+<h2 id="changing-rules">Changing rules</h2>
+<p>While Vajra runs, rules change here in the dashboard, for the selected session, through its private control socket. There is no second page to open for a session. A session started with <code>VAJRA_DASHBOARD=0</code> still opens that socket, so run <code>vajra ui</code> yourself when you want to change its rules.</p>
+<p>The controls sit in the selected session&rsquo;s Files tab (permissions and Git) and Network tab (rules above traffic), with the overload and problem banners above its tabs. A refused host that can be allowed is counted on the Network tab.</p>
 <div class="table-wrap"><table><thead><tr><th scope="col">Change</th><th scope="col">When it applies</th></tr></thead><tbody>
 <tr><td>Allow a host</td><td>Immediately</td></tr>
 <tr><td>File and folder rights (Read, Write, Delete, Create)</td><td>After <strong>Apply and restart shell</strong></td></tr>
@@ -107,11 +115,11 @@ vajra ui --new     # start a second one</code></pre></div>
 
 <h2 id="security">Security</h2>
 <ul>
-<li>Both pages listen on <code>127.0.0.1</code> only and need a token on every API call, with <code>Host</code> and <code>Origin</code> checks.</li>
+<li>It listens on <code>127.0.0.1</code> only. A browser API call needs both halves of the login &mdash; the signed cookie and the derived header secret &mdash; while the command line&rsquo;s own calls use the bearer token; <code>Host</code> and <code>Origin</code> checks apply either way, login included. A session opens no TCP listener of its own: only its control socket, mode <code>0600</code> in a private <code>0700</code> directory.</li>
 <li>Recorded names, hosts and commands are shown as plain text, never as HTML.</li>
-<li>A restricted shell cannot reach either page. A shell in open network mode can reach the port but has no token.</li>
+<li>A restricted shell cannot reach the page. A shell in open network mode can reach the port but has no token and no login pair.</li>
 </ul>
-<div class="callout warn"><p><strong>Know the trade-off.</strong> The dashboard&rsquo;s address, token included, is passed to the browser on its command line, where other local users may be able to read it. With the token they can reach each session&rsquo;s control page. Use <code>--no-browser</code> to avoid it.</p></div>
+<div class="callout warn"><p><strong>Know the trade-off.</strong> The dashboard&rsquo;s address, token included, is passed to the browser on its command line, where other local users may be able to read it. With the token they can change each running session&rsquo;s rules in the dashboard itself. Use <code>--no-browser</code> to avoid it.</p></div>
 <nav class="prev-next" aria-label="Previous and next documentation pages"><a href="learn.html">← Learn mode</a><a href="threat-model.html">Threat model and limits →</a></nav></div></div></main><footer class="site-footer"><div class="container footer-inner">
 <div><p><strong>Vajra</strong> — free software under the <span>Apache License 2.0</span>.</p>
 <p>Linux only. <a href="#" data-config-href="repositoryUrl">source repository</a> <span class="pill" data-placeholder="repositoryUrl">Placeholder</span></p></div>

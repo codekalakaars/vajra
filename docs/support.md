@@ -20,7 +20,7 @@ Run `vajra doctor`: it checks your machine and exits 1 if Vajra cannot run.
 | Tools | `bubblewrap` (only 0.9.0 measured, no version floor), Node 22+; building also needs pnpm and Rust |
 | Agents | Claude Code, OpenCode, Codex, with their measured [host lists](agent-hosts.md). Other hosts are allowed by adding `host:443` |
 | Ecosystems (measured) | Node (npm, pnpm; yarn and bun via the npm preset), Python pip, Go, Rust (`cargo fetch`), Maven and Gradle (Maven Central; the Gradle plugin portal is not proven enough), Composer, Deno, C/C++ with make or cmake. See [ecosystems.md](ecosystems.md) |
-| CLI | Every command in [cli.md](cli.md), `.vajra.json`, your configuration, the control page, restricted networking and loopback, read-only Git with opt-in commit mode, activity records, overload protection and disk caps |
+| CLI | Every command in [cli.md](cli.md), `.vajra.json`, your configuration, the dashboard, restricted networking and loopback, read-only Git with opt-in commit mode, activity records, overload protection and disk caps |
 
 ### Experimental
 
@@ -159,16 +159,15 @@ quick start.
 
 | File | Written by | If the version is unknown |
 |------|------------|---------------------------|
-| `<project>/.vajra.json` | `init`, control page, `undo` | Refused; unknown keys too |
+| `<project>/.vajra.json` | `init`, dashboard, `undo` | Refused; unknown keys too |
 | `<config>/config.json` | `config set` | Refused |
 | `<state>/activity/<session>/meta.json` | Each session | Skipped in listings |
 | `…/events.jsonl` | Tracer, proxy | Unknown event kinds ignored |
 | `…/baseline.json` | Session start | Not compared against |
 | `<state>/ui.json` | `vajra ui` | Ignored |
-| `<state>/control/<pid>.panel.json` | A running session | Ignored |
 | `<state>/control/<pid>.sock` | A running session | A socket; removed at end |
 | `<state>/guardrails/<pid>.json` | A session with a disk cap | Not counted in the total |
-| `<state>/policy-history/…` | Control page edits | Loaded by the real loader; rolled back if it cannot start |
+| `<state>/policy-history/…` | Dashboard edits | Loaded by the real loader; rolled back if it cannot start |
 | `<state>/policy-trust/…` | Sessions without a policy file | Read as empty (the safe side) |
 | Session cgroup folders | Kernel limits | Removed when the session ends |
 | `~/.cache/vajra/projects/…` | Each session | Tool caches; safe to delete |

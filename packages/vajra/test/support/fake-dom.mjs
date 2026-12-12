@@ -354,7 +354,10 @@ export class FakePageHarness {
       const call = { url: String(url), method, headers: options.headers ?? {}, body }
       this.fetchCalls.push(call)
       const route = this._routeFor(call.url)
-      const result = typeof route === 'function' ? route(call.url, call) : route
+      const routed = typeof route === 'function' ? route(call.url, call) : route
+      // A fixture may return a promise it resolves later (a request still in flight while the user
+      // switches session), so awaiting it here is what lets a test hold one request open.
+      const result = routed && typeof routed.then === 'function' ? await routed : routed
       return normalizeRouteResult(result, call.url)
     }
 

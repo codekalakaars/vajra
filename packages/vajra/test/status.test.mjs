@@ -102,8 +102,8 @@ test('status lists a running session and stop ends it (outer process gone)', { s
   })
   assert.ok(found, 'status --json never listed the running session')
   const [view] = listed.sessions
-  assert.deepEqual(Object.keys(view).sort(), ['age', 'ageMs', 'agent', 'allowlistSize', 'cgroup', 'command', 'controlPage', 'headless', 'id', 'name', 'network', 'overload', 'pid', 'project', 'refusedHosts', 'rulesChanged', 'startedAt', 'state'].sort())
-  assert.equal(view.controlPage, null, 'a headless session has no control page to show')
+  assert.deepEqual(Object.keys(view).sort(), ['age', 'ageMs', 'agent', 'allowlistSize', 'cgroup', 'command', 'headless', 'id', 'name', 'network', 'overload', 'pid', 'project', 'refusedHosts', 'rulesChanged', 'startedAt', 'state'].sort())
+  assert.equal('controlPage' in view, false, 'status carries no control-page address for any session')
   assert.deepEqual(view.refusedHosts, [], 'and no refused hosts')
   assert.equal(view.name, 'shell@project')
   assert.equal(view.state, 'running')
@@ -211,7 +211,7 @@ test('a hostile recorded command is sanitized and its secret redacted in status'
   assert.ok(!view.project.includes('\u001b'))
 })
 
-test('status shows a running session control page on demand and its refused hosts with the reason', { skip: skipRestricted }, async t => {
+test('status shows a running session refused hosts with the reason, and no control-page address', { skip: skipRestricted }, async t => {
   const fx = fixture(t)
   const bin = join(fx.root, 'bin')
   mkdirSync(bin, { recursive: true })
@@ -238,21 +238,19 @@ s.on('error', () => process.exit(0))
   const found = await waitFor(() => {
     const result = spawnSync(process.execPath, [cli, 'status', '--json'], { cwd: fx.project, env, encoding: 'utf-8', timeout: 30_000 })
     try { view = JSON.parse(result.stdout).sessions?.find(session => session.pid === child.pid) ?? null } catch { return false }
-    return view !== null && view.refusedHosts.length === 1 && view.controlPage !== null
+    return view !== null && view.refusedHosts.length === 1
   })
-  assert.ok(found, `status never showed the control page and the refusal:\n${stderr}`)
+  assert.ok(found, `status never showed the refusal:\n${stderr}`)
   assert.doesNotMatch(stderr, /#token=/, 'startup printed no token address')
-  assert.match(view.controlPage, /^http:\/\/127\.0\.0\.1:\d+\/#token=[A-Za-z0-9_-]+$/)
+  assert.equal('controlPage' in view, false, 'no per-session page address is shown any more')
   assert.equal(view.refusedHosts[0].host, 'refused.test')
   assert.equal(view.refusedHosts[0].port, 443)
   assert.equal(view.refusedHosts[0].denied, 1)
   assert.match(view.refusedHosts[0].reason, /network allowlist/)
-  const page = await fetch(view.controlPage.split('#')[0])
-  assert.equal(page.status, 200)
 
   const human = spawnSync(process.execPath, [cli, 'status'], { cwd: fx.project, env, encoding: 'utf-8', timeout: 30_000 })
   assert.equal(human.status, 0, human.stderr)
-  assert.ok(human.stdout.includes(`control page ${view.name}: ${view.controlPage}`), human.stdout)
+  assert.doesNotMatch(human.stdout, /control page/, 'no control-page line is printed')
   assert.ok(human.stdout.includes(`refused ${view.name}: refused.test:443 (not in the allowlist) — denied ×1`), human.stdout)
   assert.equal(human.stdout.trim().split('\n').at(-1), 'dashboard: not running (start it with vajra ui)', 'the dashboard line stays last')
 })

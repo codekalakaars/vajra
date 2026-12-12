@@ -443,7 +443,7 @@ export function detectProject(root: string, options: { agentPresets?: readonly s
   }
   let workspaceMembers = [...memberKinds.entries()].map(([rel, kind]) => ({ rel, kind }))
   if (workspaceMembers.length > MAX_WORKSPACE_MEMBERS) {
-    risks.push(`Workspace member limit reached: ${workspaceMembers.length} workspace members were found, but only the first ${MAX_WORKSPACE_MEMBERS} are proposed (the ${MAX_WORKSPACE_MEMBERS}-member cap); the rest were ignored. Name any others in .vajra.json or the control page.`)
+    risks.push(`Workspace member limit reached: ${workspaceMembers.length} workspace members were found, but only the first ${MAX_WORKSPACE_MEMBERS} are proposed (the ${MAX_WORKSPACE_MEMBERS}-member cap); the rest were ignored. Name any others in .vajra.json or in the dashboard (vajra ui).`)
     workspaceMembers = workspaceMembers.slice(0, MAX_WORKSPACE_MEMBERS)
   }
   for (const member of workspaceMembers) noteSuppressed(member.rel.split('/').slice(0, -1))
@@ -464,7 +464,7 @@ export function detectProject(root: string, options: { agentPresets?: readonly s
         if (matches.length) {
           for (const match of matches) add(match, true, 'Existing generated output can be replaced by builds.')
         } else {
-          risks.push(`${output} is a glob pattern in the ${ecosystem.label} outputs; no existing matching folder was proposed, and init will not create one from a pattern. Name a real folder in the control page if you use it.`)
+          risks.push(`${output} is a glob pattern in the ${ecosystem.label} outputs; no existing matching folder was proposed, and init will not create one from a pattern. Name a real folder in the dashboard (vajra ui) if you use it.`)
         }
         continue
       }
@@ -556,8 +556,8 @@ export function detectProject(root: string, options: { agentPresets?: readonly s
     else if (present !== null) risks.push(`${name} exists but is not a folder, so it has no rule.`)
     else missing.push(`${name}/`)
   }
-  if (missing.length === 1) risks.push(`${missing[0]} does not exist, so it has no rule. Create it, then add write and delete rights in the control page.`)
-  else if (missing.length > 1) risks.push(`${missing.join(', ')} do not exist, so they have no rule. Create the ones your build uses (or run vajra init --create-output-dirs), then add write and delete rights in the control page.`)
+  if (missing.length === 1) risks.push(`${missing[0]} does not exist, so it has no rule. Create it, then add write and delete rights in the dashboard (vajra ui).`)
+  else if (missing.length > 1) risks.push(`${missing.join(', ')} do not exist, so they have no rule. Create the ones your build uses (or run vajra init --create-output-dirs), then add write and delete rights in the dashboard (vajra ui).`)
   const rows = Object.entries(paths).map(([path, rights]) => ({ path, rights: Object.keys(rights).map(k => `${k}: ${rights[k]}`).join(', '), why: reasons.get(path) ?? '' }))
   return {
     policy: { version: 1, default: rootSecret ? {} : { create: true }, env: { mode: 'filtered' }, network, paths },

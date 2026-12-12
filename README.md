@@ -71,7 +71,9 @@ Good to know:
 - **A cloned `.vajra.json` cannot loosen those protections** until you trust
   that exact file (`vajra trust`).
 - **A dashboard opens** when you start a session in a terminal. Configure,
-  restart or stop your sessions there; `--no-browser` stops it opening.
+  restart or stop your sessions there; it is the only web page. With
+  `VAJRA_DASHBOARD=0` no dashboard is started for you, but the session still
+  answers to a `vajra ui` you run yourself; `--no-browser` stops it opening.
 - **Blocked on something?** `vajra why <path-or-host:port>` explains it, and a
   refused host can be allowed live.
 
@@ -121,11 +123,11 @@ Read this before trusting Vajra with an agent you do not trust:
 - **Git commit mode** lets the agent move any branch, and some hidden Git
   state is detected after the fact rather than prevented.
 - **The dashboard token is powerful, and sits on a command line.** Anyone
-  holding it can reach each running session's control page (the dashboard's
-  **Configure** link) and change its rules; at a terminal the token address
-  is handed to the browser opener, where other local users can read it from
-  `/proc` unless it is hidden. A confined shell in open network mode can
-  reach the dashboard port but has no token. See
+  holding it can change each running session's rules in the dashboard itself;
+  at a terminal the token address is handed to the browser opener, where
+  other local users can read it from `/proc` unless it is hidden. A confined
+  shell in open network mode can reach the dashboard port but has no token,
+  and the session control sockets are outside its view. See
   [docs/threat-model.md](docs/threat-model.md).
 - **Polling limits can overshoot.** Overload and disk checks poll, so a
   fast fork or write burst can pass a cap before the next poll. Kernel
@@ -156,8 +158,7 @@ that proves it, and the residual risks — is in
   — what each profile grants and reaches.
 - [Network policy](docs/network-policy.md), [ecosystems](docs/ecosystems.md),
   [caches](docs/caches.md), [overload](docs/overload.md),
-  [activity](docs/activity.md), [dashboard](docs/dashboard.md) and
-  [control page](docs/control-page.md).
+  [activity](docs/activity.md) and [dashboard](docs/dashboard.md).
 - [Threat model](docs/threat-model.md), [changelog](CHANGELOG.md),
   [security policy](SECURITY.md), [contributing](CONTRIBUTING.md) and
   [releasing](docs/releasing.md). The [documentation index](docs/README.md)
@@ -167,7 +168,7 @@ that proves it, and the residual risks — is in
 
 | Folder | What |
 |--------|------|
-| `packages/vajra` | The `vajra` command: CLI, shell, bubblewrap view, guard, control page, dashboard, network proxy |
+| `packages/vajra` | The `vajra` command: CLI, shell, bubblewrap view, guard, dashboard, network proxy |
 | `packages/sandbox` | TypeScript policy library, platform check, change history |
 | `packages/native` | Rust (napi) addon: Landlock, seccomp, command execution, path and environment handling |
 

@@ -1,4 +1,10 @@
 // Everything it shows comes from inside a confined shell, so every recorded string is put on the page with textContent, never as HTML, under a nonce-only inline-script CSP.
+// A selected running session's rules are changed here too, through its verified control socket: the
+// rights tree, network lists and restart explanation are rendered by the shared control renderers in
+// control-render.ts, so the dashboard shows a rule exactly as the session itself validates it.
+import { CONTROL_RENDER_JS } from '../panel/control-render.js'
+import { systemCss, systemHtml, systemScript } from './system.js'
+
 export function renderUiPage(nonce: string): string {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -14,18 +20,27 @@ export function renderUiPage(nonce: string): string {
   header { padding: 10px 20px; border-bottom: 1px solid var(--line); display: flex; gap: 14px; align-items: baseline; flex-wrap: wrap; }
   h1 { font-size: 16px; margin: 0; }
   #status { color: var(--muted); font-size: 13px; }
+${systemCss}
   #layout { display: flex; align-items: stretch; min-height: calc(100vh - 46px); }
   #list-pane { width: 270px; flex: none; border-right: 1px solid var(--line); display: flex; flex-direction: column; }
+  /* The view switch is never rebuilt by a poll, so a focused button keeps focus while the list under it refreshes. */
+  .view-switch { display: flex; gap: 6px; padding: 12px 12px 4px; }
+  .view-switch button { flex: 1; min-width: 0; font-size: 13px; }
+  /* A running session in the hidden view is marked on its switch button, the one place always in sight. */
+  .view-switch button.has-running { border-color: var(--warn); color: var(--warn); font-weight: 600; }
   .list-controls { padding: 12px 12px 4px; display: flex; gap: 6px; }
   /* The controls name themselves; the labels stay for screen readers. */
   .list-controls label, .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   /* 16px in the list controls (and search-style inputs) stops phone browsers zooming on focus. */
   #search, select, input[type="search"] { font: inherit; font-size: 16px; box-sizing: border-box; padding: 6px 9px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; }
+  /* The browser draws the open list itself: with a transparent background it can paint white under light text. */
+  select, option { background: Canvas; color: CanvasText; }
   #search { width: 100%; }
   .list-controls > div:first-child { flex: 1; min-width: 0; }
   #status-filter { max-width: 96px; }
   #session-list { overflow-y: auto; flex: 1; padding: 0 6px 12px; }
-  .group { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); padding: 12px 8px 4px; }
+  .group { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); padding: 12px 8px 4px; display: flex; align-items: center; gap: 8px; }
+  .group button { text-transform: none; letter-spacing: normal; font-size: 11px; padding: 1px 8px; margin-left: auto; }
   /* A session row is a real button, so it is reachable and operable by keyboard in list order. */
   .session { display: block; width: 100%; box-sizing: border-box; text-align: left; font: inherit; color: inherit; background: transparent; border: none; padding: 7px 8px; border-radius: 8px; cursor: pointer; }
   .session:hover { background: var(--panel); }
@@ -39,6 +54,14 @@ export function renderUiPage(nonce: string): string {
   .session .sub, .muted { color: var(--muted); font-size: 12px; }
   .session .sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .session .flags { display: flex; gap: 4px; flex-wrap: wrap; }
+  /* The row button and its Remove control are siblings: a button inside a button would be invalid HTML. */
+  .session-entry { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0 4px; }
+  .session-entry > .session { flex: 1 1 auto; min-width: 0; width: auto; }
+  .session-entry > .remove { flex: none; font-size: 12px; padding: 2px 8px; margin-top: 6px; }
+  .remove-confirm { flex: 1 1 100%; box-sizing: border-box; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 12px; padding: 2px 8px 6px 24px; }
+  .remove-all-confirm { padding-left: 8px; }
+  .remove-confirm button { font-size: 12px; padding: 2px 10px; }
+  .remove-confirm .confirm { background: var(--bad); border-color: var(--bad); color: var(--accent-text); }
   .badge { font-size: 11px; padding: 0 7px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); }
   .badge.running { color: var(--ok); border-color: var(--ok); }
   .badge.stale, .badge.changed { color: var(--warn); border-color: var(--warn); }
@@ -74,7 +97,35 @@ export function renderUiPage(nonce: string): string {
   #banner { margin: 10px 20px 0; padding: 8px 12px; border: 1px solid var(--accent); border-radius: 8px; }
   #banner[hidden] { display: none; }
   #banner.error { border-color: var(--bad); }
+  /* The selected session's rule controls, rendered by the shared control renderers (panel/control-render.ts). */
+  .ctl-banner { margin: 10px 0 0; padding: 8px 12px; border: 1px solid var(--bad); border-radius: 8px; }
+  .ctl-banner.problem { border-color: var(--bad); }
+  .subhead { font-size: 13px; margin: 14px 0 6px; }
+  .kv { display: flex; gap: 8px; align-items: baseline; padding: 2px 0; }
+  .kv .k { color: var(--muted); flex: none; min-width: 140px; }
+  .kv .v { overflow-wrap: anywhere; }
+  .add-host-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 14px; }
+  .add-host-row input { font: inherit; flex: 1; min-width: 200px; box-sizing: border-box; padding: 6px 9px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; }
+  .denial { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 3px 0; }
+  .denial.failed { color: var(--muted); }
+  .denial .name { font-family: ui-monospace, monospace; }
+  .head, .row { display: grid; grid-template-columns: 1fr 64px 64px 64px 64px 110px; align-items: center; gap: 6px; padding: 3px 0; }
+  .head { color: var(--muted); font-size: 12px; border-bottom: 1px solid var(--line); padding-bottom: 6px; }
+  .head span:not(:first-child), .row .cell { text-align: center; }
+  .head span:last-child { text-align: left; }
+  .name { font-family: ui-monospace, monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left; }
+  .caret { display: inline-block; width: 18px; padding: 0; border: none; background: transparent; color: var(--muted); cursor: pointer; font: inherit; text-align: center; }
+  .kids { margin-left: 18px; border-left: 1px solid var(--line); padding-left: 8px; }
+  .source { color: var(--muted); font-size: 12px; text-align: left; }
+  .hidden-tag { color: var(--bad); font-weight: 600; }
+  .locked { opacity: .55; }
+  input[type=checkbox] { width: 16px; height: 16px; }
+  @media (max-width: 640px) {
+    .head, .row { grid-template-columns: 1fr 40px 40px 40px 40px 62px; }
+    .kv .k { min-width: 104px; }
+  }
   .empty { padding: 24px 8px; color: var(--muted); }
+  .empty button { margin-top: 8px; }
   @media (max-width: 700px) {
     #layout { flex-direction: column; }
     #list-pane { width: auto; border-right: none; border-bottom: 1px solid var(--line); }
@@ -89,15 +140,22 @@ export function renderUiPage(nonce: string): string {
     #detail { padding: 12px 12px 32px; }
     .field { grid-template-columns: 96px 1fr; }
     .allow-line input { min-width: 150px; }
+    .add-host-row input { min-width: 150px; }
+    .head, .row { grid-template-columns: 1fr 34px 34px 34px 34px 54px; gap: 3px; }
   }
 </style></head>
 <body>
 <header><h1>Vajra</h1><span id="status">Loading…</span></header>
+${systemHtml}
 <div id="banner" hidden><span id="banner-text"></span></div>
 <div id="layout">
   <aside id="list-pane">
+    <div class="view-switch" role="group" aria-label="Session type">
+      <button id="view-agents" type="button" aria-pressed="true" aria-label="Show agent sessions">Agents</button>
+      <button id="view-commands" type="button" class="secondary" aria-pressed="false" aria-label="Show command sessions">Commands</button>
+    </div>
     <div class="list-controls">
-      <div><label for="search">Search sessions</label><input id="search" type="search" placeholder="Search" aria-label="Filter sessions by project, agent or name" spellcheck="false" autocomplete="off"></div>
+      <div><label for="search">Search sessions</label><input id="search" type="search" placeholder="Search" aria-label="Filter sessions by project, agent, name or command" spellcheck="false" autocomplete="off"></div>
       <div><label for="status-filter">Status</label><select id="status-filter" aria-label="Filter sessions by status"><option value="all">All</option><option value="running">Running</option><option value="ended">Ended</option><option value="stale">Stale</option><option value="failed">Failed</option></select></div>
     </div>
     <div id="session-list"></div>
@@ -109,21 +167,92 @@ export function renderUiPage(nonce: string): string {
 <script nonce="${nonce}">
 (function () {
   var hash = location.hash.slice(1);
-  var token = hash.indexOf('=') >= 0 ? new URLSearchParams(hash).get('token') : hash;
+  var hashToken = hash.indexOf('=') >= 0 ? new URLSearchParams(hash).get('token') : hash;
+  // The fragment token is exchanged once (POST /api/login) for a signed cookie the browser sends itself plus a second secret derived by the server. Only that second secret is kept, for this tab's life in sessionStorage (an origin's storage is port-scoped, and the key names the port too), so reloading the tab still works and a new link in another tab replaces nothing in this one: every login to the same server run hands out the same pair. Storage can be unavailable or throw, and then the secret lives only in this variable until reload.
+  var SECRET_KEY = location.port ? 'vajra-ui-secret-' + location.port : 'vajra-ui-secret';
+  var secret = null;
+  var loginToken = hashToken || null;
+  var loginInFlight = false;
+  var authFailed = false;
+  function storedSecret() { try { return window.sessionStorage ? window.sessionStorage.getItem(SECRET_KEY) : null; } catch (e) { return null; } }
+  function saveSecret(value) { secret = value; try { if (window.sessionStorage) window.sessionStorage.setItem(SECRET_KEY, value); } catch (e) {} }
+  function dropSecret() { secret = null; try { if (window.sessionStorage) window.sessionStorage.removeItem(SECRET_KEY); } catch (e) {} }
+  function rejectAuth() {
+    if (authFailed) return;
+    authFailed = true;
+    loginToken = null;
+    dropSecret();
+    show('This dashboard link is missing its token, or the server no longer accepts it. Run vajra ui --open for a new link, then open that link.', true, 'auth');
+    statusEl.textContent = 'No valid link';
+  }
+  function attemptLogin() {
+    if (loginInFlight || !loginToken) return Promise.resolve(null);
+    loginInFlight = true;
+    var presented = loginToken;
+    return fetch('/api/login', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { Authorization: 'Bearer ' + presented, 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    }).then(function (res) {
+      return res.json().then(function (data) { if (!res.ok) { var err = new Error(data.error || res.statusText); err.status = res.status; throw err; } return data; });
+    }).then(function (data) {
+      loginInFlight = false;
+      // The access token is forgotten here: nothing below this point may send it, and it is never put in storage.
+      loginToken = null;
+      if (!data || typeof data.secret !== 'string' || !data.secret) { rejectAuth(); return null; }
+      saveSecret(data.secret);
+      hideConnectionBanner();
+      return data;
+    }, function (error) {
+      loginInFlight = false;
+      if (error && error.status && error.status < 500) { loginToken = null; rejectAuth(); return null; }
+      // A network failure (or a server error) is not a refused login: keep the token for the next poll tick's retry and say the connection is being retried, as the poller does.
+      show(connectionText(error), true, 'connection');
+      statusEl.textContent = 'Connection lost \\u2014 retrying\\u2026';
+      return null;
+    });
+  }
+  if (!hashToken) secret = storedSecret();
   history.replaceState(null, '', location.pathname);
+${CONTROL_RENDER_JS}
   var listEl = document.getElementById('session-list');
   var detailEl = document.getElementById('detail');
-  // What the selected session's own control socket says (its pending change, what it was refused), or null when it has none.
-  var control = null;
+  // What the selected session's own control socket says, kept beside the id it was fetched for: status
+  // (pending change, git mode, overload, problem), network, and the folders of the rights tree the poll
+  // fetched. A poll for one session never fills these for another (see pollDetail), and switching the
+  // selection resets them, so half-typed text or an expanded folder cannot follow the user to a
+  // different session and be sent there by accident.
+  var controlStatus = null;
+  var controlNetwork = null;
+  var controlAvailable = false;
+  var controlUnavailable = null;
+  var controlSessionId = null;
+  var controlLists = Object.create(null);
+  var controlExpanded = { '': true };
+  var controlPendingRights = Object.create(null);
+  var controlPendingGit = null;
+  var controlAddHostDraft = '';
+  var controlListsError = null;
+  var controlEffectiveOpen = {};
   var searchEl = document.getElementById('search');
   var statusEl = document.getElementById('status');
   var banner = document.getElementById('banner');
   var bannerText = document.getElementById('banner-text');
   var sessions = [];
   var selectedId = null;
+  // Which kind of session the list shows ('agents' or 'commands'); kept here, not in the rebuilt list, so the poll keeps the chosen view.
+  var listView = 'agents';
+  var viewAgentsEl = document.getElementById('view-agents');
+  var viewCommandsEl = document.getElementById('view-commands');
   var activeTab = 'overview';
   var tabChosen = false;
   var confirmStopFor = null;
+  // Removal confirmations live here, not in the rebuilt list DOM, so the 2-second poll keeps an open one open.
+  var confirmRemoveFor = null;
+  var confirmRemoveAllIds = null;
+  var confirmRemoveAllFiltered = false;
+  var removing = false;
   // Timeline filter state lives here, not in the rebuilt DOM, so the 2-second
   // poll (and toggling a chip) keeps what the user picked while the page is open.
   var timelineKinds = { cmd: true, net: true, file: true, note: true };
@@ -137,8 +266,7 @@ export function renderUiPage(nonce: string): string {
   // where failed means ended with a recorded non-zero exit code.
   var sessionStatus = 'all';
   var statusFilterEl = document.getElementById('status-filter');
-  // The selected session's control page, as /panel answered, and whether Overview's extra fields are unfolded.
-  var panel = null;
+  // Whether Overview's extra fields are unfolded.
   var moreOpen = false;
   // Inside-session tab filters, likewise kept across the 2-second poll.
   var commandsFilter = '';
@@ -160,15 +288,20 @@ export function renderUiPage(nonce: string): string {
   var serverUp = false;
 
   function api(path, body) {
+    if (authFailed) return Promise.reject(new Error('missing or wrong token'));
+    var headers = { 'Content-Type': 'application/json' };
+    if (secret) headers['X-Vajra-Dashboard-Secret'] = secret;
     return fetch(path, {
       method: body ? 'POST' : 'GET',
-      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      headers: headers,
       body: body ? JSON.stringify(body) : undefined,
     }).then(function (res) {
-      return res.json().then(function (data) { if (!res.ok) throw new Error(data.error || res.statusText); return data; });
+      return res.json().then(function (data) { if (!res.ok) { var err = new Error(data.error || res.statusText); err.status = res.status; if (res.status === 401) rejectAuth(); throw err; } return data; });
     });
   }
   function show(text, isError, kind) {
+    if (authFailed && kind !== 'auth') return;
     banner.hidden = false; banner.className = isError ? 'error' : ''; bannerText.textContent = text;
     bannerKind = kind || 'message';
   }
@@ -220,10 +353,121 @@ export function renderUiPage(nonce: string): string {
     return node;
   }
   function line(into, text, cls) { return into.appendChild(el('div', cls || '', text)); }
+${systemScript}
+
+  // Everything control-shaped for the selected session starts again when the selection changes: the
+  // expanded folders, the half-typed host and any edit still in flight belong to the session they were
+  // made for, and must not be shown (or sent) under another one.
+  function resetControlState(id) {
+    controlSessionId = id;
+    controlStatus = null;
+    controlNetwork = null;
+    controlAvailable = false;
+    controlUnavailable = null;
+    controlLists = Object.create(null);
+    controlExpanded = { '': true };
+    controlPendingRights = Object.create(null);
+    controlPendingGit = null;
+    controlAddHostDraft = '';
+    controlListsError = null;
+    controlEffectiveOpen = {};
+  }
+  // Editing is offered only for a running session the dashboard has actually reached through its
+  // control socket; every other selected session is read-only, with the reason named in one line.
+  function controlEditable(detail) {
+    return !!detail && detail.session.state === 'running' && !detail.session.headless && controlAvailable && controlStatus !== null && controlSessionId === detail.session.id;
+  }
+  function controlReadOnlyReason(detail) {
+    var session = detail.session;
+    if (session.headless) return 'This session is headless, so its rules cannot be changed here.';
+    if (session.state === 'ended') return 'This session has ended, so its rules cannot be changed here.';
+    if (session.state === 'stale') return 'This session is stale: its recorded process is gone, so its rules cannot be changed here.';
+    if (controlUnavailable) return 'The dashboard cannot reach this session to change its rules: ' + controlUnavailable;
+    return 'These rules can only be changed for a running session the dashboard can reach.';
+  }
+
+  // The agents a record can name. Only these make a session an agent session: a recorded name that is none of them still shows, under Commands, as the text it is.
+  var KNOWN_AGENT_NAMES = ['claude', 'opencode', 'codex'];
+
+  function isAgentSession(session) {
+    // The record's agent is the marker: it also covers a headless vajra run -- claude, which never opened an interactive shell. Everything else is a command session: a one-off command or a plain shell.
+    return !!session.agent && KNOWN_AGENT_NAMES.indexOf(session.agent) >= 0;
+  }
+
+  function viewSessions() {
+    return sessions.filter(function (session) { return listView === 'agents' ? isAgentSession(session) : !isAgentSession(session); });
+  }
+
+  function commandText(session) {
+    if (!session.command) return '';
+    var joined = Array.isArray(session.command) ? session.command.join(' ') : String(session.command);
+    return joined.trim();
+  }
+
+  function shortCommand(session) {
+    var text = commandText(session);
+    if (!text) return '';
+    // Shortened here, not only by CSS, so the row tells one-off runs apart at a glance in any rendering; the full line stays in the row's title and the detail pane.
+    return text.length > 48 ? text.slice(0, 47) + '…' : text;
+  }
+
+  function rowTitle(session) {
+    if (listView === 'agents') return sessionTitle(session);
+    var command = shortCommand(session);
+    // A plain shell ran no command, so it is labelled as a shell rather than by its project alone.
+    return command || 'shell';
+  }
+
+  // Keep the selection inside the shown view: a session the view switch (or a poll that removes it) leaves behind is replaced by a running one there, or by none when the view is empty.
+  function ensureSelectionInView() {
+    var inView = viewSessions();
+    var stillThere = inView.some(function (session) { return session.id === selectedId; });
+    if (stillThere) return;
+    var first = inView.filter(function (session) { return session.state === 'running'; })[0] || inView[0];
+    selectedId = first ? first.id : null;
+    confirmStopFor = null;
+  }
+
+  function runningCount(list) {
+    return list.filter(function (session) { return session.state === 'running'; }).length;
+  }
+
+  // The switch buttons live outside the rebuilt list, so their counts and pressed state are updated in place and a focused button keeps focus across polls.
+  function updateViewSwitch() {
+    if (!viewAgentsEl || !viewCommandsEl) return;
+    var agents = sessions.filter(isAgentSession);
+    var commands = sessions.filter(function (session) { return !isAgentSession(session); });
+    var agentsRunning = runningCount(agents);
+    var commandsRunning = runningCount(commands);
+    viewAgentsEl.textContent = 'Agents · ' + agents.length + (agentsRunning ? ' · ' + agentsRunning + ' running' : '');
+    viewCommandsEl.textContent = 'Commands · ' + commands.length + (commandsRunning ? ' · ' + commandsRunning + ' running' : '');
+    viewAgentsEl.setAttribute('aria-pressed', listView === 'agents' ? 'true' : 'false');
+    viewCommandsEl.setAttribute('aria-pressed', listView === 'commands' ? 'true' : 'false');
+    viewAgentsEl.setAttribute('aria-label', 'Show agent sessions: ' + agents.length + ' session' + (agents.length === 1 ? '' : 's') + (agentsRunning ? ', ' + agentsRunning + ' running' : ''));
+    viewCommandsEl.setAttribute('aria-label', 'Show command sessions: ' + commands.length + ' session' + (commands.length === 1 ? '' : 's') + (commandsRunning ? ', ' + commandsRunning + ' running' : ''));
+    // Pressed is the filled style, unpressed the secondary one; a hidden view with something running also gets the mark, so it is noticed while the other view is shown.
+    viewAgentsEl.className = (listView === 'agents' ? '' : 'secondary') + (listView !== 'agents' && agentsRunning ? ' has-running' : '');
+    viewCommandsEl.className = (listView === 'commands' ? '' : 'secondary') + (listView !== 'commands' && commandsRunning ? ' has-running' : '');
+  }
+
+  function switchView(view, focusSwitch) {
+    if (listView !== view) {
+      listView = view;
+      // Changing the shown kind ends a Remove-all confirmation: it was for the sessions of the view that was shown when it was asked.
+      confirmRemoveAllIds = null;
+      ensureSelectionInView();
+    }
+    renderList();
+    pollDetail();
+    if (focusSwitch) {
+      var button = view === 'agents' ? viewAgentsEl : viewCommandsEl;
+      if (button) button.focus();
+    }
+  }
 
   function matches(session, needle) {
     if (!needle) return true;
-    var hay = [session.project || '', session.agent || '', session.name || '', session.id || ''];
+    var hay = [session.project || '', session.agent || '', session.name || '', session.id || '', commandText(session)];
     return hay.join('\\n').toLowerCase().indexOf(needle) >= 0;
   }
 
@@ -242,21 +486,102 @@ export function renderUiPage(nonce: string): string {
 
   function baseName(path) { return path ? path.split('/').pop() : ''; }
 
+  // After a successful removal the next poll must not be skipped by the connection backoff: the removal itself just proved the server answers.
+  function pollAfterRemoval() {
+    connFailures = 0;
+    skipTicks = 0;
+    serverUp = true;
+    pollSessions();
+  }
+
+  function removeOne(session, button) {
+    if (removing) return;
+    removing = true;
+    if (button) button.disabled = true;
+    api('/api/sessions/' + encodeURIComponent(session.id) + '/remove', {}).then(function (data) {
+      removing = false;
+      confirmRemoveFor = null;
+      confirmRemoveAllIds = null;
+      show(data.message || ('Removed session ' + session.id + '.'), false);
+      pollAfterRemoval();
+    }, function (error) {
+      removing = false;
+      confirmRemoveFor = null;
+      show(error.message, true);
+      pollSessions();
+    });
+  }
+
+  function removeMany(ids) {
+    if (removing) return;
+    removing = true;
+    var removed = 0;
+    var failure = null;
+    var chain = Promise.resolve();
+    ids.forEach(function (id) {
+      chain = chain.then(function () {
+        return api('/api/sessions/' + encodeURIComponent(id) + '/remove', {}).then(function () { removed++; }, function (error) { if (!failure) failure = error; });
+      });
+    });
+    chain.then(function () {
+      removing = false;
+      confirmRemoveAllIds = null;
+      confirmRemoveFor = null;
+      if (failure) {
+        show(failure.message + (removed ? ' ' + removed + ' session' + (removed === 1 ? '' : 's') + ' removed.' : ''), true);
+      } else {
+        show('Removed ' + removed + ' session' + (removed === 1 ? '' : 's') + '.', false);
+      }
+      pollAfterRemoval();
+    });
+  }
+
+  function removeAllConfirmBox() {
+    var ids = (confirmRemoveAllIds || []).slice();
+    var box = el('div', 'remove-confirm remove-all-confirm');
+    var text = 'Remove all ' + ids.length + ' earlier session' + (ids.length === 1 ? '' : 's') + (confirmRemoveAllFiltered ? ' currently shown' : '') + '? Their records will be deleted and cannot be undone.';
+    box.appendChild(el('span', '', text));
+    var yes = el('button', 'confirm', 'Yes, remove them');
+    yes.type = 'button';
+    yes.setAttribute('aria-label', 'Confirm removing all ' + ids.length + ' earlier sessions');
+    yes.onclick = function () { yes.disabled = true; removeMany(ids); };
+    var no = el('button', 'secondary', 'Cancel');
+    no.type = 'button';
+    no.setAttribute('aria-label', 'Cancel removing all earlier sessions');
+    no.onclick = function () { confirmRemoveAllIds = null; renderList(); };
+    box.appendChild(yes);
+    box.appendChild(no);
+    return box;
+  }
+
   function sessionRow(session) {
+    // The entry wraps the row button and, for a finished session, its Remove control as siblings.
+    var entry = el('div', 'session-entry');
     var row = el('button', 'session' + (session.id === selectedId ? ' selected' : ''));
     row.type = 'button';
     row.title = (session.project ? session.project + ' · ' : '') + session.id;
+    // In the Commands view the tooltip carries the full command line, since the visible title is shortened.
+    var fullCommand = commandText(session);
+    if (listView !== 'agents' && fullCommand) row.title = fullCommand + ' · ' + row.title;
     var top = el('div', 'top');
     var dot = el('span', 'dot ' + session.state);
     dot.setAttribute('aria-hidden', 'true');
     top.appendChild(dot);
-    var title = sessionTitle(session);
+    var title = rowTitle(session);
     top.appendChild(el('span', 'title', title));
     // The dot is colour alone, so the state is also there as words.
     top.appendChild(el('span', 'sr', session.state));
     row.appendChild(top);
     var project = baseName(session.project);
-    var sub = [session.agent, project !== title ? project : '', session.age].filter(function (part) { return !!part; });
+    var sub;
+    if (listView === 'agents') {
+      sub = [session.agent, project !== title ? project : '', session.age];
+    } else {
+      // The default name of a one-off run is shell@<project>, which repeats the project below it, so only a name the user chose is shown here.
+      var chosenName = session.name && session.name !== 'shell@' + project && session.name !== title ? session.name : '';
+      sub = [chosenName, project !== title ? project : '', session.age];
+    }
+    sub = sub.filter(function (part) { return !!part; });
     row.appendChild(el('div', 'sub', sub.join(' · ')));
     // Only what needs a look gets a badge.
     var flags = [];
@@ -269,30 +594,95 @@ export function renderUiPage(nonce: string): string {
       flags.forEach(function (flag) { box.appendChild(el('span', 'badge ' + flag[1], flag[0])); });
       row.appendChild(box);
     }
-    row.onclick = function () { selectedId = session.id; confirmStopFor = null; panel = null; renderList(); pollDetail(); };
-    return row;
+    row.onclick = function () { selectedId = session.id; confirmStopFor = null; confirmRemoveFor = null; confirmRemoveAllIds = null; renderList(); pollDetail(); };
+    entry.appendChild(row);
+    // A running session can never be removed, so it gets no control here; the server refuses it too.
+    if (session.state !== 'running') {
+      if (confirmRemoveFor === session.id) {
+        var confirmBox = el('div', 'remove-confirm');
+        confirmBox.appendChild(el('span', '', 'Remove ' + title + '? Its record will be deleted and cannot be undone.'));
+        var yesButton = el('button', 'confirm', 'Yes, remove it');
+        yesButton.type = 'button';
+        yesButton.setAttribute('aria-label', 'Confirm removing session ' + title + ' (' + session.id + ')');
+        yesButton.onclick = function () { removeOne(session, yesButton); };
+        var noButton = el('button', 'secondary', 'Cancel');
+        noButton.type = 'button';
+        noButton.setAttribute('aria-label', 'Cancel removing session ' + title + ' (' + session.id + ')');
+        noButton.onclick = function () { confirmRemoveFor = null; renderList(); };
+        confirmBox.appendChild(yesButton);
+        confirmBox.appendChild(noButton);
+        entry.appendChild(confirmBox);
+      } else {
+        var removeButton = el('button', 'danger remove', 'Remove');
+        removeButton.type = 'button';
+        removeButton.setAttribute('aria-label', 'Remove session ' + title + ' (' + session.id + ')');
+        removeButton.title = 'Delete this record. It cannot be undone.';
+        removeButton.onclick = function () { confirmRemoveFor = session.id; confirmRemoveAllIds = null; renderList(); };
+        entry.appendChild(removeButton);
+      }
+    }
+    return entry;
   }
 
   function renderList() {
     var listScroll = listEl.scrollTop;
     var needle = searchEl.value.trim().toLowerCase();
     listEl.replaceChildren();
-    var visible = sessions.filter(function (session) { return matches(session, needle) && statusMatches(session); });
+    updateViewSwitch();
+    var inView = viewSessions();
+    // Search and the status filter narrow only the shown view, never the other one.
+    var visible = inView.filter(function (session) { return matches(session, needle) && statusMatches(session); });
+    var viewNoun = listView === 'agents' ? 'agent sessions' : 'command sessions';
     if (sessions.length === 0) {
       line(listEl, 'No sessions yet. Start one with vajra, vajra run -- <command>, or an agent command such as vajra claude; then it appears here.', 'empty');
+    } else if (inView.length === 0) {
+      // The shown view is empty but the other is not: say so here, where the reader is looking, and offer the switch itself.
+      var empty = el('div', 'empty');
+      var otherCount = sessions.length - inView.length;
+      empty.appendChild(el('div', '', listView === 'agents'
+        ? 'No agent sessions. You have ' + otherCount + ' command session' + (otherCount === 1 ? '' : 's') + ' instead.'
+        : 'No command sessions. You have ' + otherCount + ' agent session' + (otherCount === 1 ? '' : 's') + ' instead.'));
+      var showOther = el('button', 'secondary', listView === 'agents' ? 'Show commands' : 'Show agents');
+      showOther.type = 'button';
+      showOther.setAttribute('aria-label', listView === 'agents' ? 'Show command sessions' : 'Show agent sessions');
+      showOther.onclick = function () { switchView(listView === 'agents' ? 'commands' : 'agents', true); };
+      empty.appendChild(showOther);
+      listEl.appendChild(empty);
     } else if (visible.length === 0) {
-      line(listEl, 'No sessions match that filter. Clear the search or the status filter to see all ' + sessions.length + ' sessions.', 'empty');
+      line(listEl, 'No ' + viewNoun + ' match that filter. Clear the search or the status filter to see all ' + inView.length + ' ' + viewNoun + '.', 'empty');
     }
     var live = visible.filter(function (session) { return session.state === 'running'; });
     var past = visible.filter(function (session) { return session.state !== 'running'; });
     [['Running', live], ['Earlier', past]].forEach(function (group) {
       if (!group[1].length) return;
-      line(listEl, group[0], 'group');
+      var heading = el('div', 'group');
+      heading.appendChild(el('span', '', group[0]));
+      if (group[0] === 'Earlier' && confirmRemoveAllIds === null) {
+        var allButton = el('button', 'danger', 'Remove all');
+        allButton.type = 'button';
+        allButton.setAttribute('aria-label', 'Remove all ' + group[1].length + ' earlier sessions shown');
+        allButton.title = 'Delete the records of the earlier sessions shown.';
+        allButton.onclick = function () {
+          confirmRemoveFor = null;
+          // Snapshot the shown ids now: the confirmation acts on exactly these, even if the list polls again. The other view counts as a filter here, because its sessions are not shown either.
+          confirmRemoveAllFiltered = !!(needle || sessionStatus !== 'all' || viewSessions().length !== sessions.length);
+          confirmRemoveAllIds = group[1].map(function (session) { return session.id; });
+          renderList();
+        };
+        heading.appendChild(allButton);
+      }
+      listEl.appendChild(heading);
+      if (group[0] === 'Earlier' && confirmRemoveAllIds !== null) listEl.appendChild(removeAllConfirmBox());
       group[1].forEach(function (session) { listEl.appendChild(sessionRow(session)); });
     });
     listEl.scrollTop = listScroll;
-    var running = sessions.filter(function (session) { return session.state === 'running'; }).length;
-    statusEl.textContent = sessions.length + ' session' + (sessions.length === 1 ? '' : 's') + (running ? ', ' + running + ' running' : '');
+    // The header counts the shown view, so it never promises sessions the list is not showing.
+    var running = runningCount(inView);
+    if (listView === 'agents') {
+      statusEl.textContent = inView.length + ' agent session' + (inView.length === 1 ? '' : 's') + (running ? ', ' + running + ' running' : '');
+    } else {
+      statusEl.textContent = inView.length + ' command' + (inView.length === 1 ? '' : 's') + (running ? ', ' + running + ' running' : '');
+    }
   }
 
   function fieldList(into, pairs) {
@@ -330,9 +720,13 @@ export function renderUiPage(nonce: string): string {
 
   function downloadExport(session, format, button) {
     button.disabled = true;
+    var exportHeaders = {};
+    if (secret) exportHeaders['X-Vajra-Dashboard-Secret'] = secret;
     fetch('/api/sessions/' + encodeURIComponent(session.id) + '/export?format=' + format, {
-      headers: { Authorization: 'Bearer ' + token },
+      credentials: 'same-origin',
+      headers: exportHeaders,
     }).then(function (res) {
+      if (res.status === 401) rejectAuth();
       var name = exportFilenameFor(session, format);
       var headerName = null;
       try {
@@ -377,41 +771,69 @@ export function renderUiPage(nonce: string): string {
   }
 
   // Restart a running session from here: the same verified signal as vajra restart. It reads the rules on disk again
-  // and resumes the agent. A headless session has no restart loop, so it gets no button.
+  // and resumes the agent. A headless session has no restart loop, so it gets no button. Alongside it, the
+  // session's own pending change (from its control socket) gets its Apply: a live network change applies
+  // with no restart, any other pending change applies and restarts through the socket, saying why first.
+  // Every button is bound to the session it was rendered for; a late answer for a session no longer
+  // selected is ignored rather than shown under the new one.
   function renderRestartBox(into, session) {
     if (!session || session.state !== 'running' || session.headless) return;
+    var forId = session.id;
     var wrap = el('div'); wrap.id = 'restart-box';
     var button = el('button', 'secondary', session.rulesChanged ? 'Restart to apply the new rules' : 'Restart session');
     button.type = 'button';
     button.onclick = function () {
       button.disabled = true;
-      api('/api/sessions/' + encodeURIComponent(session.id) + '/restart', {}).then(function (data) {
+      api('/api/sessions/' + encodeURIComponent(forId) + '/restart', {}).then(function (data) {
+        if (forId !== selectedId) return;
         show(data.message || 'Restart requested.', false);
         pollSessions();
-      }, function (error) { show(error.message, true); pollDetail(); });
+      }, function (error) { if (forId !== selectedId) return; show(error.message, true); pollDetail(); });
     };
     button.title = 'Reads the rules on disk again and resumes the agent.';
     wrap.appendChild(button);
     into.appendChild(wrap);
     if (session.rulesChanged) into.appendChild(el('span', 'muted', 'The rules on disk differ from the ones this session started with.'));
+    var status = controlSessionId === forId ? controlStatus : null;
+    var change = status && status.change;
     // What the session itself says the change needs, and what the restart would end (text only: process names come from the shell).
-    if (control && control.change && control.change.kind === 'restart') {
-      var parts = [];
-      if (control.change.reasons && control.change.reasons.length) parts.push('Why a restart: ' + control.change.reasons.join('; ') + '.');
-      var preview = control.preview;
-      if (preview && preview.agent) parts.push('Restart resumes ' + preview.agent + (preview.resume ? ' with: ' + preview.resume : '') + '.');
-      if (preview && preview.others && preview.others.length) parts.push('These will end and are not resumed: ' + preview.others.join(', ') + '.');
-      line(into, parts.join(' '), 'muted');
+    if (change && change.kind === 'restart') {
+      var detail = ctlChangeDetail(change, status.preview);
+      if (detail) line(into, detail, 'muted');
+      var applyRestart = el('button', '', 'Apply and restart shell');
+      applyRestart.type = 'button';
+      applyRestart.onclick = function () {
+        applyRestart.disabled = true;
+        api('/api/sessions/' + encodeURIComponent(forId) + '/control/apply', {}).then(function () {
+          if (forId !== selectedId) return;
+          show('Restarting the shell...', false);
+          pollDetail();
+        }, function (error) { if (forId !== selectedId) return; show(error.message, true); pollDetail(); });
+      };
+      into.appendChild(applyRestart);
     }
-    if (control && control.change && control.change.kind === 'live') {
+    if (change && change.kind === 'live') {
       var applyNow = el('button', '', 'Apply the network change now');
       applyNow.type = 'button';
       applyNow.onclick = function () {
         applyNow.disabled = true;
-        api('/api/sessions/' + encodeURIComponent(session.id) + '/control/apply', {}).then(function () { show('Applied now, with no restart.', false); pollDetail(); }, function (error) { show(error.message, true); pollDetail(); });
+        api('/api/sessions/' + encodeURIComponent(forId) + '/control/apply', {}).then(function () {
+          if (forId !== selectedId) return;
+          show('Applied now, with no restart.', false);
+          pollDetail();
+        }, function (error) { if (forId !== selectedId) return; show(error.message, true); pollDetail(); });
       };
       into.appendChild(applyNow);
     }
+  }
+
+  // The running session's own warnings, above the tabs so they stay in sight on every tab: overload
+  // (with the time left to act when critical) and a policy file that cannot be used.
+  function renderControlBanners(into, detail) {
+    if (!controlStatus || controlSessionId !== detail.session.id) return;
+    var overloadText = ctlOverloadText(controlStatus.overload);
+    if (overloadText) into.appendChild(el('div', 'ctl-banner', overloadText));
+    if (controlStatus.problem) into.appendChild(el('div', 'ctl-banner problem', 'The rules cannot be used: ' + controlStatus.problem));
   }
 
   function renderStopBox(into, session) {
@@ -429,11 +851,14 @@ export function renderUiPage(nonce: string): string {
       yes.type = 'button';
       yes.onclick = function () {
         yes.disabled = true;
-        api('/api/sessions/' + encodeURIComponent(session.id) + '/stop', {}).then(function (data) {
+        var forId = session.id;
+        api('/api/sessions/' + encodeURIComponent(forId) + '/stop', {}).then(function (data) {
+          if (forId !== selectedId) return;
           confirmStopFor = null;
           show(data.message || 'Stopped.', false);
           pollSessions();
         }, function (error) {
+          if (forId !== selectedId) return;
           confirmStopFor = null;
           show(error.message, true);
           pollDetail();
@@ -595,7 +1020,200 @@ export function renderUiPage(nonce: string): string {
     });
   }
 
+  // One rights edit, bound to the session it was rendered for. What was ticked is kept as pending until
+  // the session answers, so a poll re-render in between cannot untick it; a failed edit is dropped and
+  // the tree goes back to what the session holds.
+  function postRights(forId, entry, desired) {
+    controlPendingRights[entry.path] = { read: desired.read, write: desired.write, delete: desired.delete, create: desired.create };
+    api('/api/sessions/' + encodeURIComponent(forId) + '/control/rights', { path: entry.path, isDir: entry.isDir, read: desired.read, write: desired.write, delete: desired.delete, create: desired.create }).then(function () {
+      if (forId !== selectedId) return;
+      delete controlPendingRights[entry.path];
+      pollDetail();
+    }, function (error) {
+      if (forId !== selectedId) return;
+      delete controlPendingRights[entry.path];
+      show(error.message, true);
+      pollDetail();
+    });
+  }
+
+  function renderGitControl(into, detail) {
+    var forId = detail.session.id;
+    into.appendChild(el('h3', '', 'Git access'));
+    var row = el('div', 'rowline');
+    var label = el('label', '', 'Mode');
+    label.setAttribute('for', 'git-mode');
+    row.appendChild(label);
+    var select = document.createElement('select');
+    select.id = 'git-mode';
+    select.setAttribute('aria-label', 'Git access mode');
+    [['read-only', 'Read only'], ['commit', 'Allow commits']].forEach(function (pair) {
+      var option = document.createElement('option');
+      option.value = pair[0];
+      option.textContent = pair[1];
+      select.appendChild(option);
+    });
+    select.value = controlPendingGit || controlStatus.git || 'read-only';
+    select.onchange = function () {
+      var next = select.value;
+      controlPendingGit = next;
+      select.disabled = true;
+      api('/api/sessions/' + encodeURIComponent(forId) + '/control/git', { git: next }).then(function () {
+        if (forId !== selectedId) return;
+        controlPendingGit = null;
+        pollDetail();
+      }, function (error) {
+        if (forId !== selectedId) return;
+        controlPendingGit = null;
+        show(error.message, true);
+        pollDetail();
+      });
+    };
+    row.appendChild(select);
+    into.appendChild(row);
+    line(into, 'Changes take effect after Apply and restart shell.', 'muted');
+  }
+
+  // Files, upper half: the permissions edited here, drawn from the folders the poll fetched
+  // for this session. Read-only sessions get the one line that says why, and the changes below them.
+  function renderPermissions(into, detail) {
+    var forId = detail.session.id;
+    into.appendChild(el('h3', '', 'File permissions'));
+    if (!controlEditable(detail)) { line(into, controlReadOnlyReason(detail), 'muted'); return; }
+    if (controlListsError) line(into, controlListsError, 'muted');
+    var treeBox = el('div');
+    treeBox.id = 'perm-tree';
+    into.appendChild(treeBox);
+    ctlRenderTree(treeBox, {
+      expanded: controlExpanded,
+      pending: controlPendingRights,
+      getFolder: function (path) { return controlLists[path] || null; },
+      onExpand: function (path) {
+        if (forId !== selectedId) return;
+        controlExpanded[path] = !controlExpanded[path];
+        pollDetail();
+      },
+      onToggle: function (entry, desired) { postRights(forId, entry, desired); },
+    });
+    line(into, 'Tick a box to change a right. Changes take effect after Apply and restart shell.', 'muted');
+    renderGitControl(into, detail);
+  }
+
+  // Recent denials from the running shell, with a one-click Allow: the
+  // session re-checks that the host was really refused to it before adding anything.
+  function renderControlDenials(into, detail, denials) {
+    var forId = detail.session.id;
+    var denied = denials.filter(function (denial) { return denial.kind !== 'failed'; });
+    var failed = denials.filter(function (denial) { return denial.kind === 'failed'; });
+    into.appendChild(el('h3', 'subhead', 'Recent denials from the running shell'));
+    if (!denied.length) line(into, 'No recent denials.', 'muted');
+    denied.forEach(function (denial) {
+      var row = ctlDenialRow(denial);
+      if (denial.offerable) {
+        var allow = el('button', '', 'Allow ' + denial.target);
+        allow.type = 'button';
+        allow.onclick = function () {
+          allow.disabled = true;
+          api('/api/sessions/' + encodeURIComponent(forId) + '/control/network/allow-denied', { host: denial.target }).then(function (data) {
+            if (forId !== selectedId) return;
+            show(data && data.live ? 'Allowed ' + denial.target + ' now, with no restart. Ask the agent to try again.' : 'Saved ' + denial.target + '; it waits for the restart the session already needs.', false);
+            pollDetail();
+          }, function (error) { if (forId !== selectedId) return; show(error.message, true); pollDetail(); });
+        };
+        row.appendChild(allow);
+      } else {
+        row.appendChild(el('span', 'muted', 'not a valid host:443 denial, so it cannot be allowed here'));
+      }
+      into.appendChild(row);
+    });
+    if (failed.length) {
+      into.appendChild(el('h3', 'subhead', 'Allowed hosts that failed to connect'));
+      failed.forEach(function (denial) { into.appendChild(ctlDenialRow(denial)); });
+    }
+  }
+
+  // Network, upper half: the rules themselves, applied against on disk, exactly as the session
+  // shows them. The mode switch asks with the session's own confirmation text (the session compares
+  // the same text back), and the add box's half-typed host lives in a variable, so the poll rebuild
+  // neither loses it nor moves focus away from it while it is being typed.
+  function renderNetworkRules(into, detail) {
+    var forId = detail.session.id;
+    into.appendChild(el('h3', '', 'Rules'));
+    if (!controlEditable(detail)) { line(into, controlReadOnlyReason(detail), 'muted'); return; }
+    if (!controlNetwork) { line(into, 'Loading network rules\\u2026', 'muted'); return; }
+    var data = controlNetwork;
+    var applied = data.applied, pending = data.pending;
+    var modeText = applied ? 'Applied: ' + applied.mode : 'No shell is running yet';
+    if (pending && (!applied || pending.mode !== applied.mode)) modeText += ' \\u00b7 on disk: ' + pending.mode;
+    line(into, modeText);
+    var appliedBox = el('div');
+    var pendingBox = el('div');
+    into.appendChild(appliedBox);
+    into.appendChild(pendingBox);
+    if (applied && pending && ctlSameNetwork(applied, pending)) {
+      ctlRenderNetworkList(appliedBox, 'Running shell and on disk (the same rules)', applied, 'same', null, controlEffectiveOpen);
+      if (data.problem) ctlLine(pendingBox, 'The rules cannot be used: ' + data.problem, 'muted');
+    } else {
+      ctlRenderNetworkList(appliedBox, 'Applied to the running shell', applied, 'applied', null, controlEffectiveOpen);
+      ctlRenderNetworkList(pendingBox, 'On disk (takes effect after Apply and restart shell)', pending, 'pending', applied, controlEffectiveOpen);
+      if (data.problem) ctlLine(pendingBox, 'The rules cannot be used: ' + data.problem, 'muted');
+    }
+    renderControlDenials(into, detail, data.denials || []);
+    var diskMode = pending ? pending.mode : applied ? applied.mode : 'open';
+    var toggle = el('button', '', diskMode === 'restricted' ? 'Switch to open networking' : 'Switch to restricted networking');
+    toggle.type = 'button';
+    toggle.onclick = function () {
+      var next = diskMode === 'restricted' ? 'open' : 'restricted';
+      var text = data.confirm && data.confirm[next];
+      // The session compares the same text, so the consequence has to be on screen and approved.
+      if (!text || !window.confirm(text)) return;
+      toggle.disabled = true;
+      api('/api/sessions/' + encodeURIComponent(forId) + '/control/network/mode', { mode: next, confirm: text }).then(function () {
+        if (forId !== selectedId) return;
+        pollDetail();
+      }, function (error) { if (forId !== selectedId) return; show(error.message, true); pollDetail(); });
+    };
+    into.appendChild(el('div', 'rowline')).appendChild(toggle);
+    var addRow = el('div', 'add-host-row');
+    var addLabel = el('label', '', 'Add a host');
+    addLabel.setAttribute('for', 'ctl-network-add-host');
+    addRow.appendChild(addLabel);
+    var input = document.createElement('input');
+    input.type = 'text';
+    input.id = 'ctl-network-add-host';
+    input.value = controlAddHostDraft;
+    input.placeholder = 'host.example:443';
+    input.setAttribute('aria-label', 'Add a host');
+    input.disabled = diskMode !== 'restricted';
+    input.oninput = function () {
+      controlAddHostDraft = input.value;
+      detailFocusKind = 'addhost';
+      if (lastDetail) renderDetail(lastDetail);
+    };
+    restoreFilterFocus(input, 'addhost');
+    var addButton = el('button', '', 'Add host');
+    addButton.type = 'button';
+    addButton.disabled = diskMode !== 'restricted';
+    addButton.onclick = function () {
+      var host = controlAddHostDraft.trim();
+      if (!host) return;
+      addButton.disabled = true;
+      api('/api/sessions/' + encodeURIComponent(forId) + '/control/network/allow', { host: host }).then(function (result) {
+        if (forId !== selectedId) return;
+        controlAddHostDraft = '';
+        show(result && result.live ? 'Allowed ' + host + ' now, with no restart. Ask the agent to try again.' : 'Saved ' + host + '; it takes effect after Apply and restart shell.', false);
+        pollDetail();
+      }, function (error) { if (forId !== selectedId) return; show(error.message, true); pollDetail(); });
+    };
+    addRow.appendChild(input);
+    addRow.appendChild(addButton);
+    into.appendChild(addRow);
+    line(into, 'One exact lowercase host:443 entry, for example host.example:443. Allowing a host applies on the agent\\u2019s next attempt, with no restart. Removing a host or switching mode needs a restart.', 'muted');
+  }
+
   function renderNetwork(into, detail) {
+    renderNetworkRules(into, detail);
+    into.appendChild(el('h3', '', 'Traffic'));
     if (!detail.hosts.length) { line(into, 'No hosts recorded yet.'); return; }
     var controls = el('div', 'rowline');
     controls.appendChild(filterBox('Filter hosts', 'Filter hosts by name, port or refusal reason', hostsFilter, 'hosts', function (value) { hostsFilter = value; }));
@@ -636,15 +1254,17 @@ export function renderUiPage(nonce: string): string {
         };
         allowRow.appendChild(input); allowRow.appendChild(copy);
         // The session's own control socket can allow it for this project at once, with no restart.
-        if (host.offerable && control && control.available && detail.session.state === 'running') {
+        if (host.offerable && controlEditable(detail)) {
           var now = el('button', '', 'Allow now');
           now.type = 'button';
           now.onclick = function () {
             now.disabled = true;
-            api('/api/sessions/' + encodeURIComponent(detail.session.id) + '/control/allow', { host: host.target }).then(function (data) {
+            var forId = detail.session.id;
+            api('/api/sessions/' + encodeURIComponent(forId) + '/control/allow', { host: host.target }).then(function (data) {
+              if (forId !== selectedId) return;
               show(data.live ? 'Allowed ' + host.target + ' now, with no restart. Ask the agent to try again.' : 'Saved ' + host.target + '; it waits for the restart the session already needs.', false);
               pollDetail();
-            }, function (error) { show(error.message, true); pollDetail(); });
+            }, function (error) { if (forId !== selectedId) return; show(error.message, true); pollDetail(); });
           };
           allowRow.appendChild(now);
         }
@@ -658,6 +1278,8 @@ export function renderUiPage(nonce: string): string {
   }
 
   function renderFiles(into, detail) {
+    renderPermissions(into, detail);
+    into.appendChild(el('h3', '', 'Changes'));
     var controls = el('div', 'rowline');
     controls.appendChild(filterBox('Filter files', 'Filter files by path, operation or denied rule', filesFilter, 'files', function (value) { filesFilter = value; }));
     controls.appendChild(toggleChip('Denied only', filesDeniedOnly, function (on) { filesDeniedOnly = on; }));
@@ -771,28 +1393,23 @@ export function renderUiPage(nonce: string): string {
     into.appendChild(box);
   }
 
-  // The address is used only when it is exactly a loopback URL with a token fragment, so a broken or hostile answer cannot send the browser anywhere else.
-  var PANEL_URL = /^http:\\/\\/127\\.0\\.0\\.1:\\d+\\/#token=[A-Za-z0-9_-]+$/;
-  function renderConfigure(into, session) {
-    if (session.state !== 'running') return;
-    if (session.headless) { into.appendChild(el('span', 'muted', 'Headless sessions have no control page.')); return; }
-    if (panel && panel.available === true && typeof panel.url === 'string' && PANEL_URL.test(panel.url)) {
-      var link = el('a', 'button', 'Configure ↗');
-      link.href = panel.url;
-      link.setAttribute('target', '_blank');
-      link.setAttribute('rel', 'noopener noreferrer');
-      into.appendChild(link);
-    } else if (panel && typeof panel.reason === 'string') {
-      into.appendChild(el('span', 'muted', panel.reason));
-    }
-  }
-
   function renderDetail(detail) {
     lastDetail = detail;
     var detailScroll = detailEl.scrollTop;
     detailEl.replaceChildren();
     if (!detail) {
-      detailEl.appendChild(el('div', 'empty', sessions.length ? 'Select a session.' : 'No sessions yet. Start one with vajra (a confined shell), vajra run -- <command>, or vajra claude; then it appears here.'));
+      var emptyText;
+      if (sessions.length === 0) {
+        emptyText = 'No sessions yet. Start one with vajra (a confined shell), vajra run -- <command>, or vajra claude; then it appears here.';
+      } else if (viewSessions().length === 0) {
+        // Nothing is selected because the shown view holds nothing: name the other view instead of asking for a selection that cannot be made.
+        emptyText = listView === 'agents'
+          ? 'No agent sessions. Switch to Commands to see your one-off commands and plain shells.'
+          : 'No command sessions. Switch to Agents to see your agent sessions.';
+      } else {
+        emptyText = 'Select a session.';
+      }
+      detailEl.appendChild(el('div', 'empty', emptyText));
       return;
     }
     var session = detail.session;
@@ -807,10 +1424,10 @@ export function renderUiPage(nonce: string): string {
     var context = [session.agent, session.project, session.age ? session.age + ' old' : '', session.network ? session.network + ' network' : ''];
     line(detailEl, context.filter(function (part) { return !!part; }).join(' · '), 'muted');
     var actions = el('div', 'actions');
-    renderConfigure(actions, session);
     renderRestartBox(actions, session);
     renderStopBox(actions, session);
     detailEl.appendChild(actions);
+    renderControlBanners(detailEl, detail);
     renderAttention(detailEl, detail);
     var tabs = el('div'); tabs.id = 'tabs';
     tabs.setAttribute('role', 'tablist');
@@ -834,18 +1451,68 @@ export function renderUiPage(nonce: string): string {
   }
 
   function pollDetail() {
+    if (authFailed) return Promise.resolve();
     if (!selectedId) { renderDetail(null); return; }
     var id = selectedId;
-    var running = sessions.some(function (session) { return session.id === id && session.state === 'running' && !session.headless; });
-    // A session with no control socket (headless, an older build) is simply not controllable: not an error.
-    var controlView = running ? api('/api/sessions/' + encodeURIComponent(id) + '/control').then(function (data) { return data; }, function () { return null; }) : Promise.resolve(null);
-    var panelView = running ? api('/api/sessions/' + encodeURIComponent(id) + '/panel').then(function (data) { return data; }, function () { return null; }) : Promise.resolve(null);
-    return Promise.all([api('/api/sessions/' + encodeURIComponent(id)), controlView, panelView]).then(function (both) {
-      control = both[1];
-      panel = both[2];
+    // The selection changed since the last poll: start its control state again before asking again.
+    if (id !== controlSessionId) resetControlState(id);
+    var summary = null;
+    sessions.forEach(function (session) { if (session.id === id) summary = session; });
+    var running = !!summary && summary.state === 'running' && !summary.headless;
+    // A session with no control socket (headless, an older build) is simply not controllable: its
+    // status answer fails and is remembered as the reason, not shown as a page error.
+    function controlView(suffix) {
+      return api('/api/sessions/' + encodeURIComponent(id) + '/control' + suffix).then(function (data) { return { data: data }; }, function (error) { return { error: error }; });
+    }
+    var statusView = running ? controlView('/status') : Promise.resolve(null);
+    var networkView = running ? controlView('/network') : Promise.resolve(null);
+    // The rights tree needs the folders the user has opened (the root always); asking for them only
+    // while the Files tab is showing keeps every other poll to the status and network answers.
+    var listPaths = running && activeTab === 'files'
+      ? Object.keys(controlExpanded).filter(function (path) { return controlExpanded[path]; })
+      : [];
+    if (running && activeTab === 'files' && listPaths.indexOf('') < 0) listPaths.unshift('');
+    var listViews = listPaths.map(function (path) {
+      return api('/api/sessions/' + encodeURIComponent(id) + '/control/list?path=' + encodeURIComponent(path)).then(function (data) { return { path: path, data: data }; }, function (error) { return { path: path, error: error }; });
+    });
+    var requests = [api('/api/sessions/' + encodeURIComponent(id)), statusView, networkView].concat(listViews);
+    return Promise.all(requests).then(function (results) {
+      // A late answer for a session that is no longer selected must not overwrite the one now shown:
+      // the poll that follows the switch is already asking for the new session.
+      if (id !== selectedId) return;
+      if (running) {
+        var statusResult = results[1];
+        if (statusResult && statusResult.data) {
+          controlStatus = statusResult.data;
+          controlAvailable = true;
+          controlUnavailable = null;
+        } else {
+          controlStatus = null;
+          controlAvailable = false;
+          controlUnavailable = statusResult && statusResult.error ? statusResult.error.message : 'it did not answer';
+        }
+        var networkResult = results[2];
+        controlNetwork = networkResult && networkResult.data ? networkResult.data : null;
+        var listsError = null;
+        results.slice(3).forEach(function (result) {
+          if (result.data) controlLists[result.path] = result.data;
+          else if (result.error) {
+            listsError = result.error.message;
+            if (result.path === '') delete controlLists[''];
+          }
+        });
+        controlListsError = listsError;
+      } else {
+        controlStatus = null;
+        controlNetwork = null;
+        controlAvailable = false;
+        controlUnavailable = null;
+      }
       if (bannerKind === 'detail') { banner.hidden = true; bannerKind = null; }
-      renderDetail(both[0]);
+      renderDetail(results[0]);
     }, function (error) {
+      if (authFailed) return;
+      if (id !== selectedId) return;
       if (serverUp) {
         // The server answered moments ago, so this is the record, not the
         // connection: say so in the pane, not only in the banner.
@@ -860,22 +1527,34 @@ export function renderUiPage(nonce: string): string {
   function pollSessions() {
     // A skipped tick is one step of the backoff: no request, no banner
     // change, and nothing written to the console.
+    if (authFailed) return Promise.resolve();
     if (skipTicks > 0) { skipTicks--; return Promise.resolve(); }
+    // Until the one login exchange has handed over the second secret there is nothing to poll with: a fragment token retries the login here (each interval tick is a retry), and with neither token nor secret this tab was never logged in, which the plain message says once instead of polling a refused credential forever.
+    if (!secret) {
+      if (loginToken) return attemptLogin().then(function (data) { return data && !authFailed ? pollSessions() : null; });
+      rejectAuth();
+      return Promise.resolve();
+    }
     return api('/api/sessions').then(function (data) {
       connFailures = 0;
       skipTicks = 0;
       serverUp = true;
       hideConnectionBanner();
       sessions = data.sessions || [];
-      var stillThere = sessions.some(function (session) { return session.id === selectedId; });
-      if (!stillThere) {
-        var first = sessions.filter(function (session) { return session.state === 'running'; })[0] || sessions[0];
-        selectedId = first ? first.id : null;
-        if (!first) confirmStopFor = null;
+      // The poll replaces the list but not the chosen view: a selection that is gone, or was never in this view, is replaced from within the view.
+      ensureSelectionInView();
+      // An open removal confirmation survives this poll while its sessions are still there; one whose record is gone is dropped.
+      if (confirmRemoveFor !== null && !sessions.some(function (session) { return session.id === confirmRemoveFor; })) confirmRemoveFor = null;
+      if (confirmRemoveAllIds !== null) {
+        confirmRemoveAllIds = confirmRemoveAllIds.filter(function (id) { return sessions.some(function (session) { return session.id === id; }); });
+        if (!confirmRemoveAllIds.length) confirmRemoveAllIds = null;
       }
       renderList();
+      pollSystem();
       return pollDetail();
     }, function (error) {
+      if (authFailed) return;
+      markSystemStale();
       connFailures += 1;
       serverUp = false;
       skipTicks = Math.min(Math.pow(2, connFailures) - 1, 15);
@@ -884,10 +1563,13 @@ export function renderUiPage(nonce: string): string {
     });
   }
 
-  searchEl.oninput = renderList;
+  if (viewAgentsEl) viewAgentsEl.onclick = function () { switchView('agents', false); };
+  if (viewCommandsEl) viewCommandsEl.onclick = function () { switchView('commands', false); };
+  // Changing what is shown ends a Remove-all confirmation: it was for the set that was shown when it was asked.
+  searchEl.oninput = function () { confirmRemoveAllIds = null; renderList(); };
   if (statusFilterEl) {
     statusFilterEl.value = sessionStatus;
-    statusFilterEl.onchange = function () { sessionStatus = statusFilterEl.value; renderList(); };
+    statusFilterEl.onchange = function () { sessionStatus = statusFilterEl.value; confirmRemoveAllIds = null; renderList(); };
   }
   pollSessions();
   setInterval(pollSessions, 2000);

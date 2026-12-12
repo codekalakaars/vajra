@@ -57,7 +57,7 @@ function fixture(t) {
     return dir
   }
   async function startUi(args = []) {
-    const child = track(spawn(process.execPath, [cli, 'ui', ...args], { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] }))
+    const child = track(spawn(process.execPath, [cli, 'ui', '--foreground', ...args], { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] }))
     let text = ''
     const found = new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error(`no dashboard line after 15s; got:\n${text}`)), 15_000)
@@ -141,7 +141,7 @@ test('ui with zero sessions: empty list, empty-state page, unknown detail is 404
   assert.ok(end !== null, 'ui did not exit on SIGINT')
 })
 
-test('ui refuses bad token, foreign Host and foreign Origin; page gets the control-page protections', async t => {
+test('ui refuses bad token, foreign Host and foreign Origin; page gets the dashboard protections', async t => {
   const fx = fixture(t)
   const ui = await fx.startUi()
   assert.equal((await ui.call('/api/sessions', { token: null })).status, 401)

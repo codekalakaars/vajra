@@ -8,6 +8,7 @@ import { loadUserConfig, userConfigPath } from '../guard/user-config.js'
 import { probeBubblewrap, probeNetworkNamespace, type BubblewrapStatus, type NetworkNamespaceStatus } from '../view/launch.js'
 import { bwrapRefusalMessage } from '../view/bwrap-resolution.js'
 import { resolveProject } from './project-root.js'
+import { printWrapped, terminalWidth, wrapText } from './format.js'
 import { diagnose, guideFixes, readState, runCommand, type MachineState, type Problem } from './doctor-fix.js'
 import {
   checkActivity,
@@ -106,15 +107,15 @@ function coreRow(partial: Omit<DoctorRow, 'detail' | 'fix' | 'data'> & Partial<P
   }
 }
 
-function renderRowLines(item: DoctorRow, color: boolean): string[] {
+function renderRowLines(item: DoctorRow, color: boolean, nameWidth: number, width: number | null = null): string[] {
   const symbol = item.status === 'ok' ? '✔' : item.status === 'problem' ? '✘' : 'ℹ'
   const code = item.status === 'ok' ? 32 : item.status === 'problem' ? 31 : 33
   const painted = color ? `\x1b[${code}m${symbol}\x1b[0m` : symbol
-  const head = `  ${painted}  ${item.name.padEnd(Math.max(12, item.name.length + 1))}${item.text}`
-  const lines = [head]
-  const indent = `  ${' '.repeat(3)}${' '.repeat(12)}`
-  if (item.detail !== null && item.detail !== '') lines.push(`${indent}${item.detail}`)
-  if (item.status === 'problem' && item.fix !== null && item.fix !== '') lines.push(`${indent}Fix: ${item.fix}`)
+  const head = `  ${painted}  ${item.name.padEnd(nameWidth)}${item.text}`
+  const indent = ' '.repeat(5 + nameWidth)
+  const lines = width === null ? [head] : wrapText(head, width, indent)
+  if (item.detail !== null && item.detail !== '') lines.push(...(width === null ? [`${indent}${item.detail}`] : wrapText(`${indent}${item.detail}`, width, indent)))
+  if (item.status === 'problem' && item.fix !== null && item.fix !== '') lines.push(...(width === null ? [`${indent}Fix: ${item.fix}`] : wrapText(`${indent}Fix: ${item.fix}`, width, ' '.repeat(indent.length + 5))))
   return lines
 }
 
@@ -127,6 +128,7 @@ export function renderChecklist(
   color = false,
   config?: { ok: boolean; text: string },
   extra?: DoctorExtra,
+  width: number | null = null,
 ): Checklist {
   const landlockOk = caps.filesystem === 'enforced'
   const rows: DoctorRow[] = []
@@ -204,8 +206,9 @@ export function renderChecklist(
   const extraRows: readonly DoctorRow[] = extra?.rows ?? []
   rows.push(...extraRows)
 
+  const nameWidth = Math.max(12, ...rows.map(row => row.name.length + 1))
   const lines = ['Vajra doctor', '']
-  for (const item of rows) lines.push(...renderRowLines(item, color))
+  for (const item of rows) lines.push(...renderRowLines(item, color, nameWidth, width))
 
   const ready = landlockOk && view.works && netns.works && problems.length === 0
     && (config?.ok ?? true)
@@ -217,16 +220,22 @@ export function renderChecklist(
   }
   lines.push('not ok: Vajra cannot open a shell on this machine yet.')
   for (const problem of problems) {
-    lines.push('', `  Cause   ${problem.message}`)
-    lines.push(problem.fix ? `  Fix     ${problem.fix.title}` : `  To do   ${problem.manual}`)
+    lines.push('')
+    lines.push(...(width === null ? [`  Cause   ${problem.message}`] : wrapText(`  Cause   ${problem.message}`, width, ' '.repeat(10))))
+    const remedy = problem.fix ? `  Fix     ${problem.fix.title}` : `  To do   ${problem.manual}`
+    lines.push(...(width === null ? [remedy] : wrapText(remedy, width, ' '.repeat(10))))
   }
-  if (problems.some(problem => problem.fix)) lines.push('', 'Run `vajra doctor --fix` to apply the fixes. It shows each command and asks first.')
+  if (problems.some(problem => problem.fix)) {
+    lines.push('')
+    const runFixes = 'Run `vajra doctor --fix` to apply the fixes. It shows each command and asks first.'
+    lines.push(...(width === null ? [runFixes] : wrapText(runFixes, width, '')))
+  }
   return { ready, lines, rows }
 }
 
 async function confirm(question: string): Promise<boolean> {
   if (!process.stdin.isTTY) {
-    console.log(`${question} (no terminal to ask on, so not running)`)
+    printWrapped(`${question} (no terminal to ask on, so not running)`, process.stdout)
     return false
   }
   const input = createInterface({ input: process.stdin, output: process.stdout })
@@ -247,6 +256,7 @@ export interface DoctorReportData {
 export interface CollectDoctorOptions {
   color?: boolean
   sessionProbes?: boolean
+  width?: number | null
 }
 
 function skippedSessionProbeRow(id: string, name: string, why: string): DoctorRow {
@@ -311,7 +321,7 @@ export async function collectDoctorReport(options: CollectDoctorOptions = {}): P
     checkActivity({ env: process.env }),
     checkDashboardDir({ env: process.env }),
   ]
-  const checklist = renderChecklist(caps, kernel, view, problems, netns, options.color ?? false, config, { rows: extraRows })
+  const checklist = renderChecklist(caps, kernel, view, problems, netns, options.color ?? false, config, { rows: extraRows }, options.width ?? null)
   return { checklist, problems, caps, kernel }
 }
 
@@ -324,12 +334,12 @@ export function doctorCommand(): Command {
     .addHelpText('after', '\nExit codes:\n  0  Vajra can run here (with --fix: and nothing is left to fix)\n  1  it cannot or a check row is a problem\n  125  bad options (--json with --fix)\n')
     .action(async (options: { fix?: boolean; json?: boolean }) => {
       if (options.json && options.fix) {
-        process.stderr.write('vajra: doctor: --json and --fix cannot be combined; --fix is interactive and --json is for scripts\n')
+        printWrapped('vajra: doctor: --json and --fix cannot be combined; --fix is interactive and --json is for scripts', process.stderr, { indent: ' '.repeat(15) })
         process.exitCode = DOCTOR_EXIT_USAGE
         return
       }
       const color = Boolean(process.stdout.isTTY) && process.env.NO_COLOR === undefined && !options.json
-      const first = await collectDoctorReport({ color })
+      const first = await collectDoctorReport({ color, width: terminalWidth(process.stdout) })
       if (options.json) {
         const report = {
           ready: first.checklist.ready,
@@ -349,21 +359,22 @@ export function doctorCommand(): Command {
         process.exitCode = first.checklist.ready ? DOCTOR_EXIT_ENFORCED : DOCTOR_EXIT_UNENFORCED
         return
       }
-      for (const line of first.checklist.lines) console.log(line)
+      for (const line of first.checklist.lines) printWrapped(line, process.stdout, { indent: '' })
       if (!options.fix) {
         process.exitCode = first.checklist.ready ? DOCTOR_EXIT_ENFORCED : DOCTOR_EXIT_UNENFORCED
         return
       }
       if (first.checklist.ready) return
       if (first.problems.length === 0) {
-        console.log('')
-        console.log('Nothing here has a repair `vajra doctor --fix` can run; the rows above name the exact fix for each problem.')
+        printWrapped('', process.stdout)
+        printWrapped('Nothing here has a repair `vajra doctor --fix` can run; the rows above name the exact fix for each problem.', process.stdout)
         process.exitCode = DOCTOR_EXIT_UNENFORCED
         return
       }
-      console.log('')
+      printWrapped('', process.stdout)
       const ready = await guideFixes(first.problems, {
-        write: line => console.log(line),
+        // Lines indented four spaces are commands (and the content fed to them): printed whole.
+        write: line => { if (line.startsWith('    ')) console.log(line); else printWrapped(line, process.stdout) },
         confirm,
         run: runCommand,
         recheck: () => diagnose(gatherState()),

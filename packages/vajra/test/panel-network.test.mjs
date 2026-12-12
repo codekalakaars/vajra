@@ -1,14 +1,14 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { request } from 'node:http'
 import { connect } from 'node:net'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { controlCall } from './support/control-socket.mjs'
 
 const dist = join(import.meta.dirname, '..', 'dist')
-const { startPanel } = await import(pathToFileURL(join(dist, 'panel', 'server.js')).href)
+const { startControlServer } = await import(pathToFileURL(join(dist, 'panel', 'control-server.js')).href)
 const { loadProjectPolicy, PolicyFileError } = await import(pathToFileURL(join(dist, 'guard', 'project-policy.js')).href)
 const { parseNetworkPolicy } = await import(pathToFileURL(join(dist, 'guard', 'network-policy.js')).href)
 const { modeConfirmation, offerableTargets, saveNetworkAllow, summariseDenials } = await import(pathToFileURL(join(dist, 'panel', 'network.js')).href)
@@ -26,21 +26,18 @@ async function panel(t, { policy, applied = null, denials = [] } = {}) {
   mkdirSync(join(root, 'src'))
   writeFileSync(join(root, 'a.txt'), 'x\n')
   if (policy !== undefined) writeFileSync(join(root, '.vajra.json'), JSON.stringify(policy))
-  const server = await startPanel({
+  const socket = join(root, 'control.sock')
+  const server = await startControlServer({
     projectRoot: root,
+    controlSocket: socket,
     appliedPolicy: () => '',
     agent: () => 'claude',
     onApply: () => {},
     network: () => ({ applied, denials }),
   })
   t.after(async () => { await server.close() })
-  const base = `http://127.0.0.1:${server.port}`
-  const call = (path, { method = 'GET', body, headers = {}, token = server.token } = {}) => fetch(base + path, {
-    method,
-    headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}), ...headers },
-    body: body ? JSON.stringify(body) : undefined,
-  })
-  return { root, server, base, call, file: join(root, '.vajra.json') }
+  const call = (path, options = {}) => controlCall(socket, path, options)
+  return { root, server, socket, call, file: join(root, '.vajra.json') }
 }
 
 const readFile = path => readFileSync(path, 'utf-8')
@@ -183,7 +180,7 @@ test('a host whose only records are failures cannot be allowed through the one-c
   assert.deepEqual(savedNetwork(root).allow, ['allowed.example:443', 'mixed.example:443'])
 })
 
-test('an allowed name that resolves to nothing is recorded as failed, not denied, through the panel', async (t) => {
+test('an allowed name that resolves to nothing is recorded as failed, not denied, through the control socket', async (t) => {
   const session = await startNetworkSession({
     allow: ['unresolvable.example:443'],
     resolver: async () => [],
@@ -213,7 +210,7 @@ test('an allowed name that resolves to nothing is recorded as failed, not denied
   const state = await (await call('/api/network')).json()
   assert.equal(state.denials.length, 1)
   assert.equal(state.denials[0].target, 'unresolvable.example:443')
-  assert.equal(state.denials[0].kind, 'failed', 'the panel reads the failure as failed, not denied')
+  assert.equal(state.denials[0].kind, 'failed', 'the control socket reads the failure as failed, not denied')
   assert.equal(state.denials[0].offerable, false)
   const before = readFile(file)
   const res = await call('/api/network/allow-denied', { method: 'POST', body: { host: 'unresolvable.example:443' } })
@@ -311,30 +308,20 @@ test('two quick edits are both kept', async (t) => {
   assert.deepEqual(savedNetwork(root).allow, ['allowed.example:443', 'first.example:443', 'second.example:443'])
 })
 
-test('every new network endpoint needs the token', async (t) => {
-  const { call } = await panel(t, { policy: restrictedPolicy, denials: [{ host: 'denied.example', port: 443, reason: 'x', at: 1 }] })
-  assert.equal((await call('/api/network', { token: null })).status, 401)
-  assert.equal((await call('/api/network', { token: 'wrong' })).status, 401)
-  assert.equal((await call('/api/network/allow', { method: 'POST', body: { host: 'a.example:443' }, token: null })).status, 401)
-  assert.equal((await call('/api/network/allow-denied', { method: 'POST', body: { host: 'denied.example:443' }, token: null })).status, 401)
-  assert.equal((await call('/api/network/mode', { method: 'POST', body: { mode: 'open', confirm: modeConfirmation('open') }, token: null })).status, 401)
+test('the network endpoints answer on the control socket with no token and serve no page there', async (t) => {
+  // The socket's 0600 mode in its private directory is the authority; the dashboard's own token,
+  // Host and Origin checks before it forwards are proven in ui-control-forward. No TCP port and
+  // no page exist on the session side any more.
+  const { call, server } = await panel(t, { policy: restrictedPolicy, denials: [{ host: 'denied.example', port: 443, reason: 'x', at: 1 }] })
+  assert.equal('port' in server, false)
+  assert.equal((await call('/')).status, 404)
+  assert.equal((await call('/api/network')).status, 200)
+  assert.equal((await call('/api/network/allow-denied', { method: 'POST', body: { host: 'denied.example:443' } })).status, 200)
 })
 
-test('the new endpoints keep the Host and Origin checks', async (t) => {
-  const { server } = await panel(t, { policy: restrictedPolicy })
-  const raw = (path, headers) => new Promise((resolve, reject) => {
-    const req = request({ host: '127.0.0.1', port: server.port, path, method: 'POST', headers: { Authorization: `Bearer ${server.token}`, 'Content-Type': 'application/json', ...headers } }, res => { res.resume(); resolve(res.statusCode) })
-    req.on('error', reject)
-    req.end('{}')
-  })
-  assert.equal(await raw('/api/network/allow', { Host: 'evil.example' }), 403)
-  assert.equal(await raw('/api/network/allow', { Host: `127.0.0.1:${server.port}`, Origin: 'http://evil.example' }), 403)
-  assert.equal(await raw('/api/network/mode', { Host: `127.0.0.1:${server.port}`, Origin: 'http://evil.example' }), 403)
-})
-
-test('the new endpoints require JSON and refuse an oversized body', async (t) => {
-  const { call, base, server } = await panel(t, { policy: restrictedPolicy })
-  const post = (path, body, type = 'application/json') => fetch(base + path, { method: 'POST', headers: { Authorization: `Bearer ${server.token}`, 'Content-Type': type }, body })
+test('the network endpoints require JSON and refuse an oversized body', async (t) => {
+  const { call, socket } = await panel(t, { policy: restrictedPolicy })
+  const post = (path, rawBody, contentType = 'application/json') => controlCall(socket, path, { method: 'POST', rawBody, headers: { 'Content-Type': contentType } })
   assert.equal((await post('/api/network/allow', 'host=new.example:443', 'text/plain')).status, 400)
   assert.equal((await post('/api/network/allow', '[]')).status, 400)
   assert.equal((await post('/api/network/allow', JSON.stringify({ host: 'a'.repeat(20000) }))).status, 400)

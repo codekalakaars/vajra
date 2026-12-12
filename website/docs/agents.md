@@ -105,4 +105,4 @@ Anything else is not carried over, and the restart line names it: an unknown fla
 
 A prompt is never re-sent, a one-shot resume selector is replaced by the continue option above, and a flag that looks like a credential is dropped without its value being printed or passed on.
 
-A direct `vajra run -- <command>` that is not a known agent restarts with the same command and arguments, unchanged. See [Dashboard and control page](dashboard.md#control-page).
+A direct `vajra run -- <command>` that is not a known agent restarts with the same command and arguments, unchanged. See [Dashboard](dashboard.md#changing-rules).

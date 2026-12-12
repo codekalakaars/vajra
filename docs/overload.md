@@ -18,7 +18,7 @@ machine, so an ordinary long build does not trip them.
 | 2. Stop the heaviest branch | A hard limit holds for 60 s and this session is a main cause | Stops the biggest part of its process tree, such as a runaway build. The agent and shell are spared if possible |
 | 3. Stop the session | Three actions did not help, or only the agent is left | SIGTERM, then SIGKILL; exit code 124 |
 
-Warnings appear as a badge in the dashboard, a banner on the control page, and
+Warnings appear as a banner in the dashboard, and
 the `LOAD` column of `vajra status`. They are not printed over an agent's
 screen; headless and piped runs get them on stderr. The line saying a session is
 being stopped is always printed.

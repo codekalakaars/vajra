@@ -1,12 +1,15 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { Script } from 'node:vm'
+import { controlCall } from './support/control-socket.mjs'
 
 const dist = join(import.meta.dirname, '..', 'dist')
-const { startPanel } = await import(pathToFileURL(join(dist, 'panel', 'server.js')).href)
+const { startControlServer } = await import(pathToFileURL(join(dist, 'panel', 'control-server.js')).href)
+const { renderUiPage } = await import(pathToFileURL(join(dist, 'ui', 'page.js')).href)
 
 const live = { kind: 'live', reasons: [], added: ['new.example:443'] }
 const restart = { kind: 'restart', reasons: ['git access changed'], added: [] }
@@ -19,8 +22,10 @@ async function panel(t, { report = none, liveResult = true, preview = null, over
   writeFileSync(join(root, '.vajra.json'), JSON.stringify({ version: 1, network: { mode: 'restricted', allow: ['old.example:443'] } }))
   const calls = { applyLive: 0, onApply: 0 }
   const state = { report }
-  const server = await startPanel({
+  const socket = join(root, 'control.sock')
+  const server = await startControlServer({
     projectRoot: root,
+    controlSocket: socket,
     appliedPolicy: () => '',
     agent: () => 'claude',
     onApply: () => { calls.onApply++ },
@@ -31,12 +36,8 @@ async function panel(t, { report = none, liveResult = true, preview = null, over
     network: () => ({ applied: null, denials: [{ host: 'new.example', port: 443, kind: 'denied', reason: 'it is not in the allowlist; add it to the network allowlist', at: Date.now() }] }),
   })
   t.after(async () => { await server.close() })
-  const call = (path, body) => fetch(`http://127.0.0.1:${server.port}${path}`, {
-    method: body === undefined ? 'GET' : 'POST',
-    headers: { Authorization: `Bearer ${server.token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  })
-  return { root, call, calls, state }
+  const call = (path, body) => controlCall(socket, path, body === undefined ? {} : { method: 'POST', body })
+  return { root, call, calls, state, server, socket }
 }
 
 test('an Allow after a denial is applied live, and the answer says so', async t => {
@@ -76,23 +77,20 @@ test('status reports what the change needs and, for a restart, what it will do',
   assert.equal((await (await nothing.call('/api/status')).json()).pending, false)
 })
 
-test('status carries the running overload level, and the page banners it as text with the time left to act', async t => {
+test('status carries the running overload level, and the dashboard banners it as text with the time left to act', async t => {
   const why = 'the session uses 400 MiB of memory, against a limit of 100 MiB <img src=x>'
   const { call } = await panel(t, { overload: () => ({ level: 'critical', why, actsInMs: 42_000 }) })
   const status = await (await call('/api/status')).json()
   assert.deepEqual(status.overload, { level: 'critical', why, actsInMs: 42_000 })
 
-  const { renderPage } = await import(pathToFileURL(join(dist, 'panel', 'page.js')).href)
-  const page = renderPage('nonce')
+  const page = renderUiPage('nonce')
   assert.ok(!page.includes('<img src=x'), 'the overload reason is never embedded as HTML')
   const script = page.match(/<script nonce="([^"]+)">([\s\S]*)<\/script>/)[2]
-  const { Script } = await import('node:vm')
   new Script(script)
-  assert.match(script, /overload-banner/)
-  assert.match(script, /status\.overload/)
-  assert.match(script, /overloadMessage\.textContent =/)
+  assert.match(script, /ctlOverloadText\(controlStatus\.overload\)/)
   assert.match(script, /actsInMs/)
   assert.ok(!script.includes('innerHTML'), 'the banner is written with textContent only')
+  assert.match(script, /textContent = overloadText|overloadMessage\.textContent|ctlOverloadText/)
 
   const warning = await panel(t, { overload: () => ({ level: 'warning', why: 'the session has 900 processes' }) })
   const warningStatus = await (await warning.call('/api/status')).json()
@@ -128,34 +126,31 @@ test('a live change that could not be applied falls back to the restart', async 
   assert.equal(calls.onApply, 1)
 })
 
-test('without a classifier every difference still restarts, as every page did before live edits', async t => {
+test('without a classifier every difference still restarts, as every dashboard edit did before live edits', async t => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-panel-live-')))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   mkdirSync(join(root, 'src'))
   writeFileSync(join(root, '.vajra.json'), JSON.stringify({ version: 1 }))
   let applied = 0
-  const server = await startPanel({ projectRoot: root, appliedPolicy: () => 'old text', agent: () => null, onApply: () => { applied++ } })
+  const socket = join(root, 'control.sock')
+  const server = await startControlServer({ projectRoot: root, controlSocket: socket, appliedPolicy: () => 'old text', agent: () => null, onApply: () => { applied++ } })
   t.after(async () => { await server.close() })
-  const headers = { Authorization: `Bearer ${server.token}`, 'Content-Type': 'application/json' }
-  const status = await (await fetch(`http://127.0.0.1:${server.port}/api/status`, { headers })).json()
+  const status = await (await controlCall(socket, '/api/status')).json()
   assert.equal(status.change.kind, 'restart')
-  await fetch(`http://127.0.0.1:${server.port}/api/apply`, { method: 'POST', headers, body: '{}' })
+  await controlCall(socket, '/api/apply', { method: 'POST', body: {} })
   assert.equal(applied, 1)
 })
 
-test('the restart explanation is written as text only, and the page script is valid JavaScript', async t => {
-  const { Script } = await import('node:vm')
+test('the restart explanation is written as text only, and the dashboard script is valid JavaScript', async t => {
   const { call } = await panel(t, { report: restart, preview: { agent: 'claude', resume: '<img src=x onerror=alert(1)>', dropped: [], others: ['<b>vite</b>'] } })
   const status = await (await call('/api/status')).json()
   assert.equal(status.preview.others[0], '<b>vite</b>', 'a process name is still data on the wire')
-  const { renderPage } = await import(pathToFileURL(join(dist, 'panel', 'page.js')).href)
-  const page = renderPage('nonce')
-  assert.ok(!page.includes('<img src=x'), 'the page never embeds server data')
+  const page = renderUiPage('nonce')
+  assert.ok(!page.includes('<img src=x'), 'the dashboard never embeds server data')
   const script = page.match(/<script nonce="([^"]+)">([\s\S]*)<\/script>/)[2]
   new Script(script)
   for (const unsafe of ['innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write', 'eval(', 'new Function']) assert.ok(!script.includes(unsafe), `uses ${unsafe}`)
-  assert.match(script, /detail\.textContent = parts\.join/)
-  assert.match(script, /message\.textContent = liveNote/)
+  assert.match(script, /ctlChangeDetail\(/)
 })
 
 test('edits wait until the shell is up: a write while it is starting is refused, a read is not', async t => {
@@ -164,61 +159,47 @@ test('edits wait until the shell is up: a write while it is starting is refused,
   mkdirSync(join(root, 'src'))
   writeFileSync(join(root, '.vajra.json'), JSON.stringify({ version: 1, network: { mode: 'restricted', allow: ['old.example:443'] } }))
   let up = false
-  const server = await startPanel({ projectRoot: root, appliedPolicy: () => '', agent: () => null, onApply: () => {}, ready: () => up })
+  const socket = join(root, 'control.sock')
+  const server = await startControlServer({ projectRoot: root, controlSocket: socket, appliedPolicy: () => '', agent: () => null, onApply: () => {}, ready: () => up })
   t.after(async () => { await server.close() })
-  const headers = { Authorization: `Bearer ${server.token}`, 'Content-Type': 'application/json' }
-  const post = () => fetch(`http://127.0.0.1:${server.port}/api/network/allow`, { method: 'POST', headers, body: JSON.stringify({ host: 'new.example:443' }) })
+  const post = () => controlCall(socket, '/api/network/allow', { method: 'POST', body: { host: 'new.example:443' } })
   const starting = await post()
   assert.equal(starting.status, 409)
   assert.match((await starting.json()).error, /still starting/)
-  assert.equal((await fetch(`http://127.0.0.1:${server.port}/api/status`, { headers })).status, 200)
+  assert.equal((await controlCall(socket, '/api/status')).status, 200)
   up = true
   assert.equal((await post()).status, 200)
 })
 
-test('the control socket answers the page API without a token, is mode 0600, and is removed on close', async t => {
-  const { request } = await import('node:http')
-  const { lstatSync, existsSync } = await import('node:fs')
+test('the control socket answers the API without a token, is mode 0600, serves no page, and is removed on close', async t => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-panel-sock-')))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   mkdirSync(join(root, 'src'))
   writeFileSync(join(root, '.vajra.json'), JSON.stringify({ version: 1, network: { mode: 'restricted', allow: ['old.example:443'] } }))
   const sock = join(root, 'control.sock')
   const calls = { applyLive: 0 }
-  const server = await startPanel({
-    projectRoot: root, appliedPolicy: () => '', agent: () => 'claude', onApply: () => {},
+  const server = await startControlServer({
+    projectRoot: root, controlSocket: sock, appliedPolicy: () => '', agent: () => 'claude', onApply: () => {},
     change: () => live, applyLive: () => { calls.applyLive++; return true },
-    controlSocket: sock,
   })
   let closed = false
   t.after(async () => { if (!closed) await server.close() })
+  assert.equal('port' in server, false, 'no TCP listener is opened for control')
   assert.equal(lstatSync(sock).isSocket(), true)
   assert.equal(lstatSync(sock).mode & 0o777, 0o600)
 
-  const viaSocket = (path, body) => new Promise((resolve, reject) => {
-    const req = request({ socketPath: sock, path, method: body === undefined ? 'GET' : 'POST', headers: body === undefined ? {} : { 'Content-Type': 'application/json' } }, res => {
-      let text = ''
-      res.on('data', chunk => { text += chunk })
-      res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(text) }))
-    })
-    req.on('error', reject)
-    if (body !== undefined) req.write(JSON.stringify(body))
-    req.end()
-  })
-  const status = await viaSocket('/api/status')
-  assert.equal(status.status, 200)
-  assert.equal(status.body.change.kind, 'live')
-  const allowed = await viaSocket('/api/network/allow', { host: 'new.example:443' })
-  assert.equal(allowed.status, 200)
-  assert.equal(allowed.body.live, true)
+  const status = await (await controlCall(sock, '/api/status')).json()
+  assert.equal(status.change.kind, 'live')
+  const allowedRes = await controlCall(sock, '/api/network/allow', { method: 'POST', body: { host: 'new.example:443' } })
+  assert.equal(allowedRes.status, 200)
+  const allowed = await allowedRes.json()
+  assert.equal(allowed.live, true)
   assert.equal(calls.applyLive, 1)
-
-  const noToken = await fetch(`http://127.0.0.1:${server.port}/api/status`)
-  assert.equal(noToken.status, 401)
+  assert.equal((await controlCall(sock, '/')).status, 404, 'the socket serves no page')
 
   await server.close()
   closed = true
-  assert.equal(existsSync(sock), false, 'the socket is removed when the page closes')
+  assert.equal(existsSync(sock), false, 'the socket is removed when the server closes')
 })
 
 test('the control socket path is not taken over: a stale socket is replaced, anything else is refused', async t => {
@@ -233,7 +214,7 @@ test('the control socket path is not taken over: a stale socket is replaced, any
   leftover.close()
   writeFileSync(join(root, 'regular'), 'x')
   const base = { projectRoot: root, appliedPolicy: () => '', agent: () => null, onApply: () => {} }
-  const ok = await startPanel({ ...base, controlSocket: stale })
+  const ok = await startControlServer({ ...base, controlSocket: stale })
   await ok.close()
-  await assert.rejects(startPanel({ ...base, controlSocket: join(root, 'regular') }), /not a socket/)
+  await assert.rejects(startControlServer({ ...base, controlSocket: join(root, 'regular') }), /not a socket/)
 })

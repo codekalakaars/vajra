@@ -12,6 +12,7 @@ import { SHIM_DIR } from '../session/notice.js'
 import { startWith } from '../session/resume.js'
 import { timingMark, timingMeasureAsync } from '../timing.js'
 import { cleanSessionName, defaultSessionName, sessionBashPromptCommand, sessionPrompt } from '../activity/name.js'
+import { listLines, terminalWidth } from './display.js'
 import { joinSessionCgroup, SANDBOX_CGROUP_DIR, SESSION_CGROUP_NAME } from '../session/cgroup.js'
 
 timingMark('inner-imports')
@@ -197,9 +198,11 @@ const networkBanner = (): void => {
     process.stderr.write('vajra: network: learning: every host on port 443 is allowed and recorded\n')
     return
   }
-  process.stderr.write(networkAllow.length === 0
-    ? 'vajra: network: restricted: no hosts allowed\n'
-    : `vajra: network: restricted to ${networkAllow.join(', ')}\n`)
+  if (networkAllow.length === 0) {
+    process.stderr.write('vajra: network: restricted: no hosts allowed\n')
+  } else {
+    for (const line of listLines('vajra: network: restricted to', networkAllow, terminalWidth(process.stderr))) process.stderr.write(`${line}\n`)
+  }
 }
 
 const shell = process.env.SHELL || '/bin/sh'

@@ -65,8 +65,8 @@ Session options may also be given before `run` (`vajra --project ~/code/app run 
 | `--name <label>` | Name the session (1–40 printable characters). Shown in `vajra status`, the activity record and the shell prompt; accepted by `vajra stop` and `vajra activity show` in place of the id. |
 | `--preset balanced\|review` | In-memory policy only when the project has no `.vajra.json`; nothing is written. `balanced` is the default (the `vajra init` proposal, filtered environment included); `review` is read-only. A project’s own file always wins. |
 | `--network open\|restricted` | This run’s network only — never from a project file. `restricted` is the default: only the agent’s model API and the project’s registries, as exact hosts, through the proxy. `open` shares the host network and prints a warning. See [Network policy](network.md). |
-| `--headless` | No control page, no restart loop: the command runs once and Vajra exits with its code. One status line on stderr; stdout is only the command’s output. `VAJRA_HEADLESS=1` in the outer environment means the same. |
-| `--verbose` / `--summary` / `--open` / `--no-browser` | Detailed startup lines instead of the quiet one; the short session-end summary (files changed, hosts refused) even when headless; open the control page in a browser at start (`--no-browser` is the default, kept for existing scripts). No browser opens by default, and `vajra status` shows the address on demand. |
+| `--headless` | No dashboard, no restart loop: the command runs once and Vajra exits with its code. A short status summary on stderr; stdout is only the command’s output. `VAJRA_HEADLESS=1` in the outer environment means the same. |
+| `--verbose` / `--summary` / `--open` / `--no-browser` | Detailed startup lines instead of the quiet status lines; the short session-end summary (files changed, hosts refused) even when headless; `--no-browser` opens no browser tab for the dashboard (kept for existing scripts). A session `--open` opens the dashboard (the only page) in a browser: it starts if needed and opens one tab for that command even if a tab is already watching, also under `VAJRA_DASHBOARD=0` or without a terminal; `--no-browser` still wins and `--headless` turns it off, and the token address is never printed. |
 | `--no-notice` | Do not install the per-agent launcher shims, so the agent’s arguments are exactly what the caller passed. |
 | `--allow-loopback <port>`, `--allow-parent-loopback`, `--publish <port>`, `--stop-with-parent` | Restricted network only: reach a named host loopback port (or the starting program’s own loopback ports), let the host reach a server the shell runs, or end the session when the starting program exits. See [Network policy](network.md#loopback). |
 | `--learn`, `--learn-write`, `--learn-network` | Learning runs: propose file rights from traced attempts, optionally write them, or record which hosts a program uses. Nothing is loosened by learning. See [Learn mode](learn.md). |
@@ -74,13 +74,13 @@ Session options may also be given before `run` (`vajra --project ~/code/app run 
 | `--trace`, `--trace-exec`, `--trace-reads`, `--no-trace` | What the activity record captures beyond file changes and hosts. See [Activity and tracing](activity.md#tracing). |
 | `--allow-home-project`, `--allow-unscrubbed-git-config` | Deliberate exceptions: allow the project to be the home directory itself (with a warning), or show Git config unscrubbed so credentials in it become readable inside. |
 
-There is no `vajra allow` command. Hosts are allowed with `vajra config set <agent> network.allow <host>:443`, live from the control page or dashboard, or for one run with `--network open`.
+There is no `vajra allow` command. Hosts are allowed with `vajra config set <agent> network.allow <host>:443`, live from the dashboard, or for one run with `--network open`.
 
 ## vajra claude — Claude Code, confined
 
 ```
 vajra claude [claude args...]
-vajra --open claude
+vajra --no-browser claude
 ```
 
 Shorthand for `vajra run --agent claude -- claude …`: only Claude’s own state is granted, and its missing state directories are created when needed. Everything after the agent name is passed to Claude unchanged, including its own options — so Vajra’s own flags must come *before* the agent name.
@@ -111,7 +111,7 @@ vajra doctor --fix
 vajra doctor --json
 ```
 
-Prints a checklist of the whole setup: kernel and Landlock ABI, bubblewrap, network namespace, your configuration, a throwaway restricted run, command recording, the overload guard, cgroup2 delegation, one row per known agent, the activity record and the dashboard directory.
+Prints a checklist of the whole setup: kernel and Landlock ABI, bubblewrap, network namespace, your configuration, a throwaway restricted run, command recording, the overload guard, cgroup2 delegation, one row per known agent, the activity record and the dashboard directory. Row text aligns in one column; on a terminal, a long row wraps under that column instead of running off the edge (piped output stays one line per row).
 
 - Each row is `ok`, a `problem` (with cause and exact fix, never a stack trace), or `info`.
 - Exit 0 when Vajra can run and no row is a problem; 1 otherwise.
@@ -185,7 +185,8 @@ vajra status --json
 
 Lists confined sessions running now, cross-checked against `/proc` (a session whose process is gone shows as `stale`, not running).
 
-- Each row names the session, its project, agent, network mode and — under the rows — its control-page address (the on-demand place it is shown), any refused hosts with reasons, whether kernel (cgroup2) limits are active, and whether the rules on disk have changed since the session started (`changed`: restart to apply). The last line always reports the dashboard.
+- Each row names the session, its project, agent, network mode and — under the rows — any refused hosts with reasons, whether kernel (cgroup2) limits are active, and whether the rules on disk have changed since the session started (`changed`: restart to apply). The last line always reports the dashboard.
+- On a terminal too narrow for the whole table, each session prints as a short labelled block instead; piped output is always the aligned table, one line per session.
 - With none running it prints `No confined sessions are running.` and exits 0.
 - `--json` carries the same facts with stable keys; the dashboard token is never printed.
 
@@ -224,7 +225,7 @@ vajra undo
 vajra undo --steps 2 --yes
 ```
 
-Every control-page edit first saves the `.vajra.json` text it replaces (newest 20 copies, mode `0600`, outside the shell’s view); a `--learn-write` write and `vajra init --force` likewise keep the text they replace.
+Every edit made in the dashboard first saves the `.vajra.json` text it replaces (newest 20 copies, mode `0600`, outside the shell’s view); a `--learn-write` write and `vajra init --force` likewise keep the text they replace.
 
 - `--list` shows the copies newest first with a one-line summary of what restoring each would change.
 - Without `--list`, `undo` restores the copy `--steps <n>` back (default 1), shows the summary, and asks — `--yes` skips the question and is required with no terminal.
@@ -254,16 +255,17 @@ vajra ui --port 4319 --open
 vajra ui --stop
 ```
 
-Runs one local dashboard over all your sessions, on port 7717 by default.
+Runs one local dashboard over all your sessions, in the background, on port 7717 by default.
 
 | Option | Effect |
 | --- | --- |
 | `--port <n>` | Try this port first. If it is taken, warn and use another. |
-| `--open` | Open it in a browser. |
-| `--new` | Start a second dashboard beside the running one. |
+| `--open` | Open it in a browser — on a background start, when one is already running, with `--foreground`, and with `--new`. |
+| `--new` | Start a second dashboard beside the running one, in this terminal. |
 | `--stop` | Stop the running dashboard. |
+| `--foreground` | Serve from this terminal until Ctrl-C instead of in the background. |
 
-A session in a terminal starts it for you. See [Dashboard and control page](dashboard.md).
+A session in a terminal starts it for you. See [Dashboard](dashboard.md).
 
 ## vajra bugreport — a private support bundle
 

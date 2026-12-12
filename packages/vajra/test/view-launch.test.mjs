@@ -7,9 +7,11 @@ import { basename, dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { runInView } from './support/run-in-view.mjs'
 import { trustPolicyFile } from './support/trust.mjs'
+import { controlCall } from './support/control-socket.mjs'
 
 const dist = join(import.meta.dirname, '..', 'dist')
 const { bubblewrapArgs, probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
+const { controlSocketPath } = await import(pathToFileURL(join(dist, 'session', 'control.js')).href)
 
 const plan = { args: ['--tmpfs', '/p', '--ro-bind', '/p/a', '/p/a', '--remount-ro', '/p'], hidden: ['s'], writable: [] }
 
@@ -192,16 +194,19 @@ test('vajra: changing a rule and applying it restarts the shell and resumes the 
     assert.fail(`never saw ${pattern} in:\n${output}`)
   }
 
-  let port = null
-  let token = null
-  for (let waited = 0; waited < 25_000 && token === null; waited += 200) {
-    const listed = spawnSync(process.execPath, [join(dist, 'cli', 'index.js'), 'status'], { cwd: root, env, encoding: 'utf-8', timeout: 15_000 })
-    const match = /127\.0\.0\.1:(\d+)\/#token=([\w-]+)/.exec(listed.stdout ?? '')
-    if (match !== null) { [, port, token] = match }
-    if (token === null) await delay(200)
+  let socket = null
+  for (let waited = 0; waited < 25_000 && socket === null; waited += 200) {
+    const listed = spawnSync(process.execPath, [join(dist, 'cli', 'index.js'), 'status', '--json'], { cwd: root, env, encoding: 'utf-8', timeout: 15_000 })
+    try {
+      const view = JSON.parse(listed.stdout).sessions?.find(session => session.state === 'running')
+      const candidate = view === undefined ? null : controlSocketPath(view.pid, env)
+      if (candidate !== null && existsSync(candidate)) socket = candidate
+    } catch {}
+    if (socket === null) await delay(200)
   }
-  assert.ok(token !== null, `vajra status never showed a control page:\n${output}`)
-  const api = (path, body) => fetch(`http://127.0.0.1:${port}${path}`, { method: body ? 'POST' : 'GET', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
+  assert.ok(socket !== null, `vajra status never showed a running session with a control socket:
+${output}`)
+  const api = (path, body) => controlCall(socket, path, body ? { method: 'POST', body } : {})
 
   await until(/Type exit to leave/)
   vajra.stdin.write('claude\n')
@@ -271,16 +276,19 @@ test('vajra: an agent started in the shell with options is restarted with those 
     assert.fail(`never saw ${pattern} in:\n${output}`)
   }
 
-  let port = null
-  let token = null
-  for (let waited = 0; waited < 25_000 && token === null; waited += 200) {
-    const listed = spawnSync(process.execPath, [join(dist, 'cli', 'index.js'), 'status'], { cwd: root, env, encoding: 'utf-8', timeout: 15_000 })
-    const match = /127\.0\.0\.1:(\d+)\/#token=([\w-]+)/.exec(listed.stdout ?? '')
-    if (match !== null) { [, port, token] = match }
-    if (token === null) await delay(200)
+  let socket = null
+  for (let waited = 0; waited < 25_000 && socket === null; waited += 200) {
+    const listed = spawnSync(process.execPath, [join(dist, 'cli', 'index.js'), 'status', '--json'], { cwd: root, env, encoding: 'utf-8', timeout: 15_000 })
+    try {
+      const view = JSON.parse(listed.stdout).sessions?.find(session => session.state === 'running')
+      const candidate = view === undefined ? null : controlSocketPath(view.pid, env)
+      if (candidate !== null && existsSync(candidate)) socket = candidate
+    } catch {}
+    if (socket === null) await delay(200)
   }
-  assert.ok(token !== null, `vajra status never showed a control page:\n${output}`)
-  const api = (path, body) => fetch(`http://127.0.0.1:${port}${path}`, { method: body ? 'POST' : 'GET', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
+  assert.ok(socket !== null, `vajra status never showed a running session with a control socket:
+${output}`)
+  const api = (path, body) => controlCall(socket, path, body ? { method: 'POST', body } : {})
 
   await until(/Type exit to leave/)
   vajra.stdin.write('claude --model x --permission-mode plan\n')

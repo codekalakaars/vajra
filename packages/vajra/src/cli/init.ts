@@ -8,6 +8,7 @@ import { savePolicy } from '../panel/rights.js'
 import { detectProject, isOptionalOutput } from './init-proposal.js'
 import { usageError } from './session-program.js'
 import { resolveProject } from './project-root.js'
+import { formatTable, printWrapped } from './format.js'
 
 const INIT_USAGE = 'Usage: vajra init [--yes] [--print] [--force] [--git <mode>] [--create-output-dirs]'
 
@@ -83,17 +84,22 @@ export function initCommand(): Command {
       }
 
       const file = join(root, POLICY_FILE)
+      const printProposal = (): void => {
+        for (const line of render(proposal).split('\n')) printWrapped(line, process.stdout)
+      }
       if (existsSync(file) && !options.force) {
-        console.log(render(proposal))
-        console.log(`\nChanges relative to existing ${POLICY_FILE}:`)
-        console.log(describeChanges(file, proposal.policy))
-        console.log(`Use --force to write the proposal.`)
+        printProposal()
+        printWrapped('', process.stdout)
+        printWrapped(`Changes relative to existing ${POLICY_FILE}:`, process.stdout)
+        for (const line of describeChanges(file, proposal.policy).split('\n')) printWrapped(line, process.stdout)
+        printWrapped('Use --force to write the proposal.', process.stdout)
         return
       }
-      console.log(render(proposal))
+      printProposal()
       if (options.print) return
       if (!options.yes && !process.stdin.isTTY) {
-        console.log('\nNo terminal is available. Nothing was written; pass --yes to write this proposal.')
+        printWrapped('', process.stdout)
+        printWrapped('No terminal is available. Nothing was written; pass --yes to write this proposal.', process.stdout)
         process.exitCode = 1
         return
       }
@@ -104,13 +110,13 @@ export function initCommand(): Command {
         if (!/^y(es)?$/i.test(answer.trim())) return
       }
       try { savePolicy(root, proposal.policy, { consent: 'fresh' }) } catch (error) { throw new Error(`proposal refused: ${error instanceof Error ? error.message : String(error)}`) }
-      console.log(`Wrote ${POLICY_FILE}.`)
+      printWrapped(`Wrote ${POLICY_FILE}.`, process.stdout)
     })
 }
 
 function render(proposal: ReturnType<typeof detectProject>): string {
-  const lines = ['Vajra init proposal', `Detected: ${proposal.ecosystems.length ? proposal.ecosystems.join(', ') : 'no known ecosystem'}`, '', 'Path                 Rights                         Why']
-  for (const row of proposal.rows) lines.push(`${row.path.padEnd(21)} ${row.rights.padEnd(30)} ${row.why}`)
+  const lines = ['Vajra init proposal', `Detected: ${proposal.ecosystems.length ? proposal.ecosystems.join(', ') : 'no known ecosystem'}`, '']
+  lines.push(...formatTable(['Path', 'Rights', 'Why'], proposal.rows.map(row => [row.path, row.rights, row.why])))
   if (!proposal.rows.length) lines.push('(no existing paths need a rule)')
   lines.push('', 'Risks:')
   lines.push(...proposal.risks.map(risk => `- ${risk}`))

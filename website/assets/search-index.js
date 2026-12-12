@@ -83,14 +83,14 @@ window.VAJRA_SEARCH_INDEX = [
     { text: "File learning: --learn and --learn-write", id: "learn" },
     { text: "Network learning: --learn-network", id: "learn-network" }
   ], keywords: "learn learn-write learn-network tracing proposed rights exit code" },
-  { title: "Dashboard and control page", url: "docs/dashboard.html", headings: [
+  { title: "Dashboard", url: "docs/dashboard.html", headings: [
     { text: "Open the dashboard", id: "ui" },
     { text: "What you see", id: "what-you-see" },
     { text: "What you can do", id: "actions" },
     { text: "Automatic start and ports", id: "automatic" },
-    { text: "The control page", id: "control-page" },
+    { text: "Changing rules", id: "changing-rules" },
     { text: "Security", id: "security" }
-  ], keywords: "dashboard ui control page Allow Apply restart stop token headless" },
+  ], keywords: "dashboard ui Allow Apply restart stop token headless rules" },
   { title: "Threat model and limits", url: "docs/threat-model.html", headings: [
     { text: "Attacker and assets", id: "model" },
     { text: "What each layer stops", id: "stops" },

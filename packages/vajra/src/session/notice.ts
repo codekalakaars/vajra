@@ -37,7 +37,7 @@ function networkNotice(network: NoticeInput['network']): string[] {
     '- There is no other route out. A connection to any other host fails because of this policy, not because of an outage.',
     '- Do not try to get around it: no tunnelling, no other proxy, and no alternative DNS or network settings.',
     '- A tool that ignores the proxy environment variables has no route and fails closed. `HTTPS_PROXY` is already set for the tools that read it.',
-    '- If you need another host, stop. Say the exact host:443 you needed and what you wanted it for, and ask the user to allow it on the Vajra control page. They can apply it, and this session will be resumed with your conversation.',
+    '- If you need another host, stop. Say the exact host:443 you needed and what you wanted it for, and ask the user to allow it in the dashboard (the user runs `vajra ui`). They can apply it, and this session will be resumed with your conversation.',
   ]
 }
 
@@ -61,7 +61,7 @@ export function buildNotice(input: NoticeInput): string {
     '',
     'Do not try to get around it. Do not use sudo, remount or mount, unshare, chmod or chown, ptrace, or any other trick. Do not copy the project somewhere else, such as /tmp, to edit it there, and do not search for another writable place. None of it will work, and it is not what the user wants.',
     '',
-    'If you need to change something you cannot, stop. Say which path you needed and what you wanted to do with it, and ask the user to allow it on the Vajra control page. They can apply the change, and this session will be resumed with your conversation.',
+    'If you need to change something you cannot, stop. Say which path you needed and what you wanted to do with it, and ask the user to allow it in the dashboard (the user runs `vajra ui`). They can apply the change, and this session will be resumed with your conversation.',
     '',
   ]
   return lines.join('\n')
@@ -130,7 +130,7 @@ const BLOCKED_MESSAGE = [
   'vajra: that command is not available in this sandbox.',
   'This is a Vajra sandbox. A refusal such as "Read-only file system" or "Permission denied" is its policy working, not a fault, and it cannot be worked around.',
   'Do not try sudo, remount, copying the project elsewhere, or another writable path.',
-  'Stop, tell the user which path you needed and what you wanted to do, and ask them to allow it on the Vajra control page. They can apply it and this session will resume.',
+  'Stop, tell the user which path you needed and what you wanted to do, and ask them to allow it in the dashboard (the user runs `vajra ui`). They can apply it and this session will resume.',
   '',
 ].join('\n')
 

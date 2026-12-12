@@ -9,6 +9,7 @@ import { realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { baseProgram, buildSessionProgram, firstCommandWord, hasRootVersionFlag, isSessionHelpInvocation, isSessionInvocation, strict, usageError, usageFor } from './session-program.js'
 import { briefSafe } from './display.js'
+import { printWrapped } from './format.js'
 import { timingMark } from '../timing.js'
 
 timingMark('imports')
@@ -75,7 +76,7 @@ export async function main(): Promise<void> {
       usageError(error.message.replace(/^error: /, ''), usageFor(process.argv.slice(2)))
       return
     }
-    process.stderr.write(`vajra: ${briefSafe(error instanceof Error ? error.message : String(error), 1000)}\n`)
+    printWrapped(`vajra: ${briefSafe(error instanceof Error ? error.message : String(error), 1000)}`, process.stderr, { indent: ' '.repeat(7) })
     process.exitCode = 1
   }
 }

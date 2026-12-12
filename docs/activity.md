@@ -146,7 +146,9 @@ At each session start, old records are pruned to the newest **200** sessions,
 none older than **30 days**, **500 MiB** in total, oldest first.
 
 `vajra activity prune` does it on demand; a flag replaces that default for the
-run, and `--dry-run` only lists.
+run, and `--dry-run` only lists. From the dashboard's Earlier list you can also
+remove a finished session's record one at a time (or all shown at once); a
+running record is refused there too.
 
 - A **running** session is never removed (so it can push past the limits).
 - Age counts from when a session ended.

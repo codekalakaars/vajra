@@ -1,15 +1,15 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { request } from 'node:http'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Script } from 'node:vm'
+import { controlCall } from './support/control-socket.mjs'
 
 const dist = join(import.meta.dirname, '..', 'dist')
-const { startPanel } = await import(pathToFileURL(join(dist, 'panel', 'server.js')).href)
-const { renderPage } = await import(pathToFileURL(join(dist, 'panel', 'page.js')).href)
+const { startControlServer } = await import(pathToFileURL(join(dist, 'panel', 'control-server.js')).href)
+const { renderUiPage } = await import(pathToFileURL(join(dist, 'ui', 'page.js')).href)
 const { loadRunningActivity, toPanelActivity, boundPanelActivity, MAX_ACTIVITY_HOSTS, MAX_ACTIVITY_STRING } = await import(pathToFileURL(join(dist, 'panel', 'activity.js')).href)
 const { ActivityLog } = await import(pathToFileURL(join(dist, 'activity', 'log.js')).href)
 const { snapshotTree, saveBaseline } = await import(pathToFileURL(join(dist, 'activity', 'changes.js')).href)
@@ -27,8 +27,10 @@ async function panel(t, { policy = restrictedPolicy, denials = [], activity } = 
   t.after(() => rmSync(root, { recursive: true, force: true }))
   writeFileSync(join(root, 'a.txt'), 'x\n')
   if (policy !== undefined) writeFileSync(join(root, '.vajra.json'), JSON.stringify(policy))
-  const server = await startPanel({
+  const socket = join(root, 'control.sock')
+  const server = await startControlServer({
     projectRoot: root,
+    controlSocket: socket,
     appliedPolicy: () => '',
     agent: () => 'claude',
     onApply: () => {},
@@ -36,13 +38,8 @@ async function panel(t, { policy = restrictedPolicy, denials = [], activity } = 
     ...(activity ? { activity } : {}),
   })
   t.after(async () => { await server.close() })
-  const base = `http://127.0.0.1:${server.port}`
-  const call = (path, { method = 'GET', body, headers = {}, token = server.token } = {}) => fetch(base + path, {
-    method,
-    headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}), ...headers },
-    body: body ? JSON.stringify(body) : undefined,
-  })
-  return { root, server, base, call, file: join(root, '.vajra.json') }
+  const call = (path, options = {}) => controlCall(socket, path, options)
+  return { root, server, socket, call, file: join(root, '.vajra.json') }
 }
 
 function activityFromEvents(events, { exec = true } = {}) {
@@ -54,34 +51,21 @@ function activityFromEvents(events, { exec = true } = {}) {
   })
 }
 
-test('with no activity record running, the endpoint says so and the section says so', async (t) => {
+test('with no activity record running, the endpoint says so', async (t) => {
   const { call } = await panel(t)
   const res = await call('/api/activity')
   assert.equal(res.status, 200)
   assert.deepEqual(await res.json(), { running: false })
   assert.deepEqual(loadRunningActivity('/nonexistent-project', null), { running: false })
-  const html = renderPage('abc')
-  assert.match(html, /id="activity"/)
-  const script = html.match(/<script nonce="abc">([\s\S]*)<\/script>/)[1]
-  assert.match(script, /No activity record is running for this session\./)
 })
 
-test('/api/activity needs the token and keeps the Host and Origin checks', async (t) => {
+test('/api/activity answers on the control socket with no token, and a POST is not a route', async (t) => {
+  // The socket's permissions are the authority on this side; the dashboard's token, Host and
+  // Origin checks before forwarding are proven in ui-control-forward.
   const { server, call } = await panel(t, { activity: () => ({ running: false }) })
-  assert.equal((await call('/api/activity', { token: null })).status, 401)
-  assert.equal((await call('/api/activity', { token: 'wrong' })).status, 401)
+  assert.equal('port' in server, false, 'no TCP listener with a token any more')
   assert.equal((await call('/api/activity')).status, 200)
   assert.equal((await call('/api/activity', { method: 'POST', body: {} })).status, 404)
-
-  const raw = (headers) => new Promise((resolve, reject) => {
-    const req = request({ host: '127.0.0.1', port: server.port, path: '/api/activity', headers: { Authorization: `Bearer ${server.token}`, ...headers } }, res => { res.resume(); resolve(res.statusCode) })
-    req.on('error', reject)
-    req.end()
-  })
-  assert.equal(await raw({ Host: 'evil.example' }), 403)
-  assert.equal(await raw({ Host: `127.0.0.1:${server.port}`, Origin: 'http://evil.example' }), 403)
-  assert.equal(await raw({ Host: `localhost:${server.port}` }), 403)
-  assert.equal(await raw({ Host: `127.0.0.1:${server.port}`, Origin: `http://127.0.0.1:${server.port}` }), 200)
 })
 
 test('the summary matches a known set of events, including live project changes against the baseline', async (t) => {
@@ -162,8 +146,8 @@ test('commands are empty unless tracing was on, and notes and hosts still show',
   assert.deepEqual(body.commands.lines, [])
   assert.equal(body.hosts[0].target, 'api.example:443')
   assert.deepEqual(body.notes, ['hosts only'])
-  const script = renderPage('abc').match(/<script nonce="abc">([\s\S]*)<\/script>/)[1]
-  assert.match(script, /Commands were not recorded for this session: it ran headless or with --no-trace/)
+  const script = renderUiPage('abc').match(/<script nonce="abc">([\s\S]*)<\/script>/)[1]
+  assert.match(script, /Commands were not recorded for this session/)
 })
 
 test('hostile names come back as plain JSON strings and are never put on the page as HTML', async (t) => {
@@ -174,7 +158,7 @@ test('hostile names come back as plain JSON strings and are never put on the pag
     { kind: 'exec', t: 3, pid: 1, argv: ['sh', '-c', `echo ${hostile}`] },
     { kind: 'note', t: 4, text: `note ${hostile}` },
   ])
-  const { call, base } = await panel(t, { activity: () => activity })
+  const { call } = await panel(t, { activity: () => activity })
   const res = await call('/api/activity')
   assert.equal(res.status, 200)
   assert.equal(res.headers.get('x-content-type-options'), 'nosniff')
@@ -186,15 +170,14 @@ test('hostile names come back as plain JSON strings and are never put on the pag
   assert.ok(body.commands.lines[0].includes(hostile))
   assert.deepEqual(body.notes, [`note ${hostile}`])
 
-  const html = await (await fetch(base + '/')).text()
-  assert.ok(!html.includes(hostile), 'the page never embeds activity data')
+  const html = renderUiPage('nonce')
+  assert.ok(!html.includes(hostile), 'the dashboard never embeds activity data')
   const script = html.match(/<script nonce="([^"]+)">([\s\S]*)<\/script>/)[2]
   assert.doesNotThrow(() => new Script(script))
   for (const unsafe of ['innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write', 'eval(', 'new Function']) assert.ok(!script.includes(unsafe), `uses ${unsafe}`)
-  assert.match(script, /target\.textContent = host\.target/)
-  assert.match(script, /\/api\/activity/)
-  assert.match(script, /setInterval\(pollActivity, 4000\)/)
-  assert.match(script, /line\(activityBody, prefix \+ ' ' \+ path\)/)
+  // The dashboard writes the host through its textContent-only element helper, never as HTML.
+  assert.match(script, /el\('span', 'mono', host\.target\)/)
+  assert.match(script, /textContent = text/)
 })
 
 test('the size bound holds for a huge record, however large the stored strings are', async (t) => {
@@ -259,9 +242,8 @@ test('Allow on a refused activity host goes through the existing network allow, 
   assert.match(refused.reason, /add it to the network allowlist/, 'the activity host carries the refusal reason in full')
   assert.equal(body.hosts.find(h => h.target === 'api.example:443').reason, null, 'an allowed-only host carries none')
 
-  const script = renderPage('abc').match(/<script nonce="abc">([\s\S]*)<\/script>/)[1]
-  const activityScript = script.slice(script.indexOf('function renderActivity'))
-  assert.match(activityScript, /api\('\/api\/network\/allow-denied', \{ host: host\.target \}\)/)
+  const script = renderUiPage('abc').match(/<script nonce="abc">([\s\S]*)<\/script>/)[1]
+  assert.match(script, /control\/allow', \{ host: host\.target \}/, 'the dashboard offers the same one-click allow for a refused activity host')
 
   const res = await call('/api/network/allow-denied', { method: 'POST', body: { host: refused.target } })
   assert.equal(res.status, 200)

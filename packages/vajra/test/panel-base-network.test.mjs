@@ -31,7 +31,7 @@ function fixture(t) {
   return { project, config, firstEdit, trust }
 }
 
-test('a first edit on the control page after --network open writes the standing default, not the open network of this run', t => {
+test('a first edit through the control socket after --network open writes the standing default, not the open network of this run', t => {
   const fx = fixture(t)
   const written = fx.firstEdit({ command: ['claude'], agent: 'claude', networkMode: 'open' })
   assert.equal(written.mode, 'restricted')

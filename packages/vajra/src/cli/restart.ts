@@ -3,12 +3,13 @@ import { realpathSync } from 'node:fs'
 import { findSession, listSessions } from '../activity/log.js'
 import { safe } from '../activity/sanitize.js'
 import { briefSafe } from './display.js'
+import { printWrapped } from './format.js'
 import { processLive, restartSession } from './session-control.js'
 
 const USAGE = 'Usage: vajra restart [session]'
 
 function fail(message: string): void {
-  process.stderr.write(`vajra: ${briefSafe(message)}\n`)
+  printWrapped(`vajra: ${briefSafe(message)}`, process.stderr, { indent: ' '.repeat(7) })
   process.exitCode = 1
 }
 
@@ -24,7 +25,7 @@ export function restartCommand(): Command {
     .addHelpText('after', `\n${USAGE}\n\nExit codes: 0 restart requested, 1 unknown, stale, headless, several candidates or refused, 125 usage error.\n`)
     .action((id: string | undefined) => {
       if (id !== undefined && id.trim() === '') {
-        process.stderr.write('vajra: restart: a session id or name is required (or omit it for this project\'s one running session)\n')
+        printWrapped('vajra: restart: a session id or name is required (or omit it for this project\'s one running session)', process.stderr, { indent: ' '.repeat(16) })
         process.exitCode = 125
         return
       }
@@ -32,7 +33,7 @@ export function restartCommand(): Command {
         let found
         try { found = findSession(id) } catch (error) { return fail(error instanceof Error ? error.message : String(error)) }
         const result = restartSession(found)
-        if (result.ok) console.log(safe(result.message))
+        if (result.ok) printWrapped(safe(result.message), process.stdout)
         else fail(result.message)
         return
       }
@@ -41,7 +42,7 @@ export function restartCommand(): Command {
       if (running.length === 0) return fail('no running session in this project; start one with `vajra`, or name a session id (see `vajra status`)')
       if (running.length > 1) return fail(`more than one running session in this project: ${running.map(session => session.meta.id).join(', ')}; name one`)
       const result = restartSession(running[0] as (typeof running)[number])
-      if (result.ok) console.log(safe(result.message))
+      if (result.ok) printWrapped(safe(result.message), process.stdout)
       else fail(result.message)
     })
 }

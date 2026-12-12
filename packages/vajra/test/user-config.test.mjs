@@ -316,12 +316,14 @@ test('per-agent separation: one file gives claude, opencode and codex different 
   const claude = fx.run(['run', '--headless', '--agent', 'claude', '--', 'claude'], { env: vars })
   assert.equal(claude.status, 0, claude.stderr)
   assert.match(claude.stdout, /CLAUDE_ONLY_VAR=\[c\] OPENCODE_ONLY_VAR=\[unset\] CODEX_ONLY_VAR=\[unset\]/)
-  assert.match(claude.stderr, /network: restricted to api\.anthropic\.com:443, platform\.claude\.com:443; config: claude/)
+  assert.match(claude.stderr, /network: restricted to api\.anthropic\.com:443, platform\.claude\.com:443/)
+  assert.match(claude.stderr, /^ {2}config: claude$/m)
 
   const opencode = fx.run(['run', '--headless', '--agent', 'opencode', '--', 'opencode'], { env: vars })
   assert.equal(opencode.status, 0, opencode.stderr)
   assert.match(opencode.stdout, /CLAUDE_ONLY_VAR=\[unset\] OPENCODE_ONLY_VAR=\[o\] CODEX_ONLY_VAR=\[unset\]/)
-  assert.match(opencode.stderr, /network: restricted to models\.opencode\.ai:443, opencode\.ai:443, registry\.npmjs\.org:443; config: opencode/)
+  assert.match(opencode.stderr, /network: restricted to models\.opencode\.ai:443, opencode\.ai:443, registry\.npmjs\.org:443/)
+  assert.match(opencode.stderr, /^ {2}config: opencode$/m)
 
   for (const args of [
     ['run', '--headless', '--agent', 'codex', '--', 'codex'],

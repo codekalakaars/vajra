@@ -23,10 +23,10 @@ Options:
 output the version number
 .TP
 .B \-\-open
-Open the control page in a browser (it is not opened automatically)
+Open the dashboard in a browser (start it if needed, even if a tab is already watching; \-\-no\-browser still wins, \-\-headless turns it off)
 .TP
 .B \-\-no\-browser
-Open no browser tab: neither the control page nor the dashboard (which still starts)
+Open no browser tab: the dashboard still starts, nothing is opened
 .TP
 .B \-\-allow\-unscrubbed\-git\-config
 Show git config unscrubbed (credentials readable inside)
@@ -35,10 +35,10 @@ Show git config unscrubbed (credentials readable inside)
 Plain shell only: which agents' state to grant, as one name or a comma\-separated list such as claude,codex, plus all or none (default: the agents installed on this machine, or all when none is detected: claude, opencode, codex, all, none)
 .TP
 .B \-\-verbose
-Print the detailed startup lines instead of one quiet status line
+Print the detailed startup lines instead of the quiet status lines
 .TP
 .B \-\-headless
-No control page, dashboard or browser, no restart loop; one status line on stderr, and the command runs once
+No dashboard or browser, no restart loop; a short status summary on stderr, and the command runs once
 .TP
 .B \-\-summary
 Print the short session\-end summary (files changed, hosts refused) even when headless; interactive runs print it by default
@@ -442,7 +442,7 @@ Print help for this command and exit.
 .SS vajra undo
 .TP
 .B vajra undo [options]
-List the saved copies of .vajra.json from control\-page edits, or restore one of them
+List the saved copies of .vajra.json from edits made in the dashboard, or restore one of them
 .PP
 Options:
 .TP
@@ -484,7 +484,7 @@ Print help for this command and exit.
 .SS vajra ui
 .TP
 .B vajra ui [options]
-Serve a local dashboard over every confined session: what each did, with buttons to stop or restart one, allow a refused host, and apply a pending change; stays up until Ctrl\-C
+Serve a local dashboard over every confined session: what each did, with buttons to stop or restart one, allow a refused host, and apply a pending change; runs in the background until vajra ui \-\-stop
 .PP
 Options:
 .TP
@@ -495,10 +495,13 @@ Listen on this loopback port instead of the preferred one (1 to 65535); if it is
 Open the dashboard in a browser (the address is printed either way)
 .TP
 .B \-\-new
-Start a second dashboard even when one is already running (it is not recorded, so vajra status and a later vajra ui still find the first)
+Start a second dashboard even when one is already running (it stays in this terminal and is not recorded, so vajra status and a later vajra ui still find the first)
 .TP
 .B \-\-stop
 Stop the running dashboard recorded in the state directory, and exit
+.TP
+.B \-\-foreground
+Serve from this terminal until Ctrl\-C instead of in the background (shows why a dashboard does not start)
 .TP
 .B \-h, \-\-help
 Print help for this command and exit.
@@ -538,10 +541,10 @@ The command and its arguments. Put them after \-\- so Vajra options stay Vajra's
 Options:
 .TP
 .B \-\-open
-Open the control page in a browser (it is not opened automatically)
+Open the dashboard in a browser (start it if needed, even if a tab is already watching; \-\-no\-browser still wins, \-\-headless turns it off)
 .TP
 .B \-\-no\-browser
-Open no browser tab: neither the control page nor the dashboard (which still starts)
+Open no browser tab: the dashboard still starts, nothing is opened
 .TP
 .B \-\-allow\-unscrubbed\-git\-config
 Show git config files to the shell unscrubbed; credentials in them become readable in the shell
@@ -550,10 +553,10 @@ Show git config files to the shell unscrubbed; credentials in them become readab
 Which agents' state to grant, one name or a comma\-separated list such as claude,codex, plus all or none: claude, opencode, codex, all, none (default: the command's own name, or none)
 .TP
 .B \-\-verbose
-Print the detailed startup lines instead of one quiet status line
+Print the detailed startup lines instead of the quiet status lines
 .TP
 .B \-\-headless
-No control page, dashboard or browser, no restart loop; one status line on stderr, and the command runs once
+No dashboard or browser, no restart loop; a short status summary on stderr, and the command runs once
 .TP
 .B \-\-summary
 Print the short session\-end summary (files changed, hosts refused) even when headless; interactive runs print it by default
@@ -725,7 +728,7 @@ A session started at a terminal starts the dashboard in the background and opens
 The port the dashboard tries first, 7717 by default. When it is taken, a following free port is used and a warning says which.
 .TP
 .B VAJRA_HEADLESS
-When set to 1 in the environment of the vajra command, the same as \-\-headless: no control page, dashboard or browser, no restart loop, one status line on stderr, and the command runs once. The \-\-headless flag itself also counts; any other value is ignored.
+When set to 1 in the environment of the vajra command, the same as \-\-headless: no dashboard or browser, no restart loop, a short status summary on stderr, and the command runs once. The \-\-headless flag itself also counts; any other value is ignored.
 .TP
 .B VAJRA_ALLOW_DEGRADED
 When set to 1, run anyway on a kernel whose Landlock ABI is older than ABI 3 (Linux 6.2), with a DEGRADED SANDBOX warning naming what is not enforced. A kernel with no Landlock at all is refused even with this set. Never read from the policy file.
@@ -744,7 +747,7 @@ When set to an absolute path, session activity records are kept under $XDG_STATE
 .SH FILES
 .TP
 .I <project>/.vajra.json
-The project policy: the rights a confined shell has inside this project. Written by vajra init, or by saving rules in the control page. Stays read\-only and undeletable inside the shell.
+The project policy: the rights a confined shell has inside this project. Written by vajra init, or by saving rules in the dashboard (vajra ui). Stays read\-only and undeletable inside the shell.
 .TP
 .I $XDG_CONFIG_HOME/vajra/config.json (else ~/.config/vajra/config.json)
 Your user\-level configuration: per\-agent preset, network, environment and grants, acting as a floor over a project .vajra.json. See vajra config.

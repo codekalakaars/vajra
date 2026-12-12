@@ -33,6 +33,8 @@ export interface UiSessionSummary {
   id: string
   state: UiSessionState
   agent: string | null
+  // The recorded command, redacted and bounded as the detail view treats it, so the list can name a one-off run without fetching each detail; null for a plain shell, which ran no command.
+  command: string[] | null
   project: string | null
   name: string | null
   startedAt: string | null
@@ -99,7 +101,6 @@ export interface UiProgram {
 
 export interface UiSessionDetail {
   session: UiSessionSummary & {
-    command: string[] | null
     policy: string | null
     sources: { net: boolean; exec: boolean; files: boolean; changes: boolean }
     liveChanges: boolean
@@ -187,6 +188,10 @@ function summaryOf(session: StoredSession, now: number): UiSessionSummary {
     id: boundedString(typeof meta.id === 'string' ? meta.id : ''),
     state: stateOf(session),
     agent: typeof meta.agent === 'string' ? boundedString(meta.agent) : null,
+    // Re-redacted here, not trusted from the record: a hand-edited meta.json could carry a secret the recording path would have stripped.
+    command: Array.isArray(meta.command)
+      ? redactArgv(meta.command.filter(word => typeof word === 'string')).map(word => boundedString(word))
+      : null,
     project: typeof meta.project === 'string' ? boundedString(meta.project) : null,
     name: nameOf(session),
     startedAt: Number.isFinite(meta.startedAt) ? new Date(meta.startedAt).toISOString() : null,
@@ -401,10 +406,6 @@ export function getUiSession(selector: string): UiSessionDetail {
   const timeline = allTimeline.slice(0, MAX_UI_TIMELINE_ROWS)
   const timelineOmitted = Math.max(0, allTimeline.length - timeline.length)
 
-  const command = Array.isArray(meta.command)
-    ? redactArgv(meta.command.filter(word => typeof word === 'string')).map(word => boundedString(word))
-    : null
-
   const omitted = {
     hosts: Math.max(0, summary.hosts.length - hosts.length),
     created: created.omitted,
@@ -422,9 +423,9 @@ export function getUiSession(selector: string): UiSessionDetail {
 
   const value: UiSessionDetail = {
     session: {
+      // The summary already carries the command, redacted and bounded the same way, so the detail view shows exactly what the list named.
       ...summaryOf(session, Date.now()),
       deniedFileAttempts,
-      command,
       policy: typeof meta.policy === 'string' ? boundedString(meta.policy) : null,
       sources: {
         net: meta.sources?.net === true,

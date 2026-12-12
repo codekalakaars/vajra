@@ -122,7 +122,7 @@ test('a session that is itself running without a policy file counts its own mark
   assert.match(trust.rejectPlantedPolicy(project, { env, ownSession: true }), /moved to/)
 })
 
-test('the control page and vajra init record what they write as trusted', async t => {
+test('a save through the control socket and vajra init record what they write as trusted', async t => {
   const { project, env, markerDir } = fixture(t)
   const previous = process.env.XDG_STATE_HOME
   process.env.XDG_STATE_HOME = env.XDG_STATE_HOME
@@ -236,7 +236,7 @@ test('a planted policy file that is not a regular file is set aside without hang
   }
 })
 
-test('the control page\'s reads never open a planted named pipe', { skip }, t => {
+test('reads for a control-socket save never open a planted named pipe', { skip }, t => {
   const f = fixture(t)
   mkdirSync(f.markerDir, { recursive: true })
   writeFileSync(join(f.markerDir, 'session-999999999-1'), `${f.project}\n`)
@@ -262,7 +262,7 @@ test('a text Vajra wrote in an earlier life of the project is not trusted again'
   assert.equal(existsSync(join(f.project, '.vajra.json')), false)
 })
 
-test('an edit on the control page never builds on a planted policy file', async t => {
+test('an edit through the control socket never builds on a planted policy file', async t => {
   const f = fixture(t)
   const previous = process.env.XDG_STATE_HOME
   process.env.XDG_STATE_HOME = f.state
@@ -285,7 +285,7 @@ test('an edit on the control page never builds on a planted policy file', async 
   assert.doesNotMatch(readFileSync(join(f.project, '.vajra.json'), 'utf-8'), /passthrough/)
 })
 
-test('the control page\'s temporary file cannot be a link or a file the command holds open', async t => {
+test('a control-socket save\'s temporary file cannot be a link or a file the command holds open', async t => {
   const f = fixture(t)
   const previous = process.env.XDG_STATE_HOME
   process.env.XDG_STATE_HOME = f.state

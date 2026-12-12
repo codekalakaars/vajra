@@ -64,10 +64,10 @@ It shows the exact repair — a narrow AppArmor profile that allows only `bwrap`
 
 - **Project refused (125):** the project is the home directory, a parent of it, `/`, or a system directory. Move into a project folder inside home, or — for home itself only — pass `--allow-home-project` (with a warning; then make sure the state directory is outside the project, for example by setting `XDG_STATE_HOME`).
 - **Root start refused (125):** a confined start as uid 0 is refused so state is never created root-owned. `VAJRA_ALLOW_ROOT=1` opts in for a disposable root container only.
-- **Host refused:** check with `vajra why <host>:443`, allow it live on the control page/dashboard, or add it everywhere with `vajra config set <agent> network.allow <host>:443`. A tool that ignores proxy variables fails closed by design — it has no route out at all.
+- **Host refused:** check with `vajra why <host>:443`, allow it live in the dashboard, or add it everywhere with `vajra config set <agent> network.allow <host>:443`. A tool that ignores proxy variables fails closed by design — it has no route out at all.
 - **Path refused:** `vajra why <path>` names the deciding rule and the fix (a `.vajra.json` right, or a user-config `grants` entry outside the project). Rules Landlock cannot express exactly — a right taken away below a granted folder, `delete` on one file, a hidden name inside a writable folder — are refused at startup, never loosened: restructure the grant instead.
 - **Session shows `stale` in `vajra status`:** its outer process is gone (crashed, or killed so no end mark was written). It is history, not running; `vajra stop` reports and skips it without signalling anything.
-- **`changed` rules marker:** the `.vajra.json` on disk differs from the rules the session started with. Run `vajra restart` (or Apply on the control page/dashboard) to apply them; the agent is resumed.
+- **`changed` rules marker:** the `.vajra.json` on disk differs from the rules the session started with. Run `vajra restart` (or Apply in the dashboard) to apply them; the agent is resumed.
 - **Kernel limits not active:** automatic cgroup2 limits need a delegated, writable, user-owned parent.
 
   - `vajra doctor`’s Cgroups row says `auto: unavailable (<reason>; fix)` — info-only; sessions run on the polling guards either way.

@@ -45,7 +45,7 @@
 <div class="card"><h3>Filesystem view</h3><p>A bubblewrap view contains only allowlisted paths. The rest of your home directory, other projects and — for a direct agent run — the other agents&rsquo; state do not exist inside the session.</p></div>
 <div class="card"><h3>Landlock file rules</h3><p>Kernel rules from the project policy (<code>.vajra.json</code>) decide what can be read, written, deleted or newly created. Anything not granted is denied, and a rule that cannot be enforced exactly is refused at startup.</p></div>
 <div class="card"><h3>Seccomp filter</h3><p>Escape system calls — tracing other processes, mounting, creating namespaces, loading kernel code and similar — are refused, so the confined command cannot widen its own cage from inside.</p></div>
-<div class="card"><h3>Restricted network, with live Allow</h3><p>By default only exact <code>host:443</code> destinations are reachable, through a proxy: the agent&rsquo;s model API and the registries your project uses. A refused host can be allowed live from the control page or dashboard, with no restart.</p></div>
+<div class="card"><h3>Restricted network, with live Allow</h3><p>By default only exact <code>host:443</code> destinations are reachable, through a proxy: the agent&rsquo;s model API and the registries your project uses. A refused host can be allowed live from the dashboard, with no restart.</p></div>
 <div class="card"><h3>Resource limits</h3><p>Overload protection and a disk-growth cap are on by default. A runaway session is warned, its heaviest branch is stopped, and finally the session is stopped (exit 124) instead of filling the disk or starving the machine.</p></div>
 <div class="card"><h3>Activity record</h3><p>Every session is recorded privately, outside the sandbox: files changed, hosts reached or refused, and — when tracing is on — commands run and denied file attempts with the rule that decided each one.</p></div>
 </div>
@@ -57,10 +57,16 @@
 <p>Output wording below is taken from the project documentation. Vajra prints its own lines to stderr; a confined command keeps stdout.</p>
 <pre class="terminal"><code><span class="prompt">$</span> cd /path/to/project
 <span class="prompt">$</span> vajra claude
-<span class="note">vajra: /path/to/project: balanced (not saved; run vajra init to save it); writable package.json, src; create in .; 0 hidden; env: filtered; network: restricted to api.anthropic.com:443, platform.claude.com:443, registry.npmjs.org:443</span>
+<span class="note">vajra: project: /path/to/project
+  policy: balanced (not saved; run vajra init to save it)
+  writable: package.json, src
+  create in: .
+  hidden: none
+  env: filtered
+  network: restricted to api.anthropic.com:443, platform.claude.com:443, registry.npmjs.org:443</span>
 <span class="note">vajra: network denied example.com:443 (not in the allowlist)</span>
 <span class="note">vajra: to add example.com:443: vajra config set claude network.allow example.com:443 (adds the host to the restricted default); for this run only: --network open</span>
-<span class="note"># On the control page, press Allow next to the refused host. It works on the agent&rsquo;s next attempt, with no restart, and is saved in .vajra.json for next time.</span>
+<span class="note"># In the dashboard, press Allow next to the refused host. It works on the agent&rsquo;s next attempt, with no restart, and is saved in .vajra.json for next time.</span>
 <span class="prompt">$</span> vajra activity show last
 <span class="note">vajra: session claude@api-server: 3 files changed (src/, README.md); 2 hosts refused (example.com:443, pypi.org:443 — not in the allowlist); see vajra activity show last</span></code></pre>
 <div class="callout"><p><strong>Live Allow, without a terminal line:</strong> only additions to the allowlist take effect in a running session. Removing a host, switching network mode, and rights, Git or environment changes wait for <strong>Apply and restart shell</strong> — the agent is resumed with its own continue option.</p></div>

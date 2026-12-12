@@ -151,7 +151,7 @@ function environmentSection(lines: string[]): void {
   const entries: ReadonlyArray<readonly [string, string]> = [
     ['VAJRA_DASHBOARD', 'A session started at a terminal starts the dashboard in the background and opens it in a browser. Set to 0 to turn that off.'],
     ['VAJRA_DASHBOARD_PORT', 'The port the dashboard tries first, 7717 by default. When it is taken, a following free port is used and a warning says which.'],
-    ['VAJRA_HEADLESS', 'When set to 1 in the environment of the vajra command, the same as --headless: no control page, dashboard or browser, no restart loop, one status line on stderr, and the command runs once. The --headless flag itself also counts; any other value is ignored.'],
+    ['VAJRA_HEADLESS', 'When set to 1 in the environment of the vajra command, the same as --headless: no dashboard or browser, no restart loop, a short status summary on stderr, and the command runs once. The --headless flag itself also counts; any other value is ignored.'],
     ['VAJRA_ALLOW_DEGRADED', 'When set to 1, run anyway on a kernel whose Landlock ABI is older than ABI 3 (Linux 6.2), with a DEGRADED SANDBOX warning naming what is not enforced. A kernel with no Landlock at all is refused even with this set. Never read from the policy file.'],
     ['VAJRA_BWRAP', 'An absolute path pinning the one bubblewrap program to use, validated exactly like every resolved candidate (never inside the project, owned by root or by you, not group/world-writable, no ancestor directory writable by others) and read only from the environment of the outer vajra process, never from .vajra.json or any project file and never passed into the confined shell. When unset, bubblewrap is resolved from the system locations (/usr/bin, /bin, /usr/local/bin, /run/current-system/sw/bin, /usr/sbin, /home/linuxbrew/.linuxbrew/bin) and then PATH, with those same refusals; a refused pin refuses the launch (125) instead of falling back.'],
     ['VAJRA_PRESET', 'Not read. A preset never comes from the environment: use --preset on the command line, or the preset key in your user configuration. A project .vajra.json always wins over both.'],
@@ -168,7 +168,7 @@ function environmentSection(lines: string[]): void {
 function filesSection(lines: string[]): void {
   lines.push('.SH FILES')
   const entries: ReadonlyArray<readonly [string, string]> = [
-    ['<project>/.vajra.json', 'The project policy: the rights a confined shell has inside this project. Written by vajra init, or by saving rules in the control page. Stays read-only and undeletable inside the shell.'],
+    ['<project>/.vajra.json', 'The project policy: the rights a confined shell has inside this project. Written by vajra init, or by saving rules in the dashboard (vajra ui). Stays read-only and undeletable inside the shell.'],
     ['$XDG_CONFIG_HOME/vajra/config.json (else ~/.config/vajra/config.json)', 'Your user-level configuration: per-agent preset, network, environment and grants, acting as a floor over a project .vajra.json. See vajra config.'],
     ['$XDG_STATE_HOME/vajra/activity (else ~/.local/state/vajra/activity)', 'The session activity record, private to you (directories mode 0700, files mode 0600) and unreachable from the confined shell. See vajra activity.'],
   ]

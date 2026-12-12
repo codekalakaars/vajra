@@ -8,7 +8,6 @@ New here? Read the [quick start](quickstart.md).
 |------|------------|
 | [Quick start](quickstart.md) | Install, run your first agent, fix a blocked host |
 | [Dashboard](dashboard.md) | See and control all your sessions in the browser |
-| [Control page](control-page.md) | Change one session's rights, network and git access |
 | [Command reference](cli.md) | Look up a command, option or exit code |
 | [Agents](agents.md) | Know what Claude Code, OpenCode and Codex are granted |
 | [Activity](activity.md) | See what a session changed and where it connected |

@@ -80,7 +80,7 @@ function fixture(t, { withSession = false } = {}) {
       path: join(project, `src-${FILE_TOKEN}.txt`),
       zone: 'project',
       inView: false,
-      denied: { kind: 'hidden', rule: `hidden by a rule naming ${FILE_TOKEN}`, fix: 'grant it on the control page' },
+      denied: { kind: 'hidden', rule: `hidden by a rule naming ${FILE_TOKEN}`, fix: 'grant it in the dashboard (vajra ui)' },
     })
     log.append({ kind: 'change', t: Date.now(), op: 'created', path: `src-${FILE_TOKEN}.txt` })
     log.append({ kind: 'note', t: Date.now(), text: `ran as ${USER} on ${HOST} \x1b[31mred\x1b[0m token=${CMD_TOKEN}` })

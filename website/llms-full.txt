@@ -13,7 +13,7 @@ The complete Markdown text of every documentation page, in sidebar order, genera
 - [Resource limits and overload protection](docs/limits.md): Overload protection (warn, stop the heaviest branch, stop the session), the default-on disk cap, process limits, and kernel cgroup2 limits.
 - [Activity and tracing](docs/activity.md): The private session record: files changed, hosts reached, commands and traced file operations with --trace, exports, and retention.
 - [Learn mode](docs/learn.md): Learn mode: --learn and --learn-write propose .vajra.json file rights from traced attempts without loosening anything; --learn-network records the hosts a program uses.
-- [Dashboard and control page](docs/dashboard.md): The dashboard over every session and each session control page: what you see, what you can change, when it applies, and how it is protected.
+- [Dashboard](docs/dashboard.md): The dashboard over every session: what you see, what you can change, when it applies, and how it is protected.
 - [Threat model and limits](docs/threat-model.md): What Vajra stops, layer by layer, and honestly what it does not protect against: allowed hosts as data channels, shared agent logins, secrets in the project, commit mode, and polling overshoot.
 - [Troubleshooting and FAQ](docs/troubleshooting.md): Requirements (kernel 6.2+, Landlock ABI 3, bubblewrap, Node 22), older-kernel refusal, AppArmor and user namespaces, bubblewrap resolution, common doctor findings, FAQ and the changelog placeholder.
 - [Reference](docs/reference.md): Short reference tables: exit codes and the commands they apply to, environment variables you can set (VAJRA_BWRAP, VAJRA_DASHBOARD, VAJRA_DASHBOARD_PORT, VAJRA_HEADLESS, VAJRA_ALLOW_DEGRADED, VAJRA_ALLOW_ROOT, XDG_CONFIG_HOME, XDG_STATE_HOME), files and directories Vajra reads or writes and who may change them, and an index of session flags.
@@ -46,7 +46,7 @@ Each layer has a distinct job. Together they decide what the confined command ca
 | **Resource limits** | Polling overload protection (warn, stop the heaviest branch, stop the session), a disk-growth cap on by default, an optional process limit, and kernel cgroup2 limits automatically where the machine delegates a cgroup2 parent. |
 | **Activity record** | A private record outside the sandbox: files changed, hosts reached or refused, and — depending on tracing flags — commands run and file attempts the policy evaluation denied, each with its deciding rule. |
 
-Two supporting pieces sit around the layers: a per-session **control page** (and the `vajra ui` dashboard) where a refused host can be allowed live and rights can be edited for the next start, and a **policy floor** so a cloned project’s `.vajra.json` cannot loosen your network, environment, resource or Git protections until you trust that exact file.
+Two supporting pieces sit around the layers: the `vajra ui` dashboard, where a refused host can be allowed live and rights can be edited for the next start, and a **policy floor** so a cloned project’s `.vajra.json` cannot loosen your network, environment, resource or Git protections until you trust that exact file.
 
 ## Hidden, read-only and writable
 
@@ -156,17 +156,23 @@ If a cloned project came with a `.vajra.json` that loosens those protections, it
 
 ## Reading the startup lines
 
-A run prints one status line on stderr, something like:
+A run prints labelled status lines on stderr, something like (wrapped to the terminal when there is one):
 
 ```
-vajra: /path/to/project: balanced (not saved; run vajra init to save it); writable package.json, src; create in .; 0 hidden; env: filtered; network: restricted to api.anthropic.com:443, platform.claude.com:443, registry.npmjs.org:443
+vajra: project: /path/to/project
+  policy: balanced (not saved; run vajra init to save it)
+  writable: package.json, src
+  create in: .
+  hidden: none
+  env: filtered
+  network: restricted to api.anthropic.com:443, platform.claude.com:443, registry.npmjs.org:443
 ```
 
-(The writable list, hidden count and hosts depend on the project.) Read it as:
+(The writable list, hidden paths and hosts depend on the project.) Read it as:
 
-- **The policy named after the project** — `balanced (not saved; …)` when no `.vajra.json` exists yet, or the file name when one is in use.
+- **The policy line** — `balanced (not saved; …)` when no `.vajra.json` exists yet, or the file name when one is in use.
 - **Writable / create** — the project paths the agent may change, and where it may create new names. Everything else in the project is read-only.
-- **Hidden** — how many paths are removed from the view entirely (such as a detected `.env`), with their names when there are any.
+- **Hidden** — the paths removed from the view entirely (such as a detected `.env`), or `none`.
 - **`env: filtered`** — your shell’s environment is not passed through except for a base set, the chosen agent’s own variables, and names the policy allows.
 - **`network: restricted to …`** — only the listed `host:443` destinations are reachable.
 
@@ -174,10 +180,10 @@ vajra: /path/to/project: balanced (not saved; run vajra init to save it); writab
 
 At a terminal, the [dashboard](docs/dashboard.md) starts and opens in your browser. Select a session to see what it did, then:
 
-- **Configure** to change its rights, network and Git access;
+- change its rights, network and Git access in its Files and Network tabs;
 - **Restart session** or **Stop session**.
 
-If it did not open, run `vajra ui` for the address. `--no-browser` stops it opening. `--verbose` prints detailed startup lines.
+If it did not open, run `vajra ui` for the address, or start a session with `--open` to ask for it explicitly (even under `VAJRA_DASHBOARD=0`). `--no-browser` stops it opening, and `--headless` wins over `--open`. `--verbose` prints detailed startup lines.
 
 ## When a host is refused
 
@@ -188,7 +194,7 @@ vajra: network denied example.com:443 (not in the allowlist)
 vajra: to add example.com:443: vajra config set claude network.allow example.com:443 (adds the host to the restricted default); for this run only: --network open
 ```
 
-Press **Allow now** in the dashboard, or **Allow** on the control page: it works on the agent’s next attempt with no restart, and is saved in `.vajra.json`. To allow a host in every project, for one agent, the printed command adds it to the restricted default:
+Press **Allow now** in the dashboard: it works on the agent’s next attempt with no restart, and is saved in `.vajra.json`. To allow a host in every project, for one agent, the printed command adds it to the restricted default:
 
 ```
 vajra config set claude network.allow example.com:443
@@ -280,8 +286,8 @@ Session options may also be given before `run` (`vajra --project ~/code/app run 
 | `--name <label>` | Name the session (1–40 printable characters). Shown in `vajra status`, the activity record and the shell prompt; accepted by `vajra stop` and `vajra activity show` in place of the id. |
 | `--preset balanced\|review` | In-memory policy only when the project has no `.vajra.json`; nothing is written. `balanced` is the default (the `vajra init` proposal, filtered environment included); `review` is read-only. A project’s own file always wins. |
 | `--network open\|restricted` | This run’s network only — never from a project file. `restricted` is the default: only the agent’s model API and the project’s registries, as exact hosts, through the proxy. `open` shares the host network and prints a warning. See [Network policy](docs/network.md). |
-| `--headless` | No control page, no restart loop: the command runs once and Vajra exits with its code. One status line on stderr; stdout is only the command’s output. `VAJRA_HEADLESS=1` in the outer environment means the same. |
-| `--verbose` / `--summary` / `--open` / `--no-browser` | Detailed startup lines instead of the quiet one; the short session-end summary (files changed, hosts refused) even when headless; open the control page in a browser at start (`--no-browser` is the default, kept for existing scripts). No browser opens by default, and `vajra status` shows the address on demand. |
+| `--headless` | No dashboard, no restart loop: the command runs once and Vajra exits with its code. A short status summary on stderr; stdout is only the command’s output. `VAJRA_HEADLESS=1` in the outer environment means the same. |
+| `--verbose` / `--summary` / `--open` / `--no-browser` | Detailed startup lines instead of the quiet status lines; the short session-end summary (files changed, hosts refused) even when headless; `--no-browser` opens no browser tab for the dashboard (kept for existing scripts). A session `--open` opens the dashboard (the only page) in a browser: it starts if needed and opens one tab for that command even if a tab is already watching, also under `VAJRA_DASHBOARD=0` or without a terminal; `--no-browser` still wins and `--headless` turns it off, and the token address is never printed. |
 | `--no-notice` | Do not install the per-agent launcher shims, so the agent’s arguments are exactly what the caller passed. |
 | `--allow-loopback <port>`, `--allow-parent-loopback`, `--publish <port>`, `--stop-with-parent` | Restricted network only: reach a named host loopback port (or the starting program’s own loopback ports), let the host reach a server the shell runs, or end the session when the starting program exits. See [Network policy](docs/network.md#loopback). |
 | `--learn`, `--learn-write`, `--learn-network` | Learning runs: propose file rights from traced attempts, optionally write them, or record which hosts a program uses. Nothing is loosened by learning. See [Learn mode](docs/learn.md). |
@@ -289,13 +295,13 @@ Session options may also be given before `run` (`vajra --project ~/code/app run 
 | `--trace`, `--trace-exec`, `--trace-reads`, `--no-trace` | What the activity record captures beyond file changes and hosts. See [Activity and tracing](docs/activity.md#tracing). |
 | `--allow-home-project`, `--allow-unscrubbed-git-config` | Deliberate exceptions: allow the project to be the home directory itself (with a warning), or show Git config unscrubbed so credentials in it become readable inside. |
 
-There is no `vajra allow` command. Hosts are allowed with `vajra config set <agent> network.allow <host>:443`, live from the control page or dashboard, or for one run with `--network open`.
+There is no `vajra allow` command. Hosts are allowed with `vajra config set <agent> network.allow <host>:443`, live from the dashboard, or for one run with `--network open`.
 
 ## vajra claude — Claude Code, confined
 
 ```
 vajra claude [claude args...]
-vajra --open claude
+vajra --no-browser claude
 ```
 
 Shorthand for `vajra run --agent claude -- claude …`: only Claude’s own state is granted, and its missing state directories are created when needed. Everything after the agent name is passed to Claude unchanged, including its own options — so Vajra’s own flags must come *before* the agent name.
@@ -326,7 +332,7 @@ vajra doctor --fix
 vajra doctor --json
 ```
 
-Prints a checklist of the whole setup: kernel and Landlock ABI, bubblewrap, network namespace, your configuration, a throwaway restricted run, command recording, the overload guard, cgroup2 delegation, one row per known agent, the activity record and the dashboard directory.
+Prints a checklist of the whole setup: kernel and Landlock ABI, bubblewrap, network namespace, your configuration, a throwaway restricted run, command recording, the overload guard, cgroup2 delegation, one row per known agent, the activity record and the dashboard directory. Row text aligns in one column; on a terminal, a long row wraps under that column instead of running off the edge (piped output stays one line per row).
 
 - Each row is `ok`, a `problem` (with cause and exact fix, never a stack trace), or `info`.
 - Exit 0 when Vajra can run and no row is a problem; 1 otherwise.
@@ -400,7 +406,8 @@ vajra status --json
 
 Lists confined sessions running now, cross-checked against `/proc` (a session whose process is gone shows as `stale`, not running).
 
-- Each row names the session, its project, agent, network mode and — under the rows — its control-page address (the on-demand place it is shown), any refused hosts with reasons, whether kernel (cgroup2) limits are active, and whether the rules on disk have changed since the session started (`changed`: restart to apply). The last line always reports the dashboard.
+- Each row names the session, its project, agent, network mode and — under the rows — any refused hosts with reasons, whether kernel (cgroup2) limits are active, and whether the rules on disk have changed since the session started (`changed`: restart to apply). The last line always reports the dashboard.
+- On a terminal too narrow for the whole table, each session prints as a short labelled block instead; piped output is always the aligned table, one line per session.
 - With none running it prints `No confined sessions are running.` and exits 0.
 - `--json` carries the same facts with stable keys; the dashboard token is never printed.
 
@@ -439,7 +446,7 @@ vajra undo
 vajra undo --steps 2 --yes
 ```
 
-Every control-page edit first saves the `.vajra.json` text it replaces (newest 20 copies, mode `0600`, outside the shell’s view); a `--learn-write` write and `vajra init --force` likewise keep the text they replace.
+Every edit made in the dashboard first saves the `.vajra.json` text it replaces (newest 20 copies, mode `0600`, outside the shell’s view); a `--learn-write` write and `vajra init --force` likewise keep the text they replace.
 
 - `--list` shows the copies newest first with a one-line summary of what restoring each would change.
 - Without `--list`, `undo` restores the copy `--steps <n>` back (default 1), shows the summary, and asks — `--yes` skips the question and is required with no terminal.
@@ -469,16 +476,17 @@ vajra ui --port 4319 --open
 vajra ui --stop
 ```
 
-Runs one local dashboard over all your sessions, on port 7717 by default.
+Runs one local dashboard over all your sessions, in the background, on port 7717 by default.
 
 | Option | Effect |
 | --- | --- |
 | `--port <n>` | Try this port first. If it is taken, warn and use another. |
-| `--open` | Open it in a browser. |
-| `--new` | Start a second dashboard beside the running one. |
+| `--open` | Open it in a browser — on a background start, when one is already running, with `--foreground`, and with `--new`. |
+| `--new` | Start a second dashboard beside the running one, in this terminal. |
 | `--stop` | Stop the running dashboard. |
+| `--foreground` | Serve from this terminal until Ctrl-C instead of in the background. |
 
-A session in a terminal starts it for you. See [Dashboard and control page](docs/dashboard.md).
+A session in a terminal starts it for you. See [Dashboard](docs/dashboard.md).
 
 ## vajra bugreport — a private support bundle
 
@@ -621,7 +629,7 @@ Anything else is not carried over, and the restart line names it: an unknown fla
 
 A prompt is never re-sent, a one-shot resume selector is replaced by the continue option above, and a flag that looks like a credential is dropped without its value being printed or passed on.
 
-A direct `vajra run -- <command>` that is not a known agent restarts with the same command and arguments, unchanged. See [Dashboard and control page](docs/dashboard.md#control-page).
+A direct `vajra run -- <command>` that is not a known agent restarts with the same command and arguments, unchanged. See [Dashboard](docs/dashboard.md#changing-rules).
 
 ---
 
@@ -886,7 +894,7 @@ When a project uses an ecosystem, its registry preset joins the default restrict
 Documented presets also ship for the ecosystems whose toolchains were not measured locally — `nuget` (`api.nuget.org:443`), `rubygems` (`rubygems.org:443`, `index.rubygems.org:443`), `pub` (`pub.dev:443`, plus `storage.googleapis.com:443` for signed archive redirects) and `hex` (`repo.hex.pm:443`, `hex.pm:443`); truth for those is present but not locally verified.
 
 - SwiftPM, Zig and C/C++ have no registry preset, because they fetch the repositories or URLs their manifests name, on whatever hosts those are — add those exact `host:443` entries.
-- `vajra config show` prints the resulting list for your machine, and the control page shows the same hosts grouped by preset.
+- `vajra config show` prints the resulting list for your machine, and the dashboard shows the same hosts grouped by preset.
 - Caches and output folders for these ecosystems are covered in [Configuration](docs/configuration.md#ecosystems-caches).
 
 ## Open mode
@@ -901,9 +909,9 @@ Landlock scoping on ABI 6 and later closes that gap, and a restricted network cl
 
 When a host is refused, Vajra names it — `vajra: network denied example.com:443 (not in the allowlist)` — and prints how to allow it.
 
-On a terminal where a known agent is drawing the screen, those lines are not printed over it: refusals are recorded and shown live on the control page and dashboard instead, and named again in the session-end summary (`vajra status` lists refused hosts with reasons from any terminal).
+On a terminal where a known agent is drawing the screen, those lines are not printed over it: refusals are recorded and shown live in the dashboard instead, and named again in the session-end summary (`vajra status` lists refused hosts with reasons from any terminal).
 
-Pressing **Allow** on the control page — or **Allow now** on the dashboard — adds exactly that `host:443` to the running proxy and saves it in `.vajra.json`.
+Pressing **Allow now** in the dashboard adds exactly that `host:443` to the running proxy and saves it in `.vajra.json`.
 
 - It works on the agent’s next attempt, with no restart.
 - The shell cannot extend its own allowlist: the proxy’s allow operation is a method only the host process holds, and CONNECT requests from inside cannot add an entry. Only additions are live.
@@ -1164,9 +1172,9 @@ Runs behind the egress proxy in learning mode: every host on port 443 is let thr
 
 <!-- Source: docs/dashboard.html; Markdown: docs/dashboard.md -->
 
-# Dashboard and control page
+# Dashboard
 
-The dashboard is one page over all your sessions. Each session also has its own control page, where you change its rules.
+The dashboard is one page over all your sessions — and, for the selected session, where you change its rules. It is the only web page Vajra opens.
 
 On this page
 
@@ -1174,7 +1182,7 @@ On this page
 - [What you see](#what-you-see)
 - [What you can do](#actions)
 - [Automatic start and ports](#automatic)
-- [The control page](#control-page)
+- [Changing rules](#changing-rules)
 - [Security](#security)
 
 ## Open the dashboard
@@ -1183,16 +1191,21 @@ A session you start in a terminal starts it and opens it for you. You can also r
 
 ```
 vajra ui --open    # start it (or find the running one) and open it
-vajra ui           # print its address
+vajra ui           # start it in the background and print its address
 vajra ui --stop    # stop it
-vajra ui --new     # start a second one
+vajra ui --new     # start a second one, in this terminal
+vajra ui --foreground   # serve from this terminal until Ctrl-C
 ```
 
 The address is `http://127.0.0.1:7717/#<token>`. The token is the key to the page, so keep it private.
 
+`vajra ui` returns as soon as the dashboard is up; `vajra ui --stop` ends it.
+
+The token is there because listening on `127.0.0.1` keeps out other machines, not other programs on yours. A confined shell in open network mode can reach the port, and the dashboard can change rules, so every API call needs authentication. The token sits after `#` so the browser never sends it in a request line or `Referer`. The page sends it once to a login route and then forgets it: login sets a signed session cookie (with the port in its name) and returns a second secret, derived from a signing key that exists only in the server’s memory for that run and is wiped when it closes. The tab keeps only that second secret in `sessionStorage` and sends it in a custom header beside the cookie; a browser request needs both, because a `127.0.0.1` cookie alone is handed by the browser to every port. Every login to one run hands out the same pair, so tabs do not log each other out, reloading works, and after a restart the old pair is refused with a message to run `vajra ui --open`.
+
 ## What you see
 
-**On the left**, your sessions, grouped **Running** then **Earlier** (at most 100). Search them, or filter by status.
+**On the left**, an **Agents** / **Commands** switch at the top chooses which kind of session the list shows, grouped **Running** then **Earlier** (at most 100). **Agents** (the default) holds sessions whose record names an agent (`claude`, `opencode` or `codex`), including a headless `vajra run -- claude`; **Commands** holds one-off commands and plain shells, titled by the command that ran (a plain shell is titled simply “shell”). Each switch button shows its view’s count and whether anything there is running. Search (by project, agent, name, id or command) and the status filter act only within the shown view, and the header counts the shown view.
 
 **On the right**, the selected session: its actions, any alerts, then five tabs. An alert such as “2 hosts refused” opens the tab that explains it.
 
@@ -1200,33 +1213,39 @@ The address is `http://127.0.0.1:7717/#<token>`. The token is the key to the pag
 | --- | --- |
 | **Timeline** | Everything in one list, newest first, with filters. |
 | **Overview** | State, command, network and notes. The rest is under *More details*. |
-| **Network** | Hosts reached and refused. |
-| **Files** | Files changed, and denied attempts if the session was traced. |
+| **Network** | **Rules** (applied against on disk, denials, add a host, mode switch), then **Traffic**: hosts reached and refused. |
+| **Files** | **File permissions** and Git access, then **Changes**: files changed, and denied attempts if the session was traced. |
 | **Commands** | Commands run, grouped by program. |
 
 ## What you can do
 
-- **Configure** — opens the session’s [control page](#control-page).
+- **File permissions and Git access** (Files tab) — tick rights or choose the Git mode for the selected running session; saved to `.vajra.json` at once, applied on restart.
+- **Network rules** (Network tab) — allow a refused host or add one (works at once), or switch open/restricted after the session’s own confirmation (applied on restart).
+- **Apply and restart shell** — shown when a change needs a restart, with its reasons and preview; a live host change instead gets **Apply the network change now**, with no restart.
 - **Restart session** — rereads `.vajra.json` and resumes the agent.
 - **Stop session** — asks you to confirm, then stops it.
+- **Remove** (in the Earlier list) — deletes a finished session’s record, after a confirmation. **Remove all** on the Earlier heading deletes the earlier sessions shown in the current view (Agents or Commands; only those shown, when a filter is on). Running sessions cannot be removed.
 - **Allow now** — adds a refused host, with no restart.
 - **Export Markdown** or **JSON** — downloads the session report.
 
-Headless sessions have no control page, so they cannot be configured or restarted here. The dashboard itself never changes file rights, Git access or the environment.
+Editing appears only for a running session the dashboard can reach. Ended, stale, headless and unreachable sessions are read-only here, with the reason named in one line. Rule changes are sent to the selected session itself, which validates them; the dashboard never writes `.vajra.json` itself.
 
 ## Automatic start and ports
 
 - It starts when you run a session in a terminal (not headless).
 - It opens a tab unless one is already watching, or you pass `--no-browser`.
-- `VAJRA_DASHBOARD=0` stops it starting.
+- A session `--open` (`vajra --open`, `vajra run --open`, or before an agent name) asks explicitly: the dashboard starts if needed and one tab opens for that command even if a tab is already watching, also under `VAJRA_DASHBOARD=0` or without a terminal. `--no-browser` still wins, and `--headless` wins over both. The token address is never printed; if the browser cannot be opened, the session says to run `vajra ui` for the address.
+- `VAJRA_DASHBOARD=0` stops it starting automatically; the session still opens its control socket, so a `vajra ui` you run yourself later can edit it.
 - It exits after 10 minutes with no running session and no open tab.
 - If it crashes, the session that started it restarts it. After `vajra ui --stop` it stays stopped.
 - It tries port 7717 (or `VAJRA_DASHBOARD_PORT`, or `--port <n>`). If that is taken it warns and uses another.
 - If one is already running, `vajra ui` prints its address instead of starting another.
 
-## The control page
+## Changing rules
 
-This is the only place that changes rules while Vajra runs. Open it with **Configure** on the dashboard, from the address `vajra status` shows, or by starting with `--open`.
+While Vajra runs, rules change here in the dashboard, for the selected session, through its private control socket. There is no second page to open for a session. A session started with `VAJRA_DASHBOARD=0` still opens that socket, so run `vajra ui` yourself when you want to change its rules.
+
+The controls sit in the selected session’s Files tab (permissions and Git) and Network tab (rules above traffic), with the overload and problem banners above its tabs. A refused host that can be allowed is counted on the Network tab.
 
 | Change | When it applies |
 | --- | --- |
@@ -1241,11 +1260,11 @@ Before a restart the page tells you which agent will be resumed and which other 
 
 ## Security
 
-- Both pages listen on `127.0.0.1` only and need a token on every API call, with `Host` and `Origin` checks.
+- It listens on `127.0.0.1` only. A browser API call needs both halves of the login — the signed cookie and the derived header secret — while the command line’s own calls use the bearer token; `Host` and `Origin` checks apply either way, login included. A session opens no TCP listener of its own: only its control socket, mode `0600` in a private `0700` directory.
 - Recorded names, hosts and commands are shown as plain text, never as HTML.
-- A restricted shell cannot reach either page. A shell in open network mode can reach the port but has no token.
+- A restricted shell cannot reach the page. A shell in open network mode can reach the port but has no token and no login pair.
 
-> **Know the trade-off.** The dashboard’s address, token included, is passed to the browser on its command line, where other local users may be able to read it. With the token they can reach each session’s control page. Use `--no-browser` to avoid it.
+> **Know the trade-off.** The dashboard’s address, token included, is passed to the browser on its command line, where other local users may be able to read it. With the token they can change each running session’s rules in the dashboard itself. Use `--no-browser` to avoid it.
 
 ---
 
@@ -1272,9 +1291,9 @@ What is being protected: credentials and personal files in your home directory (
 | Listing or opening a path hidden with `"read": false` | The view rebuilds the folder without it — name and content are both absent. |
 | Tracing other processes, mounting, creating namespaces, `io_uring`, terminal injection, loading kernel code or BPF, netlink/packet/raw sockets, opening files by handle | The seccomp deny filter. |
 | Reaching an arbitrary host, a host loopback service, or the LAN, when nothing was configured | A private network namespace (no direct route, no DNS) plus the egress proxy’s exact `host:443` allowlist. Host abstract Unix sockets are unreachable in the restricted namespace on every kernel. |
-| Extending the allowlist from inside the shell, or changing rules through the control page or dashboard | The proxy accepts CONNECT only and its allow operation exists only in the host process. The pages are loopback-bound with a token, Host/Origin checks, and private sockets the shell cannot see. |
+| Extending the allowlist from inside the shell, or changing rules through the dashboard | The proxy accepts CONNECT only and its allow operation exists only in the host process. The dashboard is loopback-bound, logged into once with its token for a signed cookie plus a derived header secret (both are needed; the signing key lives only in that server run’s memory), with Host/Origin checks, and each session’s private socket is one the shell cannot see. |
 | A cloned repo shipping a permissive `.vajra.json` — open network, passthrough environment, commit mode, raised limits | The policy floor: your configuration, or the built-in defaults, floor those keys. Looser parts apply only for the exact file bytes you trusted (`vajra trust`); a file the confined command wrote is moved aside and never trusted. |
-| Reading credentials stored in Git config; planting hooks or config for you to run later | A scrubbed, read-only copy of Git config is bound in place of the real files; hooks, config, `core.hooksPath` and includes stay read-only, and some left-behind state is audited after the session. |
+| Reading credentials stored in Git config; planting hooks or config for you to run later | A scrubbed, read-only copy of Git config is bound in place of the real files; hooks, config, `core.hooksPath` and includes stay read-only, and some left-behind state is audited after the session. The audit report escapes control characters and prints recorded file content only on lines marked `\|`, so Git metadata cannot pose as Vajra’s own messages. |
 | Running on a kernel that enforces Landlock only partly | Startup refusal unless you explicitly opt in with `VAJRA_ALLOW_DEGRADED=1`, which prints a loud warning naming what is not enforced. A kernel with no Landlock is always refused. |
 | A runaway session exhausting processes, memory, CPU or disk | Partly: overload protection warns, stops the heaviest branch, then the session (124); the disk cap is on by default, per session and in aggregate. Kernel cgroup2 limits apply where the machine delegates a parent. Polling can overshoot — see below. |
 
@@ -1360,10 +1379,10 @@ It shows the exact repair — a narrow AppArmor profile that allows only `bwrap`
 
 - **Project refused (125):** the project is the home directory, a parent of it, `/`, or a system directory. Move into a project folder inside home, or — for home itself only — pass `--allow-home-project` (with a warning; then make sure the state directory is outside the project, for example by setting `XDG_STATE_HOME`).
 - **Root start refused (125):** a confined start as uid 0 is refused so state is never created root-owned. `VAJRA_ALLOW_ROOT=1` opts in for a disposable root container only.
-- **Host refused:** check with `vajra why <host>:443`, allow it live on the control page/dashboard, or add it everywhere with `vajra config set <agent> network.allow <host>:443`. A tool that ignores proxy variables fails closed by design — it has no route out at all.
+- **Host refused:** check with `vajra why <host>:443`, allow it live in the dashboard, or add it everywhere with `vajra config set <agent> network.allow <host>:443`. A tool that ignores proxy variables fails closed by design — it has no route out at all.
 - **Path refused:** `vajra why <path>` names the deciding rule and the fix (a `.vajra.json` right, or a user-config `grants` entry outside the project). Rules Landlock cannot express exactly — a right taken away below a granted folder, `delete` on one file, a hidden name inside a writable folder — are refused at startup, never loosened: restructure the grant instead.
 - **Session shows `stale` in `vajra status`:** its outer process is gone (crashed, or killed so no end mark was written). It is history, not running; `vajra stop` reports and skips it without signalling anything.
-- **`changed` rules marker:** the `.vajra.json` on disk differs from the rules the session started with. Run `vajra restart` (or Apply on the control page/dashboard) to apply them; the agent is resumed.
+- **`changed` rules marker:** the `.vajra.json` on disk differs from the rules the session started with. Run `vajra restart` (or Apply in the dashboard) to apply them; the agent is resumed.
 - **Kernel limits not active:** automatic cgroup2 limits need a delegated, writable, user-owned parent.
 
   - `vajra doctor`’s Cgroups row says `auto: unavailable (<reason>; fix)` — info-only; sessions run on the polling guards either way.
@@ -1442,7 +1461,7 @@ Set these in the environment of the outer `vajra` command (the person starting V
 | `VAJRA_BWRAP` | Pin the one `bwrap` to use, as an absolute path. Read only from the outer environment, never from a project or user-config file, and not passed into the confined shell. A pin that fails the trust checks refuses the launch (125) instead of falling back. | [Troubleshooting](docs/troubleshooting.md#bwrap) |
 | `VAJRA_DASHBOARD` | `VAJRA_DASHBOARD=0` stops a terminal session starting the dashboard. | [Dashboard](docs/dashboard.md#automatic) |
 | `VAJRA_DASHBOARD_PORT` | The port the dashboard tries first (7717 by default). | [Dashboard](docs/dashboard.md#automatic) |
-| `VAJRA_HEADLESS` | `VAJRA_HEADLESS=1` means the same as `--headless`: no control page, dashboard or restart loop, the command runs once and Vajra exits with its code. | [Commands](docs/commands.md#run) |
+| `VAJRA_HEADLESS` | `VAJRA_HEADLESS=1` means the same as `--headless`: no dashboard or restart loop, the command runs once and Vajra exits with its code. | [Commands](docs/commands.md#run) |
 | `VAJRA_ALLOW_DEGRADED` | `VAJRA_ALLOW_DEGRADED=1` lets a partly-enforcing kernel (Landlock ABI 1–2) run with a loud `DEGRADED SANDBOX` warning naming what is not enforced. A kernel with no Landlock is refused even with it, and it is deliberately not a `.vajra.json` key. | [Troubleshooting](docs/troubleshooting.md#older-kernels) |
 | `VAJRA_ALLOW_ROOT` | `VAJRA_ALLOW_ROOT=1` opts in to a confined start as root (uid 0), for a disposable root container only. Without it the start is refused (125) so state is never created root-owned. | [Troubleshooting](docs/troubleshooting.md#common) |
 | `XDG_CONFIG_HOME` | When it is an absolute path, your configuration is `$XDG_CONFIG_HOME/vajra/config.json`; otherwise `~/.config/vajra/config.json`. | [Configuration](docs/configuration.md#user-config) |
@@ -1456,12 +1475,12 @@ The plain shell starts `$SHELL` (or `/bin/sh` when unset). Test and development 
 
 | Path | What it holds | Who may change it |
 | --- | --- | --- |
-| `<project>/.vajra.json` | The project policy (version 1; unknown keys refused). | You, outside a session: by hand, `vajra init`, the control page, `vajra undo`, or `--learn-write` — each through the same validation. The confined command cannot write its own policy: a file it writes during a session is moved aside as `.vajra.json.untrusted-<time>` and never trusted. |
+| `<project>/.vajra.json` | The project policy (version 1; unknown keys refused). | You, outside a session: by hand, `vajra init`, the dashboard, `vajra undo`, or `--learn-write` — each through the same validation. The confined command cannot write its own policy: a file it writes during a session is moved aside as `.vajra.json.untrusted-<time>` and never trusted. |
 | `<config dir>/config.json` | Your per-agent configuration outside every project. | You, through `vajra config set\|unset` (the only command that writes it; atomic, mode `0600` in a `0700` directory). The confined shell cannot see it and no grant may name it. |
 | `<state dir>/activity/<session>/` | The private session record (`meta.json`, `events.jsonl`, `baseline.json`), directories `0700`, files `0600`. | Written only by the outer `vajra` process of a session. You read it with `vajra activity`; `vajra activity prune` (and session start) removes old sessions. The shell cannot read or edit its own record. |
 | `<state dir>/project-trust/` | Trust records: the SHA-256 of an exact `.vajra.json` per project, plus markers for sessions that started without a policy file. | The outer `vajra` process, after your yes (`vajra trust`, the start prompt, `vajra init`) or a qualifying save. You revoke with `vajra trust --revoke`. The shell cannot reach it. |
-| `<state dir>/policy-history/<project>/` | Saved copies of replaced `.vajra.json` text (newest 20, mode `0600` in a `0700` directory). | Vajra, when a control-page edit replaces the file (also `vajra init --force` and `--learn-write`). You restore a copy with `vajra undo`. The shell cannot see it; a hand edit makes no copy. |
-| `<state dir>/control/<pid>.sock` and `<pid>.panel.json` | A running session’s private control socket and panel record. | The running session’s outer process; removed at the end and swept by the next session when the pid is gone. The dashboard talks to the socket only after verifying the session. The shell cannot see them. A path that does not fit the roughly 100-byte Unix socket limit leaves the session without one. |
+| `<state dir>/policy-history/<project>/` | Saved copies of replaced `.vajra.json` text (newest 20, mode `0600` in a `0700` directory). | Vajra, when an edit in the dashboard replaces the file (also `vajra init --force` and `--learn-write`). You restore a copy with `vajra undo`. The shell cannot see it; a hand edit makes no copy. |
+| `<state dir>/control/<pid>.sock` | A running session’s private control socket (mode `0600` in a `0700` directory). There is no panel record and no per-session TCP listener any more. | The running session’s outer process; removed at the end and swept by the next session when the pid is gone. The dashboard talks to the socket only after verifying the session. The shell cannot see it. A path that does not fit the roughly 100-byte Unix socket limit leaves the session without one. |
 | `<state dir>/ui.json` | The running dashboard’s record (pid, port, token, start time). | `vajra ui` while it runs; removed on a clean exit. `vajra ui --stop` verifies and stops it. |
 | `<state dir>/guardrails/<pid>.json` | A capped session’s disk-growth record for the aggregate cap. | The session’s outer process while it runs; removed when it ends. A record from a dead session is swept and not counted. |
 | `~/.cache/vajra/projects/<project>-<hash>/` | The per-project tool caches (npm, cargo and the rest), created mode `0700` before the shell starts. | Tools inside the session write here, through the cache variables Vajra sets. You may delete a project’s directory while stopped; it is remade on demand, and caches are never shared between projects. |
@@ -1477,7 +1496,7 @@ The session options below work on `vajra`, on `vajra run` (before the `--`), and
 | `--project <path>`, `--name <label>`, `--preset balanced\|review` | [Commands](docs/commands.md#run) |
 | `--network open\|restricted` | [Network policy](docs/network.md#restricted-default) |
 | `--headless` (and `VAJRA_HEADLESS=1`) | [Commands](docs/commands.md#run), [Environment variables](#environment-variables) |
-| `--verbose`, `--summary`, `--open`, `--no-browser` | [Commands](docs/commands.md#run), [Dashboard and control page](docs/dashboard.md) |
+| `--verbose`, `--summary`, `--open`, `--no-browser` | [Commands](docs/commands.md#run), [Dashboard](docs/dashboard.md) |
 | `--no-notice` | [Agents](docs/agents.md#env-notice) |
 | `--allow-home-project` | [Overview](docs/overview.md#project-folder), [Troubleshooting](docs/troubleshooting.md#common) |
 | `--allow-unscrubbed-git-config` | [Configuration](docs/configuration.md#git-mode) |
