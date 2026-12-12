@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en" data-root="../">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0b141d">
+<title>Overview and concepts — Vajra docs</title>
+<meta name="search-keywords" content="layers bubblewrap Landlock seccomp project folder hidden read-only writable view">
+<meta name="description" content="How Vajra confines a shell or agent to one project folder: the filesystem view, Landlock, seccomp, restricted network, limits and activity record, and what is hidden, read-only or writable.">
+<link rel="icon" href="../assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to main content</a>
+<a class="skip-link skip-link-docs" href="#docs-nav">Skip to documentation navigation</a>
+<header class="site-header"><div class="container header-inner">
+<a class="brand" href="../index.html"><svg viewBox="0 0 48 48" role="img" aria-hidden="true" focusable="false" class="logo"><path d="M24 3 40 9v15c0 10-7 17-16 21C15 41 8 34 8 24V9Z" fill="#0f766e"/><path d="M24 11 34 24 24 37 14 24Z" fill="#ecfdf5"/><path d="M24 18.5 28.5 24 24 29.5 19.5 24Z" fill="#0f766e"/></svg><span>Vajra<small>Confined coding agents</small></span></a>
+<nav class="main-nav" aria-label="Main"><ul>
+<li><a href="../index.html">Home</a></li>
+<li><a href="../download.html">Download</a></li>
+<li><a href="overview.html" aria-current="page">Documentation</a></li>
+</ul></nav>
+<button id="theme-toggle" class="theme-toggle" type="button" hidden aria-label="Switch color theme">Dark theme</button>
+</div></header>
+<main id="main" tabindex="-1"><div class="container docs-layout"><aside class="docs-sidebar"><details class="docs-menu" open>
+<summary>Documentation menu</summary>
+<div>
+<form id="docs-search" class="docs-search" role="search" hidden>
+<label for="docs-search-input">Search documentation</label>
+<input id="docs-search-input" type="search" name="q" placeholder="Titles and headings" autocomplete="off">
+<ul id="docs-search-results" class="search-results" aria-live="polite"></ul>
+</form>
+<noscript><p class="noscript-note">Search and the theme toggle need JavaScript. Copy buttons also need JavaScript; the menu and all text work without it.</p></noscript>
+<nav aria-label="Documentation" id="docs-nav" tabindex="-1"><ul class="docs-nav">
+<li><a href="overview.html" aria-current="page">Overview and concepts</a></li>
+<li><a href="quickstart.html">Quickstart</a></li>
+<li><a href="commands.html">Commands</a></li>
+<li><a href="agents.html">Agents</a></li>
+<li><a href="configuration.html">Configuration</a></li>
+<li><a href="network.html">Network policy</a></li>
+<li><a href="limits.html">Resource limits and overload protection</a></li>
+<li><a href="activity.html">Activity and tracing</a></li>
+<li><a href="learn.html">Learn mode</a></li>
+<li><a href="dashboard.html">Dashboard and control page</a></li>
+<li><a href="threat-model.html">Threat model and limits</a></li>
+<li><a href="troubleshooting.html">Troubleshooting and FAQ</a></li>
+<li><a href="reference.html">Reference</a></li>
+</ul></nav>
+</div></details></aside>
+<div class="docs-content"><p><a href="../index.html">← Back to Vajra home</a></p>
+<h1>Overview and concepts</h1>
+<p class="lead">Vajra is a Linux command-line tool that confines a shell so an AI coding agent running inside it cannot act outside one project folder. It runs a shell, one agent, or one command inside several layers at once — and if a layer cannot be enforced, it refuses to start rather than run a weaker sandbox.</p>
+
+<nav class="on-this-page" aria-label="On this page"><p class="on-this-page-title">On this page</p><ul><li><a href="#layers">The layers</a></li><li><a href="#hidden-readonly-writable">Hidden, read-only and writable</a></li><li><a href="#project-folder">The project folder</a></li><li><a href="#no-weaker-fallback">If a layer cannot be enforced</a></li></ul></nav>
+<h2 id="layers">The layers</h2>
+<p>Each layer has a distinct job. Together they decide what the confined command can see, touch, call and reach:</p>
+<div class="table-wrap"><table>
+<thead><tr><th scope="col">Layer</th><th scope="col">What it does</th></tr></thead>
+<tbody>
+<tr><td><strong>Filesystem view</strong> (bubblewrap)</td><td>Builds the only filesystem the session can see, from allowlisted paths. Paths the policy hides with <code>&quot;read&quot;: false</code> are removed entirely, including their names. Host sockets under <code>/run</code> are not mounted.</td></tr>
+<tr><td><strong>Landlock rules</strong></td><td>Kernel rules built from <code>.vajra.json</code>: read, write, delete and create rights inside the project. Landlock grants add up and cannot be narrowed below a granted folder, so a policy that asks for that is refused at startup, never loosened.</td></tr>
+<tr><td><strong>Seccomp filter</strong></td><td>Refuses escape system calls — for example <code>ptrace</code>, mount/unshare/<code>setns</code>, <code>io_uring</code> setup, terminal injection (<code>TIOCSTI</code>), loading kernel code or BPF, and netlink/packet/raw sockets.</td></tr>
+<tr><td><strong>Restricted network</strong></td><td>A private network namespace with no direct route out. Traffic reaches only exact <code>host:443</code> entries through a host egress proxy that resolves names itself, rejects loopback/private answers, and pins a checked address.</td></tr>
+<tr><td><strong>Resource limits</strong></td><td>Polling overload protection (warn, stop the heaviest branch, stop the session), a disk-growth cap on by default, an optional process limit, and kernel cgroup2 limits automatically where the machine delegates a cgroup2 parent.</td></tr>
+<tr><td><strong>Activity record</strong></td><td>A private record outside the sandbox: files changed, hosts reached or refused, and — depending on tracing flags — commands run and file attempts the policy evaluation denied, each with its deciding rule.</td></tr>
+</tbody></table></div>
+<p>Two supporting pieces sit around the layers: a per-session <strong>control page</strong> (and the <code>vajra ui</code> dashboard) where a refused host can be allowed live and rights can be edited for the next start, and a <strong>policy floor</strong> so a cloned project&rsquo;s <code>.vajra.json</code> cannot loosen your network, environment, resource or Git protections until you trust that exact file.</p>
+
+<h2 id="hidden-readonly-writable">Hidden, read-only and writable</h2>
+<p>Inside a session, three things are true at once. With the balanced default (the in-memory policy used when a project has no <code>.vajra.json</code>):</p>
+<div class="table-wrap"><table>
+<thead><tr><th scope="col">Hidden — does not exist in the view</th><th scope="col">Read-only — visible, cannot be changed</th><th scope="col">Writable — changeable as granted</th></tr></thead>
+<tbody>
+<tr><td>The rest of your home directory, including <code>~/.ssh</code> and other projects; the other agents&rsquo; state in a direct run; detected <code>.env</code> files and other <code>&quot;read&quot;: false</code> paths; Vajra&rsquo;s own config, state and activity record.</td><td>Project files and folders the policy does not grant write or delete rights to; the policy file itself; system paths such as <code>/usr</code>; Git metadata in the default read-only mode (shown through credential-scrubbed config).</td><td>Project paths granted <code>write</code>/<code>delete</code>, and folders granted <code>create</code> for new names; the chosen agent&rsquo;s own state; a private per-project package cache outside the project.</td></tr>
+</tbody></table></div>
+<p>Outside the project, the only writable places are the agent&rsquo;s own state and that per-project tool cache (plus a private temporary directory). Your <code>network.allow</code> configuration, <code>grants</code> outside the project, and loopback forwarding options are the deliberate, named exceptions — see <a href="configuration.html">Configuration</a> and <a href="network.html">Network policy</a>.</p>
+
+<h2 id="project-folder">The project folder</h2>
+<p>The project is the current directory, or the folder named with <code>--project &lt;path&gt;</code>. A project <em>inside</em> your home directory (such as <code>~/code/app</code>) is normal and needs no flag. The project itself is refused (exit 125) when it is:</p>
+<ul>
+<li>your home directory, a parent of it, or <code>/</code>;</li>
+<li>a system directory — <code>/usr</code>, <code>/etc</code>, <code>/var</code>, <code>/bin</code>, <code>/sbin</code>, <code>/lib*</code>, <code>/opt</code>, <code>/proc</code>, <code>/sys</code>, <code>/dev</code>, <code>/run</code>, or <code>/tmp</code> itself.</li>
+</ul>
+<p>Paths are compared after resolving symlinks (and by inode, so a bind mount of home does not disguise it). <code>--allow-home-project</code> is the only way past the home-directory refusal, and it prints a warning; parents of home, <code>/</code> and system directories stay refused even with it. Each session also has a name — derived as <code>&lt;agent-or-shell&gt;@&lt;project folder&gt;</code> unless you pass <code>--name</code> — shown by <code>vajra status</code>, in the activity record and in the plain shell&rsquo;s prompt.</p>
+
+<h2 id="no-weaker-fallback">If a layer cannot be enforced</h2>
+<p>Vajra refuses to start (exit 125, before anything is created) and says why: a kernel without the Landlock ABI it needs, no trusted bubblewrap, a policy the kernel cannot express exactly, or a state directory inside the project. There is no quieter, weaker mode that merely looks like a sandbox. The one explicit exception is the degraded opt-in for partly-enforcing kernels — see <a href="troubleshooting.html#older-kernels">Troubleshooting</a>.</p>
+<div class="callout"><p><strong>Next:</strong> <a href="quickstart.html">Quickstart</a> takes you from <code>vajra doctor</code> to a first confined run. For what is <em>not</em> protected, read <a href="threat-model.html">Threat model and limits</a> honestly and early.</p></div>
+<nav class="prev-next" aria-label="Previous and next documentation pages"><span class="spacer"></span><a href="quickstart.html">Quickstart →</a></nav></div></div></main><footer class="site-footer"><div class="container footer-inner">
+<div><p><strong>Vajra</strong> — free software under the <span>Apache License 2.0</span>.</p>
+<p>Linux only. <a href="#" data-config-href="repositoryUrl">source repository</a> <span class="pill" data-placeholder="repositoryUrl">Placeholder</span></p></div>
+<nav aria-label="Footer"><ul>
+<li><a href="../index.html">Home</a></li>
+<li><a href="../download.html">Download</a></li>
+<li><a href="../docs/overview.html">Documentation</a></li>
+</ul></nav>
+</div></footer>
+<script src="../assets/site-config.js"></script><script src="../assets/search-index.js"></script><script src="../assets/site.js"></script>
+</body>
+</html>

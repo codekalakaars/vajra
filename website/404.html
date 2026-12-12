@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en" data-root="">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0b141d">
+<title>Page not found — Vajra</title>
+<meta name="description" content="That page is not part of the Vajra website. Links to home, download and documentation.">
+<script>
+/* 404.html only. A host may serve this page for a missing URL deeper than the
+   site root (for example /docs/nope), where the relative asset links below
+   would resolve under /docs/. On a web server, walk up the path ancestors
+   looking for assets/site-config.js (synchronously, so the base is set before
+   the stylesheet loads), read its siteBasePath value ("" means: use the
+   ancestor that held the config file as the site root), and set <base href>
+   accordingly. From file:// this does nothing: the relative links already
+   resolve beside this file. Without JavaScript the page still reads fine and
+   its links stay relative to the served URL. See README.md deployment notes. */
+(function () {
+  if (window.location.protocol !== 'http:' && window.location.protocol !== 'https:') return;
+  var prefix = window.location.pathname.slice(0, window.location.pathname.lastIndexOf('/') + 1);
+  while (true) {
+    try {
+      var xhr = new XMLHttpRequest();
+      xhr.open('GET', prefix + 'assets/site-config.js', false);
+      xhr.send(null);
+      if (xhr.status === 200) {
+        var m = xhr.responseText.match(/siteBasePath\s*:\s*"([^"]*)"/);
+        var base = (m && m[1]) || prefix;
+        if (base.charAt(0) !== '/') base = '/' + base;
+        if (base.charAt(base.length - 1) !== '/') base += '/';
+        var el = document.createElement('base');
+        el.setAttribute('href', base);
+        document.head.insertBefore(el, document.head.firstChild);
+        return;
+      }
+    } catch (e) { /* try the next ancestor up */ }
+    if (prefix === '/') return;
+    prefix = prefix.slice(0, prefix.slice(0, -1).lastIndexOf('/') + 1);
+  }
+})();
+</script>
+<link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to main content</a>
+<header class="site-header"><div class="container header-inner">
+<a class="brand" href="index.html"><svg viewBox="0 0 48 48" role="img" aria-hidden="true" focusable="false" class="logo"><path d="M24 3 40 9v15c0 10-7 17-16 21C15 41 8 34 8 24V9Z" fill="#0f766e"/><path d="M24 11 34 24 24 37 14 24Z" fill="#ecfdf5"/><path d="M24 18.5 28.5 24 24 29.5 19.5 24Z" fill="#0f766e"/></svg><span>Vajra<small>Confined coding agents</small></span></a>
+<nav class="main-nav" aria-label="Main"><ul>
+<li><a href="index.html">Home</a></li>
+<li><a href="download.html">Download</a></li>
+<li><a href="docs/overview.html">Documentation</a></li>
+</ul></nav>
+<button id="theme-toggle" class="theme-toggle" type="button" hidden aria-label="Switch color theme">Dark theme</button>
+<noscript><span class="noscript-note">Theme toggle needs JavaScript; your system colour scheme is used and all text works without it.</span></noscript>
+</div></header>
+<main id="main" tabindex="-1"><div class="container">
+<p class="eyebrow">404</p>
+<h1>Page not found</h1>
+<p class="lead">That page is not part of this site. Try one of these:</p>
+<ul>
+<li><a href="index.html">Home</a></li>
+<li><a href="download.html">Download</a></li>
+<li><a href="docs/overview.html">Documentation overview</a></li>
+<li><a href="docs/quickstart.html">Quickstart</a></li>
+</ul>
+<p>If you opened this page from a missing deep path on a web server, a small script resolves its assets from the site root (see <code>siteBasePath</code> in <code>assets/site-config.js</code>). Opened from disk, or with JavaScript off, the links are relative to this page&rsquo;s own address and the text above remains readable.</p>
+</div></main><footer class="site-footer"><div class="container footer-inner">
+<div><p><strong>Vajra</strong> — free software under the <span>Apache License 2.0</span>.</p>
+<p>Linux only. <a href="#" data-config-href="repositoryUrl">source repository</a> <span class="pill" data-placeholder="repositoryUrl">Placeholder</span></p></div>
+<nav aria-label="Footer"><ul>
+<li><a href="index.html">Home</a></li>
+<li><a href="download.html">Download</a></li>
+<li><a href="docs/overview.html">Documentation</a></li>
+</ul></nav>
+</div></footer>
+<script src="assets/site-config.js"></script><script src="assets/site.js"></script>
+</body>
+</html>

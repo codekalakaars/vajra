@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en" data-root="../">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0b141d">
+<title>Activity and tracing — Vajra docs</title>
+<meta name="search-keywords" content="activity trace trace-exec trace-reads prune export show suggest tail recording headless">
+<meta name="description" content="The private session record: files changed, hosts reached, commands and traced file operations with --trace, exports, and retention.">
+<link rel="icon" href="../assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to main content</a>
+<a class="skip-link skip-link-docs" href="#docs-nav">Skip to documentation navigation</a>
+<header class="site-header"><div class="container header-inner">
+<a class="brand" href="../index.html"><svg viewBox="0 0 48 48" role="img" aria-hidden="true" focusable="false" class="logo"><path d="M24 3 40 9v15c0 10-7 17-16 21C15 41 8 34 8 24V9Z" fill="#0f766e"/><path d="M24 11 34 24 24 37 14 24Z" fill="#ecfdf5"/><path d="M24 18.5 28.5 24 24 29.5 19.5 24Z" fill="#0f766e"/></svg><span>Vajra<small>Confined coding agents</small></span></a>
+<nav class="main-nav" aria-label="Main"><ul>
+<li><a href="../index.html">Home</a></li>
+<li><a href="../download.html">Download</a></li>
+<li><a href="overview.html" aria-current="page">Documentation</a></li>
+</ul></nav>
+<button id="theme-toggle" class="theme-toggle" type="button" hidden aria-label="Switch color theme">Dark theme</button>
+</div></header>
+<main id="main" tabindex="-1"><div class="container docs-layout"><aside class="docs-sidebar"><details class="docs-menu" open>
+<summary>Documentation menu</summary>
+<div>
+<form id="docs-search" class="docs-search" role="search" hidden>
+<label for="docs-search-input">Search documentation</label>
+<input id="docs-search-input" type="search" name="q" placeholder="Titles and headings" autocomplete="off">
+<ul id="docs-search-results" class="search-results" aria-live="polite"></ul>
+</form>
+<noscript><p class="noscript-note">Search and the theme toggle need JavaScript. Copy buttons also need JavaScript; the menu and all text work without it.</p></noscript>
+<nav aria-label="Documentation" id="docs-nav" tabindex="-1"><ul class="docs-nav">
+<li><a href="overview.html">Overview and concepts</a></li>
+<li><a href="quickstart.html">Quickstart</a></li>
+<li><a href="commands.html">Commands</a></li>
+<li><a href="agents.html">Agents</a></li>
+<li><a href="configuration.html">Configuration</a></li>
+<li><a href="network.html">Network policy</a></li>
+<li><a href="limits.html">Resource limits and overload protection</a></li>
+<li><a href="activity.html" aria-current="page">Activity and tracing</a></li>
+<li><a href="learn.html">Learn mode</a></li>
+<li><a href="dashboard.html">Dashboard and control page</a></li>
+<li><a href="threat-model.html">Threat model and limits</a></li>
+<li><a href="troubleshooting.html">Troubleshooting and FAQ</a></li>
+<li><a href="reference.html">Reference</a></li>
+</ul></nav>
+</div></details></aside>
+<div class="docs-content"><p><a href="../index.html">← Back to Vajra home</a></p>
+<h1>Activity and tracing</h1>
+<p class="lead">Every session is recorded automatically, privately, outside the sandbox — so you can tune settings from what the agent really did: files changed, hosts reached or refused, and, when tracing was on, commands run and file attempts the policy evaluation denied. File contents are never recorded.</p>
+
+<nav class="on-this-page" aria-label="On this page"><p class="on-this-page-title">On this page</p><ul><li><a href="#record">The record</a></li><li><a href="#sources">What is recorded, and from where</a></li><li><a href="#tracing">Tracing flags</a></li><li><a href="#export">Exporting a session</a></li><li><a href="#retention">Retention</a></li></ul></nav>
+<h2 id="record">The record</h2>
+<p>Sessions are recorded under <code>$XDG_STATE_HOME/vajra/activity</code> (else <code>~/.local/state/vajra/activity</code>), directories <code>0700</code> and files <code>0600</code>, written only by the outer <code>vajra</code> process. That path is under your home directory, which the confined shell cannot see, so an agent cannot read or edit its own record. If the record cannot be made (a full disk, an unwritable state directory), Vajra prints one line — <code>vajra: activity recording is off: …</code> — and the session runs normally.</p>
+<div class="codeblock"><pre><code>vajra activity
+vajra activity show last
+vajra activity suggest last
+vajra activity tail last</code></pre></div>
+<p><code>vajra activity</code> lists recorded sessions newest first (plus the record&rsquo;s total size). <code>show</code> summarises one session; <code>suggest</code> prints only the settings it suggests (such as the exact <code>vajra config set … network.allow …</code> command for a refused host, which adds that host to the restricted default); <code>tail</code> follows events until the session ends. A session is named by full id, by name, by a unique prefix of either, or <code>last</code> — names come from <code>--name</code>, or are derived as <code>&lt;agent-or-shell&gt;@&lt;project folder&gt;</code>. Text output is made terminal-safe (control characters in recorded names show as visible <code>\xNN</code> markers); <code>--json</code> carries the exact stored values, escaped by JSON itself.</p>
+
+<h2 id="sources">What is recorded, and from where</h2>
+<div class="table-wrap"><table><thead><tr><th scope="col">Source</th><th scope="col">Records</th><th scope="col">When</th></tr></thead><tbody><tr><td>Egress proxy</td><td>Every host and port connected to, with <code>allowed</code>, <code>denied</code> or <code>failed</code>; repeats counted once per target.</td><td>Only when the network is restricted or in learning mode. With an open network there is no proxy, so hosts are not observed — and the record says so.</td></tr><tr><td>Before/after comparison</td><td>Files created, modified and deleted in the project. Dependency and build folders count as one entry each.</td><td>Always, scoped to the parts of the project the session&rsquo;s policy let it change (plus the root&rsquo;s own files). A comparison a stopped walk made says so.</td></tr><tr><td>Tracing</td><td>Commands run; with <code>--trace</code>, files created, written, deleted or renamed; each traced file attempt also carries Vajra&rsquo;s policy evaluation (see below).</td><td>Commands by default interactively; file operations only with <code>--trace</code>; reads only with <code>--trace-reads</code>. Headless runs record nothing unless a trace flag is given.</td></tr></tbody></table></div>
+<p>An empty section is never mistaken for “nothing happened”: when a source was off, its section is absent and the session header says which sources were recording. Limits follow from how it works — a file written and then restored, or created and deleted inside the session, is not in the before/after comparison, files the agent only read are not either (unless traced with <code>--trace-reads</code>), and command lines are redacted best-effort before storing (secret-looking <code>--token=…</code>, <code>Authorization:</code> and <code>user:password@</code> values).</p>
+<p>When an interactive session ends, Vajra prints at most a few lines from what it already computed, for example:</p>
+<div class="codeblock"><pre><code>vajra: session claude@api-server: 3 files changed (src/, README.md); 2 hosts refused (example.com:443, pypi.org:443 — not in the allowlist); see vajra activity show last
+vajra: suggestion: vajra config set default network.allow example.com:443</code></pre></div>
+<p>Nothing is printed when nothing changed, nothing was refused and no file attempt was denied. Headless runs print nothing extra unless <code>--summary</code> is given.</p>
+
+<h2 id="tracing">Tracing flags</h2>
+<p>Tracing is observation only. It installs a seccomp user-notification filter alongside the existing deny filter and answers every notification with CONTINUE, so it cannot allow anything the deny rules block, and the confined command cannot see or remove it. Costs follow the notifications: about 0.2 ms per file write and roughly 0.2–1.5 ms per exec in measurements — writing 30,000 small files went from about 1.4–1.9 s to about 8 s with <code>--trace</code> — which is why the defaults are staged:</p>
+<ul>
+<li><strong>Interactive sessions record commands by default</strong> (<code>--trace-exec</code> behaviour). <code>--no-trace</code> turns that recording off.</li>
+<li><code>--trace</code> adds file operations (creates, writes, deletes, renames). Denied attempts are recorded as attempts, each marked with Vajra&rsquo;s <em>policy evaluation</em>: whether the view hides the path (it fails with <code>ENOENT</code>) or the policy gives no right for the operation, the deciding rule, and a one-line fix. That evaluation is not the observed kernel verdict — the tracer stops at syscall entry and cannot learn Landlock&rsquo;s answer — and nothing about it is printed while the agent runs.</li>
+<li><code>--trace-exec</code> records only commands, no file operations and no denied-file verdicts. Headless runs record nothing unless one of <code>--trace</code>, <code>--trace-exec</code> or <code>--trace-reads</code> is given.</li>
+<li><code>--trace-reads</code> (with <code>--trace</code>; implies <code>--trace</code>) also records files read, each with its policy verdict — the expensive half of tracing (compilers and <code>git status</code> open thousands of files), so it is off by default.</li>
+</ul>
+<p>If tracing cannot start (an old kernel, a failed handshake), the session starts untraced with one stderr line and a <code>note</code> in the record; enforcement is unchanged either way.</p>
+
+<h2 id="export">Exporting a session</h2>
+<div class="codeblock"><pre><code>vajra activity export last
+vajra activity export last --format json --output report.json</code></pre></div>
+<p><code>export</code> writes one session as a shareable report: Markdown by default (header, files changed, hosts reached and refused, traced commands, file operations and grouped denials for a traced session, notes), or one stable JSON object with <code>--format json</code>. <code>--output &lt;file&gt;</code> writes mode <code>0600</code> and refuses to overwrite without <code>--force</code>. Command lines are redacted again on the way out and Markdown escapes every recorded string, but treat an export as leaving the record&rsquo;s protection: review it before sharing it widely.</p>
+
+<h2 id="retention">Retention</h2>
+<p>The record is bounded both ways, by the same rules. Automatically at session start, and on demand with <code>vajra activity prune</code>: keep the newest <strong>200</strong> sessions, none ended more than <strong>30 days</strong> ago, under <strong>500M</strong> in total, deleting oldest first. Each <code>prune</code> flag (<code>--keep</code>, <code>--older-than &lt;days&gt;d</code>, <code>--max-size</code>) overrides its default for that run; a limit not named still applies. <code>--dry-run</code> prints what would be removed and removes nothing. A session still running is never removed, and anything that is not a recognisable session directory is left exactly as it is.</p>
+<nav class="prev-next" aria-label="Previous and next documentation pages"><a href="limits.html">← Resource limits and overload protection</a><a href="learn.html">Learn mode →</a></nav></div></div></main><footer class="site-footer"><div class="container footer-inner">
+<div><p><strong>Vajra</strong> — free software under the <span>Apache License 2.0</span>.</p>
+<p>Linux only. <a href="#" data-config-href="repositoryUrl">source repository</a> <span class="pill" data-placeholder="repositoryUrl">Placeholder</span></p></div>
+<nav aria-label="Footer"><ul>
+<li><a href="../index.html">Home</a></li>
+<li><a href="../download.html">Download</a></li>
+<li><a href="../docs/overview.html">Documentation</a></li>
+</ul></nav>
+</div></footer>
+<script src="../assets/site-config.js"></script><script src="../assets/search-index.js"></script><script src="../assets/site.js"></script>
+</body>
+</html>

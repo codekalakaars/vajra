@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en" data-root="">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0b141d">
+<title>Vajra — confine a coding agent to one project folder</title>
+<meta name="description" content="Vajra is a Linux command-line tool that confines a shell so an AI coding agent cannot act outside one project folder, using bubblewrap, Landlock, seccomp and a restricted network.">
+<link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to main content</a>
+<header class="site-header"><div class="container header-inner">
+<a class="brand" href="index.html"><svg viewBox="0 0 48 48" role="img" aria-hidden="true" focusable="false" class="logo"><path d="M24 3 40 9v15c0 10-7 17-16 21C15 41 8 34 8 24V9Z" fill="#0f766e"/><path d="M24 11 34 24 24 37 14 24Z" fill="#ecfdf5"/><path d="M24 18.5 28.5 24 24 29.5 19.5 24Z" fill="#0f766e"/></svg><span>Vajra<small>Confined coding agents</small></span></a>
+<nav class="main-nav" aria-label="Main"><ul>
+<li><a href="index.html" aria-current="page">Home</a></li>
+<li><a href="download.html">Download</a></li>
+<li><a href="docs/overview.html">Documentation</a></li>
+</ul></nav>
+<button id="theme-toggle" class="theme-toggle" type="button" hidden aria-label="Switch color theme">Dark theme</button>
+<noscript><span class="noscript-note">Theme toggle needs JavaScript; your system colour scheme is used and all text works without it.</span></noscript>
+</div></header>
+<main id="main" tabindex="-1"><div class="container">
+<section class="hero">
+<p class="eyebrow">Linux · Apache-2.0</p>
+<h1>Vajra confines an AI coding agent to one project folder, so it can work there without reaching the rest of your machine.</h1>
+<p class="lead">If you let Claude Code, Codex or OpenCode work on a real project on your own machine, Vajra gives you an enforceable boundary around it — a filesystem view, kernel file rules, a seccomp filter and a restricted network — instead of a prompt asking it to behave.</p>
+<div class="hero-actions">
+<a class="btn btn-primary" href="download.html">Download <span class="pill" data-placeholder="version">Coming soon</span></a>
+<a class="btn btn-ghost" href="docs/quickstart.html">Read the quickstart</a>
+<a class="btn btn-ghost" href="docs/overview.html">How it works</a>
+</div>
+</section>
+
+<section aria-labelledby="who">
+<h2 id="who">Who it is for</h2>
+<p>Developers who run a coding agent against a real checkout — with real credentials, other projects and a home directory on the same machine — and want the agent to be able to edit <em>that</em> project while the rest of the machine stays out of bounds. It is for you when “please behave” is not enough, and you would rather have rules the kernel enforces.</p>
+</section>
+
+<section aria-labelledby="how">
+<h2 id="how">How it protects you</h2>
+<div class="grid">
+<div class="card"><h3>Filesystem view</h3><p>A bubblewrap view contains only allowlisted paths. The rest of your home directory, other projects and — for a direct agent run — the other agents&rsquo; state do not exist inside the session.</p></div>
+<div class="card"><h3>Landlock file rules</h3><p>Kernel rules from the project policy (<code>.vajra.json</code>) decide what can be read, written, deleted or newly created. Anything not granted is denied, and a rule that cannot be enforced exactly is refused at startup.</p></div>
+<div class="card"><h3>Seccomp filter</h3><p>Escape system calls — tracing other processes, mounting, creating namespaces, loading kernel code and similar — are refused, so the confined command cannot widen its own cage from inside.</p></div>
+<div class="card"><h3>Restricted network, with live Allow</h3><p>By default only exact <code>host:443</code> destinations are reachable, through a proxy: the agent&rsquo;s model API and the registries your project uses. A refused host can be allowed live from the control page or dashboard, with no restart.</p></div>
+<div class="card"><h3>Resource limits</h3><p>Overload protection and a disk-growth cap are on by default. A runaway session is warned, its heaviest branch is stopped, and finally the session is stopped (exit 124) instead of filling the disk or starving the machine.</p></div>
+<div class="card"><h3>Activity record</h3><p>Every session is recorded privately, outside the sandbox: files changed, hosts reached or refused, and — when tracing is on — commands run and denied file attempts with the rule that decided each one.</p></div>
+</div>
+<p><a href="docs/overview.html#layers">Read how the layers fit together →</a></p>
+</section>
+
+<section aria-labelledby="example">
+<h2 id="example">A session, in a terminal</h2>
+<p>Output wording below is taken from the project documentation. Vajra prints its own lines to stderr; a confined command keeps stdout.</p>
+<pre class="terminal"><code><span class="prompt">$</span> cd /path/to/project
+<span class="prompt">$</span> vajra claude
+<span class="note">vajra: /path/to/project: balanced (not saved; run vajra init to save it); writable package.json, src; create in .; 0 hidden; env: filtered; network: restricted to api.anthropic.com:443, platform.claude.com:443, registry.npmjs.org:443</span>
+<span class="note">vajra: network denied example.com:443 (not in the allowlist)</span>
+<span class="note">vajra: to add example.com:443: vajra config set claude network.allow example.com:443 (adds the host to the restricted default); for this run only: --network open</span>
+<span class="note"># On the control page, press Allow next to the refused host. It works on the agent&rsquo;s next attempt, with no restart, and is saved in .vajra.json for next time.</span>
+<span class="prompt">$</span> vajra activity show last
+<span class="note">vajra: session claude@api-server: 3 files changed (src/, README.md); 2 hosts refused (example.com:443, pypi.org:443 — not in the allowlist); see vajra activity show last</span></code></pre>
+<div class="callout"><p><strong>Live Allow, without a terminal line:</strong> only additions to the allowlist take effect in a running session. Removing a host, switching network mode, and rights, Git or environment changes wait for <strong>Apply and restart shell</strong> — the agent is resumed with its own continue option.</p></div>
+</section>
+
+<section aria-labelledby="limits-home">
+<h2 id="limits-home">What it does not protect against</h2>
+<p>Read this before trusting Vajra with an agent you do not trust:</p>
+<ul>
+<li><strong>Allowed hosts are data channels.</strong> Anything the agent can read can be sent to a host on the allowlist; the proxy cannot judge whether a request is appropriate. <code>--network open</code> shares the host network entirely.</li>
+<li><strong>A multi-agent shell shares logins.</strong> The plain <code>vajra</code> shell grants the installed agents by default, so one agent inside it can read another&rsquo;s login. Use <code>vajra claude</code>, <code>vajra opencode</code> or <code>vajra codex</code> when that matters.</li>
+<li><strong>Secrets inside the project are readable</strong> unless the policy hides them with <code>&quot;read&quot;: false</code>; paths are read-only, not unreadable.</li>
+<li><strong>It is a sandbox, not a virtual machine.</strong> It runs on the same kernel and user account. The activity record is evidence, not a complete audit, and polling limits can overshoot between polls.</li>
+</ul>
+<p><a href="docs/threat-model.html">Read the full threat model and limits →</a></p>
+</section>
+
+<section aria-labelledby="platforms">
+<h2 id="platforms">Supported platforms</h2>
+<div class="callout"><p><strong>Linux only</strong> (x86_64 and arm64), with glibc and kernel 6.2 or later with Landlock enabled (Landlock ABI 3). You also need bubblewrap, usable user namespaces, and Node 22 or later to run the command. There is no Windows version: the command refuses to start there rather than run unconfined.</p></div>
+<dl class="facts">
+<dt>Kernel</dt><dd>6.2+ with <code>landlock</code> in the active LSMs. Below ABI 3 a confined start is refused (exit 125), not run weaker.</dd>
+<dt>Architecture</dt><dd>x86_64 (primary tested platform) and arm64.</dd>
+<dt>Agents</dt><dd>Claude Code, OpenCode and Codex, plus any plain command through <code>vajra run</code>.</dd>
+<dt>First check</dt><dd><code>vajra doctor</code> reports every requirement on your machine and exits 1 when Vajra cannot run.</dd>
+</dl>
+<p><a href="docs/troubleshooting.html#requirements">Full requirements and what happens below them →</a></p>
+</section>
+</div></main><footer class="site-footer"><div class="container footer-inner">
+<div><p><strong>Vajra</strong> — free software under the <span>Apache License 2.0</span>.</p>
+<p>Linux only. <a href="#" data-config-href="repositoryUrl">source repository</a> <span class="pill" data-placeholder="repositoryUrl">Placeholder</span></p></div>
+<nav aria-label="Footer"><ul>
+<li><a href="index.html">Home</a></li>
+<li><a href="download.html">Download</a></li>
+<li><a href="docs/overview.html">Documentation</a></li>
+</ul></nav>
+</div></footer>
+<script src="assets/site-config.js"></script><script src="assets/site.js"></script>
+</body>
+</html>

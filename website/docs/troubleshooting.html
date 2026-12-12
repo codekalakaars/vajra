@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en" data-root="../">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0b141d">
+<title>Troubleshooting and FAQ — Vajra docs</title>
+<meta name="search-keywords" content="doctor requirements kernel Landlock bubblewrap VAJRA_BWRAP VAJRA_ALLOW_DEGRADED VAJRA_ALLOW_ROOT AppArmor user namespaces FAQ changelog exit code">
+<meta name="description" content="Requirements (kernel 6.2+, Landlock ABI 3, bubblewrap, Node 22), older-kernel refusal, AppArmor and user namespaces, bubblewrap resolution, common doctor findings, FAQ and the changelog placeholder.">
+<link rel="icon" href="../assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to main content</a>
+<a class="skip-link skip-link-docs" href="#docs-nav">Skip to documentation navigation</a>
+<header class="site-header"><div class="container header-inner">
+<a class="brand" href="../index.html"><svg viewBox="0 0 48 48" role="img" aria-hidden="true" focusable="false" class="logo"><path d="M24 3 40 9v15c0 10-7 17-16 21C15 41 8 34 8 24V9Z" fill="#0f766e"/><path d="M24 11 34 24 24 37 14 24Z" fill="#ecfdf5"/><path d="M24 18.5 28.5 24 24 29.5 19.5 24Z" fill="#0f766e"/></svg><span>Vajra<small>Confined coding agents</small></span></a>
+<nav class="main-nav" aria-label="Main"><ul>
+<li><a href="../index.html">Home</a></li>
+<li><a href="../download.html">Download</a></li>
+<li><a href="overview.html" aria-current="page">Documentation</a></li>
+</ul></nav>
+<button id="theme-toggle" class="theme-toggle" type="button" hidden aria-label="Switch color theme">Dark theme</button>
+</div></header>
+<main id="main" tabindex="-1"><div class="container docs-layout"><aside class="docs-sidebar"><details class="docs-menu" open>
+<summary>Documentation menu</summary>
+<div>
+<form id="docs-search" class="docs-search" role="search" hidden>
+<label for="docs-search-input">Search documentation</label>
+<input id="docs-search-input" type="search" name="q" placeholder="Titles and headings" autocomplete="off">
+<ul id="docs-search-results" class="search-results" aria-live="polite"></ul>
+</form>
+<noscript><p class="noscript-note">Search and the theme toggle need JavaScript. Copy buttons also need JavaScript; the menu and all text work without it.</p></noscript>
+<nav aria-label="Documentation" id="docs-nav" tabindex="-1"><ul class="docs-nav">
+<li><a href="overview.html">Overview and concepts</a></li>
+<li><a href="quickstart.html">Quickstart</a></li>
+<li><a href="commands.html">Commands</a></li>
+<li><a href="agents.html">Agents</a></li>
+<li><a href="configuration.html">Configuration</a></li>
+<li><a href="network.html">Network policy</a></li>
+<li><a href="limits.html">Resource limits and overload protection</a></li>
+<li><a href="activity.html">Activity and tracing</a></li>
+<li><a href="learn.html">Learn mode</a></li>
+<li><a href="dashboard.html">Dashboard and control page</a></li>
+<li><a href="threat-model.html">Threat model and limits</a></li>
+<li><a href="troubleshooting.html" aria-current="page">Troubleshooting and FAQ</a></li>
+<li><a href="reference.html">Reference</a></li>
+</ul></nav>
+</div></details></aside>
+<div class="docs-content"><p><a href="../index.html">← Back to Vajra home</a></p>
+<h1>Troubleshooting and FAQ</h1>
+<p class="lead">Start every diagnosis with <code>vajra doctor</code>: it exits 1 when this machine cannot run Vajra, names the cause and the exact fix under each problem row, and never prints a stack trace. <code>vajra doctor --json</code> gives scripts the same rows as structured data (<code>--json</code> with <code>--fix</code> is a usage error, 125).</p>
+
+<nav class="on-this-page" aria-label="On this page"><p class="on-this-page-title">On this page</p><ul><li><a href="#requirements">Requirements</a></li><li><a href="#older-kernels">Kernel too old, or no Landlock</a></li><li><a href="#user-namespaces">User namespaces disabled (AppArmor)</a></li><li><a href="#bwrap">“No trusted bubblewrap” and refused candidates</a></li><li><a href="#common">Common findings</a></li><li><a href="#faq">FAQ</a></li><li><a href="#changelog">Changelog</a></li></ul></nav>
+<h2 id="requirements">Requirements</h2>
+<div class="table-wrap"><table><thead><tr><th scope="col">Requirement</th><th scope="col">Needed</th><th scope="col">Checked by</th></tr></thead><tbody><tr><td>Linux kernel</td><td>6.2 or later, with <code>landlock</code> in the active LSMs (<code>cat /sys/kernel/security/lsm</code>) — Landlock ABI 3.</td><td>Every confined start; <code>vajra doctor</code> reports it and exits 1 below the floor.</td></tr><tr><td>bubblewrap</td><td>Installed and able to build the view here. No version floor is enforced; only 0.9.0 has been measured.</td><td><code>vajra doctor</code> probes the safely resolved <code>bwrap</code> (see below).</td></tr><tr><td>User namespaces</td><td>Allowed for <code>bwrap</code>. On Ubuntu 24.04+ with <code>kernel.apparmor_restrict_unprivileged_userns=1</code>, <code>bwrap</code> needs an AppArmor profile.</td><td><code>vajra doctor --fix</code> offers the narrow profile for that cause.</td></tr><tr><td>Node</td><td>22 or later to run the installed CLI. Building from a checkout additionally needs pnpm and a Rust toolchain.</td><td>Before anything else loads; an older Node is refused at 125 naming the version found.</td></tr><tr><td>User</td><td>A normal (non-root) account. A confined start as root (uid 0) is refused at 125.</td><td>Every confined start; <code>vajra doctor</code>&rsquo;s User row reports it.</td></tr><tr><td>Architecture</td><td>Linux with glibc on x86_64 (primary tested platform) or arm64. No Windows, musl or other-architecture build.</td><td>On an unsupported platform the CLI refuses to start (125) before loading the native addon.</td></tr></tbody></table></div>
+<p>Distributions move their default kernels, and some ship kernels without Landlock in the active modules — always check with <code>vajra doctor</code> rather than trusting a table.</p>
+
+<h2 id="older-kernels">Kernel too old, or no Landlock</h2>
+<p>Vajra <strong>refuses</strong> below Landlock ABI 3, before creating a proxy, cache or agent state folder, and exits 125 — because before ABI 3 a process that may read a file can still empty it with <code>truncate(2)</code>, so a “read-only” project would not truly be read-only. A kernel with no Landlock at all is refused with no way around it. For a partly-enforcing kernel (ABI 1–2) only, <code>VAJRA_ALLOW_DEGRADED=1</code> in the environment of the <code>vajra</code> command opts in to running with a loud <code>DEGRADED SANDBOX</code> warning naming what is not enforced (on ABI 2 and below, truncating files; on ABI 1 also moving files between directories). It is deliberately not a <code>.vajra.json</code> key: accepting a weaker sandbox is the starter&rsquo;s decision, never the project&rsquo;s. Above the floor, <code>vajra doctor</code>&rsquo;s Sockets row lists each newer Landlock feature and whether Vajra uses it — of the above-floor features, only ABI 6 abstract-unix-socket scoping (Linux 6.12+) is turned on.</p>
+
+<h2 id="user-namespaces">User namespaces disabled (AppArmor)</h2>
+<p>On Ubuntu 24.04 and later, AppArmor can block bubblewrap from creating user namespaces. Run:</p>
+<div class="codeblock"><pre><code>vajra doctor --fix</code></pre></div>
+<p>It shows the exact repair — a narrow AppArmor profile that allows only <code>bwrap</code> — asks before running each command (some use <code>sudo</code>), and checks again afterwards. It changes nothing without a yes; with no terminal it asks nothing and runs nothing. Only the kernel/bubblewrap problems have repairs <code>--fix</code> runs for you: setup rows are reported with their exact fixes, and if only setup rows are problems, <code>--fix</code> says there is nothing it can run and still exits 1. Two rows never fail <code>doctor</code>: Recording, when exec tracing cannot start here (sessions then run without recording commands, confinement unchanged), and Dashboard, when a session&rsquo;s control socket path would exceed about 100 bytes (shorten <code>XDG_STATE_HOME</code>; the dashboard then cannot control sessions — they still run).</p>
+
+<h2 id="bwrap">“No trusted bubblewrap” and refused candidates</h2>
+<p><code>bwrap</code> builds the whole view, so Vajra never trusts the first <code>bwrap</code> on <code>PATH</code> — a repository&rsquo;s <code>node_modules/.bin</code> or a direnv <code>PATH_add</code> could otherwise put the project&rsquo;s own program first. Resolution order: the <code>VAJRA_BWRAP</code> pin (absolute path in the outer environment only, never from a project file; a refused pin refuses the launch instead of falling back), then system locations, then <code>PATH</code> entries. A candidate is refused when its real path is inside the project, it is not owned by root or by you, it is group- or world-writable, or an ancestor directory is writable by other users (a sticky directory such as <code>/tmp</code> is exempt). When only refused candidates exist, a launch refuses at 125 naming the refused path, why, and the fix — install bubblewrap from your distribution&rsquo;s package manager, remove the refused <code>PATH</code> entry, or unset <code>VAJRA_BWRAP</code>. <code>vajra doctor</code>&rsquo;s Bubblewrap row says the same instead of “not installed”, and <code>--fix</code> runs nothing for it. User-owned installs outside the project (such as <code>~/.local/bin</code> or a nix profile) pass, because you put them there.</p>
+
+<h2 id="common">Common findings</h2>
+<ul>
+<li><strong>Project refused (125):</strong> the project is the home directory, a parent of it, <code>/</code>, or a system directory. Move into a project folder inside home, or — for home itself only — pass <code>--allow-home-project</code> (with a warning; then make sure the state directory is outside the project, for example by setting <code>XDG_STATE_HOME</code>).</li>
+<li><strong>Root start refused (125):</strong> a confined start as uid 0 is refused so state is never created root-owned. <code>VAJRA_ALLOW_ROOT=1</code> opts in for a disposable root container only.</li>
+<li><strong>Host refused:</strong> check with <code>vajra why &lt;host&gt;:443</code>, allow it live on the control page/dashboard, or add it everywhere with <code>vajra config set &lt;agent&gt; network.allow &lt;host&gt;:443</code>. A tool that ignores proxy variables fails closed by design — it has no route out at all.</li>
+<li><strong>Path refused:</strong> <code>vajra why &lt;path&gt;</code> names the deciding rule and the fix (a <code>.vajra.json</code> right, or a user-config <code>grants</code> entry outside the project). Rules Landlock cannot express exactly — a right taken away below a granted folder, <code>delete</code> on one file, a hidden name inside a writable folder — are refused at startup, never loosened: restructure the grant instead.</li>
+<li><strong>Session shows <code>stale</code> in <code>vajra status</code>:</strong> its outer process is gone (crashed, or killed so no end mark was written). It is history, not running; <code>vajra stop</code> reports and skips it without signalling anything.</li>
+<li><strong><code>changed</code> rules marker:</strong> the <code>.vajra.json</code> on disk differs from the rules the session started with. Run <code>vajra restart</code> (or Apply on the control page/dashboard) to apply them; the agent is resumed.</li>
+<li><strong>Kernel limits not active:</strong> automatic cgroup2 limits need a delegated, writable, user-owned parent. <code>vajra doctor</code>&rsquo;s Cgroups row says <code>auto: unavailable (&lt;reason&gt;; fix)</code> — info-only; sessions run on the polling guards either way. Name a parent with <code>--cgroup-dir</code> only if every limit must be kernel-enforced (it then refuses, 125, when one cannot be applied).</li>
+<li><strong>Tracer could not start:</strong> the session runs untraced with one stderr line and the record says so (<code>sources.exec</code>/<code>sources.files</code> false). Confinement is unchanged; only recording is missing.</li>
+</ul>
+
+<h2 id="faq">FAQ</h2>
+<h3 id="faq-machine">Is Vajra a virtual machine or a container?</h3>
+<p>Neither. It runs on the same kernel and user account, using a bubblewrap filesystem view, Landlock file rules, a seccomp filter and a private network namespace. That is enough to enforce the boundary it promises, and it is also why kernel exploits and a malicious developer are outside its scope — see <a href="threat-model.html">Threat model and limits</a>.</p>
+<h3 id="faq-send-code">Can the agent still send my code somewhere?</h3>
+<p>To hosts on the allowlist, yes — that is what an allowed host is. The restricted default is deliberately small (the agent&rsquo;s model API and your project&rsquo;s registries), every other destination is refused and named, and the activity record shows hosts reached and refused. Open mode removes that boundary entirely.</p>
+<h3 id="faq-install-packages">Can it install packages?</h3>
+<p>Yes, for the registries of the ecosystems found in the project: the restricted default already includes them, and tools that honour the proxy variables Vajra sets can use them. A registry that is not in the default is refused by name until you allow it or learn it with <code>--learn-network</code>.</p>
+<h3 id="faq-other-commands">What about commands that are not agents?</h3>
+<p><code>vajra run -- &lt;command&gt;</code> confines any command, and the plain shell confines everything you start inside it. With no agent granted, such a command gets no agent state and no agent hosts — only the project registries in the default network.</p>
+<h3 id="faq-shared-login">Why can one agent in the plain shell read another&rsquo;s login?</h3>
+<p>Because the plain shell grants every installed agent by default, so it works with no tweaking. Scope it with <code>--agent &lt;list&gt;</code>, or use the direct form (<code>vajra claude</code>) which grants only that one agent&rsquo;s state.</p>
+<h3 id="faq-rights-change">Can rights change without restarting the session?</h3>
+<p>Only network additions: Allow takes effect on the next attempt with no restart. Removals, mode switches and rights/Git/environment edits are written to <code>.vajra.json</code> but apply at <strong>Apply and restart shell</strong> (or <code>vajra restart</code>), which resumes the agent with its continue option.</p>
+
+<h2 id="changelog">Changelog <span class="pill" data-placeholder="changelogUrl">Placeholder</span></h2>
+<p>Vajra&rsquo;s first release is not published yet, so there is no changelog to link to. When one exists, fill <code>changelogUrl</code> in <code>assets/site-config.js</code> and this link follows it:</p>
+<p><a href="#" data-config-href="changelogUrl">Changelog placeholder</a> <span class="pill" data-placeholder="changelogUrl">Placeholder</span></p>
+<nav class="prev-next" aria-label="Previous and next documentation pages"><a href="threat-model.html">← Threat model and limits</a><a href="reference.html">Reference →</a></nav></div></div></main><footer class="site-footer"><div class="container footer-inner">
+<div><p><strong>Vajra</strong> — free software under the <span>Apache License 2.0</span>.</p>
+<p>Linux only. <a href="#" data-config-href="repositoryUrl">source repository</a> <span class="pill" data-placeholder="repositoryUrl">Placeholder</span></p></div>
+<nav aria-label="Footer"><ul>
+<li><a href="../index.html">Home</a></li>
+<li><a href="../download.html">Download</a></li>
+<li><a href="../docs/overview.html">Documentation</a></li>
+</ul></nav>
+</div></footer>
+<script src="../assets/site-config.js"></script><script src="../assets/search-index.js"></script><script src="../assets/site.js"></script>
+</body>
+</html>

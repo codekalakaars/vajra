@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en" data-root="../">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0b141d">
+<title>Threat model and limits — Vajra docs</title>
+<meta name="search-keywords" content="threat model attacker seccomp Landlock git commit allowed hosts data channel">
+<meta name="description" content="What Vajra stops, layer by layer, and honestly what it does not protect against: allowed hosts as data channels, shared agent logins, secrets in the project, commit mode, and polling overshoot.">
+<link rel="icon" href="../assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to main content</a>
+<a class="skip-link skip-link-docs" href="#docs-nav">Skip to documentation navigation</a>
+<header class="site-header"><div class="container header-inner">
+<a class="brand" href="../index.html"><svg viewBox="0 0 48 48" role="img" aria-hidden="true" focusable="false" class="logo"><path d="M24 3 40 9v15c0 10-7 17-16 21C15 41 8 34 8 24V9Z" fill="#0f766e"/><path d="M24 11 34 24 24 37 14 24Z" fill="#ecfdf5"/><path d="M24 18.5 28.5 24 24 29.5 19.5 24Z" fill="#0f766e"/></svg><span>Vajra<small>Confined coding agents</small></span></a>
+<nav class="main-nav" aria-label="Main"><ul>
+<li><a href="../index.html">Home</a></li>
+<li><a href="../download.html">Download</a></li>
+<li><a href="overview.html" aria-current="page">Documentation</a></li>
+</ul></nav>
+<button id="theme-toggle" class="theme-toggle" type="button" hidden aria-label="Switch color theme">Dark theme</button>
+</div></header>
+<main id="main" tabindex="-1"><div class="container docs-layout"><aside class="docs-sidebar"><details class="docs-menu" open>
+<summary>Documentation menu</summary>
+<div>
+<form id="docs-search" class="docs-search" role="search" hidden>
+<label for="docs-search-input">Search documentation</label>
+<input id="docs-search-input" type="search" name="q" placeholder="Titles and headings" autocomplete="off">
+<ul id="docs-search-results" class="search-results" aria-live="polite"></ul>
+</form>
+<noscript><p class="noscript-note">Search and the theme toggle need JavaScript. Copy buttons also need JavaScript; the menu and all text work without it.</p></noscript>
+<nav aria-label="Documentation" id="docs-nav" tabindex="-1"><ul class="docs-nav">
+<li><a href="overview.html">Overview and concepts</a></li>
+<li><a href="quickstart.html">Quickstart</a></li>
+<li><a href="commands.html">Commands</a></li>
+<li><a href="agents.html">Agents</a></li>
+<li><a href="configuration.html">Configuration</a></li>
+<li><a href="network.html">Network policy</a></li>
+<li><a href="limits.html">Resource limits and overload protection</a></li>
+<li><a href="activity.html">Activity and tracing</a></li>
+<li><a href="learn.html">Learn mode</a></li>
+<li><a href="dashboard.html">Dashboard and control page</a></li>
+<li><a href="threat-model.html" aria-current="page">Threat model and limits</a></li>
+<li><a href="troubleshooting.html">Troubleshooting and FAQ</a></li>
+<li><a href="reference.html">Reference</a></li>
+</ul></nav>
+</div></details></aside>
+<div class="docs-content"><p><a href="../index.html">← Back to Vajra home</a></p>
+<h1>Threat model and limits</h1>
+<p class="lead">Vajra confines a coding agent that runs arbitrary code as your user. This page states honestly what the layers stop, and what they deliberately do not — read it before trusting Vajra with an agent you do not trust. Every protection claim here is backed by a test or by the code in the source repository.</p>
+
+<h2 id="model">Attacker and assets</h2>
+<p>The attacker is an AI coding agent, or code the agent runs, that is prompt-injected, buggy or malicious and can execute arbitrary commands as your user <em>inside</em> the shell. It does not already control your account, the host <code>vajra</code> process, or the kernel. What is being protected: credentials and personal files in your home directory (<code>~/.ssh</code>, <code>~/.aws</code>, tokens, browser data, shell history), other projects and their Git metadata, the host&rsquo;s processes, devices, loopback services and Unix sockets, data that can leave over the network, and the integrity of the project, its <code>.vajra.json</code> policy and its Git history.</p>
+
+<h2 id="stops">What each layer stops</h2>
+<div class="table-wrap"><table><thead><tr><th scope="col">Attack</th><th scope="col">Layer that stops it</th></tr></thead><tbody><tr><td>Reading <code>~/.ssh</code>, <code>~/.aws</code>, shell history, another project, or another agent&rsquo;s login</td><td>Bubblewrap view (the paths do not exist inside) and Landlock. Running Vajra <em>in</em> the home directory itself is refused at startup (125) unless <code>--allow-home-project</code> is passed.</td></tr><tr><td>Writing, renaming or deleting a project path without the right; touching the policy file</td><td>Landlock rights from <code>.vajra.json</code>, with the view mounting existing names read-only where a <code>create</code> folder is granted.</td></tr><tr><td>Listing or opening a path hidden with <code>&quot;read&quot;: false</code></td><td>The view rebuilds the folder without it — name and content are both absent.</td></tr><tr><td>Tracing other processes, mounting, creating namespaces, <code>io_uring</code>, terminal injection, loading kernel code or BPF, netlink/packet/raw sockets, opening files by handle</td><td>The seccomp deny filter.</td></tr><tr><td>Reaching an arbitrary host, a host loopback service, or the LAN, when nothing was configured</td><td>A private network namespace (no direct route, no DNS) plus the egress proxy&rsquo;s exact <code>host:443</code> allowlist. Host abstract Unix sockets are unreachable in the restricted namespace on every kernel.</td></tr><tr><td>Extending the allowlist from inside the shell, or changing rules through the control page or dashboard</td><td>The proxy accepts CONNECT only and its allow operation exists only in the host process. The pages are loopback-bound with a token, Host/Origin checks, and private sockets the shell cannot see.</td></tr><tr><td>A cloned repo shipping a permissive <code>.vajra.json</code> — open network, passthrough environment, commit mode, raised limits</td><td>The policy floor: your configuration, or the built-in defaults, floor those keys. Looser parts apply only for the exact file bytes you trusted (<code>vajra trust</code>); a file the confined command wrote is moved aside and never trusted.</td></tr><tr><td>Reading credentials stored in Git config; planting hooks or config for you to run later</td><td>A scrubbed, read-only copy of Git config is bound in place of the real files; hooks, config, <code>core.hooksPath</code> and includes stay read-only, and some left-behind state is audited after the session.</td></tr><tr><td>Running on a kernel that enforces Landlock only partly</td><td>Startup refusal unless you explicitly opt in with <code>VAJRA_ALLOW_DEGRADED=1</code>, which prints a loud warning naming what is not enforced. A kernel with no Landlock is always refused.</td></tr><tr><td>A runaway session exhausting processes, memory, CPU or disk</td><td>Partly: overload protection warns, stops the heaviest branch, then the session (124); the disk cap is on by default, per session and in aggregate. Kernel cgroup2 limits apply where the machine delegates a parent. Polling can overshoot — see below.</td></tr></tbody></table></div>
+
+<h2 id="does-not">What it does not protect against</h2>
+<ul>
+<li><strong>Allowed hosts are data channels.</strong> Anything the agent can read can be sent to a host on the allowlist; the proxy cannot judge whether a request is appropriate, and CONNECT leaves TLS end-to-end. <code>--network open</code> shares the host network entirely.</li>
+<li><strong>A multi-agent shell shares logins.</strong> The plain <code>vajra</code> shell grants the installed agents by default, so one agent inside it can read another&rsquo;s login. Use <code>vajra claude</code>, <code>vajra opencode</code> or <code>vajra codex</code> (one agent) when that matters.</li>
+<li><strong>Secrets inside the project are readable</strong> unless the policy hides them with <code>&quot;read&quot;: false</code>; paths are read-only, not unreadable. Names, types and sizes inside granted directories are visible, and a pathname Unix socket inside a granted directory remains reachable — keep authority sockets out of granted trees.</li>
+<li><strong>The environment can still pass secrets through</strong> where the policy says passthrough — including a trusted project file that omits the <code>env</code> key (with a warning naming secret-looking variables, never values). The balanced default and <code>vajra init</code> proposals filter instead.</li>
+<li><strong>Git commit mode widens trust.</strong> The agent can move any branch (in a linked worktree, any branch of the main repository), and some hidden Git state — a new <code>commondir</code>, a rebase <code>exec</code> line — is detected after the fact rather than prevented. Git later runs on what commit mode leaves behind, outside the sandbox.</li>
+<li><strong>Polling limits can overshoot.</strong> Overload and disk checks poll (processes about every 2 s, disk about every 10 s), so a fast fork or write burst can pass a cap before the next poll; a file written and deleted between polls is not counted. Kernel process limits are automatic only where the machine delegates a cgroup2 subtree.</li>
+<li><strong>It is a sandbox, not a virtual machine.</strong> It runs on the same kernel and user account. Kernel exploits, a malicious developer, supply-chain attacks through installed packages, and code the agent writes that you later run outside Vajra are outside its scope.</li>
+<li><strong>The activity record is partial.</strong> File-denial verdicts are Vajra&rsquo;s policy evaluation of traced attempts, not the kernel&rsquo;s observed verdict; the tracer can miss what <code>io_uring</code> or inherited descriptors do (the former is refused, the latter are closed before the command starts); and a file changed then restored inside a session does not appear in the before/after comparison. It is evidence, not a complete audit.</li>
+<li><strong>Resolver and published-port trust remain yours.</strong> The host proxy performs DNS resolution, so DNS names and timing are visible to your configured resolver. A <code>--publish</code>ed port is reachable by every local process (and web pages through a browser): the server behind it must authenticate.</li>
+</ul>
+<div class="callout warn"><p><strong>Bottom line:</strong> Vajra makes the project boundary, the network destinations, the environment, Git metadata and resource use <em>kernel-enforced defaults with named exceptions</em> — and refuses to start when it cannot enforce them. It does not make an untrusted agent trustworthy, and it does not judge what the agent sends to the hosts you allowed.</p></div>
+<nav class="prev-next" aria-label="Previous and next documentation pages"><a href="dashboard.html">← Dashboard and control page</a><a href="troubleshooting.html">Troubleshooting and FAQ →</a></nav></div></div></main><footer class="site-footer"><div class="container footer-inner">
+<div><p><strong>Vajra</strong> — free software under the <span>Apache License 2.0</span>.</p>
+<p>Linux only. <a href="#" data-config-href="repositoryUrl">source repository</a> <span class="pill" data-placeholder="repositoryUrl">Placeholder</span></p></div>
+<nav aria-label="Footer"><ul>
+<li><a href="../index.html">Home</a></li>
+<li><a href="../download.html">Download</a></li>
+<li><a href="../docs/overview.html">Documentation</a></li>
+</ul></nav>
+</div></footer>
+<script src="../assets/site-config.js"></script><script src="../assets/search-index.js"></script><script src="../assets/site.js"></script>
+</body>
+</html>

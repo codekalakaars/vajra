@@ -18,6 +18,7 @@ Vajra is a CLI that confines a shell so an AI coding agent running inside it can
 | What a project's `.vajra.json` may not loosen without the developer's consent (the floor, the consent record, `vajra trust` and the prompt) | `packages/vajra/src/guard/project-floor.ts` (what is looser, per key), `guard/project-trust.ts` (the record: SHA-256 of the file per project, in the state directory), `cli/trust.ts` and `cli/consent.ts` (the command and the prompt), applied in `loadLaunchPolicy` (`cli/session-launch.ts`); tests in `test/project-trust.test.mjs`, and harnesses that need a permissive file record consent with `test/support/trust.mjs` (`docs/user-config.md`) |
 | The session activity record (files changed, hosts reached) and `vajra activity` | `packages/vajra/src/activity/` and `packages/vajra/src/cli/activity.ts` (`docs/activity.md`); recorded text is untrusted and printed through `activity/sanitize.ts` |
 | The supported ecosystems (caches, outputs, registry presets) | `packages/vajra/src/ecosystems/index.ts` (`docs/ecosystems.md`); `vajra init` follows this table |
+| The public website and its HTML documentation (client-side only; `node website/check.mjs` checks it and CI runs it; `website/README.md` covers editing and Cloudflare Pages) | `website/` |
 | File rules, the policy file, secret masking, change history, process freezing | `packages/sandbox/src/` |
 | Landlock, seccomp (`seccomp.rs`), running a command with a deadline, paths, env, redaction (Rust) | `packages/native/src/` |
 

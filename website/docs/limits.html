@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en" data-root="../">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0b141d">
+<title>Resource limits and overload protection — Vajra docs</title>
+<meta name="search-keywords" content="overload cgroup max-memory max-cpu max-disk max-processes grace disk cap">
+<meta name="description" content="Overload protection (warn, stop the heaviest branch, stop the session), the default-on disk cap, process limits, and kernel cgroup2 limits.">
+<link rel="icon" href="../assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to main content</a>
+<a class="skip-link skip-link-docs" href="#docs-nav">Skip to documentation navigation</a>
+<header class="site-header"><div class="container header-inner">
+<a class="brand" href="../index.html"><svg viewBox="0 0 48 48" role="img" aria-hidden="true" focusable="false" class="logo"><path d="M24 3 40 9v15c0 10-7 17-16 21C15 41 8 34 8 24V9Z" fill="#0f766e"/><path d="M24 11 34 24 24 37 14 24Z" fill="#ecfdf5"/><path d="M24 18.5 28.5 24 24 29.5 19.5 24Z" fill="#0f766e"/></svg><span>Vajra<small>Confined coding agents</small></span></a>
+<nav class="main-nav" aria-label="Main"><ul>
+<li><a href="../index.html">Home</a></li>
+<li><a href="../download.html">Download</a></li>
+<li><a href="overview.html" aria-current="page">Documentation</a></li>
+</ul></nav>
+<button id="theme-toggle" class="theme-toggle" type="button" hidden aria-label="Switch color theme">Dark theme</button>
+</div></header>
+<main id="main" tabindex="-1"><div class="container docs-layout"><aside class="docs-sidebar"><details class="docs-menu" open>
+<summary>Documentation menu</summary>
+<div>
+<form id="docs-search" class="docs-search" role="search" hidden>
+<label for="docs-search-input">Search documentation</label>
+<input id="docs-search-input" type="search" name="q" placeholder="Titles and headings" autocomplete="off">
+<ul id="docs-search-results" class="search-results" aria-live="polite"></ul>
+</form>
+<noscript><p class="noscript-note">Search and the theme toggle need JavaScript. Copy buttons also need JavaScript; the menu and all text work without it.</p></noscript>
+<nav aria-label="Documentation" id="docs-nav" tabindex="-1"><ul class="docs-nav">
+<li><a href="overview.html">Overview and concepts</a></li>
+<li><a href="quickstart.html">Quickstart</a></li>
+<li><a href="commands.html">Commands</a></li>
+<li><a href="agents.html">Agents</a></li>
+<li><a href="configuration.html">Configuration</a></li>
+<li><a href="network.html">Network policy</a></li>
+<li><a href="limits.html" aria-current="page">Resource limits and overload protection</a></li>
+<li><a href="activity.html">Activity and tracing</a></li>
+<li><a href="learn.html">Learn mode</a></li>
+<li><a href="dashboard.html">Dashboard and control page</a></li>
+<li><a href="threat-model.html">Threat model and limits</a></li>
+<li><a href="troubleshooting.html">Troubleshooting and FAQ</a></li>
+<li><a href="reference.html">Reference</a></li>
+</ul></nav>
+</div></details></aside>
+<div class="docs-content"><p><a href="../index.html">← Back to Vajra home</a></p>
+<h1>Resource limits and overload protection</h1>
+<p class="lead">Vajra decides what an agent may touch, not how much it may use — so it also watches how much a session uses. Overload protection is on by default, the disk-growth cap is on by default, and kernel cgroup2 limits apply automatically where the machine delegates a cgroup2 parent. All of it runs in the host <code>vajra</code> process: the shell cannot switch it off or see it.</p>
+
+<nav class="on-this-page" aria-label="On this page"><p class="on-this-page-title">On this page</p><ul><li><a href="#overload-stages">Warn, stop the heaviest branch, stop the session</a></li><li><a href="#your-limits">Limits of your own</a></li><li><a href="#cgroups">Kernel limits with cgroup2</a></li><li><a href="#precedence-limits">Precedence</a></li></ul></nav>
+<h2 id="overload-stages">Warn, stop the heaviest branch, stop the session</h2>
+<p>Protection acts in three stages, in order:</p>
+<ol class="steps">
+<li><strong>Warns.</strong> A soft limit is crossed. One warning per episode goes to the session&rsquo;s activity record and the dashboard; on a terminal it is not printed over an agent&rsquo;s screen, but headless and piped runs see it on stderr.</li>
+<li><strong>Stops the heaviest branch.</strong> A hard limit has held past the grace period (60 seconds by default) and this session is a main cause. Vajra stops the branch of the session&rsquo;s process tree holding the most of what is over the limit (SIGTERM, then SIGKILL three seconds later) — the agent, the shell and Vajra&rsquo;s own processes are spared while anything else can be stopped. Each action waits another grace period.</li>
+<li><strong>Stops the session.</strong> Three actions did not clear it, or nothing else is left to stop: SIGTERM, then SIGKILL, exit code <strong>124</strong>, with the reason recorded.</li>
+</ol>
+<p>Defaults are relative to the machine, so a build that uses every core does not trip them, and a session that is not a main cause of a machine-wide overload is warned about and never acted on:</p>
+<div class="table-wrap"><table><thead><tr><th scope="col">What</th><th scope="col">Warns at</th><th scope="col">Acts when held for the grace period at</th></tr></thead><tbody><tr><td>Session process count</td><td>800</td><td>3000</td></tr><tr><td>Machine load average</td><td>2 per core</td><td>4 per core, and this session uses at least a quarter of the busy CPU</td></tr><tr><td>Machine available memory</td><td>Under 15%</td><td>Under 5%, and this session holds at least a quarter of the memory in use</td></tr></tbody></table></div>
+<p>These are polling checks from the host (processes counted about every 2 seconds), not kernel limits: a fork faster than the poll can overshoot once before it is stopped. The guard only ever signals processes in the session&rsquo;s own tree, re-checked by start time just before signalling.</p>
+
+<h2 id="your-limits">Limits of your own</h2>
+<div class="codeblock"><pre><code>vajra --max-memory 4G claude
+vajra --max-cpu 4 claude
+vajra --max-processes 500 --max-disk 2G run -- make test
+vajra --no-overload-guard run -- true</code></pre></div>
+<div class="table-wrap"><table><thead><tr><th scope="col">Flag</th><th scope="col">Effect</th></tr></thead><tbody><tr><td><code>--max-memory &lt;size&gt;</code></td><td>Your session-tree resident-memory limit (for example <code>4G</code>): warns at 80%, acts at the limit after the grace period.</td></tr><tr><td><code>--max-cpu &lt;cores&gt;</code></td><td>Your sustained cores limit: warns at 80%, acts at the limit after the grace period.</td></tr><tr><td><code>--overload-grace &lt;seconds&gt;</code></td><td>How long a hard limit must hold before acting (1 to 3600; default 60).</td></tr><tr><td><code>--no-overload-guard</code></td><td>Turn overload protection off for this run.</td></tr><tr><td><code>--max-processes &lt;n&gt;</code></td><td>Stop the session at once when its tree grows past <em>n</em> processes. No polling default — the overload thresholds above are the default polling bound. <code>0</code> turns the process limit off entirely, polling and kernel alike.</td></tr><tr><td><code>--max-disk &lt;size&gt;</code></td><td>Stop the session at once when it has written more than this much (bytes, or a number with <code>K</code>, <code>M</code>, <code>G</code> or <code>T</code>, such as <code>2G</code>) under the project and its tool cache since it started.</td></tr></tbody></table></div>
+<p>The disk cap needs no flag: with nothing set, a session may grow by at most <strong>half the free space present at its start, and at least 1 GiB</strong>, from a baseline taken before the command starts (checked about every 10 seconds, so it can overshoot within one poll). <code>--max-disk 0</code> turns it off for the run. Across concurrent sessions whose cap is on, their growth together is held to the smallest effective cap among them (never looser than half the smallest free space at any live start): when the total is crossed, the largest-growing session is stopped (124) and the others keep running with a warning in their activity record and <code>vajra status</code>. A “stop” here is SIGTERM, then SIGKILL after 3 seconds, exit 124, recorded in the activity record.</p>
+
+<h2 id="cgroups">Kernel limits with cgroup2</h2>
+<p>Where the machine delegates a writable, user-owned cgroup2 parent to this user, a session runs under one too — automatically, with no flag. The outer process creates a session cgroup, writes the effective limits into it, and the inner process joins it before Landlock, so the confined command cannot leave it. <code>vajra doctor</code>&rsquo;s Cgroups row reports the automatic state (<code>auto: active (&lt;parent&gt;)</code> or <code>auto: unavailable (&lt;reason&gt;; fix)</code>); unavailable is info-only and the session runs on the polling guards alone, with the reason recorded — never printed over a running agent.</p>
+<div class="table-wrap"><table><thead><tr><th scope="col">Limit</th><th scope="col">Kernel file</th><th scope="col">Behaviour when crossed</th></tr></thead><tbody><tr><td>Processes: yours, else built-in <code>max(3000, 250 × cores)</code>; <code>0</code> disables</td><td><code>pids.max</code> (counts threads/tasks)</td><td>A fork fails at once with <code>Resource temporarily unavailable</code>; the forking process carries on and the hit is recorded and summarised.</td></tr><tr><td>Memory: only when you set one</td><td><code>memory.max</code>, swap off</td><td>A hard cap; reclaimable cache is evicted first, then the kernel OOM-kills a process in the cgroup.</td></tr><tr><td>CPU: only when you set one</td><td><code>cpu.max</code></td><td>The kernel throttles the session to that many cores.</td></tr></tbody></table></div>
+<p><code>--cgroup-dir &lt;path&gt;</code> names the delegated parent explicitly and is fail-closed: a parent that is unwritable, lacks a needed controller, or cannot apply a limit refuses the start (125) naming the cause — a session that asked for kernel limits by name never runs without them quietly. <code>--no-cgroup</code> turns the automatic layer off for one run; the two flags together refuse (125). There is no config-file key for the parent. Disk has no cgroup equivalent here (<code>io.max</code> is per-device bandwidth, not a cap), and there is no cross-session total for processes, memory or CPU: <em>N</em> sessions can each use their own limits in parallel. The polling guards still run alongside as the slower backstop.</p>
+
+<h2 id="precedence-limits">Precedence</h2>
+<p>A flag wins over both files field by field, for that run. Your configuration (<code>$XDG_CONFIG_HOME/vajra/config.json</code>, else <code>~/.config/vajra/config.json</code>; <code>overload.*</code>, <code>limits.*</code>) floors the project file&rsquo;s <code>overload</code> and <code>limits</code> keys: a project may tighten a limit, never loosen it — and a project file may never turn overload protection off, trusted or not (<code>&quot;enabled&quot;: false</code> there is ignored with one stderr line). See <a href="configuration.html#floor-and-trust">Configuration</a>. <code>vajra doctor</code>&rsquo;s Overload guard row shows the effective values and where each came from.</p>
+<nav class="prev-next" aria-label="Previous and next documentation pages"><a href="network.html">← Network policy</a><a href="activity.html">Activity and tracing →</a></nav></div></div></main><footer class="site-footer"><div class="container footer-inner">
+<div><p><strong>Vajra</strong> — free software under the <span>Apache License 2.0</span>.</p>
+<p>Linux only. <a href="#" data-config-href="repositoryUrl">source repository</a> <span class="pill" data-placeholder="repositoryUrl">Placeholder</span></p></div>
+<nav aria-label="Footer"><ul>
+<li><a href="../index.html">Home</a></li>
+<li><a href="../download.html">Download</a></li>
+<li><a href="../docs/overview.html">Documentation</a></li>
+</ul></nav>
+</div></footer>
+<script src="../assets/site-config.js"></script><script src="../assets/search-index.js"></script><script src="../assets/site.js"></script>
+</body>
+</html>
