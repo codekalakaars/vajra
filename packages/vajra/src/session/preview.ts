@@ -3,20 +3,10 @@ import { displaySafe } from '../cli/display.js'
 import { resolveProcessLister, type ProcessListSource } from '../platform/processes.js'
 import { findAgent, findShellInnerPid, planRestart, quote } from './resume.js'
 
-/**
- * What a restart will do, said before it happens: which agent is resumed and with what, and which other processes in
- * the shell will end. A dev server or a build the developer started in the shell is lost by a restart, and finding that
- * out afterwards is the worst time. Pure reading of the process table; nothing is signalled here.
- */
-
 export interface RestartPreview {
-  /** The agent that will be resumed, or null when none is running. */
   agent: string | null
-  /** The command it is resumed with, secrets already dropped by the rebuild, cleaned for display; null with no agent. */
   resume: string | null
-  /** Option names the restart does not carry over (a secret-looking value is never shown, only its name). */
   dropped: string[]
-  /** Other processes in the shell that will end: names with a count, alphabetical, at most eight and a "more". */
   others: string[]
 }
 
@@ -25,13 +15,8 @@ const MAX_NAME = 40
 const MAX_RESUME = 160
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'fish', 'dash', 'ksh'])
 
-/** Interpreters whose own name says little: `node vite` is more use to the developer than `node`. */
 const INTERPRETERS = new Set(['node', 'nodejs', 'bun', 'deno', 'python', 'python3', 'ruby', 'perl', 'java', 'php'])
 
-/**
- * A process as the developer would call it. The kernel's name is the thread name, which is `MainThread` for every node
- * program, so the command line is used: its executable, and for an interpreter the script it runs.
- */
 function nameOf(proc: { name: string; args: readonly string[] }): string {
   const exe = proc.args[0] === undefined ? '' : basename(proc.args[0])
   if (exe === '') return proc.name === '' ? 'unknown' : proc.name
@@ -61,7 +46,6 @@ export function restartPreview(rootPid: number, request: { kind: 'shell' } | { k
 
   const skip = new Set<number>([rootPid])
   if (inner !== null) skip.add(inner)
-  // The agent and everything it started end with it, and it is named above, so they are not listed again.
   if (plan.agent !== null) for (const pid of subtree(plan.agent.pid)) skip.add(pid)
 
   const counts = new Map<string, number>()
@@ -69,9 +53,7 @@ export function restartPreview(rootPid: number, request: { kind: 'shell' } | { k
     const proc = all.find(candidate => candidate.pid === pid)
     if (proc === undefined || skip.has(pid) || proc.name === 'bwrap') continue
     if (inner !== null && proc.ppid === inner) {
-      // The guard's own helper is a second copy of the same program; it is Vajra's, not the developer's.
       if (innerProc !== undefined && proc.args[0] !== undefined && proc.args[0] === innerProc.args[0]) continue
-      // The person's own shell is what is being restarted, not a thing lost by it.
       if (SHELLS.has(basename(proc.args[0] ?? proc.name))) continue
     }
     const name = clean(nameOf(proc), MAX_NAME)

@@ -1,42 +1,23 @@
-/**
- * What a pending policy change needs from the session that is running.
- *
- * A session's rights, environment and git access are fixed when it starts: Landlock cannot be widened or narrowed for a
- * running process, and the view's mounts are laid down once. So a change to those needs a restart. The network is
- * different: the egress proxy runs on the host, and the shell has no way to reach it, so an allowlist that only grows
- * can be handed to the running proxy and takes effect on the next connection. Everything the developer clicks "Allow"
- * for after a denial is of that kind, and it should not cost a restart.
- *
- * The comparison is on what the file says, with `network` set apart, plus the network each side really resolves to
- * (presets, ecosystems, the user's configuration), because that is what the proxy applies.
- */
+// Rights, env and git access are fixed at start (Landlock cannot change for a running process and mounts are laid down once), so changes to them need a restart.
+// Network alone can change live: the proxy runs on the host and the shell cannot reach it, so an allowlist that only grows can be handed to the running proxy and takes effect on the next connection.
 
 export type ChangeKind = 'none' | 'live' | 'restart'
 
 export interface ChangeReport {
   kind: ChangeKind
-  /** Why a restart is needed, one short phrase each; empty unless `kind` is `restart`. */
   reasons: string[]
-  /** Network entries the pending policy adds to what is running. Listed even when a restart is needed for something else. */
   added: string[]
 }
 
 export interface ChangeInput {
-  /** The policy file text the session started from; empty when it started from an in-memory preset with no file. */
   appliedText: string
-  /** The object an in-memory preset stands for, to compare against when the session started with no file. */
   appliedBaseline: () => Record<string, unknown>
-  /** The policy file text now; empty when there is none. */
   pendingText: string
-  /** The network the session runs, as resolved at its start. */
   appliedNetwork: { mode: string; effective: readonly string[] }
-  /** The network a restart would run, resolved the same way. */
   pendingNetwork: { mode: string; effective: readonly string[] }
-  /** False for a session whose proxy cannot take an addition (a learning session lets everything through already). */
   liveAllowed: boolean
 }
 
-/** Keys sorted at every level, so key order and whitespace in the file are never a difference. */
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`
   if (value !== null && typeof value === 'object') {
