@@ -16,7 +16,7 @@
 # slow test is never mistaken for a hung one) the script names the test file still running, dumps a short process
 # tree, terminates the runner's own process group (SIGTERM, then SIGKILL after VAJRA_SUITE_KILL_GRACE_SECONDS,
 # default 10), and exits 124. The runner starts in its own session (setsid), so its group is exactly this run's
-# processes: signalling it can never touch another suite, another user, or a real `opencode serve`/T3 app on the
+# processes: signalling it can never touch another suite, another user, or a real `opencode serve` or other app on the
 # machine. The same group is cleaned up on interrupt (trap), and after every run a one-line leftover check reports
 # (without failing) processes of this group still alive, vajra-* temp dirs created during the run, and vajra
 # cgroups; group leftovers are then terminated.

@@ -10,8 +10,7 @@
 # pnpm are asserted absent from it before anything runs. The install is
 # exercised twice: once as a local `npm install --prefix`, once as a
 # global `npm install -g --prefix`, because the bin shim lands in a
-# different place each time and the wrapper launcher resolution depends
-# on it. Any failing step exits non-zero.
+# different place each time. Any failing step exits non-zero.
 set -euo pipefail
 
 unset DISPLAY WAYLAND_DISPLAY XAUTHORITY
@@ -85,7 +84,7 @@ done
 [ -n "$platform_tarball" ] || { echo "verify-install: no native addon tarball for $suffix in $tarball_dir" >&2; exit 1; }
 
 export HOME="$work/home"
-mkdir -p "$HOME" "$work/project" "$work/fake-bin"
+mkdir -p "$HOME" "$work/project"
 printf 'inside\n' > "$work/project/a.txt"
 npm_cache="$work/npm-cache"
 mkdir -p "$npm_cache"
@@ -140,35 +139,6 @@ run_out="$(cd "$work/project" && env -i PATH="$MINIMAL_PATH" HOME="$HOME" \
 echo "verify-install: confined run stdout: $run_out"
 [ "$run_out" = "ok" ] || fail "confined run did not print exactly 'ok'"
 
-# --- Wrappers from the installed vajra -----------------------------------
-# A fake `claude` proves the generated T3 wrapper embeds a launcher that
-# works for an npm-installed vajra (here: the .bin symlink), and that the
-# wrapper still runs confined and passes its stdout through unchanged.
-cat > "$work/fake-bin/claude" <<'FAKE'
-#!/bin/sh
-if [ "$1" = "--version" ] && [ "$#" -eq 1 ]; then printf 'fake-claude 9.9.9\n'; exit 0; fi
-echo "fake-claude ran confined"
-FAKE
-chmod +x "$work/fake-bin/claude"
-
-wrapper_path="$prefix/node_modules/.bin:$node_only:/usr/bin:/bin"
-fake_path="$work/fake-bin:$wrapper_path"
-echo "verify-install: vajra wrappers install (from local install)..."
-env -i PATH="$fake_path" HOME="$HOME" npm_config_cache="$npm_cache" \
-  "$vajra_bin" wrappers install --dir "$work/wrappers" --agent claude \
-  || fail "vajra wrappers install failed from local install"
-wrapper="$work/wrappers/claude/claude"
-[ -x "$wrapper" ] || fail "wrapper was not written to $wrapper"
-echo "verify-install: generated wrapper:"
-cat "$wrapper"
-grep -F "exec \"$prefix/node_modules/.bin/vajra\" run --headless" "$wrapper" >/dev/null \
-  || fail "wrapper does not embed the installed vajra launcher ($prefix/node_modules/.bin/vajra)"
-wrapper_version="$(cd "$work/project" && env -i PATH="$fake_path" HOME="$HOME" "$wrapper" --version)" \
-  || fail "generated wrapper --version failed"
-[ "$wrapper_version" = "fake-claude 9.9.9" ] \
-  || fail "wrapper --version stdout is '$wrapper_version', expected the real claude output exactly"
-echo "verify-install: wrapper --version -> $wrapper_version"
-
 # --- Global install --------------------------------------------------------
 global_prefix="$work/global"
 echo "verify-install: npm install -g --prefix $global_prefix <tarballs>..."
@@ -189,16 +159,6 @@ man_page="$global_prefix/lib/node_modules/@codekalakaars/vajra/man/vajra.1"
 [ -f "$man_page" ] || fail "global install did not ship the man page at $man_page"
 head -1 "$man_page" | grep -q '^\.TH VAJRA 1' || fail "$man_page is not the vajra man page"
 echo "verify-install: man page shipped at $man_page"
-
-env -i PATH="$work/fake-bin:$global_prefix/bin:$MINIMAL_PATH" HOME="$HOME" \
-  "$global_bin" wrappers install --dir "$work/wrappers-global" --agent claude \
-  || fail "vajra wrappers install failed from global install"
-global_wrapper="$work/wrappers-global/claude/claude"
-[ -x "$global_wrapper" ] || fail "global wrapper was not written"
-echo "verify-install: global generated wrapper:"
-cat "$global_wrapper"
-grep -F "exec \"$global_prefix/bin/vajra\" run --headless" "$global_wrapper" >/dev/null \
-  || fail "global wrapper does not embed the global vajra launcher ($global_prefix/bin/vajra)"
 
 run_out="$(cd "$work/project" && env -i PATH="$MINIMAL_PATH" HOME="$HOME" \
   "$global_bin" run --no-browser --headless --agent none -- sh -c 'echo ok')" \
