@@ -1,0 +1,26 @@
+# Vajra
+
+> Vajra is a Linux command-line tool that confines a shell so an AI coding agent running inside it cannot act outside one project folder. It runs a shell, one agent, or one command inside several layers at once — and if a layer cannot be enforced, it refuses to start rather than run a weaker sandbox.
+
+Plain Markdown versions of the HTML documentation, generated from the HTML by `website/build.mjs`; the HTML pages remain the source text. The complete documentation in one file is [llms-full.txt](llms-full.txt).
+
+## Documentation
+
+- [Overview and concepts](docs/overview.md): How Vajra confines a shell or agent to one project folder: the filesystem view, Landlock, seccomp, restricted network, limits and activity record, and what is hidden, read-only or writable.
+- [Quickstart](docs/quickstart.md): Install Vajra from a checkout, run vajra doctor, take a first confined run of an agent, and read the startup lines.
+- [Commands](docs/commands.md): Every vajra command and its main flags: run, the agent shortcuts, shell, doctor, init, why, config, activity, status, stop, restart, undo, trust, ui, bugreport, completion and the man page.
+- [Agents](docs/agents.md): The three known agents, Claude Code, OpenCode and Codex: state each is granted, network presets, environment variables, the sandbox notice, direct commands versus the plain shell, shared logins, first-run state creation and resume options.
+- [Configuration](docs/configuration.md): The project policy .vajra.json, your user config.json, the precedence floor and vajra trust, grants, environment scrubbing and Git mode.
+- [Network policy](docs/network.md): The restricted-by-default network: exact host:443 allowlist through an egress proxy, presets and registries, live Allow, open mode, and loopback forwarding options.
+- [Resource limits and overload protection](docs/limits.md): Overload protection (warn, stop the heaviest branch, stop the session), the default-on disk cap, process limits, and kernel cgroup2 limits.
+- [Activity and tracing](docs/activity.md): The private session record: files changed, hosts reached, commands and traced file operations with --trace, exports, and retention.
+- [Learn mode](docs/learn.md): Learn mode: --learn and --learn-write propose .vajra.json file rights from traced attempts without loosening anything; --learn-network records the hosts a program uses.
+- [Dashboard and control page](docs/dashboard.md): The dashboard over every session and each session control page: what you see, what you can change, when it applies, and how it is protected.
+- [Threat model and limits](docs/threat-model.md): What Vajra stops, layer by layer, and honestly what it does not protect against: allowed hosts as data channels, shared agent logins, secrets in the project, commit mode, and polling overshoot.
+- [Troubleshooting and FAQ](docs/troubleshooting.md): Requirements (kernel 6.2+, Landlock ABI 3, bubblewrap, Node 22), older-kernel refusal, AppArmor and user namespaces, bubblewrap resolution, common doctor findings, FAQ and the changelog placeholder.
+- [Reference](docs/reference.md): Short reference tables: exit codes and the commands they apply to, environment variables you can set (VAJRA_BWRAP, VAJRA_DASHBOARD, VAJRA_DASHBOARD_PORT, VAJRA_HEADLESS, VAJRA_ALLOW_DEGRADED, VAJRA_ALLOW_ROOT, XDG_CONFIG_HOME, XDG_STATE_HOME), files and directories Vajra reads or writes and who may change them, and an index of session flags.
+
+## Site pages
+
+- [Home](index.html): Vajra is a Linux command-line tool that confines a shell so an AI coding agent cannot act outside one project folder, using bubblewrap, Landlock, seccomp and a restricted network.
+- [Download](download.html): Download placeholders for Vajra. The first release is not published yet; install methods, version, checksums and SBOM are marked placeholders until then.

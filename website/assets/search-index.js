@@ -14,6 +14,7 @@ window.VAJRA_SEARCH_INDEX = [
     { text: "Check the machine", id: "doctor-first" },
     { text: "First run", id: "first-run" },
     { text: "Reading the startup lines", id: "startup-lines" },
+    { text: "Watch and control it", id: "watch" },
     { text: "When a host is refused", id: "refused-host" },
     { text: "Save the policy, see what happened", id: "save-policy" }
   ], keywords: "doctor install first run startup lines refused host init activity show last" },
@@ -83,8 +84,12 @@ window.VAJRA_SEARCH_INDEX = [
     { text: "Network learning: --learn-network", id: "learn-network" }
   ], keywords: "learn learn-write learn-network tracing proposed rights exit code" },
   { title: "Dashboard and control page", url: "docs/dashboard.html", headings: [
-    { text: "vajra ui — the dashboard", id: "ui" },
-    { text: "The per-session control page", id: "control-page" }
+    { text: "Open the dashboard", id: "ui" },
+    { text: "What you see", id: "what-you-see" },
+    { text: "What you can do", id: "actions" },
+    { text: "Automatic start and ports", id: "automatic" },
+    { text: "The control page", id: "control-page" },
+    { text: "Security", id: "security" }
   ], keywords: "dashboard ui control page Allow Apply restart stop token headless" },
   { title: "Threat model and limits", url: "docs/threat-model.html", headings: [
     { text: "Attacker and assets", id: "model" },
@@ -111,5 +116,5 @@ window.VAJRA_SEARCH_INDEX = [
     { text: "Environment variables you can set", id: "environment-variables" },
     { text: "Files and directories", id: "files" },
     { text: "Flag index: session options", id: "flag-index" }
-  ], keywords: "exit codes exit code VAJRA_BWRAP VAJRA_HEADLESS VAJRA_ALLOW_DEGRADED VAJRA_ALLOW_ROOT XDG_CONFIG_HOME XDG_STATE_HOME files directories config.json .vajra.json activity project-trust policy-history control socket flag index headless cgroup undo trust 124 125 126 127" }
+  ], keywords: "exit codes exit code VAJRA_BWRAP VAJRA_DASHBOARD VAJRA_DASHBOARD_PORT VAJRA_HEADLESS VAJRA_ALLOW_DEGRADED VAJRA_ALLOW_ROOT XDG_CONFIG_HOME XDG_STATE_HOME files directories config.json .vajra.json activity project-trust policy-history control socket flag index headless cgroup undo trust 124 125 126 127" }
 ];

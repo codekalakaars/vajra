@@ -1,134 +1,214 @@
-# Overload protection
+# Resource limits and overload protection
 
-Vajra decides what an agent may touch, not how much it may use. An unattended agent, or several sessions together, can fork without end, fill memory or keep every core busy until the machine is unusable. Overload protection watches each session from the host and does three things, in order:
+A confined agent can still fork without end, fill the disk or keep every core
+busy. These limits stop that. **They are on by default** and scale with your
+machine, so an ordinary long build does not trip them.
 
-1. **Warns.** A soft limit is crossed. One warning per episode, which is written to the session's activity record, shown as an `overload: warning` or `overload: critical` badge in `vajra ui`, as a banner on the session's control page (with the reason and, when critical, how long until Vajra acts), and in the `LOAD` column of `vajra status`. On a terminal it is **not** printed (a line written onto a screen an agent is drawing lands in the middle of it); with `--headless`, or with no terminal (a pipe, a log), it is printed to stderr. The line that says the session is being stopped is always printed.
-2. **Stops the heaviest branch.** A hard limit has held for the grace period (60 seconds by default) and this session is a main cause. Vajra stops the branch of the session's process tree that holds the most of what is over the limit (SIGTERM, then SIGKILL three seconds later), for example a runaway build or dev server. The agent, the shell and Vajra's own processes are spared as long as anything else can be stopped. Each action waits another grace period, so a branch that was stopped is given time to clear the overload.
-3. **Stops the session.** Three actions did not clear it, or nothing is left to stop but the agent. The session is stopped as `--max-processes` stops one: SIGTERM, then SIGKILL, exit code 124, with the reason recorded.
+**On this page:** [What happens](#what-happens) · [Defaults](#default-limits) ·
+[Your own limits](#limits-of-your-own) · [Disk](#disk-cap) ·
+[Who wins](#precedence-and-the-floor) ·
+[Kernel limits](#kernel-limits-with-cgroup2-automatic-or---cgroup-dir) ·
+[What it cannot do](#what-it-can-and-cannot-do)
 
-It is on by default, and the defaults are relative to the machine, so a long build that uses every core does not trip them:
+## What happens
+
+| Stage | When | What Vajra does |
+|-------|------|-----------------|
+| 1. Warn | A soft limit is crossed | Records it and shows it (see below) |
+| 2. Stop the heaviest branch | A hard limit holds for 60 s and this session is a main cause | Stops the biggest part of its process tree, such as a runaway build. The agent and shell are spared if possible |
+| 3. Stop the session | Three actions did not help, or only the agent is left | SIGTERM, then SIGKILL; exit code 124 |
+
+Warnings appear as a badge in the dashboard, a banner on the control page, and
+the `LOAD` column of `vajra status`. They are not printed over an agent's
+screen; headless and piped runs get them on stderr. The line saying a session is
+being stopped is always printed.
+
+## Default limits
 
 | What | Warns at | Acts when held for the grace period at |
 |------|----------|----------------------------------------|
 | The session's process count | 800 | 3000 |
-| The machine's load average | 2 per core | 4 per core, and this session uses at least a quarter of the busy CPU |
-| The machine's available memory | under 15% | under 5%, and this session holds at least a quarter of the memory in use |
+| The machine's load average | 2 per core | 4 per core, and this session uses a quarter of the busy CPU |
+| The machine's free memory | under 15% | under 5%, and this session holds a quarter of memory in use |
+| The session's disk growth | | Half the free space at start, at least 1 GiB ([details](#disk-cap)) |
 
-A session that is **not** a main cause of a machine-wide overload is warned about and never acted on: stopping an innocent session would not help. This is what keeps several busy sessions from all stopping at once.
+A session that is **not** a main cause is warned, never stopped. That keeps
+several busy sessions from all stopping at once.
 
 ## Limits of your own
 
-For one run, on the command line:
+For one run:
 
 ```bash
-vajra claude --max-memory 4G          # the session's memory (resident, whole tree)
-vajra claude --max-cpu 4              # cores the session may use, sustained
-vajra claude --overload-grace 30      # seconds a hard limit must hold before acting (1 to 3600; default 60)
-vajra claude --no-overload-guard      # turn it off
+vajra claude --max-memory 4G          # memory of the whole session
+vajra claude --max-cpu 4              # cores, sustained
+vajra claude --overload-grace 30      # seconds before acting (1 to 3600)
+vajra claude --no-overload-guard      # turn overload protection off
+vajra claude --max-disk 2G            # disk growth (0 = no cap)
+vajra claude --max-processes 500      # process count (0 = no limit)
 ```
 
-`--max-memory` and `--max-cpu` warn at 80% of the limit and act at the limit, after the grace period, with the same stages as above. The older `--max-processes <n>` and `--max-disk <size>` still stop the session at once when crossed (polling, no warning stage, no grace period) — and the disk cap is now on by default (next paragraph), where the *polling* process cap remains opt-in: the overload guard's staged process thresholds above (warn 800, act 3000, per session tree) are the default polling process bound, for the reasons measured at the end of the kernel section below. Where cgroup2 delegation exists there is also a kernel process cap on by default (next sections); `--max-processes 0` turns the process limit off entirely, polling and kernel alike.
+- `--max-memory` and `--max-cpu` warn at 80% and act at the limit, after the
+  grace period.
+- `--max-processes` and `--max-disk` stop the session **at once** when crossed,
+  with no warning or grace.
 
-The disk growth cap needs no flag. With nothing set, a session may add at most **half the free space present at its start**, measured from a baseline taken just before the command starts, and never less than **1 GiB** of headroom to work: the invariant is that one session's growth alone can never take more than half the free space that was there when it started. It is checked from the host with `du` over the project and the session's tool cache every 10 seconds by default (processes are still counted every two seconds: forking is fast, filling a disk is not, and `du` walks the whole tree — measured at milliseconds on this repository, tens of milliseconds on a 20,000-file tree, and a few hundred milliseconds on a 150,000-file tree). Two refinements keep that walk from costing a busy session real CPU or letting a fast filler outrun it: after a scan slower than 250 ms the next scan waits fifty times as long as it took (at most two minutes), and between scans a `statfs` check about once a second runs a scan immediately when a writable root's filesystem has lost a thresholded slice of its free space since the last scan (the fall is the tripwire, `du` still makes the attribution). A scan that fails or outlasts 30 seconds measures nothing and is skipped — the baseline and last published growth stand, never a guessed zero. `--max-disk <size>` sets the cap for a run, `--max-disk 0` turns it off for the run, and the same values live in the `limits` key of both files (below).
-
-Across sessions there is a total as well. Every session whose disk cap is on publishes a small record of its growth to the guardrails registry in the state directory (`$XDG_STATE_HOME/vajra/guardrails/<pid>.json`, written by staged rename like the dashboard's record), refreshed on each disk poll (10 seconds by default, longer after a slow scan, and pulled earlier by the tripwire) and removed when the session ends; a record left by a dead session is swept by the next reader and not counted. The live sessions together may not pass an **aggregate disk-growth cap**: the tighter of the smallest effective cap among the live capped sessions and half the smallest free space any of them started with (the same machine-relative rule, with its 1 GiB floor for defaults; a configured cap below the floor lowers the aggregate the same way it lowers that session's own cap). When the total passes it, exactly one session is stopped as a disk breach, exit 124, with a message naming the total growth, the cap and how many live sessions contributed: the session with the largest growth (ties by lowest pid, so every monitor reading one registry snapshot picks the same actor). Every other live capped session records a warning in its activity record and shows it in `vajra status` (the `LOAD` column, the same field overload warnings use), is never printed over an agent's screen, and keeps running. A session with the cap off neither publishes a record nor counts toward the total. The bound is two poll intervals honest, in the worst tick alignment: a session's growth is known to the others only at its last disk poll (up to one interval after it was written), and the actor then acts at its own next poll (up to one interval after that), so the aggregate can overshoot its cap by whatever all live sessions write in that window (20 seconds by default), plus the writes between a session's last poll and its record being swept or removed. It is polling across sessions, not a kernel limit, and the overload guard above does not decide disk: the disk guardrails own disk growth, overload owns processes, memory and load.
-
-The same four settings, with the same shapes, live in your per-agent user configuration (`~/.config/vajra/config.json`, see [user-config.md](user-config.md)) as an `overload` object, and in a project's `.vajra.json` (see [project-policy.md](project-policy.md#the-overload-key)):
-
-```json
-{ "overload": { "maxMemory": "4G", "maxCpu": 4, "graceSeconds": 60, "enabled": true } }
-```
+To make them permanent, use your configuration or `.vajra.json`:
 
 ```bash
 vajra config set claude overload.maxMemory 4G
-vajra config set claude overload.maxCpu 4
-vajra config set claude overload.graceSeconds 30
-vajra config set claude overload.enabled false
-vajra config show --agent claude        # prints each overload.* line with its source
+vajra config set claude limits.maxDisk 2G
+vajra config show --agent claude       # every value and where it came from
 vajra config unset claude overload.maxMemory
 ```
 
-`maxMemory` is a size string (`4G`, `500M`), `maxCpu` a positive number of cores, `graceSeconds` a whole number of seconds from 1 to 3600 and `enabled` a boolean. Any other value — in either file, or in `vajra config set` — refuses to start (exit 125) naming the file and the key, like the other settings. In the user configuration, `default`'s fields are inherited field by field by an agent's section.
+```json
+{
+  "overload": { "maxMemory": "4G", "maxCpu": 4, "graceSeconds": 60, "enabled": true },
+  "limits": { "maxDisk": "2G", "maxProcesses": 500 }
+}
+```
+
+| Key | Value |
+|-----|-------|
+| `overload.maxMemory` | A size: `4G`, `500M` |
+| `overload.maxCpu` | A positive number of cores |
+| `overload.graceSeconds` | Whole seconds, 1 to 3600 |
+| `overload.enabled` | `true` or `false` |
+| `limits.maxDisk` | A size, or `"0"` for no cap |
+| `limits.maxProcesses` | 1 or more, or `0` for no limit |
+
+Any other value refuses to start (exit 125), naming the file and key. See
+[user-config.md](user-config.md) and
+[project-policy.md](project-policy.md#the-overload-key).
 
 ### Precedence and the floor
 
-A flag wins over every file, field by field: `--max-memory` replaces the configured memory limit for that run, `--no-overload-guard` turns the guard off for that run, and a limit flag does not turn it back on if your configuration turned it off (only `--no-overload-guard` names `enabled`).
+For each field separately:
 
-Your configuration is a **floor** a project file cannot loosen (and with no configuration, the built-in defaults are the floor: a project's longer grace, a larger disk cap or `"maxDisk": "0"` apply only for a file you trusted, see [user-config.md](user-config.md#your-consent-to-one-file)). A `.vajra.json` `overload` may tighten a limit — a smaller `maxMemory` or `maxCpu`, or a shorter `graceSeconds` — but it may never raise a limit above yours, lengthen the grace past yours, or turn the guard off (the last one even for a file you trusted): a cloned repository ships its `.vajra.json`, and that file must not be able to switch off overload protection (the built-in default is on, so a project's `"enabled": false` is loosening even with no user floor, and is ignored). The loosening parts are dropped and one line on stderr says so (`vajra: ignored .vajra.json overload: it is looser than your configuration for claude`). Where your configuration sets no field, the project's field stands.
+1. A command-line flag wins.
+2. Otherwise the **tighter** of your configuration and the project's file.
+3. Otherwise the built-in default.
 
-The session `limits` have the same shape in both files and on the flag line (`--max-disk`, `--max-processes`):
+A project's `.vajra.json` may tighten your limits, **never loosen them**: a
+cloned repository must not switch off your protection. A looser value is dropped
+with one line:
 
-```json
-{ "limits": { "maxDisk": "2G", "maxProcesses": 500 } }
+```text
+vajra: ignored .vajra.json overload: it is looser than your configuration for claude
 ```
 
-```bash
-vajra config set claude limits.maxDisk 2G
-vajra config set claude limits.maxProcesses 500
-vajra config show --agent claude        # prints each limits.* line with its source
-```
+Without your own configuration, the built-in defaults are the floor: a longer
+grace or a larger or disabled disk cap applies only from a file you
+[trusted](user-config.md#your-consent-to-one-file). A project can never turn the
+overload guard off, trusted or not. `0` counts as the loosest value.
 
-`maxDisk` is a size string (`2G`, `500M`), or `"0"` to turn the cap off; `maxProcesses` is a whole number of at least 1, or `0` to turn the process limit off (the polling limit and the built-in kernel cap alike; there is no default polling process limit — the overload thresholds above are the polling default). Precedence is flag over files field by field, then the tighter of the project file and your configuration, then the built-in default (the half-free-space disk cap; for processes, no polling limit and, where a cgroup is active, the built-in kernel cap of the kernel section). Your configuration floors the project file exactly as for `overload`: a project may tighten a `limits` value, but a larger cap, a larger process limit, or a `"maxDisk": "0"`/`"maxProcesses": 0` against a finite cap of yours is dropped to yours with one stderr line (`vajra: ignored .vajra.json limits: it is looser than your configuration for claude`) — `0` is the loosest setting for both fields. Your own `"maxDisk": "0"` or `"maxProcesses": 0` stands and turns that cap off, unless a project file tightens it with a finite cap. A flag of `--max-disk 0` or `--max-processes 0` turns that cap off for that run over both files. Any other value — in either file, or in `vajra config set` — refuses to start (exit 125) naming the file and the key.
+## Disk cap
 
-`vajra doctor` has an **Overload guard** row: `ok` with the effective defaults (grace, load, memory and process thresholds, any session memory/CPU limit, the effective disk growth cap computed from the free space now present, and any session process limit) and where they come from (a flag, your configuration, or the built-in defaults; a disk or process cap set to `0` is named with its source and `0 disables`), or `info` when your configuration turns the guard off. The row's `data` in `--json` carries the same values structured, including `maxDisk`/`maxDiskBytes`/`maxDiskSource`/`maxDiskDisabled` and `maxProcesses`/`maxProcessesSource`/`maxProcessesDisabled`. The separate **Cgroups** doctor row (kernel section below) reports the machine's automatic-delegation state and the built-in kernel process cap it would apply.
+With nothing set, a session may add at most **half the free space present at its
+start** (never less than 1 GiB), measured from just before the command starts.
+
+- It is checked with `du` over the project and the tool cache every 10 s.
+- After a slow scan (over 250 ms) the next waits 50 times as long, at most 2
+  minutes. A quick free-space check each second triggers a scan early when a
+  disk is filling fast.
+- A scan that fails or takes over 30 s is skipped.
+
+**Across sessions** there is also a total: the smallest cap among running capped
+sessions, and no more than half the smallest free space any of them started
+with. When it is passed, the session that grew most is stopped (exit 124) and
+the others are warned. Sessions share their figures through
+`$XDG_STATE_HOME/vajra/guardrails/`, so the total can overshoot by up to two
+check intervals (about 20 s of writes).
+
+`vajra doctor` shows the effective values in its **Overload guard** row.
 
 ## Kernel limits with cgroup2 (automatic, or `--cgroup-dir`)
 
-The polling guards above are always on (unless turned off) and stay on when cgroups are used. On top of them, kernel limits are **automatic where the machine allows**: with no cgroup flag at all, Vajra probes for a delegated cgroup2 subtree for this user — the same search `vajra doctor`'s Cgroups row runs: a writable parent, owned by this user, at or above this process's own cgroup (on a systemd user session, its user slice subtree), with the controllers the session's limits need enabled for child cgroups there. When one exists, the outer process creates one cgroup (`vajra-<pid>-<random hex>`) under it, writes the session's effective limits into it, binds that directory into the view at `/tmp/.vajra-cgroup`, and the inner process joins it before Landlock is applied, so the confined command and everything it forks start inside it. Landlock grants the confined command nothing at that path, so it cannot move itself out, make a sub-cgroup, or write the controller files: measured in a real confined session, `escape-write` and `escape-mkdir` there are both permission denied, and `/proc/self/cgroup` names the session cgroup for the command and its grandchildren.
+Polling can be outrun for a moment. Where your machine allows it, the kernel
+enforces limits too, **with no setup**: Vajra looks for a cgroup2 folder that is
+delegated to your user (on systemd, your user slice), creates one cgroup per
+session under it, and puts the confined command inside it. The command cannot
+leave or change it.
 
-When no such subtree exists — no cgroup2 mount, no writable user-owned parent, a needed controller not enabled for children, or creating/configuring the cgroup fails — the session starts **exactly as it did without cgroups**, on the polling guards alone. Nothing is printed over a running agent (and nothing at quiet startup either): one quiet line in the session's activity record says kernel limits are not active, why, and the fix (`kernel limits are not active (auto unavailable): … delegate a writable cgroup2 slice to this user … or name one with --cgroup-dir`), the session record carries the same state for `vajra status`, and `vajra doctor`'s Cgroups row reports the machine state as `auto: unavailable (reason; fix)` (`auto: active (<parent>)` when it will work). A cgroup that was created but whose inner process cannot join it still refuses the start: joining is the enforcement, and a session must not run believing it is inside a cgroup it never entered.
-
-`--cgroup-dir <path>` keeps the older strict behaviour for one run: that named parent, and a refusal (exit 125) when it is unwritable, does not enable a needed controller, a limit cannot be applied or read back, or the inner process cannot join. `--no-cgroup` turns the automatic layer off for one run (the two flags together refuse with 125). There is deliberately no config-file key for the parent directory in any mode: which slice is delegated to you is a property of this machine's session manager, not of a project or an agent profile, so it is discovered, or is a command-line choice for the run, resolved against the same effective limits the polling guards use (a flag wins over both files, field by field).
-
-Creation never goes anywhere unexpected, in any mode: the probe and the `mkdir` stay inside the discovered (automatic) or named (explicit) parent; the parent and the finished leaf are resolved to real paths and must still sit under the cgroup2 mount, the leaf directly under the parent's real path — a symlinked component or a `..` spelling that resolves outside is refused before anything is made (tests pin all three shapes). The leaf name is random per session. The cgroup is removed on every exit path — normal end, SIGTERM, and SIGKILL of the outer process (a detached helper removes it then; the tests check that no `vajra-*` directory remains in the user subtree after each, SIGKILL included) — and on a crash of the outer process the same helper is the backstop.
+| Situation | Result |
+|-----------|--------|
+| A suitable cgroup exists | Kernel limits apply |
+| None exists, or creating it fails | Polling only; the reason is in the activity record, `vajra status` and `vajra doctor` |
+| Created, but the session cannot join it | Refuses to start |
+| `--cgroup-dir <path>` and it cannot be used | Refuses to start (125) |
+| `--no-cgroup` | Kernel limits off for this run |
 
 ```bash
-vajra claude --max-processes 500 --max-memory 4G --max-cpu 2 --cgroup-dir /sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice
+vajra claude --max-processes 500 --max-memory 4G --max-cpu 2 \
+  --cgroup-dir /sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice
 ```
+
+There is no configuration key for the folder, since it depends on the machine.
+Your own current cgroup usually cannot be it: the kernel will not enable memory
+limits under a cgroup that has processes.
 
 ### Defaults when a cgroup is active
 
-Only the process limit has a built-in default, and only in the kernel:
+| Limit | Kernel file | Default | When crossed |
+|-------|-------------|---------|--------------|
+| Processes | `pids.max` | 3000, or 250 per core if higher | New processes fail with `EAGAIN`; the session continues and the hit is recorded |
+| Memory | `memory.max` (swap off) | None | The kernel kills a process in the session |
+| CPU | `cpu.max` | None | The session is slowed to that many cores |
 
-- **`pids.max`**: your `--max-processes` / `limits.maxProcesses` when set; otherwise the built-in cap — the overload guard's hard process threshold (3000), scaled up at 250 tasks per core on bigger machines (`max(3000, 250 × cores)`; 3000 on the 12-core development machine). The rationale is measured below: legitimate peaks there were at most about 135 tasks, so this is more than twenty times headroom, while a fork flood is bounded by the kernel at once instead of at the next two-second poll. Raise it with `--max-processes <n>` or `limits.maxProcesses`; `0` disables it (and the polling process limit). Remember `pids.max` counts **threads (tasks)**, including the inner guard's own — the table below has the measured consequences.
-- **`memory.max`**: only when you set `--max-memory` / `overload.maxMemory`. No default is invented: a legitimate build may use many GiB, and any machine-relative number small enough to bound a hog could OOM-kill a real build. The polling overload memory guard (host available memory, plus your own limit when set) is the default memory bound.
-- **`cpu.max`**: never by default, only for a `--max-cpu` / `overload.maxCpu` you set. Using every core is ordinary build behaviour; the overload load guard exists for when the machine saturates because of this session.
+- `pids.max` counts **threads** too, including Vajra's own, so you reach it with
+  fewer processes than the number suggests. A single-digit limit can stop the
+  session starting.
+- Memory has no default because a real build may need many GiB. Swap is off
+  because with it on, the limit was bypassed in testing.
+- **There is no kernel disk limit.** The polling cap is the only one.
+- Each session gets its own limits; there is no total across sessions.
 
-| Limit you set | cgroup2 file | Behaviour when crossed |
-|---------------|--------------|------------------------|
-| `--max-processes` / `limits.maxProcesses`, else the built-in default above (`0` disables) | `pids.max` | A fork fails at once with `EAGAIN` ("Resource temporarily unavailable"); the process that tried carries on, and the session is not stopped by the kernel limit itself. The outer process watches the cgroup's `pids.events` counter (and reads it once more at teardown), so a hit lands in the activity record and the session-end summary as `hit its kernel process limit (pids.max <n>; raise --max-processes or limits.maxProcesses)`. Measured: at `pids.max` 16 the forking process got 15 children and then `EAGAIN`, and exited normally. `pids.max` counts **threads (tasks)**, not only processes — including the inner guard process's own threads — so a session reaches it with fewer processes than the number suggests (at a limit of 40, about 14 grandchildren forked before the refusal). A single-digit limit can break the session's own startup, which fails loudly rather than running uncapped. |
-| `--max-cpu` / `overload.maxCpu` | `cpu.max` (quota = cores × 100 ms) | The kernel throttles the cgroup to that many cores. Measured: half a core (`50000 100000`) makes 0.5 s of CPU work take 1.00 s of wall time. Throttling is over 100 ms periods, so short bursts inside a period are not smoothed finer than that. |
-| `--max-memory` / `overload.maxMemory` | `memory.max`, with `memory.swap.max` 0 | A hard cap: reclaimable file cache is evicted first, then the kernel OOM-kills a process in the cgroup (measured peak exactly at a 128 MiB cap, one `oom_kill`). `memory.high` was measured and rejected: past the limit it throttled allocation indefinitely (no progress in 25 s, no kill). Swap is turned off because with swap on, both limits were bypassed in measurement — 640 MiB of allocations "succeeded" against a 128 MiB cap by swapping pages out. |
+When the kernel holds the process limit, the polling process stop stands down.
+Raising the limit also raises the guard's thresholds. The CPU guard can still
+act on a session the kernel is already slowing.
 
-Disk has no cgroup equivalent here. `io.max` is per-device read/write bandwidth, not a growth cap, so cgroups bound nothing about disk in any mode: the polling disk caps (per session, and in total across the live capped sessions) remain the only disk bounds, with or without it. The leaf is per-session and the parent (discovered or named) stays uncapped, so this layer by itself imposes no cross-session total for processes, memory or CPU: N sessions can each use their own limits in parallel. Use only a parent you are delegated to write (on a systemd user session, a slice such as `…/user@1000.service/app.slice` or a slice under it: writable, with the needed controllers in its `cgroup.subtree_control`). Your own populated cgroup usually cannot be that parent — the kernel refuses to enable the memory controller for the children of a cgroup that has processes — which is why automatic discovery walks upward from it to the first usable, user-owned ancestor, and why an explicit path is yours to name. `vajra doctor`'s **Cgroups** row reports the automatic state (`auto: active (<parent>)`, judged on the pids controller the built-in cap needs; `auto: unavailable (reason; fix)` otherwise — `info`, never a problem, because the polling guards run either way).
-
-If a limit you asked for by name cannot be applied — the `--cgroup-dir` parent is unwritable, does not enable the needed controller, a write or read-back fails, or the inner process cannot join — the session refuses to start with exit 125 and a message naming the cause. It never runs uncapped quietly. The automatic mode degrades instead (probe or creation unavailable: polling guards, reason recorded, above) — except joining, which refuses in every mode, for the reason given there. The cgroup is removed when the session ends, including when the outer Vajra process is killed with SIGKILL (a detached helper removes it then; measured in tests: no directory remains after normal ends or after a SIGKILL of the outer process).
-
-The polling guards and the kernel limit are kept from contradicting each other on processes: when a cgroup enforces this session's process limit, the polling guardrail's own immediate process stop stands down for that session. They count differently — the poller counts host processes in the tree rooted at bubblewrap (which includes bubblewrap itself), while `pids.max` counts tasks inside the leaf — and they disagree about what crossing means (the poller stops the whole session; the kernel refuses one fork and the session carries on), so running both at the same number would let the poller stop a session the kernel had merely throttled. The overload guard still runs as the slower backstop (warn, stop the heaviest branch, then the session, after the grace period), and a process limit you raise above its hard threshold raises that threshold with it, so the guard never acts at the built-in 3000 against a session you explicitly allowed more. One honest remainder: the CPU poller can still act after its grace period on a session the kernel is already throttling to a `--max-cpu` quota. Treat the cgroup as the hard, immediate bound and the pollers as the slower backstop they still are, not as a replacement that silenced them.
+The cgroup is removed when the session ends, even if Vajra is killed with
+SIGKILL. Paths that resolve outside the chosen folder are refused.
 
 ### Why there is no default polling process cap
 
-The kernel cap above is on by default where delegation exists; should the *polling* guardrail's immediate process stop (today's opt-in `--max-processes`) also be on by default where it does not? Measured on the 12-core development machine, sampling the host process tree every 25–50 ms while each workload ran:
+Real builds use few processes (measured on a 12-core machine):
 
-| Workload | Peak processes | Peak tasks (threads) |
-|----------|---------------:|---------------------:|
-| `make -j12` compiling 120 C files | 25 | 25 |
+| Workload | Peak processes | Peak threads |
+|----------|---------------:|-------------:|
+| `make -j12`, 120 C files | 25 | 25 |
 | `xargs -P12` gcc compiles | 30 | 30 |
 | `cargo check` of the native crate | 25 | 103 |
 | `node --test --test-concurrency=16`, 48 files | 33 | 134 |
-| `go test` (stdlib-heavy) | 13 | 107 |
+| `go test` | 13 | 107 |
 | `tsc` build | 3 | 19 |
 
-Legitimate peaks are tens of processes and at most about 135 tasks — more than twenty times below both the overload guard's warning threshold (800 processes, per session tree) and the built-in kernel cap (3000 tasks). So the polling default is already defensible exactly as it is: the overload guard's staged warn-then-act thresholds (800/3000 with the grace period, stopping the heaviest branch before the session). An immediate polling cap at any number that would not false-positive on a many-core machine (where `make -j` and test parallelism scale with cores, and thread-heavy tools multiply tasks several-fold over processes) would duplicate the overload hard threshold with worse semantics — the whole session stopped at once, sparing nothing, no warning, no grace — and at any lower number would start eating real work on bigger machines. The decision, therefore: **no default immediate polling process cap**; `--max-processes` stays opt-in for the polling path (and sets the kernel cap when a cgroup is active), and `0` turns it off. If your fork floods are the concern, the kernel cap where delegation exists plus the overload thresholds where it does not are the two bounds, and both are recorded per session (`vajra status` shows whether kernel limits are active).
+The overload guard's warn (800) and act (3000) thresholds already bound a
+runaway with a warning and a grace period. An immediate cap would either repeat
+that, badly, or be low enough to break real builds. So `--max-processes` stays
+opt-in.
 
 ## What it can and cannot do
 
-- It is a **polling check from the host**, every two seconds, reading `/proc`. A process can outrun the poll for a moment (a fork bomb can spawn a lot in two seconds); the process-count and memory limits catch it at the next sample, and what it started is stopped with the branch. It is not a kernel limit.
-- It only ever signals processes in the session's own tree. A process is re-checked against its recorded start time just before it is signalled, so a pid that was reused is never hit.
-- The shell cannot turn it off or see it: it runs in the Vajra process on the host.
-- Memory is the resident set size summed over the tree; shared pages are counted once per process, so it can over-count a little.
-- The disk cap is a per-session `du` check against a baseline taken before the command started: every 10 seconds on an ordinary tree, stretched after slow scans (see above) and pulled earlier by the free-space tripwire when a filesystem is being filled fast, so it can overshoot within one poll interval and a file written and deleted between polls is not counted. Through the registry it also bounds the total growth of the live capped sessions together, subject to the overshoot above; sessions with the cap off are outside the total.
-- Kernel cgroup limits exist automatically where a delegated, writable, user-owned cgroup2 parent is available, and under a `--cgroup-dir` parent you name with fail-closed startup (previous section): per-session process bounds by default (your limit or the built-in cap), memory and CPU bounds only for limits you set, and no kernel disk bound. Where no parent is available the session runs on the polling guards alone, with the reason in its record.
-- Not yet: cross-session totals for CPU, memory and process count beyond the overload guard's machine-wide thresholds (the aggregate cap above is disk only), and disk enforcement in the kernel rather than by polling.
+- It polls every 2 s (disk every 10 s), so a fast burst can overshoot before it
+  is caught.
+- It signals only the session's own processes, checking each is still the same
+  process first.
+- The shell cannot see it or turn it off.
+- Memory is summed over the tree, so shared memory is counted more than once.
+- A file written and deleted between disk checks is not counted. Sessions with
+  the cap off are outside the total.
+- Not yet: totals across sessions for CPU, memory and processes, and kernel disk
+  limits.
 
-The decision logic is `packages/vajra/src/session/overload.ts`, the `/proc` sampling and signalling `overload-guard.ts`, the shared key parsing and floor `packages/vajra/src/guard/overload-policy.ts` (and `limits-policy.ts` for the `limits` key, re-exported there), the disk/process guardrails `packages/vajra/src/session/guardrails.ts`, the aggregate disk-growth decision `packages/vajra/src/session/disk-aggregate.ts` and its registry in the state directory `packages/vajra/src/session/disk-registry.ts`, the cgroup2 probe, creation and cleanup `packages/vajra/src/session/cgroup.ts`, and the tests `overload.test.mjs`, `overload-guard.test.mjs`, `overload-session.test.mjs` (a real memory hog in a real confined session), `overload-config.test.mjs` (the files, the floor, the flags and the doctor row), `limits.test.mjs` (the `limits` files, floor, flags, doctor row and a real disk breach), `aggregate-disk.test.mjs` (the aggregate rule and actor choice over fake records, the registry publish/read/sweep, and real concurrent sessions stopped and warned by the total), `overload-quiet.test.mjs` (two busy loops and 150 MiB under the defaults must not trip the guard) and `cgroup.test.mjs` (the probe, automatic resolution and containment against a fake cgroup filesystem — symlink and `..` escapes refused, auto degrading, explicit strict — and real confined sessions: an explicit fork refusal at `pids.max`, a flagless automatic session at the built-in cap, a recorded kernel-limit hit, `--no-cgroup`, and no cgroup left behind after normal ends or a SIGKILL of the outer process).
+## Source and tests
+
+Code, in `packages/vajra/src/`: `session/overload.ts`,
+`session/overload-guard.ts`, `session/guardrails.ts`,
+`session/disk-aggregate.ts`, `session/disk-registry.ts`, `session/cgroup.ts`,
+`guard/overload-policy.ts`, `guard/limits-policy.ts`.
+
+Tests, in `packages/vajra/test/`: `overload`, `overload-guard`,
+`overload-session`, `overload-config`, `overload-quiet`, `limits`,
+`aggregate-disk` and `cgroup` (`.test.mjs`).

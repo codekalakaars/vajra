@@ -1,0 +1,6 @@
+# Crawling is allowed: the Markdown documentation is linked from llms.txt.
+# There is deliberately no Sitemap line: the site has no known absolute URL
+# yet (assets/site-config.js holds only placeholders), and one must not be
+# invented here.
+User-agent: *
+Allow: /

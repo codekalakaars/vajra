@@ -1,74 +1,162 @@
 # The dashboard (`vajra ui`)
 
-Each confined session serves its own control page on a random port, so several sessions cannot be watched together. `vajra ui` serves one local page over all of them: every session in the activity record, running first, with what it did so far. It does not edit rights, git access or the environment (that stays on each session's own control page); it can stop a session, ask one to restart, allow a host it was refused, apply a pending change, and download a sanitised export of one session.
+One local web page over all your sessions: what each one did, and buttons to
+configure, restart or stop it.
+
+## Open it
+
+A session you start in a terminal starts the dashboard and opens it for you.
+You can also run it yourself:
 
 ```bash
-vajra ui                  # a free loopback port
-vajra ui --port 4319      # this loopback port instead
-vajra ui --open           # also try to open it in a browser
-vajra ui --new            # a second dashboard, even when one is already running
-vajra ui --stop           # stop the running dashboard and exit
+vajra ui --open           # start it (or find the running one) and open it
+vajra ui                  # start it and print its address
+vajra ui --port 4319      # try this port first
+vajra ui --stop           # stop it
+vajra ui --new            # start a second one beside the first
 ```
 
-It prints one line and stays up until Ctrl-C (SIGINT, SIGTERM or SIGHUP):
+The address looks like `http://127.0.0.1:7717/#<token>`. The token is the key
+to the page, so keep it private. A `vajra ui` you run yourself stays up until
+Ctrl-C.
 
+## What you see
+
+**On the left**, your sessions, grouped **Running** then **Earlier** (100 at
+most). Search by project, agent, name or id, or filter by status: all,
+running, ended, stale (the process is gone) or failed (ended with a non-zero
+exit code).
+
+**On the right**, the selected session: its actions, then any alerts, then five
+tabs. An alert such as "2 hosts refused" is a button that opens the tab that
+explains it.
+
+| Tab | What is in it |
+|-----|---------------|
+| **Timeline** | Everything in one list, newest first. Filter by kind (`cmd`, `net`, `file`, `note`) or search the text. A running session opens here. |
+| **Overview** | State, start time, command and network mode, with notes. Ids, paths and limits are under **More details**. An ended session opens here. |
+| **Network** | Hosts reached and refused, with counts. |
+| **Files** | Files created, modified and deleted, and, for a traced session, the attempts the policy denied. |
+| **Commands** | Commands the session ran, grouped by program. |
+
+The page refreshes every 2 seconds and keeps your selection and filters. If it
+loses the server it says so and retries by itself.
+
+## What you can do
+
+| Action | What it does |
+|--------|--------------|
+| **Configure** | Opens the session's own [control page](control-page.md), where rights, network and git access are changed. |
+| **Restart session** | Restarts it so it reads `.vajra.json` again and resumes the agent. The button reads **Restart to apply the new rules** when the file has changed. |
+| **Stop session** | Asks you to confirm, then stops it, as `vajra stop` does. |
+| **Allow now** (Network tab) | Adds a refused host to this project's `.vajra.json`. It works on the agent's next attempt, with no restart. |
+| **Copy** (Network tab) | Copies the `vajra config set <agent> network.allow <host>:443` command, which allows the host in every project. |
+| **Export Markdown / JSON** | Downloads the same report `vajra activity export` writes. |
+
+The dashboard itself never changes rights, git access or the environment.
+
+A **headless** session has no control page, so it has no Configure or Restart.
+The same applies to **Allow now** when the state directory path is too long for
+a Unix socket (about 100 bytes).
+
+## Automatic start
+
+A session starts the dashboard when **stdin and stderr are both a terminal**,
+it is not headless, and `VAJRA_DASHBOARD` is not `0`.
+
+- It starts in the background, before the sandbox.
+- It opens a browser tab, unless a tab is already watching or you passed
+  `--no-browser`.
+- The token address is not printed. Run `vajra ui` to see it.
+- If it cannot start, you get a warning and the session runs without it.
+- It exits after 10 minutes with no running session and no open tab.
+- If it crashes, the session that started it restarts it.
+- If you stop it with `vajra ui --stop`, it stays stopped until another session
+  starts.
+
+## Ports and running copies
+
+It tries port **7717** (or `VAJRA_DASHBOARD_PORT`, or `--port <n>`). If the
+port is taken it tries the following ones, then any free port, and warns:
+
+```text
+vajra: warning: port 7717 is not available; the dashboard is on port 7718
 ```
-vajra: dashboard: http://127.0.0.1:<port>/#<token>
-```
 
-The token is in the page address's fragment, which the browser does not send over HTTP; the page script sends it as a Bearer token on every API call. With `--open` the address is printed either way, plus one line saying the browser was opened when that worked. A port already in use is refused with exit 1 and nothing is served; a bad `--port`, an unknown option or an extra argument is a usage error (125).
+Only one dashboard runs by default:
 
-One dashboard at a time is the default. A running dashboard records itself in `$XDG_STATE_HOME/vajra/ui.json` (else under `~/.local/state/vajra/`), mode `0600` in the private state directory beside the activity record, written atomically, holding its pid, port, token and process start time, and removes it on a clean exit (Ctrl-C, SIGTERM, SIGHUP or a normal close). A later `vajra ui` reads that file first: when the pid is still that same vajra process (owner, command line and start time, as `vajra stop` verifies) and the port still answers, it starts nothing, prints `vajra: dashboard already running: http://127.0.0.1:<port>/#<token>` (and opens it with `--open` if asked), and exits 0. A stale record — a dead or reused pid, or a port that no longer answers — is removed and a new dashboard starts normally. `vajra ui --port <n>` naming a different port than the running dashboard's starts nothing, says where the running one is, and exits 1 (naming its own port is the already-running case above). `--new` forces a second dashboard that does not write the record, so the first stays the one later runs and `vajra status` find. `vajra ui --stop` sends SIGTERM to the recorded dashboard after the same verification and exits 0; with none running it says so and exits 1. `vajra status` ends with `dashboard: http://127.0.0.1:<port>/ (vajra ui)` when one is running, or `dashboard: not running (start it with vajra ui)`; its `--json` carries `dashboard: {running, port}`. Neither status form prints the dashboard token. (A session's own control-page address, with its token, is shown by `vajra status` for running sessions — see the `vajra status` section of [cli.md](cli.md).)
+- A second `vajra ui` prints the running one's address and exits 0.
+- Asking for a *different* port with `--port` while one is running starts
+  nothing and exits 1.
+- A record left by a dead process is removed, and a new dashboard starts.
+- `--new` starts an extra dashboard that `vajra status` and later runs ignore.
 
-The record is read only by the same user's own `vajra` commands: mode `0600` in a state directory made `0700` and refused when it is not ours or is a link, in the directory the confined shell cannot see (the view hides the state directory, as it hides the activity record). So the token file is a credential of the host user, not something a confined agent can read or plant.
+`vajra status` shows the running dashboard's address **without** the token.
 
-## What it shows
-
-The page has a session list on the left (running and stale sessions first, then recent ended ones, at most 100) and a detail view on the right with six tabs: **Timeline** (what the agent did, in one place), **Overview** (state, agent, project, name when the record has one, start/end, network mode and allowlist size, pid, headless, whether kernel (cgroup2) limits are active for the session, how many traced file attempts the session's policy evaluation denied, command, policy, what was recorded), **Commands** (the traced command lines grouped by program), **Network** (hosts reached and refused, with counts), **Files** (project files created, modified and deleted — computed now against the stored baseline for a running session, exactly as `vajra activity show` does — plus traced file operations and the attempts its policy evaluation denied), and **Notes**. A running session opens on Timeline until another tab is picked; an ended session opens on Overview. A search box narrows the list by project, agent, name or id, a status filter narrows it to all, running, ended or stale sessions — or **failed**, an ended session whose recorded exit code is present and non-zero — and a sort control orders it as recorded (the server's order), by start time (newest or oldest first), or by display name. Inside a session, the Commands tab filters by program name or command line, the Network tab by host text and a **Denied only** toggle (hosts the proxy refused at least once), and the Files tab by path or operation text and a **Denied only** toggle (only the file attempts `vajra`'s policy evaluation denied, that is, the `denied` verdicts recorded on file events); the Timeline keeps its kind chips and text search. Every filter works client-side on data the page already has, and every one holds while the page stays open, across refreshes. The Overview names a stale session's dead process and a still-running session's partial record for what they are, and the kernel-limits field words itself as `vajra status` does (`active (auto, pids.max 512) at …`, or `not active (…)`, from the record's `cgroup` field; a dash for an older record that has none); the denied-attempts count in the Overview, the Files tab and the header badge is the exact total over the detail's denied entries, and null — a dash, never a zero — where the session was not traced. A running or stale session's detail also shows the same kernel-limits and rules-changed facts the list badges show, and an overload badge and line when the session's worst overload level is `warning` or `critical`.
-
-The page refreshes every 2 seconds without losing the selection, the scroll position or any filter. With no sessions at all it says how to start one (`vajra`, `vajra run -- <command>`, or an agent command such as `vajra claude`); a session that is listed but whose record will not answer shows that in its pane — with the `vajra activity show <id>` check to run — not just in the banner. If the page loses its server, a banner says so (with the last failure's message) and the status line reads `Connection lost — retrying…`; the page keeps trying on its own, with the wait between tries growing from about 4 seconds through about 8 and 16 to at most about 30 seconds, writes nothing to the console, and clears the banner by itself when a poll answers again (the last good detail stays on screen meanwhile). The list controls are labelled, the session rows are real buttons reachable and operable by keyboard in list order, tabs expose their selected state, every control keeps a visible `:focus-visible` ring, and the layout stacks without horizontal scrolling at phone width (checked at about 360 px, with the detail padding and field columns tightening under 480 px and list controls at a 16 px text size so phones do not zoom on focus); light and dark colours follow `prefers-color-scheme`, with an accessible text colour on filled buttons in both. It makes no request anywhere but this server and loads nothing external: no framework, no CDN, no web fonts, so it works offline.
-
-## Exporting a session
-
-Each session's detail has **Export Markdown** and **Export JSON** buttons. They download exactly what `vajra activity export <session>` writes (`--format md` by default on the command line; the buttons name the format), produced by the same renderer in `src/activity/export.ts` — the dashboard adds no sanitising of its own and re-implements none, so command lines are redacted again and recorded text is escaped for Markdown (or carried exact, JSON-escaped, in JSON) exactly as on the command line. The download is fetched with the page's Bearer token, so the export route has the same protections as every other dashboard API call (loopback, exact `Host`/`Origin`, token), and its `Content-Disposition` filename is built only from the session id cut to `[A-Za-z0-9._-]` characters (`vajra-session-<id>.md` or `.json`): recorded text such as a session name never reaches a header, so a hostile name cannot inject a header line or a path. An unknown session is 404 and a format other than `md` or `json` is 400.
-
-The **Timeline** merges everything recorded, newest first: a block of the project files changed so far (change events carry no moment of their own, so they are listed at the top, labelled "so far"), then each command run, each host first reached or refused (one line per first sight and per change of outcome), and each note, by the event's own time. Every row shows a relative time ("12s ago"), a kind badge (`cmd`, `net`, `file` or `note`) and the text. Chips toggle each kind and a text box searches the row text; both hold while the page stays open, across refreshes. The merge happens on the server, in the detail response's bounded `timeline` array, and the dashboard says when it was cut.
-
-The **Commands** tab groups the traced commands by program (the basename of `argv[0]`), with a count of how often each ran and when it was last seen. Expanding a program shows its distinct command lines (secret-looking values redacted, at most 20 each; any more are counted). When the exec events carry a `ppid`, the program that ran it is named too; when they do not, no parent is shown.
-
-Everything is bounded as the control page bounds one session: at most 100 sessions and 100 hosts, 100 files per change kind, 100 command lines, 50 notes, 300 timeline rows and any one name or line cut at 1024 characters; the detail response says when something was not shown. An untraced session reports its commands and file operations as not looked, not as empty, and its Timeline says commands were not recorded for this session rather than showing an empty command list.
-
-A refused host shows a copyable `vajra config set <agent> network.allow <host>:443` line with a Copy button (that command adds the host to the agent's default list in every project), and, for a session the dashboard can control (below), an **Allow now** button that adds it to this project's `.vajra.json` and takes effect at once.
-
-## Stopping a session
-
-A running session shows a **rules changed** badge, in the list and in its detail, when the rules on disk (`.vajra.json`) differ from the ones it started with or last applied. Each session records a hash of its policy file at each start and live network edit, and the dashboard compares it to the file now (a read only: a link, a folder or a file over 1 MiB counts as changed, and nothing is moved or trusted). A session recorded by an older build, or one that cannot be checked, shows no badge. The detail has a **Restart session** button for a running, non-headless session (worded **Restart to apply the new rules** when the badge shows): it asks the session to restart, as `vajra restart` does, which reads the rules again and resumes the agent. A headless session has no restart loop and no button.
-
-A running or stale session's detail has a **Stop session** button, which asks for confirmation in the page before doing anything. Confirming sends SIGTERM to the session's outer `vajra` process through the same verified stop `vajra stop` uses: from `/proc`, the recorded pid must still be that session's own vajra process, owned by you, started at the recorded time — a reused pid, another user's process, or a record from before start times were kept is refused and nothing is signalled. A stale or already-ended session is reported, not signalled. The dashboard's other writes are the verified restart signal and, for a session it can control, **Allow now** and **Apply** forwarded to that session's own control page (see "Acting on a session" below), which validates and writes them; the dashboard itself never edits rights, git access or the environment.
-
-## The protections
-
-The dashboard copies the control page's ([control-page.md](control-page.md)):
+## Security
 
 - It listens on `127.0.0.1` only.
-- A random token per dashboard run, in the printed address's fragment, sent as a Bearer token on every API call; calls without it (or with the wrong one) are refused. The record of a running dashboard (`ui.json`, with the token) is mode `0600` in the `0700` state directory the confined shell cannot see, read only by the same user's `vajra` commands, and a record whose pid no longer verifies (dead, reused, or not a vajra process) or whose port no longer answers is stale and removed, never trusted or signalled.
-- A `Host` other than `127.0.0.1:<port>` is refused, and a present `Origin` must be exactly `http://127.0.0.1:<port>`.
-- The page's Content Security Policy allows only its own script by nonce and requests back to the same server. Responses are `no-store`, `nosniff` and `X-Frame-Options: DENY`.
-- Request bodies must be JSON and are limited to 8 KiB.
-- Everything recorded is untrusted — it comes from inside the confined shell — so names, hosts and command lines travel only as JSON strings, are bounded and made terminal-safe (with secret-looking values redacted) before they leave, and are written on the page with `textContent`, never as HTML. The one exception is the export download, whose body is the CLI exporter's own sanitised output (Markdown-escaped, or JSON) rather than the bounded dashboard shapes; its filename comes only from the session id cut to safe characters, never from recorded text (see "Exporting a session").
+- Every API call needs the token. A wrong `Host` or `Origin` is refused.
+- The token is kept in `ui.json` under the state directory
+  (`$XDG_STATE_HOME/vajra/`, else `~/.local/state/vajra/`), mode `0600`. The
+  confined shell cannot see that directory.
+- A record is trusted only if its process is still that same `vajra` process
+  and the port answers.
+- Recorded names, hosts and commands come from inside the sandbox, so they are
+  treated as untrusted: bounded, secrets redacted, and shown as plain text.
+- The page's Content Security Policy allows only its own script. It loads
+  nothing external and works offline.
+- A shell in open network mode can reach the port, but has no token.
 
-### Acting on a session
+**Know the trade-off:** the address, token included, is passed to the browser on
+its command line, where other local users may be able to read it. With the
+token they can reach each session's control page. See the
+[threat model](threat-model.md). Use `--no-browser` to avoid it.
 
-An interactive session also listens on a private Unix socket, `$XDG_STATE_HOME/vajra/control/<pid>.sock` (else under `~/.local/state`), in a directory made 0700 and owned by you, beside the activity record the shell cannot see. It answers the same API as the session's own control page, with no token, because the file's permissions are the authority: nothing the shell runs can reach that directory. The dashboard talks to it only after verifying the session (it is running, the recorded pid is still that session's own `vajra` process, same owner, same start time), so a socket left by a dead process or a reused pid is never contacted. A headless session has no page and no socket, and a state directory path too long for a Unix socket (about 100 bytes) gives none either; those sessions show as read-only here.
+## Limits
 
-Through it the dashboard forwards three things, and nothing else, each checked again by the session's own page:
+At most 100 sessions, 100 hosts, 100 files per change kind, 100 command lines,
+50 notes and 300 timeline rows are sent; a name or line is cut at 1024
+characters. The page says when something is left out. An untraced session shows
+its commands and file operations as "not recorded", not as empty.
 
-- `GET /api/sessions/<id>/control`: what the session says a pending change needs (nothing, a live network addition, or a restart, with the reasons and a preview of what a restart ends) and the hosts it was refused;
-- `POST /api/sessions/<id>/control/allow` with `{"host": "<host>:443"}`: the **Allow now** button. The host must be one the session was actually refused and a valid host name on port 443; it is written to the project's `.vajra.json` and given to the running proxy, so the agent's next attempt works with no restart;
-- `POST /api/sessions/<id>/control/apply`: the same as **Apply** on the session's page: a live network change is applied, anything else restarts the session, and nothing pending does nothing.
+## API
 
-Rights, git access and environment edits are not forwarded; they need the session's own page.
+All `/api/` calls need `Authorization: Bearer <token>`.
 
-The API is `GET /api/sessions`, `GET /api/sessions/<id>`, `GET /api/sessions/<id>/export?format=md|json` (the download above: Markdown by default, the CLI exporter's own output, `Content-Disposition: attachment` with a filename built only from safe characters in the session id; an unknown session is 404 and any other format is 400), `POST /api/sessions/<id>/restart` (the verified restart signal; 409 when refused, stale, ended or headless) and `POST /api/sessions/<id>/stop` (an optional `{"force": true}` body asks for SIGKILL after the SIGTERM wait, as `vajra stop --force` does; the page's button does not use it). An unknown session is 404; a stop that is refused, stale, already ended, or still running after the wait is 409 with the reason.
+| Request | Result |
+|---------|--------|
+| `GET /api/sessions` | Every listed session. |
+| `GET /api/sessions/<id>` | One session's detail. |
+| `GET /api/sessions/<id>/panel` | Its control-page address, only after verifying it; otherwise the reason. |
+| `GET /api/sessions/<id>/export?format=md\|json` | The export (`md` by default; another format is 400). |
+| `GET /api/sessions/<id>/control` | What a pending change needs, and refused hosts. |
+| `POST /api/sessions/<id>/control/allow` | Body `{"host": "<host>:443"}`; only a host that was refused. |
+| `POST /api/sessions/<id>/control/apply` | Applies the pending change, restarting if needed. |
+| `POST /api/sessions/<id>/restart` | Restarts the session; 409 if it cannot. |
+| `POST /api/sessions/<id>/stop` | Stops it. `{"force": true}` adds SIGKILL after the wait. 409 if it cannot. |
+| `GET /api/viewers` | Whether a tab has polled recently. |
 
-The server code is in [`packages/vajra/src/ui/server.ts`](../packages/vajra/src/ui/server.ts), the bounded data in [`data.ts`](../packages/vajra/src/ui/data.ts), the page in [`page.ts`](../packages/vajra/src/ui/page.ts), and the command in [`src/cli/ui.ts`](../packages/vajra/src/cli/ui.ts); the verified stop is shared with `vajra stop` in [`src/cli/session-control.ts`](../packages/vajra/src/cli/session-control.ts). The tests are [`ui.test.mjs`](../packages/vajra/test/ui.test.mjs) (including the export route against the CLI renderer), [`ui-timeline.test.mjs`](../packages/vajra/test/ui-timeline.test.mjs), [`ui-control.test.mjs`](../packages/vajra/test/ui-control.test.mjs) (acting on a real session), [`page-runtime.test.mjs`](../packages/vajra/test/page-runtime.test.mjs) with the fake DOM in [`test/support/fake-dom.mjs`](../packages/vajra/test/support/fake-dom.mjs) (the page's filters, sort, export buttons, empty and error states and connection backoff, driven by hand with no timers racing), and, for the one-dashboard record, `--new`, `--stop` and the `vajra status` line, [`ui-single.test.mjs`](../packages/vajra/test/ui-single.test.mjs).
+An unknown session is 404. Request bodies are JSON, 8 KiB at most.
+
+The `control` calls go to a private Unix socket each interactive session opens
+(`<state>/control/<pid>.sock`, in a `0700` directory the shell cannot see). The
+dashboard contacts it only after verifying the session's process.
+
+## Source and tests
+
+Code: [`server.ts`](../packages/vajra/src/ui/server.ts),
+[`data.ts`](../packages/vajra/src/ui/data.ts),
+[`page.ts`](../packages/vajra/src/ui/page.ts),
+[`autostart.ts`](../packages/vajra/src/ui/autostart.ts),
+[`browser.ts`](../packages/vajra/src/ui/browser.ts),
+[`panel-link.ts`](../packages/vajra/src/ui/panel-link.ts),
+[`cli/ui.ts`](../packages/vajra/src/cli/ui.ts).
+
+Tests: [`ui`](../packages/vajra/test/ui.test.mjs),
+[`ui-server`](../packages/vajra/test/ui-server.test.mjs),
+[`ui-autostart`](../packages/vajra/test/ui-autostart.test.mjs),
+[`ui-control`](../packages/vajra/test/ui-control.test.mjs),
+[`ui-single`](../packages/vajra/test/ui-single.test.mjs),
+[`ui-timeline`](../packages/vajra/test/ui-timeline.test.mjs),
+[`page-runtime`](../packages/vajra/test/page-runtime.test.mjs).
