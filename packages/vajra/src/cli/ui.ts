@@ -3,17 +3,8 @@ import { Command, InvalidArgumentError } from 'commander'
 import { parsePort } from '../network/forward.js'
 import { usageError } from './session-program.js'
 
-/**
- * `vajra ui`: one dashboard over every recorded session, where each
- * session otherwise serves only its own control page. It stays up until
- * Ctrl-C. The dashboard is read-only apart from stopping a session (the
- * verified stop `vajra stop` uses); it never changes policy. See
- * `src/ui/server.ts` for the protections it copies from the control page.
- */
-
 const UI_USAGE = 'Usage: vajra ui [--port <n>] [--open] [--new] [--stop]'
 
-/** Ask the desktop to open a page. False when there is no way to, so the address printed instead stands. */
 async function openBrowser(url: string): Promise<boolean> {
   if (!process.env.DISPLAY && !process.env.WAYLAND_DISPLAY && !process.env.BROWSER) return false
   return new Promise<boolean>(resolve => {
@@ -42,9 +33,6 @@ export function uiCommand(): Command {
         return
       }
       if (options.stop === true) {
-        // The dashboard server module (and the page it serves) loads only
-        // inside the action that runs it: building the command tree for
-        // help, completion or another command never needs it.
         const { stopRunningDashboard } = await import('../ui/server.js')
         const { stopped, record } = await stopRunningDashboard()
         if (!stopped) {
@@ -57,10 +45,6 @@ export function uiCommand(): Command {
         process.stderr.write(`vajra: dashboard stopped: http://127.0.0.1:${record?.port}/\n`)
         return
       }
-      // The stop handlers are registered before anything is started, not at the wait below: a stop that
-      // arrives while the dashboard is starting (its record already written) must still close it cleanly.
-      // Registered only at the wait, the default disposition would kill the process first and leave the
-      // record behind — the next start clears it, but a graceful stop should not depend on winning that race.
       let resolveStop: () => void = () => {}
       const stopped = new Promise<void>(resolve => { resolveStop = resolve })
       const onSignal = (): void => { resolveStop() }
@@ -71,10 +55,6 @@ export function uiCommand(): Command {
       const second = options.new === true
       const { DashboardAlreadyRunningError, dashboardBrowserUrl, runningDashboard, startUiServer } = await import('../ui/server.js')
       if (!second) {
-        // One dashboard at a time: a record whose pid is still that vajra
-        // process and whose port still answers names the running one, and
-        // starting another would only fork the token and the port. A
-        // record that fails either check is stale and already cleared.
         const running = await runningDashboard()
         if (running !== null) {
           const url = dashboardBrowserUrl(running)
@@ -94,15 +74,10 @@ export function uiCommand(): Command {
       try {
         server = await startUiServer({
           ...(wantedPort !== undefined ? { port: wantedPort } : {}),
-          // A --new dashboard is deliberate and second: it must not take over the record the first one's finders read.
           record: !second,
         })
       } catch (error) {
         if (error instanceof DashboardAlreadyRunningError) {
-          // Lost the race to record this dashboard: another `vajra ui`
-          // started at the same instant and won the record. Report that
-          // one and start nothing, exactly as the already-running check
-          // above does for a dashboard that was up first.
           const running = await runningDashboard()
           if (running !== null) {
             const url = dashboardBrowserUrl(running)

@@ -15,24 +15,8 @@ import { addSessionCommands, baseProgram, strict, usageError } from './session-p
 
 export { RUN_USAGE, ROOT_USAGE, WHY_USAGE, usageError, usageFor } from './session-program.js'
 
-/**
- * The whole `vajra` command tree, built without parsing anything.
- *
- * This is the one place the parser's commands and flags are defined:
- * `cli/index.ts` runs the full tree this returns for every command but a
- * session, and the session-only tree (`session-program.ts`) for those, built
- * from the same pieces — `cli/completion.ts` generates the shell scripts by
- * walking this tree, so the two cannot drift apart. Building it has no side
- * effects, which is what lets completion (and the tests) look at it safely.
- *
- * Loading this module loads every subcommand's module, which is exactly the
- * startup cost a session invocation avoids by using the session tree instead.
- */
-
-/** Build the command tree. See the note at the top of this file. */
 export function buildProgram() {
   const program = baseProgram()
-  // Only the full tree shows this: a bare `vajra --help` is routed here, never to the session tree.
   program.addHelpText('after', `
 Start here:
   vajra doctor                 check this machine can confine an agent

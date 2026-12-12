@@ -12,19 +12,10 @@ import { sessionDisplayName } from '../activity/name.js'
 import type { ActivityEvent } from '../activity/events.js'
 import { shortNetworkReason } from '../guard/network-policy.js'
 
-/**
- * `vajra activity`: what each agent session did, so settings can be tuned from evidence. It reads the
- * records Vajra wrote under the state home and, for `prune` only, deletes the sessions it prints;
- * it prints no environment values.
- */
-
 const USAGE = 'Usage: vajra activity [list | show [id|last] | suggest [id|last] | tail [id|last] | export <id|last> [--format md|json] [--output <file>] [--force] | prune [--keep <n>] [--older-than <days>d] [--max-size <size>] [--dry-run]]'
 
 /** Every human-readable line passes through here: recorded text is untrusted (see sanitize.ts). */
 function out(line = ''): void {
-  // Every line here carries agent-controlled strings (file names, command
-  // lines, hosts, reasons); displaySafe makes controls and escapes inert
-  // and visible instead of letting them act on the developer's terminal.
   console.log(displaySafe(line))
 }
 
@@ -53,11 +44,9 @@ interface Loaded {
   session: StoredSession
   events: ActivityEvent[]
   summary: Summary
-  /** True when the project changes were computed now against the stored baseline rather than read from the log. */
   live: boolean
 }
 
-/** Events plus, for a session still running or never finished, the project changes found right now. */
 function load(selector: string): Loaded {
   const session = findSession(selector)
   const events = readEvents(session.dir)
@@ -89,9 +78,6 @@ function printList(): void {
     out(`${session.meta.id.padEnd(25)} ${state(session).padEnd(13)} ${ago(Date.now() - session.meta.startedAt).padEnd(5)} ${(session.meta.agent ?? '-').padEnd(12)} ${session.meta.project}  ${sessionDisplayName(session.meta) ?? '-'}`)
   }
   if (sessions.length > 30) out(`… ${sessions.length - 30} older sessions not shown`)
-  // The total is over every recorded session, not only the ones listed
-  // above: pruning decisions are about the whole record, so the size that
-  // matters is the whole record's.
   const total = sessions.reduce((sum, session) => sum + session.sizeBytes, 0)
   out(`Total size: ${formatSize(total)} (${total} bytes) across ${sessions.length} session${sessions.length === 1 ? '' : 's'}`)
 }
@@ -134,13 +120,8 @@ function printShow(loaded: Loaded): void {
     for (const attempt of summary.attempts) {
       const parts = Object.entries(attempt.byOp).map(([op, paths]) => `${op} ${(paths ?? []).length}`).join(', ')
       out(`  ${attempt.zone.padEnd(12)} ${parts}${attempt.notInView.length > 0 ? `  (${attempt.notInView.length} not in the view)` : ''}`)
-      // The paths are named in every zone, capped as the outside/system ones
-      // always were: a count alone cannot say which file a refusal was about.
       for (const [op, paths] of Object.entries(attempt.byOp)) for (const path of (paths ?? []).slice(0, 6)) out(`    ${op} ${path}`)
       if (attempt.denied.length > 0) {
-        // The verdicts are Vajra's policy evaluation of the recorded
-        // attempts, and the heading says so: the tracer cannot observe
-        // Landlock's answer (see docs/activity-trace.md).
         out(`    denied by policy evaluation (the kernel's verdict is not observed):`)
         for (const entry of attempt.denied.slice(0, 6)) {
           const how = entry.kind === 'hidden' ? 'hidden: does not exist in the shell (ENOENT)' : 'refused by the policy'
@@ -183,7 +164,6 @@ function describe(event: ActivityEvent): string {
   }
 }
 
-/** Print events as they are appended, until the session ends. */
 async function tail(selector: string): Promise<void> {
   const session = findSession(selector)
   const file = join(session.dir, 'events.jsonl')
@@ -192,9 +172,7 @@ async function tail(selector: string): Promise<void> {
   for (;;) {
     let fd: number
     try {
-      // A planted symlink at the events path is never followed, and each
-      // poll reads at most 1 MiB so a suddenly huge log cannot force one
-      // huge allocation; the pending partial line is bounded the same way.
+      // A planted symlink at the events path is never followed, and each poll reads at most 1 MiB so a suddenly huge log cannot force one huge allocation.
       if (lstatSync(file).isSymbolicLink()) break
       fd = openSync(file, 'r')
     } catch { break }
@@ -212,7 +190,7 @@ async function tail(selector: string): Promise<void> {
         if (pending.length > 4 * 1024 * 1024) pending = ''
         for (const line of lines) {
           if (line === '') continue
-          try { out(describe(JSON.parse(line) as ActivityEvent)) } catch { /* torn line */ }
+          try { out(describe(JSON.parse(line) as ActivityEvent)) } catch {   }
         }
       }
     } finally {
@@ -229,8 +207,6 @@ function fail(message: string): void {
   process.exitCode = 1
 }
 
-/** An empty selector names no session at all: a usage error (125 via the top-level handler),
- * not the looked-but-not-found 1 an unknown session gets. */
 function requireSelector(selector: string): void {
   if (selector.trim() === '') throw new InvalidArgumentError('a session id, a session name or "last" is required')
 }
@@ -267,8 +243,6 @@ function printPrune(options: PruneOptions): void {
   out(result.dryRun
     ? `Dry run: nothing was removed. ${result.kept} session${result.kept === 1 ? '' : 's'} would remain, ${formatSize(result.totalBytesAfter)} (${result.totalBytesAfter} bytes) in total`
     : `Kept ${result.kept} session${result.kept === 1 ? '' : 's'}; total size now ${formatSize(result.totalBytesAfter)} (${result.totalBytesAfter} bytes)`)
-  // A prune that could not remove everything it selected did not finish
-  // its job, even though the rest succeeded: say so in the exit code.
   if (result.failures.length > 0) process.exitCode = 1
 }
 
@@ -278,8 +252,6 @@ export function activityCommand(): Command {
     .description('Show what each agent session did: the files it changed, the commands it ran, the hosts it reached, and settings to consider')
     .addHelpText('after', `\n${USAGE}\n\nRecords are kept under $XDG_STATE_HOME/vajra/activity (else ~/.local/state/vajra/activity), private to you and unreachable from the confined shell.\n`)
     .action((_options: unknown, self: Command) => {
-      // Bare `activity` lists (its documented default), but a word that is no subcommand
-      // is an unknown command, not a request for the list.
       if (self.args.length > 0) throw new InvalidArgumentError(`unknown command '${self.args[0]}'`)
       printList()
     })
@@ -321,18 +293,11 @@ export function activityCommand(): Command {
     .option('--output <file>', 'Write to this file (mode 0600) instead of stdout')
     .option('--force', 'With --output, replace the file if it already exists')
     .action(async (selector: string, options: { format: ExportFormat; output?: string; force?: boolean }, command: Command) => {
-      // A bad flag combination is a usage error (125), like every other
-      // setup refusal: throwing InvalidArgumentError lets the top-level
-      // handler print it that way, where fail() below would exit 1.
-      // Commander leaves a second positional untouched here, so it is
-      // refused explicitly rather than silently exporting the first session.
       requireSelector(selector)
       if (command.args.length > 1) throw new InvalidArgumentError(`too many arguments: ${command.args.slice(1).join(' ')}`)
       if (options.force === true && options.output === undefined) throw new InvalidArgumentError('--force needs --output <file>: there is nothing to overwrite on stdout')
       if (options.output === '') throw new InvalidArgumentError('give --output <file> a file to write')
       try {
-        // The export renderer (and its Markdown escaping) loads only here:
-        // listing, showing and pruning a record never need it.
         const { sessionExport, writeSessionExport } = await import('../activity/export.js')
         const content = sessionExport(selector, options.format)
         if (options.output === undefined) process.stdout.write(content)
@@ -346,8 +311,6 @@ export function activityCommand(): Command {
     .description('Follow a session\'s events as they happen, until it ends')
     .argument('[session]', 'a session id or its name (either may be a unique prefix), or "last"', 'last')
     .action((selector: string) => {
-      // Synchronous up to the throw, so an empty selector reaches the top-level usage
-      // handler (125) rather than this action's own looked-but-not-found failure (1).
       requireSelector(selector)
       return tail(selector).catch((error: unknown) => fail(error instanceof Error ? error.message : String(error)))
     })))

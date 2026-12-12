@@ -18,35 +18,19 @@ import { resolveProject } from './project-root.js'
 import { startNetworkSession, type NetworkSession } from '../network/session.js'
 import { AUTO_CGROUP_FIX, defaultProcessCapTasks, probeCgroup, type CgroupProbe } from '../session/cgroup.js'
 
-/**
- * The extra rows `vajra doctor` builds below the kernel/bubblewrap floor:
- * a real restricted run, the known agents, the activity
- * record and the Landlock features above ABI 3. Every probe here takes its
- * environment and its process starters as options, so a test can describe
- * any machine with fake agent scripts and a throwaway HOME/XDG tree instead
- * of needing the real agents installed.
- */
-
 export type DoctorRowStatus = 'ok' | 'problem' | 'info'
 
 export interface DoctorRow {
-  /** Stable machine-readable id, e.g. `restricted-network`, `agents.claude`. */
   id: string
-  /** Short human label for the checklist column. */
   name: string
   status: DoctorRowStatus
-  /** One line: what was found. Never a stack trace. */
   text: string
-  /** The cause when this is a problem, else null. One line. */
   detail: string | null
-  /** The exact fix when this is a problem (or how to install something absent), else null. One line. */
   fix: string | null
-  /** Structured extras for `--json` consumers; always an object, possibly empty. */
   data: Record<string, unknown>
 }
 
 function row(partial: Omit<DoctorRow, 'detail' | 'fix' | 'data'> & Partial<Pick<DoctorRow, 'detail' | 'fix' | 'data'>>): DoctorRow {
-  // Keys in this order so --json rows read id-first for scripts and humans alike.
   return {
     id: partial.id,
     name: partial.name,
@@ -58,28 +42,18 @@ function row(partial: Omit<DoctorRow, 'detail' | 'fix' | 'data'> & Partial<Pick<
   }
 }
 
-/**
- * One line of untrusted-ish output made safe for a terminal and for JSON:
- * ANSI escapes and control characters removed, whitespace collapsed, length
- * capped. A `--version` line or a child's stderr first line reaches this
- * function, so nothing it carries can forge a second doctor line.
- */
 export function doctorOneLine(value: string, max = 200): string {
   const cleaned = value
     .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
     .replace(/\x1b\][^\x07]*(\x07|\x1b\\)/g, '')
     // eslint-disable-next-line no-control-regex -- stripping control bytes is the point
     .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
-    // Text that reorders or hides what is printed around it: bidirectional overrides and isolates, zero-width characters,
-    // line and paragraph separators, the byte order mark (as cli/display.ts does for names shown elsewhere). A 8-bit CSI
-    // (U+009B) is a C1 control a terminal in UTF-8 mode may still act on, so it goes with them.
     .replace(/[\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
   return cleaned.length <= max ? cleaned : `${cleaned.slice(0, max - 1)}…`
 }
 
-/** The environment for any process doctor starts: display variables are always removed, so a headless probe can never open a window or inherit a session bus by accident. */
 export function sanitizedEnv(env: Readonly<Record<string, string | undefined>>): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = {}
   for (const [key, value] of Object.entries(env)) {
@@ -97,14 +71,11 @@ function firstLine(text: string): string {
   return ''
 }
 
-/** A short, readable cause from a child's stderr: its first `vajra:`/refusal line if there is one, else its first non-empty line. Never a stack trace. */
 function causeFromStderr(stderr: string): string {
   const lines = stderr.split('\n').map(line => line.trim()).filter(line => line !== '')
   const named = lines.find(line => /^vajra[:\s]/.test(line) || /refusing|failed|cannot|could not|denied|permission/i.test(line))
   return doctorOneLine(named ?? lines[0] ?? '')
 }
-
-// ---------------------------------------------------------------- Landlock
 
 export interface LandlockFeature {
   abi: number
@@ -113,16 +84,7 @@ export interface LandlockFeature {
   note: string
 }
 
-/**
- * What each Landlock level above the ABI 3 floor adds, and whether Vajra
- * uses it. This is the user-facing explanation behind the Sockets row:
- * ABI 4 TCP port rules and ABI 5 device-ioctl rules exist on the kernel but
- * Vajra does not ask for them (`handled_access_net` stays 0 in the native
- * ruleset, and no device nodes are granted); ABI 6 abstract-socket scoping
- * is the one above-floor feature Vajra turns on when present. Levels above
- * 6 are listed as not used so a newer kernel never looks more confined
- * than it is.
- */
+// Levels above 6 are listed as not used so a newer kernel never looks more confined than it is (only ABI 6 abstract-socket scoping above the floor is turned on).
 export const LANDLOCK_FEATURES: readonly Omit<LandlockFeature, 'used'>[] = [
   { abi: 4, feature: 'tcp-port-rules', note: 'TCP connect/bind port rules; not used — the network namespace and egress proxy restrict TCP instead' },
   { abi: 5, feature: 'device-ioctl', note: 'device ioctl restriction; not used — Vajra grants no device nodes' },
@@ -134,7 +96,6 @@ export const LANDLOCK_FEATURES: readonly Omit<LandlockFeature, 'used'>[] = [
 
 const USED_FEATURES = new Set(['abstract-unix-socket-scoping'])
 
-/** The features present at `abi` (empty when the ABI is unknown). */
 export function landlockFeatures(abi: number | undefined): LandlockFeature[] {
   if (abi === undefined) return []
   return LANDLOCK_FEATURES
@@ -142,14 +103,11 @@ export function landlockFeatures(abi: number | undefined): LandlockFeature[] {
     .map(feature => ({ ...feature, used: USED_FEATURES.has(feature.feature) && feature.abi <= abi }))
 }
 
-/** One-line summary for the Sockets row continuation: `ABI 4 tcp-port-rules: not used; ABI 6 abstract-unix-socket-scoping: used`. */
 export function landlockFeatureSummary(abi: number | undefined): string {
   const features = landlockFeatures(abi)
   if (features.length === 0) return ''
   return `above ABI 3: ${features.map(feature => `ABI ${feature.abi} ${feature.feature}: ${feature.used ? 'used' : 'not used'}`).join('; ')}`
 }
-
-// ------------------------------------------------------------------- agents
 
 export interface VersionRun {
   status: number | null
@@ -159,21 +117,13 @@ export interface VersionRun {
 
 export interface AgentCheckOptions {
   env?: Readonly<Record<string, string | undefined>>
-  /** Short timeout for each `--version`; a hung agent must not hang doctor. */
   timeoutMs?: number
   home?: string
   cwd?: string
-  /**
-   * The project the developer is standing in, whose executables are not theirs to run: a program inside it comes with the
-   * repository (`node_modules/.bin`, a direnv `PATH_add bin`). Defaults to the current directory when that is an ordinary
-   * project directory (not the home directory, a parent of it or a system directory); `null` means none.
-   */
   projectRoot?: string | null
-  /** Injectable for tests; the default runs `<binary> --version` with display variables removed and stdout only. */
   runVersion?: (binary: string, env: NodeJS.ProcessEnv) => VersionRun
 }
 
-/** The current directory when it is an ordinary project directory, else null: home, its parents and system directories are not projects. */
 function currentProjectRoot(): string | null {
   try {
     const resolved = resolveProject()
@@ -183,18 +133,10 @@ function currentProjectRoot(): string | null {
   }
 }
 
-/** True when the path is inside the project (see `pathInsideDir` in guard/agents.ts, shared with the shell's installed-agent detection). */
 function insideProject(path: string, projectRoot: string | null): boolean {
   return projectRoot !== null && pathInsideDir(path, projectRoot)
 }
 
-/**
- * One row per known agent: installed or not, its `--version` first stdout
- * line, and whether its primary state directory exists. Not installed is
- * information, not a failure — Vajra runs a confined shell with no agent at
- * all. Only `--version` is ever run, never a model call, and stderr is never
- * shown (its text is untrusted and not needed to name the failure).
- */
 export function checkAgents(options: AgentCheckOptions = {}): DoctorRow[] {
   const env = options.env ?? process.env
   const timeoutMs = options.timeoutMs ?? 5_000
@@ -208,8 +150,7 @@ export function checkAgents(options: AgentCheckOptions = {}): DoctorRow[] {
       env: runEnv,
       input: '',
       timeout: timeoutMs,
-      // SIGKILL, not the default SIGTERM: a program that ignores SIGTERM would otherwise keep `vajra doctor` waiting for as long
-      // as it likes. It is a program on PATH and is not trusted to leave when asked.
+      // SIGKILL, not the default SIGTERM: a program that ignores SIGTERM would otherwise keep vajra doctor waiting as long as it likes, and a program on PATH is not trusted to leave when asked.
       killSignal: 'SIGKILL',
       maxBuffer: 64 * 1024,
       encoding: 'utf-8',
@@ -285,25 +226,13 @@ export function checkAgents(options: AgentCheckOptions = {}): DoctorRow[] {
   })
 }
 
-// ------------------------------------------------------------- shell agents
-
 export interface ShellAgentsCheckOptions {
   env?: Readonly<Record<string, string | undefined>>
   home?: string
-  /** The project whose own executables must not count as installed, as in `checkAgents`; `null` means none. */
   projectRoot?: string | null
-  /** Injectable for tests; the default is `detectInstalledAgents` with doctor's detection context. */
   detect?: (detection: { env: Readonly<Record<string, string | undefined>>; home: string; projectRoot: string | null }) => AgentProfile[]
 }
 
-/**
- * One summary line after the per-agent rows: what the plain `vajra` shell
- * grants by default, which is the installed agents (a binary on PATH outside
- * the project, or state that already exists), or every agent when none is
- * detected — the fallback `defaultShellAgents` gives a first login somewhere
- * with no agent set up yet. Display names are the commands a person types;
- * `data` keeps profile names.
- */
 export function checkShellAgents(options: ShellAgentsCheckOptions = {}): DoctorRow {
   const env = options.env ?? process.env
   const home = options.home ?? (env.HOME !== undefined && env.HOME.startsWith('/') ? env.HOME : homedir())
@@ -338,22 +267,12 @@ export function checkShellAgents(options: ShellAgentsCheckOptions = {}): DoctorR
   })
 }
 
-// ----------------------------------------------------------------- activity
-
 export interface ActivityCheckOptions {
   env?: Readonly<Record<string, string | undefined>>
   root?: string
-  /** Injectable session counter for tests; the default is the real record listing. */
   countSessions?: (root: string) => number
 }
 
-/**
- * The activity record: it must be a real directory with mode 0700 (or not
- * exist yet, in which case the first session creates it that way), never a
- * symbolic link — a link would let the record be planted or followed
- * somewhere the confined view does not hide. Doctor only reads it; fixing a
- * mode is a `chmod` the developer runs (shown as the fix), never done here.
- */
 export function checkActivity(options: ActivityCheckOptions = {}): DoctorRow {
   const env = options.env ?? process.env
   const root = options.root ?? activityRoot(env)
@@ -431,31 +350,15 @@ export function checkActivity(options: ActivityCheckOptions = {}): DoctorRow {
   })
 }
 
-// ------------------------------------------------------- dashboard directory
-
 export interface DashboardDirCheckOptions {
   env?: Readonly<Record<string, string | undefined>>
-  /** The directory to judge; defaults to the control directory under the state directory. */
   dir?: string
-  /** Injectable for tests; the default is this user. */
   uid?: number
-  /** The pid whose socket path length is judged; defaults to this process. */
   pid?: number
 }
 
-/** The Unix socket limit the control directory is judged against, as `session/control.ts` applies it. */
 const SOCKET_PATH_LIMIT = 100
 
-/**
- * The dashboard directory (`$XDG_STATE_HOME/vajra/control`, beside the
- * activity record): a session makes it mode 0700 for its control socket, the
- * dashboard's only way to act on that session, and the socket authority is
- * that directory's permissions. Doctor only reads it, like the activity
- * directory: missing is fine (the first session creates it 0700), a link,
- * another user's directory or a looser mode is a problem with the exact fix,
- * and a path too long for a Unix socket is only `info` — the session still
- * runs, it just cannot be controlled from the dashboard.
- */
 export function checkDashboardDir(options: DashboardDirCheckOptions = {}): DoctorRow {
   const env = options.env ?? process.env
   const dir = options.dir ?? controlDir(env as NodeJS.ProcessEnv)
@@ -560,21 +463,11 @@ export function checkDashboardDir(options: DashboardDirCheckOptions = {}): Docto
   })
 }
 
-// ---------------------------------------------------------------------- user
-
 export interface UserCheckOptions {
   env?: Readonly<Record<string, string | undefined>>
-  /** The uid to judge; defaults to this process's. Injectable so a test can describe a root machine. */
   uid?: number | null
 }
 
-/**
- * The user row, present only when this process runs as root (uid 0): a session
- * refuses to start as root (see `guard/enforcement.ts` `rootVerdict`), so
- * doctor says so here, where the one fix is visible before anyone tries. With
- * `VAJRA_ALLOW_ROOT=1` the row is `info` (the opt-in is named, never silent);
- * for a normal user there is no row at all.
- */
 export function checkUser(options: UserCheckOptions = {}): DoctorRow | null {
   const env = options.env ?? process.env
   const uid = options.uid !== undefined ? options.uid : (typeof process.getuid === 'function' ? process.getuid() : null)
@@ -596,13 +489,6 @@ export function checkUser(options: UserCheckOptions = {}): DoctorRow | null {
   })
 }
 
-// ------------------------------------------------------------------ project file
-
-/**
- * The project file row: present only when this project's `.vajra.json` has keys that are being ignored because they are
- * looser than the defaults (or than the developer's configuration) and the developer has not trusted this exact file
- * (`vajra trust`). It is `info`, never a problem: the session works, with the stricter protections.
- */
 export function projectFileRow(ignored: { project: string; keys: string[] }): DoctorRow {
   return row({
     id: 'project-file', name: 'Project file', status: 'info',
@@ -612,50 +498,17 @@ export function projectFileRow(ignored: { project: string; keys: string[] }): Do
   })
 }
 
-// ------------------------------------------------------------------ overload
-
 export interface OverloadCheckOptions {
   env?: Readonly<Record<string, string | undefined>>
-  /**
-   * The directory whose filesystem the built-in disk cap is sized from;
-   * defaults to the current project, else the current directory.
-   */
   projectRoot?: string | null
-  /** Bytes free at doctor time, standing in for reading the machine; a test seam like the host sampler. */
   freeBytes?: number
-  /** Alias for `freeBytes`, for callers that name the sampled value by what it sizes. */
   diskFreeBytes?: number
-  /** Injectable free-space sampler (path in, bytes free out); the default is `statfs` on the project. */
   freeDiskSampler?: (path: string) => number
-  /** Alias for `freeDiskSampler`. */
   diskFreeSampler?: (path: string) => number
-  /**
-   * Flag-equivalent limits to resolve over the configuration, naming the
-   * `flag` source. `vajra doctor` itself takes no such flags; this seam is
-   * for tests and for a caller that already resolved a run's flags.
-   */
   flagLimits?: { maxDiskBytes?: number; maxProcesses?: number }
-  /** Alias for `flagLimits`. */
   limits?: { maxDiskBytes?: number; maxProcesses?: number }
 }
 
-/**
- * The overload guard row: whether it runs, and the effective thresholds a
- * session starts with — the built-in defaults, with the user configuration's
- * `default.overload` over them (doctor has no one agent, so the `default`
- * section is the standing setting every launch inherits; a per-agent section
- * overrides it for that agent's sessions). Turning the guard off in the
- * configuration is the developer's own choice, so it is `info`, never a
- * failure; a configuration that cannot be read is already the Config row's
- * problem, repeated here so this row never looks quietly default.
- *
- * The row also names the session `limits`: the effective disk growth cap —
- * a flag's, the user configuration's, or the built-in default computed from
- * the free space now present (half of it, at least 1 GiB; `0` in a file or
- * flag turns it off, and is named `disabled`) — and the session process
- * limit, which has no default. Like the overload thresholds, these are the
- * `default` section's standing settings, not one project's floored result.
- */
 export function checkOverload(options: OverloadCheckOptions = {}): DoctorRow {
   const env = options.env ?? process.env
   const base = {
@@ -693,9 +546,6 @@ export function checkOverload(options: OverloadCheckOptions = {}): DoctorRow {
       },
     })
   }
-  // The effective session limits: a flag (the seam above; doctor itself has none) over the user
-  // configuration's `default.limits`, over the built-in defaults — the disk cap sized from the
-  // free space present now, on the current project's filesystem.
   const doctorPath = options.projectRoot ?? currentProjectRoot() ?? process.cwd()
   const sampler = options.freeDiskSampler ?? options.diskFreeSampler ?? freeDiskBytes
   const freeBytes = options.freeBytes ?? options.diskFreeBytes ?? sampler(doctorPath)
@@ -715,11 +565,8 @@ export function checkOverload(options: OverloadCheckOptions = {}): DoctorRow {
     maxProcesses: resolvedLimits.maxProcesses,
     maxProcessesSource: resolvedLimits.maxProcessesSource,
     maxProcessesDisabled: resolvedLimits.maxProcessesDisabled,
-    /** The free space measured in this check, which the built-in default cap is half of. */
     diskFreeBytes: freeBytes,
   }
-  // The built-in phrase names what was measured — the free space now present that the cap is half
-  // of (floored at 1 GiB) — so the number can be checked against the disk, not just taken on trust.
   const diskPhrase = resolvedLimits.maxDiskDisabled
     ? `disk growth limit disabled (source: disabled; origin: ${resolvedLimits.maxDiskSource})`
     : resolvedLimits.maxDiskSource === 'built-in defaults'
@@ -772,23 +619,10 @@ export function checkOverload(options: OverloadCheckOptions = {}): DoctorRow {
   })
 }
 
-// ------------------------------------------------------------------ cgroup
-
 export interface CgroupCheckOptions {
-  /** A probe result standing in for reading this machine; the default probes it. */
   probe?: CgroupProbe
 }
 
-/**
- * The cgroup2 row, in the automatic mode's terms: whether a session started here with no cgroup
- * flag gets kernel limits — a cgroup2 mount and a delegated, writable, user-owned parent (this
- * process's own cgroup, then its ancestors, judged in `session/cgroup.ts`) enabling the pids
- * controller for a child cgroup there. That is the controller the built-in default cap needs;
- * a session that also sets a memory or CPU limit needs that controller enabled too, and degrades
- * to the polling guards (recording why) when it is not — the launches still verify each limit
- * they apply. Unavailable is `info`, never a problem: the polling overload guard and guardrails
- * run either way, and nothing about a session's confinement changes.
- */
 export function checkCgroup(options: CgroupCheckOptions = {}): DoctorRow {
   const probe = options.probe ?? probeCgroup({ neededControllers: ['pids'], requireUserOwned: true })
   const defaultMaxProcesses = defaultProcessCapTasks(cpus().length)
@@ -824,8 +658,6 @@ export function checkCgroup(options: CgroupCheckOptions = {}): DoctorRow {
   })
 }
 
-//------------------------------------------------------- restricted network
-
 export interface RestrictedRunResult {
   status: number | null
   stdout: string
@@ -835,38 +667,20 @@ export interface RestrictedRunResult {
 
 export interface RestrictedProbeOptions {
   env?: Readonly<Record<string, string | undefined>>
-  /** Bubblewrap path already resolved by the caller; null means none resolved. Unset means resolve it here, safely (see view/bwrap-resolution.ts). */
   bwrapPath?: string | null
-  /** The shared refusal text when resolution found candidates but refused every one; shown instead of "not installed". */
   bwrapRejection?: string | null
-  /** The project whose own `bwrap` must not be run when resolving here; defaults to the current project (see `checkAgents`). */
   projectRoot?: string | null
-  /** Test seam: the system candidate paths resolution tries before `PATH`. */
   systemPaths?: readonly string[]
-  /** Namespace result already probed by the caller; unset means probe it here. */
   netns?: { works: boolean; detail: string; reason: string | null }
-  /** Injectable namespace probe for tests. */
   probeNamespace?: (bwrapPath: string) => { works: boolean; detail: string; reason: string | null }
-  /** Injectable proxy starter for tests; the default is the real egress-proxy session. */
   startProxySession?: (options: { runtimeBase?: string }) => Promise<NetworkSession>
-  /** Explicit runtime base for the proxy starter (a test seam: a too-long base makes the socket bind fail). */
   runtimeBase?: string
-  /** Injectable restricted-run starter for tests; the default spawns this build's `vajra run` in a throwaway project. */
   run?: (input: { project: string; env: NodeJS.ProcessEnv; timeoutMs: number }) => RestrictedRunResult
   timeoutMs?: number
-  /** Parent directory for the throwaway project tree. Defaults to the OS temporary directory. */
   tmpRoot?: string
-  /** The CLI entry point the default runner spawns; defaults to the index.js beside this file. */
   indexJs?: string
 }
 
-/**
- * The bubblewrap a probe will use: the caller's resolved path when given,
- * else a fresh safe resolution against the project (so a repository's own
- * `bwrap` first on PATH is refused or skipped here exactly as at a launch).
- * `rejection` is the shared refusal text when candidates were found but
- * every one was refused, so the row can say that instead of "not installed".
- */
 function resolveProbeBwrap(options: RestrictedProbeOptions | CommandRecordingProbeOptions): { bwrapPath: string | null; rejection: string | null } {
   if (options.bwrapPath !== undefined) {
     return { bwrapPath: options.bwrapPath, rejection: options.bwrapRejection ?? null }
@@ -889,10 +703,6 @@ function pinnedBwrapEnv(bwrapPath: string | null): Record<string, string> {
 }
 
 function probeNamespaceDefault(bwrapPath: string, env: NodeJS.ProcessEnv): { works: boolean; detail: string; reason: string | null } {
-  // Same arguments as view/launch.ts probeNetworkNamespace, spawned here so
-  // the display variables rule applies to this process too. The path is the
-  // caller's resolved absolute one; re-verify that exact file (`fstat`)
-  // before exec'ing it, as the launch probe does.
   let path = bwrapPath
   if (isAbsolute(bwrapPath)) {
     try {
@@ -916,8 +726,6 @@ function probeNamespaceDefault(bwrapPath: string, env: NodeJS.ProcessEnv): { wor
 function restrictedFix(cause: string, socketPathTooLong = false): string {
   const text = cause.toLowerCase()
   if (/no trusted bubblewrap|was refused/.test(text)) return BWRAP_REFUSAL_FIX
-  // A too-long Unix socket path surfaces as EINVAL from bind on Linux, not
-  // as a "name too long" message, so the length itself is evidence too.
   if (socketPathTooLong || /socket path|enametoolong|name too long|file name too long|too long/.test(text)) {
     return 'shorten the runtime path: point TMPDIR (and XDG_RUNTIME_DIR, when set) at a short private directory — the proxy socket path must stay under about 100 bytes — then run `vajra doctor` again'
   }
@@ -933,17 +741,6 @@ function restrictedFix(cause: string, socketPathTooLong = false): string {
   return 'reproduce in a scratch project with `vajra run --network restricted -- true`, fix the step it names (namespace, proxy socket path or relay bind), then run `vajra doctor` again'
 }
 
-/**
- * Restricted networking, end to end: the namespace probe, a real egress
- * proxy start (closed again at once), and a throwaway restricted
- * `vajra run ... -- true` in a temporary project — the same path every
- * restricted session takes, so a machine where the default would fail to
- * start says so here first. The throwaway run gets its own HOME and XDG
- * directories under the temp tree, so doctor changes no real state and the
- * run makes no connection (nothing is allowlisted and `true` dials nothing);
- * the only sockets involved are this machine's loopback and the proxy's
- * private Unix socket. A failure is one cause line and one exact fix.
- */
 export async function probeRestrictedNetwork(options: RestrictedProbeOptions = {}): Promise<DoctorRow> {
   const env = options.env ?? process.env
   const cleanEnv = sanitizedEnv(env)
@@ -983,7 +780,7 @@ export async function probeRestrictedNetwork(options: RestrictedProbeOptions = {
     if (session !== null) {
       try {
         await session.close()
-      } catch { /* the probe already has its answer */ }
+      } catch {   }
     }
   }
 
@@ -1009,7 +806,6 @@ export async function probeRestrictedNetwork(options: RestrictedProbeOptions = {
       XDG_STATE_HOME: join(root, 'state'),
       XDG_RUNTIME_DIR: runtime,
       TMPDIR: root,
-      // Pin the resolved bubblewrap for the throwaway run (see pinnedBwrapEnv).
       ...pinnedBwrapEnv(bwrapPath),
     }
     const run = options.run ?? (({ project: proj, env: runEnvironment, timeoutMs: limit }: { project: string; env: NodeJS.ProcessEnv; timeoutMs: number }): RestrictedRunResult => {
@@ -1018,8 +814,7 @@ export async function probeRestrictedNetwork(options: RestrictedProbeOptions = {
         cwd: proj,
         env: runEnvironment,
         timeout: limit,
-        // SIGKILL: a run that does not leave when asked must not keep doctor waiting. bubblewrap's --die-with-parent takes the
-        // sandbox with it, and the proxy's runtime directory is under the throwaway TMPDIR removed below.
+        // SIGKILL: a run that does not leave when asked must not keep doctor waiting; bubblewrap's --die-with-parent takes the sandbox with it.
         killSignal: 'SIGKILL',
         maxBuffer: 1024 * 1024,
         encoding: 'utf-8',
@@ -1052,44 +847,24 @@ export async function probeRestrictedNetwork(options: RestrictedProbeOptions = {
   } finally {
     try {
       rmSync(root, { recursive: true, force: true })
-    } catch { /* best effort: the tree holds only the probe's own files */ }
+    } catch {   }
   }
 }
 
-// ------------------------------------------------------- command recording
-
 export interface CommandRecordingProbeOptions {
   env?: Readonly<Record<string, string | undefined>>
-  /** Bubblewrap path already resolved by the caller; null means none resolved. Unset means resolve it here, safely (see view/bwrap-resolution.ts). */
   bwrapPath?: string | null
-  /** The shared refusal text when resolution found candidates but refused every one; shown instead of "not installed". */
   bwrapRejection?: string | null
-  /** The project whose own `bwrap` must not be run when resolving here; defaults to the current project (see `checkAgents`). */
   projectRoot?: string | null
-  /** Test seam: the system candidate paths resolution tries before `PATH`. */
   systemPaths?: readonly string[]
-  /** Injectable traced-run starter for tests; the default spawns this build's `vajra run` in a throwaway project. */
   run?: (input: { project: string; env: NodeJS.ProcessEnv; timeoutMs: number }) => RestrictedRunResult
   timeoutMs?: number
-  /** Parent directory for the throwaway project tree. Defaults to the OS temporary directory. */
   tmpRoot?: string
-  /** The CLI entry point the default runner spawns; defaults to the index.js beside this file. */
   indexJs?: string
 }
 
 const RECORDING_PROBE = 'vajra run --headless --trace-exec --network open -- true (throwaway project)'
 
-/**
- * Command recording, probed the way a session would meet it: one tiny
- * confined `true` with exec tracing on, in a throwaway project with its own
- * HOME/XDG tree, killed at a short deadline. The network is open for this
- * probe only, so the row measures tracing and not the proxy the Restricted
- * row already covers. A tracer that cannot start is not a problem: the
- * session runs untraced and says so on stderr (`tracing could not start`),
- * confinement unchanged, so this row is `info` naming that outcome and the
- * cause, never a doctor failure. Success is a clean exit with no such line:
- * `true` itself may exec before the filter is up, so no event is owed.
- */
 export async function probeCommandRecording(options: CommandRecordingProbeOptions = {}): Promise<DoctorRow> {
   const env = options.env ?? process.env
   const cleanEnv = sanitizedEnv(env)
@@ -1129,7 +904,6 @@ export async function probeCommandRecording(options: CommandRecordingProbeOption
       XDG_STATE_HOME: join(root, 'state'),
       XDG_RUNTIME_DIR: runtime,
       TMPDIR: root,
-      // Pin the resolved bubblewrap for the throwaway run (see pinnedBwrapEnv).
       ...pinnedBwrapEnv(bwrapPath),
     }
     const run = options.run ?? (({ project: proj, env: runEnvironment, timeoutMs: limit }: { project: string; env: NodeJS.ProcessEnv; timeoutMs: number }): RestrictedRunResult => {
@@ -1160,8 +934,6 @@ export async function probeCommandRecording(options: CommandRecordingProbeOption
       const cause = causeFromStderr(result.stderr)
       return unavailable(cause === '' ? `the traced run of true exited ${result.status ?? 'with an error'}` : cause)
     }
-    // A session whose tracer failed still exits 0 and runs untraced; the
-    // one stderr line naming that is the difference between recorded and not.
     const traceLine = result.stderr.split('\n').map(line => line.trim()).find(line => line.includes('tracing could not start'))
     if (traceLine !== undefined) return unavailable(traceLine)
     return row({
@@ -1174,6 +946,6 @@ export async function probeCommandRecording(options: CommandRecordingProbeOption
   } finally {
     try {
       rmSync(root, { recursive: true, force: true })
-    } catch { /* best effort: the tree holds only the probe's own files */ }
+    } catch {   }
   }
 }

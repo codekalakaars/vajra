@@ -20,21 +20,6 @@ import { detectLinkedWorktree } from '../view/linked-worktree.js'
 import { containingNodeModules, loadLaunchPolicy, resolvedPackageRoot, type LaunchPolicyResolution } from './session-launch.js'
 import { bwrapRefusalMessage, resolveBubblewrap } from '../view/bwrap-resolution.js'
 
-/**
- * `vajra why <path|host:port>`: what a confined agent would be allowed to do
- * with one path or one host, and which rule decided it, without starting a
- * session. The policy is resolved by `loadLaunchPolicy` — the exact function
- * a real launch uses — and project paths are judged from the same view plan
- * (`view/plan.ts`) and project rights (`guard/project-policy.ts`) the
- * launcher uses, so the answer cannot drift from what a session would do.
- * Nothing is started, written or created for the path or host itself (the
- * view plan's scrubbed git-config copies live in a private store that is
- * removed again here, exactly as a launch removes its own).
- *
- * Exit codes: 0 when the answer is allowed/visible, 1 when it is
- * refused/hidden, 125 for a usage error or a policy a launch would refuse.
- */
-
 export const WHY_EXIT_ALLOWED = 0
 export const WHY_EXIT_REFUSED = 1
 export const WHY_EXIT_USAGE = 125
@@ -84,20 +69,12 @@ function usageError(message: string): number {
   return WHY_EXIT_USAGE
 }
 
-/** `~` and `~/...` the way a person types them; anything else is left alone. */
 function expandTilde(given: string, home: string): string {
   if (given === '~') return home
   if (given.startsWith('~/')) return join(home, given.slice(2))
   return given
 }
 
-/**
- * The path a grant comparison should use: the real path of the longest
- * existing ancestor, plus the (non-existent) remainder spelled as given.
- * A path that does not exist yet is still a question worth answering — a
- * session would judge a name created inside a creatable folder, or denied
- * outside the project, exactly there.
- */
 function resolvedSpelling(absolute: string): string {
   const rest: string[] = []
   let current = absolute
@@ -118,7 +95,6 @@ function covers(root: string, path: string): boolean {
   return path === root || path.startsWith(`${root}/`)
 }
 
-/** Project-relative form of `path`, or null when it is not inside `root`. */
 function insideRelative(root: string, path: string): string | null {
   const rel = relative(root, path)
   if (rel === '') return ''
@@ -126,7 +102,6 @@ function insideRelative(root: string, path: string): string | null {
   return rel.split('/').join('/')
 }
 
-/** Ancestors of a project-relative path, nearest last (`a/b/c` → `a`, `a/b`). */
 function ancestorsOf(rel: string): string[] {
   const parts = rel.split('/')
   const found: string[] = []
@@ -140,30 +115,14 @@ const secretLike = (rel: string): boolean =>
     || /\.(pem|key)$/i.test(part)
     || /secret|credential|id_rsa|\.ssh/i.test(part))
 
-/**
- * Where a rule came from, in words: the project's file, or the default policy that runs in memory when there is
- * none. Saying ".vajra.json" for a rule no file holds would send the developer looking for a file that is not there.
- */
 function entryWhere(fromFile: boolean, preset: string): (entry: string) => string {
   return entry => fromFile
     ? `.vajra.json entry "${safe(entry)}"`
     : `the ${safe(preset)} default's entry "${safe(entry)}" (no .vajra.json here; in memory, nothing written)`
 }
 
-/**
- * The rule that decided this path is hidden, in plain sentences: what the
- * path is, where the hiding rule came from, and that the shell cannot see
- * the path at all. A secret-looking name with `read: false` is a mask, not
- * a plain read denial, because `read: false` in `.vajra.json` removes the
- * name from the view entirely, which is what `vajra init` does with the
- * secrets it detects. The source of the rule gets its own sentence when
- * there is no `.vajra.json`, so the in-memory note never lands in the
- * middle of the sentence it belongs to.
- */
 function hiddenRule(entry: string, rel: string, fromFile: boolean, preset: string): { rule: string; source: string } {
   const secret = secretLike(entry) || secretLike(rel)
-  // When the path the user asked about is under the hidden entry, name that
-  // entry too; when they are the same path, the first sentence already did.
   const entryName = entry.endsWith('/') ? entry.slice(0, -1) : entry
   const entryClause = rel === entryName ? '' : ` for "${safe(entry)}"`
   const sourceName = fromFile ? '.vajra.json' : `the ${safe(preset)} default`
@@ -179,13 +138,6 @@ function hiddenRule(entry: string, rel: string, fromFile: boolean, preset: strin
   }
 }
 
-/**
- * What the project policy gives one project-relative path, and the entry
- * that decided it. The rights are those of the nearest folder rule above
- * the path (already inherited by `loadProjectPolicy`), else the file's
- * `default`; `create` is reported beside them because it has no Landlock
- * right of its own.
- */
 function projectRights(policy: LaunchPolicyResolution['policy'], rel: string): { read: boolean; write: boolean; ruleKey: string | null } {
   const files = policy.config.files ?? {}
   const candidates: string[] = []
@@ -222,23 +174,14 @@ interface JudgeContext {
   resolution: LaunchPolicyResolution
   projectRoot: string
   home: string
-  /** The profiles a launch with this `--agent` would grant (the installed agents for a plain shell). */
   profiles: readonly AgentProfile[]
   agentName: string | null
   cliNetwork: NetworkModeChoice | undefined
-  /** The direct command this answers for, as a launch would start it; undefined for the plain shell. */
   command?: readonly string[]
-  /** The raw `--agent` choice, as a launch would receive it. */
   agentChoice?: string
-  /** The grants a real launch builds, computed once per run. */
   grants?: RealGrants
 }
 
-/**
- * The directories a real launch grants so its own inner guard can load, computed the way
- * `prepareLaunch` computes them (same package resolution, same list), so a path inside
- * Vajra's own install is judged by the same grants the shell would get.
- */
 function runtimePackageDirs(): string[] {
   try {
     const runtimeDir = realpathSync(join(dirname(fileURLToPath(import.meta.url)), '..'))
@@ -270,16 +213,7 @@ function runtimePackageDirs(): string[] {
   }
 }
 
-/**
- * The bound grants a real launch would build for this exact launch (`buildShellGuardPolicy`
- * plus `existingShellGrantPaths`, the pair `prepareLaunch` hands the view and Landlock), so
- * an outside-project verdict comes from the same code as a session instead of a second
- * derivation that can drift: PATH parent grants, toolchain homes such as `~/.rustup`, the
- * scrubbed git configs and the agent profiles are all decided there. The placeholder
- * cache/tmp directories stand in only where a launch would have made its own; they are
- * removed afterwards and filtered out of the lists, and the real per-project cache is
- * judged separately (a launch makes it before granting it).
- */
+// The bound grants a real launch would build for this exact launch (the pair prepareLaunch hands the view and Landlock), so an outside-project verdict comes from the same code as a session instead of a second derivation that can drift.
 function realGrants(ctx: JudgeContext): RealGrants {
   if (ctx.grants !== undefined) return ctx.grants
   const { resolution, projectRoot, home } = ctx
@@ -327,21 +261,12 @@ function realGrants(ctx: JudgeContext): RealGrants {
     return ctx.grants
   } finally {
     for (const dir of placeholders) {
-      try { rmSync(dir, { recursive: true, force: true }) } catch { /* a leftover temp dir is harmless */ }
+      try { rmSync(dir, { recursive: true, force: true }) } catch {   }
     }
   }
 }
 
-/**
- * Judge one path. Inside the project the view plan and the project rights
- * decide, in that order — a hidden name is gone before any right is read —
- * and outside it the grants a launch builds do (`realGrants`: the same
- * `buildShellGuardPolicy` a session runs, so PATH and toolchain grants, user-config
- * grants, agent profiles, the scrubbed git configs and the per-project tool cache are
- * decided by that one builder), plus the bubblewrap system mounts. What none of
- * them grant is denied by default, which is the answer for home itself,
- * `~/.ssh` and every other project on the machine.
- */
+// Inside the project the view plan decides before rights (a hidden name is gone before any right is read); outside it, the grants a launch builds decide. What none of them grant is denied by default.
 function judgePath(givenTarget: string, absolute: string, shown: string, ctx: JudgeContext): PathAnswer {
   const { resolution, projectRoot, home, profiles, agentName } = ctx
   const policy = resolution.policy
@@ -355,8 +280,6 @@ function judgePath(givenTarget: string, absolute: string, shown: string, ctx: Ju
 
   const rel = insideRelative(projectRoot, absolute) ?? insideRelative(projectRoot, shown)
   if (rel !== null) {
-    // The same view plan the launcher builds, with its own scrub store that
-    // this command removes again: `why` must leave nothing behind.
     const scrubStore = new ScrubbedConfigStore()
     let view: ViewPlan
     try {
@@ -422,10 +345,6 @@ function judgePath(givenTarget: string, absolute: string, shown: string, ctx: Ju
   }
 
   const envForProfiles: NodeJS.ProcessEnv = { ...process.env, HOME: home }
-  // The verdict comes from the grants a real launch builds (see realGrants); the loops
-  // below only name the rule that decided a grant the launch confirmed. A source that
-  // names a path no launch would grant (a missing agent dir, a PATH parent a toolchain
-  // rule keeps closed) falls through to the not-granted answer, exactly as a session does.
   const grants = realGrants(ctx)
   const writeGrant = grants.readWrite.find(grant => covers(grant, shown))
   const readGrant = grants.readOnly.find(grant => covers(grant, shown)) ?? writeGrant
@@ -493,9 +412,6 @@ function judgePath(givenTarget: string, absolute: string, shown: string, ctx: Ju
     }
   }
 
-  // Rustup's home is granted read-only by the session policy itself (the proxies in
-  // ~/.cargo/bin stay closed); named here because the generic fallback below would
-  // otherwise leave the deciding grant unexplained.
   const rustupHome = resolvedSpelling(join(home, '.rustup'))
   if (covers(rustupHome, shown) && confirmed(grants.readOnly, rustupHome)) {
     return {
@@ -521,10 +437,6 @@ function judgePath(givenTarget: string, absolute: string, shown: string, ctx: Ju
     }
   }
 
-  // Any other grant a real launch built (a PATH directory or a toolchain home it opened,
-  // Vajra's own runtime packages, a linked worktree's git pieces). The launch's grant list
-  // decided this, never a parent re-derived here: ~/.local/bin on PATH does not open
-  // ~/.local/share, because the policy that grants the one does not grant the other.
   const fallbackGrant = writeGrant ?? readGrant
   if (fallbackGrant !== undefined) {
     const writable = writeGrant !== undefined
@@ -543,12 +455,10 @@ function judgePath(givenTarget: string, absolute: string, shown: string, ctx: Ju
   }
 }
 
-/** A path the view plan pinned, spelled the way the plan spelled it. */
 function existingRealOrLexicalPath(path: string): string {
   try { return realpathSync(path) } catch { return resolve(path) }
 }
 
-/** The `network` object a `.vajra.json` actually wrote, for naming its entry. */
 function rawProjectNetwork(projectRoot: string | null): Record<string, unknown> | null {
   if (projectRoot === null) return null
   try {
@@ -562,14 +472,6 @@ function rawProjectNetwork(projectRoot: string | null): Record<string, unknown> 
 
 const stringList = (value: unknown): string[] => (Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : [])
 
-/**
- * Judge one `host:port` against the resolved network. An open mode allows
- * everything and the rule says where the openness came from. In restricted
- * mode the exact allowlist a launch would hand the egress proxy decides,
- * and the rule names the preset, the project entry or the user-config
- * entry holding the host — or, on a refusal, the same remedy line the
- * network session already prints at the first denial (`network/session.ts`).
- */
 function judgeHost(givenTarget: string, host: string, port: number, ctx: JudgeContext): HostAnswer {
   const { resolution, projectRoot, profiles, agentName, cliNetwork } = ctx
   const policy = resolution.policy
@@ -592,7 +494,6 @@ function judgeHost(givenTarget: string, host: string, port: number, ctx: JudgeCo
   }
 
   if (!network.effective.includes(target)) {
-    // The same advice the proxy prints at the first refusal, with the agent named when one was chosen.
     const hint = networkAllowHint(ctx.agentName !== null && ctx.agentName !== 'all' && ctx.agentName !== 'none' && !ctx.agentName.includes(',') ? ctx.agentName : '<agent>', target)
     return {
       ...base, networkMode: 'restricted', allowed: false,
@@ -674,7 +575,7 @@ function judgeHost(givenTarget: string, host: string, port: number, ctx: JudgeCo
   try {
     const detected = detectProject(projectRoot, { agentPresets })
     ecosystemPreset = detected.detectedEcosystems.some(found => found.preset === preset)
-  } catch { /* the launch resolution already reported what matters; naming is a courtesy here */ }
+  } catch {   }
   if (ecosystemPreset) {
     return {
       ...base, networkMode: 'restricted', allowed: true,
@@ -705,20 +606,9 @@ function printHost(answer: HostAnswer, agents: string): void {
   if (answer.hint !== null) console.log(`  hint: ${safe(answer.hint)}`)
 }
 
-/**
- * The one `host:port` shape this command reads as a host: a DNS-ish name, a
- * colon and a decimal port, with no path separator. A matching argument
- * that exists as a path was already taken as a path by the caller.
- */
 function parseHostTarget(target: string): { host: string; port: number } | 'invalid' | null {
   const match = /^([^:\s/]+):([0-9]+)$/.exec(target)
   if (match === null) {
-    // A host:port attempt whose port is missing or not a number (`example.com:`,
-    // `example.com:banana`, `localhost:banana`, `:443`) is not a path answer either:
-    // read as a path it would cheerfully report a made-up file "visible, readable".
-    // The attempt is recognised narrowly — one colon, no path separator, and a host
-    // that is empty, `localhost`, or dotted — so a plain colon in a file name
-    // (`a:b`, not an existing path) is still judged as the path it is.
     const attempt = /^([^:\s/]*):([^:\s/]*)$/.exec(target)
     if (attempt !== null) {
       const host = attempt[1]!
@@ -747,21 +637,11 @@ function runWhy(target: string, options: WhyOptions): number {
     return usageError(error instanceof Error ? error.message : String(error))
   }
 
-  // The answer must not describe a session that cannot start as this
-  // project would start it: when the only `bwrap` candidates resolution
-  // finds are refused (inside this project, wrongly owned, writable), a
-  // launch here refuses at 125 naming them, so `why` refuses the same way
-  // (its usage exit is also 125, for "a policy a launch would refuse").
-  // No candidate at all is not this case: `why` still answers policy
-  // questions on a machine with no bubblewrap installed.
   const bwrap = resolveBubblewrap({ env: process.env, projectRoot })
   if (bwrap.path === null && bwrap.rejected.length > 0) {
     return usageError(bwrapRefusalMessage(bwrap))
   }
 
-  // `--agent` names the launch this answers for, exactly as `vajra <agent>`
-  // and `vajra run --agent <list>` resolve it. No `--agent` is the plain
-  // shell, which grants the installed agents (all of them when none is detected).
   let command: string[] | undefined
   let agentName: string | null = null
   if (options.agent !== undefined) {
@@ -776,8 +656,6 @@ function runWhy(target: string, options: WhyOptions): number {
     agentName = profiles.length === 1 ? profiles[0]!.name : profiles.length === AGENTS.length ? 'all' : profiles.length === 0 ? 'none' : profiles.map(profile => profile.name).join(',')
   }
 
-  // This command moves nothing, so a policy file a confined command wrote is still in place; say that the answer below
-  // comes from a file the next start here will set aside (see guard/policy-trust.ts).
   if (plantedPolicyAwaitsCheck(projectRoot)) {
     process.stderr.write(`vajra: warning: ${POLICY_FILE} appeared while a session ran here without one, so the confined command may have written it. The next vajra here will move it aside and not use it, and this answer is from it\n`)
   }
@@ -791,11 +669,7 @@ function runWhy(target: string, options: WhyOptions): number {
   } catch (error) {
     return usageError(error instanceof Error ? error.message : String(error))
   }
-  // The answer is from the policy a launch would run, which leaves out the keys of this file that are looser than the
-  // floor until the developer trusts the file; say so, because a developer reading it may expect what the file asks for.
   if (resolution.consent.line !== null) process.stderr.write(resolution.consent.line)
-  // The resolution's profiles are the answer's scope either way: a direct launch's chosen
-  // agents, or a plain shell's chosen/installed ones.
   const profiles: readonly AgentProfile[] = resolution.chosen
   if (agentName === null && resolution.chosen.length === 1) {
     agentName = resolution.chosen[0]!.name

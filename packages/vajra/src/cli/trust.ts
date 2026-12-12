@@ -10,21 +10,6 @@ import { resolveProject } from './project-root.js'
 import { loadLaunchPolicy } from './session-launch.js'
 import { usageError } from './session-program.js'
 
-/**
- * `vajra trust [--revoke] [--list] [--yes] [--agent <list>] [--project <dir>]`: the developer's consent to this
- * project's `.vajra.json` (guard/project-trust.ts).
- *
- * A cloned project's file cannot loosen the built-in protections (or the developer's own configuration) by being there:
- * its looser keys apply only after the developer trusted this exact file for this project. This command shows which keys
- * are looser than the floor, asks, and records the SHA-256 of the file's bytes. Editing the file revokes the trust,
- * because the hash no longer matches. Only this outer process, run by the developer, writes the record; the confined
- * shell cannot reach it.
- *
- * Exit codes: 0 trusted, revoked, listed, already trusted, or nothing to trust (no file, or no key looser than the
- * floor), or the developer answered no; 1 refused (no terminal and no --yes, an unusable file, the state directory
- * cannot be written); 125 usage error, or a policy a launch would refuse.
- */
-
 const USAGE = 'Usage: vajra trust [--yes] [--agent <list>] [--project <dir>] | vajra trust --revoke [--project <dir>] | vajra trust --list'
 
 interface TrustOptions {
@@ -66,8 +51,6 @@ async function runTrust(options: TrustOptions): Promise<number> {
     }
     return listTrusted()
   }
-  // Consent is the developer's, given outside the sandbox: a session's own view of the state directory is not the real one,
-  // so a record made from inside would mean nothing, and saying so is better than pretending it was recorded.
   if (process.env.VAJRA_GUARD !== undefined && process.env.VAJRA_GUARD !== '') {
     return fail('run this outside the Vajra session: trusting a project file is for the developer, and the state directory it is recorded in is not reachable from inside')
   }
@@ -78,7 +61,6 @@ async function runTrust(options: TrustOptions): Promise<number> {
 
   let projectRoot: string
   try {
-    // The same refusals as a session: home, a parent of home and system directories are never projects.
     projectRoot = resolveProject({ ...(options.project !== undefined ? { project: options.project } : {}) }).projectRoot
   } catch (error) {
     return fail(error instanceof Error ? error.message : String(error))
@@ -94,12 +76,10 @@ async function runTrust(options: TrustOptions): Promise<number> {
     return 0
   }
 
-  // A state directory inside the project is where the confined shell could read, and plant, records; a session refuses to start then, and so does this.
   if (stateInsideProject(projectRoot)) {
     return fail('the state directory is inside the project, where the confined shell could write a trust record. Set XDG_STATE_HOME to a folder outside the project (the default, under your home, is fine)')
   }
 
-  // The keys are judged for the launch the developer has in mind: a plain `vajra` shell by default, or the agents named.
   let command: string[] | undefined
   if (options.agent !== undefined) {
     try {

@@ -5,12 +5,6 @@ import { safe } from '../activity/sanitize.js'
 import { briefSafe } from './display.js'
 import { processLive, restartSession } from './session-control.js'
 
-/**
- * `vajra restart [session]`: ask a running session to restart from any terminal, the same way the control page's
- * "Apply and restart shell" does. Useful after editing `.vajra.json` by hand. With no argument it means the one running
- * session in the current project; with several it names them and asks which.
- */
-
 const USAGE = 'Usage: vajra restart [session]'
 
 function fail(message: string): void {
@@ -43,7 +37,6 @@ export function restartCommand(): Command {
         return
       }
       const project = here()
-      // The start time the record keeps decides whether a live pid is this session: a reused pid is not one.
       const running = listSessions().filter(session => session.meta.endedAt === undefined && processLive(session.meta.pid, session.meta.procStartTime) && session.meta.project === project)
       if (running.length === 0) return fail('no running session in this project; start one with `vajra`, or name a session id (see `vajra status`)')
       if (running.length > 1) return fail(`more than one running session in this project: ${running.map(session => session.meta.id).join(', ')}; name one`)
