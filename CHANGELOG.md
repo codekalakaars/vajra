@@ -48,7 +48,7 @@ are built and verified (see [docs/releasing.md](docs/releasing.md)) but no
   `vajra doctor` also starts a throwaway restricted run and checks each
   agent, whether command recording can start, the plain shell's grants,
   the dashboard's control directory, the overload guard and cgroup
-  availability, the T3 wrappers and the activity record, with `--json`
+  availability and the activity record, with `--json`
   for scripts.
 - **A support bundle (`vajra bugreport`)**: writes one Markdown file to
   read, trim and attach to a GitHub issue — versions, kernel, distro,
@@ -220,12 +220,7 @@ are built and verified (see [docs/releasing.md](docs/releasing.md)) but no
   verdict — with `--trace` (commands plus file writes; `--trace-reads` adds reads).
   File operations are not traced by default: each costs about 0.2 ms, which
   a 30,000-file install feels as several seconds.
-- **T3 Code support** (experimental, outside the 0.1.0 support promise):
-  `vajra wrappers install` writes the wrapper script T3's Claude provider
-  can use as its binary path (`vajra wrappers check` verifies it), a loopback broker
-  (`vajra opencode-broker`) confines OpenCode per thread behind T3's
-  existing external-server setting, and headless mode runs a command
-  once for callers that launch agents over pipes.
+- **Headless mode** runs a command once for callers that launch agents over pipes.
 - **npm packaging**: five packages under the `@codekalakaars` scope (the
   CLI, the sandbox library, the native loader, and one prebuilt native
   addon package per Linux platform) that install with Node only — no
@@ -301,7 +296,7 @@ are built and verified (see [docs/releasing.md](docs/releasing.md)) but no
 
 - **T3 Code integration** (`vajra wrappers`, `vajra opencode-broker`): removed, to focus on the CLI; a host program can still start confined runs with `--headless`, `--allow-loopback`, `--allow-parent-loopback` and `--stop-with-parent`.
 - **Antigravity (`agy`) agent support**: the profile, its network preset,
-  resume handling and T3 wrapper are gone. `vajra agy`,
+  and resume handling are gone. `vajra agy`,
   `vajra antigravity`, `--agent agy`/`--agent antigravity` and a user
   configuration naming either now refuse as an unknown agent. The generic
   path is unchanged: `vajra run -- <agy binary>` still runs that binary
@@ -357,8 +352,6 @@ are built and verified (see [docs/releasing.md](docs/releasing.md)) but no
   within one poll; the automatic cgroup2 kernel limits need a delegated
   cgroup2 parent (polling-only where there is none) and bound no disk
   growth.
-- T3 Code wrappers and the OpenCode broker are experimental and paused,
-  outside the 0.1.0 support promise (see [docs/support.md](docs/support.md)).
 - See "What it does not protect against" in the README and the residual
   risks in [docs/threat-model.md](docs/threat-model.md) for the current
   limits of the plain shell, open networking, git commit mode and the
