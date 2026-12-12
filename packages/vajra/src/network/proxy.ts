@@ -7,28 +7,10 @@ import type { LoopbackEndpoint } from './forward.js'
 
 export type { LoopbackEndpoint }
 
-/**
- * The host-side egress proxy: a Unix-socket CONNECT server that speaks for the
- * confined shell. It is deliberately small. It parses one bounded header block,
- * applies an exact host:port allowlist, resolves the name itself, refuses every
- * private or special-use answer, and pins one checked address.
- *
- * It never opens a TCP listener. Only port 443 is permitted in this version.
- * There is no environment-variable test hook: tests inject `resolver` and
- * `connector` so the same production path runs in the tests.
- */
+// It resolves the name itself, refuses every private or special-use answer, and pins one checked address; it never opens a TCP listener, and only port 443 is permitted in this version.
 
-/** The only destination port this version permits. */
 export const ALLOWED_PORTS: readonly number[] = [443]
 
-/**
- * Whether one live-Allow entry is exactly what the policy parser (`guard/network-policy.ts`)
- * accepts: a lowercase ASCII DNS name (a punycode or single-label name included), never an IP
- * literal in any spelling, on a permitted port written without a leading zero. An entry that
- * fails here could never match a CONNECT the parser produces, because parseTarget normalises
- * case and one trailing dot and refuses IP literals outright, so storing it would only list a
- * permission nothing can use. Shared by the proxy and the session that reports the list.
- */
 export function isValidLiveAllowEntry(entry: unknown): entry is string {
   if (typeof entry !== 'string') return false
   const match = /^([a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*):(0|[1-9][0-9]{0,4})$/.exec(entry)
@@ -50,81 +32,51 @@ export interface ConnectorOptions {
   family: number
 }
 
-/** A connector returns a Socket that is opening or already connected. */
 export type Connector = (options: ConnectorOptions) => Socket
 
 export interface ProxyDecision {
   host: string
   port: number
   allowed: boolean
-  /**
-   * The structured outcome, so a caller never has to guess the kind of refusal from the
-   * reason text: `denied` is policy refusing the request, `failed` is an allowed host that
-   * could not be resolved or reached, and `allowed` is a tunnel that was established.
-   * The distinction matters because only a policy denial can be fixed by allowlisting the host.
-   */
   kind: 'allowed' | 'denied' | 'failed'
   reason: string
 }
 
 export interface ProxyLimits {
-  /** The CONNECT header block, including its final blank line. */
   maxHeaderBytes: number
   maxHeaderCount: number
   headerTimeoutMs: number
   dnsTimeoutMs: number
   connectTimeoutMs: number
-  /** Reset a tunnel that stays silent this long. */
   idleTimeoutMs: number
   maxConnections: number
 }
 
 export interface ProxyStats {
-  /** Connections accepted from the shell. */
   connections: number
   allowed: number
   denied: number
   failed: number
-  /** Connections currently open, including one still reading its header. */
   active: number
 }
 
 export interface EgressProxy {
   readonly socketPath: string
   readonly stats: ProxyStats
-  /**
-   * Allow more exact `host:port` entries from the next connection on. For an edit the developer approved while a
-   * shell runs, so it does not have to restart. Additions only: tunnels already open are untouched, and a removal
-   * still needs a new proxy. The shell cannot call this; only the process that started the proxy holds the handle.
-   * An entry that is not a lowercase DNS name on an allowed port is ignored, as the policy parser would refuse it.
-   */
   addAllow(entries: readonly string[]): void
   close(): Promise<void>
 }
 
 export interface EgressProxyOptions {
   socketPath: string
-  /** Exact `host:port` entries, lowercase ASCII. No wildcards or subdomains. */
   allow: readonly string[]
-  /**
-   * Learning mode: any hostname on an allowed port is let through so the caller can record which hosts a
-   * program really needs. Every other check stays: only port 443, no IP literals, and a name that
-   * resolves to a loopback, private or special-use address is still refused.
-   */
+  // Learning mode lets any hostname through on an allowed port, but every other check stays: port 443 only, no IP literals, and private/special-use answers still refused.
   learn?: boolean
-  /**
-   * Exact (family, port) pairs on the host's own loopback the shell may reach, for a program that runs a
-   * local service the confined agent must talk to, such as a host program's own MCP endpoint. `127.0.0.1:<port>` is
-   * let through only for a family-4 pair and dialled on 127.0.0.1; `[::1]:<port>` only for a family-6
-   * pair, dialled on ::1; `localhost:<port>` resolves to an allowed pair for that port, preferring
-   * family 4. A bare number is a family-4 pair (the original `--allow-loopback <port>`). Nothing is ever
-   * resolved through DNS, and every other loopback or private target stays refused.
-   */
+  // Exact (family, port) loopback pairs only, nothing ever resolved through DNS; every other loopback or private target stays refused.
   loopbackPorts?: readonly (number | LoopbackEndpoint)[]
   resolver?: Resolver
   connector?: Connector
   onDecision?: (decision: ProxyDecision) => void
-  /** Called if the listener closes without `close()` being called, so the shell can say the route is gone. */
   onUnexpectedClose?: () => void
   limits?: Partial<ProxyLimits>
 }
@@ -151,7 +103,6 @@ type HeaderInspection =
   | { kind: 'error'; status: number; message: string }
   | { kind: 'wait' }
 
-/** Move a pending DNS answer under a deadline so a stuck resolver cannot pin a connection. */
 function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(message)), ms)
@@ -163,7 +114,6 @@ function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promi
   })
 }
 
-/** The caller owns the directory: it must be private and owned by this user. */
 function requirePrivateDirectory(socketPath: string): void {
   const directory = dirname(socketPath)
   let info
@@ -184,11 +134,9 @@ function requirePrivateDirectory(socketPath: string): void {
 
 const TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
 
-/** One bounded header block; bare LF, NUL, controls and non-ASCII bytes are refused. */
 function inspectHeader(data: Buffer, maxHeaderBytes: number): HeaderInspection {
   const end = data.indexOf('\r\n\r\n')
-  // Bytes after the blank line are tunnel payload, not headers. A TLS
-  // ClientHello is binary and may arrive in the same read as CONNECT.
+  // Bytes after the blank line are tunnel payload, not headers: a TLS ClientHello is binary and may arrive in the same read as CONNECT.
   const limit = end >= 0 ? end + 4 : data.length
   for (let index = 0; index < limit; index++) {
     const byte = data[index] as number
@@ -231,7 +179,6 @@ function parsePort(text: string): number | null {
   return port >= 1 && port <= 65535 ? port : null
 }
 
-/** Parse one CONNECT authority. Uppercase is normalized; names are not resolved here. */
 function parseTarget(target: string): Target {
   if (target === '') return { kind: 'bad', message: 'CONNECT target is empty.\n' }
   if (target.includes('@')) return { kind: 'bad', message: 'CONNECT targets must not contain userinfo.\n' }
@@ -242,7 +189,6 @@ function parseTarget(target: string): Target {
   const colons = target.split(':').length - 1
   if (colons === 0) return { kind: 'bad', message: 'CONNECT target is missing its port.\n' }
   if (colons > 1) {
-    // A bare IPv6 address (with or without an appended port) is never a hostname.
     if (isIP(target) !== 0 || /^[0-9a-f:.]+$/i.test(target)) return { kind: 'ip', display: target }
     return { kind: 'bad', message: 'CONNECT target has more than one colon; write host:port.\n' }
   }
@@ -264,7 +210,6 @@ function parseTarget(target: string): Target {
   return { kind: 'ok', host, port }
 }
 
-/** Parse the header block into a target, or the reason Vajra refuses it. */
 function parseConnect(data: Buffer, end: number, maxHeaderCount: number): Target {
   const lines = data.subarray(0, end).toString('latin1').split('\r\n')
   const request = lines[0] ?? ''
@@ -306,11 +251,6 @@ function parseConnect(data: Buffer, end: number, maxHeaderCount: number): Target
   return parseTarget(match[1] as string)
 }
 
-/**
- * The allowlist as exact `${family}:${port}` keys. A bare number is family 4, as `--allow-loopback
- * <port>` has always meant; entries that are not a real port on a real family can never match, so a
- * stray 0 or 65536 in the list opens nothing.
- */
 function loopbackAllowlist(ports: readonly (number | LoopbackEndpoint)[] | undefined): ReadonlySet<string> {
   const allowed = new Set<string>()
   for (const entry of ports ?? []) {
@@ -326,14 +266,7 @@ function loopbackAllowlist(ports: readonly (number | LoopbackEndpoint)[] | undef
   return allowed
 }
 
-/**
- * The host loopback endpoint a CONNECT names, when it is an exact allowed (family, port) pair;
- * otherwise null and the request is refused under the ordinary rules. `127.0.0.1:<port>` matches a
- * family-4 pair only, `[::1]:<port>` a family-6 pair only (each dialled on its own address, so an
- * IPv6-only service is never reached through an unrelated IPv4 listener on the same port), and
- * `localhost:<port>` matches whichever allowed family exists for the port, preferring 4. Every other
- * spelling of loopback (`127.1`, `[::ffff:127.0.0.1]`, `0x7f.0.0.1`, …) does not match.
- */
+// Each family is dialled on its own address, so an IPv6-only service is never reached through an unrelated IPv4 listener on the same port; every other loopback spelling (127.1, [::ffff:127.0.0.1], 0x7f.0.0.1, …) does not match.
 function loopbackTarget(
   target: Target,
   allowed: ReadonlySet<string>,
@@ -451,8 +384,6 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
     }
     socket.once('connect', connected)
     socket.once('error', failed)
-    // A fresh net.Socket() also reports readyState "open"; only a socket with
-    // an actual peer is already connected.
     if (socket.readyState === 'open' && (socket.remoteAddress !== undefined || socket.remotePort !== undefined)) connected()
   })
 
@@ -474,9 +405,6 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
       if (!upstream.destroyed) upstream.destroy()
     })
     upstream.on('close', () => {
-      // When the upstream ended normally, pipe() has already ended the client and
-      // its buffered response must be allowed to flush. Otherwise this was an
-      // abrupt close and the client must not be left half-open.
       if (!client.writableEnded && !client.destroyed) client.destroy()
     })
     client.pipe(upstream)
@@ -667,12 +595,8 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
     }
   }
 
-  // allowHalfOpen keeps the client writable after it half-closes, so an upstream
-  // response can still be delivered while the shell finishes sending.
   const server: Server = createServer({ allowHalfOpen: true }, client => {
     if (stats.active >= limits.maxConnections) {
-      // Track the rejected socket too: close() must be able to tear it down if
-      // the client keeps its half of the connection open.
       track(client)
       client.on('error', () => client.destroy())
       stats.connections++
@@ -683,28 +607,23 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
     handle(client)
   })
   server.on('error', () => {
-    // Runtime server errors are reported by the failed start or close; an
-    // unhandled 'error' event on the listener would take the host process down.
   })
   server.on('close', () => {
-    // The listener disappearing while a shell runs means the route is gone. The
-    // caller keeps the namespace; it must not fall back to an open network.
+    // The listener disappearing means the route is gone; the caller keeps the namespace and must not fall back to an open network.
     if (!closing) {
-      try { onUnexpectedClose() } catch { /* a report must not throw */ }
+      try { onUnexpectedClose() } catch {   }
     }
   })
 
-  // A Unix socket path has a 108-byte limit (107 plus the terminating NUL). Node 22 does not refuse a longer one: it
-  // binds the truncated path, a different file from the one named, and the chmod below then fails while the listener
-  // stays open. Refuse it here on every version, before anything is created.
+  // A Unix socket path has a 108-byte limit (107 plus the terminating NUL); Node 22 does not refuse a longer one — it binds the truncated path, a different file, and the chmod below then fails while the listener stays open.
+  // Refuse it here on every version, before anything is created.
   if (Buffer.byteLength(options.socketPath) > 107) {
     throw new Error(`the egress proxy socket path is too long for a Unix socket (${Buffer.byteLength(options.socketPath)} bytes, the limit is 107): ${options.socketPath}`)
   }
 
   try {
     const existing = lstatSync(options.socketPath)
-    // A leftover socket from an interrupted run is replaced. Anything else is
-    // refused so the proxy never deletes a real file or a symlink.
+    // A leftover socket from an interrupted run is replaced; anything else is refused so the proxy never deletes a real file or a symlink.
     if (!existing.isSocket()) throw new Error(`refusing to start the egress proxy: ${options.socketPath} already exists and is not a socket`)
     unlinkSync(options.socketPath)
   } catch (error) {
@@ -725,9 +644,7 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
     server.once('listening', onListening)
     server.listen(options.socketPath)
   })
-  // The directory is 0700, but set the socket itself to 0600 as well so a later
-  // directory-mode mistake does not expose it. If that fails the listener is closed
-  // rather than left open with no owner.
+  // Set the socket itself to 0600 as well as the 0700 directory, so a later directory-mode mistake does not expose it; if that fails the listener is closed rather than left open.
   try {
     chmodSync(options.socketPath, 0o600)
   } catch (error) {
@@ -753,7 +670,6 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
       try {
         unlinkSync(options.socketPath)
       } catch {
-        // Already gone: closing twice is harmless.
       }
     },
   }

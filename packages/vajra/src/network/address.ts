@@ -1,13 +1,5 @@
-/**
- * Address classification for the egress proxy and the network policy.
- *
- * One table, used by both: the proxy must refuse a name that resolves anywhere
- * private or special-use, and `.vajra.json` must refuse an IP literal in any
- * spelling without waiting for DNS. Failing closed matters more than accepting
- * an unusual but public name.
- */
+// The proxy must refuse a name resolving anywhere private or special-use, and policy must refuse IP literals in any spelling without waiting for DNS; failing closed beats accepting an unusual but public name.
 
-/** Bytes of an IPv4 address, or null when `address` is not dotted decimal. */
 function ipv4Bytes(address: string): number[] | null {
   const parts = address.split('.')
   if (parts.length !== 4) return null
@@ -21,14 +13,12 @@ function ipv4Bytes(address: string): number[] | null {
   return bytes
 }
 
-/** Bytes of an IPv6 address, or null when it is not valid. */
 function ipv6Bytes(address: string): number[] | null {
   let text = address.toLowerCase()
   const zone = text.indexOf('%')
   if (zone >= 0) text = text.slice(0, zone)
   if (!text.includes(':')) return null
 
-  // An embedded IPv4 tail stands for two 16-bit groups.
   const lastColon = text.lastIndexOf(':')
   const last = text.slice(lastColon + 1)
   if (last.includes('.')) {
@@ -69,17 +59,14 @@ function ipv6Bytes(address: string): number[] | null {
   return bytes
 }
 
-/** The IPv4 special-use ranges, checked in one place. */
 function blockedIpv4(bytes: number[]): string | null {
   const [a, b, c] = bytes as [number, number, number, number]
-  // 0.0.0.0/8: "this network" and the unspecified address.
   if (a === 0) return 'unspecified or this-network range'
   if (a === 10) return 'private range'
   if (a === 100 && b >= 64 && b <= 127) return 'carrier-grade NAT range'
   if (a === 127) return 'loopback range'
   if (a === 169 && b === 254) return 'link-local range'
   if (a === 172 && b >= 16 && b <= 31) return 'private range'
-  // 192.0.0.0/24 and the documentation/relay rows inside 192.0.0.0/16.
   if (a === 192 && b === 0 && c === 0) return 'IETF protocol-assignment range'
   if (a === 192 && b === 0 && c === 2) return 'documentation range'
   if (a === 192 && b === 31 && c === 196) return 'AS112 protocol-assignment range'
@@ -94,15 +81,12 @@ function blockedIpv4(bytes: number[]): string | null {
   return null
 }
 
-/** Why an IPv6 address is not public, or null when it is global unicast. */
 function blockedIpv6(bytes: number[]): string | null {
   const [b0, b1, b2, b3] = bytes as [number, number, number, number]
   const allZero = bytes.every(byte => byte === 0)
   if (allZero) return 'unspecified address'
   if (bytes.slice(0, 15).every(byte => byte === 0) && bytes[15] === 1) return 'loopback range'
 
-  // IPv4-mapped (::ffff:0:0/96) and IPv4-compatible (::/96) addresses get the
-  // IPv4 table, so ::ffff:127.0.0.1 and ::7f00:1 are both refused.
   if (bytes.slice(0, 10).every(byte => byte === 0) && bytes[10] === 0xff && bytes[11] === 0xff) {
     return blockedIpv4(bytes.slice(12)) ?? null
   }
@@ -110,7 +94,6 @@ function blockedIpv6(bytes: number[]): string | null {
     return blockedIpv4(bytes.slice(12)) ?? 'IPv4-compatible address'
   }
 
-  // NAT64 well-known prefix (64:ff9b::/96) and the local-use NAT64 prefix.
   if (b0 === 0x00 && b1 === 0x64 && b2 === 0xff && b3 === 0x9b && bytes.slice(4, 12).every(byte => byte === 0)) {
     return blockedIpv4(bytes.slice(12)) ?? null
   }
@@ -119,7 +102,6 @@ function blockedIpv6(bytes: number[]): string | null {
   }
 
   if (b0 === 0x01 && b1 === 0x00 && bytes.slice(2, 8).every(byte => byte === 0)) return 'discard-only range'
-  // 2001::/23 (Teredo, ORCHID, benchmarking and other IETF assignments).
   if (b0 === 0x20 && b1 === 0x01 && b2 <= 0x01) return 'IETF protocol-assignment range'
   if (b0 === 0x20 && b1 === 0x01 && b2 === 0x0d && b3 === 0xb8) return 'documentation range'
   if (b0 === 0x20 && b1 === 0x02) return '6to4 range'
@@ -130,16 +112,11 @@ function blockedIpv6(bytes: number[]): string | null {
   if (b0 === 0xfe && (b1 & 0xc0) === 0xc0) return 'site-local range'
   if (b0 === 0xff) return 'multicast range'
 
-  // Only 2000::/3 is global unicast. Everything else is reserved or special.
   if ((b0 & 0xe0) !== 0x20) return 'not global unicast'
   return null
 }
 
-/**
- * The range that makes `address` unusable, or null when it is public.
- * An unknown or malformed address is refused too: the proxy must never treat a
- * parse failure as permission.
- */
+// An unknown or malformed address is refused too: the proxy must never treat a parse failure as permission.
 export function blockedAddress(address: string): string | null {
   if (typeof address !== 'string' || address === '') return 'invalid address'
   const v4 = ipv4Bytes(address)
@@ -149,27 +126,18 @@ export function blockedAddress(address: string): string | null {
   return 'invalid address'
 }
 
-/** True when DNS may return this address; the proxy uses this after every answer. */
 export function isPublicAddress(address: string): boolean {
   return blockedAddress(address) === null
 }
 
-/**
- * True when the host is an IP address in any spelling: dotted IPv4, decimal,
- * hexadecimal, octal, shortened IPv4, bracketed or bare IPv6, and an IPv4 tail
- * after a colon. Policy entries and CONNECT targets refuse all of these.
- */
 export function looksLikeIpLiteral(host: string): boolean {
   if (host === '') return false
   if (host.includes('[') || host.includes(']') || host.includes(':')) return true
-  // Every dot-separated label is decimal or hexadecimal and nothing else. A
-  // real name such as 12.example.com has a non-numeric label and is not here.
   const labels = host.split('.')
   if (labels.length === 0) return false
   return labels.every(label => /^(?:0x[0-9a-f]+|[0-9]+)$/i.test(label))
 }
 
-/** A lowercase ASCII DNS name, without its optional trailing dot. */
 export function isValidDnsName(name: string): boolean {
   if (name.length === 0 || name.length > 253) return false
   for (const label of name.split('.')) {

@@ -1,27 +1,14 @@
 import { createServer, createConnection, type Server, type Socket } from 'node:net'
 
-/**
- * The namespace-local TCP relay.
- *
- * It runs inside the restricted shell's private network namespace, before Landlock and
- * seccomp are applied, and listens on that namespace's loopback only. Every accepted TCP
- * connection is forwarded byte-for-byte to the host egress proxy over the one bind-mounted
- * Unix socket. Proxy variables name this relay, so a program that honours them reaches the
- * proxy; a program that does not has nowhere else to go, because the namespace has no route.
- *
- * The relay is deliberately dumb: it never parses CONNECT, never resolves a name and never
- * decides what is allowed. The host proxy owns all policy.
- */
+// Runs inside the restricted shell's private network namespace before Landlock/seccomp; proxy variables name this relay, and a program that does not honour them has nowhere else to go, because the namespace has no route.
+// Deliberately dumb: it never parses CONNECT, resolves a name, or decides what is allowed — the host proxy owns all policy.
 
 export interface RelayOptions {
-  /** The host egress proxy socket, visible in the namespace as a read-only mount. */
   socketPath: string
-  /** Connections beyond this are closed immediately instead of queued. */
   maxConnections?: number
 }
 
 export interface Relay {
-  /** The namespace loopback port the OS chose. */
   readonly port: number
   close(): Promise<void>
 }
@@ -51,8 +38,6 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
     active++
     track(client)
     if (closing || active > maxConnections) {
-      // No queue: a shell that opens too many tunnels would otherwise sit in an
-      // unbounded backlog. Closing is the same failure it would get from a full proxy.
       client.destroy()
       client.once('close', () => { active-- })
       return
@@ -69,8 +54,7 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
 
     client.once('close', () => {
       active--
-      // The client going away must release the proxy connection too; otherwise a
-      // shell that repeatedly opens and abandons tunnels leaks proxy socket fds.
+      // The client going away must release the proxy connection too, or a shell that repeatedly opens and abandons tunnels leaks proxy socket fds.
       if (upstream && !upstream.destroyed) upstream.destroy()
     })
     client.on('error', kill)
@@ -82,9 +66,6 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
       return
     }
     upstream.on('error', kill)
-    // A normal upstream end must be allowed to flush into the client, and a client
-    // half-close must still deliver the rest of the response. pipe() plus
-    // allowHalfOpen gives both directions their own FIN.
     upstream.on('close', () => {
       if (!client.writableEnded && !client.destroyed) client.destroy()
     })
@@ -93,8 +74,6 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
   }
 
   const server: Server = createServer({ allowHalfOpen: true }, handle)
-  // An unhandled 'error' on the listener would take the shell down. A start failure
-  // is reported by the listen promise below; later errors end in a closed socket.
   server.on('error', () => {})
 
   await new Promise<void>((resolve, reject) => {
