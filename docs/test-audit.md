@@ -327,4 +327,63 @@ confined side of `why` agreement, and `write-forms` init-proposal output folders
   samples); shortening it would weaken the no-false-trip proof for a ~2 s saving.
 - `headless` per-signal forwarding tests and `run-command` agent-state tests: each case
   already is one launch; merging cases into one test would save only fixture setup.
+- `headless.test.mjs` fixture cleanup is a plain `rmSync` (not the retrying `removeTree`):
+  the second verification run's leftover check reported one `vajra-headless-*` temp directory
+  (report only; its process was gone, the directory was removed afterwards). Intermittent —
+  not seen in the baseline or first verification run — and a cleanup race to fix in that
+  fixture, not a failure.
+
+## Verification (after the changes)
+
+Two full runs via `scripts/run-suite.sh`, same machine and commands as the baseline, no rebuild
+between them:
+
+| run | runner duration | tests | pass | fail | skipped |
+|---|---:|---:|---:|---:|---:|
+| baseline | 194.98 s | 1860 | 1829 | 0 | 31 |
+| after, run 1 | 159.09 s | 1860 | 1829 | 0 | 31 |
+| after, run 2 | 160.74 s | 1860 | 1829 | 0 | 31 |
+
+Summed per-test durations: 592.9 s -> 472.5 s (run 1). No test was removed and none weakened:
+1860 tests and the same 31 skips in every run, and the two after-runs agree (no new flakes;
+the run-2 leftover temp directory above is the report-only fixture cleanup race).
+
+Biggest per-test wins (baseline -> after run 1, both in-suite under load):
+
+| s before | s after | test |
+|---:|---:|---|
+| 26.70 | 1.30 | aggregate-disk: largest grower stops 124, smaller completes |
+| 13.76 | 1.18 | aggregate-disk: SIGKILLed record swept by the next session |
+| 13.44 | 0.99 | aggregate-disk: both under the aggregate complete untouched |
+| 13.40 | 0.48 | aggregate-disk: disabled cap publishes no record |
+| 11.41 | 3.16 | write-forms: init proposal lets output folders be replaced |
+| 8.88 | 0.04 | bugreport: buildBugreport with fakes (quadratic regex fix) |
+| 8.77 | 3.80 | suite-watchdog: hung runner named and terminated, exit 124 |
+| 6.46 | 1.51 | view-invisible: common developer commands keep working |
+| 6.45 | 4.40 | overload-session: memory hog warned, branch stopped, shell spared |
+| 6.61 | 4.28 | overload-session: nothing but the hog, session stops 124 |
+| 6.38 | 0.82 | policy-trust: reused-pid marker dead, second session sees first's file |
+| 5.05 | 1.74 | why: agrees with a real confined cat or ls |
+| 5.01 | 0.21 | guardrails: disk scan that cannot finish measures null |
+
+Slowest files after (summed test durations, run 1; same mapping method as the baseline):
+
+| s | tests | file |
+|---:|---:|---|
+| 25.88 | 26 | user-config.test.mjs |
+| 25.50 | 32 | cli-matrix.test.mjs |
+| 23.41 | 18 | write-forms.test.mjs |
+| 21.89 | 27 | run-command.test.mjs |
+| 18.90 | 28 | headless.test.mjs |
+| 18.60 | 15 | pty-shell.test.mjs |
+| 17.63 | 8 | stack-workflows.test.mjs |
+| 17.57 | 33 | project-trust.test.mjs |
+| 15.32 | 5 | overload-session.test.mjs |
+| 14.45 | 6 | overload-config.test.mjs |
+
+The remaining head is sequential CLI process starts (`cli-matrix`, `user-config`,
+`run-command`, `headless` — see the unsure list) and real toolchain work
+(`stack-workflows`), not sleeps. `node scripts/check-docs.mjs` from `packages/vajra` passes
+(exit 0; the two threat-model notes it prints are the pre-existing allowed ones). No workflow
+files were touched, so `check-workflows.mjs` was not needed, and no man-page source changed.
 
