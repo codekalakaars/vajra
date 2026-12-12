@@ -25,6 +25,7 @@
 | [activity.md](activity.md) | The session activity record (`vajra activity`): files changed, hosts reached, and — with `--trace` — commands and file operations; exporting a session, and retention |
 | [activity-trace.md](activity-trace.md) | How `--trace` watches system calls, what it records, what it costs and how it fails |
 | [threat-model.md](threat-model.md) | Assets, attacker, the layer that stops each attack with the test that proves it, non-goals and residual risks |
+| [development.md](development.md) | Setting up a checkout from a clean Linux machine: tools, build, install, a first confined run, the tests, the checks a pull request must pass, and common failures |
 | [testing.md](testing.md) | Running the tests: build first, the full suite through `run-suite.sh`, one file at a time otherwise, the hermetic temporary-HOME rule, and the opt-in end-to-end gates |
 | [performance.md](performance.md) | Startup and large-project costs: where the time went, what was changed about it, the compile cache, and how to re-measure with `bench-startup.mjs` and `VAJRA_TIMING=1` |
 | [test-audit.md](test-audit.md) | The test-suite audit: baseline timings, the slowest tests and files, the KEEP/SPEED UP classification, and the before/after numbers for the speed-up |
