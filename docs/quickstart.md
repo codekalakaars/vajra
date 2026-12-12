@@ -4,9 +4,10 @@ Vajra is a Linux command line tool that runs an AI coding agent inside a
 sandbox: the agent can work on one project, but it cannot read the rest of
 your home directory, write outside the paths the policy allows, or reach the
 network except through an allowlist. This page takes you from a checkout to
-confined sessions you can watch, restart and stop. It needs Linux with
-kernel 6.2 or later (Landlock ABI 3); there is no macOS or Windows version,
-and the command refuses to start on either rather than run unconfined.
+confined sessions you can watch, restart and stop. It needs Linux only
+(x86_64 and arm64) with kernel 6.2 or later (Landlock ABI 3); there is no
+Windows version, and the command refuses to start on other platforms rather
+than run unconfined.
 
 ## Install from a checkout
 

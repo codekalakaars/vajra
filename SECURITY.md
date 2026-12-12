@@ -2,7 +2,7 @@
 
 ## Scope
 
-Vajra is a Linux CLI that confines a command, or a shell, to a project directory. The confinement combines a bubblewrap filesystem view, Landlock file rules from `.vajra.json`, a seccomp filter, and an optional private network namespace with an allowlisting egress proxy. **Vajra supports Linux only**: on any other platform, including macOS and Windows, the CLI refuses to start rather than running unconfined.
+Vajra is a Linux CLI that confines a command, or a shell, to a project directory. The confinement combines a bubblewrap filesystem view, Landlock file rules from `.vajra.json`, a seccomp filter, and an optional private network namespace with an allowlisting egress proxy. **Vajra supports Linux only (x86_64 and arm64)**: on any other platform, including Windows, the CLI refuses to start rather than running unconfined.
 
 In scope, and welcome:
 
@@ -17,7 +17,7 @@ The attacker model, the layer that stops each attack, and the test for each clai
 
 Not in scope:
 
-- unsupported platforms, including macOS and Windows. There is no build, no CI run and no package published for them, and a start attempt is rejected outright;
+- unsupported platforms, including Windows, musl systems and other architectures. There is no build, no CI run and no package published for them, and a start attempt is rejected outright;
 - files inside the project being readable by the confined command by default. The project starts read-only, not unreadable; `.vajra.json` can hide paths with `"read": false`;
 - the environment being passed through unchanged, or an allowed network host being usable as a data channel. Both are stated limitations, not escapes;
 - a malicious developer, kernel exploits, side channels, malicious code the agent writes that the developer later runs unsandboxed, or supply-chain attacks through installed packages. These are non-goals in the threat model.

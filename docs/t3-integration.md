@@ -128,8 +128,9 @@ environment variables have their own editor in the instance card
 ### Would a wrapper script be accepted as the "binary"?
 
 Yes, subject to being an executable file. On Linux the spawn resolver is a
-pass-through: `resolveSpawnCommand` returns `{command, args}` unchanged off
-Windows/macOS-git (`packages/shared/src/shell.ts:1332-1334`). The agent-scope
+pass-through: `resolveSpawnCommand` returns `{command, args}` unchanged on
+Linux — the Windows-only resolution branches in that file do not run here
+(`packages/shared/src/shell.ts:1332-1334`). The agent-scope
 wrapper resolves the command through PATH lookup to anchor it for systemd,
 and if resolution fails it still returns the command unchanged rather than
 refusing (`apps/server/src/process/agentScope.ts:498-501`); resolution itself

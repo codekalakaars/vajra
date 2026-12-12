@@ -48,8 +48,9 @@ install, `vajra doctor`, a first confined run and saving a policy.
   [quick start](docs/quickstart.md)).
 - **Node 22 or later** to run the command. Building from source additionally
   needs pnpm and a Rust toolchain.
-- **Linux/glibc on x86-64 or arm64.** There is no macOS, Windows or musl
-  build: on those the command refuses to start rather than run unconfined.
+- **Linux only (x86_64 and arm64)**, with glibc. There is no Windows or
+  musl build: on those the command refuses to start rather than run
+  unconfined.
 - No root is needed to install or build.
 
 ## 30-second quick start
