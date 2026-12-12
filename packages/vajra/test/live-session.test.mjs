@@ -44,7 +44,7 @@ async function session(t, script = 'touch src/ready; sleep 60 & sleep 61 & wait'
       const page = views.find(view => typeof view.controlPage === 'string')?.controlPage
       const match = page === undefined ? null : /127\.0\.0\.1:(\d+)\/#token=([A-Za-z0-9_-]+)/.exec(page)
       if (match !== null) address = match
-    } catch {   }
+    } catch {}
     if (address === null) await delay(200)
   }
   assert.ok(address, `no control page address from vajra status:\n${stderr}`)

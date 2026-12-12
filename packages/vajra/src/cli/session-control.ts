@@ -32,7 +32,7 @@ function procUid(pid: number): number | null {
       const uid = Number(line.split(/\s+/)[1])
       return Number.isInteger(uid) && uid >= 0 ? uid : null
     }
-  } catch {   }
+  } catch {}
   return null
 }
 

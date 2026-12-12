@@ -185,7 +185,7 @@ test('the confined command cannot read, change or make anything in the state dir
 
 test('a planted policy that cannot be moved aside is refused at the next start, not loaded', { skip }, t => {
   const f = fixture(t)
-  t.after(() => { try { chmodSync(f.project, 0o755) } catch {   } })
+  t.after(() => { try { chmodSync(f.project, 0o755) } catch {} })
   const first = f.run(`printf '%s' '${LOADABLE}' > .vajra.json && chmod 555 .`)
   assert.match(first.stderr, /could not be moved aside/)
   assert.equal(existsSync(join(f.project, '.vajra.json')), true)

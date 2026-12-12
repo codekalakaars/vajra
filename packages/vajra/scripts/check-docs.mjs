@@ -277,7 +277,7 @@ export function checkDocs(root, options = {}) {
   const packagesDir = join(root, 'packages')
   if (existsSync(packagesDir)) {
     for (const name of readdirSync(packagesDir)) {
-      try { if (existsSync(join(packagesDir, name))) packagesHere.add(name) } catch {   }
+      try { if (existsSync(join(packagesDir, name))) packagesHere.add(name) } catch {}
     }
   }
   for (const file of scope) {

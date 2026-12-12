@@ -120,7 +120,7 @@ function startDirect(fixture, args) {
 const exited = (child) => new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal })))
 
 function reap(t, child) {
-  t.after(() => { try { child.kill('SIGKILL') } catch {   } })
+  t.after(() => { try { child.kill('SIGKILL') } catch {} })
 }
 
 function processesWith(marker) {
@@ -131,7 +131,7 @@ function processesWith(marker) {
       const words = readFileSync(`/proc/${entry}/cmdline`, 'utf-8').split('\0')
       const command = words.join(' ')
       if (command.includes(marker)) found.push(`${entry} ${command}`)
-    } catch {   }
+    } catch {}
   }
   return found
 }

@@ -133,7 +133,7 @@ function personalNames(env: NodeJS.ProcessEnv, home: string | null): { usernames
   try {
     const fromOs = userInfo().username
     if (fromOs !== '') usernames.add(fromOs)
-  } catch {   }
+  } catch {}
   const hostnames = new Set<string>()
   for (const candidate of [env.HOSTNAME, safeHostname()]) {
     if (candidate !== undefined && candidate !== null && candidate !== '') hostnames.add(candidate)
@@ -156,11 +156,11 @@ function homeSpellings(env: NodeJS.ProcessEnv): string[] {
   try {
     const canonical = canonicalHome(env)
     if (canonical !== '/') out.add(canonical)
-  } catch {   }
+  } catch {}
   try {
     const fromOs = homedir()
     if (fromOs !== '' && fromOs !== '/') out.add(fromOs)
-  } catch {   }
+  } catch {}
   return [...out]
 }
 
@@ -424,7 +424,7 @@ export async function buildBugreport(options: BugreportBuildOptions = {}): Promi
     lines.push('- Effective policy and limits: could not be gathered for this directory. The doctor rows above still report the standing overload guard and limits from your configuration and the built-in defaults.')
   } else {
     scrub.projectPaths.push(projectRoot)
-    try { scrub.projectPaths.push(realpathSync(projectRoot)) } catch {   }
+    try { scrub.projectPaths.push(realpathSync(projectRoot)) } catch {}
     scrub.literals.push(...policySecretLiterals(projectRoot))
     lines.push('- Project: `<project>`')
     const policyFile = join(projectRoot, '.vajra.json')

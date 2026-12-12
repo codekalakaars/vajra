@@ -45,7 +45,7 @@ function record(case_, status, detail = '') {
   if (!resultsPath) return
   try {
     appendFileSync(resultsPath, JSON.stringify({ order: case_.order, preset: case_.preset, ecosystem: case_.ecosystemId, tool: case_.toolLabel, hosts: NETWORK_PRESETS[case_.preset] ?? [], status, detail }) + '\n')
-  } catch {   }
+  } catch {}
 }
 
 function deniedHosts(stderr) {

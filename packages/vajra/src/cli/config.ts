@@ -371,7 +371,7 @@ function showLines(config: UserConfig | null, env: Readonly<Record<string, strin
   let ecosystemPresets: string[] = []
   try {
     ecosystemPresets = detectEcosystemPresets(resolveProject().projectRoot).filter((name): name is string => name !== undefined)
-  } catch {   }
+  } catch {}
   const builtInPresets = [...new Set([...agentPresets, ...ecosystemPresets])]
   const builtInBase = userNetwork === undefined || (userNetwork.mode === 'restricted' && userNetwork.presets.length === 0)
   const resolvedNetwork = effectiveUserNetwork(userNetwork ?? { mode: 'restricted', presets: [], allow: [], effective: [] }, () => builtInPresets)!
@@ -408,7 +408,7 @@ function showLines(config: UserConfig | null, env: Readonly<Record<string, strin
     lines.push(`limits.maxDisk: ${limits.maxDisk ?? formatLimitSize(limits.maxDiskBytes)} (source: ${from(limitsSources?.maxDisk)})`)
   } else {
     let defaultPath = process.cwd()
-    try { defaultPath = resolveProject().projectRoot } catch {   }
+    try { defaultPath = resolveProject().projectRoot } catch {}
     lines.push(`limits.maxDisk: ${formatSize(defaultDiskCapAt(defaultPath))} (source: built-in)`)
   }
   lines.push(`limits.maxProcesses: ${limits?.maxProcesses ?? 'none'} (source: ${from(limitsSources?.maxProcesses)})`)

@@ -106,7 +106,7 @@ export function executablesOnPath(name: string, pathValue: string): string[] {
     try {
       accessSync(candidate, constants.X_OK)
       if (statSync(candidate).isFile() && !out.includes(candidate)) out.push(candidate)
-    } catch {   }
+    } catch {}
   }
   return out
 }
@@ -132,7 +132,7 @@ export function detectInstalledAgents(detection: InstalledDetection = {}): Agent
     let stateDir: string | null = null
     try {
       stateDir = profile.write({ home, env })[0] ?? null
-    } catch {   }
+    } catch {}
     if (stateDir !== null && existsSync(stateDir)) return true
     return profile.commands
       .flatMap(command => executablesOnPath(command, pathValue))

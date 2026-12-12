@@ -190,7 +190,7 @@ async function tail(selector: string): Promise<void> {
         if (pending.length > 4 * 1024 * 1024) pending = ''
         for (const line of lines) {
           if (line === '') continue
-          try { out(describe(JSON.parse(line) as ActivityEvent)) } catch {   }
+          try { out(describe(JSON.parse(line) as ActivityEvent)) } catch {}
         }
       }
     } finally {

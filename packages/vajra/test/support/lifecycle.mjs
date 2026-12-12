@@ -39,7 +39,7 @@ export function fixture(t, { prefix = 'vajra-life-' } = {}) {
     const errors = []
     try {
       const targets = related(root)
-      for (const proc of targets) { try { process.kill(proc.pid, 'SIGKILL') } catch {   } }
+      for (const proc of targets) { try { process.kill(proc.pid, 'SIGKILL') } catch {} }
       const deadline = Date.now() + 10_000
       while (Date.now() < deadline && stillAlive(targets).length > 0) await delay(25)
       const survivors = stillAlive(targets)

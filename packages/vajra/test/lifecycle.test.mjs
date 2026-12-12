@@ -121,7 +121,7 @@ removeIfKilled([${JSON.stringify(mine)}, ${JSON.stringify(theirs)}])
 removeIfKilled([${JSON.stringify(normal)}])()
 console.log('registered'); setInterval(() => {}, 1000)`
   const parent = spawn(process.execPath, ['--input-type=module', '-e', script], { env: fx.env, stdio: ['ignore', 'pipe', 'inherit'] })
-  t.after(() => { try { parent.kill('SIGKILL') } catch {   } })
+  t.after(() => { try { parent.kill('SIGKILL') } catch {} })
   await until(() => new Promise(resolve => { parent.stdout.once('data', () => resolve(true)) }), 'the directories to be registered', 15_000)
   await delay(300)
   assert.ok(existsSync(mine) && existsSync(theirs) && existsSync(normal), 'nothing is removed while the parent lives')

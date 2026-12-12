@@ -83,8 +83,8 @@ function takeRecordFile(path: string, expectedPid: number): { claimed: string; r
 function restoreRecordFile(claimed: string, path: string): void {
   try {
     linkSync(claimed, path)
-  } catch {   }
-  try { unlinkSync(claimed) } catch {   }
+  } catch {}
+  try { unlinkSync(claimed) } catch {}
 }
 
 function removeRecordFile(path: string, expected: DiskGrowthRecord): void {
@@ -96,7 +96,7 @@ function removeRecordFile(path: string, expected: DiskGrowthRecord): void {
       return
     }
     rmSync(taken.claimed, { force: true })
-  } catch {   }
+  } catch {}
 }
 
 function sweepDeadRecord(path: string, judged: DiskGrowthRecord, live: DiskGrowthLiveness): void {
@@ -109,7 +109,7 @@ function sweepDeadRecord(path: string, judged: DiskGrowthRecord, live: DiskGrowt
       return
     }
     rmSync(taken.claimed, { force: true })
-  } catch {   }
+  } catch {}
 }
 
 export function readLiveDiskGrowthRecords(env: NodeJS.ProcessEnv = process.env, live: DiskGrowthLiveness = processLive): DiskGrowthRecord[] {
@@ -148,8 +148,8 @@ function writeDiskGrowthRecord(record: DiskGrowthRecord, env: NodeJS.ProcessEnv)
     chmodSync(path, 0o600)
     return true
   } catch {
-    if (fd !== null) { try { closeSync(fd) } catch {   } }
-    try { rmSync(staging, { force: true }) } catch {   }
+    if (fd !== null) { try { closeSync(fd) } catch {} }
+    try { rmSync(staging, { force: true }) } catch {}
     return false
   }
 }

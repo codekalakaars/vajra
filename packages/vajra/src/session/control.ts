@@ -25,7 +25,7 @@ function sweepDeadSockets(dir: string): void {
     const path = join(dir, name)
     try {
       if (lstatSync(path).isSocket()) unlinkSync(path)
-    } catch {   }
+    } catch {}
   }
 }
 
@@ -38,7 +38,7 @@ function sweepDeadPanelRecords(dir: string): void {
     const path = join(dir, name)
     try {
       if (lstatSync(path).isFile()) unlinkSync(path)
-    } catch {   }
+    } catch {}
   }
 }
 
@@ -68,8 +68,8 @@ export function writePanelRecord(record: PanelRecord, env: NodeJS.ProcessEnv = p
     renameSync(staging, path)
     return true
   } catch {
-    if (fd !== null) { try { closeSync(fd) } catch {   } }
-    try { rmSync(staging, { force: true }) } catch {   }
+    if (fd !== null) { try { closeSync(fd) } catch {} }
+    try { rmSync(staging, { force: true }) } catch {}
     return false
   }
 }
@@ -101,7 +101,7 @@ export function removePanelRecord(pid: number, token: string, env: NodeJS.Proces
     const current = readPanelRecord(pid, env)
     if (current !== null && current.token !== token) return
     rmSync(panelRecordPath(pid, env), { force: true })
-  } catch {   }
+  } catch {}
 }
 
 // Existing components are checked before anything is made: mkdirSync(recursive) would otherwise follow a planted link such as ~/.local and create the socket directory outside HOME, before the launch that would have refused the run.

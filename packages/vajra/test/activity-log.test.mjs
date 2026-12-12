@@ -31,7 +31,7 @@ test('a state root under a read-only directory is refused with the fix, and a wr
   const ro = join(base, 'ro')
   mkdirSync(ro, { mode: 0o555 })
   chmodSync(ro, 0o555)
-  t.after(() => { try { chmodSync(ro, 0o755) } catch {   } })
+  t.after(() => { try { chmodSync(ro, 0o755) } catch {} })
   assert.equal(uncreatableAncestor(join(ro, 'state', 'vajra', 'activity')), ro)
   assert.throws(
     () => assertDirCreatable(join(ro, 'state'), 'the activity directory', 'make it writable'),

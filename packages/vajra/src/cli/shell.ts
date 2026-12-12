@@ -143,7 +143,7 @@ type SessionRequest =
 
 function resetTerminal(): void {
   if (!process.stdout.isTTY) return
-  try { process.stdout.write('\x1b[?1049l\x1b[?25h\x1b[?2004l\x1b[?1000l\x1b[?1006l\x1b[0m\r\n', () => {}) } catch {   }
+  try { process.stdout.write('\x1b[?1049l\x1b[?25h\x1b[?2004l\x1b[?1000l\x1b[?1006l\x1b[0m\r\n', () => {}) } catch {}
   spawnSync('sh', ['-c', "trap '' TTOU TTIN; exec stty sane"], { stdio: 'inherit' })
 }
 
@@ -296,7 +296,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
             network: options.learnNetwork ? 'learning' : policy.network.mode,
             sources: { net: options.learnNetwork === true || policy.network.mode !== 'open', exec: true, files: traceMode !== 'exec', changes: true },
           },
-          onFatal: () => { try { child.kill('SIGTERM') } catch {   } },
+          onFatal: () => { try { child.kill('SIGTERM') } catch {} },
         })
       }
       let restarting = false
@@ -465,7 +465,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
           session.applied = checked.pendingText
           recordPolicyApplied(session.applied)
           session.network = checked.pending
-          try { session.refreshNotice?.([...checked.pending.effective]) } catch {   }
+          try { session.refreshNotice?.([...checked.pending.effective]) } catch {}
           if (checked.report.added.length > 0) currentActivityLog()?.note(`network allowlist extended while the session ran (no restart): ${checked.report.added.join(', ')}`)
           return true
         },
@@ -500,15 +500,15 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
       if (!headless && session.request.kind === 'shell' && signal !== 'SIGINT') {
         const running = findAgent(session.pid)
         if (running !== null) {
-          try { process.kill(running.pid, signal) } catch {   }
+          try { process.kill(running.pid, signal) } catch {}
           await waitGone(running.pid, 4000)
         }
       }
       const target = findShellInnerPid(session.pid) ?? session.pid
-      try { process.kill(target, signal) } catch {   }
+      try { process.kill(target, signal) } catch {}
       // A command that ignores the signal (interactive bash ignores SIGTERM) would otherwise leave the session running unattended, so after a grace the monitor is killed and namespace teardown follows.
       if (!(await waitGone(session.pid, 3000))) {
-        try { process.kill(session.pid, 'SIGKILL') } catch {   }
+        try { process.kill(session.pid, 'SIGKILL') } catch {}
       }
     })()
   }
@@ -531,7 +531,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
       process.stderr.write('vajra: the program that started this session is gone; stopping the session\n')
       onTerminate()
       setTimeout(() => {
-        if (current && current.pid > 0) { try { process.kill(current.pid, 'SIGKILL') } catch {   } }
+        if (current && current.pid > 0) { try { process.kill(current.pid, 'SIGKILL') } catch {} }
       }, PARENT_GONE_GRACE_MS).unref()
     }, 500)
     parentWatch.unref()
@@ -558,7 +558,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
           if (asked.dropped && asked.fileHash !== null && asked.fileHash !== declinedConsent) {
             if (!(await askProjectConsent(asked, process.env.HOME))) declinedConsent = asked.fileHash
           }
-        } catch {   }
+        } catch {}
       }
       current = await startSession(projectRoot, bubblewrap.path, next, network, { ...options, headless, workingDir: resolved.workingDir, ...(learnCollector !== null ? { learnCollector } : {}) })
       learnSessionStarted = true
@@ -634,8 +634,8 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
           currentActivityLog()?.note(`stopped by a limit: ${breach.message}`)
           const pid = current?.pid ?? 0
           if (pid > 0) {
-            try { process.kill(pid, 'SIGTERM') } catch {   }
-            setTimeout(() => { try { process.kill(pid, 'SIGKILL') } catch {   } }, 3000).unref()
+            try { process.kill(pid, 'SIGTERM') } catch {}
+            setTimeout(() => { try { process.kill(pid, 'SIGKILL') } catch {} }, 3000).unref()
           }
         },
       })
@@ -658,8 +658,8 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
           breached = true
           const pid = current?.pid ?? 0
           if (pid > 0) {
-            try { process.kill(pid, 'SIGTERM') } catch {   }
-            setTimeout(() => { try { process.kill(pid, 'SIGKILL') } catch {   } }, 3000).unref()
+            try { process.kill(pid, 'SIGTERM') } catch {}
+            setTimeout(() => { try { process.kill(pid, 'SIGKILL') } catch {} }, 3000).unref()
           }
         },
       })
@@ -719,7 +719,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
       if (finished !== null && (!headless || options.summary === true)) {
         for (const line of sessionSummaryLines(finished)) process.stderr.write(displayLine(line))
       }
-    } catch {   }
+    } catch {}
     timingMark('session-done')
   }
 }
@@ -765,7 +765,7 @@ async function finishLearnRun(projectRoot: string, options: SessionRunOptions, r
   }
   if (base === null) base = presetPolicyObject(projectRoot, options.preset)
   let projectReal = projectRoot
-  try { projectReal = realpathSync(projectRoot) } catch {   }
+  try { projectReal = realpathSync(projectRoot) } catch {}
   const home = resolution.home
   const createSet = new Set(resolution.policy.create)
   const agentEnv = { home, env: process.env }

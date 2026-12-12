@@ -39,7 +39,7 @@ function socketInodes(procRoot: string, pid: number): Set<string> {
     try {
       const match = /^socket:\[(\d+)\]$/.exec(readlinkSync(`${procRoot}/${pid}/fd/${fd}`))
       if (match) inodes.add(match[1] as string)
-    } catch {   }
+    } catch {}
   }
   return inodes
 }

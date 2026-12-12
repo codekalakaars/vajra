@@ -120,10 +120,10 @@ function judgeCandidate(candidate: string, source: BwrapCandidateSource, ctx: Ju
   try {
     info = fstatSync(fd)
   } catch {
-    try { closeSync(fd) } catch {   }
+    try { closeSync(fd) } catch {}
     return { state: 'rejected', realPath, reason: 'it cannot be examined (fstat failed)' }
   }
-  try { closeSync(fd) } catch {   }
+  try { closeSync(fd) } catch {}
   if (!info.isFile()) {
     return { state: 'rejected', realPath, reason: 'it is not a regular file' }
   }

@@ -70,7 +70,7 @@ function fixture(t) {
   const spawned = []
   const track = child => { spawned.push(child); return child }
   t.after(async () => {
-    for (const child of spawned) { try { child.kill('SIGKILL') } catch {   } }
+    for (const child of spawned) { try { child.kill('SIGKILL') } catch {} }
     await delay(150)
     rmSync(root, { recursive: true, force: true })
   })

@@ -270,7 +270,7 @@ export function cleanupCgroupTree(path: string, fs: CgroupFs = nodeCgroupFs, opt
       if (!fs.exists(dir)) continue
       const procs = parseControllerList(fs.readFile(join(dir, 'cgroup.procs')))
       for (const pid of procs) {
-        try { fs.writeFile(join(parent, 'cgroup.procs'), pid) } catch {   }
+        try { fs.writeFile(join(parent, 'cgroup.procs'), pid) } catch {}
       }
       try {
         fs.rmdir(dir)
@@ -378,7 +378,7 @@ function startDeadman(): ChildProcess | null {
 }
 
 function tellDeadman(line: string): void {
-  try { startDeadman()?.stdin?.write(line) } catch {   }
+  try { startDeadman()?.stdin?.write(line) } catch {}
 }
 
 export function registerCgroupIfKilled(path: string): () => void {

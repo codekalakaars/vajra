@@ -110,7 +110,7 @@ export async function startNetworkSession(options: NetworkSessionOptions): Promi
 
   const learned = options.learned ?? new Set<string>()
   const reportDenial = (decision: ProxyDecision): void => {
-    try { options.onDecision?.(decision) } catch {   }
+    try { options.onDecision?.(decision) } catch {}
     if (decision.allowed) {
       if (options.learn === true) learned.add(`${decision.host}:${decision.port}`)
       return
@@ -156,7 +156,7 @@ export async function startNetworkSession(options: NetworkSessionOptions): Promi
   const closeSync = (): void => {
     if (closed) return
     closed = true
-    try { unlinkSync(socketPath) } catch {   }
+    try { unlinkSync(socketPath) } catch {}
     // The inbound directory is writable by the confined program, which can chmod it to 0 (Landlock does not mediate chmod); removeTree gives the modes back so a hostile mode cannot crash teardown.
     if (!removeTree(directory)) write(`vajra: warning: could not remove the proxy runtime directory ${directory}\n`)
     forgetKilled()
@@ -177,7 +177,7 @@ export async function startNetworkSession(options: NetworkSessionOptions): Promi
     async close(): Promise<void> {
       if (closed) return
       closed = true
-      try { await proxy.close() } catch {   }
+      try { await proxy.close() } catch {}
       if (!removeTree(directory)) write(`vajra: warning: could not remove the proxy runtime directory ${directory}\n`)
       forgetKilled()
     },

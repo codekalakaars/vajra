@@ -271,7 +271,7 @@ function fixture(t) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-agg-e2e-')))
   const spawned = []
   t.after(async () => {
-    for (const entry of spawned) { try { if (entry.child.exitCode === null) entry.child.kill('SIGKILL') } catch {   } }
+    for (const entry of spawned) { try { if (entry.child.exitCode === null) entry.child.kill('SIGKILL') } catch {} }
     await Promise.race([
       Promise.allSettled(spawned.map(entry => entry.done)),
       delay(5000),
@@ -318,9 +318,9 @@ function fixture(t) {
         const meta = JSON.parse(readFileSync(join(dir, 'meta.json'), 'utf-8'))
         if (meta.project !== projectDir) continue
         let events = ''
-        try { events = readFileSync(join(dir, 'events.jsonl'), 'utf-8') } catch {   }
+        try { events = readFileSync(join(dir, 'events.jsonl'), 'utf-8') } catch {}
         return { meta, text: `${JSON.stringify(meta)}\n${events}` }
-      } catch {   }
+      } catch {}
     }
     return null
   }

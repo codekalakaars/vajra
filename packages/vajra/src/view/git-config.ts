@@ -247,7 +247,7 @@ function addTarget(
   const lexical = resolve(rawPath)
   const lexicalInside = inside(projectRoot, lexical)
   let real: string | null = null
-  try { real = realpathSync(rawPath) } catch {   }
+  try { real = realpathSync(rawPath) } catch {}
   if (lexicalInside && isHidden(projectRoot, lexical, hidden)) return
   if (real && inside(projectRoot, real) && isHidden(projectRoot, real, hidden)) return
   if (real) {

@@ -154,7 +154,7 @@ async function enrichLive(view: StatusView, session: StoredSession): Promise<voi
         failed: host.failed,
         reason: host.reason === undefined ? null : safe(host.reason).slice(0, 300),
       }))
-  } catch {   }
+  } catch {}
 }
 
 function currentSessions(): StoredSession[] {

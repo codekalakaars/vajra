@@ -94,7 +94,7 @@ function fixture(t, { policy } = {}) {
   trustPolicyFile(project, env)
   const fx = { root, project, home, bin, state, env }
   t.after(async () => {
-    for (const proc of related(root)) { try { process.kill(proc.pid, 'SIGKILL') } catch {   } }
+    for (const proc of related(root)) { try { process.kill(proc.pid, 'SIGKILL') } catch {} }
     const deadline = Date.now() + 10_000
     while (Date.now() < deadline && related(root).length > 0) await delay(25)
     await removeTree(root)
@@ -111,7 +111,7 @@ function related(needle) {
       const environ = readFileSync(`/proc/${entry}/environ`, 'utf8')
       if (cmd.includes('pty-run.py')) continue
       if (cmd.includes(needle) || environ.includes(needle)) found.push({ pid: Number(entry), cmd: cmd.slice(0, 200) })
-    } catch {   }
+    } catch {}
   }
   return found
 }

@@ -166,7 +166,7 @@ export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balan
 
   const rawHome = process.env.HOME ?? homedir()
   let home = rawHome
-  try { home = realpathSync(rawHome) } catch {   }
+  try { home = realpathSync(rawHome) } catch {}
   if (home === '/') throw new Error('vajra: HOME is the filesystem root; refusing to build a private home directory')
 
   const chosen = direct
@@ -804,7 +804,7 @@ function outerTmpdir(): string {
   const candidate = tmpdir()
   try {
     if (statSync(candidate).isDirectory()) return candidate
-  } catch {   }
+  } catch {}
   return '/tmp'
 }
 

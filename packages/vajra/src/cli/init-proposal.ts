@@ -45,7 +45,7 @@ function realDirNames(absDir: string): Set<string> {
   let entries: string[]
   try { entries = readdirSync(absDir) } catch { return names }
   for (const name of entries) {
-    try { if (lstatSync(join(absDir, name)).isDirectory()) names.add(name) } catch {   }
+    try { if (lstatSync(join(absDir, name)).isDirectory()) names.add(name) } catch {}
   }
   return names
 }
@@ -541,7 +541,7 @@ export function detectProject(root: string, options: { agentPresets?: readonly s
     risks[0] = 'Root create is disabled because a hidden secret is at the project root; create files in a writable project folder instead. Existing root files remain read-only unless listed.'
   }
   for (const path of Object.keys(paths)) if (/(?:^|\/)(?:node_modules|target|\.venv|venv)\/$/.test(path)) risks.push(`${path} is writable. Changes are not in git diff${/(?:node_modules|target)\/$/.test(path) ? ' and can run when you build or test' : ''}.`)
-  try { if (lstatSync(join(root, '.git')).isDirectory()) risks.push('Git commits are not enabled. Use --git commit only if you accept the Git risks described in docs/git-access.md.') } catch {   }
+  try { if (lstatSync(join(root, '.git')).isDirectory()) risks.push('Git commits are not enabled. Use --git commit only if you accept the Git risks described in docs/git-access.md.') } catch {}
   const expectedOutputs = new Set<string>()
   for (const ecosystem of detectedEcosystems) {
     for (const output of ecosystem.outputs) {

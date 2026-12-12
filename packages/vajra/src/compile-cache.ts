@@ -71,7 +71,7 @@ function existingComponentsAreSafe(root: string, dir: string): boolean {
       const info = lstatSync(ancestor)
       if (info.isDirectory()) break
       if (!info.isSymbolicLink()) return false
-    } catch {   }
+    } catch {}
     const parent = dirname(ancestor)
     if (parent === ancestor) return false
     ancestor = parent
@@ -98,7 +98,7 @@ function realPathAnywhere(path: string): string {
 // A cache the confined shell could read or write would let it poison the outer process's compiled code, so it is never used inside a project.
 function stateInsideProjectDir(dir: string): boolean {
   const candidates: string[] = []
-  try { candidates.push(process.cwd()) } catch {   }
+  try { candidates.push(process.cwd()) } catch {}
   const argv = process.argv.slice(2)
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i] as string

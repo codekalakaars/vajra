@@ -63,7 +63,7 @@ const sessionName = ((): string => {
     const parsed: unknown = JSON.parse(process.argv[19] ?? '""')
     const cleaned = cleanSessionName(parsed)
     if (cleaned !== undefined) return cleaned
-  } catch {   }
+  } catch {}
   return defaultSessionName(null, projectDir ?? '')
 })()
 const traceExecOnly = process.argv[20] === '1'
@@ -148,7 +148,7 @@ if (relay !== null) {
     const configPath = join(cacheDir, 'cabal', 'config')
     try {
       let existing: string | null = null
-      try { existing = readFileSync(configPath, 'utf-8') } catch {   }
+      try { existing = readFileSync(configPath, 'utf-8') } catch {}
       const next = existing === null ? cabalConfigContent() : cabalConfigUpgraded(existing)
       if (next !== null) {
         mkdirSync(join(cacheDir, 'cabal'), { recursive: true })

@@ -611,7 +611,7 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
   server.on('close', () => {
     // The listener disappearing means the route is gone; the caller keeps the namespace and must not fall back to an open network.
     if (!closing) {
-      try { onUnexpectedClose() } catch {   }
+      try { onUnexpectedClose() } catch {}
     }
   })
 

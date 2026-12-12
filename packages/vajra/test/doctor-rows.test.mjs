@@ -362,7 +362,7 @@ test('activity and dashboard rows: a state root that cannot be created is a prob
   const ro = join(root, 'ro')
   mkdirSync(ro, { mode: 0o555 })
   chmodSync(ro, 0o555)
-  t.after(() => { try { chmodSync(ro, 0o755) } catch {   } })
+  t.after(() => { try { chmodSync(ro, 0o755) } catch {} })
   const env = envFor(root, { XDG_STATE_HOME: join(ro, 'state') })
   const activity = checkActivity({ env, countSessions: () => 0 })
   assert.equal(activity.status, 'problem')

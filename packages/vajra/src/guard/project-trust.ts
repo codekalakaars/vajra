@@ -75,7 +75,7 @@ function readRecordFile(path: string, project: string | null): ProjectTrustRecor
   } catch {
     return null
   } finally {
-    if (fd >= 0) { try { closeSync(fd) } catch {   } }
+    if (fd >= 0) { try { closeSync(fd) } catch {} }
   }
 }
 
@@ -120,7 +120,7 @@ function writeRecord(root: string, path: string, record: ProjectTrustRecord): vo
     writeFileSync(staging, `${JSON.stringify({ version: 1, project: record.project, trusted: record.trusted }, null, 2)}\n`, { flag: 'wx', mode: 0o600 })
     renameSync(staging, path)
   } catch (error) {
-    try { rmSync(staging, { force: true }) } catch {   }
+    try { rmSync(staging, { force: true }) } catch {}
     throw error
   }
 }
@@ -145,7 +145,7 @@ export function revokeProjectTrust(project: string, env: NodeJS.ProcessEnv = pro
     if (readRecordFile(path, project) === null) {
       try { lstatSync(path) } catch { return }
     }
-    try { rmSync(path); removed = true } catch {   }
+    try { rmSync(path); removed = true } catch {}
   })
   return removed
 }
@@ -183,5 +183,5 @@ export function recordConsentForWrite(projectRoot: string, previous: Buffer | 'n
       }
     }
     recordProjectTrust(project, hashPolicyBytes(newText), env)
-  } catch {   }
+  } catch {}
 }

@@ -261,7 +261,7 @@ function realGrants(ctx: JudgeContext): RealGrants {
     return ctx.grants
   } finally {
     for (const dir of placeholders) {
-      try { rmSync(dir, { recursive: true, force: true }) } catch {   }
+      try { rmSync(dir, { recursive: true, force: true }) } catch {}
     }
   }
 }
@@ -575,7 +575,7 @@ function judgeHost(givenTarget: string, host: string, port: number, ctx: JudgeCo
   try {
     const detected = detectProject(projectRoot, { agentPresets })
     ecosystemPreset = detected.detectedEcosystems.some(found => found.preset === preset)
-  } catch {   }
+  } catch {}
   if (ecosystemPreset) {
     return {
       ...base, networkMode: 'restricted', allowed: true,

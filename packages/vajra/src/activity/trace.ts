@@ -67,7 +67,7 @@ export function startTracing(options: StartTracingOptions): TraceHandle | null {
       // The supervisor callback must never throw into it: an escaping exception can take the process down, and recording must never stop a session.
       try {
         record(json, options, log !== null ? log : null, denials)
-      } catch {   }
+      } catch {}
     })
   } catch (error) {
     closeFd(options.socketFd)

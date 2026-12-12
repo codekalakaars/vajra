@@ -90,7 +90,7 @@ export function savePolicyHistory(projectReal: string, text: string, env: NodeJS
   if (newest !== undefined) {
     try {
       if (readFileSync(join(dir, newest), 'utf-8') === text) return null
-    } catch {   }
+    } catch {}
   }
   const suffix = createHash('sha256').update(text).digest('hex').slice(0, 8)
   let time = Math.max(now, lastSavedTime + 1, ...(newest === undefined ? [] : [entryTime(newest) + 1]))
@@ -102,7 +102,7 @@ export function savePolicyHistory(projectReal: string, text: string, env: NodeJS
       if ((error as NodeJS.ErrnoException)?.code === 'EEXIST') { time += 1; continue }
       throw error
     }
-    try { chmodSync(join(dir, name), 0o600) } catch {   }
+    try { chmodSync(join(dir, name), 0o600) } catch {}
     lastSavedTime = time
     prunePolicyHistory(dir)
     return name
@@ -112,7 +112,7 @@ export function savePolicyHistory(projectReal: string, text: string, env: NodeJS
 function prunePolicyHistory(dir: string): void {
   const names = entryNames(dir).sort(newestFirst)
   for (const name of names.slice(POLICY_HISTORY_LIMIT)) {
-    try { unlinkSync(join(dir, name)) } catch {   }
+    try { unlinkSync(join(dir, name)) } catch {}
   }
 }
 

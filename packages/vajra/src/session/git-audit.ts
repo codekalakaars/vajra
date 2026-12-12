@@ -98,7 +98,7 @@ export function inspectCurrentGitState(project: string, knownModules: ReadonlySe
         }
       }
     }
-  } catch {   }
+  } catch {}
   for (const gitDir of gitDirs) {
     const commondir = join(gitDir, 'commondir')
     if (isMainGitDir(project, gitDir) && existsSync(commondir) && !knownCommondirs.has(commondir)) {
@@ -157,7 +157,7 @@ function findGitDirs(project: string): string[] {
       const stat = lstatSync(path)
       if (stat.isSymbolicLink()) return
       if (stat.isDirectory() && existsSync(join(path, 'HEAD')) && (existsSync(join(path, 'objects')) || existsSync(join(path, 'commondir')))) found.add(resolve(path))
-    } catch {   }
+    } catch {}
   }
   const root = join(project, '.git')
   inspect(root)
@@ -171,9 +171,9 @@ function findGitDirs(project: string): string[] {
         try {
           const common = resolve(gitdir, readFileSync(join(gitdir, 'commondir'), 'utf8').trim())
           inspect(common)
-        } catch {   }
+        } catch {}
       }
-    } catch {   }
+    } catch {}
   }
   const walkedModules = new Set<string>()
   const walkModules = (dir: string, depth = 0): void => {
@@ -190,7 +190,7 @@ function findGitDirs(project: string): string[] {
           else walkModules(path, depth + 1)
         }
       }
-    } catch {   }
+    } catch {}
   }
   for (const dir of [...found]) walkModules(join(dir, 'modules'))
   const scanWorktree = (dir: string, depth = 0): void => {
@@ -206,13 +206,13 @@ function findGitDirs(project: string): string[] {
               const match = /^gitdir:\s*(.+)\s*$/m.exec(readFileSync(path, 'utf8'))
               if (match) inspect(resolve(dir, match[1] as string))
             }
-          } catch {   }
+          } catch {}
         } else if (name !== 'node_modules' && name !== 'target') {
           const path = join(dir, name)
-          try { if (lstatSync(path).isDirectory()) scanWorktree(path, depth + 1) } catch {   }
+          try { if (lstatSync(path).isDirectory()) scanWorktree(path, depth + 1) } catch {}
         }
       }
-    } catch {   }
+    } catch {}
   }
   scanWorktree(project)
   for (const dir of [...found]) walkModules(join(dir, 'modules'))
@@ -236,7 +236,7 @@ function findModuleDirs(gitDirs: readonly string[]): string[] {
         found.add(resolve(path))
         if (existsSync(join(path, 'HEAD')) && existsSync(join(path, 'objects'))) roots.add(join(path, 'modules'))
       }
-    } catch {   }
+    } catch {}
   }
   return [...found].sort()
 }

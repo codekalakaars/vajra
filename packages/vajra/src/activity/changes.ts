@@ -70,8 +70,8 @@ function summariseDir(path: string): FileStamp | null {
       if (child !== null && child.mtimeMs > newest) newest = child.mtimeMs
       for (let i = 0; i < entry.name.length; i++) fold = (fold * 31 + entry.name.charCodeAt(i)) % 2_147_483_647
     }
-  } catch {   } finally {
-    try { dir.closeSync() } catch {   }
+  } catch {} finally {
+    try { dir.closeSync() } catch {}
   }
   return { size: (fold + count * 31) % 2_147_483_647, mtimeMs: newest }
 }
@@ -86,7 +86,7 @@ export function snapshotTree(root: string, limits: SnapshotLimits = DEFAULT_LIMI
   // Null prototype: a project file literally named `__proto__` must be an ordinary entry, not an assignment to the snapshot's prototype.
   const files: Snapshot = Object.create(null) as Snapshot
   let rootReal = root
-  try { rootReal = realpathSync(root) } catch {   }
+  try { rootReal = realpathSync(root) } catch {}
   const insideRoot = (path: string): boolean => path === rootReal || path.startsWith(`${rootReal}${sep}`)
   const started = Date.now()
   let truncated = false
@@ -158,8 +158,8 @@ export function snapshotTree(root: string, limits: SnapshotLimits = DEFAULT_LIMI
         const stamped = stamp(join(abs, entry.name))
         if (stamped !== null) { files[childRel] = stamped; count++ }
       }
-    } catch {   } finally {
-      try { dir.closeSync() } catch {   }
+    } catch {} finally {
+      try { dir.closeSync() } catch {}
     }
     if (truncated) break
   }

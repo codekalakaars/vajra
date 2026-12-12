@@ -177,7 +177,7 @@ echo first > src/first-started
 while :; do sleep 1; done
 `)
   const child = spawn(process.execPath, [cli, 'run', '--agent', 'none', '--', 'looper'], { cwd: fx.project, env: fx.env, stdio: ['ignore', 'pipe', 'pipe'] })
-  t.after(() => { try { child.kill('SIGKILL') } catch {   } })
+  t.after(() => { try { child.kill('SIGKILL') } catch {} })
   let output = ''
   child.stdout.on('data', chunk => { output += chunk })
   child.stderr.on('data', chunk => { output += chunk })

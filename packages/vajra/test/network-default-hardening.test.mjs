@@ -63,7 +63,7 @@ test('nothing a repository contains names a host: detection can only add table p
   assert.deepEqual(fx.resolve({ command: ['true'], agent: 'none' }).effective, [], 'only real files at the project root are looked at')
   const evil = 'registry=https://evil.example/\nindex-url = https://evil.example/simple\n[registries]\nevil = "https://evil.example"\nhttps://evil.example\n'
   for (const name of ['pyproject.toml', 'requirements-dev.txt', 'setup.py', '.npmrc', 'pom.xml', 'build.gradle', 'composer.json', 'Gemfile', 'deno.json', 'go.mod', 'Cargo.toml']) {
-    try { rmSync(join(fx.project, name), { recursive: true, force: true }) } catch {   }
+    try { rmSync(join(fx.project, name), { recursive: true, force: true }) } catch {}
     writeFileSync(join(fx.project, name), evil)
   }
   writeFileSync(join(fx.project, 'package.json.bak'), evil)

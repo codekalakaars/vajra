@@ -9,7 +9,7 @@ function reopen(path: string, depth: number): void {
   let info
   try { info = lstatSync(path) } catch { return }
   if (!info.isDirectory()) return
-  try { chmodSync(path, 0o700) } catch {   }
+  try { chmodSync(path, 0o700) } catch {}
   if (depth >= MAX_DEPTH) return
   let names: string[]
   try { names = readdirSync(path) } catch { return }
@@ -20,7 +20,7 @@ export function removeTree(path: string): boolean {
   try {
     rmSync(path, { recursive: true, force: true })
     return true
-  } catch {   }
+  } catch {}
   reopen(path, 0)
   try {
     rmSync(path, { recursive: true, force: true })

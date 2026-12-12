@@ -50,7 +50,7 @@ export function readPolicyBytes(file: string): Buffer | null {
   } catch {
     return null
   } finally {
-    if (fd >= 0) { try { closeSync(fd) } catch {   } }
+    if (fd >= 0) { try { closeSync(fd) } catch {} }
   }
 }
 
@@ -80,7 +80,7 @@ export function withTrustedLock(dir: string, fn: () => void): void {
   try {
     fn()
   } finally {
-    if (held) { try { unlinkSync(lock) } catch {   } }
+    if (held) { try { unlinkSync(lock) } catch {} }
   }
 }
 
@@ -95,7 +95,7 @@ function readTrusted(dir: string): string[] {
 
 export function recordTrustedPolicy(projectReal: string, text: string, env: NodeJS.ProcessEnv = process.env): void {
   const dir = projectDir(projectReal, env)
-  try { writeTrusted(dir, text) } catch {   }
+  try { writeTrusted(dir, text) } catch {}
 }
 
 function writeTrusted(dir: string, text: string): void {
@@ -152,7 +152,7 @@ export function beginNoPolicySession(projectReal: string, env: NodeJS.ProcessEnv
   } catch (error) {
     process.stderr.write(`vajra: warning: could not record this session in ${dir} (${error instanceof Error ? error.message : String(error)}); a policy file written by a session that is killed will not be caught\n`)
   }
-  return { end: () => { ownSessions.delete(projectReal); try { rmSync(join(dir, name), { force: true }) } catch {   } } }
+  return { end: () => { ownSessions.delete(projectReal); try { rmSync(join(dir, name), { force: true }) } catch {} } }
 }
 
 function stamp(now: Date): string {
@@ -172,7 +172,7 @@ export function checkPolicyFile(projectReal: string, options: { ownSession?: boo
   const dir = projectDir(projectReal, env)
   const found = markers(dir)
   const clearDead = (): void => {
-    for (const name of found) if (!markerAlive(name)) { try { rmSync(join(dir, name), { force: true }) } catch {   } }
+    for (const name of found) if (!markerAlive(name)) { try { rmSync(join(dir, name), { force: true }) } catch {} }
   }
   const file = join(projectReal, POLICY_FILE)
   let kind: 'file' | 'other' | 'none'
@@ -230,7 +230,7 @@ export function rejectPlantedPolicy(projectReal: string, options: { ownSession?:
 export function replacePolicyFile(projectRoot: string, text: string, options: { trusted: boolean; env?: NodeJS.ProcessEnv; consent?: 'carry' | 'fresh' } = { trusted: true }): void {
   const env = options.env ?? process.env
   let real = projectRoot
-  try { real = realpathSync(projectRoot) } catch {   }
+  try { real = realpathSync(projectRoot) } catch {}
   if (options.trusted) {
     recordTrustedPolicy(real, text, env)
     const file = join(projectRoot, POLICY_FILE)
@@ -249,7 +249,7 @@ export function replacePolicyFile(projectRoot: string, text: string, options: { 
       writeFileSync(temp, text, { flag: 'wx' })
     }
   } catch {
-    if (temp !== null) { try { unlinkSync(temp) } catch {   } }
+    if (temp !== null) { try { unlinkSync(temp) } catch {} }
     temp = null
   }
   if (temp === null) {
@@ -259,7 +259,7 @@ export function replacePolicyFile(projectRoot: string, text: string, options: { 
   try {
     renameSync(temp, file)
   } catch (error) {
-    try { unlinkSync(temp) } catch {   }
+    try { unlinkSync(temp) } catch {}
     throw error
   }
 }
@@ -280,7 +280,7 @@ export function enclosingPolicyWarnings(projectReal: string, home: string): stri
   while (above !== '/' && above !== home && projectReal.startsWith(`${above}/`)) {
     const file = join(above, POLICY_FILE)
     let isFile = false
-    try { isFile = lstatSync(file).isFile() } catch {   }
+    try { isFile = lstatSync(file).isFile() } catch {}
     if (isFile) {
       const rel = projectReal.slice(above.length + 1)
       let reach: 'write' | 'create' | null = null
@@ -288,7 +288,7 @@ export function enclosingPolicyWarnings(projectReal: string, home: string): stri
         const policy = loadProjectPolicy(above)
         if (policy.create.includes(`${rel}/`)) reach = 'create'
         else if (rightsFor(policy.config, `${rel}/${POLICY_FILE}`).write) reach = 'write'
-      } catch {   }
+      } catch {}
       if (reach !== null) {
         warnings.push(`vajra: warning: ${POLICY_FILE} here may have been written by a confined command: the enclosing project ${above} lets its sessions ${reach === 'write' ? 'write' : 'create new names in'} ${rel}/. Review this ${POLICY_FILE}, or start vajra in ${above}\n`)
       }

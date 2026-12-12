@@ -138,7 +138,7 @@ function balancedPolicyObject(projectRoot: string): Record<string, unknown> {
 
 export function checkedPolicyText(projectRoot: string): string | null {
   let real = projectRoot
-  try { real = realpathSync(projectRoot) } catch {   }
+  try { real = realpathSync(projectRoot) } catch {}
   let verdict
   try {
     verdict = checkPolicyFile(real)
@@ -164,7 +164,7 @@ export function presetPolicyObject(projectRoot: string, preset: PanelPreset | un
 export function loadPanelPolicy(projectRoot: string, preset: PanelPreset | undefined = undefined): ProjectPolicy {
   const file = join(projectRoot, POLICY_FILE)
   // Judged first, so a policy file the confined command planted is set aside before anything here reads it.
-  try { checkedPolicyText(projectRoot) } catch {   }
+  try { checkedPolicyText(projectRoot) } catch {}
   if (existsSync(file)) {
     let top: Record<string, unknown>
     try { top = readPolicyObject(file) } catch { return loadProjectPolicy(projectRoot) }
@@ -218,7 +218,7 @@ function restorePolicyFile(projectRoot: string, file: string, before: string | n
 function saveReplacedPolicyText(projectRoot: string, before: string | null, nextText: string): string | null {
   if (before === null || before === nextText) return null
   let real = projectRoot
-  try { real = realpathSync(projectRoot) } catch {   }
+  try { real = realpathSync(projectRoot) } catch {}
   return recordPolicyHistory(real, before)
 }
 
@@ -226,7 +226,7 @@ function dropSavedPolicyText(projectRoot: string, name: string | null): void {
   if (name === null) return
   let real = projectRoot
   try { real = realpathSync(projectRoot) } catch { return }
-  try { removePolicyHistoryEntry(real, name) } catch {   }
+  try { removePolicyHistoryEntry(real, name) } catch {}
 }
 
 export function writePolicyFile(projectRoot: string, next: Record<string, unknown>, preset: PanelPreset | undefined = undefined): void {

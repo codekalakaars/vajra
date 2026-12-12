@@ -30,7 +30,7 @@ function fixture(t) {
   const children = []
   // Kill, then wait for the exits themselves (bounded poll), not a fixed 200ms: on a loaded machine the processes may need longer to die, and removing the tree under them is the ENOTEMPTY race removeTree retries.
   t.after(async () => {
-    for (const child of children) { try { child.kill('SIGKILL') } catch {   } }
+    for (const child of children) { try { child.kill('SIGKILL') } catch {} }
     const deadline = Date.now() + 10_000
     while (Date.now() < deadline && children.some(c => c.exitCode === null && c.signalCode === null)) await delay(25)
     await removeTree(root)

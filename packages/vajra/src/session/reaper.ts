@@ -50,7 +50,7 @@ function start(): ChildProcess | null {
 }
 
 function tell(line: string): void {
-  try { start()?.stdin?.write(line) } catch {   }
+  try { start()?.stdin?.write(line) } catch {}
 }
 
 export function removeIfKilled(paths: readonly string[]): () => void {

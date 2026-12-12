@@ -240,14 +240,14 @@ test('stop by name ends a real running session', { skip: skipReal }, async t => 
   const child = spawn(process.execPath, [cli, 'run', '--name', 'sleeper', '--headless', '--network', 'open', '--agent', 'none', '--', 'sleep', '30'], {
     cwd: fx.project, env: fx.env, stdio: ['ignore', 'pipe', 'pipe'],
   })
-  t.after(() => { try { child.kill('SIGKILL') } catch {   } })
+  t.after(() => { try { child.kill('SIGKILL') } catch {} })
   const exited = new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal })))
   const deadline = Date.now() + 15_000
   while (Date.now() < deadline) {
     const listed = fx.run(['status', '--json'])
     try {
       if (JSON.parse(listed.stdout).sessions.some(s => s.name === 'sleeper')) break
-    } catch {   }
+    } catch {}
     await new Promise(resolve => setTimeout(resolve, 100))
   }
   const stopped = fx.run(['stop', 'sleep'])

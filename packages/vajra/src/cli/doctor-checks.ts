@@ -780,7 +780,7 @@ export async function probeRestrictedNetwork(options: RestrictedProbeOptions = {
     if (session !== null) {
       try {
         await session.close()
-      } catch {   }
+      } catch {}
     }
   }
 
@@ -847,7 +847,7 @@ export async function probeRestrictedNetwork(options: RestrictedProbeOptions = {
   } finally {
     try {
       rmSync(root, { recursive: true, force: true })
-    } catch {   }
+    } catch {}
   }
 }
 
@@ -946,6 +946,6 @@ export async function probeCommandRecording(options: CommandRecordingProbeOption
   } finally {
     try {
       rmSync(root, { recursive: true, force: true })
-    } catch {   }
+    } catch {}
   }
 }

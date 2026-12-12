@@ -497,7 +497,7 @@ test('SIGKILL of the outer process still removes the automatic session cgroup (d
   const child = spawn(process.execPath, [cli, 'run', '--headless', '--agent', 'none', '--max-disk', '0', '--', 'sleep', '60'], {
     cwd: fx.project, env: fx.env, stdio: ['ignore', 'ignore', 'pipe'],
   })
-  t.after(() => { try { child.kill('SIGKILL') } catch {   } })
+  t.after(() => { try { child.kill('SIGKILL') } catch {} })
   const exited = new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal })))
   const ours = () => sessionLeafs(parentDir).filter(name => name.startsWith(`vajra-${child.pid}-`))
   const appearDeadline = Date.now() + 30_000

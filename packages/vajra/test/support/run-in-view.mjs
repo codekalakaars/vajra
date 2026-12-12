@@ -18,7 +18,7 @@ function enterStateDir(home, projectRoot, options) {
   const saved = process.env.XDG_STATE_HOME
   process.env.XDG_STATE_HOME = join(home, '.local', 'state')
   if (options.trust !== false && projectRoot !== undefined && existsSync(join(projectRoot, '.vajra.json'))) {
-    try { trustPolicyFile(projectRoot, process.env) } catch {   }
+    try { trustPolicyFile(projectRoot, process.env) } catch {}
   }
   return saved
 }
@@ -49,7 +49,7 @@ function launchOptions(options, networkSession, projectRoot) {
   const out = {}
   if (!networkSession && options.networkMode === undefined) {
     let namesNetwork = false
-    try { namesNetwork = readFileSync(join(projectRoot ?? '', '.vajra.json'), 'utf-8').includes('"network"') } catch {   }
+    try { namesNetwork = readFileSync(join(projectRoot ?? '', '.vajra.json'), 'utf-8').includes('"network"') } catch {}
     if (!namesNetwork) out.networkMode = 'open'
   }
   if (options.networkMode !== undefined) out.networkMode = options.networkMode

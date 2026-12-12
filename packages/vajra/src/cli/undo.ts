@@ -60,7 +60,7 @@ function currentPolicyText(file: string): string | null {
     }
     return buffer.subarray(0, length).toString('utf-8')
   } finally {
-    if (fd >= 0) { try { closeSync(fd) } catch {   } }
+    if (fd >= 0) { try { closeSync(fd) } catch {} }
   }
 }
 
@@ -149,7 +149,7 @@ async function runUndo(options: UndoOptions): Promise<number> {
   const saved = current === null ? null : recordPolicyHistory(projectRoot, current)
   const dropSaved = (): void => {
     if (saved === null) return
-    try { removePolicyHistoryEntry(projectRoot, saved) } catch {   }
+    try { removePolicyHistoryEntry(projectRoot, saved) } catch {}
   }
 
   try {

@@ -72,7 +72,7 @@ function processesWith(marker) {
     try {
       const command = readFileSync(`/proc/${entry}/cmdline`, 'utf-8').split('\0').join(' ')
       if (command.includes(marker)) found.push(`${entry} ${command}`)
-    } catch {   }
+    } catch {}
   }
   return found
 }
@@ -85,7 +85,7 @@ function listeningSocketInodes(pid) {
       const link = readlinkSync(`/proc/${pid}/fd/${fd}`)
       const match = /^socket:\[(\d+)\]$/.exec(link.trim())
       if (match) inodes.add(match[1])
-    } catch {   }
+    } catch {}
   }
   const listening = new Set()
   for (const line of readFileSync('/proc/net/tcp', 'utf-8').split('\n').slice(1)) {
@@ -123,7 +123,7 @@ test('headless starts no control-page listener, and a policy edit restarts nothi
   writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'out/': { write: true } } }))
   fx.fake('looper', '#!/bin/sh\necho started > out/started.txt\nexec sleep 1000\n')
   const child = spawn(process.execPath, [cli, 'run', '--headless', '--agent', 'none', '--', 'looper'], { cwd: fx.project, env: fx.env, stdio: ['ignore', 'pipe', 'pipe'] })
-  t.after(() => { try { child.kill('SIGKILL') } catch {   } })
+  t.after(() => { try { child.kill('SIGKILL') } catch {} })
   let stderr = ''
   child.stderr.on('data', chunk => { stderr += chunk })
   child.stdout.on('data', () => {})
@@ -410,7 +410,7 @@ fs.writeFileSync('out/started.txt', 'yes')
 setInterval(() => {}, 1000)
 `)
     const child = spawn(process.execPath, [cli, 'run', '--headless', '--agent', 'none', '--', 'trapagent'], { cwd: fx.project, env: fx.env, stdio: ['ignore', 'pipe', 'pipe'] })
-    t.after(() => { try { child.kill('SIGKILL') } catch {   } })
+    t.after(() => { try { child.kill('SIGKILL') } catch {} })
     child.stdout.on('data', () => {})
     let stderr = ''
     child.stderr.on('data', chunk => { stderr += chunk })
@@ -435,7 +435,7 @@ test('SIGKILL of Vajra still kills the confined command (--die-with-parent)', { 
   writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'out/': { write: true, delete: true } } }))
   fx.fake('looper', '#!/bin/sh\necho started > out/started.txt\nwhile :; do sleep 1; done\n')
   const child = spawn(process.execPath, [cli, 'run', '--headless', '--agent', 'none', '--', 'looper'], { cwd: fx.project, env: fx.env, stdio: ['ignore', 'pipe', 'pipe'] })
-  t.after(() => { try { child.kill('SIGKILL') } catch {   } })
+  t.after(() => { try { child.kill('SIGKILL') } catch {} })
   child.stdout.on('data', () => {})
   child.stderr.on('data', () => {})
   assert.ok(await waitFor(() => existsSync(join(fx.project, 'out', 'started.txt'))))

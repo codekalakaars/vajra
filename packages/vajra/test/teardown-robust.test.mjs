@@ -15,7 +15,7 @@ const skip = view.works ? false : `bubblewrap cannot build the view here: ${view
 
 test('removeTree removes a tree whose directories were chmod\'ed to 0, never follows a link, and never throws', t => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-rm-')))
-  t.after(() => { try { chmodSync(join(root, 'a'), 0o700); chmodSync(join(root, 'a', 'b'), 0o700) } catch {   } rmSync(root, { recursive: true, force: true }) })
+  t.after(() => { try { chmodSync(join(root, 'a'), 0o700); chmodSync(join(root, 'a', 'b'), 0o700) } catch {} rmSync(root, { recursive: true, force: true }) })
   const outside = join(root, 'outside')
   mkdirSync(outside, { mode: 0o755 })
   writeFileSync(join(outside, 'keep.txt'), 'kept')
@@ -34,7 +34,7 @@ test('removeTree removes a tree whose directories were chmod\'ed to 0, never fol
 test('a program that chmods its TMPDIR subtree and the inbound directory to 0 cannot crash the teardown or leave the proxy directory', { skip }, t => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-teardown-')))
   t.after(() => {
-    const walk = dir => { try { chmodSync(dir, 0o700); for (const name of readdirSync(dir)) walk(join(dir, name)) } catch {   } }
+    const walk = dir => { try { chmodSync(dir, 0o700); for (const name of readdirSync(dir)) walk(join(dir, name)) } catch {} }
     walk(root)
     rmSync(root, { recursive: true, force: true })
   })

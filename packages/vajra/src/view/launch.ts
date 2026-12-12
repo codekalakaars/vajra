@@ -149,14 +149,14 @@ export function bubblewrapArgs(options: { projectRoot: string; view: ViewPlan; c
         const real = realpathSync(path)
         if (!['/usr', '/etc'].includes(real)) systemArgs.push('--ro-bind', real, real)
       } else systemArgs.push('--ro-bind', path, path)
-    } catch {   }
+    } catch {}
   }
   for (const path of ['/bin', '/sbin', '/lib', '/lib64']) {
     try {
       const info = lstatSync(path)
       if (info.isSymbolicLink()) systemArgs.push('--symlink', readlinkSync(path), path)
       else systemArgs.push('--ro-bind', path, path)
-    } catch {   }
+    } catch {}
   }
   return [
     '--die-with-parent',

@@ -32,7 +32,7 @@ function fixture(t) {
   const track = child => { spawned.push(child); return child }
   t.after(() => {
     for (const child of spawned) {
-      try { child.kill('SIGKILL') } catch {   }
+      try { child.kill('SIGKILL') } catch {}
     }
     rmSync(root, { recursive: true, force: true })
   })
@@ -88,7 +88,7 @@ function fixture(t) {
       })
       return { child, port, token, base, call, raw, exited: new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal }))) }
     } catch (error) {
-      try { child.kill('SIGKILL') } catch {   }
+      try { child.kill('SIGKILL') } catch {}
       throw error
     }
   }

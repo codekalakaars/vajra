@@ -79,7 +79,7 @@ test('a real child is reported existing, then gone once waited for', async () =>
     assert.equal(await waitGone(child.pid, 2000, { intervalMs: 20 }), true)
     assert.equal(processGone(child.pid), true)
   } finally {
-    try { child.kill('SIGKILL') } catch {   }
+    try { child.kill('SIGKILL') } catch {}
   }
 })
 

@@ -46,7 +46,7 @@ export function getOrStartActivityLog(init: SessionInit, write: (line: string) =
     if (baseline !== null && baseline.scope !== undefined && walk?.scope !== undefined && projectRoot !== null) {
       const widened = rescopeBaseline(baseline, walk.scope, walk.limits ?? activityWalkLimits(), projectRoot)
       if (widened) {
-        try { saveBaseline(join(current.dir, 'baseline.json'), baseline) } catch {   }
+        try { saveBaseline(join(current.dir, 'baseline.json'), baseline) } catch {}
         current.note('the session restarted with wider write rights: the before/after comparison now also covers the newly writable parts, from the restart')
       }
     }
@@ -63,7 +63,7 @@ export function getOrStartActivityLog(init: SessionInit, write: (line: string) =
   projectRoot = init.project
   if (init.sources.changes) {
     baseline = snapshotTree(init.project, walk?.limits ?? activityWalkLimits(), walk?.scope)
-    try { saveBaseline(join(current.dir, 'baseline.json'), baseline) } catch {   }
+    try { saveBaseline(join(current.dir, 'baseline.json'), baseline) } catch {}
     if (baseline.truncated) current.note('the project is large: the before/after comparison covers only part of it')
     else if (walk?.scope !== undefined) current.note('the before/after comparison covers only the parts of the project this session could write, so a very large project stays fast to compare')
   }

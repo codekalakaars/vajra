@@ -87,7 +87,7 @@ test('a real session records its rules; status and the dashboard say when the fi
   delete env.VAJRA_HEADLESS
   const child = spawn(process.execPath, [cli, 'run', '--agent', 'none', '--', 'sh', '-c', 'echo x >> src/runs; sleep 60'], { cwd: projectDir, env, stdio: 'ignore' })
   t.after(async () => {
-    try { child.kill('SIGKILL') } catch {   }
+    try { child.kill('SIGKILL') } catch {}
     const deadline = Date.now() + 10_000
     while (Date.now() < deadline && child.exitCode === null && child.signalCode === null) await delay(25)
     await removeTree(root)

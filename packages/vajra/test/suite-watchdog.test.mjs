@@ -40,9 +40,9 @@ function fixture(t) {
         try {
           const cmd = readFileSync(`/proc/${pid}/cmdline`, 'utf-8')
           if (cmd.includes(root)) process.kill(pid, 'SIGKILL')
-        } catch {   }
+        } catch {}
       }
-    } catch {   }
+    } catch {}
     await removeTree(root)
   })
   const hang = join(root, 'fake-hang.cjs')
@@ -85,7 +85,7 @@ async function waitFor(predicate, what, timeoutMs = 30_000) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     let value = null
-    try { value = predicate() } catch {   }
+    try { value = predicate() } catch {}
     if (value) return value
     await delay(100)
   }
@@ -98,10 +98,10 @@ async function awaitExit(run, what, timeoutMs = 60_000) {
     const done = await Promise.race([run.exited, delay(250).then(() => null)])
     if (done !== null) return done
   }
-  try { run.child.kill('SIGTERM') } catch {   }
+  try { run.child.kill('SIGTERM') } catch {}
   const done = await Promise.race([run.exited, delay(5000).then(() => null)])
   if (done !== null) return done
-  try { run.child.kill('SIGKILL') } catch {   }
+  try { run.child.kill('SIGKILL') } catch {}
   assert.fail(`run-suite.sh did not exit within ${timeoutMs}ms (${what}); output so far:\n${run.output()}`)
 }
 

@@ -53,7 +53,7 @@ function fixture(t) {
       for (const entry of entries) {
         const full = join(dir, entry.name)
         if (entry.isDirectory()) walk(full)
-        else if (entry.isFile() && statSync(full).size < 1024 * 1024) { try { texts.push(readFileSync(full, 'utf-8')) } catch {   } }
+        else if (entry.isFile() && statSync(full).size < 1024 * 1024) { try { texts.push(readFileSync(full, 'utf-8')) } catch {} }
       }
     }
     walk(join(state, 'vajra', 'activity'))

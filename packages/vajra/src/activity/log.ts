@@ -62,11 +62,11 @@ export function assertDirCreatable(dir: string, label: string, fix: string): voi
   try {
     lstatSync(dir)
     return
-  } catch {   }
+  } catch {}
   const ancestor = uncreatableAncestor(dir)
   if (ancestor === null) return
   let isDir = false
-  try { isDir = lstatSync(ancestor).isDirectory() } catch {   }
+  try { isDir = lstatSync(ancestor).isDirectory() } catch {}
   throw new Error(isDir
     ? `cannot create ${label} ${dir}: ${ancestor} is not writable; ${fix}`
     : `cannot create ${label} ${dir}: ${ancestor} exists and is not a directory; ${fix}`)
@@ -104,7 +104,7 @@ export class ActivityLog {
 
   static start(meta: Omit<SessionMeta, 'version' | 'id' | 'pid' | 'startedAt'>, root = activityRoot()): ActivityLog {
     privateDir(root)
-    try { pruneActivity(root) } catch {   }
+    try { pruneActivity(root) } catch {}
     let dir: string | null = null
     for (let attempt = 0; attempt < 20 && dir === null; attempt++) {
       const candidate = join(root, newSessionId())
@@ -184,36 +184,36 @@ export class ActivityLog {
   setCgroup(info: NonNullable<SessionMeta['cgroup']>): void {
     if (this.fd === null) return
     this.meta.cgroup = info
-    try { writeAtomic(join(this.dir, 'meta.json'), JSON.stringify(this.meta)) } catch {   }
+    try { writeAtomic(join(this.dir, 'meta.json'), JSON.stringify(this.meta)) } catch {}
   }
 
   setOverload(level: 'ok' | 'warning' | 'critical', why: string, actsAt?: number | null): void {
     if (this.fd === null) return
     if (level === 'ok') { if (this.meta.overload === undefined) return; delete this.meta.overload }
     else this.meta.overload = { level, why: why.slice(0, 300), ...(actsAt !== undefined && actsAt !== null && Number.isFinite(actsAt) ? { actsAt } : {}) }
-    try { writeAtomic(join(this.dir, 'meta.json'), JSON.stringify(this.meta)) } catch {   }
+    try { writeAtomic(join(this.dir, 'meta.json'), JSON.stringify(this.meta)) } catch {}
   }
 
   setPolicyHash(hash: string): void {
     if (this.fd === null || this.meta.policyHash === hash) return
     this.meta.policyHash = hash
-    try { writeAtomic(join(this.dir, 'meta.json'), JSON.stringify(this.meta)) } catch {   }
+    try { writeAtomic(join(this.dir, 'meta.json'), JSON.stringify(this.meta)) } catch {}
   }
 
   setSources(sources: Partial<SessionMeta['sources']>): void {
     Object.assign(this.meta.sources, sources)
-    try { writeAtomic(join(this.dir, 'meta.json'), JSON.stringify(this.meta)) } catch {   }
+    try { writeAtomic(join(this.dir, 'meta.json'), JSON.stringify(this.meta)) } catch {}
   }
 
   setPolicy(policy: string, network: SessionMeta['network']): void {
     this.meta.policy = policy
     this.meta.network = network
-    try { writeAtomic(join(this.dir, 'meta.json'), JSON.stringify(this.meta)) } catch {   }
+    try { writeAtomic(join(this.dir, 'meta.json'), JSON.stringify(this.meta)) } catch {}
   }
 
   private close(): void {
     if (this.fd === null) return
-    try { closeSync(this.fd) } catch {   }
+    try { closeSync(this.fd) } catch {}
     this.fd = null
   }
 }
@@ -318,7 +318,7 @@ export function pruneActivity(root = activityRoot(), policy: RetentionPolicy = {
       try {
         const meta = JSON.parse(readFileSync(join(candidate.dir, 'meta.json'), 'utf-8')) as SessionMeta
         liveAgain = meta.endedAt === undefined && Number.isInteger(meta.pid) && isRunning(meta)
-      } catch {   }
+      } catch {}
       if (liveAgain) failures.push({ id: candidate.id, dir: candidate.dir, message: 'its process is running again; left alone' })
       else if (removeSessionDir(candidate.dir)) removed.push(candidate)
       else failures.push({ id: candidate.id, dir: candidate.dir, message: 'not a recognisable session directory any more; left alone' })
@@ -374,8 +374,8 @@ export function readEvents(dir: string): ActivityEvent[] {
         }
       }
     }
-  } catch {   } finally {
-    try { closeSync(fd) } catch {   }
+  } catch {} finally {
+    try { closeSync(fd) } catch {}
   }
   return events
 }

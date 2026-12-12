@@ -98,7 +98,7 @@ export function spawnPty({ argv, cwd, env, cols = 80, rows = 24 }) {
     },
     textSince: mark => pty.output().slice(mark),
     mark: () => pty.output().length,
-    kill: () => { try { send({ cmd: 'shutdown' }) } catch {   } try { proc.kill('SIGKILL') } catch {   } },
+    kill: () => { try { send({ cmd: 'shutdown' }) } catch {} try { proc.kill('SIGKILL') } catch {} },
   }
   readyPromise.then(ev => { pty.childPid = ev.pid }).catch(() => {})
   pty.ready = readyPromise

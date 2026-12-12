@@ -131,7 +131,7 @@ export async function startPanel(options: PanelOptions): Promise<Panel> {
       if (req.method === 'GET' && url.pathname === '/api/status') {
         const problem = policyProblem(options.projectRoot, options.preset)
         let git: 'read-only' | 'commit' = 'read-only'
-        try { git = loadPanelPolicy(options.projectRoot, options.preset).git } catch {   }
+        try { git = loadPanelPolicy(options.projectRoot, options.preset).git } catch {}
         const change = options.change?.() ?? fallbackChange(policyText(options.projectRoot) !== options.appliedPolicy())
         const overload = boundPanelOverload(options.overload !== undefined ? options.overload() : runningOverload())
         return send(res, 200, { project: options.projectRoot, git, pending: change.kind !== 'none', change, preview: change.kind === 'restart' ? options.preview?.() ?? null : null, agent: options.agent(), problem, overload })
@@ -272,7 +272,7 @@ export async function startPanel(options: PanelOptions): Promise<Panel> {
       if (control !== null && socketPath !== undefined) {
         control.closeAllConnections()
         await new Promise<void>(resolve => control!.close(() => resolve()))
-        try { unlinkSync(socketPath) } catch {   }
+        try { unlinkSync(socketPath) } catch {}
       }
       await new Promise<void>(resolve => {
         server.closeAllConnections()

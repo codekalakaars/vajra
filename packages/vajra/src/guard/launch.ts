@@ -254,7 +254,7 @@ function writableGitExecutionPaths(projectReal: string): string | null {
     try {
       const info = statSync(path)
       if (info.isDirectory() && existsSync(join(path, 'HEAD')) && existsSync(join(path, 'objects'))) gitDirs.add(path)
-    } catch {   }
+    } catch {}
   }
   inspect(join(projectReal, '.git'))
   const scan = (dir: string): void => {
@@ -267,7 +267,7 @@ function writableGitExecutionPaths(projectReal: string): string | null {
         inspect(path)
         scan(path)
       }
-    } catch {   }
+    } catch {}
   }
   scan(join(projectReal, '.git', 'modules'))
   const walk = (dir: string, depth = 0): void => {
@@ -281,20 +281,20 @@ function writableGitExecutionPaths(projectReal: string): string | null {
               const match = /^gitdir:\s*(.+)\s*$/m.exec(readFileSync(pointer, 'utf8'))
               if (match) inspect(resolve(dir, match[1] as string))
             }
-          } catch {   }
+          } catch {}
         } else if (name !== 'node_modules' && name !== 'target') {
           const path = join(dir, name)
-          try { if (lstatSync(path).isDirectory() && !lstatSync(path).isSymbolicLink()) walk(path, depth + 1) } catch {   }
+          try { if (lstatSync(path).isDirectory() && !lstatSync(path).isSymbolicLink()) walk(path, depth + 1) } catch {}
         }
       }
-    } catch {   }
+    } catch {}
   }
   walk(projectReal)
   for (const gitDir of [...gitDirs]) scan(join(gitDir, 'modules'))
   for (const gitDir of gitDirs) {
     for (const name of ['config', 'hooks']) {
       const path = join(gitDir, name)
-      try { accessSync(path, constants.W_OK); return path } catch {   }
+      try { accessSync(path, constants.W_OK); return path } catch {}
     }
   }
   return null

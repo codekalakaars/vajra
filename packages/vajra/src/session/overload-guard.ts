@@ -57,7 +57,7 @@ export function readTree(rootPid: number, procRoot = '/proc'): (ProcSample & { s
 
 export function readHost(procRoot = '/proc', cores = cpus().length): HostSample {
   let load1 = 0
-  try { load1 = Number(readFileSync(`${procRoot}/loadavg`, 'utf-8').split(' ')[0]) } catch {   }
+  try { load1 = Number(readFileSync(`${procRoot}/loadavg`, 'utf-8').split(' ')[0]) } catch {}
   let memTotal = 0
   let memAvailable = 0
   try {
@@ -67,7 +67,7 @@ export function readHost(procRoot = '/proc', cores = cpus().length): HostSample 
       if (match[1] === 'MemTotal') memTotal = Number(match[2]) * 1024
       else memAvailable = Number(match[2]) * 1024
     }
-  } catch {   }
+  } catch {}
   return { cores, load1: Number.isFinite(load1) ? load1 : 0, memTotal, memAvailable }
 }
 
@@ -145,9 +145,9 @@ export function startOverloadGuard(options: OverloadGuardOptions): () => void {
     const same = (proc: ProcSample & { start: string }): boolean => {
       try { return parseStat(proc.pid, readFileSync(`${procRoot}/${proc.pid}/stat`, 'utf-8'))?.start === proc.start } catch { return false }
     }
-    for (const proc of members) if (same(proc)) { try { kill(proc.pid, 'SIGTERM') } catch {   } }
+    for (const proc of members) if (same(proc)) { try { kill(proc.pid, 'SIGTERM') } catch {} }
     const timer = setTimeout(() => {
-      for (const proc of members) if (same(proc)) { try { kill(proc.pid, 'SIGKILL') } catch {   } }
+      for (const proc of members) if (same(proc)) { try { kill(proc.pid, 'SIGKILL') } catch {} }
     }, KILL_AFTER_MS)
     timer.unref()
   }

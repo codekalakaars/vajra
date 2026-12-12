@@ -93,8 +93,8 @@ function takeDashboardFile(env: NodeJS.ProcessEnv = process.env): { claimed: str
 function restoreDashboardFile(claimed: string, env: NodeJS.ProcessEnv = process.env): void {
   try {
     linkSync(claimed, dashboardFilePath(env))
-  } catch {   }
-  try { unlinkSync(claimed) } catch {   }
+  } catch {}
+  try { unlinkSync(claimed) } catch {}
 }
 
 export function removeDashboardRecord(env: NodeJS.ProcessEnv = process.env, expected?: DashboardRecord): void {
@@ -109,7 +109,7 @@ export function removeDashboardRecord(env: NodeJS.ProcessEnv = process.env, expe
       }
     }
     rmSync(taken.claimed, { force: true })
-  } catch {   }
+  } catch {}
 }
 
 function writeDashboardRecord(record: DashboardRecord, env: NodeJS.ProcessEnv): void {
@@ -139,8 +139,8 @@ function writeDashboardRecord(record: DashboardRecord, env: NodeJS.ProcessEnv): 
     chmodSync(path, 0o600)
     rmSync(staging, { force: true })
   } catch (error) {
-    if (fd !== null) { try { closeSync(fd) } catch {   } }
-    try { rmSync(staging, { force: true }) } catch {   }
+    if (fd !== null) { try { closeSync(fd) } catch {} }
+    try { rmSync(staging, { force: true }) } catch {}
     throw error
   }
 }
