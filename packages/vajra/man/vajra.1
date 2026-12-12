@@ -26,7 +26,7 @@ output the version number
 Open the control page in a browser (it is not opened automatically)
 .TP
 .B \-\-no\-browser
-Do not open the control page in a browser; the default now, kept for existing scripts
+Open no browser tab: neither the control page nor the dashboard (which still starts)
 .TP
 .B \-\-allow\-unscrubbed\-git\-config
 Show git config unscrubbed (credentials readable inside)
@@ -38,7 +38,7 @@ Plain shell only: which agents' state to grant, as one name or a comma\-separate
 Print the detailed startup lines instead of one quiet status line
 .TP
 .B \-\-headless
-No control page or browser, no restart loop; one status line on stderr, and the command runs once
+No control page, dashboard or browser, no restart loop; one status line on stderr, and the command runs once
 .TP
 .B \-\-summary
 Print the short session\-end summary (files changed, hosts refused) even when headless; interactive runs print it by default
@@ -489,7 +489,7 @@ Serve a local dashboard over every confined session: what each did, with buttons
 Options:
 .TP
 .B \-\-port <n>
-Listen on this loopback port instead of a free one (1 to 65535)
+Listen on this loopback port instead of the preferred one (1 to 65535); if it is taken, the dashboard moves to a following free port
 .TP
 .B \-\-open
 Open the dashboard in a browser (the address is printed either way)
@@ -541,7 +541,7 @@ Options:
 Open the control page in a browser (it is not opened automatically)
 .TP
 .B \-\-no\-browser
-Do not open the control page in a browser; the default now, kept for existing scripts
+Open no browser tab: neither the control page nor the dashboard (which still starts)
 .TP
 .B \-\-allow\-unscrubbed\-git\-config
 Show git config files to the shell unscrubbed; credentials in them become readable in the shell
@@ -553,7 +553,7 @@ Which agents' state to grant, one name or a comma\-separated list such as claude
 Print the detailed startup lines instead of one quiet status line
 .TP
 .B \-\-headless
-No control page or browser, no restart loop; one status line on stderr, and the command runs once
+No control page, dashboard or browser, no restart loop; one status line on stderr, and the command runs once
 .TP
 .B \-\-summary
 Print the short session\-end summary (files changed, hosts refused) even when headless; interactive runs print it by default
@@ -718,8 +718,14 @@ The command was not found.
 The confined command was killed by signal n (for example 130 for SIGINT and 143 for SIGTERM).
 .SH ENVIRONMENT
 .TP
+.B VAJRA_DASHBOARD
+A session started at a terminal starts the dashboard in the background and opens it in a browser. Set to 0 to turn that off.
+.TP
+.B VAJRA_DASHBOARD_PORT
+The port the dashboard tries first, 7717 by default. When it is taken, a following free port is used and a warning says which.
+.TP
 .B VAJRA_HEADLESS
-When set to 1 in the environment of the vajra command, the same as \-\-headless: no control page or browser, no restart loop, one status line on stderr, and the command runs once. The \-\-headless flag itself also counts; any other value is ignored.
+When set to 1 in the environment of the vajra command, the same as \-\-headless: no control page, dashboard or browser, no restart loop, one status line on stderr, and the command runs once. The \-\-headless flag itself also counts; any other value is ignored.
 .TP
 .B VAJRA_ALLOW_DEGRADED
 When set to 1, run anyway on a kernel whose Landlock ABI is older than ABI 3 (Linux 6.2), with a DEGRADED SANDBOX warning naming what is not enforced. A kernel with no Landlock at all is refused even with this set. Never read from the policy file.

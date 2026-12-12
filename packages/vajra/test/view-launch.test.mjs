@@ -56,7 +56,7 @@ function homeEnv(root, extra = {}) {
   const home = join(dirname(root), `${basename(root)}-home`)
   strayHomes.push(home)
   mkdirSync(home, { recursive: true })
-  return { ...process.env, HOME: home, SHELL: '/bin/bash', ...extra }
+  return { ...process.env, HOME: home, SHELL: '/bin/bash', VAJRA_DASHBOARD: '0', ...extra }
 }
 
 test('vajra: a hidden name is gone, writes land only where allowed, and the shell cannot get around it', { skip }, (t) => {

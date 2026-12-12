@@ -19,7 +19,8 @@ export function ptyAvailable() {
 export function spawnPty({ argv, cwd, env, cols = 80, rows = 24 }) {
   const proc = spawn('python3', [ptyHelper, String(cols), String(rows), '--', ...argv], {
     cwd,
-    env,
+    // A terminal is what makes a session start the dashboard and open a browser: no test wants either unless it says so.
+    env: { VAJRA_DASHBOARD: '0', ...env },
     stdio: ['pipe', 'pipe', 'pipe'],
   })
   const chunks = []

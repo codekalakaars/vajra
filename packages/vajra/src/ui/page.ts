@@ -4,60 +4,77 @@ export function renderUiPage(nonce: string): string {
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Vajra sessions</title>
 <style>
-  :root { color-scheme: light dark; --line: #8884; --muted: #595959; --accent: #2b6cb0; --accent-text: #fff; --bad: #b02a2a; --ok: #276749; --warn: #8a5a00; --panel: #f6f6f6; --sel: #2b6cb022; }
+  :root { color-scheme: light dark; --line: #8883; --muted: #5f6368; --accent: #2b6cb0; --accent-text: #fff; --bad: #b02a2a; --ok: #276749; --warn: #8a5a00; --panel: #f4f5f7; --sel: #2b6cb01a; }
   @media (prefers-color-scheme: dark) {
-    :root { --muted: #aaa; --panel: #1a1a1a; --accent: #63b3ed; --accent-text: #0b1520; --bad: #fc8181; --ok: #68d391; --warn: #ecc94b; --sel: #63b3ed33; }
+    :root { --muted: #a0a4ab; --panel: #1b1d20; --accent: #63b3ed; --accent-text: #0b1520; --bad: #fc8181; --ok: #68d391; --warn: #ecc94b; --sel: #63b3ed26; }
   }
   /* Every control keeps a visible focus ring, by keyboard and pointer alike. */
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-  body { font: 14px/1.4 system-ui, sans-serif; margin: 0; }
-  header { padding: 12px 16px; border-bottom: 1px solid var(--line); display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; }
-  h1 { font-size: 18px; margin: 0; }
-  #status { color: var(--muted); }
-  #layout { display: flex; align-items: stretch; min-height: calc(100vh - 53px); }
-  #list-pane { width: 320px; flex: none; border-right: 1px solid var(--line); display: flex; flex-direction: column; }
-  .list-controls { padding: 10px 10px 4px; display: flex; flex-direction: column; gap: 8px; }
-  .list-controls label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 3px; }
+  body { font: 14px/1.5 system-ui, sans-serif; margin: 0; }
+  header { padding: 10px 20px; border-bottom: 1px solid var(--line); display: flex; gap: 14px; align-items: baseline; flex-wrap: wrap; }
+  h1 { font-size: 16px; margin: 0; }
+  #status { color: var(--muted); font-size: 13px; }
+  #layout { display: flex; align-items: stretch; min-height: calc(100vh - 46px); }
+  #list-pane { width: 270px; flex: none; border-right: 1px solid var(--line); display: flex; flex-direction: column; }
+  .list-controls { padding: 12px 12px 4px; display: flex; gap: 6px; }
+  /* The controls name themselves; the labels stay for screen readers. */
+  .list-controls label, .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   /* 16px in the list controls (and search-style inputs) stops phone browsers zooming on focus. */
-  #search, select, input[type="search"] { font-size: 16px; }
-  #search { font: inherit; font-size: 16px; width: 100%; box-sizing: border-box; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; }
-  .list-controls select { font: inherit; font-size: 16px; width: 100%; box-sizing: border-box; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; }
-  #session-list { overflow-y: auto; flex: 1; padding: 0 6px 10px; }
+  #search, select, input[type="search"] { font: inherit; font-size: 16px; box-sizing: border-box; padding: 6px 9px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; }
+  #search { width: 100%; }
+  .list-controls > div:first-child { flex: 1; min-width: 0; }
+  #status-filter { max-width: 96px; }
+  #session-list { overflow-y: auto; flex: 1; padding: 0 6px 12px; }
+  .group { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); padding: 12px 8px 4px; }
   /* A session row is a real button, so it is reachable and operable by keyboard in list order. */
-  .session { display: block; width: 100%; box-sizing: border-box; text-align: left; font: inherit; color: inherit; background: transparent; border: none; padding: 8px 10px; border-radius: 8px; cursor: pointer; margin-bottom: 4px; }
+  .session { display: block; width: 100%; box-sizing: border-box; text-align: left; font: inherit; color: inherit; background: transparent; border: none; padding: 7px 8px; border-radius: 8px; cursor: pointer; }
   .session:hover { background: var(--panel); }
   .session.selected { background: var(--sel); }
-  .session .top { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .session .top { display: flex; gap: 8px; align-items: center; }
+  .dot { width: 8px; height: 8px; flex: none; border-radius: 50%; border: 1px solid var(--muted); }
+  .dot.running { background: var(--ok); border-color: var(--ok); }
+  .dot.stale { background: var(--warn); border-color: var(--warn); }
   .session .title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .session .sub, .muted { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .badge { font-size: 11px; padding: 1px 7px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); }
+  .session .sub, .session .flags { padding-left: 16px; }
+  .session .sub, .muted { color: var(--muted); font-size: 12px; }
+  .session .sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .session .flags { display: flex; gap: 4px; flex-wrap: wrap; }
+  .badge { font-size: 11px; padding: 0 7px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); }
   .badge.running { color: var(--ok); border-color: var(--ok); }
-  .badge.stale { color: var(--warn); border-color: var(--warn); }
-  .badge.ended { color: var(--muted); }
-  .badge.changed { color: var(--warn); border-color: var(--warn); }
+  .badge.stale, .badge.changed { color: var(--warn); border-color: var(--warn); }
   #detail-pane { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-  #detail { overflow-y: auto; padding: 14px 18px 40px; flex: 1; }
-  #detail-head { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
-  #detail-title { font-size: 16px; font-weight: 600; margin: 0; overflow-wrap: anywhere; }
-  #tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin: 10px 0 14px; flex-wrap: wrap; }
-  .tab { padding: 6px 12px; border: 1px solid transparent; border-bottom: none; border-radius: 6px 6px 0 0; background: transparent; color: var(--muted); cursor: pointer; font: inherit; }
-  .tab.active { color: inherit; border-color: var(--line); background: var(--panel); }
-  button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid var(--accent); background: var(--accent); color: var(--accent-text); cursor: pointer; }
+  #detail { overflow-y: auto; padding: 16px 24px 40px; flex: 1; max-width: 900px; }
+  #detail-head { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  #detail-title { font-size: 18px; font-weight: 600; margin: 0; overflow-wrap: anywhere; }
+  .actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
+  .attention { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+  .attention button { font-size: 12px; padding: 2px 10px; border-radius: 99px; background: transparent; color: var(--warn); border-color: var(--warn); }
+  #tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); margin: 16px 0 12px; flex-wrap: wrap; }
+  .tab { padding: 6px 12px; border: none; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--muted); cursor: pointer; }
+  .tab.active { color: inherit; border-bottom-color: var(--accent); }
+  button, .button { font: inherit; padding: 5px 12px; border-radius: 6px; border: 1px solid var(--accent); background: var(--accent); color: var(--accent-text); cursor: pointer; text-decoration: none; }
   button:disabled { opacity: .5; cursor: default; }
-  button.secondary { background: transparent; color: var(--accent); }
-  button.danger { background: var(--bad); border-color: var(--bad); }
+  button.secondary { background: transparent; color: var(--accent); border-color: var(--line); }
+  button.danger { background: transparent; color: var(--bad); border-color: var(--line); }
+  button.tab { background: transparent; color: var(--muted); border: none; border-bottom: 2px solid transparent; border-radius: 0; }
+  button.tab.active { color: inherit; border-bottom-color: var(--accent); }
+  .export { margin-top: 28px; padding-top: 10px; border-top: 1px solid var(--line); }
+  .export button { font-size: 12px; padding: 2px 10px; }
   .rowline { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; padding: 3px 0; }
-  .mono { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
-  .field { display: grid; grid-template-columns: 150px 1fr; gap: 4px 12px; padding: 2px 0; }
+  .mono { font-family: ui-monospace, monospace; font-size: 13px; overflow-wrap: anywhere; }
+  .field { display: grid; grid-template-columns: 150px 1fr; gap: 4px 12px; margin: 0 0 8px; }
   .field dt { color: var(--muted); }
   .field dd { margin: 0; overflow-wrap: anywhere; }
+  summary { cursor: pointer; color: var(--muted); margin: 8px 0; }
+  h3 { font-size: 13px; margin: 18px 0 6px; }
   .allow-line { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
   .allow-line input { font: 12px ui-monospace, monospace; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; flex: 1; min-width: 220px; }
-  #stop-box { border: 1px solid var(--bad); border-radius: 8px; padding: 10px 12px; margin: 10px 0; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  #banner { margin: 10px 16px 0; padding: 10px 12px; border: 1px solid var(--accent); border-radius: 8px; }
+  #stop-box { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-left: auto; }
+  #stop-box .confirm { background: var(--bad); border-color: var(--bad); color: var(--accent-text); }
+  #banner { margin: 10px 20px 0; padding: 8px 12px; border: 1px solid var(--accent); border-radius: 8px; }
   #banner[hidden] { display: none; }
   #banner.error { border-color: var(--bad); }
-  .empty { padding: 24px 16px; color: var(--muted); }
+  .empty { padding: 24px 8px; color: var(--muted); }
   @media (max-width: 700px) {
     #layout { flex-direction: column; }
     #list-pane { width: auto; border-right: none; border-bottom: 1px solid var(--line); }
@@ -75,14 +92,13 @@ export function renderUiPage(nonce: string): string {
   }
 </style></head>
 <body>
-<header><h1>Vajra sessions</h1><span id="status">Loading…</span></header>
+<header><h1>Vajra</h1><span id="status">Loading…</span></header>
 <div id="banner" hidden><span id="banner-text"></span></div>
 <div id="layout">
   <aside id="list-pane">
     <div class="list-controls">
-      <div><label for="search">Search sessions</label><input id="search" type="search" placeholder="Filter by project, agent or name" aria-label="Filter sessions by project, agent or name" spellcheck="false" autocomplete="off"></div>
-      <div><label for="status-filter">Status</label><select id="status-filter" aria-label="Filter sessions by status"><option value="all">All statuses</option><option value="running">Running</option><option value="ended">Ended</option><option value="stale">Stale (process gone)</option><option value="failed">Failed (ended, non-zero exit)</option></select></div>
-      <div><label for="sort">Sort</label><select id="sort" aria-label="Sort sessions"><option value="default">As recorded</option><option value="started-desc">Newest first</option><option value="started-asc">Oldest first</option><option value="name">Name A to Z</option></select></div>
+      <div><label for="search">Search sessions</label><input id="search" type="search" placeholder="Search" aria-label="Filter sessions by project, agent or name" spellcheck="false" autocomplete="off"></div>
+      <div><label for="status-filter">Status</label><select id="status-filter" aria-label="Filter sessions by status"><option value="all">All</option><option value="running">Running</option><option value="ended">Ended</option><option value="stale">Stale</option><option value="failed">Failed</option></select></div>
     </div>
     <div id="session-list"></div>
   </aside>
@@ -120,9 +136,10 @@ export function renderUiPage(nonce: string): string {
   // (never rebuilt) list pane: status is all/running/ended/stale/failed,
   // where failed means ended with a recorded non-zero exit code.
   var sessionStatus = 'all';
-  var sessionSort = 'default';
   var statusFilterEl = document.getElementById('status-filter');
-  var sortEl = document.getElementById('sort');
+  // The selected session's control page, as /panel answered, and whether Overview's extra fields are unfolded.
+  var panel = null;
+  var moreOpen = false;
   // Inside-session tab filters, likewise kept across the 2-second poll.
   var commandsFilter = '';
   var hostsFilter = '';
@@ -223,62 +240,55 @@ export function renderUiPage(nonce: string): string {
     return session.name || (session.project ? session.project.split('/').pop() : session.id);
   }
 
-  function sortedSessions(list) {
-    if (sessionSort === 'default') return list;
-    var out = list.slice();
-    function started(session) {
-      var t = session.startedAt ? Date.parse(session.startedAt) : NaN;
-      return isNaN(t) ? 0 : t;
+  function baseName(path) { return path ? path.split('/').pop() : ''; }
+
+  function sessionRow(session) {
+    var row = el('button', 'session' + (session.id === selectedId ? ' selected' : ''));
+    row.type = 'button';
+    row.title = (session.project ? session.project + ' · ' : '') + session.id;
+    var top = el('div', 'top');
+    var dot = el('span', 'dot ' + session.state);
+    dot.setAttribute('aria-hidden', 'true');
+    top.appendChild(dot);
+    var title = sessionTitle(session);
+    top.appendChild(el('span', 'title', title));
+    // The dot is colour alone, so the state is also there as words.
+    top.appendChild(el('span', 'sr', session.state));
+    row.appendChild(top);
+    var project = baseName(session.project);
+    var sub = [session.agent, project !== title ? project : '', session.age].filter(function (part) { return !!part; });
+    row.appendChild(el('div', 'sub', sub.join(' · ')));
+    // Only what needs a look gets a badge.
+    var flags = [];
+    if (session.state === 'stale') flags.push(['stale', 'stale']);
+    if (session.state === 'ended' && session.exitCode) flags.push(['exit ' + session.exitCode, 'changed']);
+    if (session.rulesChanged) flags.push(['rules changed', 'changed']);
+    if (session.overload) flags.push(['overload: ' + session.overload.level, 'changed']);
+    if (flags.length) {
+      var box = el('div', 'flags');
+      flags.forEach(function (flag) { box.appendChild(el('span', 'badge ' + flag[1], flag[0])); });
+      row.appendChild(box);
     }
-    out.sort(function (a, b) {
-      var by = 0;
-      if (sessionSort === 'name') {
-        var ta = String(sessionTitle(a) || '').toLowerCase();
-        var tb = String(sessionTitle(b) || '').toLowerCase();
-        by = ta < tb ? -1 : ta > tb ? 1 : 0;
-      } else if (sessionSort === 'started-desc') {
-        by = started(b) - started(a);
-      } else if (sessionSort === 'started-asc') {
-        by = started(a) - started(b);
-      }
-      if (by !== 0) return by;
-      var ia = String(a.id || '');
-      var ib = String(b.id || '');
-      return ia < ib ? -1 : ia > ib ? 1 : 0;
-    });
-    return out;
+    row.onclick = function () { selectedId = session.id; confirmStopFor = null; panel = null; renderList(); pollDetail(); };
+    return row;
   }
 
   function renderList() {
     var listScroll = listEl.scrollTop;
     var needle = searchEl.value.trim().toLowerCase();
     listEl.replaceChildren();
-    var visible = sortedSessions(sessions.filter(function (session) { return matches(session, needle) && statusMatches(session); }));
+    var visible = sessions.filter(function (session) { return matches(session, needle) && statusMatches(session); });
     if (sessions.length === 0) {
       line(listEl, 'No sessions yet. Start one with vajra, vajra run -- <command>, or an agent command such as vajra claude; then it appears here.', 'empty');
     } else if (visible.length === 0) {
       line(listEl, 'No sessions match that filter. Clear the search or the status filter to see all ' + sessions.length + ' sessions.', 'empty');
     }
-    visible.forEach(function (session) {
-      var row = el('button', 'session' + (session.id === selectedId ? ' selected' : ''));
-      row.type = 'button';
-      var top = el('div', 'top');
-      top.appendChild(el('span', 'title', sessionTitle(session)));
-      top.appendChild(el('span', 'badge ' + session.state, session.state));
-      if (session.agent) top.appendChild(el('span', 'badge', session.agent));
-      if (session.rulesChanged) top.appendChild(el('span', 'badge changed', 'rules changed'));
-      if (session.overload) top.appendChild(el('span', 'badge changed', 'overload: ' + session.overload.level));
-      if (session.cgroup && session.cgroup.active) top.appendChild(el('span', 'badge', 'kernel limits'));
-      row.appendChild(top);
-      var sub = session.project || session.id;
-      var subEl = el('div', 'sub', sub);
-      subEl.title = sub;
-      row.appendChild(subEl);
-      var meta = session.age + ' old · ' + (session.network || 'network unknown') + (session.headless ? ' · headless' : '');
-      row.appendChild(el('div', 'sub', meta));
-      row.appendChild(el('div', 'sub mono', session.id));
-      row.onclick = function () { selectedId = session.id; confirmStopFor = null; renderList(); pollDetail(); };
-      listEl.appendChild(row);
+    var live = visible.filter(function (session) { return session.state === 'running'; });
+    var past = visible.filter(function (session) { return session.state !== 'running'; });
+    [['Running', live], ['Earlier', past]].forEach(function (group) {
+      if (!group[1].length) return;
+      line(listEl, group[0], 'group');
+      group[1].forEach(function (session) { listEl.appendChild(sessionRow(session)); });
     });
     listEl.scrollTop = listScroll;
     var running = sessions.filter(function (session) { return session.state === 'running'; }).length;
@@ -354,7 +364,7 @@ export function renderUiPage(nonce: string): string {
   }
 
   function renderExportBox(into, session) {
-    var wrap = el('div', 'rowline');
+    var wrap = el('div', 'rowline export');
     wrap.id = 'export-box';
     [['md', 'Export Markdown'], ['json', 'Export JSON']].forEach(function (pair) {
       var button = el('button', 'secondary', pair[1]);
@@ -363,7 +373,6 @@ export function renderUiPage(nonce: string): string {
       button.onclick = function () { downloadExport(session, pair[0], button); };
       wrap.appendChild(button);
     });
-    wrap.appendChild(el('span', 'muted', 'Exactly what vajra activity export writes for this session.'));
     into.appendChild(wrap);
   }
 
@@ -381,9 +390,10 @@ export function renderUiPage(nonce: string): string {
         pollSessions();
       }, function (error) { show(error.message, true); pollDetail(); });
     };
+    button.title = 'Reads the rules on disk again and resumes the agent.';
     wrap.appendChild(button);
-    wrap.appendChild(el('span', 'muted', session.rulesChanged ? 'The rules on disk differ from the ones this session started with. The agent is resumed.' : 'Reads the rules on disk again and resumes the agent.'));
     into.appendChild(wrap);
+    if (session.rulesChanged) into.appendChild(el('span', 'muted', 'The rules on disk differ from the ones this session started with.'));
     // What the session itself says the change needs, and what the restart would end (text only: process names come from the shell).
     if (control && control.change && control.change.kind === 'restart') {
       var parts = [];
@@ -410,12 +420,12 @@ export function renderUiPage(nonce: string): string {
     if (confirmStopFor !== session.id) {
       var button = el('button', 'danger', 'Stop session');
       button.type = 'button';
+      button.title = session.state === 'stale' ? 'This session is stale; stopping it reports that its process is already gone.' : 'Ends the session, after checking the process is still that session.';
       button.onclick = function () { confirmStopFor = session.id; pollDetail(); };
       wrap.appendChild(button);
-      wrap.appendChild(el('span', 'muted', session.state === 'stale' ? 'This session is stale; stopping it reports that its process is already gone.' : 'Sends SIGTERM to the session, after checking the process is still that session.'));
     } else {
       wrap.appendChild(el('span', '', 'Stop session ' + session.id + '?'));
-      var yes = el('button', 'danger', 'Yes, stop it');
+      var yes = el('button', 'confirm', 'Yes, stop it');
       yes.type = 'button';
       yes.onclick = function () {
         yes.disabled = true;
@@ -443,27 +453,35 @@ export function renderUiPage(nonce: string): string {
     if (session.state === 'stale') line(into, 'This session is stale: its recorded process is gone. What follows is the record as it was left.', 'muted');
     if (session.state === 'running') line(into, 'Still running: this record is partial and grows as the agent works.', 'muted');
     fieldList(into, [
-      ['Session', session.id],
       ['State', session.state],
-      ['Agent', session.agent],
-      ['Name', session.name],
-      ['Project', session.project],
       ['Started', session.startedAt ? session.startedAt + ' (' + session.age + ' ago)' : null],
+      ['Command', session.command && session.command.length ? session.command.join(' ') : null],
+      ['Network', (session.network || 'unknown') + (session.allowlistSize === null || session.allowlistSize === undefined ? '' : ' · allowlist ' + session.allowlistSize)],
+      ['Denied file attempts', session.deniedFileAttempts === null || session.deniedFileAttempts === undefined ? null : session.deniedFileAttempts === 0 ? '0' : session.deniedFileAttempts + ' (policy evaluation; the kernel verdict is not observed)'],
+    ]);
+    var more = el('details');
+    more.appendChild(el('summary', '', 'More details'));
+    more.open = moreOpen;
+    more.ontoggle = function () { moreOpen = more.open; };
+    fieldList(more, [
+      ['Session', session.id],
+      ['Name', session.name],
+      ['Agent', session.agent],
+      ['Project', session.project],
       ['Ended', session.endedAt],
       ['Duration', Math.round((session.durationMs || 0) / 1000) + 's'],
       ['Exit code', session.exitCode === null || session.exitCode === undefined ? null : String(session.exitCode)],
-      ['Network', (session.network || 'unknown') + (session.allowlistSize === null || session.allowlistSize === undefined ? '' : ' · allowlist ' + session.allowlistSize)],
       ['PID', session.pid],
       ['Headless', yesNo(session.headless)],
       ['Kernel limits', kernelLimitsText(session.cgroup)],
-      ['Denied file attempts', session.deniedFileAttempts === null || session.deniedFileAttempts === undefined ? null : session.deniedFileAttempts === 0 ? '0' : session.deniedFileAttempts + ' (policy evaluation; the kernel verdict is not observed)'],
-      ['Command', session.command && session.command.length ? session.command.join(' ') : null],
       ['Policy', session.policy],
       ['Recorded', 'hosts ' + yesNo(session.sources.net) + ', commands ' + yesNo(session.sources.exec) + ', file operations ' + yesNo(session.sources.files) + ', project changes ' + yesNo(session.sources.changes)],
     ]);
+    into.appendChild(more);
     var count = detail.changes.created.length + detail.changes.modified.length + detail.changes.deleted.length;
     line(into, 'Files changed so far: ' + count + ' (' + detail.changes.created.length + ' created, ' + detail.changes.modified.length + ' modified, ' + detail.changes.deleted.length + ' deleted)' + (session.liveChanges ? ' — computed now, the session has not ended' : '') + '. See the Files tab.', 'muted');
-    if (detail.truncated) line(into, 'Some of this session is not shown because the list is long; run vajra activity show for the full record.', 'muted');
+    into.appendChild(el('h3', '', 'Notes'));
+    renderNotes(into, detail);
   }
 
   var TIMELINE_KINDS = ['cmd', 'net', 'file', 'note'];
@@ -714,10 +732,9 @@ export function renderUiPage(nonce: string): string {
   var TABS = [
     ['timeline', 'Timeline', renderTimeline],
     ['overview', 'Overview', renderOverview],
-    ['commands', 'Commands', renderCommands],
     ['network', 'Network', renderNetwork],
     ['files', 'Files', renderFiles],
-    ['notes', 'Notes', renderNotes],
+    ['commands', 'Commands', renderCommands],
   ];
 
   // The detail pane's own error state: the session is listed, but its
@@ -731,6 +748,43 @@ export function renderUiPage(nonce: string): string {
     wrap.appendChild(el('div', '', message));
     wrap.appendChild(el('div', '', 'It may have ended, been pruned, or its record may be damaged. Check the record itself with: vajra activity show ' + selectedId));
     detailEl.appendChild(wrap);
+  }
+
+  function openTab(name) { activeTab = name; tabChosen = true; timelineFilterActive = false; detailFocusKind = null; pollDetail(); }
+
+  // Each alert is also the way to the tab that explains it.
+  function renderAttention(into, detail) {
+    var session = detail.session;
+    var alerts = [];
+    var refused = detail.hosts.filter(function (host) { return host.denied > 0; }).length;
+    if (refused) alerts.push([refused + (refused === 1 ? ' host refused' : ' hosts refused'), 'network']);
+    if (session.deniedFileAttempts > 0) alerts.push(['denied files: ' + session.deniedFileAttempts, 'files']);
+    if (session.overload) alerts.push(['overload: ' + session.overload.level, 'overview']);
+    if (!alerts.length) return;
+    var box = el('div', 'attention');
+    alerts.forEach(function (alert) {
+      var button = el('button', '', alert[0]);
+      button.type = 'button';
+      button.onclick = function () { openTab(alert[1]); };
+      box.appendChild(button);
+    });
+    into.appendChild(box);
+  }
+
+  // The address is used only when it is exactly a loopback URL with a token fragment, so a broken or hostile answer cannot send the browser anywhere else.
+  var PANEL_URL = /^http:\\/\\/127\\.0\\.0\\.1:\\d+\\/#token=[A-Za-z0-9_-]+$/;
+  function renderConfigure(into, session) {
+    if (session.state !== 'running') return;
+    if (session.headless) { into.appendChild(el('span', 'muted', 'Headless sessions have no control page.')); return; }
+    if (panel && panel.available === true && typeof panel.url === 'string' && PANEL_URL.test(panel.url)) {
+      var link = el('a', 'button', 'Configure ↗');
+      link.href = panel.url;
+      link.setAttribute('target', '_blank');
+      link.setAttribute('rel', 'noopener noreferrer');
+      into.appendChild(link);
+    } else if (panel && typeof panel.reason === 'string') {
+      into.appendChild(el('span', 'muted', panel.reason));
+    }
   }
 
   function renderDetail(detail) {
@@ -747,18 +801,17 @@ export function renderUiPage(nonce: string): string {
     var head = el('div'); head.id = 'detail-head';
     head.appendChild(el('h2', '', ''));
     head.children[0].id = 'detail-title';
-    head.children[0].textContent = session.name || session.project || session.id;
+    head.children[0].textContent = session.name || baseName(session.project) || session.id;
     head.appendChild(el('span', 'badge ' + session.state, session.state));
-    if (session.agent) head.appendChild(el('span', 'badge', session.agent));
-    if (session.rulesChanged) head.appendChild(el('span', 'badge changed', 'rules changed'));
-    if (session.overload) { head.appendChild(el('span', 'badge changed', 'overload: ' + session.overload.level)); }
-    if (session.cgroup && session.cgroup.active) head.appendChild(el('span', 'badge', 'kernel limits'));
-    if (session.deniedFileAttempts > 0) head.appendChild(el('span', 'badge changed', 'denied files: ' + session.deniedFileAttempts));
     detailEl.appendChild(head);
-    line(detailEl, session.id + (session.project ? ' · ' + session.project : ''), 'muted mono');
-    renderExportBox(detailEl, session);
-    renderRestartBox(detailEl, session);
-    renderStopBox(detailEl, session);
+    var context = [session.agent, session.project, session.age ? session.age + ' old' : '', session.network ? session.network + ' network' : ''];
+    line(detailEl, context.filter(function (part) { return !!part; }).join(' · '), 'muted');
+    var actions = el('div', 'actions');
+    renderConfigure(actions, session);
+    renderRestartBox(actions, session);
+    renderStopBox(actions, session);
+    detailEl.appendChild(actions);
+    renderAttention(detailEl, detail);
     var tabs = el('div'); tabs.id = 'tabs';
     tabs.setAttribute('role', 'tablist');
     tabs.setAttribute('aria-label', 'Session views');
@@ -767,7 +820,7 @@ export function renderUiPage(nonce: string): string {
       button.type = 'button';
       button.setAttribute('role', 'tab');
       button.setAttribute('aria-selected', tab[0] === activeTab ? 'true' : 'false');
-      button.onclick = function () { activeTab = tab[0]; tabChosen = true; timelineFilterActive = false; detailFocusKind = null; pollDetail(); };
+      button.onclick = function () { openTab(tab[0]); };
       tabs.appendChild(button);
     });
     detailEl.appendChild(tabs);
@@ -775,6 +828,7 @@ export function renderUiPage(nonce: string): string {
     var renderer = TABS.filter(function (tab) { return tab[0] === activeTab; })[0][2];
     renderer(body, detail);
     detailEl.appendChild(body);
+    renderExportBox(detailEl, session);
     if (detail.truncated) line(detailEl, 'Some lists were cut to fit; run vajra activity show for the full record.', 'muted');
     detailEl.scrollTop = detailScroll;
   }
@@ -785,8 +839,10 @@ export function renderUiPage(nonce: string): string {
     var running = sessions.some(function (session) { return session.id === id && session.state === 'running' && !session.headless; });
     // A session with no control socket (headless, an older build) is simply not controllable: not an error.
     var controlView = running ? api('/api/sessions/' + encodeURIComponent(id) + '/control').then(function (data) { return data; }, function () { return null; }) : Promise.resolve(null);
-    return Promise.all([api('/api/sessions/' + encodeURIComponent(id)), controlView]).then(function (both) {
+    var panelView = running ? api('/api/sessions/' + encodeURIComponent(id) + '/panel').then(function (data) { return data; }, function () { return null; }) : Promise.resolve(null);
+    return Promise.all([api('/api/sessions/' + encodeURIComponent(id)), controlView, panelView]).then(function (both) {
       control = both[1];
+      panel = both[2];
       if (bannerKind === 'detail') { banner.hidden = true; bannerKind = null; }
       renderDetail(both[0]);
     }, function (error) {
@@ -832,10 +888,6 @@ export function renderUiPage(nonce: string): string {
   if (statusFilterEl) {
     statusFilterEl.value = sessionStatus;
     statusFilterEl.onchange = function () { sessionStatus = statusFilterEl.value; renderList(); };
-  }
-  if (sortEl) {
-    sortEl.value = sessionSort;
-    sortEl.onchange = function () { sessionSort = sortEl.value; renderList(); };
   }
   pollSessions();
   setInterval(pollSessions, 2000);

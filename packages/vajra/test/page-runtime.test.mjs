@@ -577,8 +577,8 @@ test('dashboard: one running session renders timeline, overview, commands, netwo
   assert.match(h.visibleText(), /denied by policy evaluation: write ro\.txt \(refused, ×2\)/)
   assert.match(h.visibleText(), /fix: add "write": true to "ro\.txt"/)
 
-  await clickTab(h, 'Notes')
-  assert.match(h.visibleText(), /halfway there/)
+  await clickTab(h, 'Overview')
+  assert.match(h.visibleText(), /halfway there/, 'notes are part of the overview')
 })
 
 test('dashboard: Allow now posts to the session control endpoint and reports the live result', async () => {
@@ -620,7 +620,7 @@ test('dashboard: a stale session has no restart button but keeps its stop box', 
   assert.equal(tabButton(h, 'Overview').className, 'tab active')
   assert.equal(h.buttons('Restart session').length, 0)
   assert.ok(h.buttons('Stop session').length === 1)
-  assert.match(h.visibleText(), /stopping it reports that its process is already gone/)
+  assert.match(h.button('Stop session').title, /stopping it reports that its process is already gone/)
   assert.ok(!h.fetchCalls.some(c => c.url.includes('/control')), 'no control poll for a stale session')
 })
 
@@ -727,8 +727,7 @@ test('dashboard: the text filter narrows the list, and selection and tab survive
   h.click(rows[1])
   await h.flush()
   assert.equal(h.all('.selected').length, 1)
-  await clickTab(h, 'Notes')
-  assert.match(h.visibleText(), /halfway there/)
+  await clickTab(h, 'Files')
 
   h.input(h.byId('search'), 'alpha')
   await h.flush()
@@ -737,8 +736,8 @@ test('dashboard: the text filter narrows the list, and selection and tab survive
   assert.ok(!h.textOf('session-list').includes('beta work'))
 
   await h.runIntervals()
-  assert.equal(tabButton(h, 'Notes').className, 'tab active')
-  assert.match(h.visibleText(), /halfway there/)
+  assert.equal(tabButton(h, 'Files').className, 'tab active')
+  assert.match(h.visibleText(), /Created: 1/)
   assert.equal(h.all('.session').length, 1, 'filter survives the poll')
 
   h.input(h.byId('search'), '')
@@ -815,7 +814,7 @@ test('dashboard: hostile strings in every field appear only as text', async () =
     details: { [id]: detail },
   })
   await h.flush()
-  for (const tab of ['Overview', 'Commands', 'Network', 'Files', 'Notes', 'Timeline']) {
+  for (const tab of ['Overview', 'Commands', 'Network', 'Files', 'Timeline']) {
     await clickTab(h, tab)
     assert.ok(h.visibleText().includes(HOSTILE), `${tab} shows the hostile string as text`)
   }
@@ -854,7 +853,7 @@ test('dashboard: a session recorded before exec recording renders every tab with
   await clickTab(h, 'Network')
   assert.match(h.visibleText(), /No hosts recorded yet/)
 
-  await clickTab(h, 'Notes')
+  await clickTab(h, 'Overview')
   assert.match(h.visibleText(), /No notes recorded/)
 })
 
@@ -868,7 +867,7 @@ test('dashboard: an API failure shows the banner instead of throwing', async () 
   assert.match(h.textOf('banner-text'), /the dashboard is broken/)
 })
 
-test('dashboard: the status filter (including failed) and sort controls narrow and order the list', async () => {
+test('dashboard: the status filter (including failed) narrows the list', async () => {
   const running = uiSummary('run-1', { name: 'zeta', state: 'running', startedAt: '2026-01-03T00:00:00.000Z' })
   const ended = uiSummary('end-1', { name: 'alpha', state: 'ended', exitCode: 0, startedAt: '2026-01-02T00:00:00.000Z', endedAt: '2026-01-02T01:00:00.000Z' })
   const failed = uiSummary('fail-1', { name: 'mid', state: 'ended', exitCode: 2, startedAt: '2026-01-01T00:00:00.000Z', endedAt: '2026-01-01T01:00:00.000Z' })
@@ -902,24 +901,6 @@ test('dashboard: the status filter (including failed) and sort controls narrow a
   await h.flush()
   assert.equal(h.all('.session').length, 4)
 
-  h.change(h.byId('sort'), 'name')
-  await h.flush()
-  assert.match(titles()[0], /alpha/)
-  assert.match(titles()[1], /mid/)
-
-  h.change(h.byId('sort'), 'started-desc')
-  await h.flush()
-  assert.match(titles()[0], /zeta/)
-  assert.match(titles()[3], /old/)
-
-  h.change(h.byId('sort'), 'started-asc')
-  await h.flush()
-  assert.match(titles()[0], /old/)
-  assert.match(titles()[3], /zeta/)
-
-  h.change(h.byId('sort'), 'default')
-  await h.flush()
-  assert.match(titles()[0], /zeta/)
 })
 
 test('dashboard: session rows are keyboard-operable buttons, and the list controls are labelled', async () => {
@@ -940,10 +921,8 @@ test('dashboard: session rows are keyboard-operable buttons, and the list contro
   const labelled = Object.fromEntries(labels.map(el => [el.getAttribute('for'), el.textContent]))
   assert.match(labelled.search, /Search sessions/)
   assert.match(labelled['status-filter'], /Status/)
-  assert.match(labelled.sort, /Sort/)
   assert.equal(h.byId('search').getAttribute('aria-label'), 'Filter sessions by project, agent or name')
   assert.deepEqual(h.byId('status-filter').children.map(el => el.value), ['all', 'running', 'ended', 'stale', 'failed'])
-  assert.deepEqual(h.byId('sort').children.map(el => el.value), ['default', 'started-desc', 'started-asc', 'name'])
 
   const timeline = tabButton(h, 'Timeline')
   assert.equal(timeline.getAttribute('role'), 'tab')
@@ -1056,7 +1035,7 @@ test('dashboard: kernel limits and denied-attempt facts show in the list, header
     details: { 'sess-1': uiDetail(active) },
   })
   await h.flush()
-  assert.match(h.textOf('session-list'), /kernel limits/)
+  assert.ok(!h.textOf('session-list').includes('kernel limits'), 'the list badges only what needs attention')
   assert.match(h.visibleText(), /denied files: 5/)
   await clickTab(h, 'Overview')
   assert.match(h.visibleText(), /Kernel limits/)
@@ -1203,4 +1182,46 @@ test('dashboard: losing the server shows a retry banner with tick-counted backof
   assert.equal(h.byId('banner').hidden, true, 'the connection banner clears on recovery')
   assert.match(h.textOf('status'), /1 session, 1 running/)
   assert.ok(!/console\.(log|warn|error|info|debug)/.test(extractScript(renderUiPage('nonce'))), 'the page script never logs to the console')
+})
+
+test('dashboard: a running session links to its control page, and only to a loopback token address', async () => {
+  const good = 'http://127.0.0.1:41000/#token=abc_DEF-123'
+  for (const [url, linked] of [
+    [good, true],
+    ['https://127.0.0.1:41000/#token=abc', false],
+    ['http://evil.example/#token=abc', false],
+    ['http://127.0.0.1:41000@evil.example/#token=abc', false],
+    ['http://127.0.0.1:41000/x#token=abc', false],
+    ['javascript:alert(1)', false],
+  ]) {
+    const { harness: h, routes } = bootDashboard({ sessions: [uiSummary('sess-1')], details: { 'sess-1': uiDetail() } })
+    h.routes = asked => asked === '/api/sessions/sess-1/panel' ? { available: true, url } : routes(asked)
+    await h.flush()
+    const links = h.all('a').filter(link => link.textContent.includes('Configure'))
+    assert.equal(links.length, linked ? 1 : 0, url)
+    if (linked) {
+      assert.equal(links[0].href, good)
+      assert.equal(links[0].getAttribute('rel'), 'noopener noreferrer')
+    }
+  }
+})
+
+test('dashboard: a session with no control page says why, and an ended one is not asked', async () => {
+  const running = bootDashboard({ sessions: [uiSummary('sess-1')], details: { 'sess-1': uiDetail() } })
+  running.harness.routes = asked => asked === '/api/sessions/sess-1/panel' ? { available: false, reason: 'its control page does not answer' } : running.routes(asked)
+  await running.harness.flush()
+  assert.match(running.harness.textOf('detail'), /its control page does not answer/)
+
+  const ended = bootDashboard({ sessions: [uiSummary('sess-1', { state: 'ended' })], details: { 'sess-1': uiDetail({ state: 'ended' }) } })
+  await ended.harness.flush()
+  assert.ok(!ended.harness.fetchCalls.some(call => call.url.endsWith('/panel')))
+})
+
+test('dashboard: an alert opens the tab that explains it', async () => {
+  const { harness: h } = bootDashboard({ sessions: [uiSummary('sess-1')], details: { 'sess-1': uiDetail() } })
+  await h.flush()
+  h.click(h.button('2 hosts refused'))
+  await h.flush()
+  assert.equal(tabButton(h, 'Network').className, 'tab active')
+  assert.match(h.visibleText(), /denied\.example:443/)
 })

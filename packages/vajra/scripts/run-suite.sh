@@ -4,6 +4,8 @@
 # Watchdog: the idle timeout (default 600s) must stay above the 300s per-test timeout, or a merely slow test is mistaken for a hung one.
 set -uo pipefail
 unset DISPLAY WAYLAND_DISPLAY XAUTHORITY
+# Sessions in a test terminal must not leave a background dashboard behind; the dashboard's own tests turn it back on.
+export VAJRA_DASHBOARD=0
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 cd "$script_dir/.."

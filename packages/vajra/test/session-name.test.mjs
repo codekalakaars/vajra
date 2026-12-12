@@ -23,7 +23,7 @@ function fixture(t) {
   const state = join(root, 'state')
   const temp = join(root, 'tmp')
   for (const dir of [project, home, state, temp]) mkdirSync(dir, { recursive: true })
-  const env = { ...process.env, HOME: home, XDG_STATE_HOME: state, TMPDIR: temp, SHELL: '/bin/bash', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' }
+  const env = { ...process.env, HOME: home, XDG_STATE_HOME: state, TMPDIR: temp, SHELL: '/bin/bash', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', VAJRA_DASHBOARD: '0' }
   for (const name of ['DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'VAJRA_HEADLESS', 'VAJRA_TEST_COMMAND']) delete env[name]
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const run = (args, extra = {}) => spawnSync(process.execPath, [cli, ...args], { cwd: project, env: { ...env, ...extra }, encoding: 'utf-8', timeout: 60_000 })

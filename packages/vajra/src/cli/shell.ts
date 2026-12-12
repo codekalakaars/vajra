@@ -45,6 +45,7 @@ import { startOverloadGuard } from '../session/overload-guard.js'
 import { DEFAULT_LIMITS, type OverloadLimits } from '../session/overload.js'
 import type { OverloadSettings } from '../guard/overload-policy.js'
 import { protectedChain } from '../session/protected.js'
+import { openBrowser } from '../ui/browser.js'
 import { controlSocketPath, prepareControlDir, removePanelRecord, stateInsideProject, writePanelRecord } from '../session/control.js'
 import { restartPreview } from '../session/preview.js'
 import { closeFd } from '@codekalakaars/vajra-sandbox'
@@ -359,17 +360,6 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
   })()
 }
 
-async function openBrowser(url: string): Promise<boolean> {
-  if (!process.env.DISPLAY && !process.env.WAYLAND_DISPLAY && !process.env.BROWSER) return false
-  return new Promise<boolean>(resolve => {
-    const opener = spawn('xdg-open', [url], { stdio: 'ignore', detached: true })
-    const timer = setTimeout(() => resolve(true), 3000)
-    opener.once('error', () => { clearTimeout(timer); resolve(false) })
-    opener.once('exit', code => { clearTimeout(timer); resolve(code === 0) })
-    opener.unref()
-  })
-}
-
 async function runSession(request: SessionRequest, options: SessionRunOptions): Promise<number> {
   timingMark('session-start')
   // A terminal that closes (SIGHUP) turns this process's own writes into stream errors, and an unhandled one kills the process mid-teardown — before the activity record is closed. The errors are the terminal's business, not a crash.
@@ -539,6 +529,8 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
 
   let lastCode: number | null = null
   let declinedConsent: string | null = null
+  let dashboardAttempted = false
+  let stopWatchingDashboard: (() => void) | null = null
   try {
     let next: SessionRequest = request
     for (;;) {
@@ -559,6 +551,16 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
             if (!(await askProjectConsent(asked, process.env.HOME))) declinedConsent = asked.fileHash
           }
         } catch {}
+      }
+      // Before the sandbox starts, so nothing is printed over the agent's screen. Imported here to keep headless and scripted starts free of the cost.
+      if (!headless && !dashboardAttempted) {
+        dashboardAttempted = true
+        const { autoDashboardWanted, ensureDashboard, watchDashboard } = await import('../ui/autostart.js')
+        if (autoDashboardWanted({ headless, stdinTty: process.stdin.isTTY === true, stderrTty: process.stderr.isTTY === true })) {
+          const browser = options.browser !== false
+          await ensureDashboard({ browser })
+          stopWatchingDashboard = watchDashboard({ browser })
+        }
       }
       current = await startSession(projectRoot, bubblewrap.path, next, network, { ...options, headless, workingDir: resolved.workingDir, ...(learnCollector !== null ? { learnCollector } : {}) })
       learnSessionStarted = true
@@ -691,6 +693,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
     process.removeListener('SIGHUP', onHangup)
     process.removeListener('SIGUSR2', onRestartRequest)
     if (parentWatch !== null) clearInterval(parentWatch)
+    stopWatchingDashboard?.()
     await network.close()
     if (panel !== null) {
       removePanelRecord(process.pid, panel.token)
