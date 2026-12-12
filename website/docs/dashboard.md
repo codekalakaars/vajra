@@ -37,6 +37,8 @@ The token is there because listening on `127.0.0.1` keeps out other machines, no
 
 **On the right**, the selected session: its actions, any alerts, then five tabs. An alert such as “2 hosts refused” opens the tab that explains it.
 
+Under the header, one quiet line shows the machine itself — memory, CPU, load, swap when there is any, and each relevant disk as a percentage. **Details** opens a popup dialog (closed with **Esc**, a click on the backdrop, or its **Close** button) with the fuller figures in sections: memory used, available and total; swap or that none is configured; CPU use from a short sample; the 1, 5 and 15 minute load averages; each disk’s used, free, size and percent, including the space the system reserves; uptime; and when the values were last updated. Disks go by plain names — **home disk**, **Vajra data disk** and **project disk** — and the popup says in words what each disk holds, with used space and percent counted the way `df` counts them. A popup left open updates in place as the page polls; when the server cannot be reached, the last figures are labelled stale, and a figure that cannot be read is shown as unavailable, never as zero.
+
 | Tab | What is in it |
 | --- | --- |
 | **Timeline** | Everything in one list, newest first, with filters. |

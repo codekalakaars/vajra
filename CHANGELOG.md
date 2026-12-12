@@ -387,6 +387,18 @@ are built and verified (see [docs/releasing.md](docs/releasing.md)) but no
 
 ### Fixed
 
+- **The dashboard's machine-resources figures now match the machine.** The
+  **Details** button under the header opens a popup dialog (closed by
+  **Esc**, a click on the backdrop or its **Close** button, and updated in
+  place by each poll) instead of expanding the strip inline, laid out in
+  sections for memory, swap, CPU, load, each disk, uptime and when the
+  values were last updated. Disk used space is now counted as `df` counts
+  it — without the space the system reserves, which the popup shows as its
+  own row — and the percent divides by used + free, so a disk that `df`
+  calls 85% no longer showed about 133 GiB used here. Disks also go by
+  plain names (**home disk**, **Vajra data disk**, **project disk**)
+  instead of the bare role word behind "state disk", and the popup says
+  what each disk holds.
 - **The Git audit report is readable lines again.** It was printed through the
   one-line terminal escaper, so every newline and tab in it became a literal
   `\x0a`/`\x09` and a changed `.git/config` arrived as one enormous line

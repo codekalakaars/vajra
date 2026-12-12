@@ -91,7 +91,7 @@ function fakeDeps(overrides = {}) {
     sleep: async ms => { sleeps.push(ms) },
     statfs: path => {
       statCalls.push(path)
-      return (overrides.statfs ?? { '/state': { bsize: 1024, blocks: 1000, bavail: 250 } })[path] ?? null
+      return (overrides.statfs ?? { '/state': { bsize: 1024, blocks: 1000, bfree: 250, bavail: 250 } })[path] ?? null
     },
     statDev: path => (overrides.devs ?? { '/state': 1 })[path] ?? null,
   }
@@ -115,7 +115,7 @@ test('buildSystemSnapshot: memory is total minus MemAvailable, CPU comes from tw
   assert.deepEqual(snapshot.load, { one: 0.52, five: 0.58, fifteen: 0.59, cores: 8 })
   assert.equal(snapshot.uptimeSeconds, 123456)
   assert.deepEqual(snapshot.disks, [{
-    label: 'state', totalBytes: 1024000, freeBytes: 256000, usedBytes: 768000, usedPercent: 75,
+    label: 'Vajra data', roles: ['state'], totalBytes: 1024000, freeBytes: 256000, usedBytes: 768000, reservedBytes: 0, usedPercent: 75,
   }])
 })
 
@@ -144,21 +144,92 @@ test('buildSystemSnapshot: each filesystem is listed once, and a failing statfs 
     ],
     devs: { '/state': 1, '/home': 1, '/proj-a': 1, '/proj-b': 2, '/proj-c': 3 },
     statfs: {
-      '/state': { bsize: 1000, blocks: 100, bavail: 25 },
-      '/proj-b': { bsize: 1000, blocks: 200, bavail: 100 },
+      '/state': { bsize: 1000, blocks: 100, bfree: 25, bavail: 25 },
+      '/proj-b': { bsize: 1000, blocks: 200, bfree: 100, bavail: 100 },
     },
   })
   const snapshot = await buildSystemSnapshot(deps)
-  assert.deepEqual(snapshot.disks.map(disk => disk.label), ['state', 'project', 'project 2'])
+  // State, home and the first project share one filesystem: it is named for
+  // home, and carries all three roles so the popup can say what it holds.
+  assert.deepEqual(snapshot.disks.map(disk => disk.label), ['home', 'project', 'project 2'])
+  assert.deepEqual(snapshot.disks[0].roles, ['state', 'home', 'project'])
   assert.equal(snapshot.disks[0].usedPercent, 75)
   assert.equal(snapshot.disks[1].usedPercent, 50)
   assert.deepEqual(snapshot.disks[2], {
-    label: 'project 2', totalBytes: null, freeBytes: null, usedBytes: null, usedPercent: null,
+    label: 'project 2', roles: ['project'], totalBytes: null, freeBytes: null, usedBytes: null, reservedBytes: null, usedPercent: null,
   })
   assert.ok(!statCalls.includes('/home') && !statCalls.includes('/proj-a'), 'a repeated filesystem is not measured again')
   for (const disk of snapshot.disks) {
-    assert.deepEqual(Object.keys(disk).sort(), ['freeBytes', 'label', 'totalBytes', 'usedBytes', 'usedPercent'])
+    assert.deepEqual(Object.keys(disk).sort(), ['freeBytes', 'label', 'reservedBytes', 'roles', 'totalBytes', 'usedBytes', 'usedPercent'])
   }
+})
+
+test('buildSystemSnapshot: disk used and percent follow df, with the reserve reported separately', async () => {
+  // The shape of a real root filesystem: blocks 41043634 at 4096, of which
+  // 8191564 are free in all and only 6088448 are available to you. df calls
+  // that 126G of 157G at 85%; the old total-minus-free arithmetic charged
+  // the reserve to the reader and reported about 133 GiB used instead.
+  const bsize = 4096
+  const blocks = 41043634
+  const bfree = 8191564
+  const bavail = 6088448
+  const { deps } = fakeDeps({
+    candidates: [{ role: 'home', path: '/home' }],
+    devs: { '/home': 9 },
+    statfs: { '/home': { bsize, blocks, bfree, bavail } },
+  })
+  const [disk] = (await buildSystemSnapshot(deps)).disks
+  const used = (blocks - bfree) * bsize
+  const free = bavail * bsize
+  assert.equal(disk.label, 'home')
+  assert.deepEqual(disk.roles, ['home'])
+  assert.equal(disk.totalBytes, blocks * bsize)
+  assert.equal(disk.usedBytes, used)
+  assert.equal(disk.freeBytes, free)
+  assert.equal(disk.reservedBytes, (bfree - bavail) * bsize)
+  assert.equal(disk.usedBytes + disk.freeBytes + disk.reservedBytes, disk.totalBytes, 'used, free and reserved add up to the size')
+  assert.ok(Math.abs(disk.usedPercent - (used / (used + free)) * 100) < 0.06, `percent is used/(used+free), got ${disk.usedPercent}`)
+  assert.ok(disk.usedBytes < disk.totalBytes - disk.freeBytes, 'the reserve is not counted as used')
+
+  // A statfs answer that cannot be told apart from nonsense (here, more
+  // available than free) is unavailable as a whole, never partly shown.
+  const bad = fakeDeps({
+    candidates: [{ role: 'home', path: '/home' }],
+    devs: { '/home': 9 },
+    statfs: { '/home': { bsize: 1000, blocks: 100, bfree: 10, bavail: 25 } },
+  })
+  const [badDisk] = (await buildSystemSnapshot(bad.deps)).disks
+  assert.deepEqual(badDisk, {
+    label: 'home', roles: ['home'], totalBytes: null, freeBytes: null, usedBytes: null, reservedBytes: null, usedPercent: null,
+  })
+})
+
+test('buildSystemSnapshot: plain disk names for separate and shared filesystems', async () => {
+  const statfs = path => ({ bsize: 1000, blocks: 100, bfree: 50, bavail: 40 })
+  const labelsAndRoles = async (candidates, devs) => {
+    const { deps } = fakeDeps({ candidates, devs, statfs: Object.fromEntries(candidates.map(c => [c.path, statfs(c.path)])) })
+    return (await buildSystemSnapshot(deps)).disks.map(disk => [disk.label, disk.roles])
+  }
+  // State on its own filesystem is the disk nobody has a name for, so it
+  // is called what it holds; home beside it keeps its own plain name.
+  assert.deepEqual(await labelsAndRoles(
+    [{ role: 'state', path: '/state' }, { role: 'home', path: '/home' }, { role: 'project', path: '/proj' }],
+    { '/state': 1, '/home': 2, '/proj': 3 },
+  ), [
+    ['Vajra data', ['state']],
+    ['home', ['home']],
+    ['project', ['project']],
+  ])
+  // A project sharing Vajra's data disk does not rename it, and the next
+  // project-only disk is still the first project disk: no gap.
+  assert.deepEqual(await labelsAndRoles(
+    [{ role: 'state', path: '/state' }, { role: 'home', path: '/home' }, { role: 'project', path: '/proj-a' }, { role: 'project', path: '/proj-b' }],
+    { '/state': 1, '/home': 2, '/proj-a': 1, '/proj-b': 3 },
+  ), [
+    ['Vajra data', ['state', 'project']],
+    ['home', ['home']],
+    ['project', ['project']],
+  ])
 })
 
 test('collectSystemSnapshot reports the state filesystem once for temp HOME/state and a running project', async t => {
@@ -197,8 +268,13 @@ test('collectSystemSnapshot reports the state filesystem once for temp HOME/stat
     assert.ok(snapshot.memory !== null && snapshot.memory.totalBytes > 0, 'real /proc meminfo was not read')
     assert.ok(snapshot.cpu !== null && snapshot.cpu.percent >= 0 && snapshot.cpu.percent <= 100)
     assert.ok(snapshot.load !== null && snapshot.load.cores >= 1)
-    assert.deepEqual(snapshot.disks.map(disk => disk.label), ['state'],
-      'state, home and the running project share this temp filesystem, so it is listed once')
+    assert.deepEqual(snapshot.disks.map(disk => disk.label), ['home'],
+      'state, home and the running project share this temp filesystem, so it is listed once as the home disk')
+    // The fixture's sleeper may or may not verify as a running session on
+    // this machine, so the project role is not asserted: state and home
+    // sharing the filesystem is what names it, and every role is fixed.
+    assert.ok(snapshot.disks[0].roles.includes('state') && snapshot.disks[0].roles.includes('home'))
+    assert.ok(snapshot.disks[0].roles.every(role => ['state', 'home', 'project'].includes(role)))
     assert.ok(!JSON.stringify(snapshot).includes(project), 'no path the client did not choose is exposed')
   } finally {
     if (saved.HOME === undefined) delete process.env.HOME; else process.env.HOME = saved.HOME
@@ -321,9 +397,13 @@ test('GET /api/system over a spawned dashboard: same auth as the other routes, a
 
   assert.equal(body.disks.length, 1, 'temp state, home and running project share one filesystem')
   const disk = body.disks[0]
-  assert.deepEqual(Object.keys(disk).sort(), ['freeBytes', 'label', 'totalBytes', 'usedBytes', 'usedPercent'])
-  assert.equal(disk.label, 'state')
-  assert.equal(disk.usedBytes + disk.freeBytes, disk.totalBytes)
+  assert.deepEqual(Object.keys(disk).sort(), ['freeBytes', 'label', 'reservedBytes', 'roles', 'totalBytes', 'usedBytes', 'usedPercent'])
+  assert.equal(disk.label, 'home')
+  assert.ok(disk.roles.includes('state') && disk.roles.includes('home'))
+  assert.ok(disk.roles.every(role => ['state', 'home', 'project'].includes(role)), 'roles are short fixed names only')
+  assert.equal(disk.usedBytes + disk.freeBytes + disk.reservedBytes, disk.totalBytes, 'used, free and the system reserve add up to the size')
+  assert.ok(Math.abs(disk.usedPercent - (disk.usedBytes / (disk.usedBytes + disk.freeBytes)) * 100) < 0.11,
+    'the percent is used/(used+free) as df reports it, not used/total')
   assert.ok(disk.totalBytes > 0)
 
   const page = await fetch(base + '/')
@@ -332,6 +412,8 @@ test('GET /api/system over a spawned dashboard: same auth as the other routes, a
   assert.match(html, /id="system-strip"/)
   assert.match(html, /id="system-summary"/)
   assert.match(html, /id="system-toggle"/)
+  assert.match(html, /id="system-dialog"/)
+  assert.match(html, /aria-haspopup="dialog"/)
   assert.match(html, /\/api\/system/)
   assert.ok(!html.includes('innerHTML'), 'the strip script must not build HTML')
 
@@ -347,7 +429,7 @@ function systemFixture(overrides = {}) {
     swap: { totalBytes: 4 * GIB, freeBytes: 3 * GIB, usedBytes: 1 * GIB, usedPercent: 25 },
     cpu: { percent: 23, cores: 8 },
     load: { one: 0.82, five: 0.6, fifteen: 0.45, cores: 8 },
-    disks: [{ label: 'state', totalBytes: 500 * GIB, freeBytes: 380 * GIB, usedBytes: 120 * GIB, usedPercent: 24 }],
+    disks: [{ label: 'home', roles: ['home', 'state', 'project'], totalBytes: 510 * GIB, freeBytes: 380 * GIB, usedBytes: 120 * GIB, reservedBytes: 10 * GIB, usedPercent: 24 }],
     uptimeSeconds: 3 * 86400 + 4 * 3600 + 30 * 60,
     ...overrides,
   }
@@ -367,10 +449,42 @@ function bootSystem({ system = systemFixture(), down = false } = {}) {
   return { harness, routes, setSystem: value => { current = value } }
 }
 
-test('dashboard strip: one line with the headline figures, the rest behind Details', async () => {
-  // The fake DOM ignores the cascade, so pin the rule that keeps the
-  // details hidden in a real browser: display:flex would override [hidden].
-  assert.match(renderUiPage('nonce'), /#system-detail\[hidden\] \{ display: none; \}/)
+// The popup rows as [label, value] pairs, in the order they are shown:
+// several sections reuse a label such as Used, so the pairs are read with
+// their section heading rather than flattened into one map.
+function popupSections(h) {
+  return h.byId('system-detail').children
+    .filter(node => node.className === 'sys-section')
+    .map(sec => {
+      const heading = sec.children.find(node => node.tagName === 'H3')
+      return { title: heading ? heading.textContent : '', text: sec.textContent, sec }
+    })
+}
+
+function popupRows(h) {
+  const out = []
+  for (const sec of popupSections(h)) {
+    for (const row of sec.sec.querySelectorAll('.sys-row')) {
+      out.push({ section: sec.title, label: row.children[0].textContent, value: row.children[1].textContent, valueClass: row.children[1].className })
+    }
+  }
+  return out
+}
+
+function popupRow(h, section, label) {
+  const row = popupRows(h).find(r => r.section === section && r.label === label)
+  assert.ok(row, `no popup row ${section}/${label} in ${JSON.stringify(popupRows(h))}`)
+  return row
+}
+
+test('dashboard strip: one line with the headline figures, the rest in a Details popup', async () => {
+  // The popup is a native dialog sized for narrow screens, over the page's
+  // own theme variables; pin those rules since the fake DOM ignores CSS.
+  const page = renderUiPage('nonce')
+  assert.match(page, /#system-dialog \{[^}]*100vw/)
+  assert.match(page, /#system-dialog::backdrop/)
+  assert.match(page, /<dialog id="system-dialog" aria-labelledby="system-dialog-title">/)
+  assert.doesNotMatch(page, /Hide details/)
   const { harness: h } = bootSystem()
   await h.flush()
   const summary = h.textOf('system-summary')
@@ -378,24 +492,96 @@ test('dashboard strip: one line with the headline figures, the rest behind Detai
   assert.match(summary, /CPU 23%/)
   assert.match(summary, /Load 0\.82 of 8 cores/)
   assert.match(summary, /Swap 1 GiB of 4 GiB \(25%\)/)
-  assert.match(summary, /state disk 24%/)
-  assert.equal(h.byId('system-detail').hidden, true)
-  assert.equal(h.byId('system-toggle').hidden, false)
+  assert.match(summary, /home disk 24%/)
+  const dialog = h.byId('system-dialog')
+  const toggle = h.byId('system-toggle')
+  assert.equal(dialog.open, false, 'the popup starts closed')
+  assert.equal(toggle.hidden, false)
   assert.equal(h.textOf('system-toggle'), 'Details')
+  assert.equal(toggle.getAttribute('aria-haspopup'), 'dialog')
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false')
+  assert.equal(toggle.getAttribute('aria-controls'), 'system-dialog')
   assert.ok(h.fetchCalls.some(call => call.url === '/api/system' && call.headers['X-Vajra-Dashboard-Secret'] === 'login-secret' && call.headers.Authorization === undefined))
 
+  h.click(toggle)
+  await h.flush()
+  assert.equal(dialog.open, true, 'Details opens the popup')
+  assert.equal(h.dialogCalls.filter(call => call.method === 'showModal').length, 1)
+  // The label never renames itself, and expanded says the popup is showing.
+  assert.equal(toggle.textContent, 'Details')
+  assert.equal(toggle.getAttribute('aria-expanded'), 'true')
+  assert.equal(h.focusedElement, h.byId('system-close'), 'focus lands in the popup')
+  assert.equal(h.textOf('system-dialog-title'), 'Machine resources')
+  assert.equal(h.textOf('system-close'), 'Close')
+
+  assert.equal(popupRow(h, 'Memory', 'Used').value, '8 GiB (50%)')
+  assert.equal(popupRow(h, 'Memory', 'Available').value, '8 GiB')
+  assert.equal(popupRow(h, 'Memory', 'Total').value, '16 GiB')
+  assert.equal(popupRow(h, 'Swap', 'Used').value, '1 GiB (25%)')
+  assert.equal(popupRow(h, 'Swap', 'Free').value, '3 GiB')
+  assert.equal(popupRow(h, 'Swap', 'Total').value, '4 GiB')
+  assert.equal(popupRow(h, 'CPU', 'Use').value, '23% (short sample)')
+  assert.equal(popupRow(h, 'CPU', 'Cores').value, '8')
+  assert.equal(popupRow(h, 'Load', '1 minute').value, '0.82')
+  assert.equal(popupRow(h, 'Load', '5 minutes').value, '0.60')
+  assert.equal(popupRow(h, 'Load', '15 minutes').value, '0.45')
+  assert.equal(popupRow(h, 'Load', 'Cores').value, '8')
+  assert.equal(popupRow(h, 'home disk', 'Used').value, '120 GiB (24%)')
+  assert.equal(popupRow(h, 'home disk', 'Free').value, '380 GiB')
+  assert.equal(popupRow(h, 'home disk', 'Reserved by the system').value, '10 GiB')
+  assert.equal(popupRow(h, 'home disk', 'Size').value, '510 GiB')
+  assert.ok(h.textOf('system-detail').includes("Holds: home folder, Vajra's records, project files"),
+    'the merged home disk says in words everything it holds')
+  assert.equal(popupRow(h, 'System', 'Uptime').value, '3d 4h')
+  assert.match(popupRow(h, 'System', 'Last updated').value, /^\d{2}:\d{2}:\d{2}$/)
+
+  // The Close button closes it and focus returns to the Details button.
+  h.click(h.byId('system-close'))
+  await h.flush()
+  assert.equal(dialog.open, false)
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false')
+  assert.equal(toggle.textContent, 'Details')
+  assert.equal(h.focusedElement, toggle, 'closing returns focus to Details')
+
+  // Esc closes a modal dialog in the browser without any page handler:
+  // the dialog simply closes, and the page's close handler syncs and
+  // refocuses exactly as it does for the Close button.
+  h.click(toggle)
+  await h.flush()
+  assert.equal(dialog.open, true)
+  dialog.close()
+  await h.flush()
+  assert.equal(dialog.open, false, 'Esc (the browser closing the dialog) closes the popup')
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false')
+  assert.equal(h.focusedElement, toggle)
+
+  // A click on the backdrop has the dialog itself as its target; a click
+  // inside the popup names the child hit and must not close it.
+  h.click(toggle)
+  await h.flush()
+  assert.equal(dialog.open, true)
+  dialog.onclick({ target: h.byId('system-detail'), preventDefault: () => {} })
+  assert.equal(dialog.open, true, 'a click inside the popup does not close it')
+  h.click(dialog)
+  await h.flush()
+  assert.equal(dialog.open, false, 'a click on the backdrop closes the popup')
+  assert.equal(h.focusedElement, toggle)
+})
+
+test('dashboard strip: the bar disk percent rounds up as df does, the popup keeps the exact percent', async () => {
+  const { harness: h } = bootSystem({
+    system: systemFixture({
+      disks: [{ label: 'home', roles: ['home'], totalBytes: 41043634 * 4096, freeBytes: 6088448 * 4096, usedBytes: (41043634 - 8191564) * 4096, reservedBytes: (8191564 - 6088448) * 4096, usedPercent: 84.4 }],
+    }),
+  })
+  await h.flush()
+  // df shows this filesystem at 85%: any fraction of a whole percent
+  // rounds up there, so the compared-with-df bar figure does the same,
+  // while the popup shows the precise 84.4% behind it.
+  assert.match(h.textOf('system-summary'), /home disk 85%/)
   h.click(h.byId('system-toggle'))
   await h.flush()
-  assert.equal(h.byId('system-detail').hidden, false)
-  assert.equal(h.byId('system-toggle').textContent, 'Hide details')
-  assert.equal(h.byId('system-toggle').getAttribute('aria-expanded'), 'true')
-  const detail = h.textOf('system-detail')
-  assert.match(detail, /Memory: 8 GiB used of 16 GiB \(50%\), 8 GiB available\./)
-  assert.match(detail, /Swap: 1 GiB used of 4 GiB \(25%\), 3 GiB free\./)
-  assert.match(detail, /CPU: 23% of 8 cores\./)
-  assert.match(detail, /Load average: 0\.82 \/ 0\.60 \/ 0\.45 \(1, 5 and 15 minutes\) on 8 cores\./)
-  assert.match(detail, /state disk: 120 GiB used, 380 GiB free of 500 GiB \(24%\)\./)
-  assert.match(detail, /Up: 3d 4h\./)
+  assert.equal(popupRow(h, 'home disk', 'Used').value, '125.3 GiB (84.4%)')
 })
 
 test('dashboard strip: a value above 90% (or load over the cores) is marked in words, not colour alone', async () => {
@@ -403,7 +589,7 @@ test('dashboard strip: a value above 90% (or load over the cores) is marked in w
     system: systemFixture({
       memory: { totalBytes: 16 * GIB, availableBytes: 0.8 * GIB, usedBytes: 15.2 * GIB, usedPercent: 95 },
       load: { one: 9.5, five: 8, fifteen: 7, cores: 8 },
-      disks: [{ label: 'state', totalBytes: 500 * GIB, freeBytes: 15 * GIB, usedBytes: 485 * GIB, usedPercent: 97 }],
+      disks: [{ label: 'home', roles: ['home'], totalBytes: 500 * GIB, freeBytes: 15 * GIB, usedBytes: 485 * GIB, reservedBytes: 0, usedPercent: 97 }],
     }),
   })
   await h.flush()
@@ -412,7 +598,7 @@ test('dashboard strip: a value above 90% (or load over the cores) is marked in w
   const memory = find('Memory')
   assert.match(memory.textContent, /95%\) — high/)
   assert.equal(memory.className, 'sys-high')
-  const disk = find('state disk')
+  const disk = find('home disk')
   assert.match(disk.textContent, /97% — high/)
   assert.equal(disk.className, 'sys-high')
   const load = find('Load')
@@ -421,6 +607,14 @@ test('dashboard strip: a value above 90% (or load over the cores) is marked in w
   const cpu = find('CPU')
   assert.equal(cpu.className, '', 'an ordinary CPU figure is not highlighted')
   assert.doesNotMatch(cpu.textContent, /high/)
+
+  // The popup says the same in words, on the row itself, not by colour.
+  h.click(h.byId('system-toggle'))
+  await h.flush()
+  assert.equal(popupRow(h, 'Memory', 'Used').value, '15.2 GiB (95%) — high')
+  assert.equal(popupRow(h, 'Memory', 'Used').valueClass, 'sys-high')
+  assert.equal(popupRow(h, 'home disk', 'Used').value, '485 GiB (97%) — high')
+  assert.equal(popupRow(h, 'Load', '1 minute').value, '9.50 — high')
 })
 
 test('dashboard strip: unavailable fields are named unavailable in the details, never shown as zero', async () => {
@@ -430,7 +624,7 @@ test('dashboard strip: unavailable fields are named unavailable in the details, 
       swap: null,
       cpu: null,
       load: null,
-      disks: [{ label: 'state', totalBytes: null, freeBytes: null, usedBytes: null, usedPercent: null }],
+      disks: [{ label: 'home', roles: ['home', 'state'], totalBytes: null, freeBytes: null, usedBytes: null, reservedBytes: null, usedPercent: null }],
       uptimeSeconds: null,
     }),
   })
@@ -440,12 +634,13 @@ test('dashboard strip: unavailable fields are named unavailable in the details, 
   h.click(h.byId('system-toggle'))
   await h.flush()
   const detail = h.textOf('system-detail')
-  assert.match(detail, /Memory: unavailable\./)
-  assert.match(detail, /Swap: unavailable\./)
-  assert.match(detail, /CPU: unavailable\./)
-  assert.match(detail, /Load average: unavailable\./)
-  assert.match(detail, /state disk: unavailable\./)
-  assert.doesNotMatch(detail, /Up:/)
+  for (const title of ['Memory', 'Swap', 'CPU', 'Load', 'home disk']) {
+    const sec = popupSections(h).find(s => s.title === title)
+    assert.ok(sec, `no ${title} section in the popup`)
+    assert.match(sec.text, /unavailable/, `${title} says unavailable, never a zero figure`)
+  }
+  assert.equal(popupRow(h, 'System', 'Uptime').value, 'unavailable')
+  assert.match(detail, /Holds: home folder, Vajra's records/, 'an unavailable disk still says what it holds')
 })
 
 test('dashboard strip: no swap configured is said plainly and takes no room in the line', async () => {
@@ -456,7 +651,8 @@ test('dashboard strip: no swap configured is said plainly and takes no room in t
   assert.doesNotMatch(h.textOf('system-summary'), /Swap/)
   h.click(h.byId('system-toggle'))
   await h.flush()
-  assert.match(h.textOf('system-detail'), /Swap: none configured\./)
+  const swapSec = popupSections(h).find(s => s.title === 'Swap')
+  assert.ok(swapSec && swapSec.text.includes('none configured'), 'the popup says plainly that no swap is configured')
 })
 
 test('dashboard strip: losing the server marks the last values stale, and recovery replaces them', async () => {
@@ -471,7 +667,7 @@ test('dashboard strip: losing the server marks the last values stale, and recove
     : routes(url)
   await h.runIntervals()
   assert.match(h.textOf('system-summary'), /Memory 8 GiB of 16 GiB \(50%\)/)
-  assert.match(h.textOf('system-summary'), /state disk 24% · stale/)
+  assert.match(h.textOf('system-summary'), /home disk 24% · stale/)
   assert.equal(systemCalls(), 1, 'the system poll follows the sessions backoff instead of retrying on its own')
   await h.runIntervals()
   assert.match(h.textOf('system-summary'), /stale/, 'values stay labelled stale through the backoff ticks')
@@ -496,7 +692,7 @@ test('dashboard strip: a hostile disk label travels only as text', async () => {
   const hostile = '<img src=x onerror=alert(1)>'
   const { harness: h } = bootSystem({
     system: systemFixture({
-      disks: [{ label: hostile, totalBytes: 100, freeBytes: 25, usedBytes: 75, usedPercent: 75 }],
+      disks: [{ label: hostile, roles: [hostile, 'project'], totalBytes: 100, freeBytes: 25, usedBytes: 75, reservedBytes: 0, usedPercent: 75 }],
     }),
   })
   await h.flush()
@@ -505,6 +701,53 @@ test('dashboard strip: a hostile disk label travels only as text', async () => {
   assert.ok(h.textWrites.some(write => write.text.includes(hostile)), 'the label was written as text')
   h.click(h.byId('system-toggle'))
   await h.flush()
-  assert.ok(h.textOf('system-detail').includes(hostile))
+  assert.ok(h.textOf('system-detail').includes(hostile), 'the label is shown in the popup heading as text')
   assert.equal(h.all('img').length, 0)
+  // The hostile role is not one of the fixed names, so it contributes no
+  // words of its own; only the recognised project role is described.
+  assert.ok(h.textOf('system-detail').includes('Holds: project files'))
+  assert.equal(h.all('img').length, 0)
+})
+
+test('dashboard popup: a poll while it is open refreshes it in place, keeping focus and scroll', async () => {
+  const { harness: h, setSystem } = bootSystem()
+  await h.flush()
+  const dialog = h.byId('system-dialog')
+  const toggle = h.byId('system-toggle')
+  h.click(toggle)
+  await h.flush()
+  assert.equal(dialog.open, true)
+  assert.equal(h.focusedElement, h.byId('system-close'))
+  dialog.scrollTop = 37
+  const showModals = () => h.dialogCalls.filter(call => call.method === 'showModal').length
+  assert.equal(showModals(), 1)
+
+  setSystem(systemFixture({
+    memory: { totalBytes: 16 * GIB, availableBytes: 12 * GIB, usedBytes: 4 * GIB, usedPercent: 25 },
+  }))
+  await h.runIntervals()
+  assert.equal(dialog.open, true, 'the popup stays open across a poll')
+  assert.equal(showModals(), 1, 'the poll does not reopen the dialog')
+  assert.equal(h.focusedElement, h.byId('system-close'), 'the poll does not move focus out of the popup')
+  assert.equal(dialog.scrollTop, 37, 'the poll does not reset the popup scroll')
+  assert.equal(toggle.getAttribute('aria-expanded'), 'true')
+  assert.equal(popupRow(h, 'Memory', 'Used').value, '4 GiB (25%)', 'the figures update in place')
+})
+
+test('dashboard popup: losing the server marks the open popup stale, without closing it', async () => {
+  const { harness: h, routes } = bootSystem()
+  await h.flush()
+  const dialog = h.byId('system-dialog')
+  h.click(h.byId('system-toggle'))
+  await h.flush()
+  assert.equal(dialog.open, true)
+
+  h.routes = url => (url === '/api/sessions' || url === '/api/system')
+    ? { networkError: new Error('fetch failed') }
+    : routes(url)
+  await h.runIntervals()
+  assert.equal(dialog.open, true, 'losing the server does not close the popup')
+  assert.match(h.textOf('system-detail'), /Stale — showing the last values received/)
+  assert.match(h.textOf('system-summary'), /stale/)
+  assert.equal(popupRow(h, 'Memory', 'Used').value, '8 GiB (50%)', 'the last figures stay, marked stale')
 })

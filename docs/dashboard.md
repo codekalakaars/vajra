@@ -101,16 +101,33 @@ itself.
 Under the header, the page shows one line for the machine itself: memory used
 of total (from `MemAvailable`), CPU use, load against the core count, swap
 when there is any, and each relevant disk as a percentage (the filesystems
-holding the state directory, home and running sessions' projects, each
-listed once). **Details** opens the exact used/free figures, all three load
-averages and uptime. A value is marked high, in words and not colour alone,
-only when it is a concern (memory or disk at 90% or more, load above the
-core count). The strip refreshes with the page poll and its backoff; when
-the server cannot be reached the last figures are labelled stale, and a
-figure that cannot be read is shown as unavailable, never as zero. They come
+holding home, Vajra's state directory and running sessions' projects, each
+listed once). Disks go by plain names: **home disk** whenever home is on
+the filesystem, **Vajra data disk** when Vajra's records are on a filesystem
+of their own, and **project disk** (then **project disk 2**, and so on) for
+the rest. **Details** opens a popup — a dialog that **Esc**, a click on the
+backdrop and its **Close** button all close, handing focus back to
+**Details** — laid out in sections: memory used, available and total; swap
+(or that none is configured); CPU use over its cores, from a short sample;
+the 1, 5 and 15 minute load averages against the core count; each disk's
+used, free, size and percent, the space the system reserves (used + free
+need not make the size without it), and in words what that disk holds (for
+example "home folder, Vajra's records, project files", so a filesystem
+shared by several of them is still explained); uptime; and when the values
+were last updated. Disk used and percent follow `df`: used is counted
+without the space the system reserves for itself, and the percent is
+used ÷ (used + free), so the figures match what `df` shows for the same
+filesystem. A value is marked high, in words and not colour alone,
+only when it is a concern (memory, swap or disk at 90% or more, load above the
+core count). The strip refreshes with the page poll and its backoff; a
+popup left open updates in place on each poll without closing or losing
+its place. When the server cannot be reached the last figures are labelled
+stale in both bar and popup, and a figure that cannot be read is shown as
+unavailable, never as zero. They come
 from `GET /api/system`, behind the same authentication, `Host` and `Origin` checks as
 every other API route, and the route takes no input: it returns only the
-aggregates above and role labels (`state`, `home`, `project`), with no
+aggregates above, the plain disk names and each disk's roles (`state`,
+`home`, `project`) as short fixed names, with no
 paths, processes, command lines, environment or mount table.
 
 ## What you can do
@@ -318,6 +335,7 @@ login route set, and the derived secret it returned, sent as
 | `POST /api/sessions/<id>/restart` | Restarts the session; 409 if it cannot. |
 | `POST /api/sessions/<id>/stop` | Stops it. `{"force": true}` adds SIGKILL after the wait. 409 if it cannot. |
 | `POST /api/sessions/<id>/remove` | Deletes that finished session's record. 409 if it is still running; 404 if unknown. |
+| `GET /api/system` | Aggregated machine figures for the strip and its Details popup: memory, swap, CPU, load, uptime and each relevant disk's used/free/reserved/size, percent, plain name and roles. No paths or process details, and it takes no input. |
 | `GET /api/viewers` | Whether a tab has polled recently. |
 
 An unknown session is 404. Request bodies are JSON, 8 KiB at most.
