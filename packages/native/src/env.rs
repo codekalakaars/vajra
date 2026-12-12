@@ -7,13 +7,8 @@ pub struct EnvVar {
     pub value: String,
 }
 
-// Note: there are deliberately no setEnv/removeEnv bindings here.
-//
-// `std::env::set_var` and `remove_var` mutate process-global state that other
-// threads may be reading concurrently, which is undefined behaviour — Rust 2024
-// makes both `unsafe` for exactly this reason, and Node runs worker threads.
-// JavaScript callers should assign to `process.env` instead, and pass any
-// per-process overrides explicitly via `runCommand`.
+// Deliberately no setEnv/removeEnv bindings: std::env::set_var mutates process-global state other threads may be reading, which is undefined behaviour with Node's worker threads.
+// JS callers assign to process.env and pass per-process overrides via runCommand.
 
 #[napi]
 pub fn get_env(key: String) -> Option<String> {
@@ -45,10 +40,7 @@ pub fn current_dir() -> Result<String, Error> {
         .map_err(|e| Error::from_reason(format!("Failed to get current directory: {}", e)))
 }
 
-/// Change the process working directory.
-///
-/// This is process-global and affects every thread, including Node's. Prefer
-/// passing `cwd` to `runCommand`/`runShell` over changing it here.
+/// Change the process working directory; process-global, so prefer passing cwd to runCommand/runShell instead.
 #[napi]
 pub fn set_current_dir(path: String) -> Result<(), Error> {
     env::set_current_dir(&path).map_err(|e| {
@@ -58,8 +50,7 @@ pub fn set_current_dir(path: String) -> Result<(), Error> {
 
 #[napi]
 pub fn home_dir() -> Option<String> {
-    // Resolved from the environment rather than a crate: the sandbox may have
-    // been given a different HOME on purpose, and that is the one to honour.
+    // Honour the environment's HOME (the sandbox may have been given a different one on purpose), not the passwd entry.
     env::var_os("HOME")
         .map(|v| v.to_string_lossy().to_string())
         .filter(|v| !v.is_empty())
@@ -76,7 +67,6 @@ mod tests {
 
     #[test]
     fn reads_an_existing_var() {
-        // PATH is present on the supported platform.
         assert!(env_exists("PATH".into()));
         assert!(get_env("PATH".into()).is_some());
     }

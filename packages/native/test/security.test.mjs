@@ -1,12 +1,3 @@
-// Checks for the ported security logic: env-file handling, permission config,
-// and secret redaction.
-//
-// These modules are pure logic and already covered by Rust unit tests. What is
-// tested here is specifically the JS boundary — that a HashMap arrives as a
-// plain Record, that an optional config comes back as null rather than
-// undefined, and that the on-disk format written through the binding is the
-// same one vajra produces.
-
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, rmSync } from 'node:fs'
@@ -15,8 +6,7 @@ import { join } from 'node:path'
 import { createRequire } from 'node:module'
 
 const require = createRequire(import.meta.url)
-// The package, not a path to a generated file: this is the same resolution the
-// packages get, and it survives the bindings moving.
+// Import by package name, as packages do, not by path to a generated file.
 const native = require('../index.js')
 
 function scratch() {
@@ -74,10 +64,8 @@ test('redact replaces secret values wherever they appear', () => {
     'token [REDACTED:API_KEY] and password [REDACTED:SECRET]\n'
   )
 
-  // Embedded in a larger token, and repeated, still goes.
   assert.equal(native.redact('url=https://u:hunter2@h/db', secrets), 'url=https://u:[REDACTED:SECRET]@h/db')
 
-  // Too short to match reliably; redacting it would mangle ordinary output.
   assert.equal(native.redact('listening on port 80\n', secrets), 'listening on port 80\n')
   assert.equal(native.minRedactableLength(), 4)
 })
@@ -97,7 +85,6 @@ test('permissions round-trip to disk in the current format', () => {
 
   native.savePermissions(dir, config)
 
-  // The on-disk shape must stay loadable by the current CLI.
   const raw = JSON.parse(readFileSync(join(dir, '.vajra-perms.json'), 'utf8'))
   assert.equal(raw.version, 1)
   assert.deepEqual(raw.default, { read: true, write: false, edit: false, delete: false })
@@ -146,15 +133,12 @@ test('scanProject skips noise, flags masked env files, and uses portable paths',
   assert.equal(entries.find((e) => e.name === '.env').isMasked, true)
   assert.equal(entries.find((e) => e.name === 'app.js').isMasked, false)
 
-  // Config keys have to be portable, so paths are relative and /-separated
-  // even where the platform separator is \.
   assert.equal(entries.find((e) => e.name === 'index.js').path, 'src/index.js')
 
   rmSync(dir, { recursive: true, force: true })
 })
 
 test('a scanned project can be turned into a permission config', () => {
-  // The shape the harness will actually use: scan, then grant per path.
   const dir = scratch()
   writeFileSync(join(dir, 'app.js'), '')
   writeFileSync(join(dir, '.env'), 'SECRET=x')

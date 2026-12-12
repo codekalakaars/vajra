@@ -121,10 +121,6 @@ mod tests {
         }
     }
 
-    /// `allowUnenforced` is the escape hatch for a host with no Landlock — a
-    /// kernel older than 5.13. Both refusal paths must hold there, and neither
-    /// may be reached by actually confining this test process, so each test
-    /// skips when a mechanism *is* available.
     fn unenforceable_host() -> bool {
         capabilities_impl().filesystem == "unsupported"
     }

@@ -1,10 +1,6 @@
-/// Scrubbing secret values out of text before it is shown to an agent.
-/// Best-effort: catches verbatim matches, not encoded/transformed ones.
 use crate::env::EnvVar;
 
-/// Values shorter than this are not redacted. They are too common in ordinary
-/// output to match reliably — redacting a PORT of "80" would mangle every line
-/// containing that number — and too weak to be worth protecting.
+// Shorter values are not redacted: they are too common in ordinary output to match reliably (redacting "80" would mangle every line).
 const MIN_SECRET_LEN: usize = 4;
 
 pub fn redact_str(text: &str, secrets: &[(String, String)]) -> String {
@@ -30,8 +26,7 @@ pub fn redact(text: String, secrets: Vec<EnvVar>) -> String {
     redact_str(&text, &pairs)
 }
 
-/// The shortest secret value that `redact` will act on. Exposed so a caller can
-/// warn that a given variable will not be scrubbed, rather than assuming it was.
+/// The shortest secret value that `redact` will act on.
 #[napi]
 pub fn min_redactable_length() -> u32 {
     MIN_SECRET_LEN as u32
@@ -60,7 +55,6 @@ mod tests {
 
     #[test]
     fn skips_short_values() {
-        // "80" is too short to redact; matching it would mangle ordinary output.
         assert_eq!(
             redact_str("listening on port 80\n", &secrets()),
             "listening on port 80\n"
@@ -92,7 +86,6 @@ mod tests {
 
     #[test]
     fn redacts_a_secret_embedded_in_a_larger_token() {
-        // A secret inside a URL or JSON blob still has to go.
         assert_eq!(
             redact_str("url=https://u:hunter2@host/db", &secrets()),
             "url=https://u:[REDACTED:SECRET]@host/db"
