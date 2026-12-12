@@ -13,14 +13,6 @@ import {
   unsupportedNodeMessage,
 } from '../dist/platform.js'
 
-// ---------------------------------------------------------------------------
-// Platform gate
-// ---------------------------------------------------------------------------
-//
-// The point of these tests is that the supported set is exactly {linux} and
-// that nothing else is in it. If someone re-adds a platform target without a
-// confinement mechanism behind it, this fails — which is the intended alarm.
-
 describe('isSupportedPlatform', () => {
   it('supports Linux and nothing else', () => {
     assert.deepEqual([...SUPPORTED_PLATFORMS], ['linux'])
@@ -91,9 +83,6 @@ describe('unsupportedPlatformMessage', () => {
   })
 })
 
-// The guard exits 125 (the CLI's setup-refusal code), not 1: on an unsupported
-// platform Vajra would not start at all. Run it in a child with the platform
-// faked, because process.platform cannot be set in this process.
 describe('platform guard exit code', () => {
   const guard = join(import.meta.dirname, '..', 'dist', 'platform-guard.js')
 

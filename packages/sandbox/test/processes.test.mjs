@@ -25,7 +25,6 @@ test('listProcesses with a linux override reads a directory, and a non-Linux pla
   writeFileSync(join(proc, '100', 'cmdline'), 'worker\0--x\0')
   mkdirSync(join(proc, '101'))
   writeFileSync(join(proc, '101', 'stat'), '101 (child (x)) S 100 101 100 0 -1 0 0 0 0 0\n')
-  // No cmdline file: the process is still listed (it may have just exited).
   const all = listLinuxProcesses(proc)
   assert.deepEqual(all.map(p => p.pid), [100, 101])
   assert.deepEqual(all[0].args, ['worker', '--x'])
@@ -33,8 +32,6 @@ test('listProcesses with a linux override reads a directory, and a non-Linux pla
   assert.deepEqual(all[1].args, [])
   assert.equal(descendants(100, proc).length, 1)
 
-  // The same directory through the portable entry points, and no list at all
-  // for a platform with no /proc to read.
   assert.deepEqual(listProcesses({ platform: 'linux', procRoot: proc }).map(p => p.pid), [100, 101])
   assert.deepEqual(listProcesses(proc).map(p => p.pid), [100, 101])
   assert.deepEqual(listProcesses({ platform: 'freebsd' }), [])

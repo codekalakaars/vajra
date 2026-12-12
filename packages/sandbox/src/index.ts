@@ -1,10 +1,3 @@
-// @codekalakaars/vajra-sandbox: the policy and the guards a confined shell is built from.
-//
-// What is here: the Linux-only platform check, the file policy (glob rules,
-// compiled to the permissions the native addon enforces with Landlock), the
-// `.vajra-sandbox.json` file that stores it, secret masking, change history for
-// rollback, and freezing a process tree. The native addon does the confining.
-
 export { createSandboxConfig, type SandboxConfig, type SandboxEnvironments, type FileRule, type CreateSandboxInput } from './config.js'
 export {
   SUPPORTED_PLATFORMS,

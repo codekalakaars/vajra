@@ -1,37 +1,13 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { basename } from 'node:path'
 
-/**
- * One way to look at the processes on this Linux machine.
- *
- * Linux gives every process a directory under `/proc` holding its parent, its
- * process groups and its command line (NUL-separated, so a word holding a
- * space stays one word), and reading those files is enough. Everything in
- * Vajra that needs a process list goes through here.
- *
- * The implementation lives in this package because the sandbox package sits
- * below the vajra package: the vajra package already depends on this one, and
- * freezing a tree (freeze.ts) needs the same list. The vajra package re-exports
- * this module as its own `platform/processes` surface.
- *
- * `argsExact` is true for the `/proc` list. A caller-supplied table may say
- * false when its words were split from text and a word may have held spaces;
- * callers that rebuild a command from `args` (the session restart) must then
- * fall back rather than trust the boundaries.
- */
-
 export interface ProcessInfo {
   pid: number
   ppid: number
-  /** The executable's name: the command name in `/proc/<pid>/stat`. */
   name: string
-  /** The command line words, exact on Linux (see the module note). */
   args: string[]
-  /** False only when a supplied table says its `args` boundaries are not trusted. */
   argsExact: boolean
-  /** Process group id, when the list gives one. */
   pgrp?: number
-  /** Foreground process group of the process's terminal, when known. */
   tpgid?: number
 }
 
@@ -40,18 +16,11 @@ export type ProcessLister = () => readonly Partial<ProcessInfo>[] | ProcessInfo[
 
 /** Everything a caller may pass instead of accepting the list for the platform it is running on. */
 export interface ListProcessesOptions {
-  /** Override the platform to read for. Only `linux` reads anything; any other platform gets an empty list. */
   platform?: string
-  /** The Linux process directory to read. Defaults to `/proc`. A fake directory is how the Linux reader is tested. */
   procRoot?: string
 }
 
-/**
- * What may be passed where a process list is needed: nothing (this platform's
- * list), a platform name, a `/proc` directory, a fixed table, a lister
- * function, or options. Accepting all of these keeps older call sites that
- * passed a `/proc` directory working unchanged.
- */
+/** What may be passed where a process list is needed: a platform name, a `/proc` directory, a fixed table, a lister, or options. */
 export type ProcessListSource =
   | undefined
   | string
@@ -89,8 +58,6 @@ export function normalizeProcess(raw: unknown): ProcessInfo | null {
     ppid,
     name,
     args,
-    // A supplied exact table is taken at its word; when it does not say, its
-    // words came from somewhere already split, so trust them as given.
     argsExact: typeof p.argsExact === 'boolean' ? p.argsExact : true,
     ...(pgrp === undefined ? {} : { pgrp }),
     ...(tpgid === undefined ? {} : { tpgid }),
@@ -106,15 +73,7 @@ export function normalizeProcesses(list: readonly unknown[]): ProcessInfo[] {
   return out
 }
 
-/**
- * Read the Linux process table from a `/proc` directory, exactly as the callers
- * used to: the parent, group and foreground group come from the fields after
- * the last ")" in `stat` (the command name in parentheses may itself hold
- * spaces and brackets), and the command line comes from NUL-separated `cmdline`.
- * A process that exits between the listing and the reads is skipped when its
- * `stat` cannot be read; its command line alone being unreadable leaves it in
- * the list with no words, so tree walks still saw it before.
- */
+/** Read the Linux process table from `/proc`; stat fields come after the last `)` (the comm in parentheses may hold spaces). */
 export function listLinuxProcesses(procRoot = '/proc'): ProcessInfo[] {
   let entries: string[]
   try {
@@ -130,7 +89,7 @@ export function listLinuxProcesses(procRoot = '/proc'): ProcessInfo[] {
     try {
       stat = readFileSync(`${procRoot}/${entry}/stat`, 'utf-8')
     } catch {
-      continue // exited between the listing and the read
+      continue
     }
     const close = stat.lastIndexOf(')')
     if (close < 0) continue
@@ -163,11 +122,7 @@ export function listLinuxProcesses(procRoot = '/proc'): ProcessInfo[] {
 /** The Linux reader under the name tests for that branch naturally reach for. */
 export const readLinuxProcesses = listLinuxProcesses
 
-/**
- * The process table for a platform: `/proc` on Linux. Vajra is Linux only, so
- * any other platform has no list to read and gets an empty one rather than a
- * guess.
- */
+/** The process table for a platform: `/proc` on Linux. */
 export function listProcessesForPlatform(platform: string, options: ListProcessesOptions = {}): ProcessInfo[] {
   if (platform === 'linux') return listLinuxProcesses(options.procRoot ?? '/proc')
   return []
@@ -182,8 +137,6 @@ export function resolveProcessLister(source?: ProcessListSource): () => ProcessI
   }
   if (Array.isArray(source)) return () => normalizeProcesses(source)
   if (typeof source === 'string') {
-    // A path is a `/proc` directory to read (that is how the Linux reader is
-    // tested); one word is a platform name.
     if (source.startsWith('/')) {
       const procRoot = source
       return () => listLinuxProcesses(procRoot)
@@ -199,12 +152,7 @@ export function resolveProcessLister(source?: ProcessListSource): () => ProcessI
   return () => listProcesses(options)
 }
 
-/**
- * Every process on this Linux machine. With no argument that is the running
- * platform's `/proc` list; a string names a platform or a `/proc` directory, a
- * function or array supplies a fixed table, and options may override the
- * platform or the `/proc` directory.
- */
+/** Every process on this Linux machine. */
 export function listProcesses(source?: ProcessListSource): ProcessInfo[] {
   if (source === undefined) return listProcessesForPlatform(process.platform)
   if (typeof source === 'function' || Array.isArray(source)) return resolveProcessLister(source)()
@@ -214,17 +162,11 @@ export function listProcesses(source?: ProcessListSource): ProcessInfo[] {
   }
   if (typeof source === 'object' && source !== null && 'listProcesses' in source) return resolveProcessLister(source)()
   const options = source as ListProcessesOptions
-  // An explicit directory is a request to read that directory as `/proc`.
   if (options.procRoot !== undefined) return listLinuxProcesses(options.procRoot)
   return listProcessesForPlatform(options.platform ?? process.platform, options)
 }
 
-/**
- * Whether a process exists. `kill(pid, 0)` sends nothing; it only asks. Test
- * suites that cannot signal another person's process get EPERM for it, and that
- * process plainly exists, so EPERM counts as existing and only ESRCH (no such
- * process) counts as gone. A pid that cannot name a process never counts.
- */
+/** Whether a process exists. EPERM counts as existing; only ESRCH counts as gone. */
 export function processExists(pid: number, kill: (pid: number, signal: 0) => void = (p, s) => { process.kill(p, s) }): boolean {
   if (!Number.isInteger(pid) || pid <= 0) return false
   try {
@@ -235,12 +177,12 @@ export function processExists(pid: number, kill: (pid: number, signal: 0) => voi
   }
 }
 
-/** The opposite of {@link processExists}, named for the wait loops that use it. */
+/** The opposite of processExists, named for the wait loops that use it. */
 export function processGone(pid: number, kill?: (pid: number, signal: 0) => void): boolean {
   return kill === undefined ? !processExists(pid) : !processExists(pid, kill)
 }
 
-/** Poll until a process is gone or the time runs out. True when it is gone. */
+/** Poll until a process is gone or the time runs out. */
 export async function waitGone(
   pid: number,
   ms: number,
@@ -262,11 +204,7 @@ export function childrenOf(pid: number, source?: ProcessListSource): ProcessInfo
   return resolveProcessLister(source)().filter(proc => proc.ppid === pid)
 }
 
-/**
- * Every descendant of `pid`, not including it, breadth-first in list order (the
- * order freeze.ts has always signalled in). A cycle in a supplied table cannot
- * make it loop: each pid is visited once.
- */
+/** Every descendant of `pid`, not including it, breadth-first in list order (the order freeze.ts has always signalled in). */
 export function descendantsOf(pid: number, source?: ProcessListSource): number[] {
   const all = resolveProcessLister(source)()
   const children = new Map<number, number[]>()

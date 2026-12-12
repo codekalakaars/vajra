@@ -1,21 +1,9 @@
 import { descendantsOf, type ProcessListSource } from './processes.js'
 
-/**
- * Freezing and thawing a worker together with everything it started.
- *
- * Stopping the worker alone is not enough. Every command it runs is put in a
- * process group of its own (`setpgid` in core's process.rs, so a timeout can
- * kill the whole command), which means a signal to the worker's group never
- * reaches a test run or a build — and those are where a Worker's CPU goes. So
- * the tree is found by walking the portable process list for parent links, and
- * each process in it is signalled directly.
- *
- * Stopped top-down: the worker first, so it cannot start a command while its
- * children are being found. A command can still fork in the moment between the
- * walk and its own stop, so the walk repeats until it finds nothing new.
- */
+// Stop the worker first, so it cannot start a command while its children are being found.
+// A command can fork between the walk and its stop, so repeat the walk until nothing new appears.
 
-/** Every descendant of `root`, not including it. A supplied process list is used instead of reading the machine. */
+/** Every descendant of `root`, not including it. */
 export function descendants(root: number, source?: ProcessListSource): number[] {
   return descendantsOf(root, source)
 }
@@ -24,7 +12,6 @@ function signal(pid: number, sig: NodeJS.Signals): void {
   try {
     process.kill(pid, sig)
   } catch {
-    // Already gone: nothing to stop or continue.
   }
 }
 

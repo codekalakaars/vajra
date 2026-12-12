@@ -18,7 +18,7 @@ test('a modified file is restored to what it was before the first change', async
 
   await history.recordBefore('run', 'a.txt')
   writeFileSync(join(dir, 'a.txt'), 'changed once')
-  await history.recordBefore('run', 'a.txt') // a second write must not replace the original
+  await history.recordBefore('run', 'a.txt')
   writeFileSync(join(dir, 'a.txt'), 'changed twice')
 
   const result = await history.rollback('run')
@@ -30,7 +30,7 @@ test('a file that did not exist is deleted on rollback, whether it was seen firs
   const dir = project(t)
   const history = new ChangeHistory(dir)
 
-  await history.recordBefore('run', 'new.txt') // absent: recorded as to-be-deleted
+  await history.recordBefore('run', 'new.txt')
   writeFileSync(join(dir, 'new.txt'), 'x')
   writeFileSync(join(dir, 'made.txt'), 'y')
   history.recordCreated('run', 'made.txt')

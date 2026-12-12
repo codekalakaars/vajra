@@ -8,15 +8,12 @@ import { descendants, freezeTree, thawTree } from '../dist/index.js'
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
-/** The one-letter state in /proc/<pid>/stat: 'T' is stopped. */
 function state(pid) {
   const stat = readFileSync(`/proc/${pid}/stat`, 'utf-8')
   return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[0]
 }
 
-// 10 s, not 3 s: delivering SIGSTOP to a whole tree is normally immediate,
-// but the bound is a failure bound, not a timing assumption, and it should
-// not be the thing that fails the test on a loaded machine.
+// 10s is a failure bound, not a timing assumption; do not shorten it: SIGSTOP to a whole tree can be slow on a loaded machine.
 async function until(check, ms = 10000) {
   const end = Date.now() + ms
   while (Date.now() < end) {
@@ -27,8 +24,6 @@ async function until(check, ms = 10000) {
 }
 
 test('freezing a worker stops a grandchild in its own process group, and thawing continues it', async () => {
-  // A parent that starts a child in a new process group, as core does for every
-  // command: a signal to the parent's group would never reach it.
   const parent = spawn(process.execPath, ['-e', `
     const { spawn } = require('node:child_process')
     const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' })

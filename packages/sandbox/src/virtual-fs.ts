@@ -33,20 +33,13 @@ export interface VirtualFileSystemView {
   createDirectory(path: string): void
 }
 
-/**
- * A live, policy-checked view of one project directory.
- *
- * Give an agent this object instead of the host filesystem APIs. Its listing
- * methods hide unreadable paths, and every operation checks the current policy.
- * This is a mediation layer, not a mounted filesystem or an OS sandbox.
- */
+/** A live, policy-checked view of one project directory. */
 export class VirtualFileSystem {
   #rules: CompiledRules
   #revisionValue = 0
   #listeners = new Set<VirtualFileSystemListener>()
   #projectRoot: string
 
-  /** Give this restricted object to an agent; keep the controller parent-side. */
   readonly view: VirtualFileSystemView
 
   constructor(config: SandboxConfig) {
@@ -70,10 +63,6 @@ export class VirtualFileSystem {
     return this.#revisionValue
   }
 
-  /**
-   * Replace the policy atomically. New operations use it immediately; an
-   * operation already in progress finishes with the policy it started with.
-   */
   updateConfig(config: SandboxConfig): number {
     const nextConfig = this.forProject(config)
     const nextRules = this.compile(nextConfig)
@@ -85,13 +74,11 @@ export class VirtualFileSystem {
       try {
         listener(change)
       } catch {
-        // A subscriber must not leave the filesystem in a half-updated state.
       }
     }
     return this.#revisionValue
   }
 
-  /** Replace the visible read allowlist and revoke every other permission. */
   setVisiblePaths(patterns: readonly string[]): number {
     const fileRules = allowRules(patterns)
     return this.updateConfig(createSandboxConfig({
@@ -101,7 +88,6 @@ export class VirtualFileSystem {
     }))
   }
 
-  /** Watch `.vajra-sandbox.json`; invalid or missing policy changes deny all. */
   watchConfig(environment?: string, debounceMs = 50): () => void {
     let closed = false
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -145,7 +131,6 @@ export class VirtualFileSystem {
     return () => this.#listeners.delete(listener)
   }
 
-  /** List only readable files and directories that contain readable files. */
   list(path = ''): ProjectFileEntry[] {
     const { absolute, relativePath: directory } = this.normalize(path, true)
     const snapshot = this.#rules
@@ -175,7 +160,6 @@ export class VirtualFileSystem {
     })
   }
 
-  /** Read a visible file. Masked environment files never expose their contents. */
   readFile(path: string): string {
     const { absolute, relativePath } = this.normalize(path)
     this.assertNotControlFile(relativePath)

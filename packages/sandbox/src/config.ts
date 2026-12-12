@@ -1,14 +1,7 @@
-// Core sandbox configuration types and builder.
-//
-// A SandboxConfig is an immutable description of what a confined process may
-// access: which files, by glob pattern, and which extra paths it may read or
-// write. The parent builds it and the confined process never modifies it.
-
 import type { FilePermissions } from './types.js'
 
 /** A single file access rule, matched against project-relative paths. */
 export interface FileRule {
-  /** Glob pattern: "src/**", "*.ts", "!*.env". Negation with ! prefix revokes. */
   pattern: string
   read?: boolean
   write?: boolean
@@ -18,15 +11,10 @@ export interface FileRule {
 
 export interface CreateSandboxInput {
   projectDir: string
-  /** Permissions applied to files with no matching rule. */
   defaultPermissions?: FilePermissions
-  /** File access rules, evaluated in array order (later overrides earlier). */
   fileRules?: FileRule[]
-  /** Proceed on a platform with no enforcement. */
   allowUnenforced?: boolean
-  /** Extra paths granted read+execute (toolchains, interpreters). */
   readExecutePaths?: string[]
-  /** Extra paths granted read+write (agent state, logs). */
   readWritePaths?: string[]
 }
 
@@ -50,13 +38,7 @@ const DEFAULT_FILE_PERMISSIONS: FilePermissions = {
   delete: false,
 }
 
-/**
- * Build an immutable sandbox configuration.
- *
- * The result is frozen — to change rules, create a new config rather than
- * mutating this one. This prevents accidental drift between what the parent
- * process intended and what the worker enforces.
- */
+/** Build an immutable sandbox configuration. */
 export function createSandboxConfig(input: CreateSandboxInput): SandboxConfig {
   const config: SandboxConfig = {
     version: 1,
