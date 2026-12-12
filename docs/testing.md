@@ -44,6 +44,13 @@ ever signalled, and the same cleanup runs on interrupt. After every run it print
 cgroups. `VAJRA_SUITE_COMMAND` replaces the runner command (a test knob; `test/suite-watchdog.test.mjs` uses it
 with hanging/exiting fakes under a private `VAJRA_TEST_LOCK`).
 
+One production timer has a test knob: `VAJRA_DISK_POLL_MS` shortens the guardrails disk poll
+(production 10 s, `DISK_POLL_MS` in `session/guardrails.ts`) for the aggregate-disk end-to-end
+tests, which set it to 500 in their fixture env (`diskPollIntervalMs` in `cli/shell.ts`; unset,
+malformed or under 100 ms means the production interval). The ticks still measure real `du`
+growth and assess real registry records, only more often, so those tests can wait on conditions
+(published records, a swept record, a breach) instead of idling out several 10 s ticks.
+
 Do not run a bare full `node --test` yourself: several agents may share one machine, and
 parallel full runs starve each other into timing failures. One-off runs of single files
 (see below) are fine. The other packages have their own suites (`pnpm -r test`, or

@@ -169,6 +169,19 @@ export function isHeadless(flag: boolean | undefined): boolean {
 }
 
 /**
+ * Test knob only (`VAJRA_DISK_POLL_MS`): shorten the guardrails disk poll so end-to-end tests of
+ * the disk caps do not each wait out the production 10 s tick (`DISK_POLL_MS` in
+ * `session/guardrails.ts`). Unset, malformed or under 100 ms means the production interval; the
+ * poll still measures real `du` growth and assesses real records, only more often.
+ */
+export function diskPollIntervalMs(env: NodeJS.ProcessEnv = process.env): number | undefined {
+  const raw = env.VAJRA_DISK_POLL_MS
+  if (raw === undefined || !/^\d+$/.test(raw)) return undefined
+  const ms = Number(raw)
+  return ms >= 100 ? ms : undefined
+}
+
+/**
  * Open a shell, or run one command, on the current project, confined three ways:
  *
  *  - bubblewrap decides what exists: `read: false` paths are not in the view and the
@@ -881,10 +894,12 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
       // this start's process limit, the poller's own immediate process stop stands down (the two
       // count differently and disagree about what crossing means — see `pollingLimits`); the
       // kernel limit, its `pids.events` watcher and the overload guard bound processes instead.
+      const testDiskPollMs = diskPollIntervalMs()
       const stopWatch = startGuardrails({
         rootPid: current.pid,
         limits: pollingLimits(current.resolvedLimits.limits, current.cgroup?.limits.maxProcesses),
         writableRoots: writableRootsFor(projectRoot),
+        ...(testDiskPollMs !== undefined ? { diskIntervalMs: testDiskPollMs } : {}),
         ...(current.cgroup !== undefined && current.cgroup.limits.maxProcesses !== undefined ? {
           cgroupPids: {
             path: current.cgroup.path,
