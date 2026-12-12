@@ -27,8 +27,9 @@ any npm package and has no build step.
 ## Check the site
 
 ```bash
-node check.mjs
-node build-search-index.mjs   # regenerate the search index after editing docs
+node build.mjs          # after editing pages.json or any docs page: regenerate the shared parts and the search index
+node build.mjs --check  # change nothing; fail if something is out of date
+node check.mjs          # the full site checker (it also runs build.mjs --check)
 ```
 
 No dependencies. `check.mjs` verifies that every internal link and asset
@@ -67,7 +68,9 @@ assets/site-config.js       Download/repository placeholders — fill in ONE pla
 assets/search-index.js      Docs search index (generated — do not edit by hand)
 assets/logo.svg             Logo (also inlined in the page headers)
 _headers                    Security and cache headers (Cloudflare Pages and Netlify read this file)
-build-search-index.mjs      Regenerates assets/search-index.js from the docs HTML
+pages.json                  The documentation pages, in sidebar and previous/next order, with their labels
+build.mjs                   Regenerates the shared header, footer, sidebar and previous/next links, then the search index
+build-search-index.mjs      The search-index builder build.mjs uses (also runnable alone)
 check.mjs                   Site checker (above)
 README.md                   This file
 ```
@@ -105,20 +108,29 @@ in the HTML; fill the config instead and re-run `node check.mjs`.
 
 ## Add a docs page
 
-1. Copy an existing page in `docs/` (header, sidebar, footer and prev/next
-   are shared patterns), give every `h2`/`h3` an `id`, and change the title,
-   description and content. Add a `<meta name="search-keywords">` line with
-   the terms search should find on that page (flags, variables, exit codes).
-2. Add the page to the sidebar nav on **every** docs page (in chain order)
-   and fix the prev/next links at the foot and head of its neighbours.
-3. Run `node build-search-index.mjs` — it regenerates
-   `assets/search-index.js` from every page's title, `h2`/`h3` headings and
-   search keywords. Never edit the generated index by hand.
+1. Copy an existing page in `docs/` (only the content between the sidebar
+   and the previous/next links is yours; the header, sidebar, previous/next
+   links and footer are generated), give every `h2`/`h3` an `id`, and change
+   the title, description and content. Add a `<meta name="search-keywords">`
+   line with the terms search should find on that page (flags, variables,
+   exit codes).
+2. Add the page to `pages.json` in the position it should have in the
+   sidebar and the previous/next chain, with the label to show there. This is
+   the only place the order lives.
+3. Run `node build.mjs`. It rewrites the shared header, footer, sidebar list
+   (marking the current page) and previous/next links of every page, and
+   regenerates `assets/search-index.js` from every page's title, `h2`/`h3`
+   headings and search keywords. Never edit the generated parts by hand: the
+   next `node build.mjs` overwrites them, and `check.mjs` fails until they
+   match `pages.json`.
 4. If the page has 4 or more `h2` sections, add an "On this page" list
    (plain HTML links to those section ids) near the top of the content.
-5. Run `node check.mjs` — it fails until the page is in the sidebar, the
-   prev/next chain (exactly once), the search index, and this README's file
-   layout above.
+5. Run `node check.mjs` — it fails until the generated parts are in sync, the
+   page is in the search index, and this README's file layout above lists
+   the new file.
+
+To change the site-wide header or footer (links, wording), edit `build.mjs`
+and run it: every page is rewritten the same way.
 
 Headings that begin with `vajra <word>` are checked against the CLI's
 `--help`: use a listed command name, or reword the heading (for example the

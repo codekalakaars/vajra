@@ -10,7 +10,8 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { dirname, join, resolve, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildIndex, sidebarOrder } from './build-search-index.mjs';
+import { buildIndex, docsOrder } from './build-search-index.mjs';
+import { pendingChanges } from './build.mjs';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const problems = [];
@@ -123,16 +124,21 @@ try {
   const actualIndex = loadWindowScript(indexPath).VAJRA_SEARCH_INDEX;
   const expectedIndex = buildIndex();
   if (JSON.stringify(actualIndex) !== JSON.stringify(expectedIndex)) {
-    fail('assets/search-index.js: out of sync with the docs HTML headings/titles/keywords — run: node build-search-index.mjs');
+    fail('assets/search-index.js: out of sync with the docs HTML headings/titles/keywords — run: node build.mjs');
   }
 } catch (e) {
   fail('assets/search-index.js: could not be checked against the HTML (' + e.message + ')');
 }
 let chainOrder = null;
 try {
-  chainOrder = sidebarOrder(pageText.get(join(docsDir, 'overview.html')) || '');
+  chainOrder = docsOrder();
 } catch (e) {
-  fail('docs/overview.html: ' + e.message);
+  fail('pages.json: ' + e.message);
+}
+try {
+  for (const c of pendingChanges()) fail(c.file + ': the shared header, footer, sidebar or previous/next links differ from pages.json — run: node build.mjs');
+} catch (e) {
+  fail('build.mjs: ' + e.message);
 }
 if (chainOrder) {
   const sortedDocs = [...docPages].sort();
