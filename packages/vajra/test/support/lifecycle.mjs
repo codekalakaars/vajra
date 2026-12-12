@@ -7,17 +7,10 @@ import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { removeTree } from './remove-tree.mjs'
 
-/**
- * Helpers for the lifecycle tests: a throwaway project, home, runtime directory and activity record per
- * test, a fake agent that forks children, and a way to ask "what is still alive that belongs to this
- * fixture" by reading /proc. Nothing here touches the developer's home, a host program or a display.
- */
-
 export const dist = join(import.meta.dirname, '..', '..', 'dist')
 export const cli = join(dist, 'cli', 'index.js')
 const { listSessions } = await import(pathToFileURL(join(dist, 'activity', 'log.js')).href)
 
-/** A fresh fixture. Everything it makes lives under `root`, and `t.after` removes it. */
 export function fixture(t, { prefix = 'vajra-life-' } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
   const dirs = { project: join(root, 'project'), home: join(root, 'home'), bin: join(root, 'bin'), temp: join(root, 'tmp'), run: join(root, 'run'), state: join(root, 'home', '.local', 'state') }
@@ -33,29 +26,20 @@ export function fixture(t, { prefix = 'vajra-life-' } = {}) {
     PATH: `${dirs.bin}:${process.env.PATH ?? ''}`,
     XDG_RUNTIME_DIR: dirs.run,
     XDG_STATE_HOME: dirs.state,
-    // OpenCode refuses state outside the home, so these name places inside it.
     XDG_DATA_HOME: join(dirs.home, '.local', 'share'),
     XDG_CACHE_HOME: join(dirs.home, '.cache'),
     XDG_CONFIG_HOME: join(dirs.home, '.config'),
     GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_CONFIG_SYSTEM: '/dev/null',
   }
-  // Unset, not emptied: nothing a test starts may inherit a display from the developer's session.
   for (const name of ['DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'VAJRA_HEADLESS', 'VAJRA_PRESET']) delete env[name]
   const fx = { root, ...dirs, env }
-  // One cleanup hook, and it stops the fixture's processes before it removes
-  // anything: hooks run in registration order and a throwing hook skips the
-  // rest, so separate kill/rm hooks can orphan processes (and then the rm
-  // failure hides the leak). Killing is asynchronous, so wait until the
-  // snapshotted processes are actually gone (matched by pid and start time,
-  // so a recycled pid is never signalled), then remove with retries for the
-  // ENOTEMPTY/EBUSY a dying process can still cause. Every step is attempted
-  // even if an earlier one failed; failures are reported together at the end.
+  // One cleanup hook, and it stops the fixture's processes before removing anything: snapshotted processes are matched by pid and start time (a recycled pid is never signalled), then removal retries while dying processes still hold files.
   t.after(async () => {
     const errors = []
     try {
       const targets = related(root)
-      for (const proc of targets) { try { process.kill(proc.pid, 'SIGKILL') } catch { /* gone */ } }
+      for (const proc of targets) { try { process.kill(proc.pid, 'SIGKILL') } catch {   } }
       const deadline = Date.now() + 10_000
       while (Date.now() < deadline && stillAlive(targets).length > 0) await delay(25)
       const survivors = stillAlive(targets)
@@ -75,7 +59,6 @@ export function fixture(t, { prefix = 'vajra-life-' } = {}) {
   return fx
 }
 
-/** Write an executable into the fixture's bin directory, which is on PATH. */
 export function fake(fx, name, body) {
   const file = join(fx.bin, name)
   writeFileSync(file, body)
@@ -83,13 +66,6 @@ export function fake(fx, name, body) {
   return file
 }
 
-/**
- * A fake agent. It records its own pid, starts a direct child, a grandchild and a child that has
- * detached from its process group, then says it is ready. `mode` is its first argument:
- *   loop        keep running until signalled
- *   stdin       read stdin until it closes, then exit (what a real agent does when its host closes its pipe)
- *   fork-exit   leave the background children running and exit after the test has looked at the tree
- */
 export const FAKE_AGENT = `#!/bin/sh
 mode="$1"
 echo $$ > out/agent.pid
@@ -106,7 +82,6 @@ case "$mode" in
 esac
 `
 
-/** Poll until `predicate` returns something truthy, or fail naming what was waited for. */
 export async function until(predicate, what, ms = 15_000, context = () => '') {
   const deadline = Date.now() + ms
   for (;;) {
@@ -117,7 +92,6 @@ export async function until(predicate, what, ms = 15_000, context = () => '') {
   }
 }
 
-/** One process, read from /proc, or null when it is gone, a zombie (nothing left to run), or unreadable. */
 function readProc(pid) {
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
@@ -135,7 +109,6 @@ function text(path) {
   try { return readFileSync(path, 'utf8').split('\0').join(' ') } catch { return '' }
 }
 
-/** Every live process whose command line or environment names `needle`, which is the fixture's root. */
 export function related(needle) {
   const found = []
   for (const pid of allPids()) {
@@ -148,7 +121,6 @@ export function related(needle) {
   return found
 }
 
-/** Every pid under `rootPid`, from /proc. Taken while the tree is still connected, so a later orphan is still known. */
 export function descendants(rootPid) {
   const children = new Map()
   for (const pid of allPids()) {
@@ -165,12 +137,10 @@ export function descendants(rootPid) {
   return found
 }
 
-/** Which of an earlier snapshot is still the same live process (a recycled pid has another start time). */
 export function stillAlive(snapshot) {
   return snapshot.filter(entry => readProc(entry.pid)?.start === entry.start)
 }
 
-/** Names under the fixture that a session makes and must remove: the runtime directory, its sockets, the staged directories. */
 export function leftoverPaths(fx) {
   const names = /^(vajra-(net|shims|home|guard)-|view-tmp-|inbound$|egress\.sock$|in-\d+\.sock$)/
   const found = []
@@ -181,7 +151,6 @@ export function leftoverPaths(fx) {
     for (const name of entries) {
       const path = join(dir, name)
       if (names.test(name)) { found.push(path); continue }
-      // The project is the agent's, and the activity record is meant to stay.
       if (path === fx.project || path === fx.state) continue
       let info
       try { info = lstatSync(path) } catch { continue }
@@ -192,7 +161,6 @@ export function leftoverPaths(fx) {
   return found
 }
 
-/** Whether something accepts a TCP connection on this host loopback port right now. */
 export function accepts(port) {
   return new Promise(resolve => {
     const socket = connect({ port, host: '127.0.0.1' })
@@ -214,15 +182,10 @@ export function freePort() {
   })
 }
 
-/** The fixture's sessions as `vajra activity list` reads them. */
 export function sessions(fx) {
   return listSessions(join(fx.state, 'vajra', 'activity'))
 }
 
-/**
- * Start `vajra run --headless` on the fixture with the fake agent and wait until the agent says it is
- * ready. Resolves with the process, what it printed, and a snapshot of everything under it.
- */
 export async function startRun(fx, { mode = 'loop', publish, loopback, extra = [], env = {}, stdio = ['pipe', 'pipe', 'pipe'], viaParent = false } = {}) {
   if (!existsSync(join(fx.bin, 'lifeagent'))) fake(fx, 'lifeagent', FAKE_AGENT)
   const args = [cli, 'run', '--headless', '--project', fx.project, '--agent', 'none', '--network', 'restricted',
@@ -232,8 +195,6 @@ export async function startRun(fx, { mode = 'loop', publish, loopback, extra = [
   const run = { output: '', exited: null, parent: null }
   let child
   if (viaParent) {
-    // A stand-in for the program that starts vajra (an editor or another host program): it starts vajra, says its pid, and stays
-    // alive until the test ends it, in whatever way the test is about.
     const script = `const { spawn } = require('node:child_process'); const c = spawn(process.execPath, ${JSON.stringify(args)}, { cwd: ${JSON.stringify(fx.project)}, stdio: ['pipe', 'ignore', 'ignore'] }); console.log(c.pid); setInterval(() => {}, 1000)`
     run.parent = spawn(process.execPath, ['-e', script], { env: { ...fx.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] })
     run.parent.stderr.on('data', chunk => { run.output += chunk })
@@ -257,7 +218,6 @@ export async function startRun(fx, { mode = 'loop', publish, loopback, extra = [
   return run
 }
 
-/** The event: a run's whole tree is gone, with the time it took. Fails listing what survived. */
 export async function expectGone(fx, run, { within = 10_000, what = 'the session' } = {}) {
   const started = Date.now()
   const survivors = () => {

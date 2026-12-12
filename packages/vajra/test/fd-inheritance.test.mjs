@@ -6,11 +6,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-/**
- * A descriptor left open by whatever started Vajra keeps its access whatever Landlock and the view say, so
- * the confined command must receive only stdin, stdout and stderr.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
@@ -26,8 +21,6 @@ test('descriptors the launcher left open are not inherited by the confined comma
   mkdirSync(home)
   const secret = join(root, 'outside-secret.txt')
   writeFileSync(secret, 'SENTINEL-NOT-A-REAL-SECRET\n')
-  // The outer shell opens the file on descriptors 142 and 145 WITHOUT close-on-exec, then runs Vajra, which is
-  // exactly how a launcher can leak access to a file the sandbox otherwise hides.
   const script = `exec 142<"${secret}" 145<"${secret}"; exec node "${cli}" run --no-browser --headless --agent none -- sh -c 'ls /proc/self/fd | tr "\\n" " "; echo; cat /proc/self/fd/142 2>&1 | head -1; cat /proc/self/fd/145 2>&1 | head -1; cat "${secret}" 2>&1 | head -1'`
   const result = spawnSync('bash', ['-c', script], {
     cwd: project,

@@ -6,15 +6,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-/**
- * Startup routing: the entry point loads only the command tree an
- * invocation needs — the light session tree for `--version` and session
- * help, the named subcommand's own module for `doctor`, `status` and the
- * rest — and the full tree for everything that prints the whole shape.
- * The routing reads options the way the parser does, so a value option's
- * argument is never mistaken for the command.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { firstCommandWord, hasRootVersionFlag, isSessionHelpInvocation } = await import(pathToFileURL(join(dist, 'cli', 'session-program.js')).href)
@@ -73,9 +64,6 @@ test('--version and session help are answered without a home directory, from the
   assert.equal(version.status, 0, version.stderr)
   assert.match(version.stdout, /^\d+\.\d+\.\d+\n$/)
   const runHelp = fx.run(['run', '--help'], noHome)
-  // `run --help` is a session command's own help (HOME is needed to start
-  // anything, not to print it), when the pure-print sniff lets it through;
-  // either way it must not start a session.
   assert.ok(runHelp.status === 0 || runHelp.status === 125, runHelp.stderr)
   assert.ok(!runHelp.stderr.includes('bubblewrap'))
 })

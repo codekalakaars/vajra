@@ -5,12 +5,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-/**
- * `--allow-parent-loopback` opens the loopback ports of the programs that started Vajra, and only theirs. These tests pin the
- * edges of "ancestor": a service manager that adopted the chain is not one, a listener that is not on 127.0.0.1 or ::1 is
- * not one, and a process that is not above this one is never read.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const { parentLoopbackPorts, parentLoopbackPortNumbers } = await import(pathToFileURL(join(dist, 'network', 'parent-loopback.js')).href)
 
@@ -35,8 +29,6 @@ function fakeProc(t) {
 test('a service manager that adopted the chain is not an ancestor, whatever it listens on', t => {
   const fx = fakeProc(t)
   fx.add(1, 0, 'systemd')
-  // `systemd --user` holds the sockets of socket-activated services and adopts every orphan of the session. A
-  // wrapper whose real parent is gone, or any program started from a desktop terminal, has it above it.
   fx.add(1500, 1, 'systemd', ['9001'])
   fx.add(200, 1500, 'node', ['9002'])
   fx.add(300, 200, 'sh')
@@ -51,7 +43,6 @@ test('a real ancestor below a service manager still counts', t => {
   fx.add(1600, 1500, 'gnome-terminal-', ['9003'])
   fx.add(300, 1600, 'bash')
   fx.listen([['0100007F:2329', '9003']])
-  // gnome-terminal-server is a real ancestor here, so it still counts; the walk only stops at the manager above it.
   assert.deepEqual(parentLoopbackPorts(300, { procRoot: fx.proc }), [{ port: 0x2329, family: 4 }])
 })
 
@@ -61,12 +52,12 @@ test('listeners on other addresses and non-listening sockets are never ports of 
   fx.add(200, 1, 'node', ['1', '2', '3', '4', '5'])
   fx.add(300, 200, 'sh')
   fx.listen([
-    ['00000000:1F90', '1'],      // 0.0.0.0: reachable from the network, not a private loopback service
-    ['0200007F:1F91', '2'],      // 127.0.0.2
-    ['0100007F:1F92', '9'],      // listening, but no ancestor holds it
+    ['00000000:1F90', '1'],
+    ['0200007F:1F91', '2'],
+    ['0100007F:1F92', '9'],
   ], [
-    ['00000000000000000000000000000000:1F93', '3'],   // :: (any address)
-    ['0000000000000000FFFF00000100007F:1F94', '4'],   // ::ffff:127.0.0.1 (dual-stack mapped): not claimed as ::1
+    ['00000000000000000000000000000000:1F93', '3'],
+    ['0000000000000000FFFF00000100007F:1F94', '4'],
   ])
   assert.deepEqual(parentLoopbackPorts(300, { procRoot: fx.proc }), [])
 })
@@ -74,7 +65,6 @@ test('listeners on other addresses and non-listening sockets are never ports of 
 test('a broken chain stops the walk: a process above a missing pid is not an ancestor', t => {
   const fx = fakeProc(t)
   fx.add(1, 0, 'init')
-  // pid 250's parent (999) has no entry: the chain is broken, so nothing above is an ancestor of this process.
   fx.add(250, 999, 'node', ['9005'])
   fx.add(300, 250, 'sh')
   fx.add(999 + 1, 1, 'node', ['9006'])
@@ -88,10 +78,10 @@ test('a tcp6 ::1 listener on an ancestor is found as family 6, and both families
   fx.add(200, 1, 'node', ['9010', '9011', '9012'])
   fx.add(300, 200, 'sh')
   fx.listen(
-    [['0100007F:232B', '9011']],   // 127.0.0.1:9003 — same port as the ::1 listener below
+    [['0100007F:232B', '9011']],
     [
-      ['00000000000000000000000001000000:232A', '9010'],  // [::1]:9002
-      ['00000000000000000000000001000000:232B', '9012'],  // [::1]:9003
+      ['00000000000000000000000001000000:232A', '9010'],
+      ['00000000000000000000000001000000:232B', '9012'],
     ],
   )
   assert.deepEqual(parentLoopbackPorts(300, { procRoot: fx.proc }), [
@@ -101,8 +91,6 @@ test('a tcp6 ::1 listener on an ancestor is found as family 6, and both families
   ], 'the family is kept with the port; a ::1-only port is never also opened on 127.0.0.1')
   assert.deepEqual(parentLoopbackPortNumbers(300, { procRoot: fx.proc }), [0x232A, 0x232B], 'the port-only wrapper dedupes across families')
 })
-
-// ---- the proxy side: no spelling of a loopback address other than 127.0.0.1 and localhost reaches a named port
 
 import net from 'node:net'
 const { startEgressProxy } = await import(pathToFileURL(join(dist, 'network', 'proxy.js')).href)
@@ -155,8 +143,6 @@ test('a port 0 or out-of-range entry is never a named loopback port', async t =>
 })
 
 test('the proxy allowlist is exact (family, port): [::1] reaches only a family-6 pair, 127.0.0.1 only a family-4 pair', async t => {
-  // One port, two unrelated services: an IPv6-only one and an IPv4 one. Allowing the IPv6 endpoint
-  // must never dial the IPv4 service, and allowing the IPv4 endpoint must never dial the IPv6 one.
   const hits6 = []
   const srv6 = net.createServer(socket => { hits6.push(socket.remoteAddress); socket.end('HTTP/1.0 200 OK\r\n\r\nV6') })
   let port
@@ -208,8 +194,6 @@ test('the proxy allowlist is exact (family, port): [::1] reaches only a family-6
   assert.equal(hits4.length, 1, 'with both families allowed, localhost prefers family 4')
   assert.deepEqual(hits6, [])
 })
-
-// ---- the inbound-socket directory, through the real shell
 
 import { spawnSync } from 'node:child_process'
 import { realpathSync } from 'node:fs'

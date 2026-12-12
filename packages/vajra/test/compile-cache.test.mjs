@@ -6,16 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-/**
- * The compile cache: startup only ever *uses* an existing validated 0700
- * directory under the state directory, so a command that refuses still
- * creates nothing. The directory is created by the one caller allowed to
- * create state after a session's startup checks pass (the activity
- * recording start), exercised here through the module's own exported
- * entry point in a subprocess with a temporary HOME — the module is
- * never imported into this process. A refused or symlink-guarded state
- * path is quiet: the command still answers.
- */
+// The module is never imported into this process: the creation entry point is exercised in a subprocess with a temporary HOME, because startup only ever uses an existing validated directory.
 
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
@@ -32,7 +23,6 @@ function fixture(t) {
   const cache = join(state, 'vajra', 'compile-cache')
   const env = { ...process.env, HOME: home, XDG_STATE_HOME: state, DISPLAY: '', WAYLAND_DISPLAY: '', XAUTHORITY: '' }
   const run = (args, extra = {}, cwd = project) => spawnSync(process.execPath, [cli, ...args], { cwd, env: { ...env, ...extra }, encoding: 'utf-8', timeout: 60_000 })
-  // The creation entry point, in a child whose HOME is the fixture's.
   const create = (extra = {}) => {
     const code = `const { enableVajraCompileCache } = await import(${JSON.stringify(pathToFileURL(compileCacheModule).href)}); console.log(enableVajraCompileCache(process.env, { createDir: true }))`
     return spawnSync(process.execPath, ['--input-type=module', '-e', code], { cwd: project, env: { ...env, ...extra }, encoding: 'utf-8', timeout: 60_000 })
@@ -59,7 +49,6 @@ test('a bare --version creates nothing; after creation the cache is used, 0700 a
   const second = fx.run(['--version'])
   assert.equal(second.status, 0, second.stderr)
   assert.equal(second.stdout, first.stdout)
-  // Node writes one versioned subfolder of compiled modules.
   const versions = readdirSync(fx.cache)
   assert.ok(versions.length > 0 && readdirSync(join(fx.cache, versions[0])).length > 0, 'compiled modules were cached')
 })

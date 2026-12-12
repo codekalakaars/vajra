@@ -6,13 +6,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-/**
- * Vajra's own state (the activity record, the policy-trust markers, the control sockets) is hidden from the shell only
- * because it lives outside what the view shows. A state directory inside the project is visible to the shell: it could
- * read the record, add its own hash to the trusted list, and talk to a session's control socket to allow a host it was
- * just refused. So a session refuses to start with its state directory inside the project, and creates nothing.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { stateInsideProject } = await import(pathToFileURL(join(dist, 'session', 'control.js')).href)
@@ -40,12 +33,9 @@ test('the check: inside, the same folder, beside and outside, links, and a state
   assert.equal(stateInsideProject(fx.project, env(fx.project)), true, 'the project itself')
   assert.equal(stateInsideProject(fx.project, env(join(fx.root, 'state'))), false, 'beside it')
   assert.equal(stateInsideProject(fx.project, env(join(fx.root, 'project-two'))), false, 'a sibling that shares a name prefix')
-  // A link that points into the project is inside it, whatever its own name says.
   symlinkSync(join(fx.project, 'src'), join(fx.root, 'elsewhere'))
   assert.equal(stateInsideProject(fx.project, env(join(fx.root, 'elsewhere', 'state'))), true, 'through a link')
-  // The default (no XDG_STATE_HOME) lives under HOME, which is not the project.
   assert.equal(stateInsideProject(fx.project, { ...process.env, XDG_STATE_HOME: '', HOME: fx.home }), false)
-  // With the project being HOME itself (--allow-home-project), the default state directory is inside it.
   assert.equal(stateInsideProject(fx.home, { ...process.env, XDG_STATE_HOME: '', HOME: fx.home }), true)
 })
 
@@ -62,7 +52,6 @@ test('a session whose state directory is inside the project is refused with 125,
 test('the same refusal when the project is named with --project from elsewhere', t => {
   const fx = fixture(t)
   const result = fx.run(join(fx.project, '.state'), ['--project', fx.project, 'run', '--headless', '--agent', 'none', '--', 'true'])
-  // `--project` is a root option, so it may be rejected as a usage error in this position; either way nothing starts.
   assert.notEqual(result.status, 0)
   assert.equal(existsSync(join(fx.project, '.state')), false)
 })

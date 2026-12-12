@@ -3,8 +3,6 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-/** Beyond ESC and newline (already pinned in session-summary.test.mjs): 8-bit controls, CR, bidi and invisible text, the agent word, and length. */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const { sessionSummaryLines } = await import(pathToFileURL(join(dist, 'activity', 'session-summary.js')).href)
 const { summarize } = await import(pathToFileURL(join(dist, 'activity', 'summary.js')).href)

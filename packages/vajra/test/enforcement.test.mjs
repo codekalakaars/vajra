@@ -6,11 +6,6 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { test } from 'node:test'
 
-// A kernel that enforces Landlock only partly (before ABI 3, Linux 6.2) cannot honour every right, for example
-// `truncate(2)` is not restricted so a read-only project can still be emptied. Vajra must refuse such a kernel
-// unless the developer opts in by name, must say so before anything is created, and must never let the opt-in
-// rescue a kernel with no Landlock at all. The ABI is simulated (it can only be lowered) so every path runs here.
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const guardCli = join(import.meta.dirname, 'support', 'guard-cli.mjs')
@@ -94,7 +89,6 @@ test('simulation can only lower the ABI, never raise it', () => {
   for (const junk of ['', 'abc', '-1', '2.5', '1e1', ' 2']) assert.deepEqual(currentCapabilities({ [SIMULATE_ABI]: junk }), real, `junk ${JSON.stringify(junk)}`)
 })
 
-// Runs the real CLI in a fresh home and project, so "nothing was created" is a statement about this run only.
 function launch(t, extraEnv, args = ['run', '--no-browser', '--agent', 'none', '--', 'echo', 'ran']) {
   const scratch = mkdtempSync(join(tmpdir(), 'vajra-floor-'))
   t.after(() => rmSync(scratch, { recursive: true, force: true }))
@@ -214,9 +208,6 @@ test('the guard applied on its own refuses a partly enforced kernel too', t => {
 })
 
 test('vajra doctor reports the partial ABI, the needed kernel and exits 1', (t) => {
-  // A throwaway HOME, never the developer's: doctor reads the user config
-  // under HOME, so the real one could add rows (or failures) to this output
-  // depending on whose machine the suite runs on.
   const home = mkdtempSync(join(tmpdir(), 'vajra-doctor-home-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const run = spawnSync(process.execPath, [cli, 'doctor'], { encoding: 'utf-8', env: { PATH: process.env.PATH, HOME: home, [SIMULATE_ABI]: '2' } })

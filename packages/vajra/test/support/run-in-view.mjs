@@ -1,8 +1,5 @@
 #!/usr/bin/env node
-// Test-only: run one shell command through the same launch as the real `vajra` shell. That means
-// bubblewrap builds the view, shell-inner applies Landlock and seccomp, and the command starts inside
-// all three. The guard-only helper (`run-guarded.mjs`) is not enough for a workflow test, because the
-// view is what makes a path read-only before Landlock is asked.
+// Test-only full-stack launch (bubblewrap builds the view, shell-inner applies Landlock and seccomp): the guard-only helper is not enough for a workflow test, because the view is what makes a path read-only before Landlock is asked.
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -16,16 +13,12 @@ const { loadProjectPolicy } = await import(pathToFileURL(join(dist, 'guard', 'pr
 const { startNetworkSession } = await import(pathToFileURL(join(dist, 'network', 'session.js')).href)
 const { trustPolicyFile } = await import('./trust.mjs')
 
-/**
- * These harnesses run a policy to test what it enforces, not to test consent. The developer's consent to a project's
- * `.vajra.json` (guard/project-trust.ts) is recorded for the file as it is, in a state directory under the temporary
- * home, the way `vajra trust --yes` records it; `options.trust: false` leaves it out for a test about consent itself.
- */
+// These harnesses run a policy to test what it enforces, not consent: the developer's consent is recorded for the file as-is the way `vajra trust --yes` records it; `options.trust: false` leaves it out for a test about consent itself.
 function enterStateDir(home, projectRoot, options) {
   const saved = process.env.XDG_STATE_HOME
   process.env.XDG_STATE_HOME = join(home, '.local', 'state')
   if (options.trust !== false && projectRoot !== undefined && existsSync(join(projectRoot, '.vajra.json'))) {
-    try { trustPolicyFile(projectRoot, process.env) } catch { /* a link or an oversized file has no hash: it stays untrusted */ }
+    try { trustPolicyFile(projectRoot, process.env) } catch {   }
   }
   return saved
 }
@@ -35,7 +28,6 @@ function restoreStateDir(saved) {
   else process.env.XDG_STATE_HOME = saved
 }
 
-/** Extra developer variables for one launch, and the launch options they imply. */
 function applyOptionEnv(options) {
   const previous = {}
   for (const [name, value] of Object.entries(options.env ?? {})) {
@@ -55,11 +47,9 @@ function restoreOptionEnv(previous) {
 
 function launchOptions(options, networkSession, projectRoot) {
   const out = {}
-  // These tests are about files, not the network, and the default network is restricted, which needs a proxy
-  // session. Unless the test brings a session or its own policy file names a network, the run uses an open one.
   if (!networkSession && options.networkMode === undefined) {
     let namesNetwork = false
-    try { namesNetwork = readFileSync(join(projectRoot ?? '', '.vajra.json'), 'utf-8').includes('"network"') } catch { /* no policy file */ }
+    try { namesNetwork = readFileSync(join(projectRoot ?? '', '.vajra.json'), 'utf-8').includes('"network"') } catch {   }
     if (!namesNetwork) out.networkMode = 'open'
   }
   if (options.networkMode !== undefined) out.networkMode = options.networkMode
@@ -78,15 +68,6 @@ function launchOptions(options, networkSession, projectRoot) {
   return out
 }
 
-/**
- * Run `sh -c command` in `projectRoot` through bubblewrap, Landlock and seccomp.
- * `bwrapPath` is the one `probeBubblewrap()` found, so a caller can skip first on a machine
- * where the view cannot be built.
- *
- * `options.home` is the home directory the shell sees, and where its per-project tool cache is made.
- * The launch reads `HOME` from the environment, so it is set only for the launch and put back after.
- * Without it a throwaway home is used and removed, so a test never writes into the developer's home.
- */
 export function runInView(projectRoot, command, bwrapPath = 'bwrap', options = {}) {
   const temporary = options.home === undefined
   const home = options.home ?? mkdtempSync(join(tmpdir(), 'vajra-home-'))
@@ -97,8 +78,6 @@ export function runInView(projectRoot, command, bwrapPath = 'bwrap', options = {
   process.env.GIT_CONFIG_GLOBAL = options.gitConfigGlobal ?? '/dev/null'
   process.env.GIT_CONFIG_SYSTEM = '/dev/null'
   optionPrevious = applyOptionEnv(options)
-  // Apply HOME and the test Git config after any caller-supplied variables, so a
-  // caller cannot accidentally point the launch at a real home.
   process.env.HOME = home
   process.env.GIT_CONFIG_GLOBAL = options.gitConfigGlobal ?? '/dev/null'
   process.env.GIT_CONFIG_SYSTEM = '/dev/null'
@@ -108,8 +87,6 @@ export function runInView(projectRoot, command, bwrapPath = 'bwrap', options = {
     // Tests must not consult the developer's Git configuration.
     launch.env.GIT_CONFIG_GLOBAL = process.env.GIT_CONFIG_GLOBAL
     launch.env.GIT_CONFIG_SYSTEM = process.env.GIT_CONFIG_SYSTEM
-    // shell-inner reads this and runs the command instead of the person's interactive shell. It is set on
-    // the launch environment only, so a test cannot leave it behind for anything else.
     launch.env.VAJRA_TEST_COMMAND = command
     const result = spawnSync(launch.command, launch.args, { encoding: 'utf-8', env: launch.env })
     const endAudit = launch.gitAudit ? formatGitAudit(auditGitState(projectRoot, launch.gitAudit)).join('') : ''
@@ -129,15 +106,6 @@ export function runInView(projectRoot, command, bwrapPath = 'bwrap', options = {
   }
 }
 
-/**
- * The same full-stack run as `runInView`, but asynchronous, and it starts the restricted
- * network session the way `vajra` does. `resolver` and `connector` are injected into the
- * host proxy, so a test can send an allowed name to a local echo server without DNS or
- * the Internet. Open mode still works through this helper too.
- *
- * Returns the proxy's denial lines and the socket path so a test can check both the
- * developer-facing report and that teardown removed the socket and its directory.
- */
 export async function runInViewAsync(projectRoot, command, bwrapPath = 'bwrap', options = {}) {
   const temporary = options.home === undefined
   const home = options.home ?? mkdtempSync(join(tmpdir(), 'vajra-home-'))

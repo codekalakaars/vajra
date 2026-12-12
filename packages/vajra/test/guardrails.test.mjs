@@ -26,19 +26,15 @@ test('sizes and counts parse strictly', () => {
 test('the built-in disk cap is half the free space, floored at 1 GiB', () => {
   const GiB = 1024 ** 3
   assert.equal(MIN_DEFAULT_DISK_CAP_BYTES, GiB)
-  // Huge free space: half of it, so one session alone can never take more than half at its start.
   assert.equal(defaultDiskCapBytes(64 * GiB), 32 * GiB)
   assert.equal(defaultDiskCapBytes(3 * GiB), 1536 * 1024 ** 2)
-  // Small and zero free space: the 1 GiB floor still gives a session headroom to work.
   assert.equal(defaultDiskCapBytes(1 * GiB), GiB)
   assert.equal(defaultDiskCapBytes(100 * 1024 ** 2), GiB)
   assert.equal(defaultDiskCapBytes(0), GiB)
   assert.equal(defaultDiskCapBytes(-5), GiB)
   assert.equal(defaultDiskCapBytes(Number.NaN), GiB)
-  // The sampler is injectable, like the overload host sampler: the path is handed to it.
   assert.equal(defaultDiskCapAt('/some/project', path => { assert.equal(path, '/some/project'); return 8 * GiB }), 4 * GiB)
   assert.equal(defaultDiskCapAt('/some/project', () => 0), GiB)
-  // The real sampler multiplies statfs bavail by bsize, and an unreadable path is no free space.
   const fakeStatfs = path => { assert.equal(path, '/x'); return { bavail: 1024, bsize: 4096 } }
   assert.equal(freeDiskBytes('/x', fakeStatfs), 1024 * 4096)
   assert.equal(freeDiskBytes('/definitely/not/here'), 0)
@@ -49,7 +45,6 @@ test('a supplied baseline counts growth from before the command started; without
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-baseline-')))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   writeFileSync(join(dir, 'before'), Buffer.alloc(1024 * 1024, 1))
-  // Baseline measured before the (simulated) command runs: growth written after it counts.
   const baseline = await diskUsage([dir])
   const breaches = []
   const stop = startGuardrails({ rootPid: process.pid, limits: { maxDiskBytes: 1024 * 1024 }, writableRoots: [dir], intervalMs: 25, diskBaselineBytes: baseline, onBreach: breach => breaches.push(breach) })
@@ -61,7 +56,6 @@ test('a supplied baseline counts growth from before the command started; without
   assert.equal(breaches[0].kind, 'disk')
   assert.match(breaches[0].message, /over the limit of 1 MiB/)
 
-  // Fallback: with no baseline supplied, growth before the first poll is the baseline, not a breach.
   const fallbackBreaches = []
   const stopFallback = startGuardrails({ rootPid: process.pid, limits: { maxDiskBytes: 1024 * 1024 }, writableRoots: [dir], intervalMs: 25, onBreach: breach => fallbackBreaches.push(breach) })
   await new Promise(resolve => setTimeout(resolve, 200))
@@ -98,17 +92,12 @@ test('a disk scan that cannot run or cannot finish measures null, never a guesse
   const dir = mkdtempSync(join(tmpdir(), 'vajra-du-fail-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   writeFileSync(join(dir, 'big'), Buffer.alloc(1024 * 1024, 1))
-  // No `du` on PATH: the spawn fails, and the answer is null (nothing measured), not 0 — a zero
-  // would poison a baseline and invent or erase growth at the next scan.
   const savedPath = process.env.PATH
   process.env.PATH = ''
   t.after(() => { process.env.PATH = savedPath })
   assert.equal(await diskUsage([dir]), null, 'an unspawnable du measures nothing')
   process.env.PATH = savedPath
-  // A scan that does not finish in time is also null, not the partial sum of a killed walk. A `du`
-  // that sleeps makes that deterministic: a real one can finish inside any fixed millisecond.
-  // `exec` so the timeout's SIGKILL lands on the sleeping process itself: a shell-spawned `sleep`
-  // would keep the stdout pipe open until it exits, adding its full 5 s to this test.
+  // `exec` so the timeout's SIGKILL lands on the sleeping process itself: a shell-spawned `sleep` would otherwise be a child the shell has to notice first.
   const slowBin = join(dir, 'slow-bin')
   mkdirSync(slowBin)
   writeFileSync(join(slowBin, 'du'), '#!/bin/sh\nexec sleep 5\n', { mode: 0o755 })
@@ -141,7 +130,6 @@ test('failed disk scans poison no baseline and invent no breach; the cap still b
   await new Promise(resolve => setTimeout(resolve, 300))
   assert.equal(breaches.length, 0, 'scans that measure nothing breach nothing, however much the tree holds')
   process.env.PATH = savedPath
-  // The first working scan is the baseline (the 2 MiB already there is not growth); growth after it is.
   await new Promise(resolve => setTimeout(resolve, 300))
   assert.equal(breaches.length, 0, 'the baseline scan only establishes the baseline')
   writeFileSync(join(dir, 'after'), Buffer.alloc(4 * 1024 * 1024, 2))
@@ -156,12 +144,9 @@ test('the free-space tripwire runs a disk scan long before the next scheduled po
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const baseline = await diskUsage([dir])
   const breaches = []
-  // The scheduled poll is a minute away; writing past the 32 MiB tripwire floor must be caught by
-  // the tripwire's scan in seconds, or this test times out waiting for a breach that never comes.
+  // The scheduled poll is a minute away; writing past the 32 MiB tripwire floor must be caught by the tripwire's scan in seconds, or this test times out waiting for a breach that never comes.
   const stop = startGuardrails({ rootPid: process.pid, limits: { maxDiskBytes: 16 * 1024 * 1024 }, writableRoots: [dir], diskIntervalMs: 60_000, diskBaselineBytes: baseline, onBreach: breach => breaches.push(breach) })
   t.after(stop)
-  // Well past the 32 MiB tripwire floor: other tests on a shared runner free space at the same time,
-  // and a margin of a few MiB over the floor let their cleanup hide the fall.
   writeFileSync(join(dir, 'flood'), Buffer.alloc(160 * 1024 * 1024, 3))
   const deadline = Date.now() + 15_000
   while (breaches.length === 0 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 100))
@@ -174,7 +159,6 @@ test('with no limits nothing is watched, and a breach is reported once', async (
   stop()
   let breaches = 0
   const stopWatch = startGuardrails({ rootPid: process.pid, limits: { maxProcesses: 1 }, writableRoots: [], intervalMs: 20, onBreach: breach => { breaches++; assert.equal(breach.kind, 'processes') } })
-  // Asynchronous, so the watcher's timer can fire while the children are alive.
   const child = spawn('sh', ['-c', 'sleep 0.5 & sleep 0.5 & wait'])
   const code = await new Promise(resolve => child.on('close', resolve))
   stopWatch()
@@ -200,8 +184,6 @@ function project(t) {
 }
 
 test('when the kernel enforces the process limit the poller stands down, and pids.events rises are reported', async t => {
-  // The poller and pids.max count differently (host processes vs tasks, guard threads included)
-  // and disagree on what crossing means, so the poller's immediate stop must not also run.
   assert.deepEqual(pollingLimits({ maxProcesses: 30, maxDiskBytes: 1024 }, 30), { maxDiskBytes: 1024 })
   assert.deepEqual(pollingLimits({ maxProcesses: 30 }, undefined), { maxProcesses: 30 })
   assert.deepEqual(pollingLimits({}, 3000), {})
@@ -231,8 +213,6 @@ test('when the kernel enforces the process limit the poller stands down, and pid
 
 test('a runaway fork is stopped at the process limit, with exit 124 and a clear line', { skip }, t => {
   const { run } = project(t)
-  // --no-cgroup pins the polling path: with a kernel process limit active the same runaway would
-  // be refused fork by fork in the kernel and the session would carry on (see cgroup.test.mjs).
   const result = run(['--no-cgroup', '--max-processes', '30', '--agent', 'none', '--', 'sh', '-c', 'for i in $(seq 1 150); do sleep 20 & done; wait'])
   assert.equal(result.status, 124, result.stderr)
   assert.match(result.stderr, /limit reached: the session has \d+ processes, over the limit of 30; to allow more, raise --max-processes <n> for one run, or limits\.maxProcesses in your configuration or \.vajra\.json; stopping the session/)

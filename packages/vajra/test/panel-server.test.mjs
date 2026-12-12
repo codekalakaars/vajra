@@ -55,7 +55,6 @@ test('every API call needs the token', async (t) => {
 
 test('a request for another host or from another origin is refused, even with the token', async (t) => {
   const { server } = await panel(t)
-  // fetch will not let a caller choose the Host header, so this uses a raw request, as a DNS-rebinding page would.
   const raw = (headers) => new Promise((resolve, reject) => {
     const req = request({ host: '127.0.0.1', port: server.port, path: '/api/status', headers: { Authorization: `Bearer ${server.token}`, ...headers } }, res => { res.resume(); resolve(res.statusCode) })
     req.on('error', reject)
@@ -86,10 +85,6 @@ test('a path outside the project is refused', async (t) => {
 test('changing a right writes the file, and it shows as waiting to be applied', async (t) => {
   const { call, root } = await panel(t, { applied: '' })
   assert.equal((await (await call('/api/status')).json()).pending, false, 'no file and nothing applied: nothing waiting')
-  // The page starts from the balanced policy actually running with no
-  // file, so the written file carries its rights and filtered env plus
-  // this edit. (Hiding a root file would be refused under its root
-  // create, so this edit gives the file write instead.)
   const res = await call('/api/rights', { method: 'POST', body: { path: 'secret.txt', isDir: false, read: true, write: true, delete: false } })
   assert.equal(res.status, 200)
   const saved = JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf-8'))

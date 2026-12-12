@@ -23,11 +23,6 @@ function makeProject(t) {
   return { root, project }
 }
 
-/**
- * Run every command in one confined session, as a developer's shell would run them in sequence:
- * the view is built once instead of once per command. Each command still runs as its own process
- * inside the view and reports its own exit status; one marker line per command carries it back.
- */
 function commandsInOneView(project, cases, options = {}) {
   const script = `node -e 'const {spawnSync}=require("node:child_process"); const cases=${JSON.stringify(cases)}; let failed=false; cases.forEach((c,i)=>{ const r=spawnSync(c.argv[0],c.argv.slice(1),{encoding:"utf8",input:c.input??""}); console.log("@@CASE "+i+" "+(r.status??"null")+"@@"); if(r.status!==0){failed=true; console.log("@@FAIL "+i+" "+c.argv.join(" ")+"@@"); if(r.stderr) console.error(r.stderr)} }); process.exit(failed?1:0)'`
   const result = runInView(project, script, 'bwrap', options)
@@ -41,7 +36,6 @@ function commandsInOneView(project, cases, options = {}) {
 
 const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
-/** Every parent directory of `path`, nearest first, stopping before `/`. */
 function ancestorsOf(path) {
   const found = []
   let current = dirname(path)
@@ -54,12 +48,7 @@ function ancestorsOf(path) {
   return found
 }
 
-/**
- * The destinations this launch mounts, and the parent directories that must exist in the view to
- * reach them. A test must not assume a host directory such as `/mnt` is absent: when the project,
- * the checkout, or the runtime lives beneath it, `/mnt` and its intermediate parents legitimately
- * exist in the shell, with only the single child on the way to the bound path.
- */
+// A test must not assume a host directory such as /mnt is absent: when the project, checkout or runtime lives beneath it, /mnt and its intermediate parents legitimately exist in the shell, with only the single child on the way to the bound path.
 function collectView(project, home) {
   const previous = { HOME: process.env.HOME, GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL, GIT_CONFIG_SYSTEM: process.env.GIT_CONFIG_SYSTEM }
   process.env.HOME = home
@@ -93,7 +82,6 @@ function collectView(project, home) {
   return { mounts, ancestors }
 }
 
-/** The next path component below `ancestor` for every bound path, which is all it may list. */
 function childNames(ancestor, mounts) {
   const names = new Set()
   for (const path of mounts) {
@@ -103,7 +91,6 @@ function childNames(ancestor, mounts) {
   return [...names].sort()
 }
 
-/** The granted entries directly under HOME, which is what `ls ~` may name. */
 function topLevelUnder(home, mounts) {
   const names = new Set()
   for (const path of mounts) {
@@ -113,11 +100,6 @@ function topLevelUnder(home, mounts) {
   return [...names].sort()
 }
 
-/**
- * Run the host-invisibility checks for one project location. Denied names are expected to be ENOENT
- * unless they are a parent of a bound path; those must exist but may list only the next component
- * toward that path. A throwaway sibling next to the project proves the parent chain does not leak.
- */
 async function invisibleProbe(t, { root, project, home }) {
   mkdirSync(home, { recursive: true })
   for (const name of ['.ssh', '.aws', '.gnupg', '.config']) mkdirSync(join(home, name), { recursive: true })
@@ -143,15 +125,11 @@ async function invisibleProbe(t, { root, project, home }) {
   ].filter(path => path && existsSync(path))
   const sockets = [...new Set([...candidates, deniedSocket])]
 
-  // A parent of a bound path exists in the view; anything else under a denied name must not.
-  // Add every parent of the actual mounts that is outside a bound tree, so the check adapts to a
-  // checkout under /mnt, /home or anywhere else instead of assuming this machine's layout.
   const underBound = (path) => [...mounts].some(mount => path === mount || path.startsWith(`${mount}/`))
   const parents = [...ancestors].filter(path => !underBound(path))
   const denied = [...new Set([
     '~/.ssh', '~/.aws', '~/.gnupg', '~/.config', '~/.bash_history',
     join(root, 'unrelated-project'), '/home/.__vajra_hidden_sibling__', '/var/lib', '/run', '/run/systemd', '/run/user', '/run/dbus', '/mnt', '/media', '/srv',
-    // The DNS configuration file is granted; the directory's varlink sockets are not.
     '/run/systemd/resolve/io.systemd.Resolve',
     ...parents,
   ])].map(path => {
@@ -184,12 +162,6 @@ test('common developer commands keep working in the allowlisted view', { skip },
   const { project } = makeProject(t)
   const home = join(project, '..', 'home')
   mkdirSync(home)
-  // Borrow the real toolchain into the throwaway home (proxy in ~/.cargo/bin, real
-  // ~/.rustup symlinked read-only), as caches.test.mjs does. Keying this off the ambient
-  // HOME fails a hermetic run: with HOME a fresh empty directory there is no ~/.rustup
-  // to link, and the proxy then dies trying to create one in the read-only view home.
-  // The real ~/.cargo is only read; inside the view CARGO_HOME stays the product's
-  // per-project cache under this throwaway home.
   const rust = prepareRustToolchain(home)
   if (!rust) t.diagnostic('no rust toolchain found; cargo --version is not checked in the view')
   const init = spawnSync('git', ['init', '-q'], { cwd: project })
@@ -202,7 +174,6 @@ test('common developer commands keep working in the allowlisted view', { skip },
     ['python3', '-c', 'print("ok")'],
     ['git', 'status', '--short'], ['git', 'log', '-1', '--oneline'],
     ['npm', '--version'], ['pnpm', '--version'],
-    // Named explicitly: RUSTUP_HOME is the borrowed toolchain home in this throwaway HOME.
     ...(rust ? [['sh', '-c', 'export RUSTUP_HOME="$HOME/.rustup"; cargo --version']] : []),
     ['go', 'version'], ['curl', '--version'], ['getent', 'hosts', 'localhost'],
     ['ls', '-la'], ['sort'], ['awk', 'BEGIN { print "awk ok" }'], ['sed', '-n', '1p', 'tracked.txt'],
@@ -211,12 +182,9 @@ test('common developer commands keep working in the allowlisted view', { skip },
     ['sh', '-c', 'readlink -f /etc/alternatives/awk >/dev/null'],
     ['sh', '-c', 'for p in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem; do [ -r "$p" ] && exit 0; done; exit 1'],
   ]
-  // The borrowed rustup proxy must be first on the PATH the launch hands the view, as in
-  // caches.test.mjs; restored afterwards so nothing else in this process inherits it.
   const previousPath = process.env.PATH
   if (rust?.cargoBin) process.env.PATH = `${rust.cargoBin}:${previousPath ?? ''}`
   try {
-    // `sort` reads its input, so it carries stdin here instead of the pipeline it used to get.
     const cases = commands.map(command => command[0] === 'sort' ? { argv: command, input: 'b\na\n' } : { argv: command })
     const actual = commandsInOneView(project, cases, { home })
     assert.equal(actual.status, 0, actual.stderr + actual.stdout)
@@ -236,7 +204,6 @@ test('host sockets and denied filesystem names are absent, while a project socke
 
 test('the invisible-root checks do not depend on where the project and the runtime live', { skip }, async t => {
   const locations = []
-  // tmp-like: project under the private /tmp's host parent.
   {
     const base = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-loc-tmp-')))
     t.after(() => rmSync(base, { recursive: true, force: true }))
@@ -244,7 +211,6 @@ test('the invisible-root checks do not depend on where the project and the runti
     mkdirSync(project)
     locations.push({ label: 'tmp', root: base, project, home: join(base, 'home') })
   }
-  // HOME-like: the project is inside the shell's own (throwaway) home directory.
   {
     const base = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-loc-home-')))
     t.after(() => rmSync(base, { recursive: true, force: true }))
@@ -254,8 +220,6 @@ test('the invisible-root checks do not depend on where the project and the runti
     mkdirSync(project)
     locations.push({ label: 'HOME', root: home, project, home })
   }
-  // A deeper chain below tmp, the same shape as /mnt/data/Repos/... without writing outside tmp.
-  // (The parents of the checkout and runtime, wherever this suite runs, are added by invisibleProbe.)
   {
     const base = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-loc-deep-')))
     t.after(() => rmSync(base, { recursive: true, force: true }))
@@ -287,8 +251,6 @@ test('HOME is a private read-only tree, and only its granted entries can be writ
   assert.notEqual(denied.status, 0)
   assert.match(denied.stderr, /Read-only file system|Permission denied/)
   assert.equal(existsSync(join(home, 'intruder')), false)
-  // A granted entry is writable even though HOME itself is read-only: the tool cache is bound
-  // read-write over its placeholder.
   const allowed = runInView(project, 'touch "$CARGO_HOME/probe" && echo cache-ok', 'bwrap', { home })
   assert.equal(allowed.status, 0, allowed.stderr)
   assert.match(allowed.stdout, /cache-ok/)
@@ -375,7 +337,6 @@ test('the view mounts every path the inner guard is given, and nothing outside t
     assert.ok(allowed, `${dest} is in the view but not granted by the policy`)
   }
 
-  // The DNS grant is the configuration file, not systemd-resolved's directory of varlink sockets.
   assert.ok(!policy.readExecute.includes('/run/systemd/resolve'))
   if (existsSync('/run/systemd/resolve/stub-resolv.conf')) {
     assert.ok(policy.readExecute.includes(realpathSync('/run/systemd/resolve/stub-resolv.conf')), 'the DNS configuration file is granted')

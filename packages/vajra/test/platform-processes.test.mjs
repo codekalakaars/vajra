@@ -35,7 +35,7 @@ test('the Linux reader keeps reading /proc: stat fields after the last paren, NU
   add(100, 'bwrap', 1, 100, -1, ['bwrap', '--proc', '/proc'])
   add(101, 'sh (weird) name', 100, 101, 101, ['/bin/bash', '/home/a/.local/bin/claude', '--continue'])
   add(102, 'node', 101, 102, 101, ['node', '/path/with space/claude.js'])
-  mkdirSync(join(proc, '103')) // vanished between the listing and the reads
+  mkdirSync(join(proc, '103'))
   writeFileSync(join(proc, 'notapid'), 'ignore me')
 
   const all = listLinuxProcesses(proc)
@@ -49,7 +49,6 @@ test('the Linux reader keeps reading /proc: stat fields after the last paren, NU
   assert.equal(agent.argsExact, true)
   assert.deepEqual(all.find(p => p.pid === 102).args, ['node', '/path/with space/claude.js'], 'a word holding a space stays one word on Linux')
 
-  // The same directory passed as a string is read as /proc by the portable entry points.
   assert.deepEqual(listProcesses(proc).map(p => p.pid), [100, 101, 102])
   assert.deepEqual(listProcesses({ platform: 'linux', procRoot: proc }).map(p => p.pid), [100, 101, 102])
   assert.deepEqual(listLinuxProcesses(join(proc, 'missing')), [], 'a missing /proc is an empty list, not a crash')
@@ -80,7 +79,7 @@ test('a real child is reported existing, then gone once waited for', async () =>
     assert.equal(await waitGone(child.pid, 2000, { intervalMs: 20 }), true)
     assert.equal(processGone(child.pid), true)
   } finally {
-    try { child.kill('SIGKILL') } catch { /* already gone */ }
+    try { child.kill('SIGKILL') } catch {   }
   }
 })
 
@@ -99,7 +98,6 @@ test('descendantsOf and parentOf walk a supplied table and cannot loop on a cycl
   assert.equal(parentOf(999, TABLE), null)
   const cyclic = [...TABLE, { pid: 300, ppid: 301, name: 'a', args: ['a'] }, { pid: 301, ppid: 300, name: 'b', args: ['b'] }]
   assert.deepEqual(descendantsOf(300, cyclic), [301], 'a cycle in the table terminates')
-  // A lister function is accepted too.
   assert.deepEqual(descendantsOf(101, () => TABLE), [102, 103])
 })
 
@@ -115,18 +113,14 @@ test('the real list contains this process, with the fields /proc gives', () => {
 test('findAgent works on a supplied table: foreground first, then newest, and the root itself counts', () => {
   const table = [
     { pid: 100, ppid: 1, name: 'sh', args: ['sh'] },
-    // Older agent, in the foreground group: it is the one in use.
     { pid: 101, ppid: 100, name: 'claude', args: ['claude'], pgrp: 55, tpgid: 55 },
-    // Newer agent, background: foreground still wins.
     { pid: 102, ppid: 100, name: 'opencode', args: ['opencode'], pgrp: 56, tpgid: 55 },
   ]
-  // The chosen process's real argv and exactness travel with it, for the restart rebuild.
   assert.deepEqual(findAgent(100, table), { name: 'claude', pid: 101, argv: ['claude'], argvExact: true })
   const noForeground = table.map(p => ({ ...p, pgrp: 1, tpgid: 2 }))
   assert.deepEqual(findAgent(100, noForeground), { name: 'opencode', pid: 102, argv: ['opencode'], argvExact: true }, 'with no foreground agent the newest wins')
   assert.deepEqual(findAgent(101, table), { name: 'claude', pid: 101, argv: ['claude'], argvExact: true }, 'the root may be the agent itself')
   assert.equal(findAgent(999, table), null)
-  // The older {parent, argv} spellings a table might carry are normalised too.
   assert.deepEqual(
     findAgent(100, [{ pid: 100, parent: 1, argv: ['sh'] }, { pid: 105, parent: 100, argv: ['node', '/x/codex.js'] }]),
     { name: 'codex', pid: 105, argv: ['node', '/x/codex.js'], argvExact: true },
@@ -134,8 +128,6 @@ test('findAgent works on a supplied table: foreground first, then newest, and th
 })
 
 test('findAgent falls back to the executable name only when args are inexact', () => {
-  // A supplied table marked inexact: argv[0] was split at the space in the
-  // path, so it no longer names the agent; the entry's name still does.
   const table = [
     { pid: 100, ppid: 1, name: 'sh', args: ['sh'] },
     { pid: 101, ppid: 100, name: 'claude', args: ['/home/a/My', 'Apps/claude', '--continue'], argsExact: false },

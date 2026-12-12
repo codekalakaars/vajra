@@ -7,12 +7,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-/**
- * Network learning (`--learn-network`): the proxy lets any hostname on port 443 through and records it,
- * and keeps every other refusal: other ports, IP literals, and names that resolve to a private address.
- * No Internet and no real DNS: a resolver and a connector are injected, as in network-proxy.test.mjs.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const { startNetworkSession, NetworkSessionManager } = await import(pathToFileURL(join(dist, 'network', 'session.js')).href)
 const { learnedReport } = await import(pathToFileURL(join(dist, 'cli', 'shell.js')).href)

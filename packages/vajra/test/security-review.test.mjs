@@ -9,13 +9,6 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 
-/**
- * Adversarial review regressions. Each `security:` test names the attack it
- * pins: a test that fails when the guard is missing, and passes once the
- * smallest correct fix is in. Throwaway HOME/state and own loopback ports
- * throughout; display variables are unset for every child started here.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const load = rel => import(pathToFileURL(join(dist, rel)).href)
@@ -40,14 +33,7 @@ function cleanEnv(extra = {}) {
   return { ...env, ...extra }
 }
 
-// ---------------------------------------------------------------------------
-// User config floor and prototype-shaped keys
-// ---------------------------------------------------------------------------
-
 test('security: network preset names that collide with Object.prototype are refused, not crashed on', () => {
-  // `"toString" in NETWORK_PRESETS` is true through the prototype chain, so
-  // the preset check accepted it and expansion then threw a bare TypeError
-  // (a crash a cloned .vajra.json could trigger at every startup).
   for (const preset of ['toString', 'constructor', '__proto__', 'hasOwnProperty']) {
     assert.throws(
       () => parseNetworkPolicy({ mode: 'restricted', presets: [preset] }),
@@ -58,13 +44,9 @@ test('security: network preset names that collide with Object.prototype are refu
 })
 
 test('security: host spelling tricks cannot loosen the network floor', () => {
-  // Uppercase, a trailing dot and a leading-zero port are all refused by the
-  // parser, so the floor only ever compares the one canonical spelling the
-  // proxy enforces.
   for (const allow of ['EXAMPLE.com:443', 'example.com.:443', 'example.com:0443', 'example.com:443 ']) {
     assert.throws(() => parseNetworkPolicy({ mode: 'restricted', allow: [allow] }), NetworkPolicyError, allow)
   }
-  // And the floor itself intersects expanded lists, presets included.
   const user = parseNetworkPolicy({ mode: 'restricted', allow: ['keep.example:443'] })
   const project = parseNetworkPolicy({ mode: 'restricted', presets: ['anthropic'], allow: ['keep.example:443', 'extra.example:443'] })
   const floored = floorNetwork(project, user)
@@ -93,8 +75,6 @@ test('security: a project policy cannot smuggle learning mode or oversized bodie
   const root = tempRoot(t, 'vajra-security-policy-')
   writeFileSync(join(root, '.vajra.json'), JSON.stringify({ version: 1, learnNetwork: true }))
   assert.throws(() => loadProjectPolicy(root), /unknown key "learnNetwork"|unknown key/)
-  // A policy file padded past 1 MiB is refused before it is read whole: a
-  // cloned repo must not be able to make startup allocate unbounded memory.
   const padded = `${JSON.stringify({ version: 1 })}${' '.repeat(1024 * 1024 + 16)}`
   writeFileSync(join(root, '.vajra.json'), padded)
   assert.throws(() => loadProjectPolicy(root), /1 MiB|too large|larger/)
@@ -107,9 +87,6 @@ test('security: grants cannot cover the config directory under a symlinked spell
   const realConfigDir = join(root, 'real-config', 'vajra')
   const activityDir = join(home, '.local', 'state', 'vajra', 'activity')
   for (const dir of [home, project, realConfigDir, activityDir]) mkdirSync(dir, { recursive: true })
-  // The config path reaches its directory through a symlink, so the stored
-  // real grant path and the config path spelled through the link disagree
-  // as strings while naming the same directory.
   const linkHome = join(root, 'link-home')
   mkdirSync(linkHome, { recursive: true })
   symlinkSync(join(root, 'real-config'), join(linkHome, 'real-config-link'))
@@ -123,15 +100,12 @@ test('security: grants cannot cover the config directory under a symlinked spell
   assert.throws(() => validateGrantsForSession(grant(realConfigDir), context), /configuration directory/)
   assert.throws(() => validateGrantsForSession(grant(activityDir), context), /activity/)
   assert.throws(() => validateGrantsForSession(grant(join(home, '.local', 'state', 'vajra')), context), /activity/)
-  // A grant that names none of those still passes.
   const shared = join(root, 'shared')
   mkdirSync(shared, { recursive: true })
   validateGrantsForSession(grant(shared), context)
 })
 
 test('security: a grant naming a bind mount of the config directory is refused by inode, not spelling', t => {
-  // bubblewrap makes the bind mount in its own namespace. It is the one program the CI runners' AppArmor lets
-  // create a user namespace (plain `unshare` is refused there), and Vajra needs it anyway.
   const probe = spawnSync('bwrap', ['--dev-bind', '/', '/', 'true'], { encoding: 'utf-8', timeout: 30_000 })
   if (probe.status !== 0) {
     t.skip(`user namespaces unavailable here: ${probe.stderr || probe.error?.message || 'bwrap failed'}`)
@@ -171,28 +145,21 @@ test('security: the user config loader refuses a symlinked file and a symlinked 
   const realFile = join(root, 'real', 'config.json')
   writeFileSync(realFile, JSON.stringify({ version: 1, default: { preset: 'review' } }))
   chmodSync(realFile, 0o600)
-  // Symlinked file.
   const cfgDir = join(home, '.config', 'vajra')
   mkdirSync(cfgDir, { recursive: true })
   chmodSync(cfgDir, 0o700)
   symlinkSync(realFile, join(cfgDir, 'config.json'))
   assert.throws(() => loadUserConfig(join(cfgDir, 'config.json'), env), /symbolic link/)
-  // Symlinked vajra directory.
   rmSync(join(cfgDir, 'config.json'))
   const linkDir = join(home, '.config', 'linkdir')
   symlinkSync(realDir, linkDir)
   writeFileSync(join(realDir, 'config.json'), JSON.stringify({ version: 1, default: { preset: 'review' } }))
   chmodSync(join(realDir, 'config.json'), 0o600)
   assert.throws(() => loadUserConfig(join(linkDir, 'config.json'), env), /symbolic link/)
-  // A plain regular file in a plain directory still loads.
   writeFileSync(join(cfgDir, 'config.json'), JSON.stringify({ version: 1, default: { preset: 'balanced' } }))
   chmodSync(join(cfgDir, 'config.json'), 0o600)
   assert.equal(loadUserConfig(join(cfgDir, 'config.json'), env).default.preset, 'balanced')
 })
-
-// ---------------------------------------------------------------------------
-// Activity record: prototype-shaped file names, symlinks, huge files
-// ---------------------------------------------------------------------------
 
 test('security: a project file named __proto__ is stamped like any other file', t => {
   const root = tempRoot(t, 'vajra-security-snapshot-')
@@ -228,7 +195,6 @@ test('security: activity listing and reading refuse symlinked session entries', 
   const root = tempRoot(t, 'vajra-security-activity-links-')
   const activityRoot = join(root, 'activity')
   mkdirSync(activityRoot, { recursive: true })
-  // A symlinked session directory whose meta claims the link's id.
   const target = join(root, 'target')
   mkdirSync(target, { recursive: true })
   const id = '20260101-010101-abcd'
@@ -239,7 +205,6 @@ test('security: activity listing and reading refuse symlinked session entries', 
   }))
   symlinkSync(target, join(activityRoot, id))
   assert.deepEqual(listSessions(activityRoot), [], 'a symlinked session directory is not listed')
-  // A symlinked events file inside a real session directory is not read.
   const realDir = join(activityRoot, '20260102-010101-abcd')
   mkdirSync(realDir, { recursive: true })
   writeFileSync(join(realDir, 'meta.json'), JSON.stringify({
@@ -327,7 +292,6 @@ test('security: activity text output neutralises terminal escapes and forged lin
   assert.match(shown.stdout, /\\x1b/, 'escapes are shown as a visible marker')
   const json = JSON.parse(run(['activity', 'show', 'last', '--json']).stdout)
   assert.ok(json.summary.changes.created[0].includes('\x1b'), '--json carries the exact stored value, escaped by JSON itself')
-  // A selector carrying traversal and escapes is a plain miss, printed safely.
   const traversal = run(['activity', 'show', '../../etc/\x1b[31mpasswd'])
   assert.equal(traversal.status, 1)
   assert.ok(!traversal.stderr.includes('\x1b'))

@@ -6,16 +6,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-/**
- * `vajra activity export`: a shareable report of one recorded session, as
- * Markdown by default or one stable JSON object. The record is private, so an
- * export must redact again and must render every recorded string as inert
- * text: file names, host names and command lines are agent-controlled.
- *
- * Fake sessions are written by hand under a temporary XDG_STATE_HOME, as
- * activity-retention.test.mjs does, and the real CLI is driven against them.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { snapshotTree, saveBaseline } = await import(pathToFileURL(join(dist, 'activity', 'changes.js')).href)
@@ -23,7 +13,6 @@ const { snapshotTree, saveBaseline } = await import(pathToFileURL(join(dist, 'ac
 const START = Date.UTC(2026, 0, 15, 10, 0, 0)
 const END = START + 65_000
 
-/** A pid nothing owns, so a fabricated ended session is not running. */
 function deadPid() {
   for (let pid = 999_999; pid > 100_000; pid--) {
     try { process.kill(pid, 0) } catch (error) { if (error.code === 'ESRCH') return pid }
@@ -50,7 +39,6 @@ function fixture(t) {
   for (const dir of [state, home, project]) mkdirSync(dir, { recursive: true })
   const activity = join(state, 'vajra', 'activity')
   const env = { ...process.env, HOME: home, XDG_STATE_HOME: state }
-  // No display is needed to export, and none may leak into a child process.
   delete env.DISPLAY
   delete env.WAYLAND_DISPLAY
   delete env.XAUTHORITY
@@ -75,7 +63,6 @@ function fixture(t) {
   return { root, state, home, project, activity, vajra, fakeSession }
 }
 
-/** A traced session exercising every section, with secrets stored unredacted (as an older or hand-edited log might hold them). */
 function tracedEvents() {
   return [
     { kind: 'exec', pid: 11, argv: ['git', 'status'] },
@@ -138,7 +125,6 @@ test('markdown export to stdout carries the header, tables, traced sections and 
     '- a planted policy was moved aside',
   ]) assert.ok(md.includes(expected), `missing ${expected}\n---\n${md}`)
 
-  // The same session by full id and by a unique prefix exports identically.
   for (const selector of [session.id, session.id.slice(0, 15)]) {
     const byId = fx.vajra(['activity', 'export', selector])
     assert.equal(byId.status, 0, byId.stderr)
@@ -185,8 +171,6 @@ test('a session not recorded with --trace has no traced sections, in either form
   fx.fakeSession({
     agent: null, policy: 'balanced', network: 'open', exitCode: null,
     sources: { net: false, exec: false, files: false, changes: true },
-    // Even if a hand-edited log held these, the sections stay out: the
-    // record says tracing was off, so they must not be presented as looked-for.
     events: [
       { kind: 'exec', pid: 11, argv: ['git', 'status'] },
       { kind: 'file', op: 'write', path: 'src/a.ts', zone: 'project', inView: true },
@@ -228,7 +212,6 @@ test('credentials are redacted in commands and arguments, in both formats', t =>
     assert.equal(run.status, 0, run.stderr)
     for (const secret of secrets) assert.ok(!run.stdout.includes(secret), `${format} leaked ${secret}\n${run.stdout}`)
     assert.ok(run.stdout.includes('<redacted>'), `${format} should show the redaction marker`)
-    // The ordinary argument around a redacted value stays readable.
     assert.ok(run.stdout.includes('run'), format)
   }
   const json = JSON.parse(fx.vajra(['activity', 'export', 'last', '--format', 'json']).stdout)
@@ -261,34 +244,24 @@ test('hostile names cannot break a markdown table, a fence, or inject markup', t
   assert.equal(run.status, 0, run.stderr)
   const md = run.stdout
 
-  // No raw markup, escape sequence, or forged line survives. (`<d>` is
-  // allowed only inside the fenced command block, where Markdown renders
-  // it as literal text; it appears nowhere in a table or as markup.)
   assert.ok(!md.includes('<script>'), md)
   assert.ok(!md.split('\n').filter(line => line.startsWith('|')).some(line => line.includes('<d>')), md)
   assert.ok(!md.includes('\x1b'), md)
   assert.ok(!md.split('\n').some(line => line.startsWith('## forged')), md)
   assert.ok(!md.includes('\nsecond line'), md)
 
-  // The hostile values are visible as escaped text instead.
   assert.ok(md.includes('a\\|b\\`c&lt;script&gt;'), md)
   assert.ok(md.includes('\\\\x1b\\[2Jesc.ts'), md)
   assert.ok(md.includes('\\[click\\](https://evil.example)'), md)
   assert.ok(md.includes('bad\\|host\\`evil&lt;script&gt;.example'), md)
   assert.ok(md.includes('\\\\x1b\\[31mnote'), md)
 
-  // Table structure holds: with escaped pipes hidden, the hostile row still
-  // has exactly the two cells of the files table.
   const row = md.split('\n').find(line => line.includes('created') && line.includes('src/a'))
   assert.ok(row, md)
   assert.equal(row.replace(/\\\|/g, '').split('|').length, 4, row)
 
-  // The command fence outlasts a backtick run inside a command: the triple
-  // backtick is fenced output, not a fence ending early. The single line
-  // that is exactly a fence closes only the block, at the end.
   assert.ok(md.includes('````\n'), md)
   assert.ok(md.includes('```triple'), md)
-  // JSON keeps the exact stored strings (escaped by JSON itself).
   const json = JSON.parse(fx.vajra(['activity', 'export', 'last', '--format', 'json']).stdout)
   assert.deepEqual(json.filesChanged.created, [hostilePath, forgedPath, escapePath])
   assert.equal(json.hosts.refused[0].host, hostileHost)
@@ -309,7 +282,6 @@ test('last and unique prefixes resolve as in show; unknown and ambiguous selecto
   assert.equal(unknown.status, 1)
   assert.match(unknown.stderr, /no session matches/)
 
-  // Two sessions in the same second share a long prefix: it selects neither.
   const a = fx.fakeSession({ startedAt: START + 2 * 86_400_000, endedAt: START + 2 * 86_400_000 + 1000, exitCode: 0, events: [] })
   const b = fx.fakeSession({ startedAt: START + 2 * 86_400_000, endedAt: START + 2 * 86_400_000 + 1000, exitCode: 0, events: [] })
   assert.notEqual(a.id, b.id)
@@ -335,38 +307,30 @@ test('--output writes a private file, refuses to overwrite without --force, and 
   const content = readFileSync(out, 'utf-8')
   assert.ok(content.startsWith('# Vajra session '), content)
   assert.equal(statSync(out).mode & 0o777, 0o600)
-  // The file carries exactly what stdout would have.
   assert.equal(content, fx.vajra(['activity', 'export', 'last']).stdout)
 
-  // Refused without --force, and the existing file is untouched.
   writeFileSync(out, 'sentinel\n')
   const refused = fx.vajra(['activity', 'export', 'last', '--output', out])
   assert.equal(refused.status, 1)
   assert.match(refused.stderr, /already exists; use --force/)
   assert.equal(readFileSync(out, 'utf-8'), 'sentinel\n')
 
-  // With --force it is replaced, and a pre-existing world-readable mode is
-  // narrowed back to 0600 rather than kept.
   chmodSync(out, 0o644)
   const forced = fx.vajra(['activity', 'export', 'last', '--output', out, '--force'])
   assert.equal(forced.status, 0, forced.stderr)
   assert.equal(readFileSync(out, 'utf-8'), content)
   assert.equal(statSync(out).mode & 0o777, 0o600)
 
-  // A JSON file written the same way parses as the json format.
   const outJson = join(fx.root, 'report.json')
   const jsonRun = fx.vajra(['activity', 'export', 'last', '--format', 'json', '--output', outJson])
   assert.equal(jsonRun.status, 0, jsonRun.stderr)
   assert.equal(JSON.parse(readFileSync(outJson, 'utf-8')).version, 1)
   assert.equal(statSync(outJson).mode & 0o777, 0o600)
 
-  // A directory is not a file to overwrite, even with --force.
   const dirRun = fx.vajra(['activity', 'export', 'last', '--output', fx.root, '--force'])
   assert.equal(dirRun.status, 1)
   assert.match(dirRun.stderr, /not a regular file/)
 
-  // Nor is a symbolic link written through, even with --force: the target
-  // keeps its contents.
   const target = join(fx.root, 'target.md')
   writeFileSync(target, 'keep me\n')
   const link = join(fx.root, 'link.md')
@@ -379,7 +343,6 @@ test('--output writes a private file, refuses to overwrite without --force, and 
 
 test('a running session exports its changes computed now, and an interrupted one says so', t => {
   const fx = fixture(t)
-  // Baseline first, then the project changes under it: the live view show gives.
   writeFileSync(join(fx.project, 'a.txt'), 'before\n')
   const running = fx.fakeSession({ startedAt: Date.now() - 5000, endedAt: null, exitCode: null, pid: process.pid, events: [] })
   saveBaseline(join(running.dir, 'baseline.json'), snapshotTree(fx.project))
@@ -399,8 +362,6 @@ test('a running session exports its changes computed now, and an interrupted one
   assert.equal(json.session.endedAt, null)
   assert.ok(json.session.durationMs >= 5000, String(json.session.durationMs))
 
-  // A session whose owner is gone without an end mark is interrupted, and
-  // its header says the end and exit code were not recorded.
   const stale = fx.fakeSession({ startedAt: START, endedAt: null, exitCode: null, events: [] })
   const interrupted = fx.vajra(['activity', 'export', stale.id.slice(0, 8)])
   assert.equal(interrupted.status, 0, interrupted.stderr)
@@ -442,7 +403,6 @@ test('the launch command, when the record has it, is in the header, redacted and
   const json = JSON.parse(fx.vajra(['activity', 'export', id, '--format', 'json']).stdout)
   assert.equal(json.session.command[0], 'claude')
   assert.doesNotMatch(JSON.stringify(json.session.command), /supersecret/)
-  // A plain shell records null; an older record has no field and says so.
   const shell = fx.fakeSession({ startedAt: START + 60_000, endedAt: END + 60_000, command: null })
   assert.match(fx.vajra(['activity', 'export', shell.id]).stdout, /\| Command \| a shell \(vajra with no command\) \|/)
 })

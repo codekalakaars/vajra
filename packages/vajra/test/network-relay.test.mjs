@@ -12,14 +12,12 @@ const dist = join(import.meta.dirname, '..', 'dist')
 const { startRelay } = await import(pathToFileURL(join(dist, 'network', 'relay.js')).href)
 const { startOutwardForward } = await import(pathToFileURL(join(dist, 'network', 'forward.js')).href)
 
-/** A throwaway 0700 directory holding the upstream Unix socket. */
 function fixture(t) {
   const directory = mkdtempSync(join(tmpdir(), 'vajra-relay-'))
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   return { directory, upstreamPath: join(directory, 'upstream.sock') }
 }
 
-/** Listen on a Unix socket and hand each accepted socket to `handler`. */
 function listenUnix(t, path, handler) {
   const accepted = new Set()
   const server = createServer(socket => {
@@ -27,8 +25,6 @@ function listenUnix(t, path, handler) {
     socket.on('close', () => accepted.delete(socket))
     handler(socket)
   })
-  // Destroy accepted sockets first: `server.close()` waits for open connections, and a
-  // test teardown that only closes the listener would hang on the relay's live upstream.
   t.after(() => {
     for (const socket of accepted) socket.destroy()
     return new Promise(resolve => server.close(() => resolve()))
@@ -39,12 +35,10 @@ function listenUnix(t, path, handler) {
   })
 }
 
-/** Connect to the relay's namespace-loopback port. */
 function connectRelay(port) {
   return connect(port, '127.0.0.1')
 }
 
-/** Resolve once `socket` has delivered `length` bytes, or reject on error/end. */
 function readExactly(socket, length) {
   return new Promise((resolve, reject) => {
     const chunks = []
@@ -69,7 +63,6 @@ function readExactly(socket, length) {
   })
 }
 
-/** Resolve once `socket` receives a matching chunk. */
 function onceData(socket) {
   return new Promise((resolve, reject) => {
     socket.once('data', resolve)
@@ -79,10 +72,6 @@ function onceData(socket) {
 
 test('a relay started after a named loopback forwarder is given a different port', async t => {
   const { upstreamPath } = fixture(t)
-  // shell-inner binds the --allow-loopback ports before the relay for this reason: the relay's port
-  // is OS-chosen (listen 0), so started first it can be assigned exactly a named port, and that
-  // port's forwarder then fails EADDRINUSE inside the namespace and refuses the whole session.
-  // Bound first, the named port wins and the OS gives the relay a port that is not already bound.
   const probe = await startRelay({ socketPath: upstreamPath })
   const named = probe.port
   await probe.close()
@@ -173,10 +162,6 @@ test('a client reset releases the upstream connection and the relay keeps servin
     first.once('error', reject)
   })
   first.write('x')
-  // Let the upstream connection exist before resetting, so this tests teardown of a
-  // real pair rather than a client that vanished during the handshake. Waiting
-  // for the upstream to accept replaces a fixed 100 ms sleep, which under load
-  // could reset while the handshake was still in flight.
   {
     const deadline = Date.now() + 10000
     while (upstreamSeen.length === 0 && Date.now() < deadline) await delay(20)

@@ -8,13 +8,6 @@ import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { runInView } from './support/run-in-view.mjs'
 
-/**
- * Credentials in git config, through the full stack: the shell must be able to run git against
- * the project, a linked worktree's common config, included and nested configs, and the global
- * `~/.gitconfig`, without any of it revealing a credential. The developer's real files stay
- * byte-identical throughout. Sentinels are obvious fakes.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
 const { prepareLaunch } = await import(pathToFileURL(join(dist, 'cli', 'session-launch.js')).href)
@@ -50,10 +43,8 @@ function git(cwd, home, ...args) {
   return result
 }
 
-/** A throwaway project repo under a throwaway home, with one commit and a src/ rule. */
 function project(t) {
-  // The home is a SIBLING of the project, as on a real machine: a project that contains the home directory is
-  // refused by Vajra (it would be a parent of home), and tests that start the real CLI must not trip that rule.
+  // The throwaway home must not sit under the project (a project that is a parent of HOME is refused by Vajra, and tests that start the real CLI must not trip that rule).
   const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-scrubbed-')))
   t.after(() => rmSync(scratch, { recursive: true, force: true }))
   const root = join(scratch, 'project')
@@ -102,7 +93,6 @@ test('project repo: credentials in .git/config are not readable in the shell, an
   assert.match(result.stderr, /vajra: git config: removed credentials from/)
   assert.match(result.stderr, /values not shown/)
   assertNoSentinels(result.stdout + result.stderr, 'project shell output')
-  // The developer's real file is untouched, and developer-side git still sees the real URL.
   assert.equal(hashFile(configPath), before)
   assert.equal(git(root, home, 'config', '--get', 'remote.origin.url').stdout.trim(), `https://user:${URL_TOKEN}@example.invalid/org/repo.git`)
   assert.match(readFileSync(configPath, 'utf-8'), new RegExp(GH_TOKEN))
@@ -125,7 +115,6 @@ test('linked worktree: the common config is scrubbed and the main repository is 
   git(main, home, 'config', 'http.extraheader', `AUTHORIZATION: basic ${HEADER_TOKEN}`)
   const worktree = join(home, 'wt1')
   git(main, home, 'worktree', 'add', '-q', '-b', 'wt1', worktree)
-  // Per-worktree config, read when worktreeConfig is enabled: a second credential surface.
   git(main, home, 'config', 'extensions.worktreeConfig', 'true')
   writeFileSync(join(main, '.git', 'worktrees', 'wt1', 'config.worktree'), `[remote "origin"]\n\turl = https://user:${URL_TOKEN}@example.invalid/wt.git\n`)
   writeFileSync(join(worktree, '.vajra.json'), JSON.stringify({ version: 1, paths: {} }))

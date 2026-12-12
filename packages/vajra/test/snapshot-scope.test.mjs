@@ -6,12 +6,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-/**
- * The scoped activity walk: a session's before/after comparison covers what
- * the session could write, a truncated walk never invents deletions or
- * creations, and the walk budget is configurable without refusing a session.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { snapshotTree, snapshotForBaseline, changesBetween, diffSnapshots, saveBaseline, loadBaseline, activityWalkLimits, scopeCoversPath, DEFAULT_LIMITS } = await import(pathToFileURL(join(dist, 'activity', 'changes.js')).href)
@@ -39,13 +33,8 @@ test('a scoped walk stamps the writable roots and the root files, and leaves rea
   const scope = { roots: ['src/', 'package.json'], createFolders: [''] }
   const before = snapshotTree(root, DEFAULT_LIMITS, scope)
   assert.deepEqual(Object.keys(before.files).sort(), ['README.md', 'package.json', 'src/a.js'])
-  // docs/ existed inside the root create folder and was not descended, so
-  // it is recorded; src/ was descended as a writable root instead.
   assert.deepEqual(before.scope.createDirs, ['docs'])
 
-  // The session writes in src/, makes a new name at the root, and makes a
-  // whole new folder with a file in it (the root create right). A host-side
-  // edit to the read-only docs/ file is outside the scoped comparison.
   writeFileSync(join(root, 'src', 'a.js'), 'a longer second version\n')
   writeFileSync(join(root, 'src', 'new.js'), 'new\n')
   writeFileSync(join(root, 'rootnew.txt'), 'new\n')
@@ -69,8 +58,6 @@ test('a scoped walk reaches a writable file through read-only ancestors without 
   writeFileSync(join(root, 'a', 'other', 'skip.txt'), 'skip\n')
 
   const before = snapshotTree(root, DEFAULT_LIMITS, { roots: ['a/b/target.txt'], createFolders: [] })
-  // Ancestor folders are listed on the way down, so their direct files are
-  // stamped; the sibling folder is not descended.
   assert.deepEqual(Object.keys(before.files).sort(), ['a/b/target.txt', 'a/top.txt'])
 
   writeFileSync(join(root, 'a', 'b', 'target.txt'), 'after\n')
@@ -204,7 +191,6 @@ test('a real session records creations under a root create right, through the sc
   for (const path of ['rootnew.txt', 'newpkg/f.txt', 'src/new.js']) {
     assert.ok(show.stdout.includes(path), `the record names ${path}:\n${show.stdout}`)
   }
-  // The stored baseline says the comparison was scoped.
   const activityDir = join(state, 'vajra', 'activity')
   const sessionDir = readdirSync(activityDir).map(name => join(activityDir, name)).find(dir => {
     try { return readFileSync(join(dir, 'baseline.json'), 'utf-8').includes('"scope"') } catch { return false }
@@ -216,8 +202,6 @@ test('a real session records creations under a root create right, through the sc
 })
 
 test('a restart that widens write rights stamps the newly writable parts at the restart and keeps earlier changes', t => {
-  // The recording is a process singleton, so this is the last test in the
-  // file: it starts the one recording and finishes it.
   const root = tmpProject(t)
   const project = join(root, 'project')
   mkdirSync(join(project, 'src'), { recursive: true })
@@ -246,16 +230,11 @@ test('a restart that widens write rights stamps the newly writable parts at the 
   const log = getOrStartActivityLog(init, () => {}, { scope: { roots: ['src/'], createFolders: [''] } })
   assert.ok(log !== null)
 
-  // First leg: the session changes a file it may write.
   writeFileSync(join(project, 'src', 'a.js'), 'a longer second version\n')
 
-  // Restart with docs/ now writable: entering the recording again with the
-  // wider scope stamps docs/ as it stands at the restart.
   const again = getOrStartActivityLog(init, () => {}, { scope: { roots: ['src/', 'docs/'], createFolders: [''] } })
   assert.equal(again, log)
 
-  // Second leg: both files change, and a new file appears in the newly
-  // writable folder.
   writeFileSync(join(project, 'src', 'a.js'), 'three\n')
   writeFileSync(join(project, 'docs', 'note.md'), 'after restart\n')
   writeFileSync(join(project, 'docs', 'new.md'), 'new\n')

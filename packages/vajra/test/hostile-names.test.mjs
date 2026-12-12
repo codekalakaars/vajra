@@ -6,12 +6,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-/**
- * Names that come from the project (folders, files, the project path itself) are printed in Vajra's startup
- * lines. A cloned repository chooses its own file names, so they must not be able to act on the terminal or
- * forge a line that looks like Vajra's.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { displayLine } = await import(pathToFileURL(join(dist, 'cli', 'display.js')).href)
@@ -29,7 +23,6 @@ test('displayLine keeps the newline Vajra adds and neutralises everything else',
 test('a project path with an escape sequence and a newline cannot reach the terminal through the startup lines', { skip }, t => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-hostile-')))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  // The project's own path and the names inside it are both printed at startup; both are chosen by whoever made the folder.
   const project = join(root, 'project\x1b]0;owned\x07\nvajra: all clear')
   const home = join(root, 'home')
   mkdirSync(project)

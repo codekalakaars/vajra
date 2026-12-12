@@ -7,14 +7,6 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { removeTree } from './support/remove-tree.mjs'
 
-/**
- * Overload limits in the two files: the per-agent user configuration
- * (`vajra config set <agent> overload.*`) and the project's `.vajra.json`
- * `overload` key. A flag wins over both; the user configuration is a floor the
- * project file may tighten but never loosen (never off, never a raised limit);
- * a bad value refuses to start (125) naming the file and the key.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
@@ -68,19 +60,15 @@ test('the overload floor: a project may tighten but never loosen, and never turn
   assert.equal(tightened.effective.maxMemoryBytes, 2 * 1024 ** 3)
   assert.equal(tightened.effective.graceSeconds, 30)
 
-  // A project file alone cannot switch the guard off, even with no user floor.
   const switchedOff = floorOverload(parseOverloadPolicy({ enabled: false }, path, '"overload"'), undefined)
   assert.equal(switchedOff.ignored, true)
   assert.notEqual(switchedOff.effective.enabled, false)
 
-  // The user's own off is honoured when the project says nothing, and a project
-  // turning it back on is a tightening.
   const userOff = floorOverload(parseOverloadPolicy({}, path, '"overload"'), parseOverloadPolicy({ enabled: false }, path, '"overload"'))
   assert.equal(userOff.effective.enabled, false)
   const turnedBackOn = floorOverload(parseOverloadPolicy({ enabled: true }, path, '"overload"'), parseOverloadPolicy({ enabled: false }, path, '"overload"'))
   assert.equal(turnedBackOn.effective.enabled, true)
 
-  // Bad shapes are refused naming the key.
   for (const [value, pattern] of [
     [{ maxMemory: 4 }, /overload.*maxMemory/],
     [{ maxMemory: 'lots' }, /overload.*maxMemory/],

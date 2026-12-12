@@ -7,18 +7,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-/**
- * The wrong-way matrix: every command in the tree, invoked the wrong ways, must
- * fail the same way — the documented exit code (125 usage/setup refusal, 1
- * asked-but-no, the wrapped command's own for `run`), a one- or two-line
- * `vajra:` message on stderr naming the problem, nothing on stdout, no stack
- * trace, no raw control characters, and nothing created or changed.
- *
- * Cases that would only refuse by reaching the sandbox (a real confined run)
- * sit behind the bubblewrap skip guard other suites use; every refusal here
- * happens before confinement, so the matrix itself needs no bubblewrap.
- */
-
 const cli = join(import.meta.dirname, '..', 'dist', 'cli', 'index.js')
 const { probeBubblewrap } = await import(pathToFileURL(join(import.meta.dirname, '..', 'dist', 'view', 'launch.js')).href)
 const bwrapSkip = (() => { const view = probeBubblewrap(); return view.works ? false : `bubblewrap cannot build the view here: ${view.detail}` })()
@@ -78,7 +66,6 @@ function fixture(t) {
   return fx
 }
 
-/** Assert a refusal: code, `vajra:` first line on stderr, 1-2 lines, empty stdout, no trace, no creation. */
 function refuses(fx, args, code, options = {}) {
   const before = fx.snapshot()
   const result = fx.run(args, options)
@@ -153,7 +140,6 @@ test('run and the plain shell: a bad --agent refuses before anything is created'
     ['run', '--agent', 'agy', '--', 'true'], ['run', '--agent', 'antigravity', '--', 'true'],
     ['--agent', 'agy'], ['agy'], ['antigravity'],
   ]) refuses(fx, args, 125)
-  // The plain shell with a bad --agent never starts either (same payload, no command).
   refuses(fx, ['--agent', 'banana'], 125)
 })
 
@@ -332,7 +318,6 @@ test('ui: extra/unknown arguments and bad --port refuse; --stop combines with no
     ['ui', '--port', 'banana'], ['ui', '--port', '0'], ['ui', '--port', '-1'],
     ['ui', '--stop', 'extra'], ['ui', '--stop', '--open'], ['ui', '--stop', '--new'], ['ui', '--stop', '--port', '12345'],
   ]) refuses(fx, args, 125)
-  // Asked and answered no: there is no dashboard to stop.
   refuses(fx, ['ui', '--stop'], 1)
 })
 
@@ -366,10 +351,8 @@ test('HOME unset: stateful commands refuse at 125 and create nothing; pure print
 
 test('stdin closed or /dev/null: refusals are unchanged', t => {
   const fx = fixture(t)
-  // /dev/null stdin through the normal spawn path.
   refuses(fx, ['init', 'extra'], 125)
   refuses(fx, ['undo', '--steps', 'banana'], 125)
-  // A truly closed stdin (<&-) via a shell, for a command that would otherwise prompt.
   const before = fx.snapshot()
   const closed = fx.shell(`node ${JSON.stringify(cli)} init extra <&-`)
   assert.equal(closed.status, 125, closed.stderr)
@@ -396,8 +379,6 @@ test('SIGPIPE: piping help into head -1 leaves no stack trace on stderr', t => {
 
 test('repeated single-value options: the last one wins (the documented placement rule, kept)', { skip: bwrapSkip }, t => {
   const fx = fixture(t)
-  // --network given twice is not a refusal: the later value is the run's mode,
-  // exactly like a session option given before and after `run`.
   const result = fx.run(['run', '--headless', '--network', 'open', '--network', 'restricted', '--', 'true'])
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stderr, /network: restricted/)

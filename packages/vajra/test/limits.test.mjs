@@ -7,15 +7,6 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { removeTree } from './support/remove-tree.mjs'
 
-/**
- * The session `limits` key (disk growth cap, process limit) in the two files
- * and on the flag line: `--max-disk`/`--max-processes` and `limits.*` in the
- * user configuration and `.vajra.json`, sharing the overload pattern — a
- * flag wins field by field, the user configuration is a floor the project
- * file may tighten but never loosen, `0` turns the disk cap off, and with
- * nothing set the cap defaults to half the free space at session start.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
@@ -26,15 +17,12 @@ const { parseLimitsPolicy: parseLimitsViaOverload, floorLimits: floorViaOverload
 const { checkOverload } = await import(pathToFileURL(join(dist, 'cli', 'doctor-checks.js')).href)
 
 const GiB = 1024 ** 3
-// Writes past a tiny cap and keeps writing until stopped, so the disk breach is found while it runs.
 const FILLER = `i=0; while [ $i -lt 400 ]; do head -c 2000000 /dev/zero > src/f$i; i=$((i+1)); sleep 0.1; done`
-// A finite, quickly finished amount of writing, for "under the cap" and "cap off" runs.
 const SMALL_WRITE = `i=0; while [ $i -lt 15 ]; do head -c 2000000 /dev/zero > src/f$i; i=$((i+1)); sleep 0.05; done; echo wrote`
 
 function fixture(t) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-limits-cfg-')))
-  // No fixed settle delay: removal retries ENOTEMPTY/EBUSY while any dying
-  // helper process still writes under the tree (see support/remove-tree.mjs).
+  // No fixed settle delay: removal retries ENOTEMPTY/EBUSY while any dying process still holds the tree.
   t.after(() => removeTree(root))
   const project = join(root, 'project')
   const home = join(root, 'home')
@@ -56,9 +44,7 @@ function fixture(t) {
     writeFileSync(configFile, typeof value === 'string' ? value : JSON.stringify(value, null, 2) + '\n', { mode: 0o600 })
     chmodSync(configFile, 0o600)
   }
-  // A bare policy file is read-only, so the filler needs its `src/` grant alongside the limits.
   const writeProject = (value) => writeFileSync(join(project, '.vajra.json'), JSON.stringify({ paths: { 'src/': { write: true, delete: true } }, ...value }, null, 2) + '\n')
-  /** Every recorded session file's text, so a breach can be proved recorded, not only printed. */
   const recordedText = () => {
     const texts = []
     const walk = (dir) => {
@@ -67,7 +53,7 @@ function fixture(t) {
       for (const entry of entries) {
         const full = join(dir, entry.name)
         if (entry.isDirectory()) walk(full)
-        else if (entry.isFile() && statSync(full).size < 1024 * 1024) { try { texts.push(readFileSync(full, 'utf-8')) } catch { /* binary record */ } }
+        else if (entry.isFile() && statSync(full).size < 1024 * 1024) { try { texts.push(readFileSync(full, 'utf-8')) } catch {   } }
       }
     }
     walk(join(state, 'vajra', 'activity'))
@@ -82,7 +68,6 @@ test('the limits floor: tighter wins, off (0) is the loosest, and the overload m
   assert.equal(floorViaOverload, floorLimits, 'overload-policy re-exports the limits floor')
 
   const user = parseLimitsPolicy({ maxDisk: '2G', maxProcesses: 500 }, path, '"limits"')
-  // A looser project (larger caps, cap off) is dropped to the user's, field by field.
   const loosened = floorLimits(parseLimitsPolicy({ maxDisk: '8G', maxProcesses: 900 }, path, '"limits"'), user)
   assert.equal(loosened.ignored, true)
   assert.equal(loosened.effective.maxDiskBytes, 2 * GiB)
@@ -92,21 +77,17 @@ test('the limits floor: tighter wins, off (0) is the loosest, and the overload m
   assert.equal(turnedOff.ignored, true, 'a project cannot turn off a cap the user set')
   assert.equal(turnedOff.effective.maxDiskBytes, 2 * GiB)
 
-  // A tighter project stands whole.
   const tightened = floorLimits(parseLimitsPolicy({ maxDisk: '1G', maxProcesses: 100 }, path, '"limits"'), user)
   assert.equal(tightened.ignored, false)
   assert.equal(tightened.effective.maxDiskBytes, GiB)
   assert.equal(tightened.effective.maxProcesses, 100)
 
-  // The user's own off stands when the project sets nothing; a project tightening it is honoured.
   const userOff = floorLimits(parseLimitsPolicy({}, path, '"limits"'), parseLimitsPolicy({ maxDisk: '0' }, path, '"limits"'))
   assert.equal(userOff.effective.maxDiskBytes, 0)
   const retightened = floorLimits(parseLimitsPolicy({ maxDisk: '4G' }, path, '"limits"'), parseLimitsPolicy({ maxDisk: '0' }, path, '"limits"'))
   assert.equal(retightened.ignored, false)
   assert.equal(retightened.effective.maxDiskBytes, 4 * GiB)
 
-  // The process limit floors the same way: a project's 0 (off, the loosest) against the user's
-  // finite limit is dropped to the user's; the user's own 0 stands unless the project tightens it.
   const processOff = floorLimits(parseLimitsPolicy({ maxProcesses: 0 }, path, '"limits"'), user)
   assert.equal(processOff.ignored, true)
   assert.equal(processOff.effective.maxProcesses, 500)
@@ -116,7 +97,6 @@ test('the limits floor: tighter wins, off (0) is the loosest, and the overload m
   assert.equal(processRetightened.ignored, false)
   assert.equal(processRetightened.effective.maxProcesses, 100)
 
-  // Bad shapes are refused naming the key.
   for (const [value, pattern] of [
     [{ maxDisk: 2 }, /limits.*maxDisk/],
     [{ maxDisk: 'lots' }, /limits.*maxDisk/],
@@ -135,7 +115,6 @@ test('the limits floor: tighter wins, off (0) is the loosest, and the overload m
 })
 
 test('resolution: flag over floored files over the built-in default, and 0 disables', () => {
-  // Nothing set: the default cap from the free space given, no process limit.
   const plain = resolveEffectiveLimits({ freeBytes: 64 * GiB })
   assert.equal(plain.maxDiskBytes, 32 * GiB)
   assert.equal(plain.maxDiskSource, 'built-in defaults')
@@ -143,23 +122,19 @@ test('resolution: flag over floored files over the built-in default, and 0 disab
   assert.equal(plain.maxProcesses, null)
   assert.deepEqual(plain.limits, { maxDiskBytes: 32 * GiB })
 
-  // A tiny disk still gets the 1 GiB floor.
   assert.equal(resolveEffectiveLimits({ freeBytes: 0 }).maxDiskBytes, GiB)
 
-  // Files (floored already by the caller) beat the default; the source names the file kind.
   const fromProject = resolveEffectiveLimits({ configured: { maxDisk: '2G', maxDiskBytes: 2 * GiB, maxProcesses: 50 }, configuredSource: 'project', freeBytes: 64 * GiB })
   assert.equal(fromProject.maxDiskBytes, 2 * GiB)
   assert.equal(fromProject.maxDiskSource, 'project')
   assert.equal(fromProject.maxProcesses, 50)
   assert.equal(fromProject.maxProcessesSource, 'project')
 
-  // Flag over files, field by field: a disk flag leaves a configured process limit standing.
   const flagged = resolveEffectiveLimits({ flag: { maxDiskBytes: 10 * 1024 ** 2 }, configured: { maxDiskBytes: 2 * GiB, maxProcesses: 50 }, freeBytes: 64 * GiB })
   assert.equal(flagged.maxDiskBytes, 10 * 1024 ** 2)
   assert.equal(flagged.maxDiskSource, 'flag')
   assert.equal(flagged.maxProcesses, 50)
 
-  // 0 disables from a flag and from a file alike; the guard then gets no disk limit at all.
   const flagOff = resolveEffectiveLimits({ flag: { maxDiskBytes: 0 }, configured: { maxDiskBytes: 2 * GiB }, freeBytes: 64 * GiB })
   assert.equal(flagOff.maxDiskBytes, null)
   assert.equal(flagOff.maxDiskDisabled, true)
@@ -170,7 +145,6 @@ test('resolution: flag over floored files over the built-in default, and 0 disab
   assert.equal(configOff.maxDiskDisabled, true)
   assert.equal(configOff.maxDiskSource, 'user config')
 
-  // The process limit disables the same way, from a flag and from a file, and names its source.
   assert.equal(plain.maxProcessesDisabled, false)
   const processFlagOff = resolveEffectiveLimits({ flag: { maxProcesses: 0 }, configured: { maxProcesses: 50 }, freeBytes: 64 * GiB })
   assert.equal(processFlagOff.maxProcesses, null)
@@ -197,7 +171,6 @@ test('vajra config set/show/unset round-trips the limits keys, and bad values re
   assert.match(shown.stdout, /limits\.maxDisk: 2G \(source: agents\.claude\)/)
   assert.match(shown.stdout, /limits\.maxProcesses: 500 \(source: agents\.claude\)/)
 
-  // 0 is a settable, meaningful value (the cap off), not a refusal — for both caps.
   assert.equal(fx.run(['config', 'set', 'default', 'limits.maxDisk', '0']).status, 0)
   assert.match(fx.run(['config', 'show']).stdout, /limits\.maxDisk: disabled \(source: default\)/)
   assert.equal(fx.run(['config', 'set', 'claude', 'limits.maxProcesses', '0']).status, 0, '0 turns the process limit off')
@@ -228,7 +201,6 @@ test('config show with nothing set names the built-in disk default, not none', t
 
 test('the doctor row names the effective disk cap and its source, and the process limit source', t => {
   const fx = fixture(t)
-  // Nothing set: the default from the injected free space (32 GiB free -> 16 GiB cap).
   const plain = checkOverload({ env: fx.env, freeBytes: 32 * GiB })
   assert.equal(plain.data.maxDiskBytes, 16 * GiB)
   assert.equal(plain.data.maxDiskSource, 'built-in defaults')
@@ -242,16 +214,13 @@ test('the doctor row names the effective disk cap and its source, and the proces
   assert.equal(plain.data.diskFreeBytes, 32 * GiB, 'the measured free space is in the structured data too')
   assert.equal(plain.data.limits.diskFreeBytes, 32 * GiB)
   assert.match(plain.text, /session processes no limit/)
-  // The pre-existing fields are untouched.
   assert.equal(plain.data.enabled, true)
   assert.equal(plain.data.graceSeconds, 60)
   assert.equal(plain.data.processesHard, 3000)
 
-  // The sampler seam sizes the same default from the path it is given.
   const sampled = checkOverload({ env: fx.env, projectRoot: fx.project, diskFreeSampler: path => { assert.equal(path, fx.project); return 8 * GiB } })
   assert.equal(sampled.data.maxDiskBytes, 4 * GiB)
 
-  // A user-config cap wins over the default and names its source.
   fx.writeConfig({ version: 1, default: { limits: { maxDisk: '2G', maxProcesses: 250 } } })
   const fromConfig = checkOverload({ env: fx.env, freeBytes: 32 * GiB })
   assert.equal(fromConfig.data.maxDiskBytes, 2 * GiB)
@@ -263,7 +232,6 @@ test('the doctor row names the effective disk cap and its source, and the proces
   assert.match(fromConfig.text, /disk growth limit 2 GiB \(source: user config\)/)
   assert.match(fromConfig.text, /session processes 250 \(source: user config\)/)
 
-  // 0 in the user configuration disables the cap, and the row says so.
   fx.writeConfig({ version: 1, default: { limits: { maxDisk: '0' } } })
   const off = checkOverload({ env: fx.env, freeBytes: 32 * GiB })
   assert.equal(off.data.maxDiskBytes, null)
@@ -272,7 +240,6 @@ test('the doctor row names the effective disk cap and its source, and the proces
   assert.equal(off.data.maxDiskOrigin, 'user config')
   assert.match(off.text, /disk growth limit disabled \(source: disabled/)
 
-  // A flag-equivalent override wins over the configuration, as a run's flags would.
   const flagged = checkOverload({ env: fx.env, freeBytes: 32 * GiB, flagLimits: { maxDiskBytes: GiB, maxProcesses: 10 } })
   assert.equal(flagged.data.maxDiskBytes, GiB)
   assert.equal(flagged.data.maxDiskSource, 'flag')
@@ -347,8 +314,7 @@ test('--max-processes 0 is accepted and turns the process limit off', { skip }, 
 test('a configured process limit stops a fork at once with 124', { skip }, t => {
   const fx = fixture(t)
   fx.writeProject({ version: 1, limits: { maxProcesses: 30 } })
-  // --no-cgroup pins the polling path this test is about; with an automatic kernel limit the
-  // same fork flood is refused in the kernel instead (see cgroup.test.mjs).
+  // --no-cgroup pins the polling path this test is about; with an automatic kernel limit the same fork flood is refused in the kernel instead (see cgroup.test.mjs).
   const result = fx.run(['run', '--headless', '--no-cgroup', '--agent', 'none', '--', 'sh', '-c', 'for i in $(seq 1 150); do sleep 20 & done; wait'])
   assert.equal(result.status, 124, result.stderr)
   assert.match(result.stderr, /limit reached: the session has \d+ processes, over the limit of 30; to allow more, raise --max-processes <n> for one run, or limits\.maxProcesses in your configuration or \.vajra\.json; stopping the session/)

@@ -5,7 +5,6 @@ import { pathToFileURL } from 'node:url'
 
 const { diagnose, guideFixes, describeCommand, bwrapProfile, PROFILE_PATH } = await import(pathToFileURL(join(import.meta.dirname, '..', 'dist', 'cli', 'doctor-fix.js')).href)
 
-/** A machine that is ready; each test changes what it needs to. */
 const machine = (changes = {}) => ({
   landlockEnforced: true, landlockDetail: 'Landlock ABI 8',
   bwrapPath: '/usr/bin/bwrap', bwrapWorks: true, bwrapDetail: 'works',

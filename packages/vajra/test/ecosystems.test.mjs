@@ -8,18 +8,6 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { runInView, runInViewAsync } from './support/run-in-view.mjs'
 
-/**
- * The declarative ecosystem table (src/ecosystems/index.ts) and the places
- * that read it: caches.ts, guard/policy.ts toolchain homes, network presets,
- * and the JVM proxy wiring in shell-inner.ts.
- *
- * Unit tests pin the table's shape and prove the original Node/Python/Go/Rust
- * cache variables are byte-identical to the pre-table set. Full-stack tests
- * run offline only, skip per-tool with "<tool> is not installed", and never
- * need the Internet (Internet measurements live in scripts/, see
- * docs/ecosystems.md).
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const { ECOSYSTEMS, TOOLCHAIN_HOME_NAMES, allCacheVariables, allCacheFolders, detectEcosystems, jvmProxyProperties, gradlePropertiesContent, mavenSettingsContent, cabalConfigContent, cabalConfigUpgraded } = await import(
   pathToFileURL(join(dist, 'ecosystems', 'index.js')).href
@@ -38,8 +26,6 @@ function toolPath(name) {
   const found = spawnSync('sh', ['-c', `command -v ${name}`], { encoding: 'utf-8' })
   return found.status === 0 ? found.stdout.trim() : null
 }
-
-// ---- the table itself -------------------------------------------------------
 
 test('every ecosystem entry is well-formed', () => {
   const ids = new Set()
@@ -94,7 +80,6 @@ test('every cache value is a path under the cache dir, except Maven option strin
     assert.ok(!cache.folder.startsWith('/'), `${cache.variable} folder must be relative`)
     assert.ok(!cache.folder.split('/').includes('..'), `${cache.variable} folder must not contain ..`)
   }
-  // Every intermediate folder of a nested cache is created too.
   for (const folder of ['nuget', 'nuget/packages', 'composer', 'composer/cache']) {
     assert.ok(allCacheFolders().includes(folder), `nested folder ${folder} must be created`)
   }
@@ -148,13 +133,11 @@ test('presets expand deterministically and equal the table', () => {
     for (const entry of NETWORK_PRESET_DETAILS[ecosystem.preset]) {
       assert.ok(['measured', 'documented'].includes(entry.status), `preset ${ecosystem.preset} host ${entry.host} needs a status`)
     }
-    // Expanding twice through the parser gives the same sorted list.
     const once = parseNetworkPolicy({ mode: 'restricted', presets: [ecosystem.preset] }).effective
     const twice = parseNetworkPolicy({ mode: 'restricted', presets: [ecosystem.preset] }).effective
     assert.deepEqual(once, twice)
     assert.deepEqual(once, [...new Set(expected)].sort())
   }
-  // The existing ecosystems' presets required by the task.
   assert.deepEqual([...NETWORK_PRESETS.npm], ['registry.npmjs.org:443'])
   assert.deepEqual([...NETWORK_PRESETS.pypi].sort(), ['files.pythonhosted.org:443', 'pypi.org:443'])
   assert.deepEqual([...NETWORK_PRESETS.crates].sort(), ['crates.io:443', 'index.crates.io:443', 'static.crates.io:443'])
@@ -252,8 +235,6 @@ test('JVM proxy helpers name the relay port and loopback bypass', () => {
   assert.match(maven, /<nonProxyHosts>localhost\|127\.0\.0\.1<\/nonProxyHosts>/)
 })
 
-// ---- full-stack helpers -----------------------------------------------------
-
 const base = existsSync('/var/tmp') ? '/var/tmp' : tmpdir()
 
 function fixture(t, { network, paths = { 'src/': { write: true, delete: true }, 'build/': { write: true, delete: true } } } = {}) {
@@ -267,8 +248,6 @@ function fixture(t, { network, paths = { 'src/': { write: true, delete: true }, 
   writeFileSync(join(project, '.vajra.json'), JSON.stringify({ version: 1, default: { create: true }, paths, ...(network ? { network } : {}) }))
   return { root, home, project }
 }
-
-// ---- offline cache probes for tools that may be installed -------------------
 
 const composer = toolPath('composer')
 const deno = toolPath('deno')
@@ -329,22 +308,10 @@ test('gradle reports GRADLE_USER_HOME under the project cache', { skip: skipView
 test('maven can read a pom with the cache-backed local repository', { skip: skipView || (mvn ? false : 'mvn is not installed') }, t => {
   const { home, project } = fixture(t)
   writeFileSync(join(project, 'pom.xml'), '<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion><groupId>t</groupId><artifactId>t</artifactId><version>1</version></project>\n')
-  // Offline `mvn -v` proves the launcher accepts MAVEN_OPTS; the local
-  // repository under the cache is created by ensureProjectCache (unit-tested
-  // above through cacheEnvironment), and a real download was measured with
-  // the script in scripts/ (docs/ecosystems.md), not here (no Internet).
   const result = runInView(project, 'mvn -v | head -1 && printf %s "$MAVEN_OPTS"', bwrap, { home })
   assert.equal(result.status, 0, result.stderr || result.stdout)
   assert.match(result.stdout, new RegExp(`maven.repo.local=${join(projectCacheDir(project, home), 'm2', 'repository').replaceAll('/', '/')}`))
 })
-
-// ---- Dart/Elixir/Haskell/Zig cache environments (offline) -------------------
-// These print the environment the confined shell sets; the tool itself is
-// only asked for its version, so the probe needs no network and proves the
-// cache variables reach the shell (the tool-specific redirect above the
-// shell is the documented variable in ecosystems/index.ts). The generic
-// first test needs no tool at all, so the new variables are covered even
-// on a machine with none of these toolchains installed.
 
 test('dart/elixir/haskell/zig cache variables are set under the project cache in the confined shell', { skip: skipView }, t => {
   const { home, project } = fixture(t)
@@ -406,8 +373,6 @@ test('zig env reports its caches under the project cache', { skip: skipView || (
   assert.equal(env.local_cache_dir, join(cache, 'zig-local'))
 })
 
-// ---- C/C++ build (real make + cmake, offline) -------------------------------
-
 const make = toolPath('make')
 const cmake = toolPath('cmake')
 const cc = toolPath('cc') ?? toolPath('gcc')
@@ -435,8 +400,6 @@ test('make build, test, and clean work inside src/', { skip: skipView || (!make 
   assert.equal(result.status, 0, result.stderr || result.stdout)
   assert.match(result.stdout, /hello-cpp/)
 })
-
-// ---- JVM proxy in restricted mode -------------------------------------------
 
 const java = toolPath('java')
 
@@ -505,9 +468,6 @@ test('JVM in a Maven project connecting through the restricted proxy: allowed ho
     connector: () => connect({ host: '127.0.0.1', port: echoPort }),
   })
   assert.equal(result.status, 0, result.stderr || result.stdout)
-  // shell-inner set the JVM system properties because the project is JVM and
-  // the shell is restricted; MAVEN_OPTS carries both the local repository
-  // (from the cache table) and the proxy properties (appended for restricted).
   assert.match(result.stdout, /https\.proxyHost=127\.0\.0\.1/)
   assert.match(result.stdout, /https\.proxyPort=\d+/)
   assert.match(result.stdout, /http\.nonProxyHosts=localhost\|127\.0\.0\.1/)
@@ -515,8 +475,6 @@ test('JVM in a Maven project connecting through the restricted proxy: allowed ho
   assert.match(result.stdout, /maven-opts-has-proxy:true/)
   assert.match(result.stdout, /allowed:HTTP\/1\.1 200 Connection Established echo:ping-through/)
   assert.match(result.stdout, /denied:HTTP\/1\.1 403 Forbidden/)
-  // JAVA_TOOL_OPTIONS noise is the accepted cost of covering arbitrary JVM
-  // programs; tool-specific variables alone cannot reach a plain `java Foo.java`.
   assert.match(result.stderr, /Picked up JAVA_TOOL_OPTIONS/)
 })
 
@@ -530,9 +488,6 @@ test('JVM system properties are not set in open mode', { skip: skipView || (java
   assert.doesNotMatch(result.stderr, /Picked up JAVA_TOOL_OPTIONS/)
 })
 
-// cabal's own default config names http://hackage.haskell.org/, and the restricted proxy carries only HTTPS
-// tunnels, so CI's real cabal install was refused ("Only CONNECT is accepted, not GET"). A restricted session
-// gives cabal the HTTPS URL in Vajra's per-project CABAL_DIR, and moves a plain-HTTP one there to HTTPS.
 test('cabal config: Hackage over HTTPS, a plain-HTTP URL upgraded, anything else left alone', () => {
   assert.match(cabalConfigContent(), /^repository hackage\.haskell\.org\n  url: https:\/\/hackage\.haskell\.org\/$/m)
   const cabalDefault = 'repository hackage.haskell.org\n  url: http://hackage.haskell.org/\n  -- secure: True\n'

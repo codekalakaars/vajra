@@ -15,19 +15,15 @@ test('each agent resumes with its own option', () => {
   assert.deepEqual(resumeCommand('codex'), ['codex', 'resume', '--last'])
 })
 
-// The restart rebuild: the agent's kept options survive, its prompt and one-shot resume
-// selector do not, and anything unrecognised or secret-looking is dropped by name only.
 test('a claude restart keeps its model and permission mode, and does not re-send its prompt', () => {
   const rebuilt = rebuildResumeCommand('claude', ['/usr/bin/claude', '--model', 'x', '--permission-mode', 'plan', '-p', 'do it'])
   assert.deepEqual(rebuilt.command, ['claude', '--model', 'x', '--permission-mode', 'plan', '--continue'])
   assert.deepEqual(rebuilt.dropped, [])
   assert.deepEqual(rebuilt.secretDropped, [])
-  // A positional prompt and a one-shot --resume are likewise replaced, not repeated.
   assert.deepEqual(
     rebuildResumeCommand('claude', ['claude', '--resume', 'abc-123', '--model', 'y', 'hello world']).command,
     ['claude', '--model', 'y', '--continue'],
   )
-  // `--flag=value` and a variadic --add-dir keep their exact words.
   assert.deepEqual(
     rebuildResumeCommand('claude', ['claude', '--model=x', '--add-dir', '/a', '/b', '--', 'do it']).command,
     ['claude', '--model=x', '--add-dir', '/a', '/b', '--continue'],
@@ -39,7 +35,6 @@ test('codex and opencode restarts keep their options behind their own resume opt
     rebuildResumeCommand('codex', ['codex', '--model', 'x', '--ask-for-approval', 'never', 'do it']).command,
     ['codex', 'resume', '--model', 'x', '--ask-for-approval', 'never', '--last'],
   )
-  // Already under `resume <id>`: the id is replaced by --last, the options stay.
   assert.deepEqual(
     rebuildResumeCommand('codex', ['codex', 'resume', 'abc123', '--model', 'x', '--last']).command,
     ['codex', 'resume', '--model', 'x', '--last'],
@@ -64,7 +59,6 @@ test('an unknown flag is dropped and named, and a token-looking flag is dropped 
   assert.deepEqual(rebuilt.dropped, ['--bogus-flag'])
   assert.deepEqual(rebuilt.secretDropped, ['--api-key', '--token'])
   assert.doesNotMatch(JSON.stringify(rebuilt), /SECRETVALUE/, 'no dropped value may appear in the result that the restart line prints from')
-  // A credential hiding in a kept flag's value drops that flag, still without printing the value.
   const settings = rebuildResumeCommand('claude', ['claude', '--settings', '{"apiKey":"SECRETVALUE789"}'])
   assert.deepEqual(settings.command, ['claude', '--continue'])
   assert.deepEqual(settings.secretDropped, ['--settings'])
@@ -76,8 +70,6 @@ test('an unknown flag is dropped and named, and a token-looking flag is dropped 
 })
 
 test("vajra's own injected notice is not carried over, but a person's own system prompt is", () => {
-  // The launchers inject these in front of the person's arguments; the new session's launcher
-  // injects the notice for the new rules, so the old one must not survive or be reported dropped.
   const claude = rebuildResumeCommand('claude', ['claude', '--append-system-prompt', 'VAJRA SANDBOX NOTICE\nold rules', '--model', 'x', '--append-system-prompt', 'be nice'])
   assert.deepEqual(claude.command, ['claude', '--model', 'x', '--append-system-prompt', 'be nice', '--continue'])
   assert.deepEqual(claude.dropped, [])
@@ -87,7 +79,6 @@ test("vajra's own injected notice is not carried over, but a person's own system
 })
 
 test('a launcher argv and an inexact argv rebuild to the right restart', () => {
-  // `node claude.js …` and a shell-script wrapper: the options follow the script word.
   assert.deepEqual(
     rebuildResumeCommand('claude', ['node', '/usr/lib/node_modules/claude.js', '--model', 'x']).command,
     ['claude', '--model', 'x', '--continue'],
@@ -96,7 +87,6 @@ test('a launcher argv and an inexact argv rebuild to the right restart', () => {
     rebuildResumeCommand('claude', ['/bin/bash', '/home/a/.local/bin/claude', '--model', 'x']).command,
     ['claude', '--model', 'x', '--continue'],
   )
-  // Split ps text may have broken a value containing spaces, so nothing is rebuilt from it.
   assert.deepEqual(
     rebuildResumeCommand('claude', ['claude', '--model', 'x'], { exact: false }).command,
     ['claude', '--continue'],
@@ -110,7 +100,6 @@ test('an agent is recognised by its program name, or by the script a runtime was
   assert.equal(agentOf(['pi']), null, 'pi is not a known agent, so it is not resumed as one')
   assert.equal(agentOf(['node', '/usr/lib/node_modules/@openai/codex/bin/codex.js', 'x']), 'codex')
   assert.equal(agentOf(['bun', '/x/opencode.mjs']), 'opencode')
-  // A wrapper installed as a shell script has the agent's name as the interpreter's argument.
   assert.equal(agentOf(['/bin/bash', '/home/a/.local/bin/claude', '--continue']), 'claude')
   assert.equal(agentOf(['/home/a/.local/bin/agy', 'acp']), null, 'agy is not a known agent, so it is not resumed as one')
   assert.equal(agentOf(['antigravity']), null)
@@ -132,10 +121,6 @@ test('a shell is told to run the agent and then stay, and an unknown shell is no
   assert.equal(startWith('/usr/bin/fish', [], ['claude']), null)
 })
 
-// A process the process list shows as the agent: node given a script named after it, which is
-// how a real agent's launcher appears. A copied binary will not do: Ubuntu 26 ships coreutils as
-// one multi-call program that picks its utility from argv[0], so a copy named "claude" refuses to
-// start instead of running.
 function agentScript(dir, name) {
   const file = join(dir, `${name}.js`)
   writeFileSync(file, 'setTimeout(() => {}, 30000)\n')
@@ -146,12 +131,6 @@ function quoteArg(word) {
   return `'${word.replace(/'/g, `'\\''`)}'`
 }
 
-/**
- * Poll findAgent until the named agent is the one it reports. The old fixed
- * sleeps (400-900 ms) assumed a freshly spawned node would appear in the
- * process tree within that window; under load it can take longer, which
- * failed the test against a tree that simply was not populated yet.
- */
 async function waitForAgent(rootPid, name, timeoutMs = 10000) {
   const deadline = Date.now() + timeoutMs
   let found = null
@@ -170,14 +149,11 @@ test('the agent running under a process is found in the real process tree, and n
   t.after(() => parent.kill('SIGKILL'))
   const found = await waitForAgent(parent.pid, 'claude')
   assert.notEqual(found.pid, parent.pid)
-  // Its real argv travels with it, so a restart can rebuild the options it was started with.
   assert.deepEqual(found.argv, [process.execPath, join(dir, 'claude.js')])
   assert.equal(found.argvExact, true)
   process.kill(found.pid, 'SIGKILL')
   const idle = spawn('sh', ['-c', 'exec sleep 30'], { stdio: 'ignore' })
   t.after(() => idle.kill('SIGKILL'))
-  // findAgent must not report the shell itself before it execs sleep, so wait
-  // until the sleep really is the process, then assert it has no agent below.
   {
     const deadline = Date.now() + 10000
     let cmdline = ''
@@ -206,8 +182,6 @@ test('the agent can be the confined main process itself, as vajra run starts it'
 test('with two agents below, the newest is chosen when none is in the terminal foreground', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'vajra-resume-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
-  // The stagger inside the shell is part of the scenario (the second agent
-  // starts after the first); synchronization on the result is the poll.
   const parent = spawn('sh', ['-c', `${agentScript(dir, 'claude')} & sleep 0.3; ${agentScript(dir, 'opencode')} & wait`], { stdio: 'ignore' })
   t.after(() => parent.kill('SIGKILL'))
   const found = await waitForAgent(parent.pid, 'opencode')

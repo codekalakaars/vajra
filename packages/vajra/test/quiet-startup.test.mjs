@@ -7,15 +7,6 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 
-/**
- * The quiet interactive startup: one status line only by default — no
- * control-page line and no token URL, with the page's address shown on
- * demand by `vajra status` — today's detailed lines under `--verbose`,
- * warnings still shown, no browser opened unless `--open` asks for one,
- * and the control page starting from the balanced policy that is actually
- * running when a project has no `.vajra.json`.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
@@ -90,14 +81,11 @@ test('default interactive run: one status line only, no control-page line and no
   assert.equal(lines[0], `vajra: ${fx.project}: balanced (not saved; run vajra init to save it); writable package.json, src; 1 hidden (.env); env: filtered; network: restricted to registry.npmjs.org:443`)
   assert.doesNotMatch(result.stderr, /tool caches|run on|agent state granted|Type exit|network: NOT restricted|env: filtered; kept/)
   assert.doesNotMatch(result.stderr, /control page|#token=/, 'the control page is there on demand (vajra status), not printed at every start')
-  // The restricted default is the project's own registry and nothing else: nothing here uses an agent.
   assert.equal(existsSync(join(fx.project, '.vajra.json')), false, 'the balanced default writes no file')
 
   const shell = fx.run(['--agent', 'all'], { input: 'echo from-shell\nexit\n' })
   assert.equal(shell.status, 0, shell.stderr)
   assert.match(shell.stdout, /from-shell/)
-  // A shell granted every agent's state adds its cross-agent warning as the
-  // one extra line a fresh project legitimately adds.
   assert.equal(fx.vajraLines(shell.stderr).length, 2, shell.stderr)
   assert.match(shell.stderr, /vajra: warning: this shell grants every agent's state/)
   assert.doesNotMatch(shell.stderr, /Type exit to leave|#token=/)
@@ -148,8 +136,6 @@ test('no browser opens by default or with --no-browser; --open asks the opener',
   const fx = fixture(t)
   const openedFile = join(fx.root, 'browser-opened.txt')
   fx.fake('xdg-open', `#!/bin/sh\nprintf '%s\\n' "$1" > ${openedFile}\n`)
-  // A display must look present or openBrowser declines before spawning
-  // anything; the fake opener on PATH is how an attempt is seen.
   const displayEnv = { DISPLAY: ':99', WAYLAND_DISPLAY: '', BROWSER: '' }
 
   const plain = fx.run(['run', '--agent', 'none', '--', 'sh', '-c', 'true'], { env: displayEnv })
@@ -162,8 +148,6 @@ test('no browser opens by default or with --no-browser; --open asks the opener',
   assert.doesNotMatch(legacy.stderr, /#token=/, '--no-browser prints no token URL either')
   assert.equal(existsSync(openedFile), false, '--no-browser is accepted and opens nothing')
 
-  // `--open` asked for but no opener can run (no display): the address is
-  // printed instead, as the fallback it has always been.
   const unopened = fx.run(['run', '--open', '--agent', 'none', '--', 'sh', '-c', 'true'])
   assert.equal(unopened.status, 0, unopened.stderr)
   assert.match(unopened.stderr, /^vajra: control page: http:\/\/127\.0\.0\.1:\d+\/#token=[A-Za-z0-9_-]+$/m)
@@ -193,12 +177,11 @@ echo first > src/first-started
 while :; do sleep 1; done
 `)
   const child = spawn(process.execPath, [cli, 'run', '--agent', 'none', '--', 'looper'], { cwd: fx.project, env: fx.env, stdio: ['ignore', 'pipe', 'pipe'] })
-  t.after(() => { try { child.kill('SIGKILL') } catch { /* already gone */ } })
+  t.after(() => { try { child.kill('SIGKILL') } catch {   } })
   let output = ''
   child.stdout.on('data', chunk => { output += chunk })
   child.stderr.on('data', chunk => { output += chunk })
   assert.doesNotMatch(output, /#token=/, 'the startup output carries no token address')
-  // The address is on demand now: `vajra status` shows it for the running session.
   let port = null
   let token = null
   const addressDeadline = Date.now() + 20_000
@@ -216,8 +199,6 @@ while :; do sleep 1; done
     body: body ? JSON.stringify(body) : undefined,
   })
 
-  // The page shows the balanced policy actually running, not a read-only
-  // loader default: src and the manifest are writable, .env is hidden.
   const listing = await (await api('/api/list?path=')).json()
   const byName = Object.fromEntries(listing.entries.map(entry => [entry.name, entry]))
   assert.equal(byName.src.rights.write, true)
@@ -238,8 +219,6 @@ while :; do sleep 1; done
   const ended = await new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal })))
   assert.equal(ended.code, 0, output)
   assert.match(output, /rules changed, restarting the command/)
-  // The restarted session still has the balanced rights (src writable)
-  // with the edit applied (a.txt now hidden).
   assert.equal(readFileSync(join(fx.project, 'src', 'result.txt'), 'utf-8'), 'wrote-src\nhidden\n')
   const restarted = loadProjectPolicy(fx.project)
   assert.deepEqual(restarted.env, { mode: 'filtered', allow: [], deny: [] })

@@ -10,16 +10,6 @@ import { spawnPty, ptyAvailable } from './support/pty.mjs'
 import { trustPolicyFile } from './support/trust.mjs'
 import { removeTree } from './support/remove-tree.mjs'
 
-/**
- * The plain confined shell and `vajra <agent>` on a real pseudo-terminal:
- * exit codes, Ctrl-C/Ctrl-Z job control, window resize, terminal state
- * after an agent is killed mid-screen, restart, what Vajra itself prints
- * while an agent owns the screen, the prompt and environment inside the
- * shell, non-terminal stdio, very long input and output, and SIGHUP when
- * the terminal window closes. The agent is a fake full-screen program on
- * a temporary PATH; no real agent is signed in or called.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
@@ -71,7 +61,6 @@ function fixture(t, { policy } = {}) {
   const project = join(root, 'project')
   const home = join(root, 'home')
   const bin = join(root, 'bin')
-  // The state path stays short and under /tmp, outside the project.
   const state = join(root, 's')
   const run = join(root, 'run')
   for (const dir of [project, home, bin, state, run, join(project, 'out')]) mkdirSync(dir, { recursive: true })
@@ -86,8 +75,6 @@ function fixture(t, { policy } = {}) {
     writeFileSync(file, FAKE_AGENT)
     chmodSync(file, 0o755)
   }
-  // A whitelist environment: no DISPLAY-family variables, no secrets to warn
-  // about, and the developer's terminal variables named explicitly.
   const env = {
     PATH: `${bin}:${dirname(process.execPath)}:/usr/local/bin:/usr/bin:/bin`,
     HOME: home,
@@ -104,15 +91,10 @@ function fixture(t, { policy } = {}) {
     GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_CONFIG_SYSTEM: '/dev/null',
   }
-  // The policy names an open network, which applies only for a file the developer trusted; these tests are about the
-  // terminal, so the consent is recorded the way `vajra trust --yes` records it (a prompt would wait for a key here).
   trustPolicyFile(project, env)
   const fx = { root, project, home, bin, state, env }
-  // Kill, wait until the kills have actually taken effect, then remove
-  // with retries: removing synchronously right after SIGKILL races the
-  // dying processes' last writes (the ENOTEMPTY class in remove-tree.mjs).
   t.after(async () => {
-    for (const proc of related(root)) { try { process.kill(proc.pid, 'SIGKILL') } catch { /* gone */ } }
+    for (const proc of related(root)) { try { process.kill(proc.pid, 'SIGKILL') } catch {   } }
     const deadline = Date.now() + 10_000
     while (Date.now() < deadline && related(root).length > 0) await delay(25)
     await removeTree(root)
@@ -129,7 +111,7 @@ function related(needle) {
       const environ = readFileSync(`/proc/${entry}/environ`, 'utf8')
       if (cmd.includes('pty-run.py')) continue
       if (cmd.includes(needle) || environ.includes(needle)) found.push({ pid: Number(entry), cmd: cmd.slice(0, 200) })
-    } catch { /* gone */ }
+    } catch {   }
   }
   return found
 }
@@ -152,7 +134,6 @@ async function fakeReady(pty) {
   await pty.waitFor(() => pty.output().includes('FAKEAGENT READY'), 'the fake agent to draw', 30_000)
 }
 
-/** ECHO (0o10) and ICANON (0o2) back on, ISIG (0o1) on: a sane terminal. */
 function assertSaneTermios(term) {
   assert.equal(term.closed, undefined, 'the pty should still be queryable')
   assert.ok((term.lflag & 0o10) !== 0, `ECHO should be on, lflag=${term.lflag.toString(8)}`)
@@ -190,16 +171,13 @@ test('pty: Ctrl-C interrupts the foreground command only, and idle Ctrl-C keeps 
   const fx = fixture(t)
   const pty = start(t, fx, ['--name', 'ptytest'])
   await shellPrompt(pty)
-  // Wait for the marker the shell prints just before exec'ing sleep,
-  // instead of a fixed 800 ms that a loaded machine can outlast (Ctrl-C
-  // would then land on the idle shell and the test would pass vacuously).
+  // Wait for the marker the shell prints just before exec'ing sleep, instead of a fixed 800ms that a loaded machine can outlast (Ctrl-C would then land on the idle shell and the test would pass vacuously).
   pty.write('echo SLEEPRUN; sleep 30\r')
   await pty.waitFor(() => pty.output().includes('SLEEPRUN'), 'sleep to be the foreground job', 15_000)
   pty.write('\x03')
   await pty.waitFor(() => pty.output().includes('vajra(ptytest):'), 'a fresh prompt after Ctrl-C', 15_000)
   pty.write('echo AFTERCTRLC\r')
   await pty.waitFor(() => pty.output().includes('AFTERCTRLC'), 'the shell to survive Ctrl-C', 15_000)
-  // At an idle prompt Ctrl-C must not end the session either.
   pty.write('\x03')
   await delay(600)
   pty.write('echo IDLEOK\r')
@@ -270,7 +248,6 @@ test('pty: an agent killed mid-screen (SIGKILL on the alternate screen) leaves a
   for (const seq of ['\x1b[?1049l', '\x1b[?25h', '\x1b[?2004l', '\x1b[?1006l', '\x1b[?1000l']) {
     assert.ok(after.includes(seq), `the terminal restore should emit ${JSON.stringify(seq)} after the agent died\n---\n${after.replaceAll('\x1b', '<ESC>')}`)
   }
-  // Vajra's own end-of-session line belongs after the restore, on the main screen.
   const summaryAt = after.indexOf('vajra: session ')
   assert.ok(summaryAt > after.indexOf('\x1b[?1049l'), 'the summary must not be printed onto the alternate screen')
   assertSaneTermios(await pty.termios())
@@ -316,8 +293,6 @@ test('pty: SIGTERM to a plain vajra shell ends the session (bash ignores SIGTERM
   pty.signal('SIGTERM', 'leader')
   await pty.waitExit(30_000)
   assertSaneTermios(await pty.termios())
-  // Poll for the tree to be gone instead of sleeping a fixed 500 ms that a
-  // loaded machine can outlast.
   const goneDeadline = Date.now() + 15_000
   while (Date.now() < goneDeadline && related(fx.root).filter(p => !p.cmd.includes('pty-run')).length > 0) await delay(50)
   assert.deepEqual(related(fx.root).filter(p => !p.cmd.includes('pty-run')), [], 'nothing of the session is left running')
@@ -356,7 +331,6 @@ test('pty: restart via `vajra restart` resumes the agent and the prompt, once', 
   assert.match(starts[1], /--continue/, 'the resumed agent gets its continue flag')
   await pty.waitFor(() => pty.output().includes('rules changed, restarting the shell'), 'the restart line', 15_000)
   assert.equal((pty.output().match(/rules changed, restarting/g) ?? []).length, 1, 'the restart line is printed once')
-  // The resumed agent redraws when it starts; only then is it reading keys.
   await pty.waitFor(() => (pty.output().match(/FAKEAGENT READY/g) ?? []).length >= 2, 'the resumed agent to draw', 15_000)
   const beforeQuit = pty.mark()
   pty.write('q')
@@ -381,7 +355,6 @@ test('pty: TERM, COLORTERM, LANG, LC_* and SHELL reach a filtered shell; the pro
   await shellPrompt(pty)
   pty.write('echo "ENVV=$TERM|$COLORTERM|$LANG|$LC_ALL|$SHELL"\r')
   await pty.waitFor(() => pty.output().includes('ENVV=xterm-256color|truecolor|en_US.UTF-8|en_US.UTF-8|/bin/bash'), 'the filtered environment to keep the terminal variables', 15_000)
-  // A nested bash: fresh prompt, still the session's, not doubled.
   let mark = pty.mark()
   pty.write('bash\r')
   await pty.waitFor(() => pty.output().slice(mark).includes('vajra(ptytest):'), 'the nested bash prompt to still name the session', 15_000)
@@ -392,14 +365,12 @@ test('pty: TERM, COLORTERM, LANG, LC_* and SHELL reach a filtered shell; the pro
   await pty.waitFor(() => pty.output().includes('NESTEDOK'), 'the nested bash to work', 15_000)
   pty.write('exit\r')
   await pty.waitFor(() => pty.output().includes('vajra(ptytest):'), 'the outer prompt after nested bash exits', 15_000)
-  // sh: its prompt comes from the same PS1.
   mark = pty.mark()
   pty.write('sh\r')
   await pty.waitFor(() => pty.output().slice(mark).includes('vajra(ptytest):'), 'the sh prompt', 15_000)
   pty.write('echo SHOK; exit\r')
   await pty.waitFor(() => pty.output().slice(mark).includes('SHOK'), 'sh to work', 15_000)
   assert.ok(pty.output().slice(mark).includes('vajra(ptytest):'), 'sh\'s prompt names the session')
-  // exec bash replaces the shell: the prompt must still name the session, once.
   mark = pty.mark()
   pty.write('exec bash\r')
   await pty.waitFor(() => pty.output().slice(mark).includes('vajra(ptytest):'), 'the exec\'d bash prompt to name the session', 15_000)
@@ -429,7 +400,6 @@ test('pty: stdin from a pipe or /dev/null runs the commands then exits; stdout p
   })
   assert.equal(devnull.status, 0, devnull.stderr)
 
-  // stdout through a pipe (`vajra | cat`) on a real terminal.
   const outer = spawnPty({ argv: ['bash', '--noprofile', '--norc', '-i'], cwd: fx.project, env: fx.env })
   t.after(() => outer.kill())
   await outer.ready
@@ -438,17 +408,12 @@ test('pty: stdin from a pipe or /dev/null runs the commands then exits; stdout p
   outer.write('echo PIPEOUT\r')
   await outer.waitFor(() => outer.output().includes('PIPEOUT'), 'output through the pipe', 15_000)
   outer.write('exit 0\r')
-  // The outer shell's own prompt comes back (its version differs by distribution: bash-5.1$, bash-5.2$): the first one is
-  // before the command, so wait for a second.
   await outer.waitFor(() => (outer.output().match(/bash-\d+\.\d+\$ /g) ?? []).length >= 2, 'the outer prompt after the piped vajra', 15_000)
   outer.write('exit\r')
   await outer.waitExit(15_000)
 })
 
 test('pty helper: a paste the terminal holds does not stop it reading output or answering the next command', { skip: ptyProblem || false }, async t => {
-  // A program in raw mode that reads nothing makes the terminal take about 4 KiB of input and hold the rest
-  // of the write until something reads it, on every kernel. The helper used to wait inside the write for room,
-  // reading no output and taking no other command until the paste had gone through.
   const pty = spawnPty({ argv: ['sh', '-c', 'stty raw -echo; sleep 20'], cwd: tmpdir(), env: { PATH: process.env.PATH ?? '/usr/bin:/bin' } })
   t.after(() => pty.kill())
   await pty.ready
@@ -467,14 +432,9 @@ test('pty: a very long input line and a 1 MB output burst neither hang nor drop'
   pty.write(`python3 -c "import sys; sys.stdout.write('y'*1048576)"; echo BURSTDONE-$?\r`)
   await pty.waitFor(() => pty.output().includes('BURSTDONE-0'), 'the 1 MB burst to finish', 60_000)
   assert.ok(pty.byteLength() - before >= 1048576, `the burst should deliver its bytes (saw ${pty.byteLength() - before})`)
-  // Lines far past a terminal's canonical line buffer (4 KiB): at the prompt the shell's line editor reads
-  // input as it arrives, so these pass whole, with every character echoed back through the terminal helper.
   const mark = pty.mark()
   pty.write(`echo ${'x'.repeat(3000)} | wc -c\r`)
   await pty.waitFor(() => pty.output().slice(mark).includes('3001'), 'a 3000-character line to be counted whole', 30_000)
-  // A 100000-character line is the same, at a size that fills the terminal's buffers several times over while
-  // its echo is still coming back. (No Ctrl-C here: a key that follows an interrupt within a few milliseconds
-  // is swallowed by the shell's line editor, in a bare bash exactly as here, and nothing types that fast.)
   const long = pty.mark()
   pty.write(`echo ${'x'.repeat(100000)} | wc -c\r`)
   await pty.waitFor(() => /[\r\n]100001[\r\n]/.test(pty.output().slice(long)), 'a 100000-character line to arrive whole', 60_000)
@@ -498,13 +458,6 @@ test('pty: SIGHUP (the terminal closing) ends the session, leaves nothing runnin
   while (Date.now() < hupDeadline && related(fx.root).filter(proc => !proc.cmd.includes('pty-run.py')).length > 0) await delay(50)
   const after = related(fx.root).filter(proc => !proc.cmd.includes('pty-run.py'))
   assert.deepEqual(after, [], `nothing of the session may survive SIGHUP:\n${after.map(p => `${p.pid} ${p.cmd}`).join('\n')}`)
-  // No SIGNAL assertion here: with every process in the terminal's
-  // foreground group, the kernel's hangup also reaches the bubblewrap
-  // monitor, which dies without forwarding and takes the namespace down
-  // with it -- a race the agent may lose. The terminal is gone either way,
-  // so what matters is that the session ends and is recorded as ended; the
-  // graceful path is the SIGTERM-to-vajra case above, where the signal is
-  // vajra's alone to forward.
   const sessions = listSessions(join(fx.state, 'vajra', 'activity'))
   const mine = sessions.filter(s => s.meta.project === fx.project)
   assert.ok(mine.length >= 1, 'a session record exists')

@@ -6,11 +6,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-/**
- * `vajra doctor` runs `<agent> --version` outside any sandbox. These tests pin what a hostile program on PATH cannot do to it:
- * be run because it came with the repository, keep doctor waiting, or write on the developer's terminal.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const { checkAgents, doctorOneLine } = await import(pathToFileURL(join(dist, 'cli', 'doctor-checks.js')).href)
 
@@ -29,10 +24,8 @@ test('an agent found only inside the current project is not run, and says why', 
   const fx = fixture(t)
   const project = join(fx.root, 'project')
   const marker = join(fx.root, 'ran')
-  // node_modules/.bin and a direnv `PATH_add bin` put a repository's own executables first on PATH.
   fx.script(join(project, 'node_modules', '.bin'), 'claude', `echo ran > '${marker}'; echo 'claude 9.9'`)
   fx.script(join(project, 'tools'), 'codex', `echo ran > '${marker}'; echo 'codex 9.9'`)
-  // A link out of a PATH directory into the repository is the same program.
   mkdirSync(join(fx.root, 'linkdir'))
   symlinkSync(join(project, 'tools', 'codex'), join(fx.root, 'linkdir', 'opencode'))
   const PATH = [join(project, 'node_modules', '.bin'), join(project, 'tools'), join(fx.root, 'linkdir'), '', '.', '/usr/bin', '/bin'].join(':')

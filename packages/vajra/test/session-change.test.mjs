@@ -3,12 +3,6 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-/**
- * What a pending policy change needs from the running session: nothing, a live network addition, or a restart.
- * Rights, env and git are fixed in the kernel and the view when the shell starts, so they need a restart. The egress
- * proxy is on the host, so an allowlist that only grows can be applied to the running session with no restart.
- */
-
 const { classifyChange } = await import(pathToFileURL(join(import.meta.dirname, '..', 'dist', 'session', 'change.js')).href)
 
 const base = { version: 1, default: { create: true }, env: { mode: 'filtered' }, paths: { 'src/': { write: true, delete: true } } }

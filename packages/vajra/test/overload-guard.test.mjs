@@ -6,14 +6,8 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 
-/**
- * The part of overload protection that touches the machine, against a fake /proc and a fake kill: parsing, the tree, the
- * host, and the guard loop's signalling (which branch, never a reused pid, escalation to a stop of the session).
- */
-
 const { parseStat, readTree, readHost, startOverloadGuard } = await import(pathToFileURL(join(import.meta.dirname, '..', 'dist', 'session', 'overload-guard.js')).href)
 
-// A line as the kernel writes it: pid (name) state ppid pgrp session tty tpgid flags minflt cminflt majflt cmajflt utime stime cutime cstime prio nice threads itreal starttime vsize rss ...
 const line = (pid, name, ppid, { utime = 0, stime = 0, start = 1000, rssPages = 100 } = {}) =>
   `${pid} (${name}) S ${ppid} ${pid} ${pid} 0 -1 0 0 0 0 0 ${utime} ${stime} 0 0 20 0 1 0 ${start} 1000000 ${rssPages} 0 0 0`
 
@@ -72,14 +66,12 @@ test('a quiet session is never signalled and never reported', async t => {
 test('past the grace period the heaviest branch is signalled, the agent is not, and a reused pid is spared', async t => {
   const crowd = Array.from({ length: 30 }, (_, i) => ({ pid: 1000 + i, name: 'sleep', ppid: 500 }))
   const root = fakeProc(t, [...CHAIN, { pid: 500, name: 'node', ppid: 103, args: ['node', '/work/node_modules/.bin/vite'] }, ...crowd])
-  // One member of the branch is replaced by a different process with the same pid after it was sampled: its start time differs.
   const events = []; const kills = []
   const stop = startOverloadGuard({
     rootPid: 100, procRoot: root, intervalMs: 10, limits: { processesWarn: 10, processesHard: 20, graceMs: 40 }, protectedPids: protectedChain,
     onEvent: (e, text) => events.push({ e, text }), onStop: () => {}, kill: (pid, signal) => kills.push([pid, signal]),
   })
   t.after(stop)
-  // Swap pid 1007 for a "new" process, as a pid reuse would, before the guard can act.
   writeFileSync(join(root, '1007', 'stat'), line(1007, 'other', 1, { start: 99999 }))
   await delay(400)
   const types = events.map(x => x.e.type)

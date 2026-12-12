@@ -5,12 +5,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-/**
- * The `network` key in `.vajra.json`: what is accepted, what is refused and why.
- * This is parsing only: these tests must not suggest that the shell is
- * restricted yet. The proxy and namespace come in a later task.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const { parseNetworkPolicy, effectiveAllowList, NETWORK_PRESETS } = await import(pathToFileURL(join(dist, 'guard', 'network-policy.js')).href)
 const { loadProjectPolicy, PolicyFileError } = await import(pathToFileURL(join(dist, 'guard', 'project-policy.js')).href)
@@ -74,8 +68,6 @@ test('a restricted policy with an empty effective list is accepted', () => {
 })
 
 test('agent presets hold measured model hosts and the token endpoints named in the agents\' binaries, never telemetry', () => {
-  // A signed-in agent refreshes its login when the token expires, long after a short measured run ends, so the
-  // refresh host named in its own binary is in the preset; a refusal there would end a long session.
   assert.deepEqual(NETWORK_PRESETS.anthropic, ['api.anthropic.com:443', 'platform.claude.com:443'])
   assert.deepEqual(NETWORK_PRESETS.openai, ['api.openai.com:443'])
   assert.deepEqual(NETWORK_PRESETS.chatgpt, ['chatgpt.com:443', 'auth.openai.com:443'])
@@ -154,9 +146,6 @@ function policyErrorMessage(run) {
 
 const quoted40 = 'x'.repeat(40)
 
-// The exact tail names what was written in "network.mode": a string as written
-// (controls replaced, over 40 characters cut off), anything else by type only.
-// A null mode is not here: `?? 'open'` treats it as absent, as before.
 const networkModeValues = [
   ['bogus', 'not "bogus"'],
   [1, 'not a number'],
@@ -180,7 +169,6 @@ for (const [value, tail] of networkModeValues) {
   })
 }
 
-// Entry type errors: the entry is never a string here, so it is named by type.
 const networkEntryValues = [
   [1, 'not a number'],
   [null, 'not null'],

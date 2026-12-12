@@ -7,12 +7,6 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 
-/**
- * `vajra restart`: ask a running session to restart, from any terminal, with the same checks `vajra stop` makes
- * before it signals anything. It picks up what is on disk (a hand-edited `.vajra.json`), resumes the agent, and is
- * refused for a session that has no restart loop (headless) or whose pid is not that session's own.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { probeBubblewrap, probeNetworkNamespace } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
@@ -68,10 +62,6 @@ test('restart asks the one running session in this project to restart, and the c
   assert.equal(session.child.exitCode, null, 'the same vajra process carried on')
 })
 
-// From inside the shell there is no host pid to signal: the view's pid namespace shows only
-// namespace pids (measured: 1 is bwrap itself, 2 the inner guard, then the command), so a
-// SIGUSR2 sent from within reaches one of those and the host session never restarts — the
-// command simply runs to its end, once.
 test('a SIGUSR2 sent from inside the shell does not restart the session', { skip }, async t => {
   const fx = fixture(t)
   const session = fx.start([], 'echo x >> src/runs; ls /proc > src/procs; kill -USR2 1 2>>src/procs; echo after >> src/procs')

@@ -6,16 +6,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
-/**
- * One dashboard at a time: `vajra ui` records itself in
- * `$XDG_STATE_HOME/vajra/ui.json` (0600, removed on a clean exit), a
- * second `vajra ui` finds that record, says so and starts nothing,
- * `--new` forces another that leaves the record alone, `--stop` ends
- * the recorded one, and `vajra status` names the dashboard (never its
- * token). Every spawned process gets a temporary HOME/state home and
- * no display, and everything started here is killed by the cleanup.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 
@@ -35,7 +25,7 @@ function fixture(t) {
   const track = child => { spawned.push(child); return child }
   t.after(() => {
     for (const child of spawned) {
-      try { child.kill('SIGKILL') } catch { /* already gone */ }
+      try { child.kill('SIGKILL') } catch {   }
     }
     rmSync(root, { recursive: true, force: true })
   })
@@ -61,7 +51,7 @@ function fixture(t) {
         exited: new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal }))),
       }
     } catch (error) {
-      try { child.kill('SIGKILL') } catch { /* already gone */ }
+      try { child.kill('SIGKILL') } catch {   }
       throw error
     }
   }
@@ -120,7 +110,6 @@ test('a second vajra ui prints already running with the same token, starts nothi
   assert.equal(second.status, 0, `${second.stdout}\n${second.stderr}`)
   assert.ok(second.stderr.includes(`vajra: dashboard already running: http://127.0.0.1:${ui.port}/#${ui.token}`), second.stderr)
 
-  // The first dashboard still answers, and the record is still its.
   const page = await fetch(`http://127.0.0.1:${ui.port}/`)
   assert.equal(page.status, 200)
   await page.text()
@@ -187,7 +176,6 @@ test('--new forces a second dashboard that does not write ui.json', async t => {
   const second = await fx.startUi(['--new'])
   assert.notEqual(second.port, first.port)
   assert.notEqual(second.token, first.token)
-  // The record still names the first dashboard.
   let record = JSON.parse(readFileSync(fx.uiFile, 'utf-8'))
   assert.equal(record.pid, first.child.pid)
   assert.equal(record.port, first.port)
@@ -215,12 +203,10 @@ test('--port on another port than the running dashboard starts nothing and names
   assert.ok(conflict.stderr.includes(`http://127.0.0.1:${ui.port}/`), conflict.stderr)
   assert.ok(conflict.stderr.includes('already running'), conflict.stderr)
 
-  // Asking for the very port it runs on is the already-running case, exit 0.
   const same = fx.run(['ui', '--port', String(ui.port)])
   assert.equal(same.status, 0, `${same.stdout}\n${same.stderr}`)
   assert.ok(same.stderr.includes(`vajra: dashboard already running: http://127.0.0.1:${ui.port}/#${ui.token}`), same.stderr)
 
-  // The first dashboard is still the one answering.
   const page = await fetch(`http://127.0.0.1:${ui.port}/`)
   assert.equal(page.status, 200)
   await page.text()

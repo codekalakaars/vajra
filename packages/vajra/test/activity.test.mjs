@@ -6,10 +6,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-/**
- * The activity record: a real session writes it, `vajra activity` reads it, and the suggestions follow from it.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { summarize, suggest } = await import(pathToFileURL(join(dist, 'activity', 'summary.js')).href)
@@ -61,13 +57,11 @@ test('the records are private and the confined shell cannot see them', { skip },
   const [id] = readdirSync(root)
   assert.equal(readFileSync(join(root, id, 'meta.json'), 'utf-8').includes('"version":1'), true)
   const seen = fx.vajra(['run', '--no-browser', '--headless', '--agent', 'none', '--', 'sh', '-c', `ls "${fx.state}" 2>&1; ls "${fx.home}/.local/state" 2>&1`])
-  // Both listings fail: the state home is not in the view at all, so there is nothing to list.
   assert.equal((seen.stdout.match(/cannot access/g) ?? []).length, 2, seen.stdout)
 })
 
 test('a learning session records the hosts it used, and the suggestion names them', { skip }, t => {
   const fx = fixture(t)
-  // No Internet here: the connection fails at the proxy's DNS step, which is still a recorded, allowed-by-learning target.
   const run = fx.vajra(['run', '--no-browser', '--headless', '--learn-network', '--agent', 'none', '--', 'sh', '-c', 'true'])
   assert.equal(run.status, 0, run.stderr)
   const json = JSON.parse(fx.vajra(['activity', 'show', 'last', '--json']).stdout)
@@ -157,7 +151,6 @@ test('suggestions name denied hosts, learning results, open-network advice and c
   const learned = suggest(summarize([{ kind: 'net', t: 1, host: 'a.example', port: 443, outcome: 'allowed' }, { kind: 'net', t: 2, host: 'b.example', port: 443, outcome: 'allowed' }]), 'codex', 'learning')
   assert.match(learned[0].command, /network\.allow a\.example:443\nvajra config set codex network.allow b\.example:443/)
   const open = suggest(summarize([]), 'opencode', 'open')
-  // Vajra's own flag goes before the agent name; after it, the agent would receive it.
   assert.equal(open[0].command, 'vajra --learn-network opencode')
   const changed = suggest(summarize([{ kind: 'change', t: 1, op: 'created', path: 'src/a.ts' }, { kind: 'change', t: 2, op: 'modified', path: 'README.md' }]), null, 'restricted')
   assert.match(changed.at(-1).why, /src\/ \(1\), \(project root\) \(1\)/)

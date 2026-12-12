@@ -5,12 +5,6 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:f
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-/**
- * The command line itself: an option Vajra does not know, a missing command, and a word that
- * is not a subcommand are usage errors. They must fail before any session or command starts,
- * with the documented 125 and a usage line, so a typo never becomes a command name.
- */
-
 const cli = join(import.meta.dirname, '..', 'dist', 'cli', 'index.js')
 
 function fixture(t) {
@@ -37,7 +31,6 @@ test('an unknown option before -- is a usage error, and the command after it nev
   assert.match(result.stderr, /Usage: vajra run \[options\] -- <command> \[args\.\.\.\]/)
   assert.equal(existsSync(join(fx.project, 'started')), false)
 
-  // The same applies when the unknown option comes before the command without --.
   const noDashes = fx.run(['run', '--agent', 'none', '--bogus'])
   assert.equal(noDashes.status, 125, noDashes.stderr)
   assert.match(noDashes.stderr, /vajra: unknown option '--bogus'/)
@@ -68,7 +61,6 @@ test('the top-level command uses the same 125 for an unknown option or command',
 
 test('vajra pi is an unknown command (125), like any other unknown word', t => {
   const fx = fixture(t)
-  // pi support was removed (it was never installed or measured), so it is not a direct agent command.
   const result = fx.run(['pi'])
   assert.equal(result.status, 125, result.stderr)
   assert.match(result.stderr, /vajra: unknown command 'pi'/)

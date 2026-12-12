@@ -6,15 +6,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-/**
- * The control directory under the state directory: made private, and swept of the sockets that dead sessions left (a
- * SIGKILLed session cannot unlink its own). A socket whose pid is alive is never touched, and nothing but a socket is.
- */
-
 const { prepareControlDir, controlDir, panelRecordPath, writePanelRecord, readPanelRecord } = await import(pathToFileURL(join(import.meta.dirname, '..', 'dist', 'session', 'control.js')).href)
 
-// A real socket file. The listener stays open for the test: closing it would make Node remove the file, and a killed
-// process cannot do that, which is exactly the case the sweep is for.
 async function socketAt(t, path) {
   const server = createServer()
   await new Promise(resolve => server.listen(path, resolve))
@@ -52,10 +45,7 @@ test('the control directory is made private, and a dead session\'s socket is rem
   assert.equal(existsSync(join(dir, '777777777.sock')), true, 'a folder named like a socket is left alone')
 })
 
-// The panel record is staged, then renamed into place, like ui.json and the disk-growth
-// records. The staging name must be unguessable and opened exclusively: a link planted at a
-// predictable staging name must not be written through (that would clobber its target and
-// leave the record itself a link). The old staging name is planted here on purpose.
+// The staging name must be unguessable and opened exclusively: a link planted at a predictable staging name must not be written through (that would clobber its target).
 test('a link planted at the panel record staging name is not written through', (t) => {
   const { root, env } = state(t)
   const dir = prepareControlDir(env)

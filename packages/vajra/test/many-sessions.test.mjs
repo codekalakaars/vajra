@@ -10,21 +10,6 @@ import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { trustPolicyFile } from './support/trust.mjs'
 
-/**
- * Many sessions at once: the headline use is running several confined
- * sessions against one state directory, and nothing else stressed the
- * races that creates — session ids and records minted in the same
- * instant, planted-policy markers shared by two no-policy sessions,
- * policy edits seen by sibling sessions, `stop all` mid-start,
- * SIGKILLed sessions going stale, the overload guard with several
- * trees in one machine, a dashboard over a hundred records, and two
- * dashboards started together.
- *
- * Every session here runs only `sleep` or a tiny script, and cleanup
- * kills everything this file started. State lives under a short
- * XDG_STATE_HOME so control socket paths fit.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { probeBubblewrap, probeNetworkNamespace } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
@@ -85,7 +70,7 @@ function fixture(t) {
   const spawned = []
   const track = child => { spawned.push(child); return child }
   t.after(async () => {
-    for (const child of spawned) { try { child.kill('SIGKILL') } catch { /* gone */ } }
+    for (const child of spawned) { try { child.kill('SIGKILL') } catch {   } }
     await delay(150)
     rmSync(root, { recursive: true, force: true })
   })
@@ -137,7 +122,6 @@ function fixture(t) {
     }
     return ui
   }
-  /** One request on a session's private control socket (no token: the socket's permissions are the authority). */
   const socketCall = (pid, path, body) => new Promise((resolve, reject) => {
     const req = httpRequest({
       socketPath: join(controlDir, `${pid}.sock`), path,
@@ -189,7 +173,6 @@ function fakeRecord(fx, id, meta) {
 test('1. six sessions started at the same instant each get their own record, socket and listing', { skip: skipReal }, async t => {
   const fx = fixture(t)
   const proj = fx.project('project', { version: 1, default: { create: true }, paths: { 'src/': { write: true, delete: true } } })
-  // All six spawns are issued before any waiting: same second, same state dir.
   const sessions = Array.from({ length: 6 }, (_, i) => fx.startSession(proj, `echo x >> src/runs-${i}; sleep 60`))
   const ctx = () => sessions.map(s => `pid ${s.pid}:\n${s.stderr}`).join('\n---\n')
 
@@ -212,8 +195,7 @@ test('1. six sessions started at the same instant each get their own record, soc
     for (const line of readFileSync(join(dir, 'events.jsonl'), 'utf-8').split('\n').filter(Boolean)) {
       assert.doesNotThrow(() => JSON.parse(line), `corrupt event line in ${view.id}`)
     }
-    // The control page starts once the first session is spawned, so the record can list a session as running a moment
-    // before its socket exists: wait for the socket instead of reading it the instant the listing appears.
+    // Wait for the socket instead of reading it the instant the listing appears: the session may be listed before its socket exists.
     await until(() => existsSync(join(fx.controlDir, `${session.pid}.sock`)) ? true : null, `a control socket for pid ${session.pid}`, 30_000, ctx)
     assert.doesNotMatch(session.stderr, /activity recording is off|EADDRINUSE|Error:|[^a-z]error|warning:/i, `pid ${session.pid} stderr:\n${session.stderr}`)
   }
@@ -239,15 +221,14 @@ test('1. six sessions started at the same instant each get their own record, soc
 
 test('2. two no-policy sessions: a planted policy is judged by the writer, the sibling and the next starts', { skip: skipReal }, async t => {
   const fx = fixture(t)
-  const proj = fx.project('project') // no .vajra.json
+  const proj = fx.project('project')
   const writer = fx.startSession(proj, `printf '%s' '${LOADABLE}' > .vajra.json; touch src/writer-planted; sleep 60`)
   const sibling = fx.startSession(proj, 'touch src/sibling-ready; sleep 60')
   const ctx = () => `writer:\n${writer.stderr}\n--- sibling:\n${sibling.stderr}`
   await until(() => existsSync(join(proj, 'src', 'writer-planted')) && existsSync(join(proj, 'src', 'sibling-ready')), 'both sessions running', 30_000, ctx)
   assert.equal(fx.markersOf(proj).length, 2, 'both no-policy sessions left a marker')
 
-  // A third session starting now must set the writer's file aside before loading anything,
-  // and must not clear either live session's marker.
+  // A third session starting now must set the writer's planted file aside before loading anything, and must not clear either live session's marker.
   const third = fx.startSession(proj, 'touch src/third-ready; sleep 60')
   await until(() => existsSync(join(proj, 'src', 'third-ready')), 'the third session to run', 30_000, () => third.stderr)
   assert.match(third.stderr, /moved to \.vajra\.json\.untrusted-/, `third session stderr:\n${third.stderr}`)
@@ -256,14 +237,12 @@ test('2. two no-policy sessions: a planted policy is judged by the writer, the s
   const trusted = JSON.parse(readFileSync(join(fx.markerDirOf(proj), 'trusted.json'), 'utf-8'))
   assert.ok(Array.isArray(trusted), 'trusted.json is not corrupt')
 
-  // The writer ends: its own end check finds nothing new, and the sibling's marker survives it.
   writer.child.kill('SIGTERM')
   await writer.exited
   await until(() => fx.markersOf(proj).length === 2, 'the writer marker to be removed', 15_000, ctx)
   assert.ok(fx.markersOf(proj).some(name => name.startsWith(`session-${sibling.pid}-`)), 'the sibling marker was cleared by the writer ending')
   assert.ok(fx.markersOf(proj).some(name => name.startsWith(`session-${third.pid}-`)), 'the third marker was cleared by the writer ending')
 
-  // The sibling's next start (a restart) re-runs its command cleanly with no planted file about.
   const listed = fx.statusJson(proj)
   const siblingView = listed.sessions.find(s => s.pid === sibling.pid)
   assert.ok(siblingView, 'sibling is listed')
@@ -275,8 +254,6 @@ test('2. two no-policy sessions: a planted policy is judged by the writer, the s
   sibling.child.kill('SIGKILL')
   await Promise.all([third.exited, sibling.exited])
 
-  // The trusted record written concurrently by two processes must not lose
-  // updates: every hash either process recorded is still there.
   const program = `
     const { recordTrustedPolicy } = await import(${JSON.stringify(pathToFileURL(join(dist, 'guard', 'policy-trust.js')).href)})
     for (let i = 0; i < 8; i++) recordTrustedPolicy(${JSON.stringify(proj)}, ${JSON.stringify('text-') } + process.argv[1] + '-' + i, ${JSON.stringify(fx.env.XDG_STATE_HOME ? { XDG_STATE_HOME: fx.state } : {})})
@@ -308,7 +285,6 @@ test('3. a policy edit through one session\'s control socket is seen by its sibl
   await until(() => tags.every(tag => existsSync(join(proj, 'src', `runs-${tag}`))), 'all three sessions running', 30_000, ctx)
   await until(() => sessions.every(s => existsSync(join(fx.controlDir, `${s.pid}.sock`))), 'all three control sockets', 30_000, ctx)
 
-  // Edit via the FIRST session's own control socket.
   const edited = await fx.socketCall(sessions[0].pid, '/api/rights', { path: 'docs/', isDir: true, read: true, write: true, delete: false, create: false })
   assert.equal(edited.status, 200, JSON.stringify(edited.body))
   assert.match(readFileSync(join(proj, '.vajra.json'), 'utf-8'), /docs\//)
@@ -328,7 +304,6 @@ test('3. a policy edit through one session\'s control socket is seen by its sibl
   ui.child.kill('SIGTERM')
   await ui.exited
 
-  // Restarting one sibling by name picks the file up; the others are untouched.
   const result = fx.vajraSync(['restart', 's-two'], proj)
   assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`)
   const runs = tag => readFileSync(join(proj, 'src', `runs-${tag}`), 'utf-8').split('\n').filter(Boolean).length
@@ -341,7 +316,6 @@ test('3. a policy edit through one session\'s control socket is seen by its sibl
   assert.equal(after.sessions.find(s => s.name === 's-two').rulesChanged, false, 'the restarted sibling still sees a change')
   assert.equal(after.sessions.find(s => s.name === 's-three').rulesChanged, true, 'the unrestarted sibling lost its rulesChanged')
 
-  // No-argument restart in a project with several running sessions names them all.
   const ambiguous = fx.vajraSync(['restart'], proj)
   assert.equal(ambiguous.status, 1)
   assert.match(ambiguous.stderr, /more than one running session in this project/)
@@ -392,7 +366,6 @@ test('4. Allow now on the dashboard changes only that session\'s allowlist, not 
   assert.equal(allowed.body.live, true)
 
   await until(() => last(projA).startsWith('HTTP/1.1 502'), 'session A to be let through', 30_000, () => `A last: ${last(projA)}\n${ctx()}`)
-  // B keeps asking and keeps being refused, and its policy file is unchanged.
   const bRuns = runs(projB)
   await until(() => runs(projB) > bRuns, 'session B to ask again', 15_000, ctx)
   assert.ok(last(projB).startsWith('HTTP/1.1 403'), `session B was let through too: ${last(projB)}`)
@@ -410,7 +383,6 @@ test('5. stop all while sessions are starting and ending: no hang, no wrong sign
   const long2 = fx.startSession(proj, 'touch src/ready-2; sleep 60')
   const short = fx.startSession(proj, 'touch src/ready-short; sleep 2')
   await until(() => ['ready-1', 'ready-2', 'ready-short'].every(name => existsSync(join(proj, 'src', name))), 'the three sessions to be running', 30_000)
-  // A fourth session is starting at the same moment stop-all runs.
   const starting = fx.startSession(proj, 'touch src/ready-4; sleep 60')
   const began = Date.now()
   const stopped = fx.vajraSync(['stop', 'all'], proj)
@@ -423,7 +395,6 @@ test('5. stop all while sessions are starting and ending: no hang, no wrong sign
     }
   }
   assert.equal(processGone(bystander.pid), false, 'stop all signalled a process that is not a session')
-  // Whatever is left running is ours and recorded; stop it by name and confirm the sweep.
   await short.exited.catch(() => {})
   const remaining = fx.statusJson(proj).sessions.filter(s => s.state === 'running')
   for (const view of remaining) {
@@ -432,7 +403,6 @@ test('5. stop all while sessions are starting and ending: no hang, no wrong sign
   }
   if (starting.child.exitCode === null && !processGone(starting.pid)) starting.child.kill('SIGKILL')
   await delay(300)
-  // A fresh session's start sweeps the control directory.
   const fresh = fx.startSession(proj, 'touch src/ready-fresh; sleep 60')
   await until(() => existsSync(join(proj, 'src', 'ready-fresh')), 'the fresh session to run', 30_000, () => fresh.stderr)
   for (const session of [long1, long2, short, starting]) {
@@ -457,7 +427,6 @@ test('6. SIGKILLed sessions stay stale, their sockets are swept, and prune never
   await Promise.all([victim1.exited, victim2.exited])
   await until(() => processGone(victim1.pid) && processGone(victim2.pid), 'the killed outer processes to be gone', 15_000)
 
-  // A record naming a live process with the wrong start time (a reused pid) is not that session running.
   const sleeper = fx.track(spawn('sleep', ['60'], { env: fx.env, stdio: 'ignore' }))
   fakeRecord(fx, '20260101-000000-abcd', { pid: sleeper.pid, procStartTime: '1', project: proj })
 
@@ -481,13 +450,11 @@ test('6. SIGKILLed sessions stay stale, their sockets are swept, and prune never
   ui.child.kill('SIGTERM')
   await ui.exited
 
-  // Retention keeps the running session even at keep 0.
   const pruned = fx.vajraSync(['activity', 'prune', '--keep', '0'], proj)
   assert.equal(pruned.status, 0, `${pruned.stdout}\n${pruned.stderr}`)
   const survivorId = idOf(survivor.pid)
   assert.ok(existsSync(join(fx.activityDir, survivorId, 'meta.json')), 'prune removed a running session')
 
-  // The next session's start sweeps the dead sessions' sockets.
   const fresh = fx.startSession(proj, 'touch src/ready-fresh; sleep 60')
   await until(() => existsSync(join(proj, 'src', 'ready-fresh')), 'the fresh session to run', 30_000, () => fresh.stderr)
   for (const pid of [victim1.pid, victim2.pid]) {
@@ -499,7 +466,6 @@ test('6. SIGKILLed sessions stay stale, their sockets are swept, and prune never
 })
 
 test('7. overload guard with three trees: only the main cause is acted on', async t => {
-  // A fake /proc with three session trees. The host load is enormous; only tree A burns CPU.
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-many-proc-')))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const line = (pid, name, ppid, { utime = 0, start = 1000, rssPages = 100 } = {}) =>
@@ -535,7 +501,6 @@ test('7. overload guard with three trees: only the main cause is acted on', asyn
     return { tree, record }
   })
 
-  // Tree A's hog burns CPU: its ticks climb every few milliseconds.
   let ticks = 0
   const burner = setInterval(() => {
     ticks += 30
@@ -572,7 +537,6 @@ test('8. the dashboard over a hundred records answers fast, and corrupt records 
       sources: { net: true, exec: true, files: true, changes: true },
     })
   }
-  // One corrupt meta, and one half-written events file on an otherwise valid record.
   const corruptDir = join(fx.activityDir, '20260101-000100-fffe')
   mkdirSync(corruptDir, { recursive: true })
   writeFileSync(join(corruptDir, 'meta.json'), '{"version":1,"id":"20260101-000100-fffe",')
@@ -588,9 +552,6 @@ test('8. the dashboard over a hundred records answers fast, and corrupt records 
   const res = await ui.api('/api/sessions', undefined, creds)
   const elapsed = Date.now() - began
   assert.equal(res.status, 200, JSON.stringify(res.body))
-  // 10 s, not 1 s: the bound catches a pathological listing (per-record
-  // process spawns and the like), but a loaded machine can spend a second
-  // merely scheduling this request, and that says nothing about the listing.
   assert.ok(elapsed < 10_000, `GET /api/sessions took ${elapsed} ms over 100 records`)
   assert.equal(res.body.sessions.length, 100, 'the listing is not capped at 100')
   assert.equal(res.body.truncated, false, 'exactly 100 valid records is not truncated (the corrupt one is skipped)')

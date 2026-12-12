@@ -6,13 +6,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-/**
- * Landlock does not mediate chmod, so a program in the shell can `chmod 0` any directory it may write in: its private
- * TMPDIR, and the inbound-socket directory of a published port. The host's teardown used to `rmSync` those and threw out
- * of an async handler: the process crashed before the Git audit and the summary that follow the shell, and the proxy's
- * runtime directory stayed behind. The teardown must give the modes back, finish, and leave nothing.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { removeTree } = await import(pathToFileURL(join(dist, 'session', 'remove-tree.js')).href)
@@ -22,13 +15,12 @@ const skip = view.works ? false : `bubblewrap cannot build the view here: ${view
 
 test('removeTree removes a tree whose directories were chmod\'ed to 0, never follows a link, and never throws', t => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-rm-')))
-  t.after(() => { try { chmodSync(join(root, 'a'), 0o700); chmodSync(join(root, 'a', 'b'), 0o700) } catch { /* removed */ } rmSync(root, { recursive: true, force: true }) })
+  t.after(() => { try { chmodSync(join(root, 'a'), 0o700); chmodSync(join(root, 'a', 'b'), 0o700) } catch {   } rmSync(root, { recursive: true, force: true }) })
   const outside = join(root, 'outside')
   mkdirSync(outside, { mode: 0o755 })
   writeFileSync(join(outside, 'keep.txt'), 'kept')
   mkdirSync(join(root, 'a', 'b'), { recursive: true })
   writeFileSync(join(root, 'a', 'b', 'f'), 'x')
-  // A link planted by the program to a directory outside the tree: removed as a link, its target untouched.
   symlinkSync(outside, join(root, 'a', 'link'))
   chmodSync(join(root, 'a', 'b'), 0)
   chmodSync(join(root, 'a'), 0)
@@ -39,11 +31,10 @@ test('removeTree removes a tree whose directories were chmod\'ed to 0, never fol
   assert.equal(removeTree(join(root, 'never-existed')), true)
 })
 
-
 test('a program that chmods its TMPDIR subtree and the inbound directory to 0 cannot crash the teardown or leave the proxy directory', { skip }, t => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-teardown-')))
   t.after(() => {
-    const walk = dir => { try { chmodSync(dir, 0o700); for (const name of readdirSync(dir)) walk(join(dir, name)) } catch { /* a file */ } }
+    const walk = dir => { try { chmodSync(dir, 0o700); for (const name of readdirSync(dir)) walk(join(dir, name)) } catch {   } }
     walk(root)
     rmSync(root, { recursive: true, force: true })
   })

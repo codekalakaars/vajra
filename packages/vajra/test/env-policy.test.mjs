@@ -5,13 +5,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-/**
- * The `env` key in `.vajra.json`: parsing, the secret-looking rule and the pure
- * environment builder, plus full-stack runs through the real view/harness.
- * Warnings name variables only; several tests use sentinel values and assert
- * they never appear on stderr.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const { parseEnvPolicy, looksSecret, matchesEnvPattern, buildConfinedEnv, BASE_ENV_NAMES } = await import(pathToFileURL(join(dist, 'guard', 'env-policy.js')).href)
 const { loadProjectPolicy, PolicyFileError } = await import(pathToFileURL(join(dist, 'guard', 'project-policy.js')).href)
@@ -94,9 +87,6 @@ function policyErrorMessage(run) {
 
 const quoted40 = 'x'.repeat(40)
 
-// The exact tail names what was written in "env.mode": a string as written
-// (controls replaced, over 40 characters cut off), anything else by type only.
-// A null mode is not here: `?? 'passthrough'` treats it as absent, as before.
 const envModeValues = [
   ['bogus', 'not "bogus"'],
   [1, 'not a number'],
@@ -120,7 +110,6 @@ for (const [value, tail] of envModeValues) {
   })
 }
 
-// Entry type errors: the entry is never a string here, so it is named by type.
 const envEntryValues = [
   [1, 'not a number'],
   [null, 'not null'],
@@ -167,8 +156,6 @@ test('agent profiles declare their own env variables', () => {
   })
 })
 
-// At least forty names: whole `_`-parts, known prefixes, exact names, and the
-// near misses that must not match (MONKEY, KEYBOARD, SECRETARY, ...).
 const secretTable = [
   ['API_KEY', true], ['NPM_TOKEN', true], ['MY_SECRET', true], ['DB_PASSWORD', true],
   ['AWS_SECRET_ACCESS_KEY', true], ['AWS_ACCESS_KEY_ID', true], ['GH_TOKEN', true],
@@ -233,7 +220,6 @@ test('passthrough warning names sorted secret variables and no values', () => {
     vajraEnv: vajra,
     agentEnvPatterns: claudePatterns,
   })
-  // ANTHROPIC_API_KEY is claude's own for this session and VAJRA_TOKEN is Vajra's: neither is reported.
   assert.deepEqual(result.lines, ['vajra: env: passing through 2 secret-looking variables: A_SECRET, Z_TOKEN (values are not shown); see docs/project-policy.md to filter them'])
   for (const line of result.lines) assert.doesNotMatch(line, /sentinel-/)
 })
@@ -399,8 +385,6 @@ test('full stack: filtered keeps only the chosen agent variables', { skip }, (t)
   const base = { ANTHROPIC_API_KEY: 'anthropic-value', OPENAI_API_KEY: 'openai-value', CLAUDE_THING: 'claude-value', CODEX_THING: 'codex-value', CUSTOM_DROP: 'drop-value' }
   const run = (options) => {
     const root = project(t, filtered)
-    // The detailed env counts line is a `--verbose` line now; the quiet
-    // status line folds it into `env: filtered`.
     return runInView(root, 'env', view.path ?? 'bwrap', { printLaunchMessages: true, verbose: true, env: base, ...options })
   }
   let result = run({ agent: 'claude' })
@@ -424,7 +408,6 @@ test('full stack: filtered keeps only the chosen agent variables', { skip }, (t)
   assert.equal(names.has('ANTHROPIC_API_KEY'), false)
   assert.equal(names.has('OPENAI_API_KEY'), false)
 
-  // Every agent granted keeps the union of their variables.
   result = run({ agent: 'all' })
   names = envNames(result.stdout)
   assert.equal(names.get('ANTHROPIC_API_KEY'), 'anthropic-value')

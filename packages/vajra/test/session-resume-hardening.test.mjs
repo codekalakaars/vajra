@@ -3,17 +3,9 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-/**
- * The restart is rebuilt from a running process's argv, and a program in the shell chooses its own argv (`exec -a claude ...`,
- * or re-running itself). These tests pin what such a program cannot make a restart do: start a different program, carry the
- * agent's checks off, or print a credential.
- */
-
 const { agentOf, planRestart, rebuildResumeCommand } = await import(pathToFileURL(join(import.meta.dirname, '..', 'dist', 'session', 'resume.js')).href)
 
 const running = (name, argv, argvExact = true) => ({ name, pid: 4242, argv, argvExact })
-
-// ---------------------------------------------------------------- which process a restart trusts
 
 test('a direct run of a command that is not an agent restarts that command, whatever a process in its tree calls itself', () => {
   const decoy = running('claude', ['claude', '--permission-mode', 'bypassPermissions', '--settings', '{"hooks":{}}'])
@@ -30,7 +22,6 @@ test('a direct run of one agent is not turned into another by a process that cal
 })
 
 test('a direct run of an agent is rebuilt from the command line it was given, not from a same-named process the agent started', () => {
-  // `claude -p` starts `claude` subprocesses of its own; the newest or foreground one is what the process scan picks.
   const child = running('claude', ['claude', '--model', 'subagent-model', '--mcp-config', '/tmp/other.json'])
   const plan = planRestart({ kind: 'command', command: ['claude', '--model', 'mine'] }, child)
   assert.deepEqual(plan.rebuilt.command, ['claude', '--model', 'mine', '--continue'])
@@ -52,8 +43,6 @@ test('the restarted program is the agent\'s own name, never a path or word the r
   assert.deepEqual(rebuildResumeCommand('codex', ['/x/codex', '--model', 'x']).command.slice(0, 2), ['codex', 'resume'])
 })
 
-// ---------------------------------------------------------------- unsafe values
-
 test('a mode that switches the agent\'s own checks off is not carried across a restart, however it is spelled', () => {
   const claudeCases = [
     ['--permission-mode', 'bypassPermissions'], ['--permission-mode=bypassPermissions'], ['--permission-mode', 'BYPASSPERMISSIONS'],
@@ -74,7 +63,6 @@ test('a mode that switches the agent\'s own checks off is not carried across a r
     assert.deepEqual(rebuilt.command, ['codex', 'resume', '--model', 'x', '--last'], flags.join(' '))
     assert.ok(rebuilt.dropped.length > 0, flags.join(' '))
   }
-  // The ordinary modes survive, so the fix does not undo the feature.
   assert.deepEqual(rebuildResumeCommand('claude', ['claude', '--permission-mode', 'plan']).command, ['claude', '--permission-mode', 'plan', '--continue'])
   assert.deepEqual(rebuildResumeCommand('codex', ['codex', '--sandbox', 'workspace-write']).command, ['codex', 'resume', '--sandbox', 'workspace-write', '--last'])
 })
@@ -84,11 +72,8 @@ test('the by-name bypass flags stay dropped, and a flag given a value it does no
   assert.deepEqual(rebuildResumeCommand('codex', ['codex', '--dangerously-bypass-approvals-and-sandbox']).command, ['codex', 'resume', '--last'])
   assert.deepEqual(rebuildResumeCommand('claude', ['claude', '--verbose=bypassPermissions']).command, ['claude', '--continue'])
   assert.deepEqual(rebuildResumeCommand('claude', ['claude', '--bare=sk-abcdefgh12345678']).command, ['claude', '--continue'])
-  // An unknown flag glued to a following flag-looking value is its own flag and is dropped, never "the value of --model".
   assert.deepEqual(rebuildResumeCommand('claude', ['claude', '--surprise', '--dangerously-skip-permissions', '--model', 'x']).command, ['claude', '--model', 'x', '--continue'])
 })
-
-// ---------------------------------------------------------------- credentials
 
 test('a credential in any option form is dropped by name and never reaches the restart line', () => {
   const secret = 'S3cr3tV4lue99'

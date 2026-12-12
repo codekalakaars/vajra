@@ -7,13 +7,6 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 
-/**
- * `vajra run` and `vajra claude` start one command directly under the same three layers as the
- * shell, but grant only that agent's own state. These tests use fake agents in a temporary bin
- * directory and a throwaway HOME with every agent's state, so a leak into another agent's
- * login is a real kernel result, not a policy summary.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
@@ -96,14 +89,12 @@ function assertNoAgentState(output) {
   assert.doesNotMatch(output, /PRESENT (claude|opencode|codex)/)
 }
 
-/** The profile's own state directories, relative to HOME: exactly what a direct run may create. */
 const STATE_DIRS = {
   claude: ['.claude', '.cache/claude-cli-nodejs'],
   opencode: ['.local/share/opencode', '.local/state/opencode', '.cache/opencode', '.config/opencode'],
   codex: ['.codex'],
 }
 
-/** No agent state directory (and no `.claude.json`) was made. The project cache below `.cache` is separate. */
 function assertNoCreatedState(home) {
   for (const [name, paths] of Object.entries(STATE_DIRS)) {
     for (const rel of paths) assert.equal(existsSync(join(home, rel)), false, `${name}: ${rel} must not be created`)
@@ -111,7 +102,6 @@ function assertNoCreatedState(home) {
   assert.equal(existsSync(join(home, '.claude.json')), false, '.claude.json is a file and must not be made')
 }
 
-/** A CLI run that starts one command and keeps it alive, on pipes only (no TTY). */
 function startDirect(fixture, args) {
   const child = spawn(process.execPath, [cli, ...args], { cwd: fixture.project, env: fixture.env, stdio: ['ignore', 'pipe', 'pipe'] })
   let output = ''
@@ -129,15 +119,10 @@ function startDirect(fixture, args) {
 
 const exited = (child) => new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal })))
 
-/** Stop the CLI if a test failed before it ended by itself. */
 function reap(t, child) {
-  t.after(() => { try { child.kill('SIGKILL') } catch { /* already gone */ } })
+  t.after(() => { try { child.kill('SIGKILL') } catch {   } })
 }
 
-/**
- * Processes whose command line names `marker`. A pid read inside the bubblewrap view is a
- * namespace pid, not a host one, so this scans the host process list after the CLI exits.
- */
 function processesWith(marker) {
   const found = []
   for (const entry of readdirSync('/proc')) {
@@ -146,7 +131,7 @@ function processesWith(marker) {
       const words = readFileSync(`/proc/${entry}/cmdline`, 'utf-8').split('\0')
       const command = words.join(' ')
       if (command.includes(marker)) found.push(`${entry} ${command}`)
-    } catch { /* gone or not ours */ }
+    } catch {   }
   }
   return found
 }
@@ -239,8 +224,6 @@ test('vajra agy is unknown and --agent agy/antigravity refuse, but the generic r
     assert.equal(refused.status, 125, `${name}: ${refused.stderr}`)
     assert.match(refused.stderr, new RegExp(`--agent ${name}: expected claude, opencode, codex, all or none`))
   }
-  // The generic run path is not agent support: any binary, including one named
-  // agy, still runs confined with no agent state granted.
   writeFileSync(join(fx.bin, 'agy'), '#!/bin/sh\necho generic-agy-ran\n')
   chmodSync(join(fx.bin, 'agy'), 0o755)
   const generic = fx.run(['run', '--verbose', '--no-browser', '--no-notice', '--', 'agy'])
@@ -284,10 +267,6 @@ test('a state directory override outside HOME is refused, with nothing created',
   assert.match(result.stderr, /outside HOME/)
   assert.match(result.stderr, /xdg-data/)
   assert.equal(existsSync(join(outside, 'opencode')), false)
-  // Vajra's own control directory (~/.local/state/vajra/control, for the dashboard socket) is
-  // made before the launch is even resolved, so a refused run may leave it behind; what the
-  // refusal must not leave is any of the agent's state. `.local` itself may therefore exist,
-  // but only on the way to vajra's own state, never to opencode's.
   assert.equal(existsSync(join(fx.home, '.local', 'share', 'opencode')), false, 'the other opencode targets are not made either')
   assert.equal(existsSync(join(fx.home, '.local', 'state', 'opencode')), false, 'the other opencode targets are not made either')
   assert.equal(existsSync(join(fx.home, '.cache')), false)
@@ -386,8 +365,6 @@ test('a known agent is inferred from the command basename, for every known agent
 })
 
 test('plain vajra grants the installed agents (here: every one) and prints the direct-start hint', { skip }, t => {
-  // This fixture puts every agent's binary on PATH and every state directory in HOME,
-  // so the installed-agents default is every agent.
   const fx = makeFixture(t)
   const script = `${probeSnippet()}\nexit\n`
   const result = fx.run(['--no-browser'], { input: script })
@@ -412,7 +389,6 @@ test('not found is 127, an unusable executable is 126, and a refusal is 125', { 
   assert.equal(notFound.status, 127, notFound.stderr)
   assert.match(notFound.stderr, /command not found/)
 
-  // A file with the execute bit whose interpreter is missing is found, then cannot be run.
   writeFileSync(join(fx.bin, 'badexec'), '#!/nonexistent/interpreter\n')
   chmodSync(join(fx.bin, 'badexec'), 0o755)
   const badExec = fx.run(['run', '--no-browser', '--agent', 'none', '--', 'badexec'])
@@ -431,8 +407,6 @@ test('not found is 127, an unusable executable is 126, and a refusal is 125', { 
 
 test('vajra pi is an unknown command and --agent pi is refused, both 125', { skip }, t => {
   const fx = makeFixture(t)
-  // pi support was removed (it was never installed or measured), so `vajra pi` is an
-  // unknown word like any other, not a direct agent command.
   const direct = fx.run(['--no-browser', 'pi'])
   assert.equal(direct.status, 125, direct.stderr)
   assert.match(direct.stderr, /vajra: unknown command 'pi'/)
@@ -487,8 +461,6 @@ while :; do sleep 1; done
     assert.fail(`never saw ${pattern} in:\n${output}`)
   }
 
-  // No token URL is printed at startup any more; `vajra status` shows the
-  // running session's control-page address on demand.
   let port = null
   let token = null
   for (let waited = 0; waited < 25_000 && token === null; waited += 200) {
@@ -553,8 +525,6 @@ while :; do sleep 1; done
     }
     assert.fail(`never saw ${pattern} in:\n${output}`)
   }
-  // No token URL is printed at startup any more; `vajra status` shows the
-  // running session's control-page address on demand.
   let port = null
   let token = null
   for (let waited = 0; waited < 25_000 && token === null; waited += 200) {
@@ -581,13 +551,6 @@ while :; do sleep 1; done
   assert.ok(await waitFor(() => readdirSync(temp).length === 0), `temporary directories left behind: ${readdirSync(temp).join(', ')}`)
 })
 
-/**
- * Start a fake agent with `startArgs`, change a rule through the control page API and Apply,
- * and hand back the exit, everything vajra printed, and the arguments of the restarted run.
- * The fake records its arguments NUL-separated (a notice argument holds newlines) and exits on
- * its second start, so `secondArgs` is exactly what the restart rebuilt. The fake's own and
- * vajra's injected words are told apart by the caller (see withoutVajraNotice).
- */
 async function restartFakeAgent(t, agent, startArgs) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-run-restart-args-')))
   t.after(() => rmSync(root, { recursive: true, force: true }))
@@ -614,7 +577,6 @@ while :; do sleep 1; done
     PATH: `${bin}:${process.env.PATH ?? ''}`, XDG_DATA_HOME: '', XDG_STATE_HOME: '', XDG_CONFIG_HOME: '', XDG_RUNTIME_DIR: '',
     GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null',
   }
-  // No display variables reach anything these tests start.
   delete env.DISPLAY
   delete env.WAYLAND_DISPLAY
   delete env.XAUTHORITY
@@ -630,8 +592,6 @@ while :; do sleep 1; done
     }
     assert.fail(`never saw ${pattern} in:\n${output}`)
   }
-  // No token URL is printed at startup any more; `vajra status` shows the
-  // running session's control-page address on demand.
   let port = null
   let token = null
   for (let waited = 0; waited < 25_000 && token === null; waited += 200) {
@@ -656,7 +616,6 @@ while :; do sleep 1; done
   return { ended, output: () => output, secondArgs: raw, temp }
 }
 
-/** The restarted run's arguments minus the notice the session launcher injected in front of them. */
 function withoutVajraNotice(args, agent) {
   const out = []
   for (let i = 0; i < args.length; i++) {
@@ -712,9 +671,6 @@ test('restricted network works through vajra run, and its banner is on stderr', 
   assert.ok(await waitFor(() => readdirSync(fx.temp).length === 0), `temporary directories left behind: ${readdirSync(fx.temp).join(', ')}`)
 })
 
-// Found by running OpenCode through a host program on a fresh HOME: `opencode serve`
-// does `mkdir -p ~/.config/opencode` at startup, and the sandbox home is read-only, so without the
-// directory already on the host it died with EROFS on `~/.config` before serving anything.
 test('a direct opencode run on a fresh home also gets its read-only config directory, so its startup mkdir -p succeeds', { skip }, t => {
   const fx = makeFixture(t, { state: false, agents: [] })
   writeFileSync(join(fx.bin, 'opencode'), `#!/bin/sh
@@ -732,9 +688,6 @@ if echo changed > "$HOME/.config/opencode/settings.json" 2>/dev/null; then echo 
 })
 
 test('an opencode config directory that cannot be made safely is left alone, not a reason to refuse the start', { skip }, t => {
-  // A ~/.config that is a link into a dotfiles repository, and an XDG_CONFIG_HOME outside HOME, are both
-  // ordinary; the config directory is only a convenience for opencode's startup mkdir, so neither may
-  // make the run fail (the write directories keep their stricter refusal, tested above).
   const fx = makeFixture(t, { state: false, agents: [] })
   writeFileSync(join(fx.bin, 'opencode'), '#!/bin/sh\necho started\n')
   chmodSync(join(fx.bin, 'opencode'), 0o755)

@@ -8,12 +8,6 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 
-/**
- * Loopback forwarding for a restricted shell: exact host ports the shell may reach (`--allow-loopback`,
- * `--allow-parent-loopback`) and exact ports of its own servers the host may reach (`--publish`). Every other
- * loopback port stays on its own side of the namespace.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { startEgressProxy } = await import(pathToFileURL(join(dist, 'network', 'proxy.js')).href)
@@ -32,7 +26,6 @@ function server(t, reply = 'HOST-SERVICE') {
   }))
 }
 
-/** Whether this host has a ::1 loopback address at all; the IPv6 cases below skip cleanly without one. */
 const ipv6Works = await new Promise(resolve => {
   const probe = net.createServer()
   probe.once('error', () => resolve(false))
@@ -83,7 +76,6 @@ test('the proxy lets exactly the named host loopback ports through, and nothing 
 test('ports parse strictly', () => {
   assert.equal(parsePort('3773', '--allow-loopback'), 3773)
   for (const bad of ['0', '65536', '-1', 'abc', '80x', '']) assert.throws(() => parsePort(bad, '--publish'), /port number/)
-  // A plain port is the host's 127.0.0.1, as it has always meant; [::1]:<port> is the host's ::1 exactly.
   assert.deepEqual(parseLoopbackEndpoint('3773', '--allow-loopback'), { port: 3773, family: 4 })
   assert.deepEqual(parseLoopbackEndpoint('[::1]:3773', '--allow-loopback'), { port: 3773, family: 6 })
   for (const bad of ['0', '[::1]:0', '[::1]:65536', '[::1]3773', '::1:3773', '[::ffff:127.0.0.1]:3773', 'localhost:3773', '127.0.0.1:3773', '[0:0:0:0:0:0:0:1]:3773']) {
@@ -108,16 +100,15 @@ test('parent discovery reads only the ancestors\' listening loopback sockets', t
   mkdirSync(join(proc, 'net'))
   const row = (local, state, inode) => `   0: ${local} 00000000:0000 ${state} 00000000:00000000 00:00000000 00000000  1000        0 ${inode} 1`
   writeFileSync(join(proc, 'net', 'tcp'), ['  sl  local_address ...',
-    row('0100007F:0EBD', '0A', '111'),   // 127.0.0.1:3773, listening, ancestor 100
-    row('00000000:1F90', '0A', '222'),   // 0.0.0.0:8080: not loopback
-    row('0100007F:1F91', '01', '333'),   // established, not listening
-    row('0100007F:2000', '0A', '444'),   // listening, but not an ancestor
-    row('0100007F:2001', '0A', '999'),   // pid 1 is never looked at
+    row('0100007F:0EBD', '0A', '111'),
+    row('00000000:1F90', '0A', '222'),
+    row('0100007F:1F91', '01', '333'),
+    row('0100007F:2000', '0A', '444'),
+    row('0100007F:2001', '0A', '999'),
   ].join('\n'))
   writeFileSync(join(proc, 'net', 'tcp6'), ['  sl ...', row('00000000000000000000000001000000:1F92', '0A', '333')].join('\n'))
   assert.deepEqual(parentLoopbackPorts(300, { procRoot: proc }), [
     { port: 3773, family: 4 },
-    // 8082 is the tcp6 ::1 listener of ancestor 200, kept as family 6: it opens [::1]:8082 only.
     { port: 8082, family: 6 },
   ])
 })
@@ -148,10 +139,6 @@ try:
     print('${label}=' + urllib.request.urlopen('${url}', timeout=5).read().decode())
 except Exception as e: print('${label}=refused', type(e).__name__)"`
 
-// A raw IPv6 socket for the [::1] URL: python's urllib hands a bracketed [::1] URL to the *_PROXY
-// relay (its NO_PROXY bypass does not match the bracketed spelling), which is the client's proxy-env
-// handling, not the forwarding path under test. A program that connects to [::1] itself reaches the
-// forwarder's ::1 listener, and that is what this exercises.
 const fetch6 = (label, port) => `python3 -c "
 import socket
 try:
@@ -207,7 +194,6 @@ test('a published port lets the host reach a server inside a restricted shell, a
 
 test('--allow-parent-loopback reaches the port the program that started Vajra listens on', { skip }, async t => {
   const fx = fixture(t)
-  // This test process is the parent: its own server is the "caller's" service.
   const port = await server(t, 'PARENT-MCP')
   const result = await new Promise(resolve => {
     const child = fx.start(['--allow-parent-loopback', '--agent', 'none', '--', 'sh', '-c', fetchWith(port)])
@@ -236,17 +222,12 @@ test('a restricted shell named with --allow-loopback [::1]:<port> reaches the ho
   assert.equal(result.status, 0)
   assert.match(result.out, /^V6=HOST6-SERVICE$/m, result.out)
   assert.match(result.out, /^LOCAL=HOST6-SERVICE$/m, result.out)
-  // The forwarder also listens on 127.0.0.1 inside the namespace for a family-6 entry, and carries
-  // that connection to [::1] on the host: a program given a 127.0.0.1 URL still reaches the IPv6
-  // service it was pointed at, never an unrelated IPv4 one.
   assert.match(result.out, /^V4URL=HOST6-SERVICE$/m, result.out)
 })
 
 test('a [::1]-only ancestor service is reached as [::1] and localhost, and the unrelated IPv4 listener on the same port is not', { skip: skip6 }, async t => {
   const fx = fixture(t)
-  // The launcher is the ancestor process vajra walks: it holds only the [::1] listener. The IPv4
-  // decoy on the same port is held by a child of the launcher — a sibling of vajra, never an
-  // ancestor — so parent discovery cannot have found it, and the proxy must not dial it either.
+  // The decoy on the same port is held by a child of the launcher — a sibling of vajra, never an ancestor — so parent discovery cannot have found it, and the proxy must not dial it either.
   const launcher = join(fx.root, 'parent6-launcher.mjs')
   writeFileSync(launcher, `
 import net from 'node:net'

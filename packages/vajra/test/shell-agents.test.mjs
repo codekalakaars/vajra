@@ -6,16 +6,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-/**
- * Scoping a shell to chosen agents: `--agent <list>` on `vajra run` and on the
- * plain `vajra` shell grants only those agents' state, environment variables
- * and network presets. With no `--agent`, the plain shell grants the agents
- * installed on this machine (binary on PATH or state directory present, the
- * same detection `vajra doctor` reports), falling back to all of them when
- * none is detected. Every agent's fake login is in the throwaway HOME, so a
- * leak is a real kernel result, not a policy summary.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
@@ -39,8 +29,6 @@ function fixture(t, { state = AGENTS, binaries = [] } = {}) {
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const project = join(root, 'project')
   const home = join(root, 'home')
-  // The fake bin lives under home, beside where real agent binaries go: a bin beside
-  // home would make `vajra why`'s PATH-parent rule cover the whole fixture root.
   const bin = join(home, '.local', 'bin')
   const temp = join(root, 'tmp')
   for (const dir of [project, home, bin, temp]) mkdirSync(dir, { recursive: true })
@@ -59,9 +47,6 @@ function fixture(t, { state = AGENTS, binaries = [] } = {}) {
     HOME: home,
     TMPDIR: temp,
     SHELL: '/bin/bash',
-    // Only the fake bin and the system dirs: no agent on this machine's real
-    // PATH can be detected, and the tools below (sh, ls, test) are absolute
-    // or in /usr/bin or /bin.
     PATH: `${bin}:/usr/bin:/bin`,
     XDG_DATA_HOME: '',
     XDG_STATE_HOME: '',
@@ -82,7 +67,6 @@ function fixture(t, { state = AGENTS, binaries = [] } = {}) {
   return { root, project, home, bin, env, run }
 }
 
-/** Probe, in the shell's own terms, which logins are readable: `READABLE <agent>` or `ENOENT <agent>`. */
 const probeLogins = AGENTS.map(name => `if test -r "$HOME/${LOGIN[name]}"; then echo "READABLE ${name}"; else echo "ENOENT ${name}"; fi`).join('\n')
 
 test('a list of two agents grants only those two logins', { skip }, t => {

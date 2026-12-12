@@ -50,8 +50,6 @@ function sessionDir(root, id) {
   return dir
 }
 
-// ------------------------------------------------------------- Landlock rows
-
 test('landlock features above ABI 3 say which are used: TCP and ioctl are not, abstract-socket scoping is', () => {
   assert.deepEqual(landlockFeatures(undefined), [])
   const at4 = landlockFeatures(4)
@@ -82,8 +80,6 @@ test('the Sockets row explains itself: blocked at ABI 6 with the feature list, r
   assert.match(at5.lines.join('\n'), /reachable while the network is open/)
   assert.match(at5.lines.join('\n'), /ABI 5 device-ioctl: not used/)
 })
-
-// ------------------------------------------------------------------- agents
 
 test('agents: a fake PATH reports versions with display variables removed, missing agents are info, state presence is named', (t) => {
   const root = throwaway(t)
@@ -131,8 +127,6 @@ test('agents: a hung --version times out as a problem instead of hanging doctor'
   assert.match(found.detail, /did not answer --version/)
 })
 
-// ----------------------------------------------------------------- activity
-
 test('activity: missing is ok and will be created 0700; an existing 0700 directory counts its sessions', (t) => {
   const root = throwaway(t)
   const env = envFor(root)
@@ -161,7 +155,6 @@ test('activity: a permissive mode is a problem naming the exact chmod; a symboli
   const loose = checkActivity({ env })
   assert.equal(loose.status, 'problem')
   assert.match(loose.fix, new RegExp(`chmod 700 ${dir}`))
-  // A symlink to a filled tree: the count behind it must not be taken.
   const target = join(root, 'elsewhere')
   mkdirSync(target, { recursive: true })
   sessionDir(target, '20261211-010203-abcd')
@@ -173,8 +166,6 @@ test('activity: a permissive mode is a problem naming the exact chmod; a symboli
   assert.equal(linked.data.sessions, 0)
   assert.match(linked.fix, /unlink/)
 })
-
-// ---------------------------------------------------------- restricted probe
 
 test('restricted probe passes end to end on this machine', { skip: sandboxCapabilities().filesystem === 'enforced' ? false : 'cannot confine' }, async (t) => {
   const root = throwaway(t)
@@ -201,8 +192,6 @@ test('restricted probe: a failing namespace probe is a clear problem with the bu
 test('restricted probe: a too-long runtime path makes the proxy start fail clearly', async (t) => {
   const root = throwaway(t)
   const env = envFor(root)
-  // A private directory whose name alone pushes the socket path past the
-  // ~108-byte Unix limit, so the real proxy bind must refuse it.
   let base = root
   while (Buffer.byteLength(join(base, 'vajra-net-XXXXXX', 'egress.sock')) <= 108) base = join(base, 'a-very-long-directory-name-for-the-socket-path')
   mkdirSync(base, { recursive: true, mode: 0o700 })
@@ -243,8 +232,6 @@ test('restricted probe: a failing restricted run names its cause on one line and
   assert.doesNotMatch(found.detail, /at somewhere/)
   assert.match(found.fix, /vajra run --network restricted -- true/)
 })
-
-// ------------------------------------------------------- command recording
 
 test('command recording: a traced throwaway true that starts is ok', async (t) => {
   const root = throwaway(t)
@@ -305,8 +292,6 @@ test('command recording probe passes end to end on this machine', { skip: sandbo
   assert.equal(found.status, 'ok', `${found.text} ${found.detail ?? ''}`)
 })
 
-// -------------------------------------------------------- dashboard directory
-
 test('dashboard directory: missing and existing 0700 directories are ok when the socket path fits', (t) => {
   const root = throwaway(t)
   const env = envFor(root)
@@ -363,7 +348,6 @@ test('dashboard directory: a socket path over about 100 bytes is info with the s
   assert.equal(found.data.fits, false)
   assert.match(found.text, /dashboard cannot control sessions/)
   assert.match(found.fix, /shorten XDG_STATE_HOME/)
-  // An existing private directory at the same long path still reports its mode.
   const dir = join(longState, 'vajra', 'control')
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   chmodSync(dir, 0o700)
@@ -378,7 +362,7 @@ test('activity and dashboard rows: a state root that cannot be created is a prob
   const ro = join(root, 'ro')
   mkdirSync(ro, { mode: 0o555 })
   chmodSync(ro, 0o555)
-  t.after(() => { try { chmodSync(ro, 0o755) } catch { /* the throwaway cleanup may run first */ } })
+  t.after(() => { try { chmodSync(ro, 0o755) } catch {   } })
   const env = envFor(root, { XDG_STATE_HOME: join(ro, 'state') })
   const activity = checkActivity({ env, countSessions: () => 0 })
   assert.equal(activity.status, 'problem')
@@ -390,14 +374,11 @@ test('activity and dashboard rows: a state root that cannot be created is a prob
   assert.match(dashboard.text, /cannot be created/)
   assert.match(dashboard.fix, /XDG_STATE_HOME/)
   assert.equal(dashboard.data.creatable, false)
-  // The /proc case that used to hang a session start: doctor must say so too.
   const procEnv = envFor(root, { XDG_STATE_HOME: '/proc/vajra-test-state' })
   const procActivity = checkActivity({ env: procEnv, countSessions: () => 0 })
   assert.equal(procActivity.status, 'problem')
   assert.match(procActivity.text, /cannot be created/)
 })
-
-// ---------------------------------------------------------------------- user
 
 test('user row: root is a problem naming the fix, root with the opt-in is info, a normal user has no row', () => {
   const root = checkUser({ env: {}, uid: 0 })
@@ -412,8 +393,6 @@ test('user row: root is a problem naming the fix, root with the opt-in is info, 
   assert.equal(checkUser({ env: {}, uid: 1000 }), null)
   assert.equal(checkUser({ env: {}, uid: null }), null)
 })
-
-// ------------------------------------------------------------ shell agents
 
 test('shell agents summary: the plain shell grants the installed agents, named the way a person types them', (t) => {
   const root = throwaway(t)
@@ -448,8 +427,6 @@ test('shell agents summary: existing agent state counts as installed, and none d
   assert.deepEqual(none.data.granted, ['claude', 'opencode', 'codex'])
   assert.match(none.text, /none detected as installed, so all are granted/)
 })
-
-// -------------------------------------------------------------- render + json
 
 test('renderChecklist: info extra rows never block ready; a problem extra row does, with its fix shown', () => {
   const caps = { platform: 'linux', filesystem: 'enforced', mechanism: 'landlock', details: 'Landlock ABI 4', abi: 4 }

@@ -3,17 +3,10 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-/**
- * Before a restart, the control page says what it will do: which agent is resumed and how, and which other processes in
- * the shell will end. A dev server or a build the developer started in the shell is lost by a restart, and learning
- * that afterwards is the worst time.
- */
-
 const { restartPreview } = await import(pathToFileURL(join(import.meta.dirname, '..', 'dist', 'session', 'preview.js')).href)
 
 const proc = (pid, ppid, name, args = [name], extra = {}) => ({ pid, ppid, name, args, argsExact: true, ...extra })
 
-// root bwrap -> inner guard -> bash -> claude -> (node tool, bash tool) ; bash -> vite, sleep, sleep
 const table = [
   proc(100, 1, 'bwrap', ['bwrap', '--die-with-parent', 'node', '/x/shell-inner.js']),
   proc(101, 100, 'bwrap', ['bwrap', 'node', '/x/shell-inner.js']),

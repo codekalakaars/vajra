@@ -5,19 +5,12 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpath
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-/**
- * `vajra guard` against the real kernel: a command is started under Landlock and
- * tried against files inside and outside the project. These skip on a machine that
- * cannot confine, because there is nothing to check there.
- */
-
 const cli = join(import.meta.dirname, 'support', 'guard-cli.mjs')
 const vajra = join(import.meta.dirname, '..', 'dist', 'cli', 'index.js')
 const { sandboxCapabilities } = await import('@codekalakaars/vajra-sandbox')
 const enforced = sandboxCapabilities().filesystem === 'enforced'
 const skip = enforced ? false : 'this machine cannot confine file access'
 
-/** A project, and a sibling directory that is outside it and holds a secret. */
 function world(t) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-guard-test-')))
   t.after(() => rmSync(root, { recursive: true, force: true }))
@@ -31,7 +24,6 @@ function world(t) {
   return { root, project, outside }
 }
 
-/** Write the project's `.vajra.json`. Without one, the project is read-only. */
 function policy(project, paths) {
   writeFileSync(join(project, '.vajra.json'), JSON.stringify({ version: 1, paths }))
 }
@@ -59,10 +51,7 @@ test('files the command creates are readable and runnable, not just writable', {
 })
 
 test('create rules refuse outside the view, unless the policy file was absent when the outer process loaded the policy', { skip }, t => {
-  // The refusal is the guard's: create grants write over everything beneath the folder, so a writable
-  // .vajra.json (mounted read-only only by the view) must refuse a view-less run. The outer shell passes
-  // whether the file existed at its load: absent then, a file a sibling session planted since is judged
-  // at the next start, and must not refuse this one (the many-sessions race). Both branches, deterministically:
+  // A policy file planted after the outer load is judged at the next start and must not refuse this one (the many-sessions race); both branches are run deterministically here.
   const runGuarded = join(import.meta.dirname, 'support', 'run-guarded.mjs')
   const { root, project } = world(t)
   const home = join(root, 'home')
@@ -281,22 +270,6 @@ test('vajra --help lists doctor and no guard or shell command', () => {
   assert.doesNotMatch(out, /^\s+(guard|shell)\b/m)
 })
 
-// The filter is tested through perl's raw syscall(), by call name, with the number for this
-// architecture. Each call is one that behaves differently with and without the filter, so a
-// pass means the filter was there. A wrong number in a table makes the "refused" assertions
-// below fail (the call it names is allowed, or does not exist), which is the point: on the
-// CI arm64 runner this test is the first time the arm64 table is executed.
-// Numbers verified against the kernel headers: x64 from
-// /usr/include/x86_64-linux-gnu/asm/unistd_64.h (ioctl line 20: 16, clone line 60: 56,
-// ptrace line 105: 101, mount line 169: 165, unshare line 276: 272, io_uring_setup
-// line 340: 425) and arm64 from /usr/include/asm-generic/unistd.h (ioctl line 95: 29,
-// mount line 122: 40, unshare line 266: 97, ptrace line 329: 117, clone line 566: 220,
-// io_uring_setup line 759: 425), and every other entry likewise from its __NR_ line in
-// those files, cross-checked against the libc crate's SYS_* constants for each target
-// (linux/gnu/b64/x86_64/not_x32.rs and linux/gnu/b64/aarch64/mod.rs), which is what
-// seccomp.rs builds the filter from. The Rust test
-// `syscall_numbers_match_the_kernel_headers_for_this_architecture` pins the numbers
-// exercised here on whichever architecture it runs.
 const SYS = {
   x64: {
     ptrace: 101, process_vm_readv: 310, process_vm_writev: 311,
@@ -330,15 +303,6 @@ const SYS = {
     ioctl: 29, clone: 220, clone3: 435, renameat2: 276,
   },
 }
-// x64 names with no arm64 entry, and why. The generic table has no iopl, ioperm or
-// modify_ldt (arm64 has no port-privilege levels or a local descriptor table), and no
-// fork, vfork or open either; those are not denied outright (clone and openat, which
-// both architectures have, are the calls that matter, and no denied name is affected).
-// The generic clock_settime64 (404) and clock_adjtime64 (405) are also absent here:
-// they are 32-bit-only entries (the header guards them with __SYSCALL_COMPAT or a
-// 32-bit long, they are not in the native arm64 table, and libc defines no SYS_* for
-// them on aarch64), and a 32-bit compat task on arm64 reports AUDIT_ARCH_ARM, so the
-// filter's architecture check stops it before any number is compared.
 const ABSENT_ON_ARM64 = {
   iopl: 'x86 port-privilege call; the generic table has no iopl',
   ioperm: 'x86 port-privilege call; the generic table has no ioperm',
@@ -356,7 +320,6 @@ const rawCalls = !enforced
 const rawCall = (number, args) => `perl -e 'my $r = syscall(${number}, ${args}); print $r < 0 ? $!+0 : "ok"'`
 
 test('seccomp: syscall tables cover the same calls on x64 and arm64', () => {
-  // Runs everywhere, including where the filter cannot: it only compares the tables.
   for (const name of Object.keys(SYS.x64)) {
     assert.ok(
       name in SYS.arm64 || name in ABSENT_ON_ARM64,
@@ -379,20 +342,13 @@ test('seccomp: syscall tables cover the same calls on x64 and arm64', () => {
 test('seccomp: ptrace is refused, and io_uring and new namespaces with it', { skip: rawCalls }, (t) => {
   const { project } = world(t)
   const EPERM = '1'
-  // ptrace of a pid that does not exist is ESRCH when allowed; the filter answers EPERM first.
+  // ptrace of a pid that does not exist is ESRCH when allowed; the filter answers EPERM first, which is what this asserts.
   assert.equal(sh(project, rawCall(syscalls.ptrace, '16, 999999999, 0, 0')).stdout, EPERM, 'ptrace')
   assert.equal(sh(project, rawCall(syscalls.io_uring_setup, '0, 0')).stdout, EPERM, 'io_uring_setup')
   assert.equal(sh(project, rawCall(syscalls.unshare, '0')).stdout, EPERM, 'unshare, which is a no-op when allowed')
   assert.equal(sh(project, rawCall(syscalls.mount, '0, 0, 0, 0, 0')).stdout, EPERM, 'mount')
 })
 
-// Opening a file by handle skips the path the rules judge, and loading kernel
-// or BPF code would put new code in the kernel. Both are on the filter's deny
-// list. The unprivileged caller gets EPERM from the kernel for most of these
-// even without the filter (they need capabilities it does not have), so only
-// bpf has a distinguishing control: with a null, zero-size attribute the
-// kernel answers EINVAL when the call is allowed through, and the filter
-// answers EPERM first.
 test('seccomp: opening by handle and loading kernel or BPF code are refused', { skip: rawCalls }, (t) => {
   const { project } = world(t)
   const EPERM = '1'
@@ -407,7 +363,6 @@ test('seccomp: opening by handle and loading kernel or BPF code are refused', { 
 })
 
 test('seccomp: the same calls behave differently without the filter', { skip: rawCalls }, () => {
-  // The control for the test above: plain perl, no guard.
   const plain = (number, args) => spawnSync('sh', ['-c', rawCall(number, args)], { encoding: 'utf-8' }).stdout
   assert.equal(plain(syscalls.ptrace, '16, 999999999, 0, 0'), '3', 'ptrace of a missing pid is ESRCH')
   assert.equal(plain(syscalls.unshare, '0'), 'ok', 'unshare(0) succeeds')
@@ -415,20 +370,15 @@ test('seccomp: the same calls behave differently without the filter', { skip: ra
 
 test('seccomp: ordinary work still runs under the filter', { skip: enforced ? false : 'cannot confine' }, (t) => {
   const { project } = world(t)
-  // fork, threads, pipes, node and a compiler-style workload all make syscalls the filter must leave alone.
   const result = sh(project, 'echo a | cat | wc -c; node -e "setTimeout(() => console.log(process.version.length > 0), 10)"; (sleep 0.1 &) ; wait')
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /2/)
   assert.match(result.stdout, /true/)
 })
 
-// A rename can leave a character device (0, 0) at the old name, which is a device node made without `mknod`, so the
-// path rules never refuse it. Folders that allow rename (write with delete, and create folders) would otherwise let a
-// command put one into the project, where on an overlay filesystem it hides the file beneath it.
 test('seccomp: a rename cannot leave a whiteout device node behind, and other renames still work', { skip: rawCalls }, (t) => {
   const { project } = world(t)
   policy(project, { 'src/': { write: true, delete: true } })
-  // Perl refuses to hand a literal string to syscall (it may write to it), so the names go in as variables.
   const rename = (flag, from, to) => `perl -e 'my ($a, $b) = ("${from}", "${to}"); my $r = syscall(${syscalls.renameat2}, -100, $a, -100, $b, ${flag}); print $r < 0 ? $!+0 : "ok"'`
   const refused = sh(project, `echo x > src/t; ${rename(4, 'src/t', 'src/tt')}`)
   assert.equal(refused.stdout, '1', 'RENAME_WHITEOUT is refused with EPERM')
@@ -436,7 +386,6 @@ test('seccomp: a rename cannot leave a whiteout device node behind, and other re
   assert.equal(readFileSync(join(project, 'src', 't'), 'utf-8'), 'x\n', 'and no device node took the old name')
   const plain = sh(project, `echo y > src/u; ${rename(0, 'src/u', 'src/uu')}; ${rename(1, 'src/uu', 'src/u')}`)
   assert.equal(plain.stdout, 'okok', 'a plain rename and a no-replace rename still pass')
-  // The control: the same call with no filter leaves a device behind, so the filter is what stopped it.
   const dir = mkdtempSync(join(tmpdir(), 'vajra-whiteout-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   writeFileSync(join(dir, 't'), 'x\n')
@@ -446,26 +395,14 @@ test('seccomp: a rename cannot leave a whiteout device node behind, and other re
 
 test('seccomp: a command cannot type into the terminal it shares with the person', { skip: rawCalls }, (t) => {
   const { project } = world(t)
-  // TIOCSTI on stdin, which is a pipe here: ENOTTY (25) when allowed, EPERM (1) from the filter.
-  // 0x5412 is TIOCSTI in asm-generic/ioctls.h on both architectures.
   assert.equal(sh(project, rawCall(syscalls.ioctl, '0, 0x5412, 0')).stdout, '1')
   const plain = spawnSync('sh', ['-c', rawCall(syscalls.ioctl, '0, 0x5412, 0')], { encoding: 'utf-8' })
   assert.equal(plain.stdout, '25', 'control: without the filter the call reaches the terminal check')
 })
 
-// The rest of seccomp.rs's deny list, exercised on the real kernel. Arguments are null or bad
-// descriptors, so a call that slipped past the filter fails harmlessly instead of doing the thing.
-// Several of these (fsmount, fspick, settimeofday, swapon, the x86 port calls, userfaultfd on a
-// kernel with vm.unprivileged_userfaultfd=0) also answer EPERM to an unprivileged caller without
-// the filter; for those the filter's part is the deny list the Rust unit tests pin, exactly as
-// the open_by_handle_at row in docs/threat-model.md says. The others answer a different errno
-// without the filter (EINVAL, EFAULT, EBADF, ESRCH, or success), so EPERM here is the filter's.
 test('seccomp: the rest of the deny list is refused on the real kernel', { skip: rawCalls }, (t) => {
   const { project } = world(t)
   const EPERM = '1'
-  // process_vm_* and kcmp name this process: perl reads `$$` in a syscall argument list as a
-  // dereference, so the pid goes through a variable (a 0 pid would be ESRCH, not the outcome
-  // the kernel gives a real self-call).
   const selfCall = (number, rest) => `perl -e 'my $p = $$; my $r = syscall(${number}, $p, ${rest}); print $r < 0 ? $!+0 : "ok"'`
   const raw = (name, args) => [name, rawCall(syscalls[name], args)]
   const cases = [
@@ -504,11 +441,6 @@ test('seccomp: the rest of the deny list is refused on the real kernel', { skip:
   }
 })
 
-// kcmp compares another process's kernel objects and a pidfd can be made to hand back a
-// descriptor (pidfd_getfd) or deliver a signal to a process by number (pidfd_send_signal):
-// the same reaching-into-other-processes family as ptrace and process_vm_*, so the filter
-// refuses all of them. Without the filter: kcmp of a process against itself is 0, pidfd_open
-// of a missing pid is ESRCH (3), and pidfd_getfd / pidfd_send_signal on a bad descriptor is EBADF (9).
 test('seccomp: kcmp and the pidfd calls are refused', { skip: rawCalls }, (t) => {
   const { project } = world(t)
   const EPERM = '1'
@@ -519,9 +451,6 @@ test('seccomp: kcmp and the pidfd calls are refused', { skip: rawCalls }, (t) =>
   assert.equal(sh(project, rawCall(syscalls.pidfd_send_signal, '-1, 0, 0, 0')).stdout, EPERM, 'pidfd_send_signal')
 })
 
-// clone3 takes its flags from a struct in memory, which the filter cannot read, so it answers
-// ENOSYS and libc falls back to clone, whose namespace flags the filter does check. Without
-// the filter a null struct with size 0 is EINVAL (22).
 test('seccomp: clone3 is refused with ENOSYS, so the checked clone path is the one used', { skip: rawCalls }, (t) => {
   const { project } = world(t)
   assert.equal(sh(project, rawCall(syscalls.clone3, '0, 0')).stdout, '38', 'clone3')
@@ -529,15 +458,6 @@ test('seccomp: clone3 is refused with ENOSYS, so the checked clone path is the o
   assert.equal(plain.stdout, '22', 'control: without the filter clone3 reaches the kernel')
 })
 
-// A netlink socket talks to the kernel's own subsystems (routes, uevents, generic netlink)
-// and a packet or raw socket bypasses the transport rules: none of them is a TCP connection
-// to an allowlisted host, which is the only network act a confined command has. The filter
-// refuses socket() for AF_NETLINK and AF_PACKET and for a SOCK_RAW type in any family. Raw
-// and packet sockets also need CAP_NET_RAW, which an unprivileged caller lacks, so the kernel
-// refuses those two with or without the filter here; netlink needs no capability and is the
-// distinguishing case (it succeeds without the filter). Ordinary stream and datagram sockets
-// still work. The syscall's domain and type are its first two arguments, which the filter can
-// read; the numbers are AF_NETLINK 16, AF_PACKET 17 and SOCK_RAW 3 on both architectures.
 const hasPython = spawnSync('python3', ['-c', ''], { encoding: 'utf-8' }).status === 0
 test('seccomp: netlink, packet and raw sockets are refused, ordinary ones are not', { skip: rawCalls || !hasPython }, (t) => {
   const { project } = world(t)
@@ -574,7 +494,6 @@ test('a symbolic link can be made in a writable place, and it opens nothing the 
   const { project, outside } = world(t)
   const place = join(outside, 'state')
   mkdirSync(place)
-  // The place is granted for writing, as an agent's own state directory is. The secret beside it is not.
   const made = sh(project, `ln -s ${join(outside, 'secret.txt')} ${place}/link && echo made-link; cat ${place}/link 2>&1 | head -1; ln -s ${join(project, 'a.txt')} ${place}/inside && cat ${place}/inside`, ['--allow-write', place])
   assert.match(made.stdout, /made-link/, 'the link can be made')
   assert.match(made.stdout, /Permission denied/, 'but following it to the ungranted secret is refused')

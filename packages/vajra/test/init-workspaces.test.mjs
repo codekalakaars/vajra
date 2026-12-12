@@ -28,15 +28,12 @@ function dir(root, rel) {
   mkdirSync(join(root, rel), { recursive: true })
 }
 
-/** The proposal must pass the real policy validator, not just look plausible. */
 function assertValid(root, proposal) {
   writeFileSync(join(root, '.vajra.json'), JSON.stringify(proposal.policy))
   assert.doesNotThrow(() => loadProjectPolicy(root))
 }
 
 function cleanEnv(home) {
-  // A spawned process never gets this machine's display or the real home:
-  // the CLI would otherwise consult (and write caches under) them.
   const env = { ...process.env, HOME: home }
   delete env.DISPLAY
   delete env.WAYLAND_DISPLAY

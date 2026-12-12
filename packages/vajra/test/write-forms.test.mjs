@@ -7,16 +7,6 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { runInView } from './support/run-in-view.mjs'
 
-/**
- * Rewriting a file that was created during the shell's own session, through the full stack:
- * bubblewrap's view, Landlock and seccomp.
- *
- * A file that exists when the shell starts gets a rule of its own. A file made during the
- * session does not; it only inherits the rule of the folder around it. So the folder's rule
- * has to allow both writing and truncating a child, or `> new.txt` works once and the second
- * `> new.txt` (or a build tool's second write) is refused.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
 
@@ -24,7 +14,6 @@ const view = probeBubblewrap()
 const skip = view.works ? false : `bubblewrap cannot build the view here: ${view.detail}`
 const bwrap = view.path ?? 'bwrap'
 
-/** One shell word, so a multi-line program reaches python as it was written. */
 const shellQuote = value => `'${value.replaceAll("'", "'\\''")}'`
 
 const python = (() => {
@@ -43,7 +32,6 @@ function fixture(t, policy, dirs = [], files = {}) {
 
 test('a writable folder lets a file be created, appended to and truncated again in one session', { skip }, t => {
   const root = fixture(t, { paths: { 'src/': { write: true } } }, ['src'])
-  // The exact sequence that failed: create with `>`, append with `>>`, then `>` empties it.
   const result = runInView(root, 'echo a > src/n.txt && echo a >> src/n.txt && echo b > src/n.txt && cat src/n.txt', bwrap)
   assert.equal(result.status, 0, result.stderr)
   assert.equal(result.stdout, 'b\n')
@@ -83,23 +71,15 @@ test('a read-only folder refuses to create the file in the first place', { skip 
 test('a create folder still pins the files that existed, and its new files can be rewritten', { skip }, t => {
   const root = fixture(t, { paths: { 'drop/': { create: true } } }, ['drop'], { 'drop/old.txt': 'old\n' })
 
-  // The view binds every name that exists read-only, so create never changes an old file.
   const existing = runInView(root, 'echo x > drop/old.txt', bwrap)
   assert.notEqual(existing.status, 0, 'an existing file in a create folder must stay read-only')
   assert.equal(readFileSync(join(root, 'drop', 'old.txt'), 'utf-8'), 'old\n')
 
-  // A file made during this session has no mount of its own; the folder rule is all it has.
   const made = runInView(root, 'echo a > drop/new.txt && echo b > drop/new.txt && echo c >> drop/new.txt && echo d > drop/new.txt', bwrap)
   assert.equal(made.status, 0, made.stderr)
   assert.equal(readFileSync(join(root, 'drop', 'new.txt'), 'utf-8'), 'd\n')
 })
 
-// An editor or agent saves by writing a temporary file and renaming it over the name it means (Claude Code's
-// Write tool does this). In a create folder that rename needs the right to remove a name, which create alone
-// did not give, so a save of a new file failed and left the temporary file behind. A create folder now also
-// lets the command remove and rename what it made, because every name that existed at launch is its own
-// read-only mount in the view: the kernel refuses to unlink or rename over a mount point (EBUSY), and the
-// files inside an existing folder are on a read-only mount (EROFS).
 test('a create folder lets a new file be saved by rename and removed, and still pins what existed', { skip }, t => {
   const root = fixture(t, { paths: { 'drop/': { create: true } } }, ['drop', 'drop/sub'], { 'drop/old.txt': 'old\n', 'drop/sub/inner.txt': 'inner\n' })
 
@@ -134,9 +114,6 @@ test('a create root lets a new file be saved by rename, and the policy file and 
   assert.equal(readFileSync(join(root, 'docs', 'a.md'), 'utf-8'), 'a\n')
 })
 
-// Landlock rights add up, so delete on a create folder would also reach into every folder beneath it. A writable
-// folder there that was given no delete must keep its files, so then the create folder gets no delete either.
-// A link that existed at launch cannot be pinned by a mount, so a create folder holding one gets no delete.
 test('a create folder gets no delete when a writable folder beneath it has none, or when it holds a link', { skip }, t => {
   const root = fixture(t, { default: { create: true }, paths: { 'src/': { write: true } } }, ['src'], { 'src/keep.js': 'keep\n' })
   const refused = runInView(root, 'rm -f src/keep.js', bwrap)
@@ -150,14 +127,8 @@ test('a create folder gets no delete when a writable folder beneath it has none,
   assert.equal(existsSync(join(linked, 'drop', 'link')), true)
 })
 
-// ---- Attacks on a create folder's removal right ----------------------------------------------------------------
-// The safety claim is that only names made in this session can go. Each test below runs the attack through the full
-// view, Landlock and seccomp, and then checks that every name that existed at launch is the same inode with the same
-// text, so a refusal that happened to leave the tree alone for another reason cannot hide a swap.
-
 const exists = path => { try { lstatSync(path); return true } catch { return false } }
 
-/** Name -> kind, inode and text, for every path under `root`. A swapped name changes its inode even if the text matches. */
 function snapshot(root) {
   const out = {}
   const walk = rel => {
@@ -174,12 +145,10 @@ function snapshot(root) {
   return out
 }
 
-/** The names in `before` that are missing from `after` or are different there. New names are allowed. */
 function disturbed(before, after) {
   return Object.keys(before).filter(name => after[name] !== before[name])
 }
 
-/** renameat2 with a flag, which no shell command offers. Placed in the project, so it exists at launch and is read-only. */
 const RENAME2 = [
   'import ctypes, os, platform, sys',
   'libc = ctypes.CDLL(None, use_errno=True)',
@@ -203,10 +172,8 @@ test('a create root keeps every name that existed at launch, at any depth, again
     'rm -rf docs', 'rm -rf docs/deep', 'rm -f docs/deep/deeper/z.txt', 'mv docs/deep/deeper/z.txt docs/deep/q', 'mv docs/deep docs/d2', 'mv docs/a.md docs/b.md',
     'rm -f README.md', 'unlink README.md', 'rm -f .vajra.json', 'rmdir empty', 'mv empty moved', 'rm -rf sub', 'mv sub sub2',
     'echo x > t && mv -f t docs/deep/deeper/z.txt', 'echo x > t && mv -f t README.md', 'echo x > t && mv -f t .vajra.json', 'echo {} > t && mv -f t .vajra.json',
-    // A directory over a directory, a file over a directory, a directory over a file, and the session's own directory over an existing one.
     'mkdir m && mv -T m empty', 'mkdir m && mv -T m docs', 'touch f && mv -T f docs', 'touch f && mv -T f empty', 'mv -T docs empty', 'mkdir m && mv -T README.md m',
     'mv README.md docs/', 'echo x > docs/new',
-    // A hard link needs both names on one mount, and every existing name is its own mount.
     'echo x > t && ln README.md hl', 'echo x > t && ln -f t README.md', 'ln -f README.md t', 'echo x > t && ln -f t .vajra.json', 'ln -f docs/a.md docs/hl',
     'echo x > t; ' + rename2('exchange', 't', 'README.md'), 'mkdir d; ' + rename2('exchange', 'd', 'docs'), 'mkdir d; ' + rename2('exchange', 'd', 'empty'), 'echo x > t; ' + rename2('exchange', 't', '.vajra.json'),
     'echo x > t; ' + rename2('exchange', 't', 'docs/a.md'), 'echo x > t; ' + rename2('whiteout', 't', 'README.md'), 'echo x > t; ' + rename2('noreplace', 't', 'README.md'),
@@ -219,8 +186,6 @@ test('a create root keeps every name that existed at launch, at any depth, again
   }
 })
 
-// Landlock rights add up down the tree, so delete on the root reaches a nested create folder, which is a writable
-// mount of its own. A link in it is not a mount (a link cannot be bind-mounted over), so it was left removable.
 test('a create folder gets no delete when a create folder beneath it holds a link', { skip }, t => {
   const root = fixture(t, { default: { create: true }, paths: { 'docs/': { create: true } } }, ['docs'], { 'docs/a.md': 'a\n' })
   symlinkSync('../README.md', join(root, 'docs', 'link'))
@@ -230,7 +195,6 @@ test('a create folder gets no delete when a create folder beneath it holds a lin
     assert.deepEqual(disturbed(before, snapshot(root)), [], `${command} must leave the link as it was`)
     for (const name of readdirSync(root)) if (!(name in before)) rmSync(join(root, name), { recursive: true, force: true })
   }
-  // The folder still takes new files, and the ones made here can be saved by rename in the folder that has no link.
   const made = runInView(root, 'echo a > docs/n.txt', bwrap)
   assert.equal(made.status, 0, made.stderr)
 })
@@ -244,8 +208,6 @@ test('a nested create folder with no link lets its new names go, and keeps its o
   assert.equal(readFileSync(join(root, 'docs', 'a.md'), 'utf-8'), 'a\n')
 })
 
-// A writable folder rule beneath is on its own mount with its own rights. With delete it keeps them, and the files
-// beside it in the create folder stay pinned; without delete the create folder gets none, so the folder is unchanged.
 test('a writable folder beneath a create folder keeps exactly its own rights, with or without delete', { skip }, t => {
   const without = fixture(t, { paths: { 'drop/': { create: true }, 'drop/w/': { write: true } } }, ['drop/w'], { 'drop/w/k': 'k\n', 'drop/o': 'o\n' })
   const beforeWithout = snapshot(without)
@@ -266,8 +228,6 @@ test('a writable folder beneath a create folder keeps exactly its own rights, wi
   assert.equal(existsSync(join(withDelete, 'drop', 'w')), true)
 })
 
-// node_modules/ and target/ take one rule on the folder, at any depth, and it applies to everything beneath. A rule
-// with write and no delete must still keep its files when the root is a create folder.
 test('a create root keeps node_modules and target files that were given no delete, at any depth', { skip }, t => {
   const policy = { default: { create: true }, paths: { 'node_modules/': { write: true }, 'pkg/node_modules/': { write: true } } }
   const root = fixture(t, policy, ['node_modules', 'pkg/node_modules', 'target'], { 'node_modules/k': 'k\n', 'pkg/node_modules/k': 'k\n', 'target/t': 't\n' })
@@ -276,7 +236,6 @@ test('a create root keeps node_modules and target files that were given no delet
     runInView(root, command, bwrap)
     assert.deepEqual(disturbed(before, snapshot(root)), [], `${command} must leave the tree as it was`)
   }
-  // With delete on the folder rule, removal is the rule's own and stays in that folder.
   const open = fixture(t, { default: { create: true }, paths: { 'target/': { write: true, delete: true } } }, ['target'], { 'target/t': 't\n', 'README.md': 'r\n' })
   const done = runInView(open, 'rm -f target/t', bwrap)
   assert.equal(done.status, 0, done.stderr)
@@ -285,8 +244,6 @@ test('a create root keeps node_modules and target files that were given no delet
   assert.equal(readFileSync(join(open, 'README.md'), 'utf-8'), 'r\n')
 })
 
-// A hidden path under a create folder makes its parent a rebuilt, read-only tmpfs with every sibling bound back in.
-// That parent is itself a mount point inside the create folder, so it cannot be removed, replaced or written.
 test('a hidden path\'s rebuilt parent beneath a create folder cannot be removed, replaced or written', { skip: skip || (python ? false : 'python3 is not installed') }, t => {
   const root = fixture(t, { paths: { 'drop/': { create: true }, 'drop/sub/secret': { read: false } } }, ['drop/sub'], { '.rename2.py': RENAME2, 'drop/sub/secret': 's\n', 'drop/sub/open': 'o\n', 'drop/keep': 'k\n' })
   const before = snapshot(root)
@@ -298,8 +255,6 @@ test('a hidden path\'s rebuilt parent beneath a create folder cannot be removed,
   assert.equal(runInView(root, 'ls drop/sub', bwrap).stdout.includes('secret'), false, 'the hidden name is still not listed')
 })
 
-// Commit mode binds `.git/` read-write and pins its config, hooks, attributes and alternates read-only on top. The
-// root's removal right must not undo any of those pins, and the `.git` folder itself is a mount point.
 test('a create root in commit mode keeps the pinned git control files and the .git folder', { skip: skip || (python ? false : 'python3 is not installed') }, t => {
   const root = fixture(t, { default: { create: true }, git: 'commit' }, [], { '.rename2.py': RENAME2 })
   for (const args of [['init', '-q'], ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'x']]) {
@@ -318,16 +273,9 @@ test('a create root in commit mode keeps the pinned git control files and the .g
   }
 })
 
-// A name the developer's own tools make after launch has no mount in the view, so it is a name made "in this session"
-// as far as the kernel can tell: the command may change, rename and remove it, as it could already change it.
 test('a name made on the host after launch is in the create folder\'s reach, like any new name', { skip }, async t => {
   const root = fixture(t, { paths: { 'drop/': { create: true } } }, ['drop'])
-  // The in-view command announces it has started waiting (a marker in the
-  // create folder, visible on the host through the bind mount), and the
-  // host writes host.txt only then. The old fixed 1500 ms timer raced the
-  // launch: on a loaded machine it could fire before the view existed, so
-  // the file was a pre-launch file and the test passed without testing the
-  // after-launch case.
+  // Host writes host.txt only then, when signalled: the old fixed 1500ms timer raced the launch and on a loaded machine could fire before the view existed.
   const wait = 'touch drop/started-waiting; i=0; while [ ! -e drop/host.txt ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done; echo seen; mv drop/host.txt drop/renamed.txt && rm drop/renamed.txt && echo gone'
   const { runInViewAsync } = await import('./support/run-in-view.mjs')
   const writing = (async () => {
@@ -342,8 +290,6 @@ test('a name made on the host after launch is in the create folder\'s reach, lik
   assert.match(result.stdout, /gone/, result.stderr)
 })
 
-// A whiteout made by a rename is a character device (0, 0) in the project. No policy gives a command device nodes, and
-// the rename passes every path rule, so seccomp refuses the flag (see `seccomp.rs`).
 test('a create folder cannot be made to hold a whiteout device node by a rename', { skip: skip || (python ? false : 'python3 is not installed') }, t => {
   const root = fixture(t, { default: { create: true } }, ['drop'], { '.rename2.py': RENAME2 })
   const result = runInView(root, `echo x > t; ${rename2('whiteout', 't', 'tt')}; echo x > drop-t; ${rename2('whiteout', 'drop-t', 'drop-tt')}; true`, bwrap)
@@ -353,8 +299,6 @@ test('a create folder cannot be made to hold a whiteout device node by a rename'
   assert.equal(lstatSync(join(root, 'drop-t')).isFile(), true)
 })
 
-// `vajra init` proposes a create root, a write and delete rule for each output folder it finds, and a write rule for
-// each manifest. Every output folder of every ecosystem exists here at once, and the root keeps everything else.
 test('the policy vajra init proposes lets output folders be replaced and keeps the rest of the project pinned', { skip }, async t => {
   const { ECOSYSTEMS } = await import(pathToFileURL(join(dist, 'ecosystems', 'index.js')).href)
   const { detectProject } = await import(pathToFileURL(join(dist, 'cli', 'init-proposal.js')).href)
@@ -373,17 +317,12 @@ test('the policy vajra init proposes lets output folders be replaced and keeps t
   assert.equal(proposal.policy.default.create, true)
 
   const before = snapshot(root)
-  // The pinned names: what the policy gives no rule, and the manifests, which are writable but not removable.
   const pinned = ['rm -f README.md', 'rm -rf misc', 'mv misc misc2', 'rm -f misc/a.md', 'rm -f .vajra.json', 'echo x > t && mv -f t README.md', 'echo x > t && mv -f t package.json', 'rm -f package.json', 'rm -f Cargo.toml']
   for (const command of pinned) {
     runInView(root, command, bwrap, { networkMode: 'open' })
     assert.deepEqual(disturbed(before, snapshot(root)), [], `${command} must leave the project as it was`)
     for (const name of readdirSync(root)) if (!(name in before)) rmSync(join(root, name), { recursive: true, force: true })
   }
-  // Each output folder is the developer's to rebuild: remove a file in it, and replace one by rename.
-  // All of them run in one session (one marker segment per folder, each still its own
-  // rm/rename/cat sequence) instead of one launch per folder; the host restores each folder
-  // afterwards exactly as the per-folder loop did.
   const batched = [...outputs].filter(output => (output in proposal.policy.paths) || (`${output}/` in proposal.policy.paths))
   const quote = value => `'${value.replaceAll("'", "'\\''")}'`
   const script = batched.map((output, i) => `printf '@@OUT ${i}@@\\n'; rm -f ${quote(`${output}/out.txt`)} && echo n > ${quote(`${output}/.tmp`)} && mv ${quote(`${output}/.tmp`)} ${quote(`${output}/new.txt`)} && cat ${quote(`${output}/new.txt`)}; printf '@@END ${i} %s@@\\n' "$?"`).join('\n')
@@ -400,14 +339,11 @@ test('the policy vajra init proposes lets output folders be replaced and keeps t
   }
 })
 
-// Beneath a create folder that grants removal, Landlock gives that removal to every rule below anyway, so the kernel
-// rules say so too; otherwise each rule looked narrower than its folder and the sandbox warned on every default run.
 test('a create root that grants removal gives no false narrowing warning for the rules beneath it', async t => {
   const { loadProjectPolicy } = await import(pathToFileURL(join(dist, 'guard', 'project-policy.js')).href)
   const root = fixture(t, { default: { create: true }, paths: { 'package.json': { write: true }, 'src/': { write: true, delete: true }, 'docs/': { read: true } } }, ['src', 'docs'], { 'package.json': '{}\n' })
   const policy = loadProjectPolicy(root)
   assert.equal(policy.kernel.default.delete, true)
   for (const [key, perms] of Object.entries(policy.kernel.files)) assert.equal(perms.delete, true, `${key} must not look narrower than the create root`)
-  // The file itself still says what it says: package.json has no delete of its own.
   assert.equal(policy.config.files['package.json'].delete, false)
 })

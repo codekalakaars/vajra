@@ -3,14 +3,6 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-/**
- * The policy evaluation behind visible file denials (activity/file-denials.ts):
- * the pure model, the per-session cap, and how the verdicts group in a
- * summary and read in the end-of-session lines. The real confined-session
- * behaviour is pinned in activity-trace.test.mjs; here every rule of the
- * model is exercised without a session.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const { createFileDenialEvaluator, DeniedTracker, MAX_DISTINCT_DENIED } = await import(pathToFileURL(join(dist, 'activity', 'file-denials.js')).href)
 const { summarize, suggest } = await import(pathToFileURL(join(dist, 'activity', 'summary.js')).href)
@@ -179,10 +171,8 @@ test('file denials: the end-of-session summary counts them on one line, with the
   assert.ok(lines.length >= 1 && lines.length <= 2, lines.join('\n'))
   assert.match(lines[0], /4 denied file attempts by policy evaluation \(.*… \+1 more\); see vajra activity show last/)
   assert.match(lines[1], /vajra: suggestion: add "write": true/)
-  // A successful run gets the count but no suggestion, like refused hosts.
   const ok = sessionSummaryLines({ summary: summarize(events), agent: null, network: 'open', exitCode: 0 })
   assert.equal(ok.filter(line => line.startsWith('vajra: suggestion:')).length, 0, ok.join('\n'))
-  // Nothing denied, changed or refused: still silence.
   assert.deepEqual(sessionSummaryLines({ summary: summarize([]), agent: null, network: 'open', exitCode: 1 }), [])
 })
 

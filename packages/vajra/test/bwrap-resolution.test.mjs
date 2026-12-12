@@ -6,16 +6,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-/**
- * `bwrap` is resolved once, safely (`view/bwrap-resolution.ts`): a repository
- * that puts its own `bwrap` first on `PATH` (`node_modules/.bin`, a direnv
- * `PATH_add`) must not be able to replace the whole sandbox with a script
- * that does nothing. These tests pin the resolution order and every refusal
- * rule with fake `bwrap` scripts in temporary directories; the system
- * candidate is a fake script that delegates to the real `bwrap`, so a probe
- * or a real session through it is a real one.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const { resolveBubblewrap, verifyBwrapExecutable, bwrapRefusalMessage, SYSTEM_BWRAP_PATHS } = await import(pathToFileURL(join(dist, 'view', 'bwrap-resolution.js')).href)
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
@@ -37,12 +27,10 @@ function fixture(t) {
   return { root, project, home, script }
 }
 
-/** The real system `bwrap`, resolved with no PATH and no project, or null when this machine has none to delegate to. */
 const realBwrap = resolveBubblewrap({ env: { PATH: '' } }).path
 const cli = join(dist, 'cli', 'index.js')
 const sessionSkip = (() => { const view = probeBubblewrap(); return view.works ? false : `bubblewrap cannot build the view here: ${view.detail}` })()
 
-/** A child environment with a throwaway HOME/state under the fixture root; display variables removed, as every test that spawns Vajra does. */
 function childEnv(fx, extra = {}) {
   const env = {
     ...process.env,
@@ -73,7 +61,6 @@ test('a repo-local bwrap first on PATH is skipped and the system one is used ins
   const resolution = resolveBubblewrap({ env: { PATH }, projectRoot: fx.project, systemPaths: [systemBwrap] })
   assert.equal(resolution.path, realpathSync(systemBwrap), 'the system candidate wins over the repository\'s')
   assert.equal(resolution.source, 'system')
-  // The system candidate is tried before PATH, so the repository's script is not even judged, let alone run.
   assert.deepEqual(resolution.rejected, [])
 
   const status = probeBubblewrap(PATH, { env: { PATH }, projectRoot: fx.project, systemPaths: [systemBwrap] })
@@ -113,7 +100,6 @@ test('a user-owned install outside the project is accepted (~/.local/bin, a nix 
   assert.equal(fromHome.source, 'path')
 
   const profileBin = join(fx.root, 'nix-profile', 'bin')
-  // A nix-profile style link to a store file passes by the same rules: the real path is judged.
   const storeDir = join(fx.root, 'store-bin')
   const store = fx.script(storeDir, 'echo store')
   mkdirSync(profileBin, { recursive: true })
@@ -160,7 +146,6 @@ test('a candidate under a directory writable by other users is refused; a sticky
   assert.equal(open.path, null)
   assert.match(open.rejected[0].reason, /ancestor directory .* is writable by other users/)
 
-  // The fixture root itself sits under the sticky /tmp: user installs there pass above.
   const stickyDir = join(fx.root, 'sticky-bin')
   const sticky = fx.script(stickyDir, 'echo x')
   const resolution = resolveBubblewrap({ env: { PATH: stickyDir }, projectRoot: fx.project, systemPaths: [] })
@@ -191,7 +176,6 @@ test('VAJRA_BWRAP pins one absolute file, validated alike, and never falls back 
   assert.equal(missing.path, null)
   assert.match(missing.rejected[0].reason, /VAJRA_BWRAP names a file that does not exist/)
 
-  // A project's own files never supply the pin: an `.envrc` in the project is not read.
   writeFileSync(join(fx.project, '.envrc'), `export VAJRA_BWRAP=${evil}\n`)
   const fromFiles = resolveBubblewrap({ env: { PATH: userDir }, projectRoot: fx.project, systemPaths: [] })
   assert.equal(fromFiles.path, realpathSync(user), 'only the outer process environment is read, never a project file')
@@ -211,7 +195,6 @@ test('verifyBwrapExecutable fstats the file and refuses one swapped for another'
   )
   assert.throws(() => verifyBwrapExecutable(join(fx.project, 'bwrap'), { projectRoot: fx.project }), /no trusted bubblewrap/)
   if (process.getuid() !== 0) {
-    // Judged as a different user, the same user-owned file is owned by neither root nor "you".
     assert.throws(() => verifyBwrapExecutable(path, { projectRoot: fx.project, currentUid: 0, groups: [987654] }), /no trusted bubblewrap/)
   }
 })
@@ -243,9 +226,6 @@ test('a real confined session still works with a repo-local bwrap first on PATH,
   const secondMarker = join(fx.root, 'second-ran')
   const evilDir = join(fx.project, 'node_modules', '.bin')
   fx.script(evilDir, `echo ran > '${evilMarker}'\nexit 0`)
-  // Second on PATH: a valid user-owned fake that does nothing. If resolution
-  // fell through PATH order after skipping the repository's, this is the
-  // program that would run and the command below would never execute.
   const secondDir = join(fx.root, 'second-bin')
   fx.script(secondDir, `echo ran > '${secondMarker}'\nexit 0`)
   writeFileSync(join(fx.project, 'a.txt'), 'inside\n')
@@ -270,8 +250,6 @@ test('a launch whose only bubblewrap is refused exits 125, names the path and th
   const userDir = join(fx.root, 'user-bin')
   fx.script(userDir, 'echo user')
 
-  // The pin names the repository's own bwrap: validated like any candidate
-  // (inside the project), it refuses instead of falling back to PATH.
   const result = spawnSync(process.execPath, [cli, 'run', '--headless', '--network', 'open', '--project', fx.project, '--', 'true'], {
     cwd: fx.project,
     env: childEnv(fx, { PATH: `${evilDir}:${userDir}:/usr/bin:/bin`, VAJRA_BWRAP: evil }),

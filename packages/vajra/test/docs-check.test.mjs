@@ -8,7 +8,6 @@ import { checkDocs, slugifyHeading } from '../scripts/check-docs.mjs'
 
 const knownFlags = new Set(['--verbose', '--help', '--doctor-only'])
 
-/** A tiny tree shaped like this repo, just enough for the checker to pass. */
 function fixture(t, files) {
   const root = mkdtempSync(join(tmpdir(), 'vajra-docs-check-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
@@ -65,8 +64,6 @@ test('docs checker: a threat-model row naming a missing test file fails', (t) =>
   const findings = findingsFor(t, {
     'docs/threat-model.md': '# Threat model\n\n| Attack | Layer | Test |\n|--------|-------|------|\n| Read a secret | Landlock | `packages/vajra/test/gone.test.mjs` |\n',
   })
-  // The same missing file is also a missing backticked path, so it is
-  // reported by both checks; what matters here is the threat-model finding.
   assert.ok(findings.some(f => /docs\/threat-model\.md:\d+: .*gone\.test\.mjs/.test(f) && /test file/.test(f)), findings.join('\n'))
 })
 

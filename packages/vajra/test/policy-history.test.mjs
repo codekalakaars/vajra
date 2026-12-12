@@ -7,12 +7,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-/**
- * Every control-page edit rewrites `.vajra.json`; a wrong click must be reversible.
- * The page saves the text it replaces under the state directory, and `vajra undo`
- * restores a saved copy through the same validation as an edit.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { savePolicy, saveRights } = await import(pathToFileURL(join(dist, 'panel', 'rights.js')).href)
@@ -41,7 +35,6 @@ function fixture(t) {
     return out
   }
   const vajra = (args, cwd = project) => spawnSync(process.execPath, [cli, ...args], { cwd, env: childEnv(), encoding: 'utf-8', timeout: 30_000 })
-  // Page edits run in this process, so they read the state directory from its environment.
   const edit = fn => {
     const previousHome = process.env.HOME
     const previousState = process.env.XDG_STATE_HOME
@@ -84,17 +77,12 @@ test('the history keeps the newest 20 copies and deletes the older ones', async 
     policy = { version: 1, network: { mode: 'restricted', allow: [`host${i}.example:443`] } }
     texts.push(policyText(policy))
     f.edit(() => savePolicy(f.project, policy))
-    // Names carry a millisecond time; keep consecutive edits apart so their
-    // order is their age. Poll for the clock to move past this edit's
-    // millisecond instead of sleeping a fixed 2 ms: a timer can fire ~1 ms
-    // early, which put two edits in the same millisecond (same name, one
-    // copy silently overwritten) on a fast machine.
+    // Poll for the clock to move past this edit's millisecond: save order within one millisecond is the tie-break being tested.
     const editedAt = Date.now()
     while (Date.now() <= editedAt) await new Promise(resolve => setTimeout(resolve, 1))
   }
   assert.equal(f.entries().length, 20)
   const kept = f.entryTexts().sort()
-  // The first five copies (texts 0-4) are gone; the copy of text 24 is the newest.
   for (const gone of texts.slice(0, 5)) assert.ok(!kept.includes(gone), 'an older copy was deleted')
   assert.ok(kept.includes(texts[24]))
   assert.ok(kept.includes(texts[5]))
@@ -105,8 +93,6 @@ test('saving a text that is already the newest entry adds no second copy', t => 
   writeFileSync(join(f.project, '.vajra.json'), policyText(base))
   f.edit(() => savePolicy(f.project, { version: 1, paths: { 'src/': { write: true }, 'docs/': { write: true } } }))
   assert.equal(f.entries().length, 1)
-  // Put the file back to the saved text by hand, then edit again: the text being
-  // replaced is the newest entry, so recording it again would only duplicate it.
   writeFileSync(join(f.project, '.vajra.json'), policyText(base))
   f.edit(() => savePolicy(f.project, { version: 1, network: { mode: 'open' } }))
   assert.equal(f.entries().length, 1)
@@ -122,7 +108,6 @@ test('vajra undo --list shows the copies newest first, with what each would chan
   assert.equal(result.status, 0, result.stderr)
   const lines = result.stdout.trim().split('\n')
   assert.equal(lines.length, 2)
-  // Newest first: the copy saved by the second edit differs from the file only in the docs/ rule.
   assert.match(lines[0], /docs\//)
   assert.doesNotMatch(lines[0], /network/)
   assert.match(lines[1], /network/)
@@ -179,7 +164,6 @@ test('a saved copy that can no longer start is refused and the file is left as i
 test('an undo after a session that began with no policy file is recorded as trusted', t => {
   const f = fixture(t)
   const restored = policyText(base)
-  // The session began with no .vajra.json: its trusted record starts afresh, so this text is not trusted yet.
   const session = trust.beginNoPolicySession(f.project, f.env)
   try {
     f.edit(() => history.savePolicyHistory(f.project, restored, f.env))

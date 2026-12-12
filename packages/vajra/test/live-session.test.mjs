@@ -8,11 +8,6 @@ import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { trustPolicyFile } from './support/trust.mjs'
 
-/**
- * A real session with its control page, end to end: an Allow after a denial reaches the running proxy with no restart,
- * a rights change needs one and says what it will do, and Apply restarts only then.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { probeBubblewrap, probeNetworkNamespace } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
@@ -30,8 +25,6 @@ async function session(t, script = 'touch src/ready; sleep 60 & sleep 61 & wait'
   writeFileSync(join(project, '.vajra.json'), JSON.stringify({ version: 1, default: { create: true }, env: { mode: 'filtered' }, network: { mode: 'restricted', allow: ['first.example:443'] }, paths: { 'src/': { write: true, delete: true } } }))
   const env = { ...process.env, HOME: home, XDG_STATE_HOME: join(root, 'state'), XDG_CONFIG_HOME: '', XDG_CACHE_HOME: '', XDG_DATA_HOME: '', XDG_RUNTIME_DIR: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', DISPLAY: '', WAYLAND_DISPLAY: '', XAUTHORITY: '' }
   delete env.VAJRA_HEADLESS
-  // The policy names a host beyond the default list, which applies only for a file the developer trusted; this test is about
-  // the live session, so the consent is recorded the way `vajra trust --yes` records it.
   trustPolicyFile(project, env)
   const child = spawn(process.execPath, [cli, 'run', '--agent', 'none', '--', 'sh', '-c', script], { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] })
   let stderr = ''
@@ -41,8 +34,6 @@ async function session(t, script = 'touch src/ready; sleep 60 & sleep 61 & wait'
     await delay(200)
     rmSync(root, { recursive: true, force: true })
   })
-  // Startup prints no token address any more: the address is on demand from
-  // `vajra status`, which is also what a developer in another terminal runs.
   let address = null
   const deadline = Date.now() + 30_000
   while (address === null && Date.now() < deadline) {
@@ -53,7 +44,7 @@ async function session(t, script = 'touch src/ready; sleep 60 & sleep 61 & wait'
       const page = views.find(view => typeof view.controlPage === 'string')?.controlPage
       const match = page === undefined ? null : /127\.0\.0\.1:(\d+)\/#token=([A-Za-z0-9_-]+)/.exec(page)
       if (match !== null) address = match
-    } catch { /* status not ready yet */ }
+    } catch {   }
     if (address === null) await delay(200)
   }
   assert.ok(address, `no control page address from vajra status:\n${stderr}`)
@@ -69,15 +60,12 @@ async function session(t, script = 'touch src/ready; sleep 60 & sleep 61 & wait'
 test('an Allow is applied to the running session with no restart; a rights change needs one and says what ends', { skip }, async t => {
   const s = await session(t)
 
-  // The page address is printed before the shell starts; wait for the command to be running.
   for (let i = 0; i < 200 && !existsSync(join(s.project, 'src', 'ready')); i++) await delay(50)
   assert.ok(existsSync(join(s.project, 'src', 'ready')), s.stderr())
 
-  // Nothing pending at the start.
   let status = (await s.call('/api/status')).body
   assert.equal(status.change.kind, 'none', JSON.stringify(status))
 
-  // One typed Allow: live, and the session is still the same process.
   const allowed = (await s.call('/api/network/allow', { host: 'second.example:443' })).body
   assert.equal(allowed.ok, true)
   assert.equal(allowed.live, true, JSON.stringify(allowed))
@@ -89,12 +77,10 @@ test('an Allow is applied to the running session with no restart; a rights chang
   assert.equal(s.child.exitCode, null, 'no restart happened')
   assert.match(s.stderr(), /^(?![\s\S]*rules changed, restarting)/)
 
-  // The record notes the live change, so `vajra activity` shows it.
   assert.deepEqual(JSON.parse(readFileSync(s.file, 'utf-8')).network.allow, ['first.example:443', 'second.example:443'])
 
-  // A rights change is not live: pending, with a reason and a preview naming what would end.
   const saved = await s.call('/api/rights', { path: 'docs/', isDir: true, read: true, write: true, delete: false })
-  if (saved.status !== 200) { // docs/ does not exist in this fixture; use src/ rules instead
+  if (saved.status !== 200) {
     mkdirSync(join(s.project, 'docs'))
   }
   const rights = await s.call('/api/rights', { path: 'docs/', isDir: true, read: true, write: true, delete: false })
@@ -103,14 +89,12 @@ test('an Allow is applied to the running session with no restart; a rights chang
   assert.equal(status.change.kind, 'restart')
   assert.match(status.change.reasons.join(' '), /rights changed/)
   assert.ok(status.preview, 'a restart comes with a preview')
-  // The page address is printed before the shell starts, so give the sleeps a moment to exist.
   for (let i = 0; i < 100 && !status.preview.others.some(name => name.startsWith('sleep')); i++) {
     await delay(50)
     status = (await s.call('/api/status')).body
   }
   assert.deepEqual(status.preview.others, ['sleep ×2'], `the sleeps are named, and the guard's own helper is not: ${JSON.stringify(status.preview)}`)
 
-  // A further Allow while a restart is pending is saved, but not applied alone: it waits with the rest.
   const waiting = (await s.call('/api/network/allow', { host: 'third.example:443' })).body
   assert.equal(waiting.ok, true)
   assert.equal(waiting.live, false)
@@ -130,7 +114,6 @@ test('Apply restarts only when a restart is needed', { skip }, async t => {
 })
 
 test('after a live Allow the notice the shell reads names the new host, so an agent started later is told the truth', { skip }, async t => {
-  // Inside the shell: wait until the notice file lists the host, then leave a marker. The file is the one the agent launchers read.
   const s = await session(t, 'touch src/ready; i=0; while ! grep -q second.example "$VAJRA_NOTICE_FILE" && [ $i -lt 600 ]; do i=$((i+1)); sleep 0.1; done; if grep -q second.example "$VAJRA_NOTICE_FILE"; then touch src/seen; fi; sleep 30')
   for (let i = 0; i < 200 && !existsSync(join(s.project, 'src', 'ready')); i++) await delay(50)
   assert.ok(existsSync(join(s.project, 'src', 'ready')), s.stderr())
