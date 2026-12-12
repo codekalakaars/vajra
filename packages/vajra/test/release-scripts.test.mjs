@@ -114,6 +114,10 @@ test('the workflow checker catches the bad shapes it exists to catch', () => {
   const prTarget = checkWorkflow('x.yml', 'name: X\non:\n  pull_request_target:\njobs: {}\n')
   assert.ok(prTarget.some(f => /pull_request_target/.test(f)), prTarget.join('\n'))
 
+  const tagged = checkWorkflow('x.yml', 'name: X\non: [push]\njobs:\n  j:\n    steps:\n      - uses: actions/checkout@v5\n      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5\n')
+  assert.equal(tagged.length, 1, tagged.join('\n'))
+  assert.match(tagged[0], /pinned to a full commit SHA/)
+
   const tabbed = checkWorkflow('x.yml', 'name: X\non:\n\tpush:\njobs: {}\n')
   assert.ok(tabbed.some(f => /tab indentation/.test(f)), tabbed.join('\n'))
 })

@@ -112,6 +112,27 @@ function sweepDeadRecord(path: string, judged: DiskGrowthRecord, live: DiskGrowt
   } catch {}
 }
 
+const STAGING_NAME = /^\.\d{1,10}\.json\.tmp-(\d{1,10})-[0-9a-f]+$/
+const STAGING_MAX_AGE_MS = 10 * 60 * 1000
+
+function writerGone(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return false
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ESRCH'
+  }
+}
+
+function sweepOrphanStaging(dir: string, name: string, writerPid: number): void {
+  try {
+    const path = join(dir, name)
+    const stat = lstatSync(path)
+    if (!stat.isFile()) return
+    if (writerGone(writerPid) || Date.now() - stat.mtimeMs > STAGING_MAX_AGE_MS) rmSync(path, { force: true })
+  } catch {}
+}
+
 export function readLiveDiskGrowthRecords(env: NodeJS.ProcessEnv = process.env, live: DiskGrowthLiveness = processLive): DiskGrowthRecord[] {
   let names: string[]
   try {
@@ -121,6 +142,11 @@ export function readLiveDiskGrowthRecords(env: NodeJS.ProcessEnv = process.env, 
   }
   const records: DiskGrowthRecord[] = []
   for (const name of names) {
+    const staging = STAGING_NAME.exec(name)
+    if (staging !== null) {
+      sweepOrphanStaging(guardrailsDir(env), name, Number(staging[1]))
+      continue
+    }
     const match = /^(\d{1,10})\.json$/.exec(name)
     if (match === null) continue
     const path = join(guardrailsDir(env), name)

@@ -101,6 +101,10 @@ export function checkWorkflow(name, text) {
     const line = text.split('\n').findIndex(candidate => /pull_request_target/.test(candidate) && !isBlankOrComment(candidate)) + 1
     at(line || 1, 'pull_request_target must not be used (it runs with secrets in a fork PR context)')
   }
+  for (const used of parsed.uses) {
+    if (used.value.startsWith('./') || used.value.startsWith('docker://')) continue
+    if (!/@[0-9a-f]{40}$/.test(used.value)) at(used.line, `action '${used.value}' must be pinned to a full commit SHA, not a tag`)
+  }
   for (const publish of parsed.npmPublishLines) {
     if (file !== REHEARSAL) {
       at(publish.line, 'only release-rehearsal.yml may run npm publish, and there only with --dry-run')
