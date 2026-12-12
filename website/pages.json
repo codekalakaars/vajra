@@ -1,0 +1,56 @@
+{
+  "docs": [
+    {
+      "file": "overview.html",
+      "label": "Overview and concepts"
+    },
+    {
+      "file": "quickstart.html",
+      "label": "Quickstart"
+    },
+    {
+      "file": "commands.html",
+      "label": "Commands"
+    },
+    {
+      "file": "agents.html",
+      "label": "Agents"
+    },
+    {
+      "file": "configuration.html",
+      "label": "Configuration"
+    },
+    {
+      "file": "network.html",
+      "label": "Network policy"
+    },
+    {
+      "file": "limits.html",
+      "label": "Resource limits and overload protection"
+    },
+    {
+      "file": "activity.html",
+      "label": "Activity and tracing"
+    },
+    {
+      "file": "learn.html",
+      "label": "Learn mode"
+    },
+    {
+      "file": "dashboard.html",
+      "label": "Dashboard and control page"
+    },
+    {
+      "file": "threat-model.html",
+      "label": "Threat model and limits"
+    },
+    {
+      "file": "troubleshooting.html",
+      "label": "Troubleshooting and FAQ"
+    },
+    {
+      "file": "reference.html",
+      "label": "Reference"
+    }
+  ]
+}
