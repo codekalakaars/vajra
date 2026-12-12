@@ -6,7 +6,6 @@ import { join } from 'node:path'
 import {
   listProcesses,
   listLinuxProcesses,
-  parseMacPsOutput,
   processExists,
   descendantsOf,
   parentOf,
@@ -14,29 +13,11 @@ import {
 } from '../dist/index.js'
 import * as processes from '../dist/processes.js'
 
-const MAC_PS = [
-  '    1     0 /sbin/launchd /sbin/launchd',
-  '  101   100 /usr/local/bin/claude /usr/local/bin/claude --continue',
-  '  103     1 /Applications/My App.app/Contents/MacOS/myapp /Applications/My App.app/Contents/MacOS/myapp --opt hello world',
-  '  104   103 /bin/sh /bin/sh -c echo hi there',
-  '',
-].join('\n')
-
-test('the macOS ps parser is exported from both the index and the processes submodule', () => {
-  assert.equal(processes.parseMacPsOutput, parseMacPsOutput)
-  const all = parseMacPsOutput(MAC_PS)
-  assert.deepEqual(all.map(p => [p.pid, p.ppid, p.name]), [
-    [1, 0, 'launchd'],
-    [101, 100, 'claude'],
-    [103, 1, 'myapp'],
-    [104, 103, 'sh'],
-  ])
-  assert.ok(all.every(p => p.argsExact === false))
+test('the Linux reader is exported from both the index and the processes submodule', () => {
+  assert.equal(processes.listLinuxProcesses, listLinuxProcesses)
 })
 
-test('listProcesses with a darwin override parses ps output on any host, and a linux override reads a directory', t => {
-  assert.deepEqual(listProcesses({ platform: 'darwin', psOutput: MAC_PS }).map(p => p.pid), [1, 101, 103, 104])
-
+test('listProcesses with a linux override reads a directory, and a non-Linux platform gets an empty list', t => {
   const proc = mkdtempSync(join(tmpdir(), 'vajra-sandbox-proc-'))
   t.after(() => rmSync(proc, { recursive: true, force: true }))
   mkdirSync(join(proc, '100'))
@@ -51,6 +32,13 @@ test('listProcesses with a darwin override parses ps output on any host, and a l
   assert.equal(all[0].argsExact, true)
   assert.deepEqual(all[1].args, [])
   assert.equal(descendants(100, proc).length, 1)
+
+  // The same directory through the portable entry points, and no list at all
+  // for a platform with no /proc to read.
+  assert.deepEqual(listProcesses({ platform: 'linux', procRoot: proc }).map(p => p.pid), [100, 101])
+  assert.deepEqual(listProcesses(proc).map(p => p.pid), [100, 101])
+  assert.deepEqual(listProcesses({ platform: 'freebsd' }), [])
+  assert.deepEqual(listProcesses('freebsd'), [])
 })
 
 test('descendantsOf, parentOf and freeze descendants share one walk, cycles included', () => {
@@ -78,18 +66,4 @@ test('processExists counts EPERM as existing and only ESRCH (or nonsense) as gon
   assert.equal(processExists(0), false)
   assert.equal(processExists(-3), false)
   assert.equal(processExists(process.pid), true)
-})
-
-test('truncated and very long ps lines are kept whole or skipped, never fatal', () => {
-  const longWord = 'y'.repeat(15_000)
-  const all = parseMacPsOutput([
-    '  200   100 /usr/bin/agent --token ' + longWord,
-    '  201   200',
-    '  202',
-    'garbage line',
-    '',
-  ].join('\n'))
-  assert.deepEqual(all.map(p => p.pid), [200, 201])
-  assert.equal(all[0].args.at(-1).length, 15_000)
-  assert.deepEqual(all[1].args, [])
 })
