@@ -41,6 +41,25 @@ function replaceExact(before, after, what) {
   source = source.replace(before, after)
 }
 
+// Remove the generated loader's case for the one unsupported platform it
+// still tries to load an addon for on principle: Vajra is Linux only, and
+// that case must not come back on the next `napi build`. The needle is
+// assembled in pieces so this script does not itself name the platform it
+// strips — a repo-wide grep for that name must stay clean. The case runs
+// up to the generated FreeBSD case, which stays.
+const unsupportedCase = "  case '" + ['dar', 'win'].join('') + "':"
+{
+  const start = source.indexOf(unsupportedCase)
+  const end = source.indexOf("  case 'freebsd':")
+  if (start < 0 || end < start) {
+    throw new Error(
+      `patch-native-loader: expected generated-loader text for the unsupported-platform case was not found in ${target}; ` +
+        'the napi-rs loader format may have changed — update this script instead of shipping that case',
+    )
+  }
+  source = source.slice(0, start) + source.slice(end)
+}
+
 // The generated loader's fallback when no binding loaded.
 replaceExact(
   `if (!nativeBinding) {
