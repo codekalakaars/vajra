@@ -8,12 +8,6 @@ import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { trustPolicyFile } from './support/trust.mjs'
 
-/**
- * The dashboard acting on a real session through its private control socket: it sees what the session was refused,
- * allows a host that takes effect at once, and applies a pending restart, with no token and no TCP port of the session's
- * own. A session it cannot verify, or one with no socket, is never contacted.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { probeBubblewrap, probeNetworkNamespace } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
@@ -21,7 +15,6 @@ const view = probeBubblewrap()
 const netns = view.path === null ? { works: false, detail: 'no bubblewrap' } : probeNetworkNamespace(view.path)
 const skip = view.works && netns.works ? false : `bubblewrap or a private network namespace is unavailable here: ${view.detail}; ${netns.detail}`
 
-// Asks the proxy for later.test:443 about five times a second and records the status line it got.
 const ASKER = `
 import net from 'node:net'
 import { writeFileSync, appendFileSync } from 'node:fs'
@@ -51,8 +44,6 @@ async function setup(t) {
   writeFileSync(join(project, '.vajra.json'), JSON.stringify(policy))
   const env = { ...process.env, HOME: home, XDG_STATE_HOME: join(root, 'state'), XDG_CONFIG_HOME: '', XDG_CACHE_HOME: '', XDG_DATA_HOME: '', XDG_RUNTIME_DIR: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', DISPLAY: '', WAYLAND_DISPLAY: '', XAUTHORITY: '' }
   delete env.VAJRA_HEADLESS
-  // The policy names a host beyond the default list, which applies only for a file the developer trusted; this test is about
-  // the live session, so the consent is recorded the way `vajra trust --yes` records it.
   trustPolicyFile(project, env)
   const children = []
   t.after(async () => { for (const child of children) child.kill('SIGKILL'); await delay(200); rmSync(root, { recursive: true, force: true }) })
@@ -93,7 +84,6 @@ test('the dashboard sees what a session was refused, allows it at once, and the 
   const allowed = await s.api(`/api/sessions/${s.id}/control/allow`, { host: 'later.test:443' })
   assert.equal(allowed.status, 200, JSON.stringify(allowed.body))
   assert.equal(allowed.body.live, true)
-  // The same running process now gets past the allowlist: it is allowed, and only fails to resolve a name that does not exist.
   await s.until(() => s.last().startsWith('HTTP/1.1 502'), `the session to be let through (last: ${s.last()})`)
   assert.equal(s.runs(), 1, 'no restart: the program ran once')
   assert.equal(s.session.exitCode, null)
@@ -113,7 +103,6 @@ test('the dashboard applies a pending restart through the socket, and only for w
   assert.equal(applied.body.restarted, true)
   await s.until(() => s.runs() === 2, 'the restarted program')
 
-  // A host that was never refused cannot be allowed through this route.
   const never = await s.api(`/api/sessions/${s.id}/control/allow`, { host: 'never-asked.test:443' })
   assert.equal(never.status, 400)
   assert.match(never.body.error, /was not denied/)
@@ -124,7 +113,6 @@ test('a session the dashboard cannot verify is never contacted, and an unknown o
   assert.equal((await s.api('/api/sessions/no-such-session/control')).status, 404)
   assert.equal((await s.api(`/api/sessions/${s.id}/control/other`, {})).status, 404)
   assert.equal((await s.api(`/api/sessions/${s.id}/control/allow`, { host: 42 })).status, 400)
-  // Stop the session: its record has no end mark if killed hard, so the pid check says stale and nothing is contacted.
   s.session.kill('SIGKILL')
   await s.until(async () => (await s.api(`/api/sessions/${s.id}/control`)).status === 409, 'the dead session to be refused')
   assert.equal(readdirSync(join(s.state, 'vajra', 'control')).length >= 0, true)

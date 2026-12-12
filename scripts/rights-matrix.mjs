@@ -1,11 +1,5 @@
 #!/usr/bin/env node
-// Print docs/rights-matrix.md: what the full stack actually allows for the common write
-// operations, per folder kind. It runs the same table as packages/vajra/test/write-matrix.test.mjs,
-// through bubblewrap, Landlock and seccomp, in throwaway projects. Plain Node: no dependencies
-// beyond a built `packages/vajra/dist`.
-//
-//   pnpm --filter @codekalakaars/vajra-sandbox build
-//   pnpm --filter @codekalakaars/vajra build
+// Print docs/rights-matrix.md: run the write-matrix table through bubblewrap/Landlock/seccomp in throwaway projects (built dist required).
 //   node scripts/rights-matrix.mjs > docs/rights-matrix.md
 import { spawnSync } from 'node:child_process'
 import { rmSync } from 'node:fs'

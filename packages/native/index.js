@@ -107,47 +107,6 @@ switch (platform) {
         throw new Error(`Unsupported architecture on Windows: ${arch}`)
     }
     break
-  case 'darwin':
-    localFileExisted = existsSync(join(__dirname, 'vajra-native.darwin-universal.node'))
-    try {
-      if (localFileExisted) {
-        nativeBinding = require('./vajra-native.darwin-universal.node')
-      } else {
-        nativeBinding = require('@codekalakaars/vajra-native-darwin-universal')
-      }
-      break
-    } catch {}
-    switch (arch) {
-      case 'x64':
-        localFileExisted = existsSync(join(__dirname, 'vajra-native.darwin-x64.node'))
-        try {
-          if (localFileExisted) {
-            nativeBinding = require('./vajra-native.darwin-x64.node')
-          } else {
-            nativeBinding = require('@codekalakaars/vajra-native-darwin-x64')
-          }
-        } catch (e) {
-          loadError = e
-        }
-        break
-      case 'arm64':
-        localFileExisted = existsSync(
-          join(__dirname, 'vajra-native.darwin-arm64.node')
-        )
-        try {
-          if (localFileExisted) {
-            nativeBinding = require('./vajra-native.darwin-arm64.node')
-          } else {
-            nativeBinding = require('@codekalakaars/vajra-native-darwin-arm64')
-          }
-        } catch (e) {
-          loadError = e
-        }
-        break
-      default:
-        throw new Error(`Unsupported architecture on macOS: ${arch}`)
-    }
-    break
   case 'freebsd':
     if (arch !== 'x64') {
       throw new Error(`Unsupported architecture on FreeBSD: ${arch}`)

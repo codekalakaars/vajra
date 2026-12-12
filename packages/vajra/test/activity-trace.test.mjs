@@ -6,15 +6,6 @@ import { tmpdir, release } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-/**
- * `--trace` through the public command: the seccomp user-notification recorder
- * must name the commands a session ran and the files it wrote, deleted and
- * renamed, zones included, while every existing denial keeps denying. These
- * run the whole stack (bubblewrap view, Landlock, both seccomp filters, and
- * the outer supervisor) in a throwaway HOME, and skip where bubblewrap or the
- * kernel cannot support them.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
@@ -40,7 +31,6 @@ const rawCalls = !syscalls
     : false
 const rawCall = (number, args) => `perl -e 'my $r = syscall(${number}, ${args}); print $r < 0 ? $!+0 : "ok"'`
 
-/** A throwaway world: HOME and the project are siblings, so the project is never under HOME. */
 function world(t) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-trace-test-')))
   t.after(() => rmSync(root, { recursive: true, force: true }))
@@ -104,7 +94,6 @@ test('trace: exec and file events name what the session ran and wrote', { skip }
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /done/)
 
-  // The operations really happened where the policy allows, and nowhere else.
   assert.equal(existsSync(join(box, 'new.txt')), true)
   assert.equal(existsSync(join(box, 'a.txt')), false)
   assert.equal(existsSync(join(home, 'evil.txt')), false)
@@ -119,7 +108,6 @@ test('trace: exec and file events name what the session ran and wrote', { skip }
     assert.equal(found[0].cwd, box)
     assert.equal(typeof found[0].pid, 'number')
   }
-  // The shell that ran the script is the first exec, with its argv intact.
   const firstExec = events.find(e => e.kind === 'exec')
   assert.ok(firstExec, 'the shell itself was recorded')
   assert.match(firstExec.argv[0], /sh$/)
@@ -153,8 +141,6 @@ test('trace: exec and file events name what the session ran and wrote', { skip }
   assert.ok(removed, 'rmdir records a rmdir')
   assert.equal(removed.inView, true)
 
-  // A denied attempt outside the project is recorded as an attempt: that is
-  // what the developer needs to see to tune the settings.
   const attempt = fileEvent(events, 'create', join(home, 'evil.txt'))
   assert.ok(attempt, 'the denied outside write is recorded as an attempt')
   assert.equal(attempt.zone, 'outside')
@@ -232,7 +218,6 @@ test('trace: denied file attempts carry the policy verdict, and activity show an
   assert.ok(hostile, 'the hostile-named denied write is traced with its exact name in the record')
   assert.equal(hostile.denied?.kind, 'refused')
 
-  // The grouped surfaces: text show, JSON show, and the Markdown export.
   const activityEnv = { ...process.env, HOME: home }
   delete activityEnv.DISPLAY
   delete activityEnv.WAYLAND_DISPLAY
@@ -262,8 +247,6 @@ test('trace: denied file attempts carry the policy verdict, and activity show an
 
 test('trace: verdicts stop at the distinct-denied cap and the record says so', { skip }, t => {
   const { home, project } = world(t)
-  // 1005 distinct denied creates at the read-only project root: the first
-  // 1000 distinct denied paths carry a verdict, the rest are plain attempts.
   const script = `python3 -c "
 import time
 for i in range(1005):
@@ -298,9 +281,6 @@ test('trace: the deny filter still denies, and denied execs are recorded', { ski
   ].join('\n')
   const result = runTraced({ home, project }, script)
   assert.equal(result.status, 0, result.stderr)
-  // Each denied call prints exactly the EPERM number (perl prints without a
-  // newline), as in the guard tests: the observation filter allowed nothing
-  // the deny filter blocks.
   assert.equal(result.stdout.trim(), '1111past')
 
   const { events } = recorded(home)
@@ -318,9 +298,6 @@ test('trace: the command cannot see the listener or socket, and cannot switch tr
   const result = runTraced({ home, project }, script)
   assert.equal(result.status, 0, result.stderr)
   assert.doesNotMatch(result.stdout, /seccomp notify/, 'no seccomp listener fd is visible inside')
-  // The only fds present are stdio (0, 1, 2) and ls's own directory stream
-  // for the listing (3): the trace socket and listener copy were closed in
-  // the guard before the command started, and both are close-on-exec.
   const fdNumbers = [...result.stdout.matchAll(/^l[^\n]*?\s(\d+) ->/gm)].map(m => Number(m[1]))
   assert.ok(fdNumbers.length > 0, 'the fd listing was captured')
   assert.ok(Math.max(...fdNumbers) <= 3, `no inherited fd beyond the listing itself: saw ${fdNumbers.join(', ')}`)
@@ -329,8 +306,6 @@ test('trace: the command cannot see the listener or socket, and cannot switch tr
   assert.ok(filters, 'Seccomp_filters is reported')
   assert.ok(Number(filters[1]) >= 2, 'the deny filter and the trace filter are both installed')
 
-  // Tracing kept working after the command looked at its own filters: filters
-  // are irrevocable, so there is no call that detaches the observation one.
   const { events } = recorded(home)
   const after = fileEvent(events, 'create', join(project, 'box', 'after.txt'))
   assert.ok(after, 'events after the probe are still recorded')

@@ -5,12 +5,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-/**
- * The control page's edits and what they cost. An Allow after a denial extends the running proxy at once: no restart,
- * no lost shell. A rights, git or environment change still waits for "Apply and restart shell", and the page says what
- * the restart will do before it does it.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const { startPanel } = await import(pathToFileURL(join(dist, 'panel', 'server.js')).href)
 
@@ -52,7 +46,6 @@ test('an Allow after a denial is applied live, and the answer says so', async t 
   assert.equal(typed.live, true)
   assert.equal(calls.applyLive, 1)
   const clicked = await (await call('/api/network/allow-denied', { host: 'new.example:443' })).json().catch(() => null)
-  // The second add of the same entry is refused as already present; either way the typed path above proved the live call.
   assert.ok(clicked === null || clicked.ok === true || typeof clicked.error === 'string')
 })
 
@@ -183,10 +176,6 @@ test('edits wait until the shell is up: a write while it is starting is refused,
   assert.equal((await post()).status, 200)
 })
 
-// ---- the private control socket --------------------------------------------------------------------------------------
-// The dashboard acts on a session through a Unix socket in the 0700 state directory: the file's permissions are the
-// authority there, because the shell cannot see that directory. The TCP page keeps its token, Host and Origin checks.
-
 test('the control socket answers the page API without a token, is mode 0600, and is removed on close', async t => {
   const { request } = await import('node:http')
   const { lstatSync, existsSync } = await import('node:fs')
@@ -224,7 +213,6 @@ test('the control socket answers the page API without a token, is mode 0600, and
   assert.equal(allowed.body.live, true)
   assert.equal(calls.applyLive, 1)
 
-  // The same API on the TCP port still needs its token.
   const noToken = await fetch(`http://127.0.0.1:${server.port}/api/status`)
   assert.equal(noToken.status, 401)
 
@@ -242,7 +230,6 @@ test('the control socket path is not taken over: a stale socket is replaced, any
   const stale = join(root, 'stale.sock')
   const leftover = createServer()
   await new Promise(resolve => leftover.listen(stale, resolve))
-  // The listener is gone with its process, but the file stays: simulate by unreferencing and closing without unlink.
   leftover.close()
   writeFileSync(join(root, 'regular'), 'x')
   const base = { projectRoot: root, appliedPolicy: () => '', agent: () => null, onApply: () => {} }

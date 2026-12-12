@@ -44,6 +44,13 @@ ever signalled, and the same cleanup runs on interrupt. After every run it print
 cgroups. `VAJRA_SUITE_COMMAND` replaces the runner command (a test knob; `test/suite-watchdog.test.mjs` uses it
 with hanging/exiting fakes under a private `VAJRA_TEST_LOCK`).
 
+One production timer has a test knob: `VAJRA_DISK_POLL_MS` shortens the guardrails disk poll
+(production 10 s, `DISK_POLL_MS` in `session/guardrails.ts`) for the aggregate-disk end-to-end
+tests, which set it to 500 in their fixture env (`diskPollIntervalMs` in `cli/shell.ts`; unset,
+malformed or under 100 ms means the production interval). The ticks still measure real `du`
+growth and assess real registry records, only more often, so those tests can wait on conditions
+(published records, a swept record, a breach) instead of idling out several 10 s ticks.
+
 Do not run a bare full `node --test` yourself: several agents may share one machine, and
 parallel full runs starve each other into timing failures. One-off runs of single files
 (see below) are fine. The other packages have their own suites (`pnpm -r test`, or
@@ -96,7 +103,7 @@ file, under load. The rules that keep this suite robust, each learned from a rea
 - **Poll on a condition with a generous deadline; never sleep as synchronisation.** A fixed `delay`/`setTimeout`
   used to "give it time to happen" races the load: too short on a stalled machine (false failure), and the
   assertion that follows a too-long sleep can pass vacuously. The suite's correct pattern is a deadline loop
-  (for example `waitFor` in `packages/vajra/test/opencode-broker.test.mjs`, `until` in
+  (for example `waitFor` in `packages/vajra/test/headless.test.mjs`, `until` in
   `packages/vajra/test/support/lifecycle.mjs`) where the *interval* between polls is short but the *deadline* is
   generous (15–60 s). The only fixed waits that remain legitimate are negative windows — proving something did
   *not* happen needs a bounded window; keep them, and name them as windows (see the remaining findings below).
@@ -110,28 +117,27 @@ file, under load. The rules that keep this suite robust, each learned from a rea
   (`packages/vajra/test/doctor-hardening.test.mjs:72` and `:100` against 400–500 ms timeouts). Never loosen an
   assertion that checks a security property to make a timing bound pass.
 - **Teardown is one hook, in the right order, and it cannot skip itself.** `t.after` hooks run in registration
-  order, and a hook that throws skips every later hook. The broker fixture once registered tree removal first
-  and broker stops later: removal threw `ENOTEMPTY` while the broker tree was still writing, the stops never
-  ran, and the leaked broker kept the file process alive forever — the per-test timeout cannot end a finished
-  file whose leaked handles keep its event loop open, so the suite hung at 0% CPU. The pattern now (broker
-  fixture `packages/vajra/test/opencode-broker.test.mjs:256`, lifecycle fixture
-  `packages/vajra/test/support/lifecycle.mjs:54`): a single cleanup that destroys tracked sockets, stops the
+  order, and a hook that throws skips every later hook. A fixture once registered tree removal first
+  and process stops later: removal threw `ENOTEMPTY` while a started process tree was still writing, the stops never
+  ran, and the leaked process kept the file process alive forever — the per-test timeout cannot end a finished
+  file whose leaked handles keep its event loop open, so the suite hung at 0% CPU. The pattern now (lifecycle fixture
+  `packages/vajra/test/support/lifecycle.mjs:54`): a single cleanup that stops the
   processes it started, closes tracked servers, and only then removes the tree — attempting every step and
   reporting failures together. Removal uses `removeTree` in `packages/vajra/test/support/remove-tree.mjs`,
   which retries `ENOTEMPTY`/`EBUSY` for a bounded window instead of a fixed settle sleep.
 - **Kill by tracked pid/process group, never by name.** Teardown may only signal pids it started: record them
   with their `/proc` start time and re-check before signalling (a recycled pid is a different process), or
   start the process detached in its own group and signal the verified group. This machine also runs a real
-  `opencode serve` and T3 app; a name pattern can kill a person's work. The broker fixture stops this way
-  (`packages/vajra/test/opencode-broker.test.mjs:353` for the detached spawn).
+  `opencode serve` or other apps; a name pattern can kill a person's work. The lifecycle fixture kills by
+  tracked pid and start time (`packages/vajra/test/support/lifecycle.mjs:54`).
 - **Every await has a bound, including readiness waits.** A promise that settles only on a socket/child event
   with no timeout and no error path hangs the test body; worse, a leaked ref'd handle then keeps the *file*
   process alive after the test has timed out, which no per-test timeout can fix (the suite watchdog above is
   the backstop, not the cure). Give connects, subscriptions, listener binds and child readiness both a timeout
   and an error path, and destroy the handle on failure.
 - **Ports: prefer `listen(0)`.** A `freePort()` that binds, closes and hands the port to a child has a race —
-  another process can take the port in between (`packages/vajra/test/support/lifecycle.mjs:206`,
-  `packages/vajra/test/t3-e2e.test.mjs:65`). It is tolerable where the child cannot report its actual port;
+  another process can take the port in between (`packages/vajra/test/support/lifecycle.mjs:206`).
+  It is tolerable where the child cannot report its actual port;
   where it can, pass port 0 and read back the bound port.
 - **Socket paths are limited to about 100 bytes.** Keep fixture roots short and directly under the temp
   directory with short prefixes, so socket-bearing paths (egress/control sockets under a fixture state dir)
@@ -145,9 +151,6 @@ Findings from the sweep that produced these rules — fixed, and what remains:
 
 Fixed:
 
-- `packages/vajra/test/opencode-broker.test.mjs` — the hang above: single cleanup hook (`:256`), detached
-  broker with verified process-group teardown (`:353`), bounded websocket/SSE/api/listener waits that destroy
-  their handles on failure.
 - `packages/vajra/test/support/lifecycle.mjs:54` and `packages/vajra/test/support/remove-tree.mjs` — kill,
   wait-for-death, retrying removal, shared by the fixtures below.
 - Fixed settle sleeps before `rmSync` in `packages/vajra/test/limits.test.mjs:38`,
@@ -173,9 +176,9 @@ spuriously, except where noted):
 - `packages/vajra/test/pty-shell.test.mjs:200` (idle Ctrl-C), `:242` (resize reaching bash's `COLUMNS`
   cache), `:329` (denial quiet) — negative/resize windows; `:455` is a generous-multiple responsiveness bound.
 - `packages/vajra/test/many-sessions.test.mjs:333`, `:431`, `:544`, `packages/vajra/test/restart-command.test.mjs:79`
-  and `:109`, `packages/vajra/test/lifecycle.test.mjs:226` and `:230`, `packages/vajra/test/aggregate-disk.test.mjs:428`
+  and `:109`, `packages/vajra/test/lifecycle.test.mjs:140` and `:144`, `packages/vajra/test/aggregate-disk.test.mjs:428`
   — negative windows ("the sibling was *not* restarted", "nothing is removed while the parent lives").
-- `packages/vajra/test/support/lifecycle.mjs:206`, `packages/vajra/test/t3-e2e.test.mjs:65` — the `freePort`
+- `packages/vajra/test/support/lifecycle.mjs:206` — the `freePort`
   close-and-rebind race (above).
 - `packages/vajra/test/network-relay.test.mjs:73`, `packages/vajra/test/view-launch.test.mjs:264` and `:331` —
   `once('data')`/`once('exit')` waits whose only bound is the per-test timeout; the counterparties are local
@@ -184,9 +187,33 @@ spuriously, except where noted):
   after an awaited child; detached helpers of a finished session can still be writing, the same race
   `removeTree` retries elsewhere (the sync helper cannot await).
 
+## Keeping the suite fast
+
+The spec reporter prints every test's duration, so the slowest tests are visible in one full run
+(`./scripts/run-suite.sh` from `packages/vajra`); a single file's wall time is its `duration_ms`
+under `time node --test --test-timeout=300000 test/<file>`. Note that work done at module load
+(`write-matrix.test.mjs` runs its batched shells there) is in no test's duration.
+
+- **No fixed sleep as synchronisation.** Wait on the condition (a file appears, a record is
+  published, a process exits) with a short poll interval and a generous deadline. Fixed waits
+  remain only as named negative windows, proving something did *not* happen.
+- **One launch for independent cases.** Cases that do not interfere (read-only probes, per-folder
+  operations on disjoint folders) belong in one confined session with a marker per case, as
+  `test/support/write-matrix.mjs` does; keep separate launches when the host must observe or
+  reset state between cases (a snapshot comparison, a planted file).
+- **Tie durations to the mechanism, at its minimum.** A hog test costs one guard sample plus the
+  configured grace; use the smallest grace that still proves warn-then-act, and a workload's
+  length in whole samples, not margin beyond them.
+- **Test knobs default to production.** If a timer must shorten in tests, expose it the way
+  `VAJRA_DISK_POLL_MS` does (see above): unset, malformed or out of range means the production
+  value, and the test still measures and assesses the real thing, only more often.
+- **A slow test is a finding, not a constant.** Profile before accepting a duration: the audit in
+  `docs/test-audit.md` found a quadratic production regex and per-pid `cat` forks in
+  `run-suite.sh` hiding inside test times.
+
 ## Opt-in gates
 
-Two end-to-end groups are off by default and skip with the reason printed:
+One end-to-end group is off by default and skips with the reason printed:
 
 - `VAJRA_E2E_NETWORK=1` — `registry-presets.e2e.test.mjs` and the install cases in
   `stack-workflows.test.mjs` use the real network registries. The normal suite is
@@ -195,6 +222,3 @@ Two end-to-end groups are off by default and skip with the reason printed:
   a proxy resolution refusal for a host its preset already allows, and nothing
   outside the preset was denied; a retried case must still pass every check,
   including the refused request to a non-preset host.
-- `VAJRA_E2E_T3=1` — `t3-e2e.test.mjs` starts a real T3 Code server and makes real,
-  tiny model calls, so it needs a T3 install (`VAJRA_E2E_T3_BIN` or `t3` on PATH) and
-  signed-in agents. See `docs/t3-integration.md`, “End-to-end check”.

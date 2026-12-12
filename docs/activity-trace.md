@@ -153,7 +153,7 @@ tree would feel as seconds on every session. The policy evaluation of each
 traced attempt (next section) makes a denied write visible when you ask for
 it.
 Headless runs stay off unless `--trace`, `--trace-exec` or `--trace-reads`
-is given, so wrappers that run headless see no change. Each exec event already carries `pid` and (when read from
+is given, so headless runs see no change from this. Each exec event already carries `pid` and (when read from
 `/proc/<pid>/stat`) `ppid`, which is what attribution to the agent process
 and its descendants is built from; no separate depth field is recorded,
 because the supervisor does not know which pid is the agent and processes

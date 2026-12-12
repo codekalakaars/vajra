@@ -6,12 +6,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-/**
- * `.vajra.json` against the real kernel: each right, on files and folders, tried
- * from inside a confined command. The refusals are checked too, since a policy the
- * kernel cannot express must stop the command from starting, not run looser.
- */
-
 const cli = join(import.meta.dirname, 'support', 'guard-cli.mjs')
 const vajra = join(import.meta.dirname, '..', 'dist', 'cli', 'index.js')
 const { NOT_WALKED } = await import(pathToFileURL(join(import.meta.dirname, '..', 'dist', 'guard', 'project-policy.js')).href)
@@ -219,7 +213,6 @@ test('a --allow-write path inside the project is ignored, so the policy file sti
 const dryRun = (project, args) => spawnSync(process.execPath, [cli, 'guard', '--dry-run', '--dir', project, ...args, '--', 'true'], { encoding: 'utf-8' })
 const rightsLines = text => text.split('\n').filter(line => /^\s+rights\s/.test(line)).map(line => line.trim())
 
-/** The JSON the guard prints after its "save this as" line: two spaces of indent, then the object. */
 function printedJson(stderr) {
   const lines = stderr.split('\n')
   const at = lines.findIndex(line => /save this as \.vajra\.json/.test(line))
@@ -350,16 +343,12 @@ test('git commit mode refuses a project .git symlink or pointer file', async t =
   mkdirSync(join(project, 'actual-git'))
   writeFileSync(join(project, '.git'), 'gitdir: actual-git\n')
   assert.throws(() => loadProjectPolicy(project), err => err instanceof PolicyFileError && /pointer file/.test(err.message))
-  // Replace the pointer with a symlink, which must also refuse instead of following it.
   const { unlinkSync, symlinkSync } = await import('node:fs')
   unlinkSync(join(project, '.git'))
   symlinkSync('actual-git', join(project, '.git'))
   assert.throws(() => loadProjectPolicy(project), err => err instanceof PolicyFileError && /symlink/.test(err.message))
 })
 
-// The existing message prefixes are unchanged; each wrong enumerated or typed
-// top-level value is named at the end, sanitized and truncated like the env
-// and network values.
 test('wrong version, git and rights values are named at the end of the error', async t => {
   const { project } = world(t)
   const { loadProjectPolicy, PolicyFileError } = await import('../dist/guard/project-policy.js')

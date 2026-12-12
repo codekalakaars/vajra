@@ -7,21 +7,12 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { removeTree } from './support/remove-tree.mjs'
 
-/**
- * `scripts/run-suite.sh`'s idle watchdog, tested against tiny fake runners
- * (via VAJRA_SUITE_COMMAND) instead of the real suite: one that hangs with a
- * grandchild in its process group, one that exits with a code, and the
- * interrupt path. Each run uses a private lock file, so this file can run
- * inside the very suite it is testing without contending for the machine
- * lock the outer run already holds.
- */
+// Each run uses a private lock file, so this file can run inside the very suite it is testing without contending for the machine lock the outer run already holds.
 
 const suiteScript = join(import.meta.dirname, '..', 'scripts', 'run-suite.sh')
 const packageDir = join(import.meta.dirname, '..')
 
-// Hangs forever after printing a line, with a grandchild in its process
-// group (a node process whose command line names a .test.mjs file, like a
-// real test-file child of the runner). Records both pids for the test.
+// A grandchild whose command line names a .test.mjs file, like a real test-file child of the runner, so the watchdog names it.
 const FAKE_HANG = `#!/usr/bin/env node
 const { spawn } = require('node:child_process')
 const fs = require('node:fs')
@@ -43,17 +34,15 @@ function fixture(t) {
     for (const child of suiteChildren) {
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
     }
-    // Last resort for a failed run: kill only the exact pids the fake
-    // recorded, and only while their command line still names this root.
     try {
       const pids = JSON.parse(readFileSync(join(root, 'fake-pids.json'), 'utf-8'))
       for (const pid of Object.values(pids)) {
         try {
           const cmd = readFileSync(`/proc/${pid}/cmdline`, 'utf-8')
           if (cmd.includes(root)) process.kill(pid, 'SIGKILL')
-        } catch { /* gone */ }
+        } catch {}
       }
-    } catch { /* no pids recorded */ }
+    } catch {}
     await removeTree(root)
   })
   const hang = join(root, 'fake-hang.cjs')
@@ -96,24 +85,23 @@ async function waitFor(predicate, what, timeoutMs = 30_000) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     let value = null
-    try { value = predicate() } catch { /* not yet */ }
+    try { value = predicate() } catch {}
     if (value) return value
     await delay(100)
   }
   assert.fail(`timed out after ${timeoutMs}ms waiting for ${what}`)
 }
 
-/** Await a suite run, escalating to kills of the script pid itself if it outlives a generous bound. */
 async function awaitExit(run, what, timeoutMs = 60_000) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     const done = await Promise.race([run.exited, delay(250).then(() => null)])
     if (done !== null) return done
   }
-  try { run.child.kill('SIGTERM') } catch { /* gone */ }
+  try { run.child.kill('SIGTERM') } catch {}
   const done = await Promise.race([run.exited, delay(5000).then(() => null)])
   if (done !== null) return done
-  try { run.child.kill('SIGKILL') } catch { /* gone */ }
+  try { run.child.kill('SIGKILL') } catch {}
   assert.fail(`run-suite.sh did not exit within ${timeoutMs}ms (${what}); output so far:\n${run.output()}`)
 }
 

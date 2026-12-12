@@ -10,11 +10,6 @@ const dist = join(import.meta.dirname, '..', 'dist')
 const { startPanel } = await import(pathToFileURL(join(dist, 'panel', 'server.js')).href)
 const { renderPage } = await import(pathToFileURL(join(dist, 'panel', 'page.js')).href)
 
-/**
- * The page half of the network section: the denial data is untrusted (a CONNECT target
- * comes from the shell), so it has to arrive as text and never as markup.
- */
-
 async function panel(t, denials) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-net-page-')))
   t.after(() => rmSync(root, { recursive: true, force: true }))
@@ -39,7 +34,6 @@ test('a hostile denial host is JSON data and never appears as markup on the page
   assert.ok(!html.includes(hostile), 'the page never embeds denial data')
   const script = html.match(/<script nonce="([^"]+)">([\s\S]*)<\/script>/)[2]
   for (const unsafe of ['innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write', 'eval(', 'new Function']) assert.ok(!script.includes(unsafe), `uses ${unsafe}`)
-  // The denial target and reason are written through textContent in the network section.
   assert.match(script, /target\.textContent = denial\.target/)
   assert.match(script, /reason\.textContent = denial\.reason/)
 })
@@ -62,17 +56,13 @@ test('failed connections get their own muted group with the reason and no Allow 
   assert.ok(!html.includes(hostile), 'the page never embeds a failed host as markup either')
   const script = html.match(/<script nonce="([^"]+)">([\s\S]*)<\/script>/)[2]
   for (const unsafe of ['innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write', 'eval(', 'new Function']) assert.ok(!script.includes(unsafe), `uses ${unsafe}`)
-  // The failed group is titled exactly, is split out by kind, and rows are muted text.
   assert.match(script, /Allowed hosts that failed to connect/)
   assert.match(script, /denial\.kind === 'failed'/)
   assert.match(script, /'denial failed'/)
   assert.match(html, /\.denial\.failed \{ color: var\(--muted\); \}/)
-  // Both groups write the target and reason as text, never as HTML.
   assert.match(script, /target\.textContent = denial\.target/)
   assert.match(script, /reason\.textContent = denial\.reason/)
-  // The only Allow button is built in the denied branch: the failed group appends a bare row.
   assert.match(script, /failed\.forEach\(function \(denial\) \{\s*networkDenials\.appendChild\(denialRow\(denial\)\);\s*\}\)/)
-  // Scoped to the denials renderer: the activity section below legitimately builds its own Allow button for refused hosts.
   const denialsRenderer = script.slice(script.indexOf('function renderDenials'), script.indexOf('function renderNetwork'))
   assert.doesNotMatch(denialsRenderer.slice(denialsRenderer.indexOf('Allowed hosts that failed to connect')), /createElement\('button'\)/)
 })

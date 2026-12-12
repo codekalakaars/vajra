@@ -1,13 +1,6 @@
 import { parseSize } from '../session/guardrails.js'
 import { describeValue, PolicyFileError } from './policy-error.js'
 
-/**
- * The session `limits` key (disk growth cap and process limit) lives in the
- * sibling `limits-policy.ts` and is parsed and floored exactly like the
- * `overload` key below — same shapes as the flags, same user-as-floor
- * tighter-wins precedence — so the two session-resource policies are read
- * together here. Re-exported so a caller of either policy finds both.
- */
 export {
   floorLimits,
   formatLimitSize,
@@ -21,35 +14,16 @@ export {
   type ResolvedLimits,
 } from './limits-policy.js'
 
-/**
- * The `overload` key shared by the user configuration and `.vajra.json`:
- *
- *   "overload": { "maxMemory": "4G", "maxCpu": 4, "graceSeconds": 60, "enabled": true }
- *
- * `maxMemory` is a size string (`4G`, `500M`), `maxCpu` a positive number of
- * cores, `graceSeconds` a whole number of seconds from 1 to 3600 and
- * `enabled` a boolean. The same shapes the `--max-memory`, `--max-cpu`,
- * `--overload-grace` and `--no-overload-guard` flags take, so a flag and a
- * file value can be compared field by field. Validated by hand like the
- * other keys: a bad value is a refusal naming the file and the key, never a
- * quietly ignored setting.
- */
 export interface OverloadSettings {
-  /** The session memory limit as written (`4G`), when set. */
   maxMemory?: string
-  /** The same limit in bytes, for comparing limits. */
   maxMemoryBytes?: number
-  /** The session CPU limit in cores, when set. */
   maxCpuCores?: number
-  /** How long a hard limit must hold before the guard acts, in seconds (default 60). */
   graceSeconds?: number
-  /** Whether overload protection runs at all (default on). */
   enabled?: boolean
 }
 
 const OVERLOAD_KEYS = new Set(['maxMemory', 'maxCpu', 'graceSeconds', 'enabled'])
 
-/** A size in the form this file writes back (`4G`, `500M`, or plain bytes), for a floored value built from two files. */
 export function formatOverloadSize(bytes: number): string {
   for (const [suffix, unit] of [['G', 1024 ** 3], ['M', 1024 ** 2], ['K', 1024]] as const) {
     if (bytes % unit === 0) return `${bytes / unit}${suffix}`
@@ -57,11 +31,6 @@ export function formatOverloadSize(bytes: number): string {
   return `${bytes}`
 }
 
-/**
- * Parse one `overload` object. `path` is the file the value came from and
- * `where` names the key (`"overload"` in a project file, `"agents.claude".overload`
- * in the user configuration), so the refusal names the file and the key.
- */
 export function parseOverloadPolicy(value: unknown, path: string, where: string): OverloadSettings {
   function fail(message: string): never { throw new PolicyFileError(`${path}: ${where} ${message}`) }
   if (value === undefined) return {}
@@ -105,7 +74,6 @@ export function parseOverloadPolicy(value: unknown, path: string, where: string)
   return out
 }
 
-/** The settings as a file would write them, for a merged policy object. */
 export function overloadSettingsJson(settings: OverloadSettings): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   if (settings.maxMemoryBytes !== undefined) out.maxMemory = settings.maxMemory ?? formatOverloadSize(settings.maxMemoryBytes)
@@ -117,22 +85,11 @@ export function overloadSettingsJson(settings: OverloadSettings): Record<string,
 
 export interface FlooredOverload {
   effective: OverloadSettings
-  /** True when a looser part of the project setting was dropped for the user's floor. */
   ignored: boolean
 }
 
-/**
- * The overload floor. The user's configuration is a floor the project file
- * cannot loosen: a project may tighten a limit (smaller memory or CPU limit,
- * shorter grace) but never raise one above the user's, and never turn the
- * guard off — a cloned repository ships its `.vajra.json`, and that file must
- * not be able to switch off the protection the developer configured (the
- * built-in default is on, so a project `enabled: false` is loosening even
- * with no user setting). Where the user sets no field, the project's field
- * stands; the user's own `enabled: false` stands too, and a project turning
- * the guard back on is a tightening. A shorter grace is stricter (it acts
- * sooner), a longer one looser, so the floor takes the shorter of the two.
- */
+// The user's configuration is a floor the project file cannot loosen, and a cloned repository's file must not switch off the protection the developer configured.
+// A shorter grace is stricter (it acts sooner), so the floor takes the shorter of the two.
 export function floorOverload(project: OverloadSettings, user: OverloadSettings | undefined): FlooredOverload {
   let ignored = false
   const effective: OverloadSettings = { ...project }
@@ -161,8 +118,6 @@ export function floorOverload(project: OverloadSettings, user: OverloadSettings 
   if (user?.enabled === false && project.enabled !== true) {
     effective.enabled = false
   } else if (project.enabled === false) {
-    // Only the developer (a flag, or their own configuration) may turn the
-    // guard off; a project file may not.
     effective.enabled = user?.enabled ?? true
     ignored = true
   }

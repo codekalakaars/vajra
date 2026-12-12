@@ -25,18 +25,13 @@ export function initCommand(): Command {
     .addHelpText('after', '\nThe proposal is checked with the same policy and view checks used at shell startup.\n')
     .action(async (options: { yes?: boolean; print?: boolean; force?: boolean; git?: string; createOutputDirs?: boolean }) => {
       if (options.git !== undefined && options.git !== 'commit') {
-        // A bad flag value is a usage error (125), like every other invalid option value;
-        // throwing here would reach main's catch-all and exit 1.
         usageError('--git accepts only commit', INIT_USAGE)
         return
       }
-      // `--print` writes nothing, so `--yes` beside it would be silently ignored.
       if (options.print === true && options.yes === true) {
         usageError('--print cannot be combined with --yes: --print writes nothing', INIT_USAGE)
         return
       }
-      // The project refusals a session gets (home itself, `/`, a system directory) apply
-      // here too: proposing — let alone writing — a policy for one of those is wrong-way use.
       let root: string
       try {
         root = resolveProject({}).projectRoot
@@ -46,8 +41,6 @@ export function initCommand(): Command {
       }
       const proposal = detectProject(root)
       if (options.createOutputDirs) {
-        // Candidates come from the ecosystem table, literal folder names only:
-        // a glob entry such as "cmake-build-*/" names no folder to create.
         const candidates = new Set<string>()
         for (const detected of proposal.detectedEcosystems) {
           for (const output of detected.outputs) {
@@ -56,9 +49,6 @@ export function initCommand(): Command {
             candidates.add(output.endsWith('/') ? output.slice(0, -1) : output)
           }
         }
-        // lstat, not exists: a dangling symlink "exists" for lstat but not for
-        // existsSync, and mkdir onto it (or through a live one) would create
-        // outside the project. Any entry already there is left alone.
         const entryExists = (name: string): boolean => {
           try { lstatSync(join(root, name)); return true } catch { return false }
         }
@@ -84,7 +74,6 @@ export function initCommand(): Command {
       }
 
       try {
-        // Run the startup parser and view planner against the proposal without changing any project file.
         const loaded = loadProjectPolicy(root, {}, new Set(), proposal.policy)
         const checked = planView(root, loaded.config, loaded.create, undefined, loaded.git)
         checked.cleanup?.()

@@ -6,16 +6,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-/**
- * `vajra manpage` and the checked-in `man/vajra.1`: the page is rendered
- * from the same command tree the parser runs, so every subcommand, long
- * option and agent in that tree must appear in it, it must render without
- * groff warnings, and the checked-in copy must not drift from a fresh
- * render.
- *
- * Every spawned process gets a temporary HOME and no display variables.
- */
-
 const pkg = join(import.meta.dirname, '..')
 const dist = join(pkg, 'dist')
 const cli = join(dist, 'cli', 'index.js')
@@ -37,12 +27,10 @@ function vajra(t, args) {
   return spawnSync(process.execPath, [cli, ...args], { encoding: 'utf-8', env: cleanEnv(home), cwd: home })
 }
 
-/** The page with roff escapes undone, so plain text can be searched for. */
 function plain(page) {
   return page.replaceAll('\\-', '-').replaceAll('\\e', '\\').replaceAll('\\fB', '').replaceAll('\\fI', '').replaceAll('\\fR', '')
 }
 
-/** Every command in the tree with its full path, read off the parser itself. */
 function commands() {
   const found = []
   const walk = (command, path) => {
@@ -59,8 +47,7 @@ test('every subcommand appears in the page, by its full path', () => {
     assert.ok(page.includes(path), `man page is missing command path "${path}"`)
     assert.ok(page.includes(command.name()), `man page is missing command "${command.name()}"`)
   }
-  // The nested groups the task calls out explicitly.
-  for (const path of ['config', 'config path', 'config show', 'config validate', 'config set', 'config unset', 'activity', 'activity list', 'activity show', 'activity suggest', 'activity tail', 'activity prune', 'wrappers', 'wrappers install', 'wrappers check', 'wrappers remove', 'wrappers print']) {
+  for (const path of ['config', 'config path', 'config show', 'config validate', 'config set', 'config unset', 'activity', 'activity list', 'activity show', 'activity suggest', 'activity tail', 'activity prune']) {
     assert.ok(page.includes(path), `man page is missing "${path}"`)
   }
 })
@@ -73,7 +60,6 @@ test('every long option the parser accepts appears in the page', () => {
       if (option.long && !option.hidden) options.add(option.long)
     }
   }
-  // Commander adds --help/-h itself; it is an accepted flag too.
   options.add('--help')
   assert.ok(options.size > 0)
   for (const flag of options) {
@@ -99,9 +85,6 @@ test('roff escapes are applied: option hyphens are \\- in the source', () => {
   assert.ok(page.includes('\\-\\-headless'), 'option hyphens should be escaped as \\- in the roff source')
   assert.ok(!page.includes('--headless'), 'an unescaped --headless should not appear in the roff source')
   for (const line of page.split('\n')) {
-    // A prose line starting with . or ' would be read as a roff control
-    // line; macro lines start with a dot by design and are the only ones
-    // allowed to.
     if (line.startsWith('.') || line.startsWith("'")) {
       assert.match(line, /^\.(TH|SH|SS|TP|PP|B|I|nf|fi)\b/, `unexpected control line: ${line}`)
     }

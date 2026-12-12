@@ -7,20 +7,10 @@ import { cpus, tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-/**
- * cgroup2 kernel enforcement (`--cgroup-dir`, `session/cgroup.ts`): the probe (mount, writable
- * delegated parent, controllers), the limit formatting, creation/configure/refusal against a fake
- * cgroup filesystem, and — gated on a machine that actually offers delegation — a real confined
- * session in which the kernel itself refuses a fork past `pids.max`, the confined command cannot
- * leave its cgroup, and no cgroup directory is left behind. The gated cases skip with the probe's
- * reason anywhere delegation is absent; they never pretend to have run.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
 const { probeCgroup, createSessionCgroup, cleanupCgroupTree, joinSessionCgroup, cpuMaxValue, parseCgroupMount, parseSelfCgroup, isSessionCgroupPath, SESSION_CGROUP_NAME, resolveSessionCgroup, parsePidsEvents, defaultProcessCapTasks, cgroupLimitHitText } = await import(pathToFileURL(join(dist, 'session', 'cgroup.js')).href)
-// The probe the automatic mode runs: pids only (the built-in default cap's controller), user-owned.
 const autoProbeOf = () => probeCgroup({ neededControllers: ['pids'], requireUserOwned: true })
 const { checkCgroup } = await import(pathToFileURL(join(dist, 'cli', 'doctor-checks.js')).href)
 
@@ -93,7 +83,7 @@ function fakeFs() {
 }
 
 const SLICE = `${MOUNT}/user.slice/user-1000.slice/user@1000.service/app.slice`
-const SCOPE = `${SLICE}/app-t3code.scope`
+const SCOPE = `${SLICE}/app-vajra.scope`
 
 test('the probe parses the mount and the own cgroup path', () => {
   assert.equal(parseCgroupMount(MOUNTS), MOUNT)
@@ -135,9 +125,7 @@ test('the probe names why there is no usable parent: no mount, an unwritable or 
   assert.match(outside.reason, /not under the cgroup2 mount/)
 })
 
-// The dead-man helper removes only paths this accepts, so the check must judge the path the
-// kernel would resolve, not its spelling: a name that climbs out of the mount with `..` is
-// not a session cgroup even though it starts with the mount's prefix.
+// The dead-man helper removes only paths this accepts, so the check must judge the path the kernel would resolve, not its spelling: a name that climbs out of the mount with .. is refused.
 test('only a real session cgroup path under the mount is recognised, whatever its spelling', () => {
   assert.equal(isSessionCgroupPath(`${MOUNT}/user.slice/vajra-123-deadbeef`), true)
   assert.equal(isSessionCgroupPath(`${MOUNT}/vajra-123-deadbeef`), true)
@@ -197,7 +185,6 @@ test('cleanup moves remaining processes to the parent and retries past a busy rm
   fs.files.set(`${created.path}/cgroup.procs`, '111\n222\n')
   fs.busyRmdirs = 2
   assert.equal(cleanupCgroupTree(created.path, fs, { sleep: () => {} }), true)
-  // Each process was moved to the parent's cgroup.procs (one write per move, the file holds the last).
   assert.ok(fs.writes.some(([path, data]) => path === `${SLICE}/cgroup.procs` && data === '111'))
   assert.ok(fs.writes.some(([path, data]) => path === `${SLICE}/cgroup.procs` && data === '222'))
   assert.equal(fs.exists(created.path), false)
@@ -243,8 +230,6 @@ test('the doctor cgroup row is ok when available and info (never a problem) when
 })
 
 test('the built-in process cap is the overload hard threshold, scaled by cores, and pids.events parses', () => {
-  // 12 cores (the measuring machine): the floor is the overload guard's 3000; more cores raise it
-  // because legitimate parallelism scales with cores (250 tasks per core).
   assert.equal(defaultProcessCapTasks(12), 3000)
   assert.equal(defaultProcessCapTasks(32), 8000)
   assert.equal(defaultProcessCapTasks(1), 3000)
@@ -268,13 +253,10 @@ test('the probe can ask only for pids, and automatic discovery requires a user-o
   assert.equal(autoProbe.parentDir, SLICE)
   assert.deepEqual(autoProbe.neededControllers, ['pids'])
 
-  // The all-controllers probe (the doctor default) still reports this machine honestly unavailable.
   const allProbe = probeCgroup({ fs: pidsOnly, mounts: MOUNTS, selfCgroup: `0::${SCOPE.slice(MOUNT.length)}\n` })
   assert.equal(allProbe.available, false)
   assert.deepEqual(allProbe.missingControllers.sort(), ['cpu', 'memory', 'pids'])
 
-  // A writable parent owned by somebody else is outside the user's subtree: auto must not use it,
-  // while the plain probe (an explicitly named parent) is unconcerned with ownership.
   const foreign = fakeFs()
     .addDir(SLICE, { controllers: 'pids', subtree: 'pids', writable: true, owner: 0 })
     .addDir(SCOPE, { controllers: 'pids', subtree: '', writable: true, owner: 1000 })
@@ -310,7 +292,6 @@ test('auto resolution creates under the discovered user-owned parent; off and li
 })
 
 test('auto resolution degrades to the polling guards (inactive, reason recorded, nothing left) instead of throwing', () => {
-  // No enabling parent anywhere above the own cgroup.
   const noneFs = fakeFs()
     .addDir(SLICE, { controllers: 'cpu memory pids', subtree: '', writable: true, owner: 1000 })
     .addDir(SCOPE, { controllers: 'cpu memory pids', subtree: '', writable: true, owner: 1000 })
@@ -322,7 +303,6 @@ test('auto resolution degrades to the polling guards (inactive, reason recorded,
   assert.equal(unavailable.created, undefined)
   assert.deepEqual([...noneFs.dirs].filter(dir => dir.includes('vajra-')), [])
 
-  // A usable parent whose limit write fails: the half-made cgroup is removed, the session degrades.
   const failFs = fakeFs()
     .addDir(SLICE, { controllers: 'cpu memory pids', subtree: 'cpu memory pids', writable: true, owner: 1000 })
     .addDir(SCOPE, { controllers: 'cpu memory pids', subtree: '', writable: true, owner: 1000 })
@@ -343,7 +323,6 @@ test('explicit resolution stays strict: an unusable named parent throws instead 
 })
 
 test('creation refuses a parent that resolves outside the mount, a `..` escape, and a climbing leaf name', () => {
-  // A symlink component whose real path leaves the cgroup2 mount: nothing may be created through it.
   const fs = fakeFs()
   const link = `${MOUNT}/escape.slice`
   fs.addDir(link, { controllers: 'pids', subtree: 'pids', writable: true, owner: 1000 })
@@ -356,22 +335,18 @@ test('creation refuses a parent that resolves outside the mount, a `..` escape, 
   assert.equal(fs.exists('/tmp/evil/vajra-4242-abcd1234'), false)
   assert.deepEqual(fs.writes.filter(([path]) => path.includes('evil')), [])
 
-  // A `..` spelling that climbs out of the mount resolves outside it and is refused before mkdir.
   const parent = fakeFs().addDir(SLICE, { controllers: 'pids', subtree: 'pids', writable: true, owner: 1000 })
   assert.throws(
     () => createSessionCgroup({ parentDir: `${MOUNT}/user.slice/../../etc`, limits: { maxProcesses: 10 }, fs: parent, mountPath: MOUNT, leafName: 'vajra-4242-abcd1234', registerDeadMan: false }),
     /is not under the cgroup2 mount/,
   )
 
-  // A leaf name that tries to climb is refused by shape, before anything is made.
   assert.throws(
     () => createSessionCgroup({ parentDir: SLICE, limits: { maxProcesses: 10 }, fs: parent, mountPath: MOUNT, leafName: '../vajra-4242-abcd1234', registerDeadMan: false }),
     /bad session cgroup name/,
   )
   assert.deepEqual([...parent.dirs].filter(dir => dir.includes('vajra-4242')), [])
 })
-
-// ------------------------------------------------------------ confined runs
 
 const view = probeBubblewrap()
 const realProbe = probeCgroup()
@@ -437,33 +412,25 @@ test('a confined session is kernel-limited: fork fails at pids.max, the command 
   const parentDir = realProbe.parentDir
   const result = fx.run(['run', '--headless', '--agent', 'none', '--max-processes', '40', '--max-cpu', '0.5', '--max-memory', '512M', '--max-disk', '0', '--cgroup-dir', parentDir, '--', 'python3', 'fork.py'])
   assert.equal(result.status, 0, result.stderr)
-  // The command and its forked grandchildren ran inside the session cgroup.
   assert.match(result.stdout, /CGROUP 0::\/\S*\/vajra-\d+-[0-9a-f]{8}/)
   assert.match(result.stdout, /grandchild 0::\/\S*\/vajra-\d+-[0-9a-f]{8}/)
   assert.match(result.stdout, /CGROUP-AFTER 0::\/\S*\/vajra-\d+-[0-9a-f]{8}/)
-  // Landlock grants the confined command nothing at the cgroup path: leaving is permission denied.
   assert.match(result.stdout, /escape-write DENIED 13/)
   assert.match(result.stdout, /escape-mkdir DENIED 13/)
-  // The kernel refused a fork with EAGAIN and the session carried on to a clean exit.
   assert.match(result.stdout, /fork-fail 11/)
   assert.match(result.stdout, /SURVIVED/)
   assert.match(result.stderr, /vajra: cgroup: kernel limits under /)
-  // Cleanup removed this session's cgroup. (Other test files run sessions concurrently under the
-  // same discovered parent, so the check is by this leaf's name, not a directory snapshot.)
   const leaf = /CGROUP 0::\/\S*\/(\S+)/.exec(result.stdout)?.[1]
   assert.ok(leaf !== undefined && !sessionLeafs(parentDir).includes(leaf), `session cgroup ${leaf} was left behind`)
 })
 
 test('an explicit --cgroup-dir that cannot be used refuses with 125 before anything runs', t => {
   const fx = fixture(t)
-  // A directory outside the cgroup2 mount is refused on every machine, delegation or not.
   const result = fx.run(['run', '--headless', '--agent', 'none', '--max-processes', '40', '--cgroup-dir', fx.root, '--', 'sh', '-c', 'echo SHOULD-NOT-RUN'])
   assert.equal(result.status, 125, result.stderr)
   assert.match(result.stderr, /vajra: cgroup: cannot create a session cgroup under .*?: .*is not under the cgroup2 mount/)
   assert.doesNotMatch(result.stdout, /SHOULD-NOT-RUN/)
 })
-
-// ---------------------------------------------------------- automatic mode
 
 const realAutoProbe = autoProbeOf()
 const autoSkip = !view.works
@@ -479,7 +446,6 @@ test('automatic: a session with no cgroup flag runs inside a kernel-limited cgro
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /CGROUP 0::\/\S*\/vajra-\d+-[0-9a-f]{8}/)
   assert.match(result.stdout, /SURVIVED/)
-  // Quiet startup stays quiet: the automatic cgroup is recorded and shown by status, not printed.
   assert.doesNotMatch(result.stderr, /vajra: cgroup:/)
   const meta = JSON.parse(latestSessionFile(fx.root, 'meta.json'))
   assert.equal(meta.cgroup.mode, 'auto')
@@ -487,8 +453,6 @@ test('automatic: a session with no cgroup flag runs inside a kernel-limited cgro
   assert.equal(meta.cgroup.parentDir, parentDir)
   assert.ok(meta.cgroup.path.startsWith(`${parentDir}/`) && SESSION_CGROUP_NAME.test(meta.cgroup.path.split('/').at(-1)), meta.cgroup.path)
   assert.equal(meta.cgroup.maxProcesses, defaultProcessCapTasks(cpus().length), 'the built-in default cap, derived from this machine')
-  // By this leaf's name, not a directory snapshot: other test files' automatic sessions run
-  // concurrently under the same discovered parent.
   assert.ok(!sessionLeafs(parentDir).includes(meta.cgroup.path.split('/').at(-1)), 'no session cgroup remains under the user subtree')
 })
 
@@ -499,7 +463,6 @@ test('automatic: hitting the kernel process limit is recorded and summarised, an
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /fork-fail 11/)
   assert.match(result.stdout, /SURVIVED/)
-  // The summary and the record name the limit and the setting, not a bare EAGAIN.
   assert.match(result.stderr, /hit its kernel process limit \(pids\.max 40; raise --max-processes or limits\.maxProcesses\)/)
   assert.match(latestSessionFile(fx.root, 'events.jsonl'), /kernel process limit hit: forks inside the session failed with EAGAIN at pids\.max 40 \(your --max-processes \/ limits\.maxProcesses limit\)/)
   const meta = JSON.parse(latestSessionFile(fx.root, 'meta.json'))
@@ -534,16 +497,13 @@ test('SIGKILL of the outer process still removes the automatic session cgroup (d
   const child = spawn(process.execPath, [cli, 'run', '--headless', '--agent', 'none', '--max-disk', '0', '--', 'sleep', '60'], {
     cwd: fx.project, env: fx.env, stdio: ['ignore', 'ignore', 'pipe'],
   })
-  t.after(() => { try { child.kill('SIGKILL') } catch { /* already gone */ } })
+  t.after(() => { try { child.kill('SIGKILL') } catch {} })
   const exited = new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal })))
-  // Wait until this session's own cgroup exists under the discovered parent: its leaf is named
-  // for the outer process (this child), whatever else concurrent sessions may have made.
   const ours = () => sessionLeafs(parentDir).filter(name => name.startsWith(`vajra-${child.pid}-`))
   const appearDeadline = Date.now() + 30_000
   while (ours().length === 0 && Date.now() < appearDeadline) await delay(100)
   assert.equal(ours().length, 1, 'the automatic session cgroup was created under the discovered parent')
   const leaf = ours()[0]
-  // SIGKILL: no cleanup handler can run; only the detached dead-man helper can remove the leaf.
   child.kill('SIGKILL')
   const end = await exited
   assert.equal(end.signal, 'SIGKILL')

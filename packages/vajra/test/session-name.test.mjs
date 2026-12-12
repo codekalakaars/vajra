@@ -6,14 +6,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-/**
- * Session names (`--name`): validation, the derived default, the stored
- * record, every listing that shows a session, lookup by name in `stop` and
- * `activity show`, hostile names, and the plain shell's prompt. Crafted
- * records need no sandbox; the real-run tests are skipped without bubblewrap.
- * Every spawned process gets a temporary HOME/state home and no display.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { parseSessionName, defaultSessionName, sessionDisplayName, sessionPrompt } = await import(pathToFileURL(join(dist, 'activity', 'name.js')).href)
@@ -36,7 +28,6 @@ function fixture(t) {
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const run = (args, extra = {}) => spawnSync(process.execPath, [cli, ...args], { cwd: project, env: { ...env, ...extra }, encoding: 'utf-8', timeout: 60_000 })
   const activityDir = join(state, 'vajra', 'activity')
-  /** A hand-made record, as an older build or a crash might leave one. */
   const record = (id, meta) => {
     const dir = join(activityDir, id)
     mkdirSync(dir, { recursive: true })
@@ -70,7 +61,6 @@ test('the default name is <agent-or-shell>@<project folder>, bounded at 40', () 
   assert.equal(defaultSessionName('claude', '/'), 'claude@root')
   const long = defaultSessionName('claude', `/srv/${'folder-'.repeat(20)}`)
   assert.ok(long.length <= 40 && long.startsWith('claude@folder-'), long)
-  // A folder name carrying controls is made printable, never carried raw.
   assert.equal(defaultSessionName(null, '/srv/evil\nname\x1b[31m'), 'shell@evil-name-[31m')
 })
 
@@ -84,7 +74,6 @@ test('an old record shows its stored name, else the derived default, else nothin
 
 test('the shell prompt carries the name with prompt escapes kept literal', () => {
   assert.equal(sessionPrompt('my work'), 'vajra(my work):\\w\\$ ')
-  // `$`, backslash and backtick in a name must not become prompt expansion.
   assert.equal(sessionPrompt('a$b\\c`d'), 'vajra(a\\$b\\\\c\\`d):\\w\\$ ')
   assert.equal(sessionPrompt('$(touch pwned)'), 'vajra(\\$(touch pwned)):\\w\\$ ')
 })
@@ -192,8 +181,6 @@ test('activity show and stop resolve a name, and an ambiguous name lists the can
   assert.equal(ambiguous.status, 1)
   assert.ok(ambiguous.stderr.includes('20260101-000003-dddd') && ambiguous.stderr.includes('20260101-000004-eeee'), ambiguous.stderr)
 
-  // pid 1 is not this session's vajra process: stop resolving by name ends in
-  // the stale/refused report for that record, which proves the lookup.
   const stopped = fx.run(['stop', 'fix-one'])
   assert.equal(stopped.status, 1)
   assert.match(stopped.stderr, /20260101-000003-dddd|stale|not a vajra|owned by another user|refusing/)
@@ -210,7 +197,6 @@ test('an invalid --name is a usage error (125) and starts nothing', { skip: skip
     assert.equal(run.status, 125, `${JSON.stringify(bad)}: ${run.stderr}`)
     assert.match(run.stderr, /--name.*1 to 40 printable/)
   }
-  // Before an agent name, `--name` is Vajra's too, with the same validation.
   const agentForm = fx.run(['--name', 'bad\nname', 'claude'])
   assert.equal(agentForm.status, 125, agentForm.stderr)
   assert.match(agentForm.stderr, /--name.*1 to 40 printable/)
@@ -232,8 +218,6 @@ test('a real run stores an explicit name, and derives one when none is given', {
 })
 
 test('the plain shell prompt is vajra(<name>):\\w\\$ by default and safely escaped for a hostile name', { skip: skipReal }, t => {
-  // The prompt is only drawn by an interactive shell on a terminal, so this
-  // run goes through `script`'s pty (skipped where there is no `script`).
   const fx = fixture(t)
   const scripted = (args) => {
     const inner = [process.execPath, cli, ...args, '--network', 'open'].map(word => `'${word.replaceAll("'", `'\\''`)}'`).join(' ')
@@ -245,8 +229,6 @@ test('the plain shell prompt is vajra(<name>):\\w\\$ by default and safely escap
   assert.equal(plain.status, 0, `${plain.stdout}\n${plain.stderr}`)
   assert.ok(plain.stdout.includes('vajra(shell@api-server):'), plain.stdout)
 
-  // A name that looks like command substitution must be shown literally by
-  // the prompt, not executed by it.
   const hostile = scripted(['--name', '$(touch pwned)'])
   assert.equal(hostile.status, 0, `${hostile.stdout}\n${hostile.stderr}`)
   assert.ok(hostile.stdout.includes('vajra($(touch pwned)):'), hostile.stdout)
@@ -258,15 +240,14 @@ test('stop by name ends a real running session', { skip: skipReal }, async t => 
   const child = spawn(process.execPath, [cli, 'run', '--name', 'sleeper', '--headless', '--network', 'open', '--agent', 'none', '--', 'sleep', '30'], {
     cwd: fx.project, env: fx.env, stdio: ['ignore', 'pipe', 'pipe'],
   })
-  t.after(() => { try { child.kill('SIGKILL') } catch { /* gone */ } })
+  t.after(() => { try { child.kill('SIGKILL') } catch {} })
   const exited = new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal })))
-  // Wait until the record (and its name) is there, then stop by prefix.
   const deadline = Date.now() + 15_000
   while (Date.now() < deadline) {
     const listed = fx.run(['status', '--json'])
     try {
       if (JSON.parse(listed.stdout).sessions.some(s => s.name === 'sleeper')) break
-    } catch { /* not yet */ }
+    } catch {}
     await new Promise(resolve => setTimeout(resolve, 100))
   }
   const stopped = fx.run(['stop', 'sleep'])

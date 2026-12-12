@@ -5,42 +5,14 @@ import { loadProjectPolicy, POLICY_FILE } from '../guard/project-policy.js'
 import { planView } from '../view/plan.js'
 import { displaySafe } from './display.js'
 
-/**
- * File learning (`--learn`): turn what a confined run *tried* to do into proposed
- * policy rights.
- *
- * The tracer is a seccomp user-notification supervisor that answers every
- * intercepted syscall with CONTINUE (packages/native/src/trace.rs): it sees the
- * attempt, never the Landlock verdict. A learning run therefore changes nothing
- * about confinement — same bubblewrap view, same Landlock rules, same private
- * home the real secrets are not in — and only records attempts, with reads
- * forced on. That is the deliberate trade against a "permissive learning pass"
- * (running once with the touched paths let through so outcomes are real): a
- * permissive pass would show the command things it may not see, and a command
- * that probes `~/.ssh` or a widened folder would get real access during the
- * very run meant to decide whether it should. Attempts are noisier evidence
- * (a tool may probe several config locations and need only one), so the rules
- * here are conservative: secret-looking paths are never proposed, hidden
- * (`read: false`) paths are never proposed to be unhidden, the project root
- * itself and the home directory itself are never granted, `.git` and the
- * policy file get no rules, and every proposal is checked by the real policy
- * parser and view planner before it is printed, let alone written.
- *
- * `.vajra.json` can only grant rights *inside* the project. Attempts outside
- * it are reported in their own bucket (a user-config grant is the mechanism
- * there, and learning never writes one), and secret-looking ones as touched,
- * never proposed.
- */
+// A learning run changes nothing about confinement (same view, same Landlock rules, no real secrets in its home) and only records attempts with CONTINUE — a permissive pass letting touched paths through would give a probing command real access during the very run meant to decide whether it should.
+// Conservative by design: secret-looking, hidden, root, home, .git and policy-file paths get no proposed rules, never outside-project grants, and every proposal is checked by the real parser and planner before it is printed.
 
-/** How many file/exec events the collector keeps; past it the report says so. */
 export const MAX_LEARN_EVENTS = 200_000
 
 export interface LearnFileEvent {
-  /** The tracer's operation word: read, write, create, delete, rename, mkdir, rmdir, symlink or truncate. */
   op: string
-  /** Absolute path as the confined view spelled it (lexically resolved by the tracer). */
   path: string
-  /** The destination of a rename, or the target of a symlink/link. */
   path2?: string
   inView?: boolean
 }
@@ -50,7 +22,6 @@ export interface LearnExecEvent {
   cwd?: string
 }
 
-/** What one learning run recorded. The collector is fed from the trace supervisor callback. */
 export interface LearnCollector {
   files: LearnFileEvent[]
   execs: LearnExecEvent[]
@@ -71,7 +42,6 @@ export function recordLearnExec(collector: LearnCollector, event: LearnExecEvent
   collector.execs.push(event)
 }
 
-/** The effective rights one path has now, as the panel computes them. */
 export interface LearnRights {
   read: boolean
   write: boolean
@@ -80,38 +50,27 @@ export interface LearnRights {
 }
 
 export interface LearnContext {
-  /** Real path of the project root. */
   projectRoot: string
-  /** Real path of the developer's home. */
   home: string
-  /** Effective rights of a project-relative path (`''` is the project root) under the policy that ran. */
   rightsFor: (rel: string, isDir: boolean) => LearnRights
-  /** Whether the project root already has `create` (so new root names are not a proposal). */
   rootCreateGranted: boolean
-  /** User-config grants outside the project (absolute, real paths). */
   grantRead: readonly string[]
   grantWrite: readonly string[]
-  /** The launch's own policy grants outside the project (system/toolchain/runtime paths), split by right. */
   policyRead?: readonly string[]
   policyWrite?: readonly string[]
-  /** Agent state and tool-cache roots this session was granted (absolute). */
   agentStatePaths: readonly string[]
   toolCachePaths: readonly string[]
-  /** Every known agent's state roots (absolute), granted or not: another agent's state is a secret here. */
   allAgentStatePaths: readonly string[]
-  /** Output folder names from the ecosystem table rows detected at the root (trailing `/` removed; `*` globs allowed). */
   ecosystemOutputs: readonly { name: string; label: string }[]
 }
 
 export interface LearnEvidence {
-  /** Project-relative path for in-project evidence; the display path (`~/…`) elsewhere. */
   path: string
   op: string
   count: number
 }
 
 export interface LearnProposal {
-  /** Policy key: `dist/`, `src/gen.txt`, or `''` for the project root's `default.create`. */
   key: string
   rights: { write?: true; delete?: true; create?: true }
   evidence: LearnEvidence[]
@@ -119,7 +78,6 @@ export interface LearnProposal {
 }
 
 export interface LearnTouched {
-  /** Display path of the group (a folder, or the home-relative secret root). */
   path: string
   ops: Map<string, number>
   reason: string
@@ -127,19 +85,11 @@ export interface LearnTouched {
 
 export interface LearnProposalResult {
   proposals: LearnProposal[]
-  /** Secret-looking paths and other agents' state: touched, never proposed. */
   touchedSecrets: LearnTouched[]
-  /** Outside the project, hidden, or otherwise unproposable attempts. */
   touchedOther: LearnTouched[]
   stats: { fileEvents: number; execEvents: number; alreadyGranted: number; ignoredSystem: number; truncated: boolean }
 }
 
-/**
- * Secret-looking home-relative paths: the credential stores, browser profiles
- * and agent logins a command must never be granted by a learning run, however
- * often it touches them. First segments are the dot-directories; the rest are
- * path prefixes and file shapes.
- */
 const SECRET_HOME_FIRST = new Set(['.ssh', '.aws', '.gnupg', '.kube', '.docker', '.password-store', '.mozilla', '.thunderbird', '.claude', '.codex'])
 const SECRET_HOME_PREFIXES = [
   '.config/google-chrome/',
@@ -166,7 +116,6 @@ export function isSecretHomeRel(rel: string): boolean {
   return false
 }
 
-/** Secret-looking project-relative paths, mirroring what `vajra init` hides. */
 export function isSecretProjectRel(rel: string): boolean {
   const segments = rel.split('/').filter(part => part !== '')
   const base = segments.at(-1) ?? ''
@@ -178,7 +127,6 @@ export function isSecretProjectRel(rel: string): boolean {
 
 const SYSTEM_PREFIXES = ['/usr', '/lib', '/lib64', '/bin', '/sbin', '/etc', '/proc', '/sys', '/dev', '/run']
 
-/** Lexically normalise an absolute path (the tracer already does; this also tames hand-fed events). */
 function normalizeAbsolute(raw: string): string | null {
   if (!raw.startsWith('/')) return null
   const parts: string[] = []
@@ -206,7 +154,6 @@ function globSegmentMatches(pattern: string, name: string): boolean {
   return new RegExp(`^${source}$`).test(name)
 }
 
-/** How the report shows a path: home shortened to `~`, everything else as spelled. */
 export function learnDisplayPath(abs: string, home: string): string {
   if (abs === home) return '~'
   if (abs.startsWith(`${home}/`)) return `~/${abs.slice(home.length + 1)}`
@@ -215,16 +162,10 @@ export function learnDisplayPath(abs: string, home: string): string {
 
 interface CandidateNeed {
   kind: 'read' | 'writeFile' | 'writeDir' | 'deleteDir'
-  /** Project-relative path the event acted on. */
   rel: string
   op: string
 }
 
-/**
- * What one file event needs in order to have succeeded, in policy rights.
- * A rename needs delete on the source folder and write (create) on the
- * destination folder; reads and executes need read.
- */
 function needsFor(event: LearnFileEvent, rel: string): CandidateNeed[] {
   switch (event.op) {
     case 'read': return [{ kind: 'read', rel, op: 'read' }]
@@ -232,17 +173,10 @@ function needsFor(event: LearnFileEvent, rel: string): CandidateNeed[] {
     case 'write': case 'truncate': return [{ kind: 'writeFile', rel, op: event.op }]
     case 'create': case 'mkdir': case 'symlink': return [{ kind: 'writeDir', rel, op: event.op }]
     case 'delete': case 'rmdir': return [{ kind: 'deleteDir', rel, op: event.op }]
-    // Rename is decomposed by the caller: its destination may be in a different place from its source.
     default: return []
   }
 }
 
-/**
- * Build the proposal from one run's recorded attempts. Pure apart from stating
- * (never following) the filesystem to ask what exists: proposals must name
- * paths that exist when the next command starts, and must be real (not
- * symbolic-link) paths, exactly as the policy parser demands.
- */
 export function buildLearnProposal(collector: LearnCollector, ctx: LearnContext): LearnProposalResult {
   const projectRoot = ctx.projectRoot
   const proposals = new Map<string, LearnProposal>()
@@ -284,7 +218,6 @@ export function buildLearnProposal(collector: LearnCollector, ctx: LearnContext)
     return proposal
   }
 
-  /** The ecosystem output an ancestor of `dirRel` names, shallowest first, when that folder exists. */
   const ecosystemFolder = (dirRel: string): { key: string; label: string } | null => {
     if (dirRel === '') return null
     const segments = dirRel.split('/')
@@ -300,7 +233,6 @@ export function buildLearnProposal(collector: LearnCollector, ctx: LearnContext)
         if (stat.exists && stat.isDir && !stat.isSymlink && stat.real) return { key: `${prefix}/`, label: output.label }
       }
     }
-    // A node_modules/ or target/ folder anywhere names itself: only the folder may have a rule.
     const skipped = segments.findIndex(segment => segment === 'node_modules' || segment === 'target')
     if (skipped >= 0) {
       const prefix = segments.slice(0, skipped + 1).join('/')
@@ -310,7 +242,6 @@ export function buildLearnProposal(collector: LearnCollector, ctx: LearnContext)
     return null
   }
 
-  /** The smallest existing folder a write into `dirRel` can be granted on: ecosystem output, else nearest existing ancestor. */
   const collapseDir = (dirRel: string): string => {
     const ecosystem = ecosystemFolder(dirRel)
     if (ecosystem !== null) return ecosystem.key.replace(/\/$/, '')
@@ -323,7 +254,6 @@ export function buildLearnProposal(collector: LearnCollector, ctx: LearnContext)
     }
   }
 
-  /** Why a candidate folder cannot take a rule, or null when it can. */
   const folderProblem = (dirRel: string): string | null => {
     if (dirRel === '') return null
     const stat = statRel(dirRel)
@@ -336,7 +266,6 @@ export function buildLearnProposal(collector: LearnCollector, ctx: LearnContext)
   const proposeFolder = (dirRel: string, right: 'write' | 'delete', relEvidence: string, op: string, originalRel: string): void => {
     if (dirRel === '') {
       if (right === 'write') {
-        // New names at the root are the one right the root can take: default.create.
         if (ctx.rootCreateGranted) { alreadyGranted += 1; return }
         let proposal = proposals.get('')
         if (proposal === undefined) {
@@ -369,7 +298,6 @@ export function buildLearnProposal(collector: LearnCollector, ctx: LearnContext)
     const relStat = statRel(rel)
     const isDirTarget = relStat.exists && relStat.isDir
 
-    // Already granted under the policy that ran? Then there is nothing to propose.
     if (need.kind === 'read') {
       if (ctx.rightsFor(rel, isDirTarget).read) { alreadyGranted += 1; return }
     } else if (need.kind === 'writeFile') {
@@ -382,13 +310,11 @@ export function buildLearnProposal(collector: LearnCollector, ctx: LearnContext)
       if (ctx.rightsFor(dir, true).delete) { alreadyGranted += 1; return }
     }
 
-    // Never proposed, however often touched.
     if (isSecretProjectRel(rel)) {
       noteTouched(secrets, rel, op, 'secret-looking path; learning never proposes it')
       return
     }
     if (need.kind === 'read') {
-      // The one read that is not granted is a hidden (read: false) path: never propose unhiding it.
       noteTouched(other, rel, op, 'hidden by the current policy (read: false); learning never proposes unhiding it')
       return
     }
@@ -403,7 +329,6 @@ export function buildLearnProposal(collector: LearnCollector, ctx: LearnContext)
           noteTouched(other, rel, op, 'the policy file itself is never granted; it stays read-only')
           return
         }
-        // Inside an ecosystem output (or node_modules/target) the folder rule is the unit, not the file.
         const ecosystem = ecosystemFolder(dir)
         if (ecosystem !== null) {
           proposeFolder(ecosystem.key.replace(/\/$/, ''), 'write', rel, op, rel)
@@ -418,7 +343,6 @@ export function buildLearnProposal(collector: LearnCollector, ctx: LearnContext)
         addEvidence(proposal, rel, op)
         return
       }
-      // A write to a name that does not exist yet is a create in its folder.
       proposeFolder(collapseDir(dir), 'write', rel, op, rel)
       return
     }
@@ -426,18 +350,14 @@ export function buildLearnProposal(collector: LearnCollector, ctx: LearnContext)
       proposeFolder(collapseDir(dir), 'write', rel, op, rel)
       return
     }
-    // deleteDir
     proposeFolder(collapseDir(dir), 'delete', rel, op, rel)
   }
 
   const processProject = (event: LearnFileEvent, abs: string): void => {
-    // Rename is handled here rather than through needsFor: its two paths may
-    // sit in different places (one in the project, one outside it).
     if (event.op === 'rename') {
       const srcRel = relativeTo(projectRoot, abs)
       const dstAbs = event.path2 !== undefined ? normalizeAbsolute(event.path2) : null
       const dstRel = dstAbs !== null ? relativeTo(projectRoot, dstAbs) : null
-      // Source needs delete on its folder (the whole source path is the evidence).
       if (srcRel !== null && srcRel !== '') {
         processProjectNeed({ kind: 'deleteDir', rel: srcRel, op: 'rename' })
       }
@@ -469,17 +389,13 @@ export function buildLearnProposal(collector: LearnCollector, ctx: LearnContext)
       noteTouched(other, '/', event.op, 'the filesystem root is never granted')
       return
     }
-    // Granted places first: the per-project tool cache, granted agent state and user grants.
     if (underAny(abs, ctx.toolCachePaths)) {
-      // The cache is already granted read-write; a read or write there needs no proposal.
       alreadyGranted += 1
       return
     }
     if (underAny(abs, ctx.agentStatePaths)) { alreadyGranted += 1; return }
     const writeish = ['write', 'create', 'mkdir', 'delete', 'rmdir', 'rename', 'symlink', 'truncate'].includes(event.op)
     if (underAny(abs, ctx.grantWrite) || (!writeish && underAny(abs, ctx.grantRead))) { alreadyGranted += 1; return }
-    // The launch's own grants (toolchain binaries and the like) are current grants too:
-    // executing the agent's own binary is not an outside-the-rights attempt.
     if (underAny(abs, ctx.policyWrite ?? []) || (!writeish && underAny(abs, ctx.policyRead ?? []))) { alreadyGranted += 1; return }
 
     const homeRel = relativeTo(ctx.home, abs)
@@ -489,7 +405,6 @@ export function buildLearnProposal(collector: LearnCollector, ctx: LearnContext)
         return
       }
       if (isSecretHomeRel(homeRel) || (underAny(abs, ctx.allAgentStatePaths) && !underAny(abs, ctx.agentStatePaths))) {
-        // Group by the secret root: ~/.ssh, ~/.aws, a browser profile, another agent's state folder.
         const group = secretGroupOf(homeRel, abs, ctx)
         noteTouched(secrets, group, event.op, 'secret-looking path (or another agent\'s state); touched, not proposed')
         return
@@ -520,7 +435,6 @@ export function buildLearnProposal(collector: LearnCollector, ctx: LearnContext)
     processEvent({ op: 'execute', path: abs })
   }
 
-  // Many single-file writes in one folder are one folder right, not a rule per file.
   const byParent = new Map<string, LearnProposal[]>()
   for (const proposal of [...proposals.values()]) {
     if (proposal.key === '' || proposal.key.endsWith('/')) continue
@@ -549,14 +463,12 @@ export function buildLearnProposal(collector: LearnCollector, ctx: LearnContext)
   }
 }
 
-/** The display group for an outside path: the folder itself for folder operations, its parent otherwise. */
 function outsideGroup(abs: string, op: string, home: string): string {
   const folderOp = op === 'mkdir' || op === 'rmdir' || op === 'delete'
   const target = folderOp ? abs : (abs.slice(0, abs.lastIndexOf('/')) || '/')
   return learnDisplayPath(target, home)
 }
 
-/** The display group for a secret home path: its secret root, home-shortened. */
 function secretGroupOf(homeRel: string, abs: string, ctx: LearnContext): string {
   void abs
   const segments = homeRel.split('/')
@@ -566,7 +478,6 @@ function secretGroupOf(homeRel: string, abs: string, ctx: LearnContext): string 
   if (SECRET_HOME_PREFIXES.some(prefix => homeRel.startsWith(prefix))) {
     return `~/${homeRel.split('/').slice(0, prefixSegments(homeRel)).join('/')}`
   }
-  // Another agent's state root, or the first segment for a dot-directory secret.
   let best: string | null = null
   for (const root of ctx.allAgentStatePaths) {
     const rel = relativeTo(root, join(ctx.home, homeRel))
@@ -577,12 +488,10 @@ function secretGroupOf(homeRel: string, abs: string, ctx: LearnContext): string 
 }
 
 function prefixSegments(homeRel: string): number {
-  // The browser-profile / config root: .config/<browser> or .local/share/<app>.
   const segments = homeRel.split('/')
   return segments[0] === '.config' ? 2 : 3
 }
 
-/** Merge a proposal into a policy object (the file's, or the in-memory policy that ran). */
 export function mergeLearnPolicy(base: Record<string, unknown>, result: LearnProposalResult): Record<string, unknown> {
   const merged = JSON.parse(JSON.stringify(base)) as Record<string, unknown>
   const paths = (merged.paths !== undefined && typeof merged.paths === 'object' && !Array.isArray(merged.paths)
@@ -606,12 +515,6 @@ export function mergeLearnPolicy(base: Record<string, unknown>, result: LearnPro
   return merged
 }
 
-/**
- * Keep only the proposals the real policy parser and view planner accept, one
- * at a time against the growing merged policy. A refused proposal is reported
- * as touched-not-proposed with the parser's reason, never silently dropped
- * and never written.
- */
 export function filterValidProposals(projectRoot: string, base: Record<string, unknown>, result: LearnProposalResult): { result: LearnProposalResult; rejected: LearnTouched[] } {
   const kept: LearnProposal[] = []
   const rejected: LearnTouched[] = []
@@ -643,7 +546,6 @@ const evidenceSummary = (evidence: LearnEvidence[]): string =>
     .map(item => `${item.path} (${item.op} ×${item.count})`)
     .join('; ')
 
-/** The end-of-run report lines: loud about what learning is, exact about what it proposes. */
 export function learnReportLines(result: LearnProposalResult, rejected: readonly LearnTouched[] = []): string[] {
   const lines: string[] = [
     'vajra: LEARNING RUN (--learn) ended: the command ran under the normal policy — nothing was loosened, and the file attempts below are attempts the tracer saw, not Landlock verdicts.',
@@ -686,14 +588,12 @@ export function learnReportLines(result: LearnProposalResult, rejected: readonly
   return lines.map(line => displaySafe(line))
 }
 
-/** Whether the proposals may be written now, asked about first, or never (no TTY and no flag). */
 export function learnWriteDecision(options: { learnWrite: boolean; isTTY: boolean; hasProposals: boolean }): 'write' | 'ask' | 'never' {
   if (!options.hasProposals) return 'never'
   if (options.learnWrite) return 'write'
   return options.isTTY ? 'ask' : 'never'
 }
 
-/** Ask on the given streams (stderr for the prompt, so stdout stays the command's). A non-yes answer, or EOF, is no. */
 export async function askLearnWrite(input: NodeJS.ReadableStream, output: NodeJS.WritableStream): Promise<boolean> {
   const readline = createInterface({ input, output })
   try {

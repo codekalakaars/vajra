@@ -1,35 +1,6 @@
 #!/usr/bin/env node
-// Actionlint-style sanity check for .github/workflows/, in plain Node
-// with no dependencies (a YAML dependency would be one more thing to
-// trust before the workflows themselves can be checked).
-//
-//   node scripts/check-workflows.mjs [--root <repo root>]
-//
-// This is a deliberately small subset parser, not a general YAML
-// parser: it reads the indentation structure workflows here use and
-// extracts the top-level `on:` triggers, every `permissions:` block,
-// every `uses:` step and every non-comment line, so the checks below
-// can run on those facts. A workflow written with YAML features
-// outside that subset (anchors, multi-line flow collections) would
-// need this parser extended first — and the tab check below still
-// catches the one indentation error YAML itself forbids.
-//
-// Checks, per workflow file:
-//   - no tab indentation (invalid YAML);
-//   - no `pull_request_target` trigger or reference;
-//   - no `npm publish` anywhere except release-rehearsal.yml, and
-//     there every publish line must carry `--dry-run`;
-// and for release-rehearsal.yml specifically:
-//   - the only trigger is `workflow_dispatch` (never push, tag or PR);
-//   - no `secrets.` reference on any non-comment line;
-//   - every `permissions:` block allows only `contents: read` and
-//     optionally `id-token: write` (the latter only if a future
-//     provenance dry-run truly needs it), and `contents: read` is
-//     granted somewhere.
-//
-// Exits 1 and prints `file:line: message` per finding. The test in
-// packages/vajra/test/release-scripts.test.mjs imports the same
-// functions, so the script and the test cannot drift apart.
+// node scripts/check-workflows.mjs [--root <repo root>] — exits 1 with file:line findings.
+// Deliberately a small subset parser, not general YAML: a workflow using anchors or multi-line flow collections would need it extended first (the tab check still catches invalid YAML indentation).
 
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -46,7 +17,6 @@ function isBlankOrComment(line) {
   return trimmed === '' || trimmed.startsWith('#')
 }
 
-/** Trigger names from the top-level `on:` value (block, scalar or flow list). */
 function extractTriggers(lines) {
   for (let i = 0; i < lines.length; i++) {
     const match = /^on:\s*(.*?)\s*$/.exec(lines[i])
@@ -73,7 +43,6 @@ function extractTriggers(lines) {
   return []
 }
 
-/** Every `permissions:` block as { line, entries: ["contents: read", ...] }. */
 function extractPermissions(lines) {
   const blocks = []
   for (let i = 0; i < lines.length; i++) {
@@ -97,7 +66,6 @@ function extractPermissions(lines) {
   return blocks
 }
 
-/** The facts the checks use, from one workflow's text. */
 export function parseWorkflow(text) {
   const lines = text.split('\n')
   const uses = []
@@ -123,7 +91,6 @@ export function parseWorkflow(text) {
   }
 }
 
-/** Findings (`file:line: message`) for one workflow, named by base name. */
 export function checkWorkflow(name, text) {
   const file = basename(name)
   const findings = []
@@ -162,7 +129,6 @@ export function checkWorkflow(name, text) {
   return findings
 }
 
-/** Findings for every workflow in a .github/workflows directory. */
 export function checkWorkflowsDir(workflowsDir) {
   if (!existsSync(workflowsDir)) return [`${basename(workflowsDir)}: directory does not exist`]
   const findings = []

@@ -6,13 +6,6 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { spawnPty, ptyAvailable } from './support/pty.mjs'
 
-/**
- * A cloned repository's `.vajra.json` cannot loosen the built-in protections without the developer's consent for that
- * exact file (guard/project-floor.ts, guard/project-trust.ts, `vajra trust`). Unit tests for the comparison per key and
- * for the trust record, then real runs: a temporary HOME, a short state directory under /tmp (a Unix socket path is
- * limited to about 100 bytes), and a sentinel fake secret that must not reach the command unless the developer agreed.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const imp = (...parts) => import(pathToFileURL(join(dist, ...parts)).href)
@@ -32,9 +25,6 @@ const ptySkip = skip || (ptyProblem ? `a real pseudo-terminal is unavailable her
 const SENTINEL = 'sentinel-fake-secret-9f3a7c'
 const GIB = 1024 ** 3
 
-// ---------------------------------------------------------------------------------------------- the comparison, per key
-
-/** A project's keys as the loader hands them to the floor: parsed with the same parsers. */
 function project(top = {}) {
   return {
     network: parseNetworkPolicy(top.network),
@@ -47,7 +37,6 @@ function project(top = {}) {
   }
 }
 
-/** The built-in floor: Claude's model API plus the npm registry, a 10 GiB default disk cap, no user configuration. */
 function floor(top, user = null) {
   return floorProject({
     project: project(top),
@@ -69,7 +58,6 @@ test('no user configuration: a file as strict as the defaults, or stricter, is n
     overload: { maxMemory: '2G', maxCpu: 2, graceSeconds: 30, enabled: true },
     limits: { maxDisk: '1G', maxProcesses: 200 },
   })), [])
-  // A network that names fewer hosts, or none, is stricter and is honoured as written.
   const narrow = floor({ network: { mode: 'restricted', presets: [] }, env: { mode: 'filtered' } })
   assert.deepEqual(keys(narrow), [])
   assert.deepEqual(narrow.network.effective.effective, [])
@@ -86,7 +74,6 @@ test('network: open is looser than the default, an extra host is looser, an omit
   assert.match(extra.loose[0].text, /^network: also allows evil\.example:443/)
   assert.deepEqual(extra.network.effective.effective, ['api.anthropic.com:443', 'platform.claude.com:443'], 'only the extra host is dropped')
   assert.deepEqual(keys(floor({ env: { mode: 'filtered' } })), [], 'no network key: the default applies, nothing is asked')
-  // The one-run `--network` flag replaces the file's network, so the file's key is not judged.
   const flagged = floorProject({ ...{ project: { ...project({ network: { mode: 'open' }, env: { mode: 'filtered' } }), networkExplicit: false }, user: null, builtinNetwork: () => builtinNetworkPolicy(['anthropic']), defaultDiskCapBytes: () => GIB } })
   assert.deepEqual(keys(flagged), [])
 })
@@ -177,8 +164,6 @@ test('with a user configuration the floor is theirs for the keys they set, and t
   assert.equal(result.loose[1].userFloor, true)
 })
 
-// ---------------------------------------------------------------------------------------------- the trust record
-
 function trustEnv(t) {
   const root = realpathSync(mkdtempSync('/tmp/vjt-store-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
@@ -224,12 +209,10 @@ test('a record that is not a plain private file of ours is no consent: wrong mod
   chmodSync(file, 0o600)
   assert.equal(trustStore.isPolicyTrusted(project, HASH_A, env), true)
 
-  // The same text under another project's file name says nothing there: the record names its project.
   writeFileSync(file, text.replace(project, join(root, 'other')), { mode: 0o600 })
   assert.equal(trustStore.isPolicyTrusted(project, HASH_A, env), false)
   writeFileSync(file, text, { mode: 0o600 })
 
-  // A link at the record's name is never followed.
   const target = join(root, 'elsewhere.json')
   writeFileSync(target, text, { mode: 0o600 })
   rmSync(file)
@@ -237,7 +220,6 @@ test('a record that is not a plain private file of ours is no consent: wrong mod
   assert.equal(trustStore.isPolicyTrusted(project, HASH_A, env), false)
   rmSync(file)
 
-  // A link where the directory should be is refused for reading and for writing.
   rmSync(dir, { recursive: true, force: true })
   const real = join(root, 'real-dir')
   mkdirSync(real, { mode: 0o700 })
@@ -269,36 +251,28 @@ test('a write of the developer\'s own carries consent only from a trusted text: 
   const real = realpathSync(project)
   const trusted = text => trustStore.isPolicyTrusted(real, trustStore.hashPolicyBytes(text), env)
 
-  // No file before: the page or `vajra init` made it, so it is the developer's.
   replacePolicyFile(project, '{"version":1,"env":{"mode":"filtered"}}\n', { trusted: true, env })
   assert.equal(trusted('{"version":1,"env":{"mode":"filtered"}}\n'), true)
-  // An edit on a text that was trusted stays trusted.
   replacePolicyFile(project, '{"version":1,"network":{"mode":"open"}}\n', { trusted: true, env })
   assert.equal(trusted('{"version":1,"network":{"mode":"open"}}\n'), true)
 
-  // A cloned file nobody trusted: an edit built on it does not launder its looser keys into a trusted file.
   const cloned = '{"version":1,"env":{"mode":"passthrough"}}\n'
   writeFileSync(join(project, '.vajra.json'), cloned)
   const edited = '{"version":1,"env":{"mode":"passthrough"},"paths":{"src/":{"write":true}}}\n'
   replacePolicyFile(project, edited, { trusted: true, env })
   assert.equal(trusted(edited), false)
   assert.equal(readFileSync(join(project, '.vajra.json'), 'utf-8'), edited, 'the edit itself still lands')
-  // `vajra init` writes a fresh proposal over whatever was there.
   const proposal = '{"version":1,"env":{"mode":"filtered"},"paths":{}}\n'
   replacePolicyFile(project, proposal, { trusted: true, env, consent: 'fresh' })
   assert.equal(trusted(proposal), true)
-  // A restore of the text that was there records nothing (`trusted: false`).
   const restored = '{"version":1,"env":{"mode":"passthrough"}}\n'
   replacePolicyFile(project, restored, { trusted: false, env })
   assert.equal(trusted(restored), false)
 })
 
-// ---------------------------------------------------------------------------------------------- real runs
-
 function fixture(t, { files = { 'package.json': '{}\n' } } = {}) {
   const root = realpathSync(mkdtempSync('/tmp/vjt-'))
   const home = join(root, 'home')
-  // The project is under the home directory, so `vajra trust --list` shows it with `~`.
   const project = join(home, 'code', 'app')
   const state = join(root, 's')
   const config = join(root, 'c')
@@ -352,7 +326,6 @@ test('a file as strict as the defaults, or stricter, starts with no line and is 
   assert.equal(result.status, 0, result.stderr)
   assert.equal(result.stdout, 'token=[]\n')
   assert.deepEqual(ignoredLines(result.stderr), [])
-  // The project has a package.json, so the default would include the npm registry; the stricter file keeps none.
   assert.match(result.stderr, /network: restricted: no hosts allowed/)
 })
 
@@ -412,12 +385,10 @@ test('a file edited after it was trusted is dropped again: any change revokes', 
   fx.writePolicy(LOOSE)
   assert.equal(fx.run(['trust', '--yes']).status, 0)
   assert.equal(fx.probe().stdout, `token=[${SENTINEL}]\n`)
-  // One more byte, not even a change of meaning.
   fx.writePolicy(`${JSON.stringify(LOOSE, null, 2)}\n\n`)
   const edited = fx.probe()
   assert.equal(edited.stdout, 'token=[]\n')
   assert.equal(ignoredLines(edited.stderr).length, 1, edited.stderr)
-  // The same text restored is the text that was trusted.
   fx.writePolicy(LOOSE)
   assert.equal(fx.probe().stdout, `token=[${SENTINEL}]\n`)
 })
@@ -480,7 +451,6 @@ test('a symlinked .vajra.json can never be trusted, and an oversized one is refu
 
 test('a .vajra.json the confined command writes is never trusted: it is moved aside, and renamed back it still needs consent', { skip }, t => {
   const fx = fixture(t)
-  // No policy file here, so the balanced default lets the command create one.
   const planted = JSON.stringify(LOOSE).replace(/'/g, '')
   const first = fx.run(['run', '--no-browser', '--headless', '--agent', 'none', '--', 'sh', '-c', `printf '%s' '${planted}' > .vajra.json`])
   assert.equal(first.status, 0, first.stderr)
@@ -488,7 +458,6 @@ test('a .vajra.json the confined command writes is never trusted: it is moved as
   assert.equal(aside.length, 1, `the planted file is set aside: ${readdirSync(fx.project)}`)
   assert.equal(existsSync(fx.policyPath), false)
   assert.match(fx.run(['trust', '--list']).stdout, /No project has a trusted/, 'nothing recorded it')
-  // The developer reviews it and renames it back by hand: that is not consent to its looser keys.
   renameSync(join(fx.project, aside[0]), fx.policyPath)
   const next = fx.probe()
   assert.equal(next.stdout, 'token=[]\n')
@@ -499,8 +468,6 @@ test('a forged trust record cannot be made from inside a session, and a file the
   const fx = fixture(t)
   fx.writePolicy(LOOSE)
   const store = join(fx.state, 'vajra', 'project-trust')
-  // The command tries to make the directory, write a record for this project and a hash for its own file, in the real
-  // state path and where it would sit if the state directory were mounted into the view.
   const script = `
     for d in '${store}' '${join(fx.state, 'vajra')}' '${fx.state}'; do
       if [ -e "$d" ]; then echo "VISIBLE $d"; fi
@@ -514,7 +481,6 @@ test('a forged trust record cannot be made from inside a session, and a file the
   assert.match(session.stdout, /cannot-make-dir/)
   assert.match(session.stdout, /cannot-write-record/)
   assert.equal(existsSync(join(store, 'forged.json')), false)
-  // Nothing was trusted, so the file is still dropped.
   assert.equal(fx.probe().stdout, 'token=[]\n')
 })
 
@@ -539,7 +505,6 @@ test('the inner guard is handed the policy that was judged, so a file changed af
   assert.equal(dropped.innerOverride.env.mode, 'filtered')
 })
 
-/** Run a control-page save in a child process, with the environment a session's outer process has. */
 function panelSave(fx, script) {
   const source = `
     const { loadLaunchPolicy } = await import(${JSON.stringify(pathToFileURL(join(dist, 'cli', 'session-launch.js')).href)})
@@ -557,7 +522,6 @@ test('a control-page save by the developer is recorded as trusted when it builds
   mkdirSync(join(fx.project, 'src'), { recursive: true })
   const touch = ['run', '--no-browser', '--headless', '--agent', 'none', '--', 'sh', '-c', 'touch .git/page-probe && echo wrote || echo refused']
 
-  // A cloned file no looser than the floor: the developer switches on commit mode on the page.
   fx.writePolicy({ version: 1, env: { mode: 'filtered' } })
   const saved = panelSave(fx, `rights.saveGitMode(${JSON.stringify(fx.project)}, 'commit')`)
   assert.equal(saved.status, 0, saved.stderr)
@@ -566,7 +530,6 @@ test('a control-page save by the developer is recorded as trusted when it builds
   assert.equal(applied.stdout, 'wrote\n', applied.stderr)
   assert.deepEqual(ignoredLines(applied.stderr), [])
 
-  // A cloned file with looser keys the developer never agreed to: a harmless-looking page edit does not launder them.
   rmSync(join(fx.project, '.git', 'page-probe'), { force: true })
   fx.writePolicy(LOOSE)
   const edited = panelSave(fx, `rights.saveRights(${JSON.stringify(fx.project)}, 'src/', true, { read: true, write: true, delete: false, create: false })`)
@@ -598,7 +561,6 @@ test('the trust check runs again on a restart: the launch resolution reads the f
   assert.equal(resolution.consent.trusted, true)
   assert.equal(resolution.policy.network.mode, 'open')
   assert.equal(resolution.policy.env.mode, 'passthrough')
-  // The control page (or a hand edit) changes the file while the session runs; the restart's resolution drops it again.
   fx.writePolicy({ ...LOOSE, paths: { 'src/': { write: true } } })
   mkdirSync(join(fx.project, 'src'), { recursive: true })
   resolution = resolve()
@@ -634,15 +596,12 @@ test('`vajra trust` with no .vajra.json, or one that asks for nothing extra, has
     const result = fx.run(args)
     assert.equal(result.status, 125, args.join(' '))
   }
-  // Consent is given outside the sandbox: from inside a session (the guard sets VAJRA_GUARD) it is refused.
   fx.writePolicy(LOOSE)
   const inside = fx.run(['trust', '--yes'], { env: { VAJRA_GUARD: '1' } })
   assert.equal(inside.status, 1)
   assert.match(inside.stderr, /run this outside the Vajra session/)
   assert.match(fx.run(['trust', '--list']).stdout, /No project has a trusted/)
 })
-
-// ---------------------------------------------------------------------------------------------- a terminal
 
 function ptyRun(t, fx, args) {
   const env = {

@@ -1,32 +1,7 @@
-//! Seccomp user-notification tracing: observation only, never enforcement.
-//!
-//! The guard installs a second seccomp filter whose only action is
-//! `SECCOMP_RET_USER_NOTIF` for exec and write-ish file syscalls. Every
-//! notification is answered with `SECCOMP_USER_NOTIF_FLAG_CONTINUE`, so the
-//! syscall runs exactly as it would without the filter, subject to the other
-//! filters. Filter precedence is by action, not by installation order:
-//! `ERRNO` (the deny filter in `seccomp.rs`) outranks `USER_NOTIF`, so a call
-//! the deny filter blocks is blocked and is never notified, and this filter
-//! can never allow anything. Filters are also irrevocable: a confined process
-//! cannot detach this one.
-//!
-//! The notification means the target process is stopped inside the syscall
-//! while the supervisor reads its arguments from `/proc/<pid>/mem`. Those
-//! arguments are pointers the target can rewrite while it waits (the classic
-//! user-notif TOCTOU), which is acceptable only because nothing here enforces
-//! anything: the record may occasionally name a path the syscall did not
-//! finally use, and that is a limitation of the log, never a hole in the
-//! sandbox. The supervisor checks `SECCOMP_IOCTL_NOTIF_ID_VALID` before and
-//! after reading, so a process that died or was replaced mid-read yields no
-//! event rather than somebody else's event.
-//!
-//! The listener fd is created by the inner guard (inside bubblewrap, after
-//! Landlock and the deny filter) and shipped to the outer Vajra process over
-//! a socketpair whose inner end the outer process passes down to bubblewrap
-//! as an inherited fd. The receiving loop runs on its own thread here and
-//! delivers JSON events to JavaScript through a bounded threadsafe function.
+//! Seccomp user-notification tracing is observation only: every notification is answered CONTINUE, and ERRNO from the deny filter outranks USER_NOTIF, so this filter can never allow or block anything.
+//! Arguments are read from /proc/<pid>/mem while the target waits and can be rewritten (the user-notif TOCTOU); acceptable only because nothing here enforces.
+//! Check SECCOMP_IOCTL_NOTIF_ID_VALID before and after reading, so a replaced process yields no event.
 
-// BPF_JGE_K and OFFSET_ARG1 serve code that exists on x86_64 only (the legacy `open` and the x32 check).
 #[cfg_attr(not(target_arch = "x86_64"), allow(unused_imports))]
 use crate::seccomp::{insn, SockFilter, AUDIT_ARCH, BPF_JEQ_K, BPF_JGE_K, BPF_JSET_K, BPF_LD_W_ABS, BPF_RET_K, OFFSET_ARCH, OFFSET_ARG1, OFFSET_ARG2, OFFSET_NR, SECCOMP_RET_ALLOW};
 use napi::threadsafe_function::{ErrorStrategy, ThreadsafeFunction, ThreadsafeFunctionCallMode};
@@ -41,14 +16,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-// The BPF ALU "and with constant" opcode: BPF_ALU (0x04) | BPF_AND (0x50) | BPF_K (0x00).
 const BPF_ALU_AND_K: u16 = 0x54;
 const SECCOMP_RET_USER_NOTIF: u32 = 0x7fc0_0000;
 const SECCOMP_USER_NOTIF_FLAG_CONTINUE: u32 = 1;
-// SECCOMP_FILTER_FLAG_NEW_LISTENER: the flag that makes the install return a listener fd.
 const SECCOMP_FILTER_FLAG_NEW_LISTENER: c_ulong = 1 << 3;
-// _IOWR('!', 0, struct seccomp_notif) / _IOWR('!', 1, struct seccomp_notif_resp) / _IOW('!', 2, __u64).
-// The sizes are spelled into the request numbers because libc has no typed ioctl constants for these.
 const SECCOMP_IOCTL_NOTIF_RECV: c_ulong = 0xc050_2100;
 const SECCOMP_IOCTL_NOTIF_SEND: c_ulong = 0xc018_2101;
 const SECCOMP_IOCTL_NOTIF_ID_VALID: c_ulong = 0x4008_2102;
@@ -57,17 +28,13 @@ const AT_FDCWD: i64 = -100;
 const AT_REMOVEDIR: i64 = 0x200;
 const AT_EMPTY_PATH: i64 = 0x1000;
 
-// Bounds on the work done for one notification, so a hostile or merely busy
-// process cannot make the supervisor read unbounded memory or queue unbounded
-// events. The TypeScript side applies the same argv bounds again when it
-// redacts; matching them here keeps the record identical either way.
+// These bounds match the TypeScript side's argv bounds, so the record is identical either way.
 const MAX_ARGV: usize = 64;
 const MAX_ARG_BYTES: usize = 512;
 const MAX_PATH_BYTES: usize = 4096;
 const MAX_QUEUE: usize = 1024;
 const SETUP_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// `struct seccomp_data`, the syscall as the kernel saw it.
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct SeccompData {
@@ -77,7 +44,6 @@ struct SeccompData {
     args: [u64; 6],
 }
 
-/// `struct seccomp_notif`, one pending notified syscall.
 #[repr(C)]
 struct SeccompNotif {
     id: u64,
@@ -86,7 +52,6 @@ struct SeccompNotif {
     data: SeccompData,
 }
 
-/// `struct seccomp_notif_resp`, always answered with CONTINUE and no error.
 #[repr(C)]
 struct SeccompNotifResp {
     id: u64,
@@ -95,19 +60,11 @@ struct SeccompNotifResp {
     flags: u32,
 }
 
-// These sizes are baked into the ioctl request numbers above; if a future
-// kernel grew the structs, the numbers and these assertions would move together.
 const _: () = assert!(size_of::<SeccompNotif>() == 80);
 const _: () = assert!(size_of::<SeccompNotifResp>() == 24);
 const _: () = assert!(size_of::<SeccompData>() == 64);
 
-/// Syscalls notified unconditionally (subject to the openat2 read filter in
-/// the supervisor, which cannot be expressed in BPF because openat2's flags
-/// live behind a pointer). The x86-only names do not exist in the aarch64
-/// generic table, where only the `*at` forms are available.
 fn plain_notified(trace_reads: bool, exec_only: bool) -> Vec<libc::c_long> {
-    // Exec-only recording (the cheap default): the supervisor is told about
-    // execve/execveat and nothing else, so file operations cost no round trip.
     if exec_only {
         return vec![libc::SYS_execve, libc::SYS_execveat];
     }
@@ -135,8 +92,6 @@ fn plain_notified(trace_reads: bool, exec_only: bool) -> Vec<libc::c_long> {
     calls
 }
 
-/// The plain `rmdir` call exists on x86_64 only; on the aarch64 generic table a directory is removed with
-/// `unlinkat(AT_REMOVEDIR)`, which the `unlinkat` branch above reports.
 fn is_rmdir_syscall(nr: libc::c_long) -> bool {
     #[cfg(target_arch = "x86_64")]
     {
@@ -149,8 +104,6 @@ fn is_rmdir_syscall(nr: libc::c_long) -> bool {
     }
 }
 
-/// Jumps are patched once every label's position is known: a jump to a label
-/// recorded later gets its offset filled in by `finish`.
 struct FilterBuilder {
     program: Vec<SockFilter>,
     patches: Vec<(usize, bool, String)>,
@@ -168,7 +121,6 @@ impl FilterBuilder {
         let at = self.program.len();
         self.labels.insert(name.to_string(), at);
     }
-    /// A jump whose true (or false) branch goes to `label`, recorded for patching.
     fn jump(&mut self, code: u16, jt_to_label: bool, label: &str, k: u32) {
         let at = self.program.len();
         self.patches.push((at, jt_to_label, label.to_string()));
@@ -189,10 +141,7 @@ impl FilterBuilder {
     }
 }
 
-/// The notification filter program. A foreign architecture (a 32-bit compat
-/// task) falls through to ALLOW here on purpose: the deny filter already
-/// killed such a task by KILL_PROCESS, which outranks everything, and the
-/// supervisor could not interpret its arguments anyway.
+// A foreign-architecture task falls through to ALLOW here on purpose: the deny filter's KILL_PROCESS outranks everything and already stopped it, and the supervisor could not interpret its arguments anyway.
 pub fn build_trace_filter(trace_reads: bool, exec_only: bool) -> Vec<SockFilter> {
     let mut b = FilterBuilder::new();
     b.push(insn(BPF_LD_W_ABS, 0, 0, OFFSET_ARCH));
@@ -200,16 +149,11 @@ pub fn build_trace_filter(trace_reads: bool, exec_only: bool) -> Vec<SockFilter>
     b.push(insn(BPF_LD_W_ABS, 0, 0, OFFSET_NR));
     #[cfg(target_arch = "x86_64")]
     {
-        // The x32 ABI shares the architecture value, as in the deny filter.
         b.jump(BPF_JGE_K, true, "allow", 0x4000_0000);
     }
 
     if !trace_reads && !exec_only {
-        // open/openat are notified only when the flags argument says the call
-        // may write, create, truncate or append, so plain read opens (the
-        // overwhelming majority) cost no round trip at all. The access mode
-        // is the low two bits; O_RDONLY there still notifies when O_CREAT,
-        // O_TRUNC or O_APPEND is set, because those change the filesystem.
+        // O_RDONLY still notifies when O_CREAT, O_TRUNC or O_APPEND is set, because those change the filesystem; the access mode is the low two flag bits.
         let write_flags = (libc::O_CREAT | libc::O_TRUNC | libc::O_APPEND) as u32;
         #[cfg_attr(not(target_arch = "x86_64"), allow(unused_mut))]
         let mut opens: Vec<(libc::c_long, u32, &str)> = vec![(libc::SYS_openat, OFFSET_ARG2, "openat")];
@@ -222,7 +166,6 @@ pub fn build_trace_filter(trace_reads: bool, exec_only: bool) -> Vec<SockFilter>
             b.patches.push((at, false, cont.clone()));
             b.push(insn(BPF_LD_W_ABS, 0, 0, flags_offset));
             b.push(insn(BPF_ALU_AND_K, 0, 0, libc::O_ACCMODE as u32));
-            // Access mode other than O_RDONLY: notify. Zero falls through to the extra-flags check.
             b.push(insn(BPF_JEQ_K, 1, 0, 0));
             b.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_USER_NOTIF));
             b.push(insn(BPF_LD_W_ABS, 0, 0, flags_offset));
@@ -244,8 +187,6 @@ pub fn build_trace_filter(trace_reads: bool, exec_only: bool) -> Vec<SockFilter>
     b.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_ALLOW));
     b.finish()
 }
-
-// ---- socketpair helpers shared by the guard side and the supervisor ----
 
 #[repr(align(8))]
 struct ControlBuffer([u8; 64]);
@@ -329,8 +270,7 @@ fn wait_byte(sock: RawFd, expected: u8, timeout: Duration) -> Result<(), String>
         }
         let got = recv_msg_fd(sock)?;
         if let Some(fd) = got.fd {
-            // A byte that arrived with an fd we did not ask for here: take the
-            // byte and drop the fd rather than leak it into the guard.
+            // Drop an fd that arrived unasked rather than leak it into the guard.
             unsafe { libc::close(fd) };
         }
         if got.data.first() == Some(&expected) {
@@ -340,9 +280,7 @@ fn wait_byte(sock: RawFd, expected: u8, timeout: Duration) -> Result<(), String>
     }
 }
 
-/// The outer process makes the pair before spawning bubblewrap and passes the
-/// inner end down as fd 3; both ends are close-on-exec so nothing confined
-/// ever inherits them past the guard that needs them.
+/// Make the trace socketpair before spawning bubblewrap; both ends close-on-exec, inner end is fd 3 in the view.
 #[napi]
 pub fn trace_socketpair() -> napi::Result<Vec<i32>> {
     let mut fds = [0 as RawFd; 2];
@@ -353,33 +291,24 @@ pub fn trace_socketpair() -> napi::Result<Vec<i32>> {
     Ok(vec![fds[0], fds[1]])
 }
 
-/// Close one fd in the calling process. The guard uses it to drop the trace
-/// socket and its listener copy before the confined command starts.
+/// Close one fd in the calling process.
 #[napi]
 pub fn close_fd(fd: i32) {
     unsafe { libc::close(fd) };
 }
 
-/// Guard side: prove the socket can carry an fd, install the notification
-/// filter, ship the listener fd to the supervisor, and wait until the
-/// supervisor is in its loop before returning. Any failure before the filter
-/// is installed leaves nothing behind, so the caller can run untraced; the
-/// caller is told either way, and a failure datagram goes to the supervisor
-/// so it can record why there is no trace.
+/// Install the notification filter, ship the listener fd to the supervisor, and wait until it is in its loop before returning.
 #[napi]
 pub fn install_trace_filter(socket_fd: i32, trace_reads: bool, exec_only: bool) -> napi::Result<()> {
     let fail = |reason: String| -> Error {
         let _ = send_msg_fd(socket_fd, format!("X{reason}").as_bytes(), None);
         Error::from_reason(reason)
     };
-    // Test-only: pretend the install was refused, through the same failure
-    // datagram a real refusal sends, so the degraded path is exercised on a
-    // capable kernel. It can only lose tracing, never weaken the sandbox.
+    // Test-only pretence of a refused install, through the same failure datagram a real refusal sends; it can only lose tracing, never weaken confinement.
     if std::env::var("VAJRA_TEST_TRACE_FAIL").ok().as_deref() == Some("1") {
         return Err(fail("simulated tracer failure (VAJRA_TEST_TRACE_FAIL)".into()));
     }
-    // Preflight with a dummy fd: if SCM_RIGHTS over this socket cannot work,
-    // learn it now, while installing nothing is still free.
+    // Preflight with a dummy fd: learn now, while installing nothing is still free, whether SCM_RIGHTS over this socket can work.
     let dummy = unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
     if dummy < 0 {
         return Err(fail(format!("could not open /dev/null for the trace preflight: {}", io::Error::last_os_error())));
@@ -394,24 +323,16 @@ pub fn install_trace_filter(socket_fd: i32, trace_reads: bool, exec_only: bool) 
     }
     let program = build_trace_filter(trace_reads, exec_only);
     let fprog = crate::seccomp::SockFprog { len: program.len() as u16, filter: program.as_ptr() };
-    // Landlock already set no_new_privs; setting it again is harmless and
-    // keeps this function correct if it is ever called on its own.
     if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
         return Err(fail(format!("could not set no_new_privs for tracing: {}", io::Error::last_os_error())));
     }
-    // seccomp(SECCOMP_SET_MODE_FILTER, SECCOMP_FILTER_FLAG_NEW_LISTENER, prog)
-    // returns the listener fd; the prctl spelling returns 0 and no fd, which
-    // would ship our stdin to the supervisor instead of a listener.
+    // Use seccomp(SECCOMP_SET_MODE_FILTER, NEW_LISTENER, prog), not the prctl spelling: prctl returns 0 and no listener fd, which would ship stdin to the supervisor instead.
     let listener = unsafe { libc::syscall(libc::SYS_seccomp, 1, SECCOMP_FILTER_FLAG_NEW_LISTENER, &fprog as *const crate::seccomp::SockFprog) };
     if listener < 0 {
         return Err(fail(format!("could not install the trace filter (kernel too old for seccomp user notification?): {}", io::Error::last_os_error())));
     }
     let listener = listener as RawFd;
     if let Err(e) = send_msg_fd(socket_fd, b"F", Some(listener)) {
-        // From here the filter is installed and closing the listener makes
-        // notified syscalls fail with ENOSYS. The preflight just proved this
-        // send works, so reaching here needs the socket to die under us; say
-        // so plainly instead of pretending the session quietly ran untraced.
         unsafe { libc::close(listener) };
         return Err(fail(format!("could not hand the trace listener to the supervisor: {e}; traced syscalls will fail")));
     }
@@ -419,13 +340,10 @@ pub fn install_trace_filter(socket_fd: i32, trace_reads: bool, exec_only: bool) 
         unsafe { libc::close(listener) };
         return Err(fail(format!("the trace supervisor did not confirm: {e}")));
     }
-    // The supervisor holds its own copy now; the guard's copy would be one
-    // more fd to keep away from the confined command.
+    // The supervisor holds its own copy now; close the guard's copy so it is not one more fd to keep away from the confined command.
     unsafe { libc::close(listener) };
     Ok(())
 }
-
-// ---- supervisor side ----
 
 #[napi(object)]
 pub struct TraceOptions {
@@ -436,8 +354,6 @@ pub struct TraceOptions {
 struct Shared {
     stop: AtomicBool,
     wake_fd: RawFd,
-    // A second handle to the delivery function, so stop() can abort it if the
-    // supervisor thread is stuck in a RECV that never returns (see stop()).
     tsfn: Mutex<Option<Deliver>>,
 }
 
@@ -449,20 +365,14 @@ pub struct TraceSupervisor {
 
 #[napi]
 impl TraceSupervisor {
-    /// Stop the loop. Pending notified syscalls get ENOSYS when the listener
-    /// closes, so callers stop the supervisor only as the session ends.
+    /// Stop the loop.
     #[napi]
     pub fn stop(&self) {
         self.shared.stop.store(true, Ordering::SeqCst);
         let one: u64 = 1;
         unsafe { libc::write(self.shared.wake_fd, &one as *const u64 as *const c_void, size_of::<u64>()) };
         let Some(handle) = self.join.lock().ok().and_then(|mut guard| guard.take()) else { return };
-        // Join with a bound: the supervisor can be blocked in a RECV ioctl
-        // (a notification withdrawn as its target died leaves RECV with
-        // nothing to give, and the listener cannot be woken from outside).
-        // Waiting forever there would hang the session's teardown, so after
-        // a grace period abort delivery and let go; the thread exits when
-        // its RECV returns or the process does, whichever is first.
+        // Join with a bound: a RECV blocked on a withdrawn notification cannot be woken from outside, and waiting forever would hang the session's teardown.
         let (tx, rx) = std::sync::mpsc::channel::<()>();
         std::thread::spawn(move || {
             let _ = handle.join();
@@ -595,8 +505,7 @@ fn ppid_of(pid: u32) -> Option<i64> {
     fields.next().and_then(|field| field.parse::<i64>().ok())
 }
 
-/// A syscall argument that carries an fd arrives sign-extended only to 32
-/// bits (AT_FDCWD shows up as 4294967196), so widen through i32, not i64.
+// An fd argument arrives sign-extended only to 32 bits (AT_FDCWD shows as 4294967196), so widen through i32, not i64.
 fn as_fd(arg: u64) -> i64 {
     arg as u32 as i32 as i64
 }
@@ -609,10 +518,7 @@ fn dirfd_base(pid: u32, dirfd: i64) -> Option<String> {
     }
 }
 
-/// Lexically resolve `raw` against `base`: no filesystem access, so a symlink
-/// the target planted cannot redirect the recorded path somewhere else. The
-/// result is the path as the confined view spells it, which is what the
-/// policy being tuned is written in.
+// Resolve lexically, with no filesystem access, so a symlink the target planted cannot redirect the recorded path.
 fn resolve_lexical(base: Option<&str>, raw: &str) -> Option<String> {
     let joined = if raw.starts_with('/') {
         raw.to_string()
@@ -651,9 +557,6 @@ fn file_event(pid: u32, comm: &str, op: &str, path: String, path2: Option<String
     event
 }
 
-/// Build the event for one notification, or None when there is nothing to
-/// record (a read the caller did not ask for, or a target that vanished).
-/// The caller still answers the notification with CONTINUE either way.
 fn describe(listener: RawFd, notif: &SeccompNotif, trace_reads: bool, exec_only: bool) -> Option<Value> {
     let pid = notif.pid;
     if !id_valid(listener, notif.id) {
@@ -666,8 +569,6 @@ fn describe(listener: RawFd, notif: &SeccompNotif, trace_reads: bool, exec_only:
     }
     let result = describe_inner(notif, mem, trace_reads, exec_only);
     unsafe { libc::close(mem) };
-    // The target may have been replaced while we read; an event built from a
-    // dead notification's memory is not evidence about anything.
     if result.is_some() && !id_valid(listener, notif.id) {
         return None;
     }
@@ -689,7 +590,6 @@ fn describe_inner(notif: &SeccompNotif, mem: RawFd, trace_reads: bool, exec_only
         resolve_lexical(cwd.as_deref(), &raw)
     };
 
-    // exec group
     if nr == libc::SYS_execve || nr == libc::SYS_execveat {
         let (path, argv_ptr) = if nr == libc::SYS_execveat {
             let dirfd = as_fd(args[0]);
@@ -716,23 +616,17 @@ fn describe_inner(notif: &SeccompNotif, mem: RawFd, trace_reads: bool, exec_only
         return Some(event);
     }
 
-    // Exec-only: the filter only notifies exec calls, and anything else that
-    // somehow arrives is not recorded either.
     if exec_only {
         return None;
     }
 
-    // Only file events name the program by its comm, so it is read here and
-    // not for every exec (the exec-heavy loop that dominates the cost).
     let comm_full = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
     let comm = comm_full.trim().to_string();
 
-    // open group, with the flags deciding read vs write vs create.
     let open_like: Option<(i64, u64, u64, bool)> = if nr == libc::SYS_openat {
         Some((as_fd(args[0]), args[1], args[2], false))
     } else if nr == libc::SYS_openat2 {
-        // how.flags sits behind a pointer; a read-only openat2 the caller did
-        // not ask to see is dropped here (the BPF side cannot look).
+        // openat2's flags sit behind a pointer the BPF side cannot read, so a read-only openat2 the caller did not ask to see is dropped here.
         let flags = read_u64(mem, args[2])?;
         if !trace_reads && (flags as i64 & (libc::O_ACCMODE as i64)) == 0 && (flags as i64 & (libc::O_CREAT | libc::O_TRUNC | libc::O_APPEND) as i64) == 0 {
             return None;
@@ -749,7 +643,6 @@ fn describe_inner(notif: &SeccompNotif, mem: RawFd, trace_reads: bool, exec_only
     };
     #[cfg(target_arch = "x86_64")]
     let open_like = if open_like.is_none() && nr == libc::SYS_creat {
-        // creat is open(O_WRONLY|O_CREAT|O_TRUNC, mode) with the flags implicit.
         Some((AT_FDCWD, args[0], (libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC) as u64, true))
     } else {
         open_like
@@ -773,7 +666,6 @@ fn describe_inner(notif: &SeccompNotif, mem: RawFd, trace_reads: bool, exec_only
         return Some(file_event(pid, &comm, op, path, None, existed));
     }
 
-    // The rest are path operations with one or two path arguments.
     let mut rename_pair: Option<(String, String)> = None;
     let mut single: Option<(String, &str, Option<String>)> = None;
     if nr == libc::SYS_unlinkat {
@@ -797,8 +689,6 @@ fn describe_inner(notif: &SeccompNotif, mem: RawFd, trace_reads: bool, exec_only
         let old = resolve(as_fd(args[0]), args[1]);
         let new = resolve(as_fd(args[2]), args[3]);
         if let (Some(old), Some(new)) = (old, new) {
-            // There is a destination and a source but no "link" op in the
-            // schema; the destination is the file this call creates.
             single = Some((new, "create", Some(old)));
         }
     } else if is_rmdir_syscall(nr) {
@@ -852,9 +742,6 @@ enum Setup {
     Stopped,
 }
 
-/// Receive the preflight and then the listener fd. The guard answers each
-/// step before moving on, so a session is never spawned against a supervisor
-/// that has not confirmed it is listening.
 fn receive_listener(sock: RawFd, shared: &Shared) -> Setup {
     let deadline = Instant::now() + SETUP_TIMEOUT;
     let mut got_preflight = false;
@@ -933,8 +820,7 @@ fn supervisor_thread(sock: RawFd, trace_reads: bool, exec_only: bool, tsfn: Deli
             return;
         }
     };
-    // Confirm before the guard spawns anything: from here its notified
-    // syscalls are answered by the loop below, not left pending.
+    // Confirm before the guard spawns anything: from here its notified syscalls are answered by the loop below, not left pending.
     if let Err(e) = send_msg_fd(sock, b"f", None) {
         deliver(&tsfn, json!({ "kind": "__fatal", "text": format!("the trace supervisor could not confirm itself: {e}") }), &mut dropped);
         unsafe { libc::close(sock) };
@@ -943,10 +829,7 @@ fn supervisor_thread(sock: RawFd, trace_reads: bool, exec_only: bool, tsfn: Deli
     }
     unsafe { libc::close(sock) };
 
-    // The listener must never block the loop: a poll that reports the fd
-    // readable (for instance a hangup as the last traced process dies) can
-    // still leave RECV with nothing to give, and a blocking RECV there would
-    // hang stop() forever. Non-blocking RECV answers EAGAIN and we poll again.
+    // The listener must never block the loop: a blocking RECV on a hangup would hang stop() forever; non-blocking RECV answers EAGAIN and we poll again.
     let flags = unsafe { libc::fcntl(listener, libc::F_GETFL, 0) };
     if flags >= 0 {
         unsafe { libc::fcntl(listener, libc::F_SETFL, flags | libc::O_NONBLOCK) };
@@ -974,9 +857,6 @@ fn supervisor_thread(sock: RawFd, trace_reads: bool, exec_only: bool, tsfn: Deli
             break;
         }
         if fds[0].revents & libc::POLLIN == 0 {
-            // A hangup with nothing queued (the last traced process died): a
-            // RECV here has nothing to give and can block, so just re-poll.
-            // The short sleep keeps that state from busy-spinning.
             if fds[0].revents & (libc::POLLHUP | libc::POLLERR) != 0 {
                 std::thread::sleep(Duration::from_millis(10));
             }
@@ -989,9 +869,6 @@ fn supervisor_thread(sock: RawFd, trace_reads: bool, exec_only: bool, tsfn: Deli
             if err.raw_os_error() == Some(libc::EINTR) || err.raw_os_error() == Some(libc::EAGAIN) {
                 continue;
             }
-            // A dead listener and a momentarily invalid one look alike; only
-            // a run of failures with nothing answered in between is fatal,
-            // because each failure otherwise just drops one process's event.
             consecutive_errors += 1;
             if consecutive_errors >= 32 {
                 fatal = Some(format!("receiving trace notifications: {err}"));
@@ -1001,8 +878,7 @@ fn supervisor_thread(sock: RawFd, trace_reads: bool, exec_only: bool, tsfn: Deli
         }
         consecutive_errors = 0;
         let event = describe(listener, &notif, trace_reads, exec_only);
-        // CONTINUE first: the confined process is stopped in the syscall, and
-        // every event here is already extracted into owned data.
+        // Answer CONTINUE first: the confined process is stopped in the syscall, and the event is already extracted into owned data.
         respond(listener, notif.id);
         if let Some(event) = event {
             deliver(&tsfn, event, &mut dropped);
@@ -1017,8 +893,7 @@ fn supervisor_thread(sock: RawFd, trace_reads: bool, exec_only: bool, tsfn: Deli
     }
 }
 
-/// Start the supervisor on the outer end of the trace socketpair. It runs on
-/// its own thread and calls `callback` with one JSON event per traced call.
+/// Start the supervisor on the outer end of the trace socketpair.
 #[napi]
 pub fn start_trace_supervisor(socket_fd: i32, options: TraceOptions, callback: JsFunction) -> napi::Result<TraceSupervisor> {
     let trace_reads = options.trace_reads.unwrap_or(false);
@@ -1035,8 +910,6 @@ pub fn start_trace_supervisor(socket_fd: i32, options: TraceOptions, callback: J
         .name("vajra-trace".to_string())
         .spawn(move || {
             supervisor_thread(socket_fd, trace_reads, exec_only, tsfn, thread_shared);
-            // Release the abort-path clone so an exited thread cannot keep the
-            // event loop alive through a threadsafe function nobody calls any more.
             if let Ok(mut guard) = cleanup_shared.tsfn.lock() {
                 let _ = guard.take();
             }
@@ -1089,7 +962,6 @@ mod tests {
     #[test]
     fn plain_opens_notify_only_when_reads_are_traced() {
         let plainly = |reads: bool, number: libc::c_long| plain_notified(reads, false).contains(&number);
-        // Exec-only notifies exec and nothing else, whatever reads asks for.
         let exec_only = plain_notified(true, true);
         assert_eq!(exec_only, vec![libc::SYS_execve, libc::SYS_execveat]);
         assert!(!plainly(false, libc::SYS_openat));
@@ -1111,13 +983,10 @@ mod tests {
 
     #[test]
     fn the_flags_check_is_only_there_when_reads_are_off() {
-        // Without the in-BPF flags check a read-only open would notify, and
-        // the common case would pay a round trip for every file opened.
         let with = build_trace_filter(false, false);
         assert!(with.iter().any(|s| s.code == BPF_ALU_AND_K), "access-mode mask missing");
         let without = build_trace_filter(true, false);
         assert!(!without.iter().any(|s| s.code == BPF_ALU_AND_K));
-        // Exec-only has no open check at all: no open syscall notifies.
         let exec_only = build_trace_filter(false, true);
         assert!(!exec_only.iter().any(|s| s.code == BPF_ALU_AND_K), "exec-only needs no flags check");
     }

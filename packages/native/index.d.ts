@@ -12,21 +12,16 @@ export declare function envExists(key: string): boolean
 export declare function getAllEnv(): Array<EnvVar>
 export declare function getEnvFiltered(prefix: string): Array<EnvVar>
 export declare function currentDir(): string
-/**
- * Change the process working directory.
- *
- * This is process-global and affects every thread, including Node's. Prefer
- * passing `cwd` to `runCommand`/`runShell` over changing it here.
- */
+/** Change the process working directory; process-global, so prefer passing cwd to runCommand/runShell instead. */
 export declare function setCurrentDir(path: string): void
 export declare function homeDir(): string | null
 export declare function tempDir(): string
 export declare function parseEnv(content: string): Array<EnvVar>
 export declare function loadEnvFile(path: string): Array<EnvVar>
 export declare function renderSampleEnv(content: string): string
-/** Write the sample file if it does not exist yet. Returns true if it created one. */
+/** Write the sample file if it does not exist yet. */
 export declare function ensureSampleEnv(original: string, sample: string): boolean
-/** Mark every descriptor from 3 up close-on-exec. Returns how many could not be marked (0 is the goal). */
+/** Mark every descriptor from 3 up close-on-exec. */
 export declare function markFdsCloexec(): number
 export declare function readFileAsync(path: string): Promise<string>
 export declare function writeFileAsync(path: string, content: string): Promise<void>
@@ -34,16 +29,13 @@ export declare function copyFileAsync(source: string, destination: string, overw
 export declare function listFilesAsync(path: string, recursive?: boolean | undefined | null): Promise<Array<FileEntry>>
 export declare function readFile(path: string): string
 export declare function writeFile(path: string, content: string): void
-/**
- * Returns the number of replacements made. Fails when `old_string` is absent
- * or occurs more than once (unless `replace_all` is set).
- */
+/** Returns the number of replacements made. */
 export declare function editFile(path: string, oldString: string, newString: string, replaceAll?: boolean | undefined | null): number
 /** Errors if the path is a directory — use `delete_dir` instead. */
 export declare function deleteFile(path: string): void
 /** Non-recursive by default — fails on non-empty directories. */
 export declare function deleteDir(path: string, recursive?: boolean | undefined | null): void
-/** Creates missing parents. Idempotent. */
+/** Creates missing parents. */
 export declare function createDir(path: string): void
 export interface FileEntry {
   name: string
@@ -63,17 +55,11 @@ export declare function copyFile(source: string, destination: string, overwrite?
 /** Refuses to overwrite `destination` unless `overwrite` is set. */
 export declare function renameFile(source: string, destination: string, overwrite?: boolean | undefined | null): void
 export declare function fileSize(path: string): number
-/**
- * Make a path absolute against the current working directory and normalize it.
- * Does not require the path to exist.
- */
+/** Make a path absolute against the current working directory and normalize it. */
 export declare function resolvePath(path: string): string
-/** Lexically normalize a path. Works whether or not the path exists. */
+/** Lexically normalize a path. */
 export declare function normalizePath(path: string): string
-/**
- * Canonicalize a path via the filesystem, resolving symlinks.
- * The path must exist.
- */
+/** Canonicalize a path via the filesystem, resolving symlinks. */
 export declare function realPath(path: string): string
 export declare function joinPaths(base: string, relative: string): string
 export declare function dirname(path: string): string | null
@@ -114,10 +100,7 @@ export interface CommandResult {
 }
 /** Run a program directly, without a shell. */
 export declare function runCommand(command: string, args?: Array<string> | undefined | null, cwd?: string | undefined | null): CommandResult
-/**
- * Run a command through the platform shell. Prefer `runCommand` for
- * untrusted input — shell interpolation executes as code.
- */
+/** Run a command through the platform shell. Prefer runCommand for untrusted input: shell interpolation executes as code. */
 export declare function runShell(command: string, cwd?: string | undefined | null): CommandResult
 export declare function runCommandAsync(command: string, args?: Array<string> | undefined | null, cwd?: string | undefined | null): Promise<CommandResult>
 export declare function runCommandAsyncTimeout(command: string, args: Array<string> | undefined | null, cwd: string | undefined | null, timeoutMs: number): Promise<CommandResult>
@@ -145,49 +128,26 @@ export interface SandboxResult {
 }
 export declare function sandboxCapabilities(): SandboxCapabilities
 export declare function applySandbox(config: SandboxConfig): SandboxResult
-/** Apply the filter to this process and everything it starts. It cannot be removed. */
+/** Apply the filter to this process and everything it starts; it cannot be removed. */
 export declare function applySeccomp(): void
 /** Replace every occurrence of each secret value with `[REDACTED:<KEY>]`. */
 export declare function redact(text: string, secrets: Array<EnvVar>): string
-/**
- * The shortest secret value that `redact` will act on. Exposed so a caller can
- * warn that a given variable will not be scrubbed, rather than assuming it was.
- */
+/** The shortest secret value that `redact` will act on. */
 export declare function minRedactableLength(): number
-/**
- * The outer process makes the pair before spawning bubblewrap and passes the
- * inner end down as fd 3; both ends are close-on-exec so nothing confined
- * ever inherits them past the guard that needs them.
- */
+/** Make the trace socketpair before spawning bubblewrap; both ends close-on-exec, inner end is fd 3 in the view. */
 export declare function traceSocketpair(): Array<number>
-/**
- * Close one fd in the calling process. The guard uses it to drop the trace
- * socket and its listener copy before the confined command starts.
- */
+/** Close one fd in the calling process. */
 export declare function closeFd(fd: number): void
-/**
- * Guard side: prove the socket can carry an fd, install the notification
- * filter, ship the listener fd to the supervisor, and wait until the
- * supervisor is in its loop before returning. Any failure before the filter
- * is installed leaves nothing behind, so the caller can run untraced; the
- * caller is told either way, and a failure datagram goes to the supervisor
- * so it can record why there is no trace.
- */
+/** Install the notification filter, ship the listener fd to the supervisor, and wait until it is in its loop before returning. */
 export declare function installTraceFilter(socketFd: number, traceReads: boolean, execOnly: boolean): void
 export interface TraceOptions {
   traceReads?: boolean
   execOnly?: boolean
 }
-/**
- * Start the supervisor on the outer end of the trace socketpair. It runs on
- * its own thread and calls `callback` with one JSON event per traced call.
- */
+/** Start the supervisor on the outer end of the trace socketpair. */
 export declare function startTraceSupervisor(socketFd: number, options: TraceOptions, callback: (...args: any[]) => any): TraceSupervisor
 export declare function version(): string
 export declare class TraceSupervisor {
-  /**
-   * Stop the loop. Pending notified syscalls get ENOSYS when the listener
-   * closes, so callers stop the supervisor only as the session ends.
-   */
+  /** Stop the loop. */
   stop(): void
 }

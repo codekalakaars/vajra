@@ -6,12 +6,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-/**
- * A relative CLAUDE_CONFIG_DIR used to be taken as written, so it resolved against whatever
- * directory the agent started in. It must now be ignored like the XDG and CODEX_HOME
- * overrides: the default is granted, the default is created, and one line names the variable.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)

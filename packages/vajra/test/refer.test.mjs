@@ -69,7 +69,6 @@ test('a writable folder cannot move a file out of a read-only project folder', {
   const result = runInView(project, 'mv ro/keep src/out/moved', bwrap, { home })
   assert.notEqual(result.status, 0)
   assert.equal(readFileSync(join(project, 'ro', 'keep'), 'utf-8'), 'keep\n')
-  // mv may copy across the view mount before its final removal fails; the source must remain.
 })
 
 test('move and hard-link from a writable folder into a read-only folder both fail', { skip }, t => {
@@ -105,15 +104,6 @@ test('a create folder cannot move out or replace a file that existed at launch',
   assert.equal(existsSync(join(project, 'src', 'out', 'replacement')), true)
 })
 
-// The per-project tool caches, the private TMPDIR and agent state directories are granted
-// read-write as whole paths, not through a project's own folder rules, and they need the
-// same move between subfolders a writable project folder has: tools stage a download
-// beside its destination and rename it into a subfolder (measured: cabal downloads a
-// package tarball to a temporary name in its CABAL_DIR cache root and renames it to
-// <package>/<version>/<package>.tar.gz, and without the move right that rename failed
-// with EXDEV, so cabal fell through to its plain-HTTP mirrors). `mv` alone cannot prove
-// the right, because it falls back to copy-and-remove when rename is refused; a raw
-// rename (and a hard link, which has no fallback) is the operation under test.
 test('a tool cache or TMPDIR can move and hard-link between its subfolders, but not in or out of a read-only folder', { skip: skip || (python ? false : 'python3 is not installed') }, t => {
   const { project, home } = fixture(t, { 'src/': { write: true, delete: true } }, {
     'ro/keep': 'keep\n',

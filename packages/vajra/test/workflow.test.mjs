@@ -8,15 +8,6 @@ import { pathToFileURL } from 'node:url'
 import { runInView } from './support/run-in-view.mjs'
 import { trustPolicyFile } from './support/trust.mjs'
 
-/**
- * The build and test workflows a developer actually runs, through the full stack: bubblewrap's view,
- * Landlock and seccomp. Each case starts from the same policy (src/ and dist/ writable), so the
- * differences are the behaviour of the guard, not the rules.
- */
-
-// Commit mode is a looser key of a project file, applied only for a file the developer trusted (guard/project-trust.ts).
-// These tests launch with `prepareLaunch` in this process, which reads its state directory from the environment, so the
-// consent is recorded in a temporary one that replaces the developer's for this file.
 const stateDir = mkdtempSync(join(tmpdir(), 'vajra-workflow-state-'))
 process.env.XDG_STATE_HOME = stateDir
 process.on('exit', () => rmSync(stateDir, { recursive: true, force: true }))
@@ -30,7 +21,6 @@ const view = probeBubblewrap()
 const skip = view.works ? false : `bubblewrap cannot build the view here: ${view.detail}`
 const bwrap = view.path ?? 'bwrap'
 
-/** A throwaway project with a git repository, a package script and the policy the workflow needs. */
 function project(t) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-workflow-')))
   t.after(() => rmSync(root, { recursive: true, force: true }))
@@ -75,7 +65,6 @@ test('a write to the granted dist/ works', { skip }, t => {
   assert.equal(readFileSync(join(root, 'dist', 'out.txt'), 'utf-8'), 'made\n')
 })
 
-// Package managers write here, so the folder itself can receive one uniform recursive rule.
 test('a node_modules/ folder rule allows write and delete while src/ and the policy stay read-only', { skip }, t => {
   const root = project(t)
   mkdirSync(join(root, 'node_modules', 'dep'), { recursive: true })
@@ -261,9 +250,6 @@ test('a host-side change to protected Git config during the shell is a security 
   child.stderr.setEncoding('utf8')
   child.stderr.on('data', chunk => { stderr += chunk })
   try {
-    // Deadline-based, not a fixed attempt count: starting the confined
-    // command can take well over the old 2 s allowance under load, and the
-    // point is only to change the git config while it is running.
     {
       const deadline = Date.now() + 15000
       while (!existsSync(join(root, 'src', 'audit-running')) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20))
@@ -539,8 +525,6 @@ test('npm run build works when its script writes dist/', { skip }, t => {
   assert.equal(readFileSync(join(root, 'dist', 'out.txt'), 'utf-8'), 'built\n')
 })
 
-// Output folders such as `out/` or `coverage/` are made at the project root. The root is
-// read-only by default, so a build may only make one where the policy says so.
 test('the project root stays read-only without a create rule', { skip }, t => {
   const root = project(t)
   writeFileSync(join(root, 'existing.txt'), 'existing\n')
@@ -567,17 +551,14 @@ test('a root create rule allows new names, keeps existing ones read-only, and th
   assert.equal(readFileSync(join(root, 'existing.txt'), 'utf-8'), 'existing\n', 'an existing root file is pinned read-only')
   assert.equal(readFileSync(join(root, '.vajra.json'), 'utf-8'), policy, 'the policy file stays read-only')
   assert.equal(existsSync(join(root, '.git', 'hacked')), false, '.git stays untouched')
-  git(root, 'status', '--short') // the repository is still usable
+  git(root, 'status', '--short')
 
-  // The next launch pins names that exist at startup, so what the first run made is now
-  // read-only: create only ever covers names that are new during the session.
   const second = runInView(root, '! touch out/second && ! echo changed > out/second && ! echo changed > newfile && ! rm newfile && ! rmdir out', bwrap)
   assert.equal(second.status, 0, second.stderr)
   assert.equal(existsSync(join(root, 'out', 'second')), false, 'the created folder is read-only after a restart')
   assert.equal(readFileSync(join(root, 'newfile'), 'utf-8'), 'first\n', 'the created file is read-only after a restart')
 })
 
-// A nested repository lives under writable src/. Its Git control paths must stay read-only.
 test('a nested repository hook cannot be planted', { skip }, t => {
   const root = project(t)
   mkdirSync(join(root, 'src', 'vendor'))
@@ -613,7 +594,6 @@ test('a nested repository config cannot redirect hooks into its writable worktre
   assert.equal(existsSync(join(vendor, '.githooks', 'pre-commit')), false)
 })
 
-// Landlock grants add up, so an existing skipped folder inside writable src/ inherits its parent's write grant.
 test('a write to src/node_modules/ succeeds inside a writable src/', { skip }, t => {
   const root = project(t)
   mkdirSync(join(root, 'src', 'node_modules', 'dep'), { recursive: true })

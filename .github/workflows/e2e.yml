@@ -1,29 +1,7 @@
 name: Nightly e2e
 
-# The opt-in end-to-end tests that the `check` job in ci.yml skips:
-# real package installs through the restricted network, enabled by
-# VAJRA_E2E_NETWORK=1 (packages/vajra/test/stack-workflows.test.mjs and
-# packages/vajra/test/registry-presets.e2e.test.mjs). They need public
-# registries and take minutes, so they run nightly and on manual
-# dispatch instead of on every push. They need no secrets.
-#
-# The other opt-in gate stays out, deliberately: VAJRA_E2E_T3=1
-# (packages/vajra/test/t3-e2e.test.mjs) starts a real T3 Code server and
-# makes real model calls through a signed-in Claude and OpenCode. A
-# hosted runner has no T3 install, no signed-in agent and no licence
-# for model calls, and this workflow must not gain secrets to fake one.
-#
-# The setup below mirrors ci.yml (Rust, pnpm, Node, bubblewrap and the
-# AppArmor user-namespace profile, then `pnpm build:all`) rather than
-# sharing a composite action: ci.yml's jobs interleave steps between
-# that setup (Clippy and the Rust tests in `check`, the best-effort
-# registry tools in `registry-presets`), so factoring it would reorder
-# ci.yml's steps for no benefit tonight.
-
 on:
   schedule:
-    # Nightly, 03:23 UTC. Off the hour so it does not queue behind
-    # everyone else's top-of-hour cron jobs.
     - cron: "23 3 * * *"
   workflow_dispatch:
 
@@ -46,7 +24,6 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      # Recorded first so a failed run still says what kernel it had. Vajra needs Landlock ABI 3 (Linux 6.2).
       - name: Show the machine
         shell: bash
         run: |
@@ -74,9 +51,7 @@ jobs:
             packages/native/target
           key: cargo-${{ matrix.os }}-${{ hashFiles('packages/native/Cargo.lock') }}
 
-      # The same bubblewrap + AppArmor user-namespace setup as ci.yml:
-      # without it the view cannot be built and every case would skip
-      # without exercising the sandbox or the proxy.
+      # The same bubblewrap + AppArmor user-namespace setup as ci.yml: without it every case would skip without exercising the sandbox or the proxy.
       - name: Install bubblewrap
         shell: bash
         run: |
@@ -97,10 +72,6 @@ jobs:
             sudo apparmor_parser -r /etc/apparmor.d/vajra-bwrap
           fi
 
-      # Tools the hosted image does not put on PATH at a new-enough
-      # version, pinned as in ci.yml's `registry-presets` job. Each
-      # download is best-effort: a failure leaves that case to skip
-      # with "<tool> is not installed", rather than failing the job.
       - name: Install registry tools (best effort)
         continue-on-error: true
         shell: bash
@@ -128,22 +99,14 @@ jobs:
       - name: Build native addon
         run: pnpm run build
 
-      # build:all must precede the tests: every test in this repo imports
-      # dist/ rather than src/, so a stale dist/ is a false green.
+      # build:all must precede the tests: every test imports dist/, so a stale dist/ is a false green.
       - name: Build TypeScript packages
         run: pnpm build:all
 
-      # The gate that makes the rest meaningful, as in ci.yml: if Vajra
-      # cannot confine on this runner this fails here instead of the
-      # e2e cases passing by skipping.
       - name: Vajra can confine on this runner
         shell: bash
         run: node packages/vajra/dist/cli/index.js doctor
 
-      # The opt-in tests, with the one gate that is safe without
-      # secrets turned on. VAJRA_E2E_T3 is deliberately not set (see
-      # the header). A case whose tool is not on the runner skips with
-      # "<tool> is not installed" and says so in the summary below.
       - name: Opt-in e2e tests (real network, no secrets)
         shell: bash
         env:
@@ -154,8 +117,6 @@ jobs:
           rm -f "$RUNNER_TEMP/registry-presets.jsonl"
           node --test --test-reporter=spec "packages/vajra/test/stack-workflows.test.mjs" "packages/vajra/test/registry-presets.e2e.test.mjs" 2>&1 | tee "$RUNNER_TEMP/e2e-tests.log"
 
-      # The per-preset table, read back from the JSON-lines sidecar the
-      # registry harness wrote, never by parsing the spec reporter.
       - name: Per-ecosystem summary
         if: always()
         shell: bash

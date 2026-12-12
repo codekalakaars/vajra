@@ -6,18 +6,6 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Script } from 'node:vm'
 
-/**
- * The dashboard Timeline tab and the grouped Commands tab.
- *
- * Fake sessions are crafted under a temporary state home, exactly as in
- * ui.test.mjs, and read back through the same bounded detail API the
- * dashboard server serves (`getUiSession` in src/ui/data.ts): server-side
- * merge and sort, so no network or browser is needed to prove the bounds,
- * the redaction and the hostile-string handling. The page itself is checked
- * the way ui.test.mjs checks it: its script must stay valid JavaScript and
- * must never write recorded text as HTML.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 
 function fixture(t) {
@@ -28,7 +16,6 @@ function fixture(t) {
   const temp = join(root, 'tmp')
   for (const dir of [project, home, state, temp]) mkdirSync(dir, { recursive: true })
   writeFileSync(join(project, 'a.txt'), 'one\n')
-  // The data layer reads the state home from the environment at call time.
   const saved = { HOME: process.env.HOME, XDG_STATE_HOME: process.env.XDG_STATE_HOME, TMPDIR: process.env.TMPDIR }
   process.env.HOME = home
   process.env.XDG_STATE_HOME = state
@@ -74,7 +61,6 @@ async function detailOf(id) {
 test('timeline merges exec, net, change and note rows newest first, files as a "so far" block on top', async t => {
   const fx = fixture(t)
   const now = Date.now()
-  // Deliberately not in time order in the file: sorting is the server's job.
   fx.record('20260101-000100-a001', {}, [
     { kind: 'note', t: now - 5_000, text: 'halfway there' },
     { kind: 'exec', t: now - 60_000, pid: 10, argv: ['make', 'test'] },
@@ -88,14 +74,12 @@ test('timeline merges exec, net, change and note rows newest first, files as a "
   assert.ok(Array.isArray(detail.timeline), 'detail carries a timeline array')
   assert.equal(detail.timelineTruncated, false)
   const [first, second, third, ...rest] = detail.timeline
-  // The change block comes first, labelled by its own rows, before any timed row.
   assert.deepEqual(detail.timeline.slice(0, 3).map(row => [row.kind, row.text]), [
     ['file', 'created new.txt'],
     ['file', 'modified a.txt'],
     ['file', 'deleted old.txt'],
   ])
   assert.ok(detail.timeline.slice(0, 3).every(row => row.t === null && row.ago === 'so far'))
-  // Then timed rows newest first, each with a relative time from its own t.
   assert.deepEqual(rest.map(row => [row.kind, row.text]), [
     ['note', 'halfway there'],
     ['cmd', 'git status'],
@@ -142,7 +126,6 @@ test('timeline is bounded at 300 rows and says when it was cut', async t => {
   assert.equal(detail.timeline.length, 300)
   assert.equal(detail.timelineTruncated, true)
   assert.ok(detail.omitted.timeline >= 100)
-  // The newest 300 survive: prog399 first, prog100 last.
   assert.equal(detail.timeline[0].text, 'prog399')
   assert.equal(detail.timeline[299].text, 'prog100')
 })
@@ -167,7 +150,6 @@ test('commands are grouped by program basename with count, last seen, at most 20
   assert.equal(make.omittedLines, 5)
   assert.match(make.lastSeenAgo, /^([5-9]|1[0-9])s ago$/)
   assert.ok(Number.isFinite(Date.parse(make.lastSeenAt)))
-  // The parent relationship comes from the recorded ppid, nothing invented.
   assert.deepEqual(make.parents, ['sh'])
   const ls = detail.commands.programs.find(program => program.name === 'ls')
   assert.equal(ls.parents, null, 'no ppid carried, so no parent is shown')
@@ -224,13 +206,10 @@ test('the page has a Timeline tab first, defaults to it for a running session, a
   const { renderUiPage } = await import(pathToFileURL(join(dist, 'ui', 'page.js')).href)
   const html = renderUiPage('abc')
   assert.match(html, /\['timeline', 'Timeline', renderTimeline\]/)
-  // Timeline precedes Overview in the tab list.
   assert.ok(html.indexOf("'timeline', 'Timeline'") < html.indexOf("'overview', 'Overview'"))
   assert.match(html, /renderTimeline/)
   assert.match(html, /renderCommands/)
-  // The default tab is Timeline only for a running session.
   assert.match(html, /session\.state === 'running' \? 'timeline' : 'overview'/)
-  // Filter chips toggle each kind; a text box searches the row text.
   for (const kind of ['cmd', 'net', 'file', 'note']) assert.match(html, new RegExp(`'${kind}'`))
   assert.match(html, /timelineFilter/)
   assert.match(html, /textContent/)

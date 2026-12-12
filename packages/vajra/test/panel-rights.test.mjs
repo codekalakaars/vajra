@@ -105,9 +105,6 @@ test('saving writes the rule to .vajra.json and keeps the rest of the file', (t)
 
 test('hiding a file writes read: false', (t) => {
   const root = project(t, ['secret.txt'])
-  // Under the balanced base the root allows create, and a name cannot be
-  // hidden inside a create folder; the review base is the read-only one
-  // this hiding rule was written against.
   saveRights(root, 'secret.txt', false, all(false), 'review')
   assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf-8')).paths, { 'secret.txt': { read: false } })
 })
@@ -116,7 +113,6 @@ test('a change the shell could not start from is refused and the file is put bac
   const original = { version: 1, paths: { 'src/': { write: true } } }
   const root = project(t, ['src/a.ts', 'src/token'], original)
   const before = readFileSync(join(root, '.vajra.json'), 'utf-8')
-  // A file in a writable folder cannot lose write, or be hidden: the folder's rights cannot be taken back.
   assert.throws(() => saveRights(root, 'src/token', false, all(false)), err => err instanceof RightsError && /cannot lose write inside src\//.test(err.message))
   assert.equal(readFileSync(join(root, '.vajra.json'), 'utf-8'), before)
 })
@@ -125,7 +121,6 @@ test('a refused change to a project with no policy file leaves it with none', (t
   const root = project(t, ['a.txt'])
   assert.throws(() => saveRights(root, 'a.txt', false, all(true, true, true)), RightsError)
   assert.equal(existsSync(join(root, '.vajra.json')), false)
-  // Taking write away from a file inside a writable folder is also refused, and also leaves no trace.
   writeFileSync(join(root, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'd/': { write: true } } }))
   mkdirSync(join(root, 'd'))
   writeFileSync(join(root, 'd', 'f'), 'x')
@@ -145,7 +140,6 @@ test('the root can be given create and nothing else', (t) => {
   assert.throws(() => saveRights(project(t, []), '', true, all(true, false, true)), RightsError)
   const root = project(t, ['a.txt'])
   saveRights(root, '', true, all(true, false, false, true))
-  // With no file, the edit starts from the balanced base, filtered env included.
   assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf-8')), { version: 1, default: { create: true }, env: { mode: 'filtered' }, network: { mode: 'restricted', presets: [] }, paths: {} })
   assert.deepEqual(loadProjectPolicy(root).create, [''])
   saveRights(root, '', true, all(true))
@@ -157,7 +151,6 @@ test('create on a folder is written, shows in the listing, and is not inherited 
   saveRights(root, 'src', true, all(true, false, false, true))
   assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf-8')).paths, { 'src/': { create: true } })
   const loaded = loadProjectPolicy(root)
-  // The balanced base also carries root create, so both folders allow it.
   assert.deepEqual(loaded.create, ['', 'src/'])
   const entries = listFolder(root, '', loaded.config, new Set(loaded.create))
   assert.deepEqual(entries.find(e => e.name === 'src').rights, all(true, false, false, true))
@@ -173,7 +166,6 @@ test('write already includes create, so asking for both writes only write', (t) 
 })
 
 test('hiding a name inside a folder that can only be deleted from is refused by the view, with its own reason', (t) => {
-  // delete without write is allowed by the policy, but the folder is still shared with the real project.
   const root = project(t, ['d/f', 'd/g'], { version: 1, paths: { 'd/': { delete: true } } })
   const before = readFileSync(join(root, '.vajra.json'), 'utf-8')
   assert.throws(() => saveRights(root, 'd/g', false, all(false)), err => err instanceof RightsError && /cannot (be hidden inside|lose|be kept from delete)/.test(err.message))

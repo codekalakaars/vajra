@@ -3,12 +3,6 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-/**
- * The git config scrubber, unit by unit: every URL form, the deletion rules, git's own syntax
- * (quotes, escapes, continuations, CRLF), fail-closed inputs, and idempotence. Sentinels are
- * obvious fakes; a scrubber that kept one in a place it should have removed fails here.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const { scrubGitConfig, scrubGitIgnore, scrubUrlUserinfo, formatScrubCounts, GitConfigScrubError } = await import(pathToFileURL(join(dist, 'view', 'git-config-scrub.js')).href)
 
@@ -69,7 +63,6 @@ for (const [name, input, expected] of cases) {
   test(`scrub: ${name}`, () => {
     const result = scrubGitConfig(input)
     assert.equal(result.text, expected)
-    // Round-trip: scrubbing the output again changes nothing.
     assert.equal(scrubGitConfig(result.text).text, result.text)
   })
 }
@@ -143,8 +136,6 @@ test('scrubGitIgnore removes url userinfo on pattern lines only', () => {
 })
 
 test('property: generated scrubbed-position sentinels never survive', () => {
-  // Deterministic pseudo-random combinations of schemes, userinfo shapes, hosts and key kinds;
-  // the sentinel is placed only where the scrubber must remove it.
   let seed = 1234567
   const rand = () => {
     seed = (seed * 1103515245 + 12345) % 2147483648

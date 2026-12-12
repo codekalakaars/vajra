@@ -1,7 +1,7 @@
 # Performance
 
-Vajra is started once per interactive session and, by hosts such as T3
-Code, once per agent turn, so its startup cost is paid constantly. This
+Vajra is started once per interactive session and, by a host program that
+starts one run per agent turn, constantly, so its startup cost is paid constantly. This
 page records where that time went, what was changed about it, and how to
 measure it again. Numbers are from one Linux x86-64 machine whose CPU may
 be in a powersave governor and may be shared with other work, so absolute

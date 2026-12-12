@@ -7,15 +7,6 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 
-/**
- * `vajra status` and `vajra stop`: the live list is built from the activity
- * record cross-checked against /proc, and stop signals only a verified
- * outer vajra pid. The real-running-session test needs bubblewrap and is
- * skipped without it; the stale, reused-pid, non-vajra and hostile-record
- * tests craft a record under a temporary state home and need no sandbox.
- * Every spawned process gets a temporary HOME/state home and no display.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { probeBubblewrap, probeNetworkNamespace } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
@@ -40,13 +31,12 @@ function fixture(t) {
   const track = child => { spawned.push(child); return child }
   t.after(() => {
     for (const child of spawned) {
-      try { child.kill('SIGKILL') } catch { /* already gone */ }
+      try { child.kill('SIGKILL') } catch {}
     }
     rmSync(root, { recursive: true, force: true })
   })
   const run = (args) => spawnSync(process.execPath, [cli, ...args], { cwd: project, env, encoding: 'utf-8', timeout: 60_000 })
   const activityDir = join(state, 'vajra', 'activity')
-  /** Write a hand-made session record, as an older build or a crash might leave one. */
   const record = (id, meta) => {
     const dir = join(activityDir, id)
     mkdirSync(dir, { recursive: true })
@@ -75,7 +65,6 @@ async function waitFor(predicate, ms = 15_000) {
   return predicate()
 }
 
-/** Field 22 of /proc/<pid>/stat, the same number stop verifies against. */
 function procStartTime(pid) {
   const stat = readFileSync(`/proc/${pid}/stat`, 'utf-8')
   return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19]
@@ -90,7 +79,6 @@ function processGone(pid) {
   }
 }
 
-/** A pid that really is gone: a short-lived child that has exited and been reaped. */
 async function gonePid(t) {
   const child = spawn('true', [], { env: { PATH: process.env.PATH } })
   await new Promise(resolve => child.once('exit', resolve))
@@ -105,7 +93,6 @@ test('status lists a running session and stop ends it (outer process gone)', { s
   }))
   const exited = new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal })))
 
-  // --json first: it is also how the session id is found without scraping text.
   let listed = null
   const found = await waitFor(() => {
     const result = fx.run(['status', '--json'])
@@ -155,7 +142,6 @@ test('status with no sessions prints one line and exits 0 (human and JSON)', t =
   const fx = fixture(t)
   const human = fx.run(['status'])
   assert.equal(human.status, 0, human.stderr)
-  // The dashboard line is always last, running or not (see ui-single.test.mjs for the running case).
   assert.deepEqual(human.stdout.trim().split('\n'), ['No confined sessions are running.', 'dashboard: not running (start it with vajra ui)'])
   const json = fx.run(['status', '--json'])
   assert.equal(json.status, 0, json.stderr)
@@ -178,8 +164,6 @@ test('a record whose outer process is gone is shown and stopped as stale', async
 
 test('stop refuses a pid reused with a different start time, and does not signal it', async t => {
   const fx = fixture(t)
-  // A live process whose cmdline looks like vajra's, so the start-time check
-  // (not the cmdline check) is the one that must refuse.
   const fake = join(fx.root, 'vajra')
   writeFileSync(fake, 'setInterval(() => {}, 1000)\n')
   const impostor = fx.track(spawn(process.execPath, [fake], { env: fx.env, stdio: 'ignore' }))
@@ -233,7 +217,6 @@ test('status shows a running session control page on demand and its refused host
   mkdirSync(bin, { recursive: true })
   mkdirSync(join(fx.project, 'src'), { recursive: true })
   writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, default: { create: true }, env: { mode: 'filtered' }, network: { mode: 'restricted', allow: ['first.example:443'] }, paths: { 'src/': { write: true, delete: true } } }))
-  // The same refused CONNECT the terminal-denials tests use, spoken to the proxy.
   writeFileSync(join(fx.project, 'ask.cjs'), `
 const net = require('node:net')
 const proxy = new URL(process.env.HTTPS_PROXY)
@@ -242,8 +225,6 @@ s.on('connect', () => s.write('CONNECT refused.test:443 HTTP/1.1\\r\\nHost: refu
 s.on('data', () => { s.destroy(); process.exit(0) })
 s.on('error', () => process.exit(0))
 `)
-  // Attempts one refused host and one read-only write, then stays running so
-  // status can be asked from this other terminal while it does.
   const looper = join(bin, 'looper')
   writeFileSync(looper, '#!/bin/sh\nnode ask.cjs\necho pwn > a.txt 2>/dev/null || true\ntouch src/attempted\nwhile :; do sleep 1; done\n')
   chmodSync(looper, 0o755)
@@ -266,7 +247,6 @@ s.on('error', () => process.exit(0))
   assert.equal(view.refusedHosts[0].port, 443)
   assert.equal(view.refusedHosts[0].denied, 1)
   assert.match(view.refusedHosts[0].reason, /network allowlist/)
-  // The address status shows is the page itself, answering on loopback.
   const page = await fetch(view.controlPage.split('#')[0])
   assert.equal(page.status, 200)
 

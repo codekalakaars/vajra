@@ -1,38 +1,18 @@
-/**
- * Remove credentials from git configuration text before Vajra shows it to the confined shell.
- *
- * Git needs the project's `.git/config` (and the global config) readable inside the view, and
- * those files routinely hold secrets: a remote URL with a password or token as userinfo, an
- * `http.extraHeader` carrying an Authorization value, a `[github] token` key. Scrubbing here,
- * in the outer process, means the agent can read the configuration git needs without being able
- * to read the credentials in it. The developer's real file is never modified; Vajra binds a
- * scrubbed copy read-only at the real path instead.
- *
- * The parser follows git's own syntax (sections, quoted subsections, quoted values with the
- * escapes git recognises, comments, line continuations). Anything it cannot classify is a
- * refusal, never a guess: a scrubber that quietly keeps a line it did not understand could keep
- * the secret on that line. Everything it keeps is reproduced line for line from the original
- * text, so untouched settings keep their exact spelling.
- */
+// Scrub credentials (URL userinfo, Authorization headers, secret-named keys) from git config text in the outer process; the real file is never modified, a scrubbed copy is bound read-only.
+// Anything unparseable is a refusal, never a guess: keeping a line the parser did not understand could keep the secret on that line.
 
 export class GitConfigScrubError extends Error {}
 
 export interface ScrubCounts {
-  /** URLs whose userinfo (password or token-as-username) was removed. */
   urls: number
-  /** `http.extraheader` settings deleted outright. */
   headers: number
-  /** Settings deleted because the key name itself names a secret. */
   keys: number
-  /** `credential.helper` settings deleted because the value carried a password or token. */
   credentialHelpers: number
-  /** `http.cookiefile` settings deleted. */
   cookieFiles: number
 }
 
 export interface ScrubResult {
   text: string
-  /** One entry per removal, naming what kind of thing it was. Never a value. */
   removed: string[]
   counts: ScrubCounts
 }
@@ -51,13 +31,7 @@ function fail(line: number, why: string): never {
   throw new GitConfigScrubError(`line ${line}: ${why}`)
 }
 
-/**
- * Remove the userinfo from a URL: `https://user:TOKEN@host/p.git` becomes `https://host/p.git`.
- * Only the authority (between `://` and the first `/`, `?` or `#`) is examined, so an `@` in the
- * path, an email address, or a scp-style `git@host:org/repo.git` (which carries no password) is
- * left alone. The last `@` in the authority separates userinfo from host, which keeps a port
- * (`host:8443`) and an IPv6 literal (`[::1]:8080`) intact.
- */
+// Only the authority is examined, and the last @ separates userinfo from host, keeping ports and IPv6 literals intact (scp-style git@host: carries no password).
 export function scrubUrlUserinfo(value: string): string {
   const match = /^([A-Za-z][A-Za-z0-9+.-]*:\/\/)([^/?#\s]*)([\s\S]*)$/.exec(value)
   if (!match) return value
@@ -71,7 +45,6 @@ function isUrlAtStart(value: string): boolean {
   return /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(value) && !/\s/.test(value)
 }
 
-/** Quote a value the way git config quotes it, for a rewritten setting. */
 function quoteValue(value: string): string {
   const escaped = value
     .replaceAll('\\', '\\\\')
@@ -113,15 +86,10 @@ function endsWithContinuation(content: string): boolean {
 }
 
 interface LogicalLine {
-  /** The joined content, continuation backslashes and their newlines removed. */
   content: string
-  /** The original physical lines, terminators included, for a line kept verbatim. */
   raw: string
-  /** The terminator of the last physical line. */
   eol: string
-  /** 1-based number of the first physical line. */
   number: number
-  /** True when more than one physical line was joined. */
   continued: boolean
 }
 
@@ -131,9 +99,7 @@ function logicalLines(text: string): LogicalLine[] {
   for (let index = 0; index < physical.length; index++) {
     const first = physical[index] as PhysicalLine
     const trimmed = first.content.trimStart()
-    // Comments, blank lines and section headers do not continue onto the next line in git;
-    // a trailing backslash there is part of the line git reads, and joining would swallow the
-    // next line's meaning.
+    // Comments, blank lines and section headers do not continue onto the next line in git; a trailing backslash there is literal, and joining would swallow the next line's meaning.
     const joinable = trimmed !== '' && !trimmed.startsWith('#') && !trimmed.startsWith(';') && !trimmed.startsWith('[')
     let content = first.content
     let raw = first.content + first.eol
@@ -150,7 +116,6 @@ function logicalLines(text: string): LogicalLine[] {
     }
     lines.push({ content, raw, eol, number: 0, continued })
   }
-  // Physical line numbers, for error messages: a joined logical line counts for every line it took.
   let number = 1
   for (const line of lines) {
     line.number = number
@@ -161,25 +126,15 @@ function logicalLines(text: string): LogicalLine[] {
 
 interface ParsedValue {
   decoded: string
-  /** Index in the joined content where the value's first character sits. */
   start: number
-  /** Index just past the value's last character (before trailing whitespace or a comment). */
   end: number
 }
 
-/**
- * Decode a git config value starting just after `=`, following git's rules: whitespace outside
- * quotes is trimmed at both ends, `#` and `;` outside quotes start a comment, double quotes group
- * (and preserve) whitespace, and the escapes `\n`, `\t`, `\b`, `\"` and `\\` are recognised
- * anywhere. An unknown escape or an unterminated quote is a refusal, exactly as git refuses it.
- */
 function parseValue(content: string, from: number, lineNumber: number): ParsedValue {
   let index = from
   while (index < content.length && (content[index] === ' ' || content[index] === '\t')) index++
   const start = index
   const out: string[] = []
-  // outSignificant[i] says whether out[i] counts for keeping trailing characters: anything that
-  // was quoted, and any non-whitespace. Trailing unquoted whitespace is trimmed by git.
   const outSignificant: boolean[] = []
   let inQuote = false
   let end = start
@@ -238,12 +193,6 @@ function escapeSubsection(value: string): string {
 const SECTION = /^(\s*)\[\s*([A-Za-z0-9.-]+)(?:\s+"((?:\\[\\"]|[^"\\])*)")?\s*\](\s*(?:[#;].*)?)$/
 const VARIABLE = /^(\s*)([A-Za-z][A-Za-z0-9-]*)(.*)$/
 
-/**
- * Scrub one git config file's text. Returns the rewritten text (untouched lines byte-identical),
- * the names of what was removed, and counts per category. Throws `GitConfigScrubError` on
- * anything too large, binary, or unparseable: the caller refuses to start rather than showing
- * the agent a file it could not scrub.
- */
 export function scrubGitConfig(text: string): ScrubResult {
   if (Buffer.byteLength(text, 'utf8') > GIT_CONFIG_SCRUB_LIMIT_BYTES) {
     throw new GitConfigScrubError(`the file is larger than ${GIT_CONFIG_SCRUB_LIMIT_BYTES} bytes`)
@@ -275,7 +224,6 @@ export function scrubGitConfig(text: string): ScrubResult {
       if (!match) fail(line.number, 'a section header git would not parse')
       const token = match[2] as string
       const rawSubsection = match[3]
-      // A deprecated `[section.subsection]` header names its subsection after the first dot.
       const dot = rawSubsection === undefined ? token.indexOf('.') : -1
       section = (dot >= 0 ? token.slice(0, dot) : token).toLowerCase()
       subsection = rawSubsection !== undefined ? decodeSubsection(rawSubsection, line.number) : dot >= 0 ? token.slice(dot + 1) : null
@@ -299,7 +247,6 @@ export function scrubGitConfig(text: string): ScrubResult {
     const restStart = line.content.length - rest.length
 
     if (rest.trim() === '') {
-      // A bare key (boolean true). The secret-name rule uses the name alone.
       if (SECRET_KEY.test(key)) {
         counts.keys++
         removed.push('secret key')
@@ -308,8 +255,6 @@ export function scrubGitConfig(text: string): ScrubResult {
       output.push(line.raw)
       continue
     }
-    // Git allows only `=` or end-of-line after a bare key's name; anything else (including a
-    // trailing comment on a bare key) is a line git itself refuses, so Vajra refuses too.
     const afterName = restStart + (rest.length - rest.trimStart().length)
     if (line.content[afterName] !== '=') fail(line.number, 'a line git would not parse')
     const value = parseValue(line.content, afterName + 1, line.number)
@@ -327,7 +272,6 @@ export function scrubGitConfig(text: string): ScrubResult {
     else if (section === 'credential' && key === 'helper' && /(?:password|token)\s*=/i.test(decoded)) deleted = drop('credentialHelpers', 'credential.helper')
     if (deleted) continue
 
-    // A bare key cannot carry a URL, so only valued keys reach the userinfo scrub.
     const scrubbed = scrubUrlUserinfo(decoded)
     const urlValued = URL_KEYS.has(key) || section === 'url' || isUrlAtStart(decoded)
     if (scrubbed !== decoded && urlValued) {
@@ -345,10 +289,6 @@ export function scrubGitConfig(text: string): ScrubResult {
   return { text: output.join(''), removed, counts }
 }
 
-/**
- * Scrub a git ignore file (`~/.config/git/ignore`): patterns are not config syntax, so the only
- * secret-bearing shape worth removing is a URL token's userinfo on a non-comment line.
- */
 export function scrubGitIgnore(text: string): ScrubResult {
   if (Buffer.byteLength(text, 'utf8') > GIT_CONFIG_SCRUB_LIMIT_BYTES) {
     throw new GitConfigScrubError(`the file is larger than ${GIT_CONFIG_SCRUB_LIMIT_BYTES} bytes`)
@@ -369,7 +309,6 @@ export function scrubGitIgnore(text: string): ScrubResult {
   return { text: text.length === 0 ? '' : output.join(''), removed, counts }
 }
 
-/** The one stderr line naming what was scrubbed: categories and counts, never a value. */
 export function formatScrubCounts(counts: ScrubCounts): string | null {
   const parts: string[] = []
   const add = (count: number, singular: string, plural: string): void => {

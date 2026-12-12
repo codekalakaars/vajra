@@ -1,17 +1,6 @@
 import { Command } from 'commander'
 import { AGENTS } from '../guard/agents.js'
 
-/**
- * `vajra completion <bash|zsh|fish>`: print a shell completion script.
- *
- * The scripts are generated from the Command tree the parser itself runs
- * (`buildProgram()` in program.ts), never from a hand-copied list: this
- * module walks that tree — subcommands, long and short flags, which flags
- * take a value, and the choices Commander was given — so a flag added to
- * the parser appears in completions with no second edit, and the drift
- * test in test/completion.test.mjs fails if that ever stops being true.
- */
-
 export const COMPLETION_SHELLS = ['bash', 'zsh', 'fish'] as const
 export type CompletionShell = typeof COMPLETION_SHELLS[number]
 
@@ -30,17 +19,13 @@ export interface CompletionCommandSpec {
   subcommands: CompletionCommandSpec[]
 }
 
-/** Flags whose value is a path, so completion offers files instead of nothing. */
-const FILE_VALUE_FLAGS = new Set(['--project', '--dir', '--root', '--output'])
+const FILE_VALUE_FLAGS = new Set(['--project', '--output'])
 
-/** Agent names. */
 const agentNames = (): string[] => AGENTS.map(agent => agent.name)
 
 interface Context {
-  /** Space-joined command path: '' for the root, 'config show', 'run', ... */
   path: string
   node: CompletionCommandSpec
-  /** A direct agent command (`vajra claude`): everything after the name belongs to the agent. */
   isAgent: boolean
 }
 
@@ -55,8 +40,6 @@ function specFor(command: Command): CompletionCommandSpec {
       choices: option.argChoices ?? [],
     })
   }
-  // Commander adds --help/-h itself and does not list it among the options;
-  // the printed help is part of what the parser accepts, so it belongs here.
   if (!options.some(option => option.long === '--help')) {
     options.push({ long: '--help', short: '-h', takesValue: false, choices: [] })
   }
@@ -67,10 +50,6 @@ function specFor(command: Command): CompletionCommandSpec {
   }
 }
 
-/**
- * The one table both sides read: the parser runs this Command tree, and the
- * completion scripts below are generated from walking it.
- */
 export function completionSpec(program: Command): CompletionCommandSpec {
   return specFor(program)
 }
@@ -87,7 +66,6 @@ function collectContexts(spec: CompletionCommandSpec): Context[] {
   return contexts
 }
 
-/** Flags offered in a context. After an agent name, Vajra's flags are the agent's, so none are offered. */
 function contextOptions(context: Context): CompletionOptionSpec[] {
   return context.isAgent ? [] : context.node.options
 }
@@ -96,12 +74,10 @@ function flagTokens(context: Context): string[] {
   return contextOptions(context).flatMap(option => [option.long, ...(option.short !== undefined ? [option.short] : [])])
 }
 
-/** Words offered where a subcommand (or the completion shell) belongs. */
 function wordCandidates(context: Context): string[] {
   if (context.isAgent) return []
   if (context.path === 'completion') return [...COMPLETION_SHELLS]
   const names = context.node.subcommands.map(sub => sub.name)
-  // Commander also accepts `help` wherever a command has subcommands.
   return names.length > 0 ? [...names, 'help'] : []
 }
 
@@ -110,19 +86,16 @@ type ValueCompletion =
   | { kind: 'files' }
   | { kind: 'none' }
 
-/** What completes as the value of `long` in `path`. Choices come from the parser's own Option. */
 function valueCompletion(path: string, option: CompletionOptionSpec): ValueCompletion {
   if (option.choices.length > 0) return { kind: 'choices', values: [...option.choices] }
   if (option.long === '--agent') {
     if (path === 'run') return { kind: 'choices', values: [...new Set([...agentNames(), 'all', 'none'])] }
     if (path === 'config show') return { kind: 'choices', values: [...new Set([...agentNames(), 'default'])] }
-    if (path === 'wrappers install') return { kind: 'choices', values: [...new Set([...agentNames()])] }
   }
   if (FILE_VALUE_FLAGS.has(option.long)) return { kind: 'files' }
   return { kind: 'none' }
 }
 
-/** Every flag that takes a value, anywhere: used to skip over values while finding the context. */
 function valueFlags(contexts: Context[]): string[] {
   const seen = new Set<string>()
   for (const context of contexts) {
@@ -134,8 +107,6 @@ function valueFlags(contexts: Context[]): string[] {
 }
 
 const words = (tokens: readonly string[]): string => tokens.join(' ')
-
-/* ------------------------------------------------------------------ bash */
 
 function bashScript(contexts: Context[]): string {
   const valueChoicesCases: string[] = []
@@ -250,8 +221,6 @@ complete -F _vajra vajra
 `
 }
 
-/* ------------------------------------------------------------------- zsh */
-
 function zshScript(contexts: Context[]): string {
   const valueChoicesCases: string[] = []
   const transitions: string[] = []
@@ -363,8 +332,6 @@ _vajra "\$@"
 `
 }
 
-/* ------------------------------------------------------------------ fish */
-
 function fishScript(contexts: Context[]): string {
   const root = contexts[0]
   const topNames = root.node.subcommands.map(sub => sub.name)
@@ -394,7 +361,6 @@ function fishScript(contexts: Context[]): string {
       const completion = valueCompletion(context.path, option)
       if (completion.kind === 'choices') parts.push(`-f -a '${completion.values.join(' ')}'`)
       else if (completion.kind === 'none') parts.push('-f')
-      // 'files' keeps fish's default file completion for the value.
     }
     return parts.join(' ')
   }
@@ -410,16 +376,12 @@ function fishScript(contexts: Context[]): string {
       const subs = context.node.subcommands.map(sub => sub.name).join(' ')
       lines.push(`complete -c vajra -n '${conditionFor(context)}; and not __fish_seen_subcommand_from ${subs}' -a '${wordsOffered.join(' ')}'`)
     } else {
-      // `vajra completion <shell>`: the candidates are an argument, not a subcommand.
       lines.push(`complete -c vajra -n '${conditionFor(context)}' -a '${wordsOffered.join(' ')}'`)
     }
   }
   return lines.join('\n') + '\n'
 }
 
-/* ------------------------------------------------------------------ entry */
-
-/** The completion script for `shell`, generated from the parser's own Command tree. */
 export function completionScript(shell: CompletionShell, program: Command): string {
   const contexts = collectContexts(completionSpec(program))
   if (shell === 'bash') return bashScript(contexts)
@@ -427,11 +389,6 @@ export function completionScript(shell: CompletionShell, program: Command): stri
   return fishScript(contexts)
 }
 
-/**
- * `vajra completion <bash|zsh|fish>`. A missing or unknown shell is a usage
- * error, reported through `reportUsage` exactly like the rest of the CLI:
- * the message and usage line on stderr, exit code 125, nothing on stdout.
- */
 export function completionCommand(
   buildProgramSource: () => Command,
   reportUsage: (message: string, usage: string) => void,

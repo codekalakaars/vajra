@@ -12,8 +12,6 @@ jobs:
   check:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    # The primary runner gates a merge. The others exist to find out where Vajra runs: a failure there is
-    # information to record in docs/support.md, not a broken build.
     continue-on-error: ${{ matrix.experimental }}
     # A full run takes a few minutes; a test that hangs must fail the job, not hold a runner for six hours.
     timeout-minutes: 30
@@ -29,7 +27,6 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      # Recorded first so a failed run still says what kernel it had. Vajra needs Landlock ABI 3 (Linux 6.2).
       - name: Show the machine
         shell: bash
         run: |
@@ -57,16 +54,14 @@ jobs:
             packages/native/target
           key: cargo-${{ matrix.os }}-${{ hashFiles('packages/native/Cargo.lock') }}
 
-      # The full-stack tests build real bubblewrap views and skip themselves when bubblewrap cannot. Without
-      # this step they would all skip, and the run would be green having never exercised the sandbox.
+      # Without this step the full-stack tests would all skip, and the run would be green having never exercised the sandbox.
       - name: Install bubblewrap
         shell: bash
         run: |
           sudo apt-get update
           sudo apt-get install -y bubblewrap
 
-      # Ubuntu 24.04 and later stop unprivileged programs from making user namespaces unless AppArmor allows
-      # it. This is the same narrow profile that `vajra doctor --fix` offers: it allows only bwrap.
+      # Ubuntu 24.04+ blocks unprivileged user namespaces unless AppArmor allows it; this narrow profile (the same vajra doctor --fix offers) allows only bwrap.
       - name: Allow bubblewrap to make user namespaces
         shell: bash
         run: |
@@ -94,14 +89,10 @@ jobs:
       - name: Build native addon
         run: pnpm run build
 
-      # build:all must precede the tests: turbo does not make a package's own `build` a prerequisite of
-      # its own `test`, and every test in this repo imports dist/ rather than src/, so a stale dist/ is a
-      # false green.
+      # build:all must precede the tests: every test imports dist/, so a stale dist/ is a false green.
       - name: Build TypeScript packages
         run: pnpm build:all
 
-      # The gate that makes the rest meaningful: if Vajra cannot confine on this runner (old kernel, no
-      # Landlock, bubblewrap blocked) this fails here, with the reason, instead of passing by skipping.
       - name: Vajra can confine on this runner
         shell: bash
         run: node packages/vajra/dist/cli/index.js doctor
@@ -111,18 +102,13 @@ jobs:
           pnpm --filter @codekalakaars/vajra-native test
           pnpm --filter @codekalakaars/vajra-sandbox test
 
-      # A skipped test can mean part of the sandbox was not exercised, which is not a pass. One kind of skip is
-      # harmless and explained in the test itself, so it is allowed and listed: an optional tool that is not
-      # installed (bun, or perl for the raw-syscall seccomp tests, which now carry per-architecture x86-64 and
-      # arm64 syscall tables and run on both). Anything else fails, including a seccomp skip on arm64 for any
-      # other reason. The spec reporter is requested by name because the default differs between Node
-      # versions (Node 22 prints TAP when not on a terminal), and a gate that reads one format is wrong on the other.
+      # The spec reporter is requested by name because the default differs between Node versions (Node 22 prints TAP when not on a terminal), and a gate reading one format is wrong on the other.
       - name: Vajra tests (skips must be explained)
         shell: bash
         working-directory: packages/vajra
         run: |
           node --test --test-timeout=300000 --test-reporter=spec "test/**/*.test.mjs" 2>&1 | tee "$RUNNER_TEMP/vajra-tests.log"
-          allowed='is not installed|VAJRA_E2E_NETWORK=1 is off|set VAJRA_E2E_T3=1 to run|user namespaces unavailable here|this is not macOS|cgroup2 delegation unavailable here|unshare -Ur is not available here'
+          allowed='is not installed|VAJRA_E2E_NETWORK=1 is off|user namespaces unavailable here|cgroup2 delegation unavailable here|unshare -Ur is not available here'
           skips=$(grep -E '^ *﹣ ' "$RUNNER_TEMP/vajra-tests.log" || true)
           unexplained=$(printf '%s\n' "$skips" | grep -E '^ *﹣ ' | grep -Ev "# .*($allowed)" || true)
           if [ -n "$skips" ]; then echo "::notice::skipped tests (allowed reasons only):"; printf '%s\n' "$skips"; fi
@@ -132,7 +118,6 @@ jobs:
             exit 1
           fi
 
-      # What each runner can do, in one place, to copy into docs/support.md.
       - name: Record the result
         if: always()
         shell: bash
@@ -145,13 +130,6 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # Real-network verification of the restricted-network registry presets:
-  # one tiny pinned install per preset through `vajra run` with only that
-  # preset's hosts allowed, plus a refused request to example.com
-  # (packages/vajra/test/registry-presets.e2e.test.mjs). It depends on the
-  # public internet and on registry uptime, so it is informational only:
-  # continue-on-error, with a per-ecosystem pass/fail/skip table written to
-  # the step summary either way. It never gates the `check` jobs above.
   registry-presets:
     name: Registry presets (real network, informational)
     runs-on: ubuntu-24.04
@@ -187,9 +165,7 @@ jobs:
             packages/native/target
           key: cargo-ubuntu-24.04-${{ hashFiles('packages/native/Cargo.lock') }}
 
-      # The same bubblewrap + AppArmor user-namespace setup as the primary
-      # job above: without it the view cannot be built and every case would
-      # skip without exercising the proxy.
+      # The same bubblewrap + AppArmor user-namespace setup as the primary job: without it every case would skip without exercising the proxy.
       - name: Install bubblewrap
         shell: bash
         run: |
@@ -210,14 +186,7 @@ jobs:
             sudo apparmor_parser -r /etc/apparmor.d/vajra-bwrap
           fi
 
-      # Tools the hosted image does not put on PATH at a new-enough version,
-      # pinned to the versions measured in docs/ecosystems.md. Each download
-      # is best-effort: a failure leaves that case to skip with
-      # "<tool> is not installed" in the summary table, which is the honest
-      # result, rather than failing the whole job here. (apt's Maven predates
-      # the MAVEN_ARGS settings file restricted mode generates, which needs
-      # Maven 3.9+, hence the pinned tarball. Python, Go, .NET, Ruby and PHP
-      # come from the image; Composer runs from the phar through that PHP.)
+      # Tools pinned to the versions in docs/ecosystems.md (apt's Maven predates MAVEN_ARGS, which needs 3.9+); each download is best-effort, so a failure leaves that case to skip instead of failing the job.
       - name: Install registry tools (best effort)
         continue-on-error: true
         shell: bash
@@ -248,8 +217,6 @@ jobs:
       - name: Build TypeScript packages
         run: pnpm build:all
 
-      # Diagnostic only here: the test step below reports the real outcome
-      # per ecosystem, so a doctor failure must not skip it.
       - name: Vajra doctor (diagnostic)
         continue-on-error: true
         shell: bash
@@ -264,9 +231,6 @@ jobs:
             node --test --test-reporter=spec "packages/vajra/test/registry-presets.e2e.test.mjs" 2>&1 \
             | tee "$RUNNER_TEMP/registry-presets.log"
 
-      # The per-ecosystem table: read back from the JSON-lines sidecar the
-      # harness wrote (one line per case, in table order), never by parsing
-      # the spec reporter's text.
       - name: Per-ecosystem summary
         if: always()
         shell: bash

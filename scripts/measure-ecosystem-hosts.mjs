@@ -1,27 +1,6 @@
 #!/usr/bin/env node
-/**
- * Measurement only: find the exact registry hosts a cold install touches.
- *
- * This script is NOT run by `pnpm test`. It uses the Internet on purpose: for
- * each ecosystem it runs one tiny real install/build inside `vajra` in
- * restricted mode, first with an EMPTY allowlist (every attempted host is
- * denied and recorded), then iteratively adding only the hosts that were
- * denied, each time in a fresh project with a fresh throwaway HOME, until the
- * command succeeds. The union of denied hosts across the rounds is the measured
- * host set, and the final successful round proves it suffices.
- *
- * Usage:
- *   node scripts/measure-ecosystem-hosts.mjs [npm|pnpm|pip|go|cargo|composer|maven|java ...]
- *
- * Tools that are not installed are skipped with the reason printed; nothing is
- * guessed. Maven: put a Maven `bin` directory first on PATH (or set
- * MAVEN_HOME) to measure it. Composer: it needs no install when a phar is
- * copied in through COMPOSER_PHAR=/path/to/composer.phar; without that, a
- * `composer` on PATH is used.
- *
- * Results (allowlist per ecosystem and the exact commands above) are recorded
- * in docs/ecosystems.md. Keep requests tiny, no credentials.
- */
+// Measurement only (uses the Internet on purpose, NOT run by `pnpm test`): iteratively add denied hosts until a tiny install succeeds.
+// Usage: node scripts/measure-ecosystem-hosts.mjs [npm|pnpm|pip|go|cargo|composer|maven|java ...]
 import { spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -87,8 +66,7 @@ const CASES = {
     command: 'cd src/app && pnpm add abab@2.0.6 --ignore-scripts',
   },
   pip: {
-    // Resolve the pyenv shim to the real interpreter: the shim tries to rehash
-    // its (read-only, inside the shell) directory and exits non-zero.
+    // Resolve the pyenv shim to the real interpreter: the shim tries to rehash its (read-only, inside the shell) directory and exits non-zero.
     tool: () => {
       const probe = spawnSync('python3', ['-c', 'import os,sys; print(os.path.realpath(sys.executable))'], { encoding: 'utf-8' })
       if (probe.status !== 0) return null
@@ -98,7 +76,7 @@ const CASES = {
     setup(root) {
       write(root, 'src/app/.keep', '')
     },
-    command: null, // filled from tool()
+    command: null,
   },
   go: {
     tool: () => toolPath('go'),
@@ -106,15 +84,10 @@ const CASES = {
       write(root, 'src/app/go.mod', 'module example.com/probe\n\ngo 1.21\n\nrequire github.com/pkg/errors v0.9.1\n')
       write(root, 'src/app/main.go', 'package main\n\nimport _ "github.com/pkg/errors"\n\nfunc main() {}\n')
     },
-    // GOPATH points into the project: the default ~/go is in the hidden home,
-    // and the sumdb lookup wants a writable GOPATH/pkg/sumdb there.
     command: 'cd src/app && GOPATH="$PWD/../../gopath" GOTOOLCHAIN=local GOFLAGS=-mod=mod go mod download github.com/pkg/errors',
   },
   cargo: {
     tool: () => toolPath('cargo'),
-    // Mirror caches.test.mjs: a fake ~/.cargo/bin with the rustup proxy on
-    // PATH and a symlinked real ~/.rustup, so cargo runs without a writable
-    // rustup home in the hidden home.
     prepareHome(home) {
       const realCargo = toolPath('cargo')
       const realHome = process.env.HOME
@@ -153,7 +126,7 @@ const CASES = {
       write(root, 'target/.keep', '')
       write(root, 'pom.xml', '<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion><groupId>t</groupId><artifactId>t</artifactId><version>1</version><dependencies><dependency><groupId>commons-io</groupId><artifactId>commons-io</artifactId><version>2.16.1</version></dependency></dependencies></project>\n')
     },
-    command: null, // filled from tool()
+    command: null,
   },
   gradle: {
     tool: () => toolPath('gradle'),
@@ -187,7 +160,6 @@ const CASES = {
       write(root, 'src/Foo.java', JAVA_PROBE)
     },
     command: 'cd src && timeout 30 java Foo.java',
-    // Success for this probe is reaching the host (any HTTP status), not the exit code.
     succeeded: (result) => /http:\d+/.test(result.stdout),
   },
 }

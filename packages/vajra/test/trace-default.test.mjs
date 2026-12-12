@@ -7,17 +7,6 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { trustPolicyFile } from './support/trust.mjs'
 
-/**
- * Recording by default: an interactive session records the commands it ran
- * and its write-ish file operations without `--trace` being remembered (so
- * a denied write carries its policy verdict by default), `--no-trace`
- * turns that off, a headless run stays off unless tracing was asked for,
- * and a tracer that cannot start degrades to one stderr line with the
- * record saying so.
- * These run the whole stack in a throwaway HOME and skip where bubblewrap
- * or the kernel cannot support them, like activity-trace.test.mjs.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
@@ -30,7 +19,6 @@ const skip = !view.works
     ? 'this kernel has no seccomp user notification (needs 5.5+)'
     : false
 
-/** A throwaway world: HOME and the project are siblings, so the project is never under HOME. */
 function world(t) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-trace-default-')))
   t.after(() => rmSync(root, { recursive: true, force: true }))

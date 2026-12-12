@@ -6,16 +6,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-/**
- * `network.allow` in the *user* config adds to the built-in default allowlist
- * (the agent's presets plus the detected ecosystems' registries); it must not
- * replace it. An explicit user `network.mode: open` still opens, and an
- * explicit user `network.presets` still defines the base to which allow
- * entries are added. A project's own `.vajra.json` network is different: it
- * states the project's complete list, subject to the user-config floor
- * computed on the resulting effective list.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { loadLaunchPolicy } = await import(pathToFileURL(join(dist, 'cli', 'session-launch.js')).href)
@@ -60,7 +50,6 @@ function fixture(t, files = { 'package.json': '{}\n' }) {
 
 test('config set network.allow alone adds to the built-in default (loadLaunchPolicy and a real run)', { skip }, t => {
   const fx = fixture(t)
-  // The exact trap: the one suggested command on its own.
   const set = fx.cliRun(['config', 'set', 'claude', 'network.allow', 'example.test:443'])
   assert.equal(set.status, 0, set.stderr)
 
@@ -96,23 +85,17 @@ test('a project file with its own network states its complete list, floored by t
   const fx = fixture(t)
   fx.writeConfig({ version: 1, agents: { claude: { network: { mode: 'restricted', allow: ['example.test:443'] } } } })
 
-  // A project file that says nothing about the network gets default + user addition.
   fx.writeProject({ version: 1 })
   let net = fx.resolve({ command: ['claude'], agent: 'claude' }).policy.network
   for (const host of ['api.anthropic.com:443', 'platform.claude.com:443', 'example.test:443']) {
     assert.ok(net.effective.includes(host), `${host} in ${net.effective.join(', ')}`)
   }
 
-  // Its own complete list: the agent preset it names survives the floor
-  // (it is in the resulting user effective list); hosts neither list agrees
-  // on are dropped, and the user-added host is not smuggled past the
-  // project's own complete list.
   fx.writeProject({ version: 1, network: { mode: 'restricted', presets: ['anthropic'], allow: ['project.example:443'] } })
   const floored = fx.resolve({ command: ['claude'], agent: 'claude' })
   assert.deepEqual(floored.policy.network.effective, ['api.anthropic.com:443', 'platform.claude.com:443'])
   assert.ok(floored.floorLines.some(line => line.includes('ignored .vajra.json network')), floored.floorLines.join(''))
 
-  // A project that tries to open the network cannot loosen the floor.
   fx.writeProject({ version: 1, network: { mode: 'open' } })
   const opened = fx.resolve({ command: ['claude'], agent: 'claude' })
   assert.equal(opened.policy.network.mode, 'restricted')
@@ -135,7 +118,6 @@ test('config show prints the effective mode and hosts, built-in separately from 
   show = fx.cliRun(['config', 'show', '--agent', 'claude'])
   assert.equal(show.status, 0, show.stderr)
   assert.match(show.stdout, /network\.mode: restricted/)
-  // The user's added host is shown separately from the built-in hosts.
   assert.match(show.stdout, /network\.allow: example\.test:443/)
   assert.match(show.stdout, /built-in.*api\.anthropic\.com:443/)
   assert.match(show.stdout, /example\.test:443/)
@@ -149,7 +131,6 @@ test('config unset removes a single network.allow entry', t => {
   assert.equal(unset.status, 0, unset.stderr)
   const saved = JSON.parse(readFileSync(join(fx.config, 'vajra', 'config.json'), 'utf-8'))
   assert.deepEqual(saved.agents.claude.network.allow, ['other.example:443'])
-  // Removing it again is refused and changes nothing.
   const before = readFileSync(join(fx.config, 'vajra', 'config.json'), 'utf-8')
   assert.equal(fx.cliRun(['config', 'unset', 'claude', 'network.allow', 'example.test:443']).status, 125)
   assert.equal(readFileSync(join(fx.config, 'vajra', 'config.json'), 'utf-8'), before)
@@ -162,11 +143,9 @@ test('why names a user-added host as added by your configuration (network.allow)
   assert.equal(added.status, 0, `${added.stdout}\n${added.stderr}`)
   assert.match(added.stdout, /example\.test:443: allowed/)
   assert.match(added.stdout, /added by your configuration \(network\.allow\)/)
-  // The built-in host is still allowed on its own terms.
   const builtin = fx.cliRun(['why', '--agent', 'claude', 'api.anthropic.com:443'])
   assert.equal(builtin.status, 0, `${builtin.stdout}\n${builtin.stderr}`)
   assert.match(builtin.stdout, /allowed/)
-  // A refused host's hint states that the command adds the host.
   const refused = fx.cliRun(['why', '--agent', 'claude', 'refused.example:443'])
   assert.equal(refused.status, 1)
   assert.match(refused.stdout, /vajra config set claude network\.allow refused\.example:443/)

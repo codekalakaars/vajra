@@ -11,23 +11,8 @@ import { briefSafe } from './display.js'
 import { resolveProject } from './project-root.js'
 import { usageError } from './session-program.js'
 
-/**
- * `vajra undo [--list] [--steps <n>] [--yes]`: list the copies of `.vajra.json` that control-page
- * edits saved (`guard/policy-history.ts`), or restore one of them.
- *
- * A restore is an edit like any page edit: the copy is written back through the same
- * temporary-file-and-rename replace (`replacePolicyFile`, which records the text as trusted, exactly
- * as the page does), then checked with the real loader and view planner; a copy that cannot start is
- * rolled back to the text that was there and refused. The current text is saved first, so an undo is
- * itself undoable. A running session is never touched: the restored rules apply at its next restart.
- *
- * Exit codes: 0 restored or listed, 1 nothing to restore, refused, or a copy that cannot start,
- * 125 usage error.
- */
-
 const USAGE = 'Usage: vajra undo [--list] [--steps <n>] [--yes]'
 
-/** The loader refuses a policy file larger than this, so no saved copy worth restoring is larger. */
 const MAX_POLICY_BYTES = 1024 * 1024
 
 interface UndoOptions {
@@ -45,11 +30,6 @@ function out(line = ''): void {
   console.log(safe(line))
 }
 
-/**
- * The current policy text, read once from one descriptor without following a link, or null when
- * there is no file. A link or a non-regular file at `.vajra.json` is refused: the name is never
- * followed, here or by the restore below.
- */
 function currentPolicyText(file: string): string | null {
   let info
   try {
@@ -80,11 +60,10 @@ function currentPolicyText(file: string): string | null {
     }
     return buffer.subarray(0, length).toString('utf-8')
   } finally {
-    if (fd >= 0) { try { closeSync(fd) } catch { /* nothing to do */ } }
+    if (fd >= 0) { try { closeSync(fd) } catch {} }
   }
 }
 
-/** Why a shell could not start from the policy now on disk, or null when it could: the loader and the view planner, as at a start. */
 function startProblem(projectRoot: string): string | null {
   try {
     const loaded = loadProjectPolicy(projectRoot)
@@ -99,8 +78,6 @@ function startProblem(projectRoot: string): string | null {
 const when = (time: number): string => new Date(time).toISOString()
 
 async function runUndo(options: UndoOptions): Promise<number> {
-  // `--list` restores nothing, so the restore-only options beside it would be silently
-  // ignored: a usage error, like `vajra ui --stop` with `--open`.
   if (options.list === true && (options.steps !== undefined || options.yes === true)) {
     usageError('--list cannot be combined with --steps or --yes: listing restores nothing', USAGE)
     return 125
@@ -113,8 +90,6 @@ async function runUndo(options: UndoOptions): Promise<number> {
 
   let projectRoot: string
   try {
-    // The home directory and system directories are refused here as they are for a session:
-    // undoing there would rewrite a policy file for a project Vajra will not run in.
     projectRoot = resolveProject({}).projectRoot
   } catch (error) {
     return fail(error instanceof Error ? error.message : String(error))
@@ -171,17 +146,13 @@ async function runUndo(options: UndoOptions): Promise<number> {
     }
   }
 
-  // The current text becomes the newest copy first, so this undo can itself be undone. Best effort,
-  // like every save: a warning and no copy, never a stopped restore.
   const saved = current === null ? null : recordPolicyHistory(projectRoot, current)
   const dropSaved = (): void => {
     if (saved === null) return
-    try { removePolicyHistoryEntry(projectRoot, saved) } catch { /* the copy stays; it is the text on disk again */ }
+    try { removePolicyHistoryEntry(projectRoot, saved) } catch {}
   }
 
   try {
-    // Trusted, exactly as a page edit is: without the record, a session that began without a policy
-    // file would move the restored file aside as though the confined command had planted it.
     replacePolicyFile(projectRoot, entry.text)
   } catch (error) {
     dropSaved()

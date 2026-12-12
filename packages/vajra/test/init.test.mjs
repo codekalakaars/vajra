@@ -81,8 +81,6 @@ test('--print and non-TTY without --yes never write; --force replaces and --crea
   assert.equal(existsSync(join(root, '.vajra.json')), false)
   const created = invoke(root, ['--yes', '--create-output-dirs'])
   assert.equal(created.status, 0, created.stderr)
-  // The written proposal is the balanced preset, filtered env included, so the
-  // in-memory default and `vajra init --yes` can never disagree.
   assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf8')).env, { mode: 'filtered' })
   assert.deepEqual(detectProject(root).policy.env, { mode: 'filtered' })
   assert.ok(existsSync(join(root, 'dist')))
@@ -117,8 +115,6 @@ test('init policies support Node, Rust and Python edit/build steps through the f
     { name: 'python', files: [['main.py', 'open("__pycache__/written", "w").write("ok")\n'], ['pyproject.toml', '[project]\nname="tiny"\nversion="0.1.0"\n'], ['config/.env', 'secret']], dirs: ['__pycache__', 'config'], args: ['--create-output-dirs'], command: 'python3 main.py', output: '__pycache__/written', check: 'test ! -e config/.env && test ! -w .vajra.json && test ! -w .git/config' },
   ]
   for (const item of fixtures) {
-    // Not `cargo --version` host-side: under a hermetic HOME that probe itself fails (the
-    // rustup proxy has no toolchain under the fake home) and would silently skip Rust.
     const root = project(t)
     for (const dir of item.dirs) mkdirSync(join(root, dir), { recursive: true })
     for (const [path, content] of item.files) {
@@ -129,23 +125,16 @@ test('init policies support Node, Rust and Python edit/build steps through the f
     writeFileSync(join(root, '.git', 'config'), '')
     const home = join(root, 'test-home')
     mkdirSync(home)
-    // Borrow the real toolchain into the throwaway home (proxy in ~/.cargo/bin, real
-    // ~/.rustup symlinked read-only), as caches.test.mjs does; never keyed off the
-    // ambient HOME, which may be a fresh empty directory. CARGO_HOME inside the view
-    // stays the product's per-project cache, never the developer's ~/.cargo.
     const rust = item.name === 'rust' ? prepareRustToolchain(home) : null
     if (item.name === 'rust' && !rust) { t.diagnostic('no rust toolchain found; Rust workflow unavailable'); continue }
     const init = invoke(root, ['--yes', ...item.args])
     assert.equal(init.status, 0, init.stderr)
     if (item.name === 'python') {
-      // --create-output-dirs follows the table but skips dependency folders such as .venv and venv.
       assert.equal(existsSync(join(root, '.venv')), false)
       assert.equal(existsSync(join(root, 'venv')), false)
     }
     assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf8')).paths['config/.env'], { read: false })
     if (item.name === 'rust') assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf8')).paths['target/'], { write: true, delete: true })
-    // For Rust, name the borrowed toolchain explicitly inside the view and put its proxy
-    // first on PATH for the launch (restored after), exactly as caches.test.mjs does.
     const previousPath = process.env.PATH
     if (rust?.cargoBin) process.env.PATH = `${rust.cargoBin}:${previousPath ?? ''}`
     let result
@@ -186,9 +175,7 @@ test('init follows the ecosystem table for every ecosystem', t => {
     for (const name of literalOutputs(ecosystem)) {
       assert.deepEqual(proposal.policy.paths[`${name}/`], { write: true, delete: true }, `${ecosystem.id}: ${name}/`)
     }
-    // No policy path may ever contain a glob from the table.
     assert.ok(Object.keys(proposal.policy.paths).every(path => !path.includes('*')), ecosystem.id)
-    // The network is restricted by default: the ecosystem's registries, plus the model API of any installed agent.
     assert.equal(proposal.policy.network.mode, 'restricted', ecosystem.id)
     if (ecosystem.preset !== undefined) assert.ok(proposal.policy.network.presets.includes(ecosystem.preset), `${ecosystem.id}: ${ecosystem.preset}`)
     assert.ok(proposal.risks.some(line => line.startsWith('The network is restricted')), ecosystem.id)
@@ -279,8 +266,6 @@ test('--create-output-dirs never creates through or onto a symlinked output fold
   const root = project(t)
   writeFileSync(join(root, 'App.csproj'), '')
   const outside = project(t)
-  // A live symlink at bin/ and a dangling one at obj/: neither may be created
-  // onto, through, or at the path outside the project it points to.
   symlinkSync(outside, join(root, 'bin'))
   symlinkSync(join(outside, 'obj-target'), join(root, 'obj'))
   const result = invoke(root, ['--yes', '--create-output-dirs'])

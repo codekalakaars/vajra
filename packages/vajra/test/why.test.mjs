@@ -7,11 +7,6 @@ import { join } from 'node:path'
 
 const cli = join(import.meta.dirname, '..', 'dist', 'cli', 'index.js')
 
-/**
- * A throwaway project with its own throwaway home and XDG config home, so a
- * test never reads or writes the developer's real configuration. Display
- * variables are removed, as for every process these tests start.
- */
 function fixture({ policy = null, userConfig = null, files = {}, pathEntries = [] } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'vajra-why-'))
   const home = join(root, 'home')
@@ -77,8 +72,6 @@ test('a masked secret file is hidden, named as a secret mask, and exits 1', t =>
   assert.match(result.stdout, /\.env: hidden \(masked\)/)
   assert.match(result.stdout, /secret mask/)
   assert.match(result.stdout, /read: false/)
-  // The rule is a plain sentence naming the path and its source, and saying
-  // the shell cannot see the path at all rather than merely not reading it.
   assert.match(result.stdout, /"\.env" looks like a secret, so \.vajra\.json hides it with read: false \(a secret mask\)\. The shell cannot see "\.env" at all — it does not exist in the shell, rather than merely being unreadable\./)
   assert.doesNotMatch(result.stdout, /the path does not exist in the shell/)
   const answer = JSON.parse(fx.why('--json', '.env').stdout)
@@ -94,7 +87,6 @@ test('a masked secret under the balanced default is hidden, with the in-memory d
   assert.equal(result.status, 1)
   assert.match(result.stdout, /\.env: hidden \(masked\)/)
   assert.match(result.stdout, /"\.env" looks like a secret, so the balanced default hides it with read: false \(a secret mask\)\. There is no \.vajra\.json here, so the balanced default is in memory only and nothing was written\. The shell cannot see "\.env" at all — it does not exist in the shell, rather than merely being unreadable\./)
-  // The old fragment put the in-memory note between the entry and its rule.
   assert.doesNotMatch(result.stdout, /nothing written\) \(read: false\)/)
   const answer = JSON.parse(fx.why('--json', '.env').stdout)
   assert.equal(answer.source, 'secret-mask')
@@ -207,7 +199,6 @@ test('--json for a refused host carries the hint and exits 1', t => {
   const host = JSON.parse(result.stdout)
   assert.equal(host.allowed, false)
   assert.equal(host.hint, 'to add refused.example.com:443: vajra config set <agent> network.allow refused.example.com:443 (replace <agent> with the agent you use, such as claude; the command adds the host to that agent\'s restricted default); for this run only: --network open')
-  // With an agent chosen, the command is ready to paste.
   const named = JSON.parse(fx.why('--json', '--agent', 'claude', 'refused.example.com:443').stdout)
   assert.equal(named.hint, 'to add refused.example.com:443: vajra config set claude network.allow refused.example.com:443 (adds the host to the restricted default); for this run only: --network open')
 })
@@ -240,9 +231,6 @@ test('usage errors exit 125', t => {
 test('why agrees with a real confined cat or ls for representative paths outside and inside the project', t => {
   const fx = fixture({ policy: projectPolicy, files: { 'src/app.ts': 'export {}\n', '.env': 'TOKEN=1\n' } })
   t.after(fx.cleanup)
-  // PATH names ~/.local/bin and ~/.cargo/bin (the rustup proxy dir), as on a Rust machine.
-  // The fixture's own PATH is fixed at creation, so this case spawns with an env naming the
-  // throwaway home's two directories.
   const env = { ...process.env, HOME: fx.home, XDG_CONFIG_HOME: join(fx.root, 'xdg'), PATH: `${join(fx.home, '.local', 'bin')}:${join(fx.home, '.cargo', 'bin')}:/usr/local/bin:/usr/bin:/bin` }
   for (const name of ['DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME']) delete env[name]
   const why = (...args) => spawnSync(process.execPath, [join(import.meta.dirname, '..', 'dist', 'cli', 'index.js'), 'why', ...args], { cwd: fx.project, encoding: 'utf-8', env })
@@ -274,13 +262,20 @@ test('why agrees with a real confined cat or ls for representative paths outside
     ['/etc/passwd', '/etc/passwd', 'cat'],
     ['/tmp', '/tmp', 'ls'],
   ]
-  for (const [name, path, op] of cases) {
-    // --agent all on both sides: the plain shell grants every profile, and a direct
-    // command without it would grant no agent state, so the two launches must match.
-    const expected = run('--agent', 'all', '--', 'sh', '-c', `${op} -- ${JSON.stringify(path)}`)
+  const batch = cases.map(([, path, op], i) => `printf '@@CASE ${i}@@\\n'; ${op} -- ${JSON.stringify(path)} >/dev/null 2>&1; printf '@@END ${i} %s@@\\n' "$?"`).join('\n')
+  const confined = run('--agent', 'all', '--', 'sh', '-c', batch)
+  assert.equal(confined.status, 0, confined.stderr)
+  const confinedStatuses = new Map()
+  for (const line of confined.stdout.split('\n')) {
+    const match = line.match(/^@@END (\d+) (\d+)@@$/)
+    if (match) confinedStatuses.set(Number(match[1]), Number(match[2]))
+  }
+  for (const [index, [name, path]] of cases.entries()) {
     const answer = why('--agent', 'all', '--json', path)
     const verdict = JSON.parse(answer.stdout)
-    assert.equal(verdict.allowed, expected.status === 0, `${name}: why allowed=${verdict.allowed} (${verdict.rule}) but confined ${op} exited ${expected.status}: ${expected.stderr}`)
+    const expectedStatus = confinedStatuses.get(index)
+    assert.ok(expectedStatus !== undefined, `${name}: the confined batch reported no status`)
+    assert.equal(verdict.allowed, expectedStatus === 0, `${name}: why allowed=${verdict.allowed} (${verdict.rule}) but confined command exited ${expectedStatus}`)
     assert.equal(answer.status, verdict.allowed ? 0 : 1, `${name}: why exit ${answer.status} for allowed=${verdict.allowed}`)
   }
 })

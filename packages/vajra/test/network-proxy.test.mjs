@@ -7,19 +7,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-/**
- * The egress proxy, with no real DNS and no Internet. A resolver and connector
- * are injected, and one local TCP listener stands in for the upstream server.
- * The production path (header parsing, policy, address checks, pinning, tunnels)
- * is the same one the shell will use.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const { startEgressProxy, ALLOWED_PORTS } = await import(pathToFileURL(join(dist, 'network', 'proxy.js')).href)
 const { blockedAddress } = await import(pathToFileURL(join(dist, 'network', 'address.js')).href)
 const { startNetworkSession } = await import(pathToFileURL(join(dist, 'network', 'session.js')).href)
 
-/** A public address no range check should block. The connector decides where it really goes. */
 const PUBLIC = '93.184.216.34'
 const PUBLIC2 = '93.184.216.35'
 
@@ -67,7 +59,6 @@ function exchange(socketPath, payload, timeout = 5000) {
     socket.on('data', chunk => chunks.push(chunk))
     socket.on('end', () => {
       finish()
-      // A half-closed HTTP reply has sent its FIN but may still wait for ours.
       socket.destroy()
     })
     socket.on('close', () => finish())
@@ -169,12 +160,7 @@ function closed(socket, timeout = 10000) {
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
 
-/**
- * Poll until the proxy reports no active connections. A fixed attempt count
- * (100 x 20 ms) gave the proxy only 2 s to notice a destroyed client, which
- * is not always enough under load; the deadline is generous and the failure
- * says what the proxy still believed was active.
- */
+// Poll until the proxy reports no active connections with a generous deadline: a fixed 100x20ms gave only 2s to notice a destroyed client, which is not always enough under load, and the failure should say what the proxy still believed was active.
 async function waitForNoActive(instance) {
   const deadline = Date.now() + 10000
   while (instance.stats.active !== 0 && Date.now() < deadline) await delay(20)
@@ -496,7 +482,6 @@ test('a DNS failure is a 502 and a DNS timeout is a 504', async t => {
   const failure = replyOf(await exchange(failed.socketPath, 'CONNECT example.com:443 HTTP/1.1\r\n\r\n'))
   assert.equal(failure.status, 502)
   assert.match(failure.body, /Could not resolve allowed host example\.com/)
-  // The host was allowed by policy, so the structured outcome is a failure, not a denial.
   assert.deepEqual(decisions, [{
     host: 'example.com',
     port: 443,
@@ -668,9 +653,6 @@ test('decisions are reported without console output', async t => {
   }])
 })
 
-// A running shell's allowlist can grow without a restart: the proxy is on the host, and the shell has no way to reach
-// this method, so an edit approved on the control page takes effect on the next connection. Only additions are live;
-// a removal needs the restart (a tunnel that is already open is not ours to cut quietly).
 test('addAllow lets the next CONNECT through, adds nothing else, and ignores a malformed entry', async t => {
   const upstream = await echoServer(t)
   const { proxy: instance, socketPath } = await proxy(t, { connector: () => net.connect({ host: '127.0.0.1', port: upstream.port }) })
@@ -696,11 +678,6 @@ test('addAllow lets the next CONNECT through, adds nothing else, and ignores a m
   assert.match(await refuse('anything.example'), /^HTTP\/1\.1 403/, 'a wildcard entry is not accepted')
 })
 
-// The live entry grammar is the policy parser's, not a looser socket-side one: a punycode
-// (internationalised) name and a single-label name are valid DNS names the panel can offer,
-// while an IP literal, an uppercase or trailing-dot spelling, an over-long label and a
-// non-443 or leading-zero port are entries the parser would refuse, so they are ignored
-// rather than stored as dead entries that can never match a CONNECT.
 test('addAllow accepts exactly the entries the policy parser accepts', async t => {
   const upstream = await echoServer(t)
   const { proxy: instance, socketPath } = await proxy(t, { connector: () => net.connect({ host: '127.0.0.1', port: upstream.port }) })
@@ -729,8 +706,6 @@ test('addAllow accepts exactly the entries the policy parser accepts', async t =
   assert.match(await statusOf('oddport.example:443'), /^HTTP\/1\.1 403/, 'an entry on another port opens nothing')
 })
 
-// The session's reported allowlist is what the developer sees as permitted, so it must not
-// list entries the proxy ignored (or omit ones it accepted): both sides use one predicate.
 test('a network session reports only the live entries addAllow actually accepted', async t => {
   const session = await startNetworkSession({ allow: [] })
   t.after(() => session.close())

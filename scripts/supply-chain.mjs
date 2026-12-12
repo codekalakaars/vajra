@@ -1,30 +1,7 @@
 #!/usr/bin/env node
-// Write SHA256SUMS and a CycloneDX SBOM beside the tarballs in
-// dist-packages/, and nothing else.
-//
-//   node scripts/supply-chain.mjs [--dir dist-packages]
-//
-// Called by scripts/package.mjs after packing, so every package.sh run
-// produces both files; the standalone form regenerates them for a
-// directory holding tarballs from both platforms (the combined set a
-// maintainer checks before publishing).
-//
-// Pure Node, no dependencies and nothing installed: a supply-chain
-// check that needs a downloaded tool before it can run would be one
-// more thing to trust. The SBOM lists exactly the five first-party
-// packages that ship (name, version, license, purl), with a SHA-256
-// hash for each tarball present in the directory and inter-package
-// dependencies between them. It is not a full transitive-dependency
-// SBOM: external runtime dependencies and the Rust crate graph are
-// resolved by npm/cargo at install/build time and are not itemised
-// here (see docs/releasing.md).
-//
-// Determinism and privacy, by construction: file names are basenames
-// (never paths), components are sorted by name, sums are sorted by
-// file name, and no timestamp is written unless SOURCE_DATE_EPOCH is
-// set, in which case it becomes the SBOM timestamp. A build machine's
-// home path or user name therefore has nowhere to enter either file;
-// scripts/package.sh still greps both as a backstop.
+// Write SHA256SUMS and a CycloneDX SBOM beside the tarballs in dist-packages/ (called by scripts/package.mjs; the standalone form regenerates them for a both-platforms directory).
+// Pure Node, no downloaded tool to trust; the SBOM lists exactly the five first-party packages, not a transitive-dependency SBOM.
+// Determinism and privacy by construction: basenames only, sorted components/sums, and no timestamp unless SOURCE_DATE_EPOCH is set.
 
 import { createHash } from 'node:crypto'
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
@@ -34,9 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 export const SUMS_FILE = 'SHA256SUMS'
 export const SBOM_FILE = 'vajra-sbom.cyclonedx.json'
 
-// The packages that ship, in dependency order. The other platform's
-// addon is named here even when only one platform was built in this
-// run: its component carries no hash until its tarball is present.
+// The other platform's addon is named even when only one platform was built in this run: its component carries no hash until its tarball is present.
 export const PUBLISHED_PACKAGE_DIRS = [
   'packages/native-linux-x64-gnu',
   'packages/native-linux-arm64-gnu',
@@ -45,7 +20,6 @@ export const PUBLISHED_PACKAGE_DIRS = [
   'packages/vajra',
 ]
 
-/** The date SOURCE_DATE_EPOCH names, or null when it is not set. */
 export function parseSourceDateEpoch(value = process.env.SOURCE_DATE_EPOCH) {
   if (value === undefined || value === '') return null
   if (!/^\d+$/.test(value)) {
@@ -62,12 +36,10 @@ export function sha256File(path) {
   return createHash('sha256').update(readFileSync(path)).digest('hex')
 }
 
-/** npm's tarball name for a scoped package: @scope/name -> scope-name-<version>.tgz */
 export function tarballFileName(name, version) {
   return `${name.replace(/^@/, '').replace('/', '-')}-${version}.tgz`
 }
 
-/** `sha256sum -c`-compatible content: "<hash>  <basename>" lines, sorted. */
 export function buildSumsContent(entries) {
   const sorted = [...entries].sort((a, b) => a.fileName.localeCompare(b.fileName))
   return sorted.map(entry => `${entry.hash}  ${entry.fileName}\n`).join('')
@@ -81,12 +53,6 @@ function purlFor(name, version) {
   return `pkg:npm/${name.replace('@', '%40')}@${version}`
 }
 
-/**
- * The five published packages as read from the workspace manifests.
- * `workspace:*` specs become the sibling's real version (the same
- * rewrite scripts/package.mjs stages); external dependencies are
- * deliberately not listed, which is the documented SBOM scope.
- */
 export function collectPublishedPackages(root) {
   const packages = PUBLISHED_PACKAGE_DIRS.map(dir => {
     const pkg = readJson(join(root, dir, 'package.json'))
@@ -115,7 +81,6 @@ export function collectPublishedPackages(root) {
   return packages
 }
 
-/** A CycloneDX 1.5 document (as a plain object) for the published packages. */
 export function buildSbom({ packages, hashByName = new Map(), sourceDateEpoch = null }) {
   const components = [...packages]
     .sort((a, b) => a.name.localeCompare(b.name))
@@ -128,8 +93,6 @@ export function buildSbom({ packages, hashByName = new Map(), sourceDateEpoch = 
         name: pkg.name,
         version: pkg.version,
         ...(pkg.description ? { description: pkg.description } : {}),
-        // A bare token like Apache-2.0 is an SPDX id; anything else is
-        // kept as a free-text license name rather than guessed at.
         licenses: [/^[A-Za-z0-9.:-]+$/.test(pkg.license)
           ? { license: { id: pkg.license } }
           : { license: { name: pkg.license } }],
@@ -156,10 +119,6 @@ export function buildSbom({ packages, hashByName = new Map(), sourceDateEpoch = 
   }
 }
 
-/**
- * Hash every *.tgz in distDir, then write SHA256SUMS and the SBOM
- * there. Returns what was written so callers can report basenames.
- */
 export function writeSupplyChainFiles({ root, distDir, sourceDateEpoch = parseSourceDateEpoch() }) {
   const fileNames = readdirSync(distDir)
     .filter(name => name.endsWith('.tgz'))

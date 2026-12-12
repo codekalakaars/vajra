@@ -48,8 +48,9 @@ install, `vajra doctor`, a first confined run and saving a policy.
   [quick start](docs/quickstart.md)).
 - **Node 22 or later** to run the command. Building from source additionally
   needs pnpm and a Rust toolchain.
-- **Linux/glibc on x86-64 or arm64.** There is no macOS, Windows or musl
-  build: on those the command refuses to start rather than run unconfined.
+- **Linux only (x86_64 and arm64)**, with glibc. There is no Windows or
+  musl build: on those the command refuses to start rather than run
+  unconfined.
 - No root is needed to install or build.
 
 ## 30-second quick start
@@ -124,15 +125,6 @@ Read this before trusting Vajra with an agent you do not trust:
 The full threat model — each attack, the layer that stops it, the test
 that proves it, and the residual risks — is in
 [docs/threat-model.md](docs/threat-model.md).
-
-## Experimental: T3 Code
-
-Confining the agents T3 Code starts (`vajra wrappers`, `vajra opencode-broker`)
-is **experimental, paused, and not part of the 0.1.0 CLI support promise**.
-It is still in the tree and documented in
-[docs/t3-integration.md](docs/t3-integration.md), but it may change or be
-removed without notice; the support promise in
-[docs/support.md](docs/support.md) states exactly what 0.1.0 covers.
 
 ## Documentation
 

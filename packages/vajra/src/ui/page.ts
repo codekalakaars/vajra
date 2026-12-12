@@ -1,10 +1,4 @@
-/**
- * The dashboard page: one list of every session and one detail view.
- * Everything it shows comes from inside a confined shell, so every
- * recorded string is put on the page with `textContent` and never as
- * HTML, and the page's policy allows only its own inline script (by
- * nonce) and requests back to this server — the control page's rules.
- */
+// Everything it shows comes from inside a confined shell, so every recorded string is put on the page with textContent, never as HTML, under a nonce-only inline-script CSP.
 export function renderUiPage(nonce: string): string {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">

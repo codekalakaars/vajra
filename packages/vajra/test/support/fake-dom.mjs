@@ -1,21 +1,8 @@
 import vm from 'node:vm'
 
-/**
- * A deliberately small fake DOM for running the two inline page scripts in
- * node:vm (see test/page-runtime.test.mjs). It is a harness, not a browser:
- * it implements only what src/panel/page.ts and src/ui/page.ts touch, and it
- * throws when a script touches anything else, so a typo (element.textcontent,
- * document.getElementByid) fails loudly instead of silently doing nothing.
- * Elements are Proxies for that reason: unknown property access is an error.
- *
- * Every textContent write is recorded in `harness.textWrites`, so a test can
- * assert both what is on screen now (visibleText / textOf) and that hostile
- * strings only ever travelled through textContent.
- */
+// Unknown property access throws (elements are Proxies): a typo like element.textcontent fails loudly instead of silently doing nothing, and every textContent write is recorded so a test can assert hostile strings only ever travelled through textContent.
 
-// Page errors thrown inside .then() callbacks surface as unhandled rejections,
-// not as synchronous throws. Collect them here (one listener for the process,
-// installed on first use) so a harness flush can assert none happened.
+// Page errors thrown inside .then() callbacks surface as unhandled rejections, not synchronous throws; collect them (one listener, installed on first use) so a harness flush can assert none happened.
 export const pageErrors = []
 let listening = false
 function listenForPageErrors() {
@@ -26,8 +13,6 @@ function listenForPageErrors() {
 
 const VOID_TAGS = new Set(['meta', 'input', 'br', 'hr', 'link', 'img'])
 
-// Properties the pages use, predeclared on every element. Anything outside
-// this set (and the class's own methods/accessors) is a harness error.
 const ELEMENT_PROPS = [
   'tagName', 'className', 'id', 'hidden', 'disabled', 'value', 'checked', 'type',
   'title', 'placeholder', 'readOnly', 'scrollTop', 'onclick', 'oninput', 'onchange', 'onkeydown',
@@ -166,8 +151,6 @@ class FakeElement {
     }
   }
 
-  // A real click (the export download's anchor, a button's activation):
-  // recorded by the harness, and dispatched like harness.click().
   click() {
     if (this._harness) this._harness.anchorClicks.push({ tag: this.tagName.toLowerCase(), href: this.href ?? null, download: this.download ?? null, text: this.textContent })
     if (typeof this.onclick === 'function') return this.onclick({ preventDefault: () => {}, target: this })
@@ -255,7 +238,6 @@ function strictDocument(document) {
   })
 }
 
-/** Parse the page HTML (script/style stripped) into the initial fake tree. */
 function buildInitialTree(harness, html) {
   const stripped = html
     .replace(/<!doctype[^>]*>/gi, '')
@@ -308,8 +290,6 @@ function normalizeRouteResult(result, url) {
       status,
       statusText: result.statusText ?? '',
       json: async () => result.body,
-      // Downloads read text(); a fixture may carry it verbatim as `text`,
-      // otherwise the JSON body stringified is what a text read would see.
       text: async () => (typeof result.text === 'string' ? result.text : JSON.stringify(result.body ?? '')),
       headers: { get: name => (result.headers && name.toLowerCase() in result.headers ? result.headers[name.toLowerCase()] : null) },
     }
@@ -323,15 +303,6 @@ function normalizeRouteResult(result, url) {
   }
 }
 
-/**
- * Build a page harness from rendered HTML.
- *
- * `routes` answers fetch: either a function (url, {method, body}) or an
- * object map keyed by exact URL (query included), then by path-only URL.
- * A route value is a JSON body, a {status, body, statusText} reply, a
- * {networkError} reply, an Error (fetch rejects), or a function returning
- * any of those — so a test can swap a fixture between polls.
- */
 export class FakePageHarness {
   constructor(html, { routes = {}, hash = '#token=test-token', pathname = '/', confirm = () => true } = {}) {
     listenForPageErrors()
@@ -419,7 +390,6 @@ export class FakePageHarness {
       clearTimeout: id => { const e = this._timeouts.find(t => t.id === id); if (e) e.cleared = true },
     }
     this._sandbox.window = this._sandbox
-    // window.* must be the sandbox's globals, like a browser.
     this._sandbox.window.window = this._sandbox
     this._sandbox.self = this._sandbox
   }
@@ -434,7 +404,6 @@ export class FakePageHarness {
     return undefined
   }
 
-  /** Extract and run the page's inline <script> in a vm context over this stub. */
   run(html) {
     const match = html.match(/<script[^>]*>([\s\S]*)<\/script>/)
     if (!match) throw new Error('fake-dom: page HTML has no <script>')
@@ -443,7 +412,6 @@ export class FakePageHarness {
     return this
   }
 
-  /** Let every pending microtask (fetch chains, Promise.all, re-renders) settle. */
   async flush(rounds = 25) {
     for (let i = 0; i < rounds; i += 1) await new Promise(resolve => setImmediate(resolve))
     const fresh = pageErrors.slice(this._errorOffset)
@@ -453,13 +421,11 @@ export class FakePageHarness {
     }
   }
 
-  /** Fire every captured interval once (the test drives time by hand). */
   async runIntervals() {
     for (const entry of [...this._intervals]) if (!entry.cleared) entry.callback()
     await this.flush()
   }
 
-  /** Fire every captured timeout (in registration order, including late ones). */
   async runTimeouts() {
     let guard = 0
     while (this._timeouts.some(t => !t.cleared && !t.fired)) {
@@ -484,10 +450,8 @@ export class FakePageHarness {
 
   textOf(id) { return this.byId(id).textContent }
 
-  /** All elements matching a simple selector, in tree order. */
   all(selector) { return this.document.querySelectorAll(selector) }
 
-  /** Buttons whose visible text contains `needle`. */
   buttons(needle) {
     const out = []
     walk(this.document.body, element => {
@@ -502,13 +466,10 @@ export class FakePageHarness {
     return found[0]
   }
 
-  /** Text a user would see: the body tree, skipping hidden subtrees. */
   visibleText() {
     const parts = []
     const visit = element => {
       if (element.hidden) return
-      // A form control's value is on screen too (the dashboard puts the
-      // "vajra config set ..." command in a read-only input).
       if ((element.tagName === 'INPUT' || element.tagName === 'TEXTAREA' || element.tagName === 'SELECT') && element.value) parts.push(element.value)
       if (element._text) parts.push(element._text)
       for (const node of element.childNodes) {
@@ -530,8 +491,6 @@ export class FakePageHarness {
   input(element, value) {
     element.value = value
     if (typeof element.oninput !== 'function') throw new Error(`fake-dom: ${element.describe()} has no oninput`)
-    // The dashboard restores focus with a microtask after re-rendering the
-    // box under the user's hands; the value must survive that rebuild.
     return element.oninput({ target: element })
   }
 

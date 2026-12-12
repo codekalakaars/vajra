@@ -5,19 +5,8 @@ import { formatScrubCounts, GitConfigScrubError, scrubGitConfig, scrubGitIgnore,
 
 export { formatScrubCounts }
 
-/**
- * The scrubbed copies of the git config files Vajra shows the confined shell.
- *
- * Each copy lives in a private directory (mode 0700, created uniquely with `mkdtemp` so a
- * pre-planted symlink is never followed, files mode 0600) outside the project and outside every
- * grant, and is bound read-only at the real file's path in the view. The copy's own host path is
- * not granted and not mounted: inside the shell only the real path exists, backed by the copy.
- * Landlock therefore keeps granting exactly the real paths it granted before, and the view and
- * the kernel still agree path for path. The directory is removed when the session ends.
- *
- * A file the scrubber cannot read refuses startup, naming the file and the opt-out flag. With
- * `--allow-unscrubbed-git-config` the real file is bound instead and one warning says so.
- */
+// Each copy lives in a unique mkdtemp 0700 directory (0600 files) outside the project and every grant, bound read-only at the real path, so Landlock keeps granting exactly the real paths and view and kernel agree.
+// A file the scrubber cannot read refuses startup (naming the opt-out flag); with the opt-out the real file is bound instead, with one warning.
 
 export interface ScrubbedConfigMount {
   source: string
@@ -37,29 +26,25 @@ function refusal(dest: string, why: string): never {
 
 export class ScrubbedConfigStore {
   readonly allowUnscrubbed: boolean
-  /** Mounts registered so far, in registration order. */
   readonly mounts: ScrubbedConfigMount[] = []
   private readonly byDest = new Map<string, ScrubbedConfigMount>()
   private readonly counts: ScrubCounts = { urls: 0, headers: 0, keys: 0, credentialHelpers: 0, cookieFiles: 0 }
   private dir: string | null = null
   private counter = 0
   private cleaned = false
-  /** True when the opt-out flag was given and at least one real config file was left unscrubbed. */
   sawUnscrubbed = false
 
   constructor(options: { allowUnscrubbed?: boolean } = {}) {
     this.allowUnscrubbed = options.allowUnscrubbed ?? false
   }
 
-  /** The private directory holding the copies, created on first use. */
   get directory(): string | null {
     return this.dir
   }
 
   private ensureDir(): string {
     if (this.dir) return this.dir
-    // Resolve the temporary root first, then let mkdtemp create one unique 0700 directory inside
-    // it: creation never follows a symlink at the leaf, and an existing name is never reused.
+    // Let mkdtemp create one unique 0700 directory: creation never follows a symlink at the leaf and an existing name is never reused.
     let base = tmpdir()
     try {
       base = realpathSync(base)
@@ -83,12 +68,6 @@ export class ScrubbedConfigStore {
     return created
   }
 
-  /**
-   * Scrub the config file at `dest` (or the ignore file, for `kind: 'ignore'`) and record a
-   * mount of the copy at that path. Returns the mount, or null when there is nothing to bind:
-   * the file does not exist as a regular file, or the opt-out flag binds the real file instead.
-   * The same destination registered twice returns the first mount.
-   */
   register(destRaw: string, kind: 'config' | 'ignore' = 'config'): ScrubbedConfigMount | null {
     let dest = destRaw
     try {
@@ -154,12 +133,10 @@ export class ScrubbedConfigStore {
     return mount
   }
 
-  /** The aggregate counts line for startup messages, or null when nothing was removed. */
   summaryLine(): string | null {
     return formatScrubCounts(this.counts)
   }
 
-  /** The warning line for an opt-out start that left a real config file visible, or null. */
   warningLine(): string | null {
     if (!this.allowUnscrubbed || !this.sawUnscrubbed) return null
     return `vajra: warning: ${FLAG}: git config files are bound unscrubbed; credentials in them (remote URL passwords and tokens, headers) are readable in the shell\n`

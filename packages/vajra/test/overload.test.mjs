@@ -3,11 +3,6 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-/**
- * Overload protection, the decision logic: warn at a soft limit, act only when a hard limit has held for the grace period
- * and this session is a main cause, stop the session when acting does not help. Pure: samples in, events out.
- */
-
 const { OverloadState, DEFAULT_LIMITS } = await import(pathToFileURL(join(import.meta.dirname, '..', 'dist', 'session', 'overload.js')).href)
 
 const MIB = 1024 ** 2
@@ -15,7 +10,6 @@ const GIB = 1024 ** 3
 const proc = (pid, ppid, name, over = {}) => ({ pid, ppid, name, rss: 20 * MIB, cpuTicks: 0, ...over })
 const host = (over = {}) => ({ cores: 12, load1: 1, memTotal: 16 * GIB, memAvailable: 10 * GIB, ...over })
 
-// bwrap(100) -> inner guard(101) -> sh(102) -> agent(103) -> { node tool(104) -> children(105,106), vite(107) }
 const chain = new Set([100, 101, 102, 103])
 const tree = (extra = []) => [
   proc(100, 1, 'bwrap'), proc(101, 100, 'node'), proc(102, 101, 'sh'), proc(103, 102, 'claude', { rss: 300 * MIB }),
@@ -29,7 +23,6 @@ const step = (s, seconds, over = {}) => s.step({ at: at(seconds), host: host(ove
 test('a normal busy session says nothing: a build that uses every core is not an overload', () => {
   const s = state()
   for (let t = 0; t < 600; t += 2) {
-    // Load at the core count (a full build), plenty of memory, a modest tree.
     const events = step(s, t, { host: { load1: 12 }, procs: tree([proc(200, 107, 'cc1', { cpuTicks: t * 100 })]) })
     assert.deepEqual(events, [], `no event at ${t}s`)
   }
@@ -55,7 +48,6 @@ test('a process explosion warns once, then recovers when it clears', () => {
 
 test('a hard limit acts only after the grace period, on the heaviest branch outside the protected chain', () => {
   const s = state({ processesWarn: 5, processesHard: 12, graceMs: 10_000 })
-  // 20 sleeps under vite(107): vite's branch is the heaviest by process count; the agent and its chain are protected.
   const procs = tree(Array.from({ length: 20 }, (_, i) => proc(1000 + i, 107, 'sleep')))
   const first = step(s, 0, { procs })
   assert.deepEqual(first.map(e => e.type), ['warn'])
@@ -73,7 +65,6 @@ test('a hard limit acts only after the grace period, on the heaviest branch outs
 test('memory pressure picks the branch holding the most memory, not the one with the most processes', () => {
   const s = state({ graceMs: 4000 })
   const hog = [proc(300, 103, 'python', { rss: 6 * GIB }), proc(301, 103, 'sleep'), proc(302, 103, 'sleep'), proc(303, 103, 'sleep')]
-  // The machine is almost out of memory and this session holds most of what is in use: it is responsible.
   const pressure = { host: { memAvailable: 0.5 * GIB } }
   assert.equal(step(s, 0, { ...pressure, procs: tree(hog) })[0].type, 'warn')
   const acted = step(s, 4, { ...pressure, procs: tree(hog) })
@@ -84,7 +75,6 @@ test('memory pressure picks the branch holding the most memory, not the one with
 
 test('a host-wide overload this session did not cause is warned about and never acted on', () => {
   const s = state({ graceMs: 2000 })
-  // Load far over the limit, but the session uses no CPU: something else is the cause.
   const events = []
   for (let t = 0; t <= 20; t += 2) events.push(...step(s, t, { host: { load1: 60 } }))
   assert.deepEqual(events.map(e => e.type), ['warn'])
@@ -96,7 +86,7 @@ test('a session that is the cause of a host load overload is acted on after the 
   const s = state({ graceMs: 6000 })
   let ticks = 0
   const sample = t => {
-    ticks += 2 * 100 * 8 // eight cores busy for two seconds
+    ticks += 2 * 100 * 8
     return tree([proc(400, 103, 'cc', { cpuTicks: ticks }), proc(401, 400, 'cc', { cpuTicks: ticks })])
   }
   const events = []
@@ -123,7 +113,6 @@ test('with nothing to stop but the agent, the session is stopped', () => {
   const s = state({ processesWarn: 3, processesHard: 4, graceMs: 2000 })
   const only = [proc(100, 1, 'bwrap'), proc(101, 100, 'node'), proc(102, 101, 'sh'), proc(103, 102, 'claude')]
   const crowd = [...only, ...Array.from({ length: 2 }, (_, i) => proc(500 + i, 103, 'sleep'))]
-  // Four protected plus two others is six: over the hard limit of four, but the others are small. Make everything protected.
   const everything = new OverloadState({ ...DEFAULT_LIMITS, processesWarn: 3, processesHard: 4, graceMs: 2000 }, () => new Set(crowd.map(p => p.pid)))
   const events = []
   for (let t = 0; t <= 6; t += 2) events.push(...everything.step({ at: at(t), host: host(), procs: crowd, ticksPerSecond: 100 }))
@@ -145,7 +134,7 @@ test('dropping back under the hard limit resets the grace timer', () => {
 
 test('explicit memory and cpu limits for the session warn at 80% and act at the limit', () => {
   const s = state({ maxMemoryBytes: 1 * GIB, graceMs: 2000 })
-  const at80 = tree([proc(600, 103, 'node', { rss: 700 * MIB })]) // 300+20*3+50+50+50+40+700 > 800 MiB
+  const at80 = tree([proc(600, 103, 'node', { rss: 700 * MIB })])
   assert.equal(step(s, 0, { procs: at80 })[0].type, 'warn')
   const over = tree([proc(600, 103, 'node', { rss: 1 * GIB })])
   step(s, 2, { procs: over })
@@ -160,8 +149,6 @@ test('explicit memory and cpu limits for the session warn at 80% and act at the 
 })
 
 test('a process that stands between the protected chain and the root is never the victim', () => {
-  // bwrap(100) -> bwrap(110) -> node(101) -> sh(102) -> agent(103) -> hog(300). Only 101..103 are named protected;
-  // 110 holds them up, so it must not be chosen even though its subtree is the heaviest of all.
   const procs = [proc(100, 1, 'bwrap'), proc(110, 100, 'bwrap'), proc(101, 110, 'node'), proc(102, 101, 'sh'), proc(103, 102, 'claude'), proc(300, 103, 'hog', { rss: 6 * GIB })]
   const s = new OverloadState({ ...DEFAULT_LIMITS, graceMs: 2000 }, () => new Set([100, 101, 102, 103]))
   const pressure = { host: { memAvailable: 0.5 * GIB }, procs }

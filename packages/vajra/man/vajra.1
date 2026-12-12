@@ -15,7 +15,7 @@ Inside the project, rights come only from .vajra.json; with no policy file a bui
 .TP
 .B vajra [options]
 Confine a shell so an AI coding agent running inside it cannot go haywire
-Subcommands: doctor, why, config, init, wrappers, activity, bugreport, status, stop, restart, undo, trust, ui, opencode\-broker, completion, manpage, run, claude, opencode, codex.
+Subcommands: doctor, why, config, init, activity, bugreport, status, stop, restart, undo, trust, ui, completion, manpage, run, claude, opencode, codex.
 .PP
 Options:
 .TP
@@ -64,7 +64,7 @@ Choices: open, restricted.
 Restricted network: let the shell reach this port on the host's 127.0.0.1, or [::1]:<port> for the host's ::1 (repeatable)
 .TP
 .B \-\-allow\-parent\-loopback
-Restricted network: also let the shell reach the loopback ports (127.0.0.1 and ::1, in the family each was found on) the program that started Vajra listens on (for example T3 Code's MCP endpoint)
+Restricted network: also let the shell reach the loopback ports (127.0.0.1 and ::1, in the family each was found on) the program that started Vajra listens on (for example an editor or another host program's own endpoint)
 .TP
 .B \-\-stop\-with\-parent
 End the session when the program that started Vajra exits, however it exits (implied by \-\-allow\-parent\-loopback; for a host that owns the session's lifetime)
@@ -262,70 +262,6 @@ Git access mode (only supported value: commit)
 .TP
 .B \-\-create\-output\-dirs
 Create missing output folders for detected ecosystems
-.TP
-.B \-h, \-\-help
-Print help for this command and exit.
-.SS vajra wrappers
-.TP
-.B vajra wrappers
-Generate, check and remove wrapper scripts that confine the agents T3 Code starts (Claude; OpenCode goes through opencode\-broker)
-Subcommands: install, check, remove, print.
-.PP
-Options:
-.TP
-.B \-h, \-\-help
-Print help for this command and exit.
-.SS vajra wrappers install
-.TP
-.B vajra wrappers install [options]
-Write wrapper scripts under \-\-dir for T3 Code's Claude provider
-.PP
-Options:
-.TP
-.B \-\-dir <path>
-Directory to write wrappers under (default: $XDG_DATA_HOME/vajra/wrappers, else ~/.local/share/vajra/wrappers)
-.TP
-.B \-\-agent <name>
-Agent to generate a wrapper for (repeatable; default: every supported agent found on PATH)
-.TP
-.B \-\-force
-Replace an existing file at the wrapper path even if it is not a Vajra wrapper (a symbolic link is still refused)
-.TP
-.B \-h, \-\-help
-Print help for this command and exit.
-.SS vajra wrappers check
-.TP
-.B vajra wrappers check [options]
-Run each wrapper with \-\-version and compare its stdout with the real binary's
-.PP
-Options:
-.TP
-.B \-\-dir <path>
-Directory holding the wrappers (default: $XDG_DATA_HOME/vajra/wrappers, else ~/.local/share/vajra/wrappers)
-.TP
-.B \-h, \-\-help
-Print help for this command and exit.
-.SS vajra wrappers remove
-.TP
-.B vajra wrappers remove [options]
-Remove only Vajra wrapper files under \-\-dir, and the empty directories created for them
-.PP
-Options:
-.TP
-.B \-\-dir <path>
-Directory holding the wrappers (default: $XDG_DATA_HOME/vajra/wrappers, else ~/.local/share/vajra/wrappers)
-.TP
-.B \-h, \-\-help
-Print help for this command and exit.
-.SS vajra wrappers print
-.TP
-.B vajra wrappers print [options]
-Print the exact T3 Code settings steps for using the wrappers
-.PP
-Options:
-.TP
-.B \-\-dir <path>
-Directory the wrapper paths should name (default: $XDG_DATA_HOME/vajra/wrappers, else ~/.local/share/vajra/wrappers)
 .TP
 .B \-h, \-\-help
 Print help for this command and exit.
@@ -566,33 +502,6 @@ Stop the running dashboard recorded in the state directory, and exit
 .TP
 .B \-h, \-\-help
 Print help for this command and exit.
-.SS vajra opencode\-broker
-.TP
-.B vajra opencode\-broker [options]
-Broker for OpenCode: one confined opencode serve child per directory, routed by the request directory (for T3 Code per\-thread confinement)
-.PP
-Options:
-.TP
-.B \-\-listen <host:port>
-Loopback address to listen on
-Default: 127.0.0.1:0.
-.TP
-.B \-\-root <dir>
-A directory every request directory must lie inside; repeatable, at least one required
-.TP
-.B \-\-idle\-timeout <seconds>
-Reap a child this long after its last request; 0 disables
-Default: 300.
-.TP
-.B \-\-allow\-loopback <port>
-Let every confined child reach this port on the host's 127.0.0.1, or [::1]:<port> for the host's ::1, for example the port of the T3 Code server whose MCP endpoint the thread needs (repeatable)
-.TP
-.B \-\-password\-env <name>
-Environment variable holding the broker password (the value T3 Code sends as its server password)
-Default: OPENCODE_PASSWORD.
-.TP
-.B \-h, \-\-help
-Print help for this command and exit.
 .SS vajra completion
 .TP
 .B vajra completion [shell]
@@ -670,7 +579,7 @@ Choices: open, restricted.
 Restricted network: let the shell reach this port on the host's 127.0.0.1, or [::1]:<port> for the host's ::1 (repeatable)
 .TP
 .B \-\-allow\-parent\-loopback
-Restricted network: also let the shell reach the loopback ports (127.0.0.1 and ::1, in the family each was found on) the program that started Vajra listens on (for example T3 Code's MCP endpoint)
+Restricted network: also let the shell reach the loopback ports (127.0.0.1 and ::1, in the family each was found on) the program that started Vajra listens on (for example an editor or another host program's own endpoint)
 .TP
 .B \-\-stop\-with\-parent
 End the session when the program that started Vajra exits, however it exits (implied by \-\-allow\-parent\-loopback; for a host that owns the session's lifetime)
@@ -791,7 +700,7 @@ For vajra run and the direct agent commands, the exit code is the confined comma
 Success. Help and version output also exit 0.
 .TP
 .B 1
-A general failure: vajra doctor found a problem, vajra init had no terminal and no \-\-yes or the proposal was refused, a wrappers check or install was refused, vajra activity could not complete, vajra why answered refused or hidden, or an unexpected error stopped the command.
+A general failure: vajra doctor found a problem, vajra init had no terminal and no \-\-yes or the proposal was refused, vajra activity could not complete, vajra why answered refused or hidden, or an unexpected error stopped the command.
 .TP
 .B 124
 A session limit was reached: \-\-max\-processes or \-\-max\-disk stopped the session (SIGTERM, then SIGKILL after 3 seconds).
@@ -826,9 +735,6 @@ When set to an absolute path, the user configuration is $XDG_CONFIG_HOME/vajra/c
 .TP
 .B XDG_STATE_HOME
 When set to an absolute path, session activity records are kept under $XDG_STATE_HOME/vajra/activity; otherwise ~/.local/state/vajra/activity. A relative value is ignored.
-.TP
-.B XDG_DATA_HOME
-When set to an absolute path, the default directory for vajra wrappers is $XDG_DATA_HOME/vajra/wrappers; otherwise ~/.local/share/vajra/wrappers. A relative value is ignored.
 .SH FILES
 .TP
 .I <project>/.vajra.json
@@ -839,8 +745,5 @@ Your user\-level configuration: per\-agent preset, network, environment and gran
 .TP
 .I $XDG_STATE_HOME/vajra/activity (else ~/.local/state/vajra/activity)
 The session activity record, private to you (directories mode 0700, files mode 0600) and unreachable from the confined shell. See vajra activity.
-.TP
-.I $XDG_DATA_HOME/vajra/wrappers (else ~/.local/share/vajra/wrappers)
-The default directory holding the wrapper scripts written by vajra wrappers install.
 .SH SEE ALSO
 Documentation in this repository, by path relative to the repository root: docs/cli.md, docs/project\-policy.md, docs/user\-config.md, docs/activity.md, docs/agents.md, docs/quickstart.md, docs/support.md, docs/threat\-model.md.

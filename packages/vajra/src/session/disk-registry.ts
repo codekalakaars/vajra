@@ -6,36 +6,8 @@ import { processLive } from '../platform/processes.js'
 import { existingComponentsAreRealDirs } from './control.js'
 import { assessAggregateDisk, type AggregateDiskAssessment, type DiskGrowthRecord } from './disk-aggregate.js'
 
-/**
- * The disk-growth registry: one small record per live capped session, so concurrent sessions
- * can see each other's growth and apply the aggregate rule in `disk-aggregate.ts` without a
- * lock or a coordinator process.
- *
- * Each record is `<state>/vajra/guardrails/<outerPid>.json` (0600, in the 0700 state
- * directory beside the activity record the confined shell cannot see), written by staged
- * rename exactly as the dashboard's `ui.json` is written (`ui/server.ts`) and the panel
- * record is (`session/control.ts`): a reader never sees half a record, because the rename
- * replaces the file atomically. A session whose disk cap is off publishes nothing and is
- * counted by nobody.
- *
- * Removal and sweeping claim the file by renaming it aside first, for the reason `ui.json`
- * does: comparing a file and then unlinking it by name is not enough, because a newer
- * session that reused the pid can win the name between the comparison and the unlink, and
- * would have its live record deleted by the loser. Renaming aside claims whichever file is
- * there; the claimer then deletes it only when it is still the record it judged, and puts
- * it back with a hard link when it is not.
- *
- * A record left by a session that died without cleaning up (SIGKILL cannot run teardown)
- * is swept opportunistically by readers: a record that parses but whose process is not
- * live (`processLive` with its recorded start time, so a reused pid is a different
- * process) is claimed aside and removed, and never counted. A record that does not parse
- * or fails the shape checks below is skipped and left alone: nobody can judge a corrupt
- * file, and skipping it must never be fatal to the reader.
- *
- * Publishing is best effort, like the panel record: a state directory that cannot be made
- * private loses the aggregate counting for that session (the per-session cap still
- * applies), and the launch path says so on stderr rather than failing the session.
- */
+// Removal and sweeping claim a record by renaming it aside first: comparing then unlinking by name races a newer session that reused the pid, which would lose its live record.
+// A record whose process is not live by pid+start-time (a reused pid is a different process) is swept and never counted; an unparseable record is skipped and left alone, never fatal.
 
 export type DiskGrowthLiveness = (pid: number, procStartTime: string) => boolean
 
@@ -47,7 +19,6 @@ export function diskGrowthRecordPath(pid: number, env: NodeJS.ProcessEnv = proce
   return join(guardrailsDir(env), `${Math.trunc(pid)}.json`)
 }
 
-/** Make the registry directory private, or say so by returning null: not ours, a link, or a planted link component on the way down is refused, as `prepareControlDir` refuses them. */
 function prepareGuardrailsDir(env: NodeJS.ProcessEnv): string | null {
   const dir = guardrailsDir(env)
   if (!existingComponentsAreRealDirs(dir, env)) return null
@@ -63,11 +34,6 @@ function prepareGuardrailsDir(env: NodeJS.ProcessEnv): string | null {
   }
 }
 
-/**
- * One registry record, shape-checked, or null when there is none worth trusting: unreadable,
- * not a plain 0600 file owned by this user, a pid that is not the file's name, or a field of
- * the wrong shape. Mirrors the dashboard and panel record checks.
- */
 export function readDiskGrowthRecordFile(path: string, expectedPid: number): DiskGrowthRecord | null {
   try {
     const info = lstatSync(path)
@@ -104,11 +70,6 @@ function sameRecord(a: DiskGrowthRecord, b: DiskGrowthRecord): boolean {
   return a.pid === b.pid && a.procStartTime === b.procStartTime && a.startedAt === b.startedAt
 }
 
-/**
- * Take a registry file out of the way by renaming it aside, so exactly one process holds
- * the name at a time (the `ui.json` take). Returns the claimed path and the record in it,
- * or null when the name was already gone.
- */
 function takeRecordFile(path: string, expectedPid: number): { claimed: string; record: DiskGrowthRecord | null } | null {
   const claimed = join(dirname(path), `.${expectedPid}.json.take-${process.pid}-${randomBytes(6).toString('hex')}`)
   try {
@@ -122,11 +83,10 @@ function takeRecordFile(path: string, expectedPid: number): { claimed: string; r
 function restoreRecordFile(claimed: string, path: string): void {
   try {
     linkSync(claimed, path)
-  } catch { /* a newer record holds the name now; the claimed one is superseded */ }
-  try { unlinkSync(claimed) } catch { /* already gone */ }
+  } catch {}
+  try { unlinkSync(claimed) } catch {}
 }
 
-/** Remove one registry file, but only when it still carries the record given: a newer session that reused the pid has overwritten the file, and its record is not this one's to delete. */
 function removeRecordFile(path: string, expected: DiskGrowthRecord): void {
   try {
     const taken = takeRecordFile(path, expected.pid)
@@ -136,14 +96,9 @@ function removeRecordFile(path: string, expected: DiskGrowthRecord): void {
       return
     }
     rmSync(taken.claimed, { force: true })
-  } catch { /* already gone */ }
+  } catch {}
 }
 
-/**
- * Sweep one dead record: claim it aside, and delete it only when the claimed file is still
- * the record judged dead and still not live. A live or newer record found under the name
- * (a session that won the pid in between) is put back untouched.
- */
 function sweepDeadRecord(path: string, judged: DiskGrowthRecord, live: DiskGrowthLiveness): void {
   try {
     const taken = takeRecordFile(path, judged.pid)
@@ -154,14 +109,9 @@ function sweepDeadRecord(path: string, judged: DiskGrowthRecord, live: DiskGrowt
       return
     }
     rmSync(taken.claimed, { force: true })
-  } catch { /* already gone */ }
+  } catch {}
 }
 
-/**
- * The live registry records: every well-shaped `<pid>.json` whose process is still the
- * recorded one. Dead records are swept as they are judged; corrupt or unreadable ones are
- * skipped and left where they are. A missing directory is an empty registry.
- */
 export function readLiveDiskGrowthRecords(env: NodeJS.ProcessEnv = process.env, live: DiskGrowthLiveness = processLive): DiskGrowthRecord[] {
   let names: string[]
   try {
@@ -182,7 +132,6 @@ export function readLiveDiskGrowthRecords(env: NodeJS.ProcessEnv = process.env, 
   return records
 }
 
-/** Write one record by staged rename at 0600, so a reader never sees half of it. False when the directory cannot be made private or the write fails; the caller decides what that costs. */
 function writeDiskGrowthRecord(record: DiskGrowthRecord, env: NodeJS.ProcessEnv): boolean {
   const dir = prepareGuardrailsDir(env)
   if (dir === null) return false
@@ -199,17 +148,12 @@ function writeDiskGrowthRecord(record: DiskGrowthRecord, env: NodeJS.ProcessEnv)
     chmodSync(path, 0o600)
     return true
   } catch {
-    if (fd !== null) { try { closeSync(fd) } catch { /* already closed */ } }
-    try { rmSync(staging, { force: true }) } catch { /* nothing staged */ }
+    if (fd !== null) { try { closeSync(fd) } catch {} }
+    try { rmSync(staging, { force: true }) } catch {}
     return false
   }
 }
 
-/**
- * What a session's guardrails need from the registry: publish its growth each disk tick,
- * assess the live records (its own fresh publish included), and remove its record when the
- * session ends. `pid` is the outer vajra process, whose file this is; nobody else writes it.
- */
 export interface DiskGrowthPublisher {
   readonly pid: number
   publish(growthBytes: number): boolean

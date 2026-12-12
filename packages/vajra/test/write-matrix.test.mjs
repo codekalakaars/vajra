@@ -5,17 +5,6 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { describeFailure, expectedFor, KINDS, OPERATIONS, createFixture, runKind } from './support/write-matrix.mjs'
 
-/**
- * The write matrix: every common file operation, against every folder kind, through the full
- * stack (bubblewrap view, Landlock, seccomp). One shell per kind; one test per cell.
- *
- * The expectations come from "What each right means" in docs/project-policy.md. A cell the
- * document does not decide is left out rather than guessed. A cell where the sandbox differs is
- * reported as `todo` with the observed error, so the suite stays green while the gap is visible.
- * A cell where the sandbox is MORE permissive than the documented right is a security finding
- * and is marked as such in its todo text.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
 
@@ -23,8 +12,6 @@ const view = probeBubblewrap()
 const skip = view.works ? false : `bubblewrap cannot build the view here: ${view.detail}`
 const bwrap = view.path ?? 'bwrap'
 
-// Build each throwaway project once, then run all its operations in a single shell. Doing this
-// before the tests keeps the runtime to one bubblewrap launch per kind instead of one per cell.
 const fixtures = []
 const results = new Map()
 if (view.works) {

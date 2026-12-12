@@ -6,13 +6,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-/**
- * The short summary printed when a session ends: files changed and hosts
- * refused, from what finishActivity already computed. Interactive runs print
- * it; headless runs print nothing extra unless `--summary` is given. Sessions
- * that need bubblewrap are skipped with the usual reason when it is missing.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
@@ -29,9 +22,6 @@ function fixture(t) {
   const state = join(root, 'state')
   for (const dir of [project, home, join(project, 'src')]) mkdirSync(dir, { recursive: true })
   writeFileSync(join(project, 'src', 'a.txt'), 'before\n')
-  // The refused-host probe lives in the project before the session starts, so
-  // the before/after comparison does not count it as a change. It speaks to
-  // the egress proxy exactly as a confined program would.
   writeFileSync(join(project, 'probe.mjs'), `
 import net from 'node:net'
 const proxy = new URL(process.env.HTTPS_PROXY)
@@ -50,7 +40,6 @@ await new Promise(resolve => {
     XDG_RUNTIME_DIR: '',
     GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_CONFIG_SYSTEM: '/dev/null',
-    // No display is needed to run a confined command, and none must leak in.
     DISPLAY: '',
     WAYLAND_DISPLAY: '',
     XAUTHORITY: '',
@@ -93,9 +82,6 @@ test('headless: nothing extra without --summary, and the summary with it', { ski
   assert.doesNotMatch(headless.stderr, /vajra: suggestion:/)
 
   const forced = fx.vajra(['run', '--headless', '--summary', '--agent', 'none', '--', 'sh', '-c', writesAndRefusal])
-  // The same command rewrites the same files (counted modified by mtime) and
-  // is refused again: the summary prints both, and the exit code is the
-  // command's own either way.
   assert.equal(forced.status, 7, forced.stderr)
   assert.match(forced.stderr, /vajra: session shell@project: .*1 host refused \(refused\.example:443 — not in the allowlist\); see vajra activity show last/)
   assert.match(forced.stderr, /vajra: suggestion: vajra config set \S+ network\.allow refused\.example:443/)
@@ -103,8 +89,6 @@ test('headless: nothing extra without --summary, and the summary with it', { ski
 
 test('a hostile file name cannot forge a line of the summary', { skip }, t => {
   const fx = fixture(t)
-  // A name carrying ESC and a newline is legal on Linux and must reach the
-  // terminal only as visible \xNN markers on the one summary line.
   writeFileSync(join(fx.project, 'hostile.mjs'), "import fs from 'node:fs'\nfs.writeFileSync('evil\\u001b[31m\\nforged.txt', 'x')\n")
   const run = fx.vajra(['run', '--no-browser', '--agent', 'none', '--', 'sh', '-c', 'node hostile.mjs'])
   assert.equal(run.status, 0, run.stderr)
@@ -159,7 +143,6 @@ test('after a run that succeeded, a refused host is not suggested for opening', 
   assert.match(ok[0], /1 host refused \(telemetry\.example:443\)/)
   assert.equal(ok.filter(line => line.startsWith('vajra: suggestion:')).length, 0, ok.join('\n'))
   assert.match(ok.join('\n'), /the run succeeded without them, so nothing needs allowing/)
-  // A failed run still gets the exact command, since the refusal may be why it failed.
   const failed = sessionSummaryLines({ summary: summarize(events), agent: 'claude', network: 'restricted', exitCode: 1 })
   assert.match(failed.join('\n'), /vajra: suggestion: vajra config set claude network\.allow telemetry\.example:443/)
 })

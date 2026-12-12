@@ -7,7 +7,6 @@ import { pathToFileURL } from 'node:url'
 
 const { planView, ViewPolicyError } = await import(pathToFileURL(join(import.meta.dirname, '..', 'dist', 'view', 'plan.js')).href)
 
-/** A project on disk: folders end in /, anything else is a file. */
 function project(t, entries) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-view-test-')))
   t.after(() => rmSync(root, { recursive: true, force: true }))
@@ -105,7 +104,6 @@ test('a deeper rebuild comes after the shallower one it lands on', (t) => {
   assert.deepEqual(tmpfs, [root, join(root, 'one', 'two')])
 })
 
-// The policy loader, as the inner step uses it: a path the view hid is not on disk, and that is not an error.
 const { loadProjectPolicy, PolicyFileError } = await import(pathToFileURL(join(import.meta.dirname, '..', 'dist', 'guard', 'project-policy.js')).href)
 
 test('a rule for a missing path is refused, unless the view hid that path on purpose', (t) => {

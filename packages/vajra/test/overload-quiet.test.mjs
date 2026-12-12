@@ -7,21 +7,12 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { removeTree } from './support/remove-tree.mjs'
 
-/**
- * The false-positive check for overload protection: ordinary busy work must not trip it.
- * Two busy loops and a 150 MiB allocation for about six seconds stay quiet under the
- * default limits (no warning, no overload note, no `meta.overload`), and the same work
- * warns and is acted on when a small `--max-memory` with a short grace is given.
- * Kept small on purpose: at most two busy processes and 150 MiB, for a few seconds.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
 const view = probeBubblewrap()
 const skip = view.works ? false : `bubblewrap cannot build the view here: ${view.detail}`
 
-// Holds 150 MiB resident, spins two child processes for six seconds, then ends.
 const WORKLOAD = `
 const { spawn } = require('node:child_process')
 const hold = Buffer.alloc(150 * 1024 * 1024, 1)

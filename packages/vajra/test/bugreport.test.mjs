@@ -6,16 +6,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-/**
- * `vajra bugreport`: the bundle is private by construction, so these tests
- * plant sentinel values — a fake credential in the environment, in a
- * recorded command line, in a file name and in a policy value, plus a home
- * path, a user name and a host name — and fail if any of them reaches the
- * output. The real-CLI runs use a temporary HOME with an empty PATH, so
- * the doctor rows are gathered with nothing to run (no bubblewrap, no
- * agents) and the runs stay fast on any machine.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { buildBugreport, redactBugreportText, capBugreportText, defaultBugreportFilename, BUGREPORT_MAX_BYTES, BUGREPORT_SESSION_MAX_BYTES, BUGREPORT_REMINDER } = await import(pathToFileURL(join(dist, 'cli', 'bugreport.js')).href)
@@ -126,6 +116,11 @@ test('redactBugreportText: home, project, names, environment values, credential 
   assert.match(out, /<project>/)
   assert.match(out, /<redacted>/)
   assert.match(out, /\\x1b\[31m/, 'the escape is shown as visible text')
+  const longRun = redactBugreportText(`${'y'.repeat(70_000)} https://someone:${ENV_PLAIN}@example.com/x`, {
+    projectPaths: [], homePaths: [], roots: [], usernames: [], hostnames: [], literals: [],
+  })
+  assert.ok(!longRun.includes(ENV_PLAIN), 'a URL password after a long run survived redaction')
+  assert.match(longRun, /<redacted>@example\.com/)
 })
 
 test('capBugreportText: the cut says so in the text and the byte cap holds', () => {
@@ -222,12 +217,10 @@ test('a real run naming the last session scrubs every planted sentinel and start
   assert.match(content, /x1b/, 'the escape is shown as visible text, not as a control character')
   assert.match(content, /<project>/)
   assert.match(content, /~/, 'the home directory is shown as ~')
-  // The sanitised session summary is really there: hosts, the denied attempt, the exit code.
   assert.match(content, /api\.example\.com/)
   assert.match(content, /bad\.example\.com/)
   assert.match(content, /\| Exit code \| 3 \|/)
   assert.match(content, /denied by policy evaluation/)
-  // The policy contributes modes and sources, never its values.
   assert.match(content, /Effective policy source: `\.vajra\.json`/)
   assert.match(content, /Disk growth limit: .* \(source: project\)/)
   assert.match(content, /Session process limit: 123 \(source: project\)/)

@@ -2,53 +2,17 @@ import { accessSync, constants, existsSync, realpathSync, statSync } from 'node:
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 
-/**
- * What a known coding agent needs beyond the project, so `vajra guard claude` works
- * without a list of flags. Each profile names only the agent's own state: never a
- * shared parent such as `~/.local`, `~/.config` or `~/.cache`, which hold other
- * programs' secrets.
- *
- * Paths that do not exist on this machine are skipped by the policy, so a profile
- * can list a location the agent only creates after it has been used.
- */
+// Each profile names only the agent's own state, never a shared parent: ~/.local, ~/.config and ~/.cache hold other programs' secrets.
 export interface AgentProfile {
   name: AgentName
-  /** What a person types to start it. */
   commands: readonly string[]
-  /**
-   * The network presets (see guard/network-policy.ts) holding the hosts this agent needs, so a restricted
-   * network lets its model API through and nothing else. Only measured hosts are in a preset.
-   */
   networkPresets: readonly string[]
-  /** Where it keeps config, login and history, which it must be able to change. */
   write: (env: AgentEnv) => string[]
-  /**
-   * The entries in `write` that are files, not directories. A direct run makes the missing
-   * state directories so the agent can start on a fresh home; an entry here must be left
-   * alone, because an empty directory in place of the agent's file would break it.
-   */
   writeFiles?: (env: AgentEnv) => string[]
-  /** Where it reads its configuration but has no reason to change it. */
   read: (env: AgentEnv) => string[]
-  /**
-   * The entries in `read` that are directories the agent runs `mkdir -p` on at every start, even
-   * when it has no config to read. The sandbox home is read-only, so on a home where the directory
-   * is missing that mkdir fails and the agent dies before doing anything. A direct run makes the
-   * missing directory empty and keeps it read-only, so nothing is granted that was not already.
-   */
   readDirs?: (env: AgentEnv) => string[]
-  /**
-   * This agent's own environment variables, as names optionally ending in `*`.
-   * In filtered env mode only the chosen agent's variables are kept, so `vajra claude`
-   * keeps `ANTHROPIC_API_KEY` but not `OPENAI_API_KEY`.
-   */
   env: readonly string[]
-  /** Said in the policy summary, for what a person should know about this profile. */
   note?: string
-  /**
-   * Variables Vajra sets for this agent because the sandbox changes what the agent can rely on. Vajra's own
-   * values: the developer's environment and the env filter cannot remove or replace them.
-   */
   setEnv?: Readonly<Record<string, string>>
 }
 
@@ -59,35 +23,21 @@ export interface AgentEnv {
   env: Readonly<Record<string, string | undefined>>
 }
 
-/**
- * An override only when it is absolute. A relative value would resolve against whatever
- * directory the agent happens to start in, so it is ignored and the default is used.
- */
 function overridden(e: AgentEnv, variable: string): string | null {
   const value = e.env[variable]
   return value && value.startsWith('/') ? value : null
 }
 
-/** An XDG directory: the variable when it is set to an absolute path, else the default under home. */
 function xdg(e: AgentEnv, variable: string, fallback: string): string {
   return overridden(e, variable) ?? join(e.home, fallback)
 }
 
-/** One override that was ignored because its value is relative, and what is used instead. */
 export interface IgnoredOverride {
   agent: AgentName
   variable: string
   message: string
 }
 
-/**
- * The notes for every relative override this session ignores. A person who exports a relative
- * path (often by accident) is told which variable was dropped and which default took its place,
- * rather than silently getting a different directory than the one they named.
- *
- * The values are only checked here; the profiles above use the same absolute-path rule. Callers
- * filter the list to the agents this session resolved, so `--agent none` prints nothing.
- */
 export function relativeOverrideNotes(env: Readonly<Record<string, string | undefined>>): IgnoredOverride[] {
   const notes: IgnoredOverride[] = []
   const note = (agent: AgentName, variable: string, fallback: string): void => {
@@ -109,14 +59,12 @@ export const AGENTS: readonly AgentProfile[] = [
     name: 'claude',
     networkPresets: ['anthropic'],
     commands: ['claude'],
-    // CLAUDE_CONFIG_DIR moves everything, including the `.claude.json` that otherwise sits in home.
     write: e => {
       const dir = overridden(e, 'CLAUDE_CONFIG_DIR')
       return dir
         ? [dir, join(e.home, '.cache', 'claude-cli-nodejs')]
         : [join(e.home, '.claude'), join(e.home, '.claude.json'), join(e.home, '.cache', 'claude-cli-nodejs')]
     },
-    // With CLAUDE_CONFIG_DIR the file lives inside that directory; otherwise it is a file directly in home.
     writeFiles: e => (overridden(e, 'CLAUDE_CONFIG_DIR') ? [] : [join(e.home, '.claude.json')]),
     read: () => [],
     env: ['ANTHROPIC_*', 'CLAUDE_*'],
@@ -126,21 +74,18 @@ export const AGENTS: readonly AgentProfile[] = [
     name: 'opencode',
     networkPresets: ['opencode-go'],
     commands: ['opencode'],
-    // `opencode debug paths` lists these: data (login, sessions), state, cache, and config.
     write: e => [
       join(xdg(e, 'XDG_DATA_HOME', '.local/share'), 'opencode'),
       join(xdg(e, 'XDG_STATE_HOME', '.local/state'), 'opencode'),
       join(xdg(e, 'XDG_CACHE_HOME', '.cache'), 'opencode'),
     ],
     read: e => [join(xdg(e, 'XDG_CONFIG_HOME', '.config'), 'opencode')],
-    // Measured on a fresh home (T3 Code's OpenCode through the broker): `opencode serve` died with EROFS on `mkdir ~/.config`.
     readDirs: e => [join(xdg(e, 'XDG_CONFIG_HOME', '.config'), 'opencode')],
     env: ['OPENCODE_*', 'XDG_*'],
     note: 'its config directory is read-only: an agent that could edit it could change its own permissions or add plugins',
   },
   {
     name: 'codex',
-    // Codex signs in with an API key (the OpenAI API) or with ChatGPT (ChatGPT's backend); both are its own hosts.
     networkPresets: ['openai', 'chatgpt'],
     commands: ['codex'],
     write: e => [overridden(e, 'CODEX_HOME') ?? join(e.home, '.codex')],
@@ -152,7 +97,7 @@ export const AGENTS: readonly AgentProfile[] = [
 
 export class UnknownAgentError extends Error {}
 
-/** Every executable file `name` leads to on PATH, in order (absolute entries only: an empty or relative entry would mean the current directory). Shared with `vajra doctor`, which judges the same paths. */
+// Absolute PATH entries only: an empty or relative entry would mean the current directory (a project's own binary).
 export function executablesOnPath(name: string, pathValue: string): string[] {
   const out: string[] = []
   for (const dir of pathValue.split(':')) {
@@ -161,31 +106,23 @@ export function executablesOnPath(name: string, pathValue: string): string[] {
     try {
       accessSync(candidate, constants.X_OK)
       if (statSync(candidate).isFile() && !out.includes(candidate)) out.push(candidate)
-    } catch { /* not here */ }
+    } catch {}
   }
   return out
 }
 
-/** True when the path, or the file it finally leads to, is inside `root`: a symbolic link out of a PATH directory into a project counts as inside it. Shared with `vajra doctor`. */
 export function pathInsideDir(path: string, root: string): boolean {
   const inside = (candidate: string): boolean => candidate === root || candidate.startsWith(`${root}/`)
   if (inside(path)) return true
   try { return inside(realpathSync(path)) } catch { return false }
 }
 
-/** What installed-agent detection looks at: the environment (for PATH and the agents' own directory overrides), the home directory, and the project a binary found inside must not count for. */
 export interface InstalledDetection {
   env?: Readonly<Record<string, string | undefined>>
   home?: string
   projectRoot?: string | null
 }
 
-/**
- * The agents installed on this machine, the way `vajra doctor` reports them: a binary on PATH
- * (never one supplied by the project itself, which doctor will not run either), or a primary
- * state directory that already exists. Only existence is checked — doctor's `--version` probe
- * is a diagnosis, and deciding a shell's scope must not run an agent to find out.
- */
 export function detectInstalledAgents(detection: InstalledDetection = {}): AgentProfile[] {
   const env = detection.env ?? process.env
   const home = detection.home ?? (env.HOME !== undefined && env.HOME.startsWith('/') ? env.HOME : homedir())
@@ -195,7 +132,7 @@ export function detectInstalledAgents(detection: InstalledDetection = {}): Agent
     let stateDir: string | null = null
     try {
       stateDir = profile.write({ home, env })[0] ?? null
-    } catch { /* a profile that cannot name its state cannot be detected by it */ }
+    } catch {}
     if (stateDir !== null && existsSync(stateDir)) return true
     return profile.commands
       .flatMap(command => executablesOnPath(command, pathValue))
@@ -203,22 +140,12 @@ export function detectInstalledAgents(detection: InstalledDetection = {}): Agent
   })
 }
 
-/**
- * The agents a plain shell gets when nobody chose: the installed ones, so Claude cannot read
- * Codex's login on a machine where Codex was never installed. When nothing is detected the
- * shell keeps its old all-agents scope rather than silently granting no agent at all: a
- * machine with no agent set up yet is exactly where a first login inside Vajra happens.
- */
+// When nothing is detected, keep the all-agents scope rather than granting no agent at all: a machine with no agent set up yet is exactly where a first login inside Vajra happens.
 export function defaultShellAgents(detection: InstalledDetection = {}): AgentProfile[] {
   const installed = detectInstalledAgents(detection)
   return installed.length > 0 ? installed : [...AGENTS]
 }
 
-/**
- * The one line naming a session's agent scope the way a person changes it: what is granted,
- * what is not, and the flag that changes it. Shared by the startup lines and `vajra why`, so
- * the two cannot describe the same session differently.
- */
 export function agentScopeLine(profiles: readonly AgentProfile[]): string {
   const granted = AGENTS.filter(agent => profiles.some(profile => profile.name === agent.name)).map(agent => agent.name)
   const notGranted = AGENTS.map(agent => agent.name).filter(name => !granted.includes(name))
@@ -227,24 +154,9 @@ export function agentScopeLine(profiles: readonly AgentProfile[]): string {
   return `agents: ${names}${tail}; change with --agent <list|all|none>`
 }
 
-/**
- * Which profiles apply. `choice` is the `--agent` value: one name forces that profile, a
- * comma-separated list forces exactly those (duplicates collapse),
- * `all` forces every profile, and `none` turns profiles off. `all` and `none` stand alone: a
- * list mixing either with a name is refused rather than guessed at.
- *
- * Without a choice, an interactive shell (the plain `vajra`) gets the installed agents when
- * the caller supplies detection context (see `defaultShellAgents`), and every profile when it
- * does not — there is no machine to detect from then. A direct command (`vajra run`) gets only
- * the profile named by its own basename; a shell or any other program gets none. A shell
- * command is a plain command there: starting `sh -c 'make test'` must not hand it every
- * agent's login or create every agent's state directories.
- */
 export function resolveAgents(command: readonly string[], choice: string | undefined, interactive: boolean, detection?: InstalledDetection): AgentProfile[] {
   if (choice !== undefined) {
     const expected = `${AGENTS.map(a => a.name).join(', ')}, all or none`
-    // No trimming: `--agent` has always been exact (`' claude'` is refused), and a list is
-    // refused the same way rather than quietly accepting a spelling nothing else accepts.
     const tokens = choice.split(',')
     if (tokens.some(token => token === '')) throw new UnknownAgentError(`--agent ${choice}: expected ${expected}`)
     if (tokens.includes('all') || tokens.includes('none')) {

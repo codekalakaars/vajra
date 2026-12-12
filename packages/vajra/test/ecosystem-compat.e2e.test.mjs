@@ -7,41 +7,6 @@ import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { trustPolicyFile } from './support/trust.mjs'
 
-/**
- * Ordinary Go and Python workflows inside a confined session, restricted to
- * that ecosystem's registry preset only.
- *
- * `registry-presets.e2e.test.mjs` proves a *download command* succeeds with
- * only a preset's hosts. This file proves the commands a person actually
- * runs next also succeed, unchanged, in the same kind of restricted
- * `vajra run --headless --agent none` session, with one tiny pinned
- * dependency each and no per-project workarounds in the command lines:
- *
- * - Go: `go mod download` of `github.com/pkg/errors` v0.9.1 into a module
- *   that already requires it, then a plain `go build ./...` and
- *   `go vet ./...`. The module cache, build cache and the sumdb lookup
- *   state (`GOPATH/pkg/sumdb`) must land under the per-project cache Vajra
- *   provides, never under the (throwaway, denied) home directory.
- * - Python: `python3 -m venv .venv`, then the venv's pip installs `six`
- *   1.16.0 from a requirements file and the venv interpreter imports it.
- *   The pip cache must land under the per-project cache.
- *
- * In both cases the session then CONNECTs to `example.com:443` through the
- * egress proxy and must be refused with a 403 that the proxy logs, exactly
- * as in registry-presets.e2e.test.mjs.
- *
- * Deliberate non-goal, measured and documented in docs/ecosystems.md:
- * commands that rewrite the manifest itself (`go mod tidy`, `go get`)
- * still fail under the default create-only policy, because an existing
- * `go.mod` is read-only by design. This file therefore pins the
- * requirement in `go.mod` host-side (as registry-presets does) and lets the
- * confined commands create `go.sum`, which the create right covers.
- *
- * Skipped unless `VAJRA_E2E_NETWORK=1`, like the registry harness, so the
- * normal suite stays offline. A missing toolchain skips with
- * "<tool> is not installed".
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { ECOSYSTEMS } = await import(pathToFileURL(join(dist, 'ecosystems', 'index.js')).href)
@@ -50,10 +15,6 @@ const { projectCacheDir } = await import(pathToFileURL(join(dist, 'session', 'ca
 const { probeBubblewrap, probeNetworkNamespace } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
 
 const e2eEnabled = process.env.VAJRA_E2E_NETWORK === '1'
-// Same wording discipline as registry-presets.e2e.test.mjs: the primary CI
-// job treats a skip reason without "is not installed" as a missing sandbox
-// exercise; opting out of this real-network harness is a missing harness,
-// not a missing sandbox exercise.
 const envSkip = e2eEnabled
   ? false
   : 'VAJRA_E2E_NETWORK=1 is off: the opt-in real-network registry harness only runs in its own CI job'
@@ -62,7 +23,6 @@ const view = probeBubblewrap()
 const netns = view.path === null ? { works: false, detail: 'bubblewrap is not installed' } : probeNetworkNamespace(view.path)
 const viewSkip = envSkip || (view.works && netns.works ? false : `bubblewrap or a private network namespace is unavailable here: ${view.detail}; ${netns.detail}`)
 
-// A home under /var/tmp stays visible in the view, as in caches.test.mjs.
 const base = existsSync('/var/tmp') ? '/var/tmp' : tmpdir()
 
 function toolPath(name) {
@@ -70,7 +30,6 @@ function toolPath(name) {
   return found.status === 0 ? found.stdout.trim() : null
 }
 
-/** python3 plus the venv machinery a plain `python3 -m venv` needs. */
 function pythonTool() {
   const exe = toolPath('python3')
   if (!exe) return null
@@ -78,19 +37,12 @@ function pythonTool() {
   return probe.status === 0 ? exe : null
 }
 
-/** The proxy's denial lines in a run's stderr, as `host:443 (reason)` strings. */
 function deniedHosts(stderr) {
   const seen = new Set()
   for (const match of String(stderr).matchAll(/network denied (\S+) \(([^)]*)\)/g)) seen.add(`${match[1]} (${match[2]})`)
   return [...seen]
 }
 
-/**
- * The negative check, run inside the same confined run after the workflow:
- * a raw CONNECT to example.com through the proxy named by HTTPS_PROXY must
- * come back 403. See registry-presets.e2e.test.mjs for why a CONNECT is the
- * exact thing to probe.
- */
 const NEGATIVE_PROBE = `
 import net from 'node:net'
 const proxy = new URL(process.env.HTTPS_PROXY)
@@ -135,12 +87,6 @@ function ecosystemById(id) {
   return ecosystem
 }
 
-/**
- * One case per ecosystem. `verify` receives the project, the throwaway
- * home and the per-project cache directory, and asserts where the tool's
- * files landed — the point of the exercise is that ordinary commands need
- * no environment fixes of their own.
- */
 const CASES = [
   {
     id: 'go',
@@ -151,11 +97,6 @@ const CASES = [
       write(project, 'go.mod', 'module example.com/probe\n\ngo 1.21\n\nrequire github.com/pkg/errors v0.9.1\n')
       write(project, 'main.go', 'package main\n\nimport (\n\t"fmt"\n\n\t"github.com/pkg/errors"\n)\n\nfunc main() { fmt.Println(errors.New("probe")) }\n')
     },
-    // No GOPATH, GOMODCACHE or GOFLAGS workaround beyond letting the
-    // download create go.sum: Vajra's cache environment must be sufficient.
-    // GOTOOLCHAIN=local keeps a too-new `go` directive from downloading a
-    // toolchain from a host the preset does not allow (as in
-    // registry-presets.e2e.test.mjs).
     script: [
       'printf "GOENV GOPATH=%s GOMODCACHE=%s GOCACHE=%s GOTMPDIR=%s\\n" "$(go env GOPATH)" "$(go env GOMODCACHE)" "$(go env GOCACHE)" "$(go env GOTMPDIR)"',
       'GOTOOLCHAIN=local GOFLAGS=-mod=mod go mod download github.com/pkg/errors; s=$?; if [ $s -ne 0 ]; then echo "DOWNLOAD_FAILED:$s"; exit $s; fi',
@@ -187,9 +128,6 @@ const CASES = [
     setup(project) {
       write(project, 'requirements.txt', 'six==1.16.0\n')
     },
-    // The plain commands, as run in a terminal: create the venv with the
-    // python3 on PATH, install from the requirements file with the venv's
-    // own pip, import the package with the venv interpreter.
     script: [
       'printf "PYENV PIP_CACHE_DIR=%s\\n" "$PIP_CACHE_DIR"',
       'python3 -m venv .venv; s=$?; if [ $s -ne 0 ]; then echo "VENV_FAILED:$s"; exit $s; fi',
@@ -221,25 +159,17 @@ const CASES = [
 function fixture(t, case_) {
   const root = realpathSync(mkdtempSync(join(base, 'vajra-ecosystem-compat-')))
   t.after(() => {
-    // Go's module cache holds read-only files; make the tree removable first.
     spawnSync('chmod', ['-R', 'u+rwx', root], { encoding: 'utf-8' })
     rmSync(root, { recursive: true, force: true })
   })
   const home = join(root, 'home')
   const project = join(root, 'project')
   const tmp = join(root, 'tmp')
-  // The throwaway HOME is a sibling of the project: never the real home,
-  // and never inside the project the shell may gain rights over.
   mkdirSync(home, { recursive: true })
   mkdirSync(project, { recursive: true })
   mkdirSync(tmp, { recursive: true })
   case_.setup(project)
   const paths = {}
-  // Folders the tool writes into are made now, while the fixture still
-  // can, and named writable: a folder the tool creates for itself under
-  // the default create right can be created in, but files inside it
-  // cannot always be deleted or replaced, which several tools do. These
-  // are the ecosystem table's own output folders for the tool.
   for (const dir of case_.writableDirs) {
     mkdirSync(join(project, dir), { recursive: true })
     paths[`${dir}/`] = { write: true, delete: true }
@@ -255,10 +185,6 @@ function fixture(t, case_) {
 }
 
 function vajraEnv(home, tmp) {
-  // A minimal environment, built from scratch rather than spreading the
-  // developer's (copied from registry-presets.e2e.test.mjs): an install
-  // must never receive credentials from the outer environment or proxy
-  // variables shell-inner is about to set itself.
   return {
     HOME: home,
     TMPDIR: tmp,
@@ -285,8 +211,6 @@ for (const case_ of CASES) {
     timeout: 600_000,
   }, async t => {
     const { home, project, tmp } = fixture(t, case_)
-    // The file names the preset's hosts and omits `env`: applied only for a developer who trusted it (guard/project-trust.ts),
-    // recorded here the way `vajra trust --yes` records it.
     trustPolicyFile(project, vajraEnv(home, tmp))
     const cacheDir = projectCacheDir(project, home)
     const script = [
@@ -330,9 +254,6 @@ for (const case_ of CASES) {
     } catch (error) {
       failed(error.message)
     }
-    // As in registry-presets.e2e.test.mjs: a denied host outside the preset
-    // means the preset is incomplete for this workflow, even if the
-    // workflow happened to succeed anyway.
     const presetHosts = new Set(NETWORK_PRESETS[ecosystemById(case_.id).preset] ?? [])
     const unexpected = denials.filter(line => {
       const host = line.split(' ')[0]

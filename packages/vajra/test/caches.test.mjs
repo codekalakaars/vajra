@@ -21,13 +21,6 @@ import { basename, dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { runInView } from './support/run-in-view.mjs'
 
-/**
- * The per-project tool caches, through the full stack where a tool exists on this machine.
- *
- * Each test sets HOME to a throwaway directory, so nothing is written to the developer's real home.
- * The cache lives below that HOME, and the shell reaches only the cache of the project it is on.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
 const { prepareLaunch } = await import(pathToFileURL(join(dist, 'cli', 'session-launch.js')).href)
@@ -39,8 +32,6 @@ const view = probeBubblewrap()
 const skipView = view.works ? false : `bubblewrap cannot build the view here: ${view.detail}`
 const bwrap = view.path ?? 'bwrap'
 
-// A home under /var/tmp stays visible in the view. /tmp is a private tmpfs inside it, so a home there
-// would hide the cache's parent and make the isolation test prove less than it looks.
 const base = existsSync('/var/tmp') ? '/var/tmp' : tmpdir()
 
 const quote = value => `'${value.replaceAll("'", "'\\''")}'`
@@ -69,7 +60,6 @@ function tempRoot(t, prefix) {
   return root
 }
 
-/** A throwaway home and project with the policy these tools need: src/ writable. */
 function fixture(t, rights = { write: true }) {
   const root = tempRoot(t, 'vajra-cache-project-')
   const home = join(root, 'home')
@@ -88,8 +78,6 @@ function countFiles(dir) {
   }
   return count
 }
-
-// ---- the naming and creation rules -------------------------------------------------------------
 
 test('the cache name is stable for one project and differs between two', () => {
   const home = mkdtempSync(join(tmpdir(), 'vajra-cache-home-'))
@@ -132,8 +120,6 @@ test('the cache directory and every tool folder are made private (0700)', () => 
   try {
     const dir = projectCacheDir(project, home)
     ensureProjectCache(dir)
-    // MAVEN_OPTS is an option string naming a path under dir, not a path
-    // itself, so only values that are paths under dir are statted here.
     for (const path of [dir, ...Object.values(cacheEnvironment(dir)).filter(value => value.startsWith(`${dir}/`))]) {
       assert.equal(statSync(path).mode & 0o777, 0o700, `${path} must be 0700`)
     }
@@ -144,10 +130,6 @@ test('the cache directory and every tool folder are made private (0700)', () => 
 })
 
 test('the environment names each tool and keeps HOME and XDG_CACHE_HOME alone', () => {
-  // The nine original entries are unchanged (asserted as a subset in
-  // ecosystems.test.mjs); the full set now also covers the ecosystems in the
-  // table (Maven, Gradle, C/C++, .NET, PHP, Ruby, Deno, Dart/Flutter,
-  // Elixir, Haskell, Zig; SwiftPM has no cache variable to name).
   assert.deepEqual(cacheEnvironment('/cache'), {
     npm_config_cache: '/cache/npm',
     pnpm_config_store_dir: '/cache/pnpm-store',
@@ -156,13 +138,7 @@ test('the environment names each tool and keeps HOME and XDG_CACHE_HOME alone', 
     UV_CACHE_DIR: '/cache/uv',
     GOCACHE: '/cache/go-build',
     GOMODCACHE: '/cache/go-mod',
-    // GOPATH joins the set so the go command can keep its sumdb lookup state
-    // (GOPATH/pkg/sumdb) in the project cache instead of the denied home
-    // directory; see the Go row in src/ecosystems/index.ts.
     GOPATH: '/cache/gopath',
-    // GOTMPDIR joins the set so `go test` can execute its test binary from
-    // the project cache instead of the noexec view /tmp (see the Go row in
-    // src/ecosystems/index.ts and test/stack-workflows.test.mjs).
     GOTMPDIR: '/cache/go-tmp',
     BUN_INSTALL_CACHE_DIR: '/cache/bun',
     CARGO_HOME: '/cache/cargo',
@@ -255,8 +231,6 @@ test('the launch summary names the project cache', t => {
   }
 })
 
-// ---- npm -----------------------------------------------------------------------------------------
-
 test('npm install writes its logs under the project cache and not under home', { skip: skipView || (npm ? false : 'npm is not installed') }, t => {
   const { home, project } = fixture(t)
   const app = join(project, 'src', 'app')
@@ -281,8 +255,6 @@ test('npm does not warn about an unknown store-dir environment config', { skip: 
   mkdirSync(app, { recursive: true })
   writeFileSync(join(app, 'package.json'), JSON.stringify({ name: 'app', version: '1.0.0', private: true }))
 
-  // `npm_config_store_dir` was the old pnpm variable; npm read it as its own config and warned on every
-  // run. These are the commands that printed the warning, so a regression shows up here.
   for (const command of ['npm --version', 'npm config get cache', 'cd src/app && npm ls']) {
     const result = runInView(project, command, bwrap, { home })
     assert.equal(result.status, 0, `${command}: ${result.stderr}`)
@@ -290,10 +262,6 @@ test('npm does not warn about an unknown store-dir environment config', { skip: 
   }
 })
 
-// ---- pnpm ----------------------------------------------------------------------------------------
-
-// pnpm writes a lockfile and replaces files while it links packages, so its folder needs delete as well
-// as write. `src/` covers `src/app/node_modules`; the test does not add a rule for node_modules itself.
 const pnpmPolicy = { write: true, delete: true }
 
 test('pnpm store path points under the project cache', { skip: skipView || (pnpm ? false : 'pnpm is not installed') }, t => {
@@ -322,8 +290,6 @@ test('an offline pnpm install writes its store under the project cache and not u
   assert.ok(countFiles(store) > 0, `pnpm should have written its store under ${store}`)
 })
 
-// ---- yarn ----------------------------------------------------------------------------------------
-
 test('an offline yarn install writes YARN_CACHE_FOLDER under the project cache and not under home', { skip: skipView || (yarn ? false : 'yarn is not installed') }, t => {
   const { home, project } = fixture(t)
   const app = join(project, 'src', 'app')
@@ -341,13 +307,7 @@ test('an offline yarn install writes YARN_CACHE_FOLDER under the project cache a
   assert.ok(countFiles(cache) > 0, `yarn should have written its cache under ${cache}`)
 })
 
-// ---- bun -----------------------------------------------------------------------------------------
-
-/**
- * Bun's install is not exercised here: it stages files in its cache and renames them into the project,
- * and the cache is a separate bind mount, so that rename fails with EXDEV even though the variable is
- * honoured. `bun pm cache` is the cache bun reports, so it proves the variable without that limitation.
- */
+// Bun's install is not exercised here: it stages files in its cache and renames them into the project, and the cache is a separate bind mount, so that rename fails with EXDEV even though the variable is honoured; `bun pm cache` proves the variable without that limitation.
 test('bun pm cache names the project cache', { skip: skipView || (bun ? false : 'bun is not installed') }, t => {
   const { home, project } = fixture(t)
   const app = join(project, 'src', 'app')
@@ -360,18 +320,7 @@ test('bun pm cache names the project cache', { skip: skipView || (bun ? false : 
   assert.equal(existsSync(join(home, '.bun')), false, 'bun must not report its cache under home')
 })
 
-// ---- pip -----------------------------------------------------------------------------------------
-
-/**
- * A wheel of a tiny package, made here so the test needs no index and no network. pip's HTTP cache is
- * only written for an HTTPS index, so the test serves this wheel from a localhost HTTPS server with a
- * self-signed certificate; that is still offline, and it is the only way pip writes under its cache.
- *
- * The folder inside the cache differs by version: pip before 23.3 writes under `http/`, and pip 23.3
- * and later write under `http-v2/`. Both honour `PIP_CACHE_DIR` (verified with pip 22.0.2, which writes
- * under `http/`, and with current pip, which writes under `http-v2/`), so only the subfolder name is
- * version-dependent, not whether the cache is used.
- */
+// A wheel made here so the test needs no index and no network: pip's HTTP cache is only written for an HTTPS index, so this serves the wheel from a localhost HTTPS server with a self-signed certificate (still offline, the only way pip writes under its cache); the cache subfolder differs by pip version (http/ before 23.3, http-v2/ after), both honouring PIP_CACHE_DIR.
 function writeWheel(dir) {
   const script = `
 import base64, hashlib, os, zipfile
@@ -455,8 +404,6 @@ test('pip install writes its HTTP cache under the project cache and not under ho
 
   const cache = join(projectCacheDir(project, home), 'pip')
 
-  // The version-independent claim is that pip honours PIP_CACHE_DIR. These two checks prove that inside
-  // the shell without depending on where any pip version keeps its files.
   const envResult = runInView(project, 'printf %s "$PIP_CACHE_DIR"', bwrap, { home })
   assert.equal(envResult.status, 0, envResult.stderr)
   assert.equal(envResult.stdout.trim(), cache, 'PIP_CACHE_DIR inside the shell should name the project pip cache')
@@ -473,8 +420,6 @@ test('pip install writes its HTTP cache under the project cache and not under ho
   assert.equal(existsSync(join(home, '.cache', 'pip')), false, 'pip must not write its default cache into home')
   assert.equal(existsSync(join(home, '.pip')), false)
 
-  // pip 22.0.2 was verified to write its HTTP cache too, only under `http/` instead of `http-v2/`, so
-  // files being written is asserted for every version and only the subfolder name follows the version.
   const versionResult = spawnSync(python, ['-m', 'pip', '--version'], { encoding: 'utf-8' })
   const versionMatch = /pip (\d+)\.(\d+)(?:\.(\d+))?/.exec(versionResult.stdout ?? '')
   const pipVersion = versionMatch ? [Number(versionMatch[1]), Number(versionMatch[2]), Number(versionMatch[3] ?? 0)] : null
@@ -496,8 +441,6 @@ test('pip install writes its HTTP cache under the project cache and not under ho
   }
 })
 
-// ---- go ------------------------------------------------------------------------------------------
-
 test('go build writes GOCACHE under the project cache and not under home', { skip: skipView || (go ? false : 'go is not installed') }, t => {
   const { home, project } = fixture(t)
   const module = join(project, 'src', 'gomod')
@@ -511,8 +454,6 @@ test('go build writes GOCACHE under the project cache and not under home', { ski
   const cache = join(projectCacheDir(project, home), 'go-build')
   assert.ok(countFiles(cache) > 0, `go should have written its build cache under ${cache}`)
 })
-
-// ---- isolation -----------------------------------------------------------------------------------
 
 const cargo = toolPath('cargo')
 
@@ -618,7 +559,6 @@ test('a shell on one project can use its own cache but cannot list or write anot
   ensureProjectCache(betaCache)
   writeFileSync(join(alphaCache, 'cargo', 'marker'), 'project A cargo home')
 
-  // The project the shell is on can use its own cache; otherwise the denials below would prove nothing.
   const own = runInView(beta, `touch ${quote(join(betaCache, 'npm', 'ok'))}`, bwrap, { home })
   assert.equal(own.status, 0, own.stderr)
   assert.ok(existsSync(join(betaCache, 'npm', 'ok')))
@@ -631,9 +571,6 @@ test('a shell on one project can use its own cache but cannot list or write anot
   const readOtherCargoHome = runInView(beta, `cat ${quote(join(alphaCache, 'cargo', 'marker'))}`, bwrap, { home })
   assert.notEqual(readOtherCargoHome.status, 0, 'another project\'s CARGO_HOME must not be readable')
 
-  // The view now holds only the current project's cache, so listing a parent may show that one
-  // name but must never show another project. (Before the allowlisted view, Landlock denied the
-  // listing outright because the parents did not exist in it.)
   const listParent = runInView(beta, `ls ${quote(join(home, '.cache', 'vajra'))} 2>&1`, bwrap, { home })
   assert.ok(listParent.status !== 0 || !listParent.stdout.includes(basename(alphaCache)), 'the shared cache parent must not reveal another project\'s cache')
   const listProjects = runInView(beta, `ls ${quote(join(home, '.cache', 'vajra', 'projects'))} 2>&1`, bwrap, { home })

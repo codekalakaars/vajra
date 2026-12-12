@@ -17,9 +17,7 @@ const root = t => {
 }
 
 test('a state root under a special filesystem is refused at once, naming the fix, instead of looping in mkdir', () => {
-  // Node's recursive mkdirSync never returns for a missing child of /proc:
-  // it retries the level forever. The creatability check must turn that
-  // hang into this refusal (if it ever regresses, this test times out).
+  // Node's recursive mkdirSync never returns for a missing child of /proc (it retries forever); the creatability check must turn that into a refusal instead of a hang.
   assert.equal(uncreatableAncestor('/proc/vajra-test-state/vajra/activity'), '/proc')
   assert.throws(
     () => assertDirCreatable('/proc/vajra-test-state/vajra/activity', 'the activity directory', 'point XDG_STATE_HOME at a writable directory'),
@@ -33,7 +31,7 @@ test('a state root under a read-only directory is refused with the fix, and a wr
   const ro = join(base, 'ro')
   mkdirSync(ro, { mode: 0o555 })
   chmodSync(ro, 0o555)
-  t.after(() => { try { chmodSync(ro, 0o755) } catch { /* the throwaway cleanup may run first */ } })
+  t.after(() => { try { chmodSync(ro, 0o755) } catch {} })
   assert.equal(uncreatableAncestor(join(ro, 'state', 'vajra', 'activity')), ro)
   assert.throws(
     () => assertDirCreatable(join(ro, 'state'), 'the activity directory', 'make it writable'),

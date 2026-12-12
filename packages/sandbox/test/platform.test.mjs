@@ -13,14 +13,6 @@ import {
   unsupportedNodeMessage,
 } from '../dist/platform.js'
 
-// ---------------------------------------------------------------------------
-// Platform gate
-// ---------------------------------------------------------------------------
-//
-// The point of these tests is that the supported set is exactly {linux} and
-// that nothing else is in it. If someone re-adds a platform target without a
-// confinement mechanism behind it, this fails — which is the intended alarm.
-
 describe('isSupportedPlatform', () => {
   it('supports Linux and nothing else', () => {
     assert.deepEqual([...SUPPORTED_PLATFORMS], ['linux'])
@@ -30,8 +22,8 @@ describe('isSupportedPlatform', () => {
     assert.equal(isSupportedPlatform('linux'), true)
   })
 
-  it('rejects macOS', () => {
-    assert.equal(isSupportedPlatform('darwin'), false)
+  it('rejects a non-Linux platform', () => {
+    assert.equal(isSupportedPlatform('freebsd'), false)
   })
 
   it('rejects Windows', () => {
@@ -46,7 +38,7 @@ describe('isSupportedPlatform', () => {
 
   it('is not case-insensitive — platform ids are exact', () => {
     assert.equal(isSupportedPlatform('Linux'), false)
-    assert.equal(isSupportedPlatform('DARWIN'), false)
+    assert.equal(isSupportedPlatform('FREEBSD'), false)
     assert.equal(isSupportedPlatform('WIN32'), false)
   })
 
@@ -68,32 +60,29 @@ describe('unsupportedPlatformMessage', () => {
   })
 
   it('says Linux is what is supported', () => {
-    assert.match(unsupportedPlatformMessage('darwin'), /supports Linux only/)
+    assert.match(unsupportedPlatformMessage('freebsd'), /supports Linux only/)
   })
 
   it('explains why rather than just refusing', () => {
-    const message = unsupportedPlatformMessage('darwin')
+    const message = unsupportedPlatformMessage('freebsd')
     assert.match(message, /Landlock/)
   })
 
-  it('tells a macOS user the truth: there is no Seatbelt backend', () => {
-    const message = unsupportedPlatformMessage('darwin')
-    assert.doesNotMatch(message, /Seatbelt/)
+  it('is plain that there is no other backend to fall back on', () => {
+    const message = unsupportedPlatformMessage('freebsd')
+    assert.doesNotMatch(message, /backend/)
+    assert.match(message, /nothing\s+Vajra could enforce/)
   })
 
   it('points Windows users at WSL2', () => {
     assert.match(unsupportedPlatformMessage('win32'), /WSL2/)
   })
 
-  it('does not tell a FreeBSD or macOS user to use WSL2', () => {
+  it('does not tell a FreeBSD user to use WSL2', () => {
     assert.doesNotMatch(unsupportedPlatformMessage('freebsd'), /WSL2/)
-    assert.doesNotMatch(unsupportedPlatformMessage('darwin'), /WSL2/)
   })
 })
 
-// The guard exits 125 (the CLI's setup-refusal code), not 1: on an unsupported
-// platform Vajra would not start at all. Run it in a child with the platform
-// faked, because process.platform cannot be set in this process.
 describe('platform guard exit code', () => {
   const guard = join(import.meta.dirname, '..', 'dist', 'platform-guard.js')
 
@@ -103,7 +92,7 @@ describe('platform guard exit code', () => {
   }
 
   it('refuses a faked non-Linux platform at 125 with the Linux-only message and no stack', () => {
-    const result = runGuard(`Object.defineProperty(process, 'platform', { value: 'darwin' })`)
+    const result = runGuard(`Object.defineProperty(process, 'platform', { value: 'freebsd' })`)
     assert.equal(result.status, 125)
     assert.match(result.stderr, /supports Linux only/)
     assert.doesNotMatch(result.stderr, /\n\s+at /)

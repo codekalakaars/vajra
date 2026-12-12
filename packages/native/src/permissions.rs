@@ -87,10 +87,6 @@ pub fn save_permissions(project_dir: String, config: PermissionsConfig) -> Resul
         .map_err(|e| Error::from_reason(format!("Failed to write '{}': {}", path.display(), e)))
 }
 
-/// The rights for one project-relative path. An exact key wins. Otherwise the
-/// longest directory key (one ending in `/`) that contains the path decides, so a
-/// rule for `secrets/` covers everything beneath it. Anything unmatched gets the
-/// default.
 pub fn effective(config: &PermissionsConfig, path: &str) -> FilePermissions {
     if let Some(exact) = config.files.get(path) {
         return exact.clone();
@@ -202,9 +198,7 @@ mod tests {
         assert!(effective(&config, "src/lib/a.rs").write);
         assert!(!effective(&config, "src/secret").read);
         assert!(!effective(&config, "src/secret/deep/x").read);
-        // An exact file key beats the directory that contains it.
         assert!(effective(&config, "src/secret/open.txt").read);
-        // Not a prefix of the name: `src/` does not cover `srcs/`.
         assert!(!effective(&config, "srcs/a.rs").write);
     }
 

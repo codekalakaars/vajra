@@ -7,14 +7,6 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { trustPolicyFile } from './support/trust.mjs'
 
-/**
- * The user-level per-agent configuration (`$XDG_CONFIG_HOME/vajra/config.json`):
- * parsing and refusals, precedence, the network/env floor against a cloned
- * project's `.vajra.json`, per-agent separation on every launch path,
- * grants, invisibility inside the sandbox, the `vajra config` command and
- * the doctor row. Full-stack runs need bubblewrap and skip like the rest.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
@@ -41,7 +33,6 @@ test('the network floor: open is looser, a foreign host is looser, a subset is s
   const superset = floorNetwork(parseNetworkPolicy({ mode: 'restricted', allow: ['api.anthropic.com:443', 'evil.example:443'] }), user)
   assert.equal(superset.ignored, true)
   assert.deepEqual(superset.effective.effective, ['api.anthropic.com:443'])
-  // A restricted project under a user's open mode is stricter, honoured whole.
   const projectRestricted = floorNetwork(parseNetworkPolicy({ mode: 'restricted', allow: ['evil.example:443'] }), parseNetworkPolicy({ mode: 'open' }))
   assert.equal(projectRestricted.ignored, false)
   assert.deepEqual(projectRestricted.effective.effective, ['evil.example:443'])
@@ -65,7 +56,6 @@ test('the env floor: passthrough is looser, an uncovered allow entry is looser, 
   assert.deepEqual(stricter.effective.allow, ['PREFIX_ONE'])
   assert.deepEqual(stricter.effective.deny, ['USER_DENY'])
 
-  // Covered wildcards and a project deny that already carries the user's: no ignoring.
   const fine = floorEnv(parseEnvPolicy({ mode: 'filtered', allow: ['PREFIX_TWO'], deny: ['USER_DENY'] }), user)
   assert.equal(fine.ignored, false)
 
@@ -134,7 +124,6 @@ function fixture(t) {
     chmodSync(configFile, 0o600)
   }
   const writeProject = (value) => writeFileSync(join(project, '.vajra.json'), JSON.stringify(value, null, 2) + '\n')
-  // The developer's consent to the project's file as it is now (guard/project-trust.ts), in the state directory under this home.
   const trust = () => trustPolicyFile(project, env)
   return { root, project, home, bin, temp, xdg, configDir, configFile, shared, sharedWrite, sharedSecret, env, run, fake, writeConfig, writeProject, trust }
 }
@@ -174,7 +163,6 @@ test('config validate: every malformed shape is refused naming the file, the key
     assert.match(result.stderr, new RegExp(fx.configFile.replaceAll('/', '\\/')), 'names the file')
     assert.match(result.stderr, pattern, JSON.stringify(value))
   }
-  // A missing file is valid: it means the built-in defaults, silently.
   rmSync(fx.configFile)
   const missing = fx.run(['config', 'validate'])
   assert.equal(missing.status, 0, missing.stderr)
@@ -215,20 +203,16 @@ test('precedence: agent preset beats default, the project file beats both, --pre
     default: { preset: 'review' },
     agents: { opencode: { preset: 'balanced' } },
   })
-  // Claude gets the default review preset: read-only.
   let result = fx.run(['run', '--headless', '--agent', 'claude', '--', 'sh', '-c', script])
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /refused/)
-  // OpenCode's own balanced preset overrides the default.
   result = fx.run(['run', '--headless', '--agent', 'opencode', '--', 'sh', '-c', script])
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /wrote/)
   writeFileSync(join(fx.project, 'src', 'note.txt'), 'before\n')
-  // An explicit --preset wins over the user config's preset for this run.
   result = fx.run(['run', '--headless', '--preset', 'balanced', '--agent', 'claude', '--', 'sh', '-c', script])
   assert.match(result.stdout, /wrote/)
   writeFileSync(join(fx.project, 'src', 'note.txt'), 'before\n')
-  // The project's own file wins over every preset, user's included.
   fx.writeProject({ version: 1 })
   result = fx.run(['run', '--headless', '--agent', 'opencode', '--', 'sh', '-c', script])
   assert.match(result.stdout, /refused/)
@@ -243,7 +227,6 @@ test('floor: a project network open cannot loosen a restricted user network, in 
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stderr, /network: restricted to api\.anthropic\.com:443/)
   assert.match(result.stderr, /^vajra: ignored \.vajra\.json network: it is looser than your configuration for claude$/m)
-  // The same ship with env omitted loosens a filtered user env the same way.
   fx.writeConfig({ version: 1, agents: { claude: {
     network: { mode: 'restricted', presets: ['anthropic'] },
     env: { mode: 'filtered', allow: ['USER_KEEP'] },
@@ -338,12 +321,8 @@ test('per-agent separation: one file gives claude, opencode and codex different 
   const opencode = fx.run(['run', '--headless', '--agent', 'opencode', '--', 'opencode'], { env: vars })
   assert.equal(opencode.status, 0, opencode.stderr)
   assert.match(opencode.stdout, /CLAUDE_ONLY_VAR=\[unset\] OPENCODE_ONLY_VAR=\[o\] CODEX_ONLY_VAR=\[unset\]/)
-  // Changed expectation, deliberately: OpenCode's user `network.allow` now adds the registry host
-  // to the built-in default (its own model hosts) instead of replacing it.
   assert.match(opencode.stderr, /network: restricted to models\.opencode\.ai:443, opencode\.ai:443, registry\.npmjs\.org:443; config: opencode/)
 
-  // Codex is the same agent by --agent, by the direct command spelling, and by
-  // basename inference on `vajra run`.
   for (const args of [
     ['run', '--headless', '--agent', 'codex', '--', 'codex'],
     ['--headless', 'codex'],
@@ -356,7 +335,7 @@ test('per-agent separation: one file gives claude, opencode and codex different 
   }
 })
 
-test('the T3 wrapper form (--headless --no-notice --agent) picks up that agent section and nothing else', { skip }, t => {
+test('the headless wrapper form (--headless --no-notice --agent) picks up that agent section and nothing else', { skip }, t => {
   const fx = fixture(t)
   fx.writeConfig({ version: 1, agents: { claude: { env: { mode: 'filtered', allow: ['WRAPPER_VAR'] } } } })
   fx.writeProject({ version: 1 })
@@ -411,12 +390,10 @@ test('grants are refused inside the project, inside another agent state, over re
   assert.match(result.stderr, /another agent|inside codex's state/)
   assert.match(result.stderr, /\.codex/)
 
-  // The same path under its own agent is already granted by the profile, not refused.
   fx.writeConfig({ version: 1, agents: { codex: { grants: { read: [join(fx.home, '.codex')] } } } })
   result = fx.run(['run', '--headless', '--agent', 'codex', '--', 'sh', '-c', 'true'])
   assert.equal(result.status, 0, result.stderr)
 
-  // A write grant over opencode's deliberately read-only config directory is refused.
   fx.writeConfig({ version: 1, agents: { opencode: { grants: { write: [join(fx.xdg, 'opencode')] } } } })
   result = fx.run(['run', '--headless', '--agent', 'opencode', '--', 'sh', '-c', 'true'])
   assert.equal(result.status, 125, result.stderr)
@@ -438,8 +415,6 @@ test('the user config file itself is invisible inside the sandbox, by XDG and by
   assert.match(result.stdout, /config-absent/)
   assert.match(result.stdout, /config-unreadable/)
 
-  // With a relative XDG the file lives under home; home's view contains only
-  // granted entries, so ~/.config/vajra is not there either.
   const homeConfigDir = join(fx.home, '.config', 'vajra')
   mkdirSync(homeConfigDir, { recursive: true, mode: 0o700 })
   chmodSync(homeConfigDir, 0o700)
@@ -481,15 +456,11 @@ test('user git commit opt-in applies only where the project file is silent, and 
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /commit-wrote/)
 
-  // The project's explicit read-only wins over the user's opt-in.
   rmSync(join(fx.project, '.git', 'session-marker'), { force: true })
   fx.writeProject({ version: 1, git: 'read-only' })
   result = fx.run(['run', '--headless', '--agent', 'claude', '--', 'sh', '-c', 'touch .git/session-marker && echo commit-wrote || echo commit-refused'])
   assert.match(result.stdout, /commit-refused/)
 
-  // A pointer .git that is not a validated linked worktree of this project refuses commit
-  // mode exactly as a project file setting it would. (A validated linked worktree is allowed:
-  // see linked-worktree.test.mjs.)
   rmSync(join(fx.project, '.git'), { recursive: true, force: true })
   writeFileSync(join(fx.project, '.git'), `gitdir: ${join(fx.root, 'elsewhere-git')}\n`)
   fx.writeProject({ version: 1 })
@@ -498,10 +469,6 @@ test('user git commit opt-in applies only where the project file is silent, and 
   assert.match(result.stderr, /git commit mode/)
 })
 
-// `git` is a floored key too since the developer's consent was added (guard/project-floor.ts): commit mode makes `.git`
-// writable, so a project file's `"git": "commit"` is looser than the user configuration's read-only (and than the
-// built-in read-only), and applies only for a file the developer trusted. A project file silent on git still takes the user's
-// setting, and a project's explicit read-only still wins over the user's commit opt-in (stricter).
 test('git precedence: a project commit opt-in applies where the user config says read-only only once the file is trusted', { skip }, t => {
   const fx = fixture(t)
   mkdirSync(join(fx.project, '.git'), { recursive: true })
@@ -517,7 +484,6 @@ test('git precedence: a project commit opt-in applies where the user config says
   const trusted = fx.run(probe)
   assert.equal(trusted.status, 0, trusted.stderr)
   assert.match(trusted.stdout, /commit-wrote/)
-  // And a project file silent on git under a user read-only stays read-only.
   rmSync(join(fx.project, '.git', 'session-marker'), { force: true })
   fx.writeProject({ version: 1, env: { mode: 'filtered' } })
   const silent = fx.run(probe)
@@ -529,13 +495,10 @@ test('config set/show/unset round trip: adds, sources, atomic private file, unre
   const set = (args) => fx.run(['config', 'set', ...args])
   const show = (agent) => fx.run(['config', 'show', ...(agent ? ['--agent', agent] : [])])
 
-  // No file: built-in defaults, and no environment value anywhere in the output.
   let out = show('claude')
   assert.equal(out.status, 0, out.stderr)
   assert.match(out.stdout, /not present/)
   assert.match(out.stdout, /preset: balanced \(source: built-in\)/)
-  // Changed expectation, deliberately: with nothing set a session gets the restricted built-in
-  // default, so `show` says so (it used to print the wrong `open (built-in)`).
   assert.match(out.stdout, /network\.mode: restricted \(built-in default\) \(source: built-in\)/)
   assert.match(out.stdout, /network\.built-in-hosts: api\.anthropic\.com:443/)
   assert.match(out.stdout, /network\.effective-hosts: api\.anthropic\.com:443, platform\.claude\.com:443/)
@@ -576,12 +539,10 @@ test('config set/show/unset round trip: adds, sources, atomic private file, unre
   assert.match(out.stdout, /agent: \(default\)/)
   assert.match(out.stdout, /env\.mode: filtered \(source: default\)/)
 
-  // Grants round trip through the same validation.
   assert.equal(set(['claude', 'grants.read', fx.shared]).status, 0)
   out = show('claude')
   assert.match(out.stdout, new RegExp(`grants\\.read: ${fx.shared.replaceAll('/', '\\/')} \\(source: agents\\.claude\\)`))
 
-  // Unset one entry, then the whole scalar; an absent entry is refused and changes nothing.
   assert.equal(fx.run(['config', 'unset', 'claude', 'network.allow', 'registry.npmjs.org:443']).status, 0)
   const before = readFileSync(fx.configFile, 'utf-8')
   const refused = fx.run(['config', 'unset', 'claude', 'network.allow', 'registry.npmjs.org:443'])
@@ -627,8 +588,6 @@ test('config set refuses off-whitelist keys, bad values and symlinks, leaving th
     assert.equal(result.status, 125, `${args.join(' ')}\n${result.stderr}`)
     assert.equal(readFileSync(fx.configFile, 'utf-8'), before, `${args.join(' ')} changed the file`)
   }
-  // Opening the network while its allowlist is still there would be refused
-  // by the loader, so the set is refused too.
   assert.equal(set(['claude', 'network.allow', 'registry.npmjs.org:443']).status, 0)
   const withAllow = readFileSync(fx.configFile, 'utf-8')
   assert.equal(set(['claude', 'network.mode', 'open']).status, 125)

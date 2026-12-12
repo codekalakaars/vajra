@@ -9,14 +9,6 @@ import { pathToFileURL } from 'node:url'
 import { Script } from 'node:vm'
 import { setTimeout as delay } from 'node:timers/promises'
 
-/**
- * `vajra ui`: one read-only dashboard over every recorded session, plus a
- * verified stop. Fake sessions are crafted under a temporary state home (as
- * in status.test.mjs); the one real stop needs bubblewrap and is skipped
- * without it. Every spawned process gets a temporary HOME/state home and
- * no display, and everything started here is killed by the test cleanup.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
@@ -40,7 +32,7 @@ function fixture(t) {
   const track = child => { spawned.push(child); return child }
   t.after(() => {
     for (const child of spawned) {
-      try { child.kill('SIGKILL') } catch { /* already gone */ }
+      try { child.kill('SIGKILL') } catch {}
     }
     rmSync(root, { recursive: true, force: true })
   })
@@ -64,7 +56,6 @@ function fixture(t) {
     writeFileSync(join(dir, 'events.jsonl'), events.map(event => JSON.stringify(event)).join('\n') + (events.length ? '\n' : ''))
     return dir
   }
-  /** Start `vajra ui` and wait for the printed dashboard address. */
   async function startUi(args = []) {
     const child = track(spawn(process.execPath, [cli, 'ui', ...args], { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] }))
     let text = ''
@@ -97,7 +88,7 @@ function fixture(t) {
       })
       return { child, port, token, base, call, raw, exited: new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal }))) }
     } catch (error) {
-      try { child.kill('SIGKILL') } catch { /* already gone */ }
+      try { child.kill('SIGKILL') } catch {}
       throw error
     }
   }
@@ -145,7 +136,6 @@ test('ui with zero sessions: empty list, empty-state page, unknown detail is 404
   assert.match(html, /prefers-color-scheme/)
   assert.equal((await ui.call('/api/sessions/20260101-000000-aaaa')).status, 404)
 
-  // Ctrl-C (SIGINT) ends it cleanly.
   ui.child.kill('SIGINT')
   const end = await Promise.race([ui.exited, delay(10_000).then(() => null)])
   assert.ok(end !== null, 'ui did not exit on SIGINT')
@@ -225,7 +215,6 @@ test('ui lists running/stale first then ended, and detail bounds hosts, changes,
   assert.deepEqual(outside.notInView, ['/etc/passwd'])
   assert.deepEqual(detail.notes, ['a note'])
 
-  // A refused/invalid stop cannot signal a stale or ended session.
   assert.equal((await ui.call('/api/sessions/20260101-000001-bbbb/stop', { method: 'POST', body: {} })).status, 409)
   assert.equal((await ui.call('/api/sessions/20260101-000002-cccc/stop', { method: 'POST', body: {} })).status, 409)
   assert.equal((await ui.call('/api/sessions/nope/stop', { method: 'POST', body: {} })).status, 404)
@@ -263,7 +252,6 @@ test('ui bounds every list and cuts long strings, whatever the record holds', as
   for (let index = 0; index < 150; index += 1) events.push({ kind: 'change', t: index, op: 'created', path: `f${index}.txt` })
   for (let index = 0; index < 150; index += 1) events.push({ kind: 'exec', t: index, pid: 1, argv: [`prog${index}`] })
   fx.record('20260101-000020-eeee', { pid: gone, endedAt: Date.now() - 1_000 }, events)
-  // 105 ended sessions in all, so the list cap is what is being measured.
   for (let index = 1; index < 105; index += 1) {
     fx.record(`20260101-${String(index).padStart(6, '0')}-${index.toString(16).padStart(4, '0')}`, { pid: gone, endedAt: Date.now() - 1_000 - index })
   }
@@ -375,7 +363,6 @@ test('ui export route downloads exactly what the CLI export writes, behind the s
     pid: gone,
     endedAt: Date.now() - 1_000,
     exitCode: 0,
-    // A hostile recorded name: it must never reach the download filename.
     name: 'evil\r\nContent-Disposition: forged <script>alert(1)</script>',
   }, [
     { kind: 'exec', t: 1, pid: 1, argv: ['make', 'test'] },
@@ -384,7 +371,6 @@ test('ui export route downloads exactly what the CLI export writes, behind the s
   ])
   const ui = await fx.startUi()
 
-  // The CLI renderer is the one source of truth, in both formats.
   for (const format of ['md', 'json']) {
     const run = spawnSync(process.execPath, [cli, 'activity', 'export', '20260101-000040-e001', '--format', format], { cwd: fx.project, env: fx.env, encoding: 'utf-8', timeout: 30_000 })
     assert.equal(run.status, 0, run.stderr)
@@ -397,13 +383,10 @@ test('ui export route downloads exactly what the CLI export writes, behind the s
     assert.equal(await res.text(), run.stdout, `the ${format} download differs from vajra activity export`)
   }
 
-  // Default format is Markdown, as the CLI's is.
   const plain = await ui.call('/api/sessions/20260101-000040-e001/export')
   assert.equal(plain.status, 200)
   assert.match(plain.headers.get('content-type'), /text\/markdown/)
 
-  // Auth and routing: no token, wrong token, foreign Host, unknown id,
-  // a bad format and a non-GET method are all refused like every other route.
   assert.equal((await ui.call('/api/sessions/20260101-000040-e001/export', { token: null })).status, 401)
   assert.equal((await ui.call('/api/sessions/20260101-000040-e001/export', { token: 'wrong' })).status, 401)
   const auth = { Authorization: `Bearer ${ui.token}` }
@@ -413,9 +396,6 @@ test('ui export route downloads exactly what the CLI export writes, behind the s
   assert.equal((await ui.call('/api/sessions/20260101-000040-e001/export?format=xml')).status, 400)
   assert.equal((await ui.call('/api/sessions/20260101-000040-e001/export', { method: 'POST', body: {} })).status, 404)
 
-  // The filename builder itself, against ids no listing would ever carry
-  // (listSessions only accepts generated ids, but the route must not trust
-  // that): every result is one safe filename token, whatever goes in.
   const { exportFilename } = await import(pathToFileURL(join(dist, 'ui', 'server.js')).href)
   for (const hostileId of ['bad\nid\r"x" ../../etc', '..', '', '...', 'a/b\\c:d*e?f"g<h>i|j', '\u001b[31mevil', 'x'.repeat(300)]) {
     for (const format of ['md', 'json']) {

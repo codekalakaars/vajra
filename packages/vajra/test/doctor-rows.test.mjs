@@ -9,10 +9,9 @@ import { pathToFileURL } from 'node:url'
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const doctor = await import(pathToFileURL(join(dist, 'cli', 'doctor.js')).href)
-const wrappers = await import(pathToFileURL(join(dist, 'cli', 'wrappers.js')).href)
 const { sandboxCapabilities } = await import('@codekalakaars/vajra-sandbox')
 
-const { renderChecklist, checkAgents, checkActivity, checkWrappers, probeRestrictedNetwork, probeCommandRecording, checkDashboardDir, checkShellAgents, checkUser, landlockFeatures } = doctor
+const { renderChecklist, checkAgents, checkActivity, probeRestrictedNetwork, probeCommandRecording, checkDashboardDir, checkShellAgents, checkUser, landlockFeatures } = doctor
 
 function throwaway(t) {
   const root = mkdtempSync(join(tmpdir(), 'vajra-doctor-rows-'))
@@ -51,8 +50,6 @@ function sessionDir(root, id) {
   return dir
 }
 
-// ------------------------------------------------------------- Landlock rows
-
 test('landlock features above ABI 3 say which are used: TCP and ioctl are not, abstract-socket scoping is', () => {
   assert.deepEqual(landlockFeatures(undefined), [])
   const at4 = landlockFeatures(4)
@@ -83,8 +80,6 @@ test('the Sockets row explains itself: blocked at ABI 6 with the feature list, r
   assert.match(at5.lines.join('\n'), /reachable while the network is open/)
   assert.match(at5.lines.join('\n'), /ABI 5 device-ioctl: not used/)
 })
-
-// ------------------------------------------------------------------- agents
 
 test('agents: a fake PATH reports versions with display variables removed, missing agents are info, state presence is named', (t) => {
   const root = throwaway(t)
@@ -132,8 +127,6 @@ test('agents: a hung --version times out as a problem instead of hanging doctor'
   assert.match(found.detail, /did not answer --version/)
 })
 
-// ----------------------------------------------------------------- activity
-
 test('activity: missing is ok and will be created 0700; an existing 0700 directory counts its sessions', (t) => {
   const root = throwaway(t)
   const env = envFor(root)
@@ -162,7 +155,6 @@ test('activity: a permissive mode is a problem naming the exact chmod; a symboli
   const loose = checkActivity({ env })
   assert.equal(loose.status, 'problem')
   assert.match(loose.fix, new RegExp(`chmod 700 ${dir}`))
-  // A symlink to a filled tree: the count behind it must not be taken.
   const target = join(root, 'elsewhere')
   mkdirSync(target, { recursive: true })
   sessionDir(target, '20261211-010203-abcd')
@@ -174,77 +166,6 @@ test('activity: a permissive mode is a problem naming the exact chmod; a symboli
   assert.equal(linked.data.sessions, 0)
   assert.match(linked.fix, /unlink/)
 })
-
-// ----------------------------------------------------------------- wrappers
-
-function writeWrapper(root, env, { agent = 'claude', marker = true, probeBody = null } = {}) {
-  const defs = wrappers.WRAPPER_AGENTS
-  const def = defs.find(d => d.id === agent)
-  const dir = wrappers.defaultWrappersDir(env)
-  const targetDir = join(dir, def.id)
-  mkdirSync(targetDir, { recursive: true })
-  const target = join(targetDir, def.exeName)
-  // The embedded launcher path must exist, exactly as `wrappers check` requires.
-  const launcher = [process.execPath]
-  const realBinary = fakeScript(join(root, 'realbin'), def.binaryName, probeBody ?? 'printf "real %s\\n" "$1"')
-  const content = marker
-    ? wrappers.wrapperScriptContent(launcher, def, realBinary)
-    : '#!/bin/sh\necho not a wrapper\n'
-  writeFileSync(target, content)
-  chmodSync(target, 0o755)
-  return { dir, target, realBinary, launcher }
-}
-
-test('wrappers: none installed is one informational row saying how to install them', (t) => {
-  const root = throwaway(t)
-  const env = envFor(root)
-  const rows = checkWrappers({ env })
-  assert.equal(rows.length, 1)
-  assert.equal(rows[0].status, 'info')
-  assert.equal(rows[0].id, 'wrappers')
-  assert.match(rows[0].text, /none in/)
-  assert.match(rows[0].fix, /vajra wrappers install/)
-})
-
-test('wrappers: an installed wrapper is verified like `wrappers check` — matching --version ok, differing stdout a problem', (t) => {
-  const root = throwaway(t)
-  const env = envFor(root)
-  const { target, realBinary, launcher } = writeWrapper(root, env)
-  const matching = checkWrappers({
-    env,
-    expectedLauncher: launcher,
-    runVersion: path => ({ status: 0, stdout: Buffer.from('same version\n'), error: null }),
-  })
-  assert.equal(matching.length, 1)
-  assert.equal(matching[0].status, 'ok')
-  assert.match(matching[0].text, /--version matches/)
-  assert.equal(matching[0].data.path, target)
-  assert.equal(matching[0].data.realBinary, realBinary)
-  const differing = checkWrappers({
-    env,
-    expectedLauncher: launcher,
-    runVersion: path => ({ status: 0, stdout: Buffer.from(path === target ? 'wrapper says other\n' : 'same version\n'), error: null }),
-  })
-  assert.equal(differing[0].status, 'problem')
-  assert.match(differing[0].detail, /differs/)
-  assert.match(differing[0].fix, /vajra wrappers install/)
-})
-
-test('wrappers: a file without the marker, and a wrapper embedding another build\'s launcher, are problems', (t) => {
-  const root = throwaway(t)
-  const env = envFor(root)
-  writeWrapper(root, env, { marker: false })
-  const noMarker = checkWrappers({ env, expectedLauncher: [process.execPath] })
-  assert.equal(noMarker[0].status, 'problem')
-  assert.match(`${noMarker[0].text} ${noMarker[0].detail ?? ''}`, /marker/)
-  const env2 = envFor(join(root, 'second'))
-  writeWrapper(root, env2)
-  const wrongLauncher = checkWrappers({ env: env2, expectedLauncher: ['/some/other/vajra'] })
-  assert.equal(wrongLauncher[0].status, 'problem')
-  assert.match(`${wrongLauncher[0].text} ${wrongLauncher[0].detail ?? ''}`, /not this build's launcher/)
-})
-
-// ---------------------------------------------------------- restricted probe
 
 test('restricted probe passes end to end on this machine', { skip: sandboxCapabilities().filesystem === 'enforced' ? false : 'cannot confine' }, async (t) => {
   const root = throwaway(t)
@@ -271,8 +192,6 @@ test('restricted probe: a failing namespace probe is a clear problem with the bu
 test('restricted probe: a too-long runtime path makes the proxy start fail clearly', async (t) => {
   const root = throwaway(t)
   const env = envFor(root)
-  // A private directory whose name alone pushes the socket path past the
-  // ~108-byte Unix limit, so the real proxy bind must refuse it.
   let base = root
   while (Buffer.byteLength(join(base, 'vajra-net-XXXXXX', 'egress.sock')) <= 108) base = join(base, 'a-very-long-directory-name-for-the-socket-path')
   mkdirSync(base, { recursive: true, mode: 0o700 })
@@ -313,8 +232,6 @@ test('restricted probe: a failing restricted run names its cause on one line and
   assert.doesNotMatch(found.detail, /at somewhere/)
   assert.match(found.fix, /vajra run --network restricted -- true/)
 })
-
-// ------------------------------------------------------- command recording
 
 test('command recording: a traced throwaway true that starts is ok', async (t) => {
   const root = throwaway(t)
@@ -375,8 +292,6 @@ test('command recording probe passes end to end on this machine', { skip: sandbo
   assert.equal(found.status, 'ok', `${found.text} ${found.detail ?? ''}`)
 })
 
-// -------------------------------------------------------- dashboard directory
-
 test('dashboard directory: missing and existing 0700 directories are ok when the socket path fits', (t) => {
   const root = throwaway(t)
   const env = envFor(root)
@@ -433,7 +348,6 @@ test('dashboard directory: a socket path over about 100 bytes is info with the s
   assert.equal(found.data.fits, false)
   assert.match(found.text, /dashboard cannot control sessions/)
   assert.match(found.fix, /shorten XDG_STATE_HOME/)
-  // An existing private directory at the same long path still reports its mode.
   const dir = join(longState, 'vajra', 'control')
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   chmodSync(dir, 0o700)
@@ -448,7 +362,7 @@ test('activity and dashboard rows: a state root that cannot be created is a prob
   const ro = join(root, 'ro')
   mkdirSync(ro, { mode: 0o555 })
   chmodSync(ro, 0o555)
-  t.after(() => { try { chmodSync(ro, 0o755) } catch { /* the throwaway cleanup may run first */ } })
+  t.after(() => { try { chmodSync(ro, 0o755) } catch {} })
   const env = envFor(root, { XDG_STATE_HOME: join(ro, 'state') })
   const activity = checkActivity({ env, countSessions: () => 0 })
   assert.equal(activity.status, 'problem')
@@ -460,14 +374,11 @@ test('activity and dashboard rows: a state root that cannot be created is a prob
   assert.match(dashboard.text, /cannot be created/)
   assert.match(dashboard.fix, /XDG_STATE_HOME/)
   assert.equal(dashboard.data.creatable, false)
-  // The /proc case that used to hang a session start: doctor must say so too.
   const procEnv = envFor(root, { XDG_STATE_HOME: '/proc/vajra-test-state' })
   const procActivity = checkActivity({ env: procEnv, countSessions: () => 0 })
   assert.equal(procActivity.status, 'problem')
   assert.match(procActivity.text, /cannot be created/)
 })
-
-// ---------------------------------------------------------------------- user
 
 test('user row: root is a problem naming the fix, root with the opt-in is info, a normal user has no row', () => {
   const root = checkUser({ env: {}, uid: 0 })
@@ -482,8 +393,6 @@ test('user row: root is a problem naming the fix, root with the opt-in is info, 
   assert.equal(checkUser({ env: {}, uid: 1000 }), null)
   assert.equal(checkUser({ env: {}, uid: null }), null)
 })
-
-// ------------------------------------------------------------ shell agents
 
 test('shell agents summary: the plain shell grants the installed agents, named the way a person types them', (t) => {
   const root = throwaway(t)
@@ -519,8 +428,6 @@ test('shell agents summary: existing agent state counts as installed, and none d
   assert.match(none.text, /none detected as installed, so all are granted/)
 })
 
-// -------------------------------------------------------------- render + json
-
 test('renderChecklist: info extra rows never block ready; a problem extra row does, with its fix shown', () => {
   const caps = { platform: 'linux', filesystem: 'enforced', mechanism: 'landlock', details: 'Landlock ABI 4', abi: 4 }
   const working = { path: '/usr/bin/bwrap', works: true, detail: 'ok', reason: null }
@@ -551,7 +458,7 @@ test('`vajra doctor --json` prints the documented stable shape with a throwaway 
   assert.equal(result.status, report.ready ? 0 : 1)
   assert.ok(Array.isArray(report.rows) && Array.isArray(report.problems))
   const ids = report.rows.map(r => r.id)
-  for (const expected of ['kernel', 'landlock', 'sockets', 'bubblewrap', 'network', 'config', 'restricted-network', 'command-recording', 'activity', 'dashboard-dir', 'agents.claude', 'agents.opencode', 'agents.codex', 'agents.shell', 'wrappers']) {
+  for (const expected of ['kernel', 'landlock', 'sockets', 'bubblewrap', 'network', 'config', 'restricted-network', 'command-recording', 'activity', 'dashboard-dir', 'agents.claude', 'agents.opencode', 'agents.codex', 'agents.shell']) {
     assert.ok(ids.includes(expected), `${expected} is a row`)
   }
   for (const item of report.rows) {
@@ -567,9 +474,6 @@ test('`vajra doctor --json` prints the documented stable shape with a throwaway 
   const claudeRow = report.rows.find(r => r.id === 'agents.claude')
   assert.equal(claudeRow.status, 'ok')
   assert.match(claudeRow.data.version, /fake-claude 9\.9\.9/)
-  const wrapperRow = report.rows.find(r => r.id === 'wrappers')
-  assert.equal(wrapperRow.status, 'info')
-  assert.match(wrapperRow.fix, /vajra wrappers install/)
   const socketsRow = report.rows.find(r => r.id === 'sockets')
   assert.ok(Array.isArray(socketsRow.data.features))
   const recordingRow = report.rows.find(r => r.id === 'command-recording')

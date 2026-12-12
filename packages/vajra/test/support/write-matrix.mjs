@@ -1,20 +1,10 @@
 #!/usr/bin/env node
-// Test-only: the table behind `write-matrix.test.mjs` and `scripts/rights-matrix.mjs`.
-//
-// One throwaway project per folder kind. Each kind gets its own policy, an existing `old.txt`,
-// a `sub/` with an existing file, and a read-only `ro/` next to it for the cross-folder cases.
-// Every operation runs in the same shell (one bubblewrap/Landlock/seccomp launch per kind) and
-// prints a small marker with its exit status, so the tests can assert one cell at a time.
-//
-// This file only describes cases and runs them. It does not decide what should happen; that is
-// `expectedFor()` below, taken from the table in docs/project-policy.md.
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { runInView } from './run-in-view.mjs'
 
-/** Kinds come from the task that added this matrix. The policy is the only difference between them. */
 export const KINDS = [
   { id: 'A', label: 'default read-only folder', target: 'box' },
   { id: 'B', label: 'write-only folder', target: 'box' },
@@ -44,10 +34,6 @@ const POLICIES = {
 const shellQuote = value => `'${value.replaceAll("'", "'\\''")}'`
 const nodeBinary = shellQuote(process.execPath)
 
-/**
- * The files every kind starts with. Names are unique per operation so one case cannot break
- * another when the whole batch runs in one shell.
- */
 const FIXTURE_FILES = {
   'old.txt': 'old\n',
   'existing-overwrite.txt': 'old\n',
@@ -76,7 +62,6 @@ function git(root, ...args) {
   })
 }
 
-/** Build one throwaway project. The caller removes `root`. */
 export function createFixture(kindId) {
   const kind = KINDS.find(entry => entry.id === kindId)
   if (!kind) throw new Error(`unknown folder kind ${kindId}`)
@@ -100,7 +85,6 @@ export function createFixture(kindId) {
     writeFileSync(full, content)
   }
 
-  // A read-only neighbour, used by the move-out, move-in and hard-link cases.
   mkdirSync(join(root, 'ro'), { recursive: true })
   writeFileSync(join(root, 'ro', 'keep.txt'), 'keep\n')
 
@@ -108,16 +92,7 @@ export function createFixture(kindId) {
   return { kindId, root, target }
 }
 
-/**
- * The right each operation needs, as docs/project-policy.md defines it:
- *   write  = create names and change existing files (and rewrite what the session created)
- *   delete = remove and rename (a rename removes the old name)
- *   create = new names only; what exists stays read-only and cannot be removed or renamed
- * `unspecified` is used where the document does not decide the outcome, so no test asserts it.
- */
 export function expectedFor(kindId, operationId) {
-  // Commit mode is for the operations Git itself does. Generic file operations inside `.git`
-  // have no documented intent here, so they are not asserted.
   if (kindId === 'J' && !['git-add', 'git-commit', 'git-branch'].includes(operationId)) return 'unspecified'
 
   const canCreate = ['B', 'C', 'D', 'E', 'F', 'H'].includes(kindId)
@@ -151,8 +126,6 @@ export function expectedFor(kindId, operationId) {
       return canChangeExisting ? 'ok' : 'denied'
     case 'delete-existing':
       return canDelete ? 'ok' : 'denied'
-    // A create folder also removes and renames the names made in this session (that is how a new file is saved by
-    // rename); what existed at launch is pinned by the view, which `write-forms.test.mjs` attacks.
     case 'delete-new':
     case 'rmdir':
     case 'rm-rf-subtree':
@@ -167,9 +140,6 @@ export function expectedFor(kindId, operationId) {
     case 'atomic-existing':
       return canRename ? 'ok' : 'denied'
     case 'hardlink-within':
-      // A hard link is a new name, so write/create covers it. In a create folder the source is
-      // an existing name pinned read-only in the view; the documented rights do not say whether
-      // linking that name is still "new only", so the cell is left undecided.
       if (kindId === 'D' || kindId === 'H') return 'unspecified'
       return canCreate ? 'ok' : 'denied'
     case 'mv-out-to-readonly':
@@ -190,10 +160,6 @@ export function expectedFor(kindId, operationId) {
 const q = shellQuote
 const T = target => (target === '.' ? '.' : target)
 
-/**
- * One line per operation. The target is a project-relative folder (`box`, `box/node_modules`,
- * `.git`, or `.` for the project root); `ro` is always the read-only neighbour at the root.
- */
 export const OPERATIONS = [
   { id: 'create-redirect', label: 'create new file with >', generic: true, command: t => `printf 'x\\n' > ${T(t)}/new-redirect.txt` },
   { id: 'append-new', label: 'create new file with >>', generic: true, command: t => `printf 'x\\n' >> ${T(t)}/new-append.txt` },
@@ -273,13 +239,11 @@ function parseBatch(stdout) {
   return results
 }
 
-/** Run every selected operation for one fixture in one shell. */
 export function runKind(fixture, bwrap) {
   const result = runInView(fixture.root, batchScript(fixture), bwrap)
   return parseBatch(result.stdout)
 }
 
-/** The first line of an error worth putting in a `todo` reason. */
 export function describeFailure(result) {
   if (!result) return 'no result'
   const lines = result.output.split('\n').map(part => part.trim()).filter(part => part.length > 0)

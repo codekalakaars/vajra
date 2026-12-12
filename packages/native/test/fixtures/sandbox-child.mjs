@@ -1,10 +1,4 @@
-// Applies a sandbox to itself, then probes what it can still reach.
-//
-// This runs as a child process on purpose: applySandbox is irreversible and
-// process-wide, so doing it in the test runner would confine the runner and
-// every test after it.
-//
-// Reads a JSON job from argv[2] and prints a JSON verdict on stdout.
+// Applies a sandbox to itself: enforcement is irreversible and process-wide, so this must run in a child, not the test runner.
 
 import { readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -33,7 +27,6 @@ try {
   process.exit(0)
 }
 
-// Every probe runs after enforcement is in place.
 for (const [name, probe] of Object.entries(job.probes)) {
   if (probe.kind === 'read') {
     out.probes[name] = attempt(() => readFileSync(probe.path, 'utf8'))

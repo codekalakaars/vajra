@@ -7,13 +7,10 @@ export class GitConfigProtectionError extends Error {}
 
 export interface GitConfigRepo {
   cwd: string
-  /** Use this for a submodule gitdir whose worktree may not be present. */
   gitDir?: string
-  /** Base for relative core.hooksPath values. */
   worktree?: string
 }
 
-/** Resolve gitdir/worktree pairs from .gitmodules without running submodule commands. */
 export function discoverSubmoduleGitRepos(projectRoot: string, rootGitDir: string): GitConfigRepo[] {
   const found: GitConfigRepo[] = []
   const seen = new Set<string>()
@@ -89,7 +86,6 @@ function isGitDirectory(path: string): boolean {
 export interface GitConfigProtection {
   paths: string[]
   warnings: string[]
-  /** Every config file git actually read, by `--show-origin`: local, included, global and system. */
   configFiles: string[]
 }
 
@@ -104,10 +100,6 @@ const inside = (root: string, path: string): boolean => {
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
 }
 
-/**
- * Ask Git which config sources and hook directories it actually reads. This runs on the host,
- * before bubblewrap starts, and invokes only `git config`; it does not run a hook or helper.
- */
 export function discoverGitConfigProtection(
   projectRoot: string,
   repos: readonly GitConfigRepo[],
@@ -151,8 +143,6 @@ export function discoverGitConfigProtection(
     for (const origin of origins) configFiles.add(origin)
     for (const origin of origins) {
       const converted = includePaths(repo, origin)
-      // Git's path converter preserves relative paths. Relative includes are based on the
-      // file that names them, unlike core.hooksPath, which is based on the worktree.
       for (const raw of converted) {
         const target = isAbsolute(raw) ? raw : `${dirname(origin)}${sep}${raw}`
         addTarget(target, 'file', `Git include path from ${origin}`, projectRoot, policy, writable, hidden, paths, warnings)
@@ -257,7 +247,7 @@ function addTarget(
   const lexical = resolve(rawPath)
   const lexicalInside = inside(projectRoot, lexical)
   let real: string | null = null
-  try { real = realpathSync(rawPath) } catch { /* missing targets are handled below */ }
+  try { real = realpathSync(rawPath) } catch {}
   if (lexicalInside && isHidden(projectRoot, lexical, hidden)) return
   if (real && inside(projectRoot, real) && isHidden(projectRoot, real, hidden)) return
   if (real) {
@@ -282,8 +272,7 @@ function addTarget(
     return
   }
 
-  // A missing include or hooksPath can become active if a writable agent creates it.
-  // Pin its nearest existing parent, unless that parent contains a path the policy needs writable.
+  // A missing include or hooksPath can become active if a writable agent creates it, so pin its nearest existing parent (unless the policy needs that parent writable).
   let parent = dirname(rawPath)
   while (!tryStat(parent)) {
     const next = dirname(parent)

@@ -12,31 +12,15 @@ import { renderUiPage } from './page.js'
 import { findUiSession, getUiSession, listUiSessions } from './data.js'
 import { sessionExport, type ExportFormat } from '../activity/export.js'
 
-/**
- * The dashboard server: one loopback page over every recorded session.
- * It copies the control page's protections (`panel/server.ts`,
- * `docs/control-page.md`) because the same threat reaches it: a confined
- * session in open network mode shares the host network and can reach
- * this port, and everything it recorded is untrusted text the page
- * displays. Loopback only, a random token in the URL fragment sent as a
- * Bearer token on every API call, exact Host and Origin checks, a CSP
- * that allows only this page's nonce'd script, `no-store`/`nosniff`,
- * and JSON bodies of at most 8 KiB.
- *
- * Read-only apart from stopping a session, which goes through the same
- * verified stop `vajra stop` uses. The dashboard never changes policy.
- */
+// Loopback only, a random token, exact Host/Origin checks and a nonce CSP: a confined session in open network mode shares the host network and can reach this port, and everything it recorded is untrusted text the page displays.
+// Read-only apart from stopping a session through the same verified stop `vajra stop` uses; the dashboard never changes policy.
 
 export interface UiServerOptions {
-  /** Port to listen on; 0 (the default) chooses a free one. */
   port?: number
-  /** Record this run in `ui.json` so a second `vajra ui` finds it instead of starting another (the default). `--new` turns this off. */
   record?: boolean
 }
 
-/** What a running dashboard leaves in `$XDG_STATE_HOME/vajra/ui.json` so the next `vajra ui` (and `vajra status`) can find it. The token lives here, so the file is 0600 in the private state directory. */
 export interface DashboardRecord {
-  /** Format version of `ui.json`; absent in records written before it was carried, read as this version. A different version is not trusted (see docs/support.md, "State files and upgrades"). */
   version: 1
   pid: number
   port: number
@@ -48,7 +32,6 @@ export function dashboardFilePath(env: NodeJS.ProcessEnv = process.env): string 
   return join(dirname(activityRoot(env)), 'ui.json')
 }
 
-/** Make the state directory holding `ui.json` private, as `prepareControlDir` does for the control sockets: not ours, not a directory, or a link is refused. */
 function prepareDashboardDir(env: NodeJS.ProcessEnv): string | null {
   const dir = dirname(dashboardFilePath(env))
   try {
@@ -64,11 +47,6 @@ function prepareDashboardDir(env: NodeJS.ProcessEnv): string | null {
   }
 }
 
-/**
- * The `ui.json` record, shape-checked, or null when there is none worth
- * trusting: unreadable, not a plain 0600 file, or a field of the wrong
- * shape. Who the pid is gets checked separately (`isVerifiedVajraPid`).
- */
 export function readDashboardRecord(env: NodeJS.ProcessEnv = process.env): DashboardRecord | null {
   return readDashboardRecordFile(dashboardFilePath(env))
 }
@@ -82,7 +60,6 @@ function readDashboardRecordFile(path: string): DashboardRecord | null {
     const value: unknown = JSON.parse(readFileSync(path, 'utf-8'))
     if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
     const { version, pid, port, token, procStartTime: started } = value as Record<string, unknown>
-    // A record from a newer format is not guessed at: it is simply not this dashboard's.
     if (version !== undefined && version !== 1) return null
     if (!Number.isInteger(pid) || (pid as number) <= 0) return null
     if (!Number.isInteger(port) || (port as number) < 1 || (port as number) > 65535) return null
@@ -94,7 +71,6 @@ function readDashboardRecordFile(path: string): DashboardRecord | null {
   }
 }
 
-/** A dashboard that lost the race to record itself: another dashboard's record was already in place. */
 export class DashboardAlreadyRunningError extends Error {
   readonly code = 'VAJRA_DASHBOARD_ALREADY_RUNNING'
   constructor() {
@@ -102,14 +78,7 @@ export class DashboardAlreadyRunningError extends Error {
   }
 }
 
-/**
- * Take `ui.json` out of the way by renaming it aside, so exactly one process
- * holds the name at a time. Comparing the file and then unlinking it by name
- * is not enough: a newer dashboard can win the name between the comparison
- * and the unlink, and would have its record deleted by the loser. Renaming
- * aside first claims whichever file is there; the caller then deletes the
- * claimed file (it is the one it judged) or puts it back with a hard link.
- */
+// Rename aside first to claim the name: comparing the file then unlinking it by name races a newer dashboard winning the name in between, whose record the loser would delete.
 function takeDashboardFile(env: NodeJS.ProcessEnv = process.env): { claimed: string; record: DashboardRecord | null } | null {
   const path = dashboardFilePath(env)
   const claimed = join(dirname(path), `.ui.json.take-${process.pid}-${randomBytes(6).toString('hex')}`)
@@ -124,11 +93,10 @@ function takeDashboardFile(env: NodeJS.ProcessEnv = process.env): { claimed: str
 function restoreDashboardFile(claimed: string, env: NodeJS.ProcessEnv = process.env): void {
   try {
     linkSync(claimed, dashboardFilePath(env))
-  } catch { /* a newer record holds the name now; the claimed one is superseded */ }
-  try { unlinkSync(claimed) } catch { /* already gone */ }
+  } catch {}
+  try { unlinkSync(claimed) } catch {}
 }
 
-/** Remove `ui.json`, but only the record given (when one is given): a newer dashboard's file is never another run's to delete. */
 export function removeDashboardRecord(env: NodeJS.ProcessEnv = process.env, expected?: DashboardRecord): void {
   try {
     const taken = takeDashboardFile(env)
@@ -141,7 +109,7 @@ export function removeDashboardRecord(env: NodeJS.ProcessEnv = process.env, expe
       }
     }
     rmSync(taken.claimed, { force: true })
-  } catch { /* already gone */ }
+  } catch {}
 }
 
 function writeDashboardRecord(record: DashboardRecord, env: NodeJS.ProcessEnv): void {
@@ -157,21 +125,13 @@ function writeDashboardRecord(record: DashboardRecord, env: NodeJS.ProcessEnv): 
     fsyncSync(fd)
     closeSync(fd)
     fd = null
-    // Claim the name, do not replace whoever holds it. Two dashboards
-    // started at the same instant both pass the "is one running?" check
-    // (it ran before either wrote a record), so the record itself must be
-    // the tie-break: a hard link creates `ui.json` only for the winner,
-    // and the loser is told another dashboard already won. A plain rename
-    // would let the later writer silently take over the record while the
-    // earlier dashboard kept serving, unfindable.
+    // Claim the name with a hard link (creates ui.json only for the winner): two dashboards started at the same instant both pass the running check, so the record itself must be the tie-break, or a plain rename would silently let the later writer take over while the earlier kept serving, unfindable.
     try {
       linkSync(staging, path)
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code
       if (code === 'EEXIST') throw new DashboardAlreadyRunningError()
       if (code !== 'EPERM' && code !== 'EXDEV' && code !== 'ENOTSUP' && code !== 'EOPNOTSUPP') throw error
-      // This filesystem has no hard links: fall back to the rename, whose
-      // loser-takes-over window the link exists to close.
       renameSync(staging, path)
       chmodSync(path, 0o600)
       return
@@ -179,8 +139,8 @@ function writeDashboardRecord(record: DashboardRecord, env: NodeJS.ProcessEnv): 
     chmodSync(path, 0o600)
     rmSync(staging, { force: true })
   } catch (error) {
-    if (fd !== null) { try { closeSync(fd) } catch { /* already closed */ } }
-    try { rmSync(staging, { force: true }) } catch { /* nothing staged */ }
+    if (fd !== null) { try { closeSync(fd) } catch {} }
+    try { rmSync(staging, { force: true }) } catch {}
     throw error
   }
 }
@@ -199,19 +159,9 @@ function dashboardAnswers(port: number): Promise<boolean> {
   })
 }
 
-/**
- * The recorded dashboard when it is really still running: its pid is
- * still the same vajra process (owner, command line and start time,
- * as `vajra stop` verifies) and the port answers `GET /` with a 200.
- * A record that fails either check is stale and removed, so the next
- * `vajra ui` starts cleanly instead of trusting a dead or reused pid.
- */
 export async function runningDashboard(env: NodeJS.ProcessEnv = process.env): Promise<DashboardRecord | null> {
   let record = readDashboardRecord(env)
   if (record === null) {
-    // A file that is not even a well-shaped record is stale too — but take
-    // it aside first, so a dashboard that won the name between our read and
-    // the removal does not have its fresh record deleted under it.
     const taken = takeDashboardFile(env)
     if (taken === null) return null
     if (taken.record === null) {
@@ -227,7 +177,6 @@ export async function runningDashboard(env: NodeJS.ProcessEnv = process.env): Pr
   return null
 }
 
-/** The recorded dashboard whose pid still verifies, without asking the port: what `vajra ui --stop` needs before it signals anything. */
 export function verifiedDashboard(env: NodeJS.ProcessEnv = process.env): DashboardRecord | null {
   const record = readDashboardRecord(env)
   return record !== null && isVerifiedVajraPid(record.pid, record.procStartTime) ? record : null
@@ -237,11 +186,9 @@ export function dashboardBrowserUrl(record: DashboardRecord): string {
   return `http://127.0.0.1:${record.port}/#${record.token}`
 }
 
-/** SIGTERM the recorded dashboard after the pid check, and wait for it to go. A record that does not verify names nothing to stop. */
 export async function stopRunningDashboard(env: NodeJS.ProcessEnv = process.env): Promise<{ stopped: boolean; record: DashboardRecord | null }> {
   const record = verifiedDashboard(env)
   if (record === null) {
-    // A record that does not verify is stale; clear it so the next start is clean.
     const stale = readDashboardRecord(env)
     if (stale !== null) removeDashboardRecord(env, stale)
     return { stopped: false, record: null }
@@ -264,14 +211,12 @@ export async function stopRunningDashboard(env: NodeJS.ProcessEnv = process.env)
 export interface UiServer {
   port: number
   token: string
-  /** Where to send the browser: the token is in the fragment, which the browser never sends over HTTP. */
   browserUrl: string
   close: () => Promise<void>
 }
 
 const MAX_BODY = 8 * 1024
 
-/** An error that maps to a client status, with the message safe to show (recorded text passes through `safe`). */
 class UiError extends Error {
   constructor(readonly status: number, message: string) {
     super(message)
@@ -290,15 +235,7 @@ function send(res: ServerResponse, status: number, body: unknown, headers: Recor
   res.end(text)
 }
 
-/**
- * The download name for an export: built only from the session id, cut to
- * header- and path-safe characters. Recorded text (a session name, a
- * project path) is never used here, so a hostile name cannot inject a
- * header line, a quote, or a path separator into `Content-Disposition`;
- * anything outside `[A-Za-z0-9._-]` becomes `-`, runs of dots collapse (no
- * `..` component), and the result is truncated. An id with nothing safe
- * left falls back to `session`.
- */
+// Built only from the session id, cut to header- and path-safe characters: recorded text is never used here, so a hostile name cannot inject a header line, quote or path separator into Content-Disposition.
 export function exportFilename(id: string, format: ExportFormat): string {
   const cleaned = id
     .replace(/[^A-Za-z0-9._-]+/g, '-')
@@ -318,7 +255,6 @@ function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
     req.on('data', (chunk: Buffer) => {
       size += chunk.length
       if (size > MAX_BODY) {
-        // Keep reading and throw the rest away, so the reply can still be sent instead of the connection dropping.
         if (size - chunk.length <= MAX_BODY) reject(new UiError(400, 'the request is too large'))
         return
       }
@@ -337,7 +273,6 @@ function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
   })
 }
 
-/** A session's panel answered on its control socket, or why it did not. Bounded in time and size. */
 const CONTROL_TIMEOUT_MS = 5000
 const CONTROL_MAX_RESPONSE = 64 * 1024
 
@@ -411,12 +346,6 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
         return send(res, 200, listUiSessions())
       }
       if (req.method === 'GET' && exportMatch !== null) {
-        // The per-session download the page's export buttons use: exactly
-        // what `vajra activity export` renders (src/activity/export.ts does
-        // the sanitising and redaction; nothing is re-implemented here),
-        // behind the same Host, Origin and token checks as every other
-        // /api/ route above. The filename comes from exportFilename, which
-        // never uses recorded text.
         let id: string
         try {
           id = decodeURIComponent(exportMatch[1] as string)
@@ -489,8 +418,6 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
         return send(res, 200, { ok: true, message: safe(result.message) })
       }
       if (controlMatch !== null) {
-        // Act on a running session through its own control socket, after verifying the pid is that session's vajra
-        // process. Only a short list is forwarded, and the panel behind it checks every value again.
         let id: string
         try {
           id = decodeURIComponent(controlMatch[1] as string)
@@ -534,7 +461,6 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
         return send(res, 404, { error: 'not found' })
       }
       if (req.method === 'POST' && restartMatch !== null) {
-        // Asks the session to restart, as `vajra restart` does: the same verified signal, and nothing else.
         let id: string
         try {
           id = decodeURIComponent(restartMatch[1] as string)
@@ -598,8 +524,6 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
     close: () => new Promise<void>(resolve => {
       if (closed) { resolve(); return }
       closed = true
-      // Only our own record goes: a `--new` run wrote none, and a record
-      // since replaced by a newer dashboard names that one, not this.
       if (written !== null) removeDashboardRecord(process.env, written)
       server.closeAllConnections()
       server.close(() => resolve())

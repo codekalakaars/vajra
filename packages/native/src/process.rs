@@ -54,20 +54,8 @@ fn terminate_process(child: &mut Child) {
     let _ = child.kill();
 }
 
-/// Run a command on a thread that is guaranteed to outlive it.
-///
-/// `PR_SET_PDEATHSIG` (see `run_command_blocking`) is delivered when the
-/// *thread* that forked exits, not when the process does. Commands used to be
-/// spawned straight from the thread a napi async task happened to run on, and a
-/// host may recycle that thread as soon as the task resolves — Bun does, and
-/// the kernel then SIGKILLs a still-running child, whose exit code can only be
-/// reported as -1.
-///
-/// Each command therefore gets its own short-lived thread. It lives at least as
-/// long as the child it spawns, so the orphan guarantee is unchanged (children
-/// still die with the process), and commands stay concurrent — a single shared
-/// executor thread would have serialised a tool runner that expects to run
-/// several commands at once.
+// PR_SET_PDEATHSIG is delivered when the forking thread exits, not the process, so each command runs on its own short-lived thread that outlives it;
+// a recycled napi worker thread's exit would otherwise SIGKILL a still-running command.
 fn run_on_dedicated_thread(
     command: &str,
     args: Option<Vec<String>>,
@@ -81,8 +69,6 @@ fn run_on_dedicated_thread(
         let _ = reply.send(run_command_blocking(&owned, args, cwd, timeout_ms));
     });
     if spawned.is_err() {
-        // No thread available: fall back to running inline rather than failing
-        // the command outright.
         return run_command_blocking(command, None, None, timeout_ms);
     }
     done.recv()
@@ -177,8 +163,7 @@ pub fn run_command(
     finish(&command, cmd.output())
 }
 
-/// Run a command through the platform shell. Prefer `runCommand` for
-/// untrusted input — shell interpolation executes as code.
+/// Run a command through the platform shell. Prefer runCommand for untrusted input: shell interpolation executes as code.
 #[napi]
 pub fn run_shell(command: String, cwd: Option<String>) -> Result<CommandResult, Error> {
     let mut cmd = Command::new("sh");
@@ -191,7 +176,6 @@ pub fn run_shell(command: String, cwd: Option<String>) -> Result<CommandResult, 
     finish(&command, cmd.output())
 }
 
-/// Async counterparts that run on the libuv threadpool.
 pub struct RunTask {
     command: String,
     args: Option<Vec<String>>,
@@ -266,7 +250,6 @@ pub fn run_shell_async(command: String, cwd: Option<String>) -> AsyncTask<RunTas
     })
 }
 
-/// True if `path` is a file we could actually execute.
 fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
 
@@ -282,7 +265,6 @@ pub fn which(command: String) -> Option<String> {
         return None;
     }
 
-    // A path with a separator is a location, not a name to look up.
     if command.contains('/') {
         let path = PathBuf::from(&command);
         return is_executable(&path).then(|| path.to_string_lossy().to_string());
@@ -321,13 +303,6 @@ mod tests {
         assert_eq!(result.code, 3);
     }
 
-    /// Why the executor thread exists, pinned as a characterisation test.
-    ///
-    /// `PR_SET_PDEATHSIG` is delivered when the *thread* that forked exits, not
-    /// when the process does. A command spawned straight from a short-lived
-    /// thread is therefore SIGKILLed mid-run, and its exit code can only be
-    /// reported as -1. If this test ever starts failing, the kernel behaviour
-    /// changed and the executor may no longer be necessary.
     #[test]
     fn pdeathsig_kills_a_child_when_its_spawning_thread_exits() {
         use std::time::Duration;
@@ -357,13 +332,9 @@ mod tests {
         );
     }
 
-    /// The regression this fixes: a command must outlive the thread that
-    /// requested it, and must report its real exit code rather than -1.
     #[test]
     fn a_command_outlives_the_thread_that_requested_it() {
         let result = thread::spawn(|| {
-            // Longer than the requesting thread takes to return, which is the
-            // window in which PDEATHSIG used to kill it.
             run_command_with_timeout("sleep", Some(vec!["1".into()]), None, 10_000)
         })
         .join()

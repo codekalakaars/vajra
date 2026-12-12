@@ -5,7 +5,6 @@ import { pathToFileURL } from 'node:url'
 
 const { buildGuardPolicy } = await import(pathToFileURL(join(import.meta.dirname, '..', 'dist', 'guard', 'policy.js')).href)
 
-/** A fake machine: the listed directories exist, and everything else does not. */
 function machine(dirs, files = []) {
   const kinds = new Map([...dirs.map(d => [d, true]), ...files.map(f => [f, false])])
   return path => (kinds.has(path) ? { real: path, isDir: kinds.get(path) } : null)

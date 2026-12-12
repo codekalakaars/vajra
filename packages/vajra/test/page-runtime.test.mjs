@@ -4,29 +4,13 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { FakePageHarness, extractScript } from './support/fake-dom.mjs'
 
-/**
- * Runtime tests for the two inline page scripts (control page and dashboard).
- *
- * The page scripts used to be checked only for syntax (`new Script(...)`) and
- * for not containing `innerHTML`, so an undefined variable or a typo'd field
- * name in a render function would pass every test and break the page for a
- * real user. These tests instead extract each page's <script> and run it in
- * node:vm over the fake DOM in test/support/fake-dom.mjs, feeding it fixture
- * API replies and asserting the text a user would see. The fake DOM throws
- * on anything it does not provide, and every asynchronous page failure
- * (an exception inside a .then()) is collected by the harness flush, so a
- * test fails rather than the page silently showing nothing.
- */
+// Pages run in node:vm over a fake DOM that throws on anything it does not provide, and async page failures are collected by the harness flush, so a typo'd field fails a test rather than silently showing nothing.
 
 const dist = join(import.meta.dirname, '..', 'dist')
 const { renderPage } = await import(pathToFileURL(join(dist, 'panel', 'page.js')).href)
 const { renderUiPage } = await import(pathToFileURL(join(dist, 'ui', 'page.js')).href)
 
 const HOSTILE = '<img src=x onerror=alert(1)>.example'
-
-// ---------------------------------------------------------------------------
-// Control page (src/panel/page.ts)
-// ---------------------------------------------------------------------------
 
 function controlStatus(overrides = {}) {
   return {
@@ -116,7 +100,6 @@ test('control page: nothing pending renders status, network, activity and the fi
   assert.match(h.textOf('activity'), /Created: 1/)
   assert.match(h.visibleText(), /a\.txt/)
   assert.match(h.visibleText(), /\(project root\)/)
-  // The token came out of the fragment and is sent on every API call.
   for (const call of h.fetchCalls) assert.equal(call.headers.Authorization, 'Bearer sekret')
   assert.ok(h.fetchCalls.some(c => c.url === '/api/status'))
   assert.ok(h.fetchCalls.some(c => c.url === '/api/network'))
@@ -131,8 +114,6 @@ test('control page: a live network change offers Apply now and posts /api/apply'
       change: { kind: 'live', reasons: [], added: ['new.example:443'] },
     }),
   })
-  // A live apply makes the running shell match the disk, so the next status
-  // poll reports no pending change.
   routes['/api/apply'] = () => { routes['/api/status'] = controlStatus(); return { ok: true, restarted: false, live: true } }
   await h.flush()
 
@@ -173,8 +154,6 @@ test('control page: a restart shows reasons, the resume preview and what ends, t
   assert.ok(h.fetchCalls.some(c => c.url === '/api/apply' && c.method === 'POST'))
   assert.match(h.textOf('message'), /Restarting the shell/)
 
-  // The timeout the page scheduled after an apply re-polls; with the change
-  // gone the banner hides again.
   routes['/api/status'] = controlStatus()
   await h.runTimeouts()
   assert.equal(h.byId('banner').hidden, true)
@@ -308,7 +287,6 @@ test('control page: hostile strings in every field appear only as text', async (
       commands: { total: 1, lines: [HOSTILE], programs: [] },
       notes: [HOSTILE],
     }),
-    // The tree entry name is hostile too.
     list: { entries: [listEntry({ name: HOSTILE, path: HOSTILE })], create: false, read: true },
   })
   await h.flush()
@@ -316,8 +294,6 @@ test('control page: hostile strings in every field appear only as text', async (
   const visible = h.visibleText()
   assert.ok(visible.includes(HOSTILE), 'hostile text is shown (as text)')
   assert.ok(h.textWrites.some(w => w.text.includes(HOSTILE) && w.text !== HOSTILE || w.text === HOSTILE), 'it arrived through textContent writes')
-  // No element was ever created from it: the tree holds only the elements the
-  // page itself creates, so there is no IMG (and no SCRIPT beyond the page's).
   const tags = new Set()
   const collect = el => { tags.add(el.tagName); for (const child of el.childNodes) if (child._isElement) collect(child) }
   collect(h.document.body)
@@ -325,9 +301,6 @@ test('control page: hostile strings in every field appear only as text', async (
 })
 
 test('control page: 401, 500 and network failures show the error banner and do not throw', async () => {
-  // 401 with an error body: the message the server sent is what the user sees.
-  // (Routes are swapped after the successful boot, then the page's own poll
-  // interval is driven by hand, as a browser would after 2s.)
   const unauth = bootControl()
   await unauth.harness.flush()
   for (const url of ['/api/status', '/api/network', '/api/activity', '/api/list']) {
@@ -338,7 +311,6 @@ test('control page: 401, 500 and network failures show the error banner and do n
   assert.equal(unauth.harness.byId('banner').className, 'error')
   assert.match(unauth.harness.textOf('message'), /missing or wrong token|Vajra has ended/)
 
-  // 500 without an error body: falls back to the status text.
   const broken = bootControl()
   await broken.harness.flush()
   for (const url of ['/api/status', '/api/network', '/api/activity', '/api/list']) {
@@ -348,7 +320,6 @@ test('control page: 401, 500 and network failures show the error banner and do n
   assert.equal(broken.harness.byId('banner').hidden, false)
   assert.match(broken.harness.textOf('message'), /Internal Server Error|Vajra has ended/)
 
-  // Network failure on status only: the page says the session is gone.
   const gone = bootControl()
   await gone.harness.flush()
   gone.routes['/api/status'] = { networkError: new Error('fetch failed') }
@@ -409,7 +380,7 @@ test('control page: toggling a file right posts /api/rights', async () => {
   await h.flush()
   const boxes = h.all('input').filter(el => el.type === 'checkbox')
   assert.ok(boxes.length >= 4, 'the root and file rows render checkboxes')
-  const writeBox = boxes[2] // root row first (read/write/delete/create), then a.txt
+  const writeBox = boxes[2]
   writeBox.checked = true
   h.change(writeBox)
   await h.flush()
@@ -418,10 +389,6 @@ test('control page: toggling a file right posts /api/rights', async () => {
   assert.equal(post.body.path, '')
   assert.equal(post.body.isDir, true)
 })
-
-// ---------------------------------------------------------------------------
-// Dashboard (src/ui/page.ts)
-// ---------------------------------------------------------------------------
 
 function uiSummary(id, overrides = {}) {
   return {
@@ -499,12 +466,6 @@ function uiControl(overrides = {}) {
   }
 }
 
-/**
- * Boot the dashboard against in-memory fixtures. `details` maps session id to
- * its detail fixture; `control` maps id to its control fixture (or an error
- * fixture). The routes object itself is returned so a test can change what a
- * poll will see.
- */
 function bootDashboard({ sessions, details = {}, control = null, posts = {} } = {}) {
   const routes = url => {
     if (url === '/api/sessions') return { sessions: sessions ?? [] }
@@ -574,7 +535,6 @@ test('dashboard: one running session renders timeline, overview, commands, netwo
   assert.match(h.textOf('status'), /1 session, 1 running/)
   assert.match(h.textOf('session-list'), /my session/)
   assert.match(h.textOf('session-list'), /running/)
-  // A running session opens on the Timeline.
   assert.equal(tabButton(h, 'Timeline').className, 'tab active')
   assert.match(h.visibleText(), /make test/)
   assert.match(h.visibleText(), /api\.example:443 allowed/)
@@ -590,7 +550,6 @@ test('dashboard: one running session renders timeline, overview, commands, netwo
   assert.match(h.visibleText(), /3 commands run \(2 programs\)/)
   assert.match(h.visibleText(), /make ×2/)
   assert.match(h.visibleText(), /under sh/)
-  // Expanding a program shows its lines.
   h.click(h.buttons('make ×2')[0])
   await h.flush()
   assert.match(h.visibleText(), /\$ make test/)
@@ -604,7 +563,6 @@ test('dashboard: one running session renders timeline, overview, commands, netwo
   assert.match(h.visibleText(), /not a valid host:443 name/)
   assert.ok(h.buttons('Allow now').length === 1, 'only the offerable refused host gets Allow now')
 
-  // Copy puts the command on the clipboard (and selects the input as a fallback path).
   const copy = h.buttons('Copy')[0]
   h.click(copy)
   await h.flush()
@@ -659,7 +617,6 @@ test('dashboard: a stale session has no restart button but keeps its stop box', 
     details: { 'sess-1': uiDetail({ state: 'stale' }) },
   })
   await h.flush()
-  // A non-running session opens on the Overview.
   assert.equal(tabButton(h, 'Overview').className, 'tab active')
   assert.equal(h.buttons('Restart session').length, 0)
   assert.ok(h.buttons('Stop session').length === 1)
@@ -736,19 +693,16 @@ test('dashboard: restart posts and stop goes through its in-page confirmation', 
   assert.deepEqual(restart.body, {})
   assert.match(h.textOf('banner-text'), /restart requested/)
 
-  // First click only asks.
   h.click(h.button('Stop session'))
   await h.flush()
   assert.match(h.visibleText(), new RegExp(`Stop session sess-1\\?`))
   assert.ok(!h.fetchCalls.some(c => c.url.endsWith('/stop')), 'nothing posted before confirming')
 
-  // Cancel goes back without posting.
   h.click(h.button('Cancel'))
   await h.flush()
   assert.ok(!h.fetchCalls.some(c => c.url.endsWith('/stop')))
   assert.ok(h.buttons('Stop session').length === 1)
 
-  // Confirming posts, then the banner reports the server's message.
   h.click(h.button('Stop session'))
   await h.flush()
   h.click(h.button('Yes, stop it'))
@@ -769,7 +723,6 @@ test('dashboard: the text filter narrows the list, and selection and tab survive
   await h.flush()
   assert.equal(h.all('.session').length, 2)
 
-  // Click the beta row to select it, then switch to the Notes tab.
   const rows = h.all('.session')
   h.click(rows[1])
   await h.flush()
@@ -777,15 +730,12 @@ test('dashboard: the text filter narrows the list, and selection and tab survive
   await clickTab(h, 'Notes')
   assert.match(h.visibleText(), /halfway there/)
 
-  // Filter to alpha only in the list.
   h.input(h.byId('search'), 'alpha')
   await h.flush()
   assert.equal(h.all('.session').length, 1)
   assert.match(h.textOf('session-list'), /alpha work/)
   assert.ok(!h.textOf('session-list').includes('beta work'))
 
-  // A poll (the captured 2s interval) must not lose the tab, the filter or
-  // the selection.
   await h.runIntervals()
   assert.equal(tabButton(h, 'Notes').className, 'tab active')
   assert.match(h.visibleText(), /halfway there/)
@@ -818,7 +768,6 @@ test('dashboard: the timeline text filter and kind chips survive a poll', async 
   assert.equal(boxAfter.value, 'make', 'the filter text survives the poll rebuild')
   assert.ok(!h.visibleText().includes('started looking'))
 
-  // Toggling the note chip off hides notes; on shows them again.
   h.input(boxAfter, '')
   await h.flush()
   h.click(h.buttons('note')[0])
@@ -893,7 +842,6 @@ test('dashboard: a session recorded before exec recording renders every tab with
   detail.omitted = { hosts: 0, created: 0, modified: 0, deleted: 0, commands: 0, fileOperations: 0, notes: 0, timeline: 5 }
   const { harness: h } = bootDashboard({ sessions: [summary], details: { 'sess-1': detail } })
   await h.flush()
-  // An ended session opens on the Overview, with absent fields shown as dashes.
   assert.equal(tabButton(h, 'Overview').className, 'tab active')
   assert.ok(!h.visibleText().includes('undefined'), 'no invented "undefined" text on the overview')
 
@@ -931,14 +879,12 @@ test('dashboard: the status filter (including failed) and sort controls narrow a
   await h.flush()
   const titles = () => h.all('.session').map(row => row.textContent)
   assert.equal(h.all('.session').length, 4)
-  // Default order is the server's, untouched.
   assert.match(titles()[0], /zeta/)
 
   h.change(h.byId('status-filter'), 'failed')
   await h.flush()
   assert.equal(h.all('.session').length, 1)
   assert.match(titles()[0], /mid/, 'failed is ended with a non-zero exit code, not just ended')
-  // The filter survives a poll.
   await h.runIntervals()
   assert.equal(h.all('.session').length, 1)
 
@@ -999,7 +945,6 @@ test('dashboard: session rows are keyboard-operable buttons, and the list contro
   assert.deepEqual(h.byId('status-filter').children.map(el => el.value), ['all', 'running', 'ended', 'stale', 'failed'])
   assert.deepEqual(h.byId('sort').children.map(el => el.value), ['default', 'started-desc', 'started-asc', 'name'])
 
-  // Tabs expose the tab pattern to assistive technology.
   const timeline = tabButton(h, 'Timeline')
   assert.equal(timeline.getAttribute('role'), 'tab')
 })
@@ -1014,7 +959,6 @@ test('dashboard: the commands tab filters by program or line and keeps focus whi
   const box = h.document.querySelectorAll('input').find(el => el.placeholder === 'Filter commands')
   assert.ok(box, 'commands filter box exists')
   assert.equal(box.getAttribute('aria-label'), 'Filter commands by program name or command line')
-  // Expand the program first: filtering narrows what an expanded program shows.
   h.click(h.buttons('make ×2')[0])
   await h.flush()
 
@@ -1024,7 +968,6 @@ test('dashboard: the commands tab filters by program or line and keeps focus whi
   assert.ok(!h.visibleText().includes('$ make test'), 'non-matching lines of a matched program are hidden')
   assert.ok(!h.visibleText().includes('$ git status'), 'non-matching programs are hidden')
   assert.match(h.visibleText(), /1 of 2 programs match/)
-  // The rebuilt box took focus back, with the typed text intact.
   assert.equal(h.focusedElement?.placeholder, 'Filter commands')
   assert.equal(h.focusedElement?.value, 'build')
 
@@ -1231,7 +1174,6 @@ test('dashboard: losing the server shows a retry banner with tick-counted backof
   const sessionsCalls = () => h.fetchCalls.filter(c => c.url === '/api/sessions').length
   assert.equal(sessionsCalls(), 1)
 
-  // The server vanishes: every sessions poll rejects, as a dead server does.
   h.routes = url => (url === '/api/sessions' ? { networkError: new Error('fetch failed') } : routes(url))
 
   await h.runIntervals()
@@ -1256,9 +1198,6 @@ test('dashboard: losing the server shows a retry banner with tick-counted backof
   await h.runIntervals()
   assert.equal(sessionsCalls(), 4)
 
-  // The server returns. Seven ticks are skipped after the third failure;
-  // the eighth poll succeeds, hides the connection banner and restores the
-  // status line. No console output happened at any point (checked below).
   h.routes = routes
   for (let i = 0; i < 8; i += 1) await h.runIntervals()
   assert.equal(h.byId('banner').hidden, true, 'the connection banner clears on recovery')

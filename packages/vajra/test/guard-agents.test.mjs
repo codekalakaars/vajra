@@ -55,10 +55,8 @@ test('installed detection: a binary on PATH or an existing state directory, neve
   mkdirSync(join(home, '.codex'))
   const env = { HOME: home, PATH: bin }
   assert.deepEqual(names(detectInstalledAgents({ env, home, projectRoot: project })), ['claude', 'codex'])
-  // A binary that only the project supplies does not count: doctor will not run it either.
   fake(project, 'opencode')
   assert.deepEqual(names(detectInstalledAgents({ env: { ...env, PATH: `${project}:${bin}` }, home, projectRoot: project })), ['claude', 'codex'])
-  // Nothing detected: the shell default falls back to every agent.
   const empty = join(root, 'empty-home')
   mkdirSync(empty)
   assert.deepEqual(detectInstalledAgents({ env: { HOME: empty, PATH: join(root, 'no-bin') }, home: empty, projectRoot: project }), [])
@@ -154,7 +152,6 @@ test('every agent override is honoured when absolute and ignored with a one-line
   }
 })
 
-
 test('no profile grants a shared parent: ~/.local, ~/.config, ~/.cache or the home directory', () => {
   const shared = new Set(['/home/ada', '/home/ada/.local', '/home/ada/.config', '/home/ada/.cache', '/home/ada/.local/share', '/home/ada/.local/state'])
   for (const agent of AGENTS) {
@@ -192,8 +189,6 @@ test('every profile of a shell is granted, and the summary warns that they can r
   assert.match(text, /agents\s+every known agent's own directories/)
 })
 
-// pi was never installed or measured, so its profile was removed: it is neither picked by
-// name nor accepted as an explicit choice, and the error lists the agents that remain.
 test('pi is not a known agent: it is not picked by name, and --agent pi lists the valid names', () => {
   assert.deepEqual(resolveAgents(['pi', '--continue'], undefined, false), [])
   assert.deepEqual(names(resolveAgents(['sh'], 'all', false)), ['claude', 'opencode', 'codex'])

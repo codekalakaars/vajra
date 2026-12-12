@@ -7,16 +7,6 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { runInView } from './support/run-in-view.mjs'
 
-/**
- * Named pipes and unix sockets through the full stack: bubblewrap's view, Landlock
- * and seccomp.
- *
- * Creating either is no more powerful than creating a regular file in a folder the
- * policy already makes writable, and real tools put them in the project and in the
- * private TMPDIR (language servers, watchers, test runners, gpg-agent, ssh control
- * sockets). Device nodes are the exception and must stay denied.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
 
@@ -24,7 +14,6 @@ const view = probeBubblewrap()
 const skip = view.works ? false : `bubblewrap cannot build the view here: ${view.detail}`
 const bwrap = view.path ?? 'bwrap'
 
-/** One shell word, so a multi-line program reaches python as it was written. */
 const shellQuote = value => `'${value.replaceAll("'", "'\\''")}'`
 
 const python = (() => {
@@ -127,8 +116,6 @@ test('a create folder makes new pipes and sockets but keeps existing names read-
   assert.equal(existsSync(join(root, 'drop', 'p')), true)
   assert.equal(existsSync(join(root, 'drop', 's.sock')), true)
 
-  // The view pins every name that existed at launch, so the same grant cannot
-  // change an old file. Only the new names are written through the folder rule.
   const changed = runInView(root, 'echo x > drop/old.txt', bwrap)
   assert.notEqual(changed.status, 0)
   assert.equal(readFileSync(join(root, 'drop', 'old.txt'), 'utf-8'), 'old\n')
@@ -147,8 +134,7 @@ test('a writable folder still refuses a character device node', { skip: skip || 
   ].join('\n')
   const result = runInView(root, `python3 -c ${shellQuote(program)}`, bwrap)
   assert.equal(result.status, 0, result.stderr)
-  // EACCES is Landlock refusing the right; EPERM is the kernel refusing a device
-  // node to an unprivileged user before Landlock is reached. Either way it is denied.
+  // EACCES is Landlock refusing the right; EPERM is the kernel refusing a device node to an unprivileged user before Landlock is reached. Either way it is denied.
   assert.ok(['EACCES', 'EPERM'].includes(result.stdout.trim()), `unexpected errno ${result.stdout.trim()}`)
   assert.equal(existsSync(join(root, 'box', 'dev-char')), false)
 })

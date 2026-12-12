@@ -83,7 +83,6 @@ function launchers(t, realProgram, noticeInput = { writable: ['src'], hidden: []
   mkdirSync(real)
   writeNotice(shims, noticeInput)
   if (realProgram) {
-    // The "real" program prints what it was given, so the test sees exactly what the launcher passed on.
     writeFileSync(join(real, realProgram), '#!/bin/sh\nfor a in "$@"; do printf "ARG:%s\\n" "$a"; done\nprintf "CONFIG:%s\\n" "${OPENCODE_CONFIG_CONTENT:-}"\n')
     chmodSync(join(real, realProgram), 0o755)
   }
@@ -91,7 +90,6 @@ function launchers(t, realProgram, noticeInput = { writable: ['src'], hidden: []
   return { shims, real, run }
 }
 
-/** The notice an agent's launcher actually hands over, read back from what the fake agent received. */
 function deliveredNotice(t, agent, noticeInput) {
   const { run } = launchers(t, agent, noticeInput)
   if (agent === 'claude') {
@@ -105,7 +103,6 @@ function deliveredNotice(t, agent, noticeInput) {
     return readFileSync(config.instructions[0], 'utf-8')
   }
   const out = run('codex').stdout.split('\n')
-  // Codex takes the notice as a TOML basic string; its escapes parse as JSON here.
   return JSON.parse(out[1].slice('ARG:developer_instructions='.length))
 }
 
@@ -179,7 +176,6 @@ test('the commands an agent reaches for to get around a refusal answer with the 
 
 test('mount that only lists is passed on, and mount that changes something is refused', (t) => {
   const { run, real } = launchers(t, 'mount')
-  // The "real" mount here prints its arguments, so what reached it is visible.
   assert.match(run('mount').stdout, /CONFIG:/, 'no arguments: the real mount ran')
   assert.match(run('mount', ['-l']).stdout, /CONFIG:/, '-l lists, and is passed on')
   const refused = run('mount', ['-o', 'remount,rw', '/mnt/drive'])
@@ -189,8 +185,6 @@ test('mount that only lists is passed on, and mount that changes something is re
   assert.ok(real)
 })
 
-// The launcher sits first on PATH, in front of the agent. The guard looks for an agent's install directory on PATH to
-// grant it, and must look past the launcher, or the real program (which lives in that directory) cannot be run.
 const { sandboxCapabilities } = await import('@codekalakaars/vajra-sandbox')
 import { symlinkSync, realpathSync } from 'node:fs'
 
@@ -199,8 +193,6 @@ test('an agent behind a launcher can still be run, because its install directory
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const [install, tools, launchersDir, project, home] = ['install', 'tools', 'launchers', 'project', 'home'].map(name => join(root, name))
   for (const dir of [install, tools, launchersDir, project, home]) mkdirSync(dir)
-  // As with Claude Code: the program on PATH is a symlink into an install directory that is not itself on PATH.
-  // The PATH directory is not called `bin`, which the guard treats as sitting beside the files it loads and so grants its parent.
   writeFileSync(join(install, 'claude-2.1'), '#!/bin/sh\necho REAL-CLAUDE-RAN\n')
   chmodSync(join(install, 'claude-2.1'), 0o755)
   symlinkSync(join(install, 'claude-2.1'), join(tools, 'claude'))
@@ -215,7 +207,6 @@ test('an agent behind a launcher can still be run, because its install directory
 
   const fixed = run({ launcherDirs: [launchersDir], agent: 'all' })
   assert.match(fixed.stdout, /REAL-CLAUDE-RAN/, fixed.stderr)
-  // The control: without telling the guard about the launcher it takes the launcher for the agent, and the real one is refused.
   const broken = run({ agent: 'all' })
   assert.doesNotMatch(broken.stdout, /REAL-CLAUDE-RAN/)
   assert.match(broken.stderr, /Permission denied/)
@@ -227,7 +218,6 @@ test('the codex launcher passes the notice as a config override, before the subc
   assert.equal(out[0], 'ARG:-c')
   assert.ok(out[1].startsWith('ARG:developer_instructions="VAJRA SANDBOX NOTICE'), 'a TOML basic string')
   assert.deepEqual(out.slice(2, 4), ['ARG:resume', 'ARG:--last'], 'its own arguments follow')
-  // What follows the = parses back to the notice, so nothing was lost or changed by the escaping.
   const value = out[1].slice('ARG:developer_instructions='.length)
   assert.equal(JSON.parse(value), readFileSync(join(shims, 'notice.md'), 'utf-8'))
 })
@@ -248,7 +238,6 @@ test('the codex launcher adds no second developer_instructions when the caller a
   assert.equal(result.status, 0, result.stderr)
   assert.equal(result.stderr, '')
   assert.deepEqual(result.stdout.trim().split('\n').filter(line => line.startsWith('ARG:')), ['ARG:-c', 'ARG:developer_instructions="mine"', 'ARG:app-server'])
-  // A different -c override is not the notice flag: the notice is still added.
   const other = run('codex', ['-c', 'model="x"', 'app-server'])
   assert.match(other.stdout, /ARG:developer_instructions="VAJRA SANDBOX NOTICE/)
 })

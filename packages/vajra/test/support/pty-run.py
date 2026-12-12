@@ -35,18 +35,14 @@ argv = sys.argv[4:]
 
 master, slave = pty.openpty()
 
-
 def set_winsize(fd, r, c):
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", r, c, 0, 0))
-
 
 set_winsize(slave, rows, cols)
 
 child = os.fork()
 if child == 0:
-    # Session leader with a controlling terminal (TIOCSCTTY), so the
-    # shell inside can do job control and the kernel delivers
-    # SIGINT/SIGTSTP/SIGWINCH/SIGHUP the way a terminal does.
+    # Session leader with a controlling terminal (TIOCSCTTY), so the shell inside can do job control and gets SIGINT/SIGTSTP/SIGWINCH/SIGHUP as a terminal would.
     os.setsid()
     fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
     os.dup2(slave, 0)
@@ -59,16 +55,13 @@ if child == 0:
         os._exit(127)
     os._exit(127)
 
-# Non-blocking master: reads say EAGAIN when drained instead of hanging.
 flags = fcntl.fcntl(master, fcntl.F_GETFL)
 fcntl.fcntl(master, fcntl.F_SETFL, flags | os.O_NONBLOCK)
 out = sys.stdout.buffer
 
-
 def event(**kw):
     sys.stderr.write(json.dumps(kw) + "\n")
     sys.stderr.flush()
-
 
 def on_term(signum, frame):
     try:
@@ -77,23 +70,16 @@ def on_term(signum, frame):
         pass
     os._exit(128 + signum)
 
-
 signal.signal(signal.SIGTERM, on_term)
 signal.signal(signal.SIGINT, on_term)
 
 event(event="ready", pid=child)
 
 stdin_buf = b""
-# Input the terminal has not taken yet. The terminal holds a write when its
-# input buffer is full (a long paste, or a program that reads nothing), and how
-# much it holds differs by kernel: some drop what does not fit, some wait for
-# the program to read. Waiting inside the write would leave this loop reading
-# no output and taking no other command until then, which wedges the test, so
-# input is offered here instead and written as room appears.
+# The terminal holds input when its buffer is full, and how much it holds differs by kernel (some drop what does not fit, some wait for reads); waiting inside the write would wedge this loop, so input is offered here and written as room appears.
 pending = bytearray()
 master_open = True
 exited = False
-
 
 def feed():
     """Write as much of the pending input as the terminal takes now."""
@@ -107,12 +93,10 @@ def feed():
         except BlockingIOError:
             return
         except OSError:
-            # The terminal is gone: nothing will read the rest.
             pending.clear()
             return
         view.release()
         del pending[:n]
-
 
 def drain():
     """Write everything the pty currently holds to stdout."""
@@ -130,7 +114,6 @@ def drain():
         out.write(data)
         out.flush()
 
-
 def do_signal(cmd):
     target = cmd.get("target", "leader")
     sig = getattr(signal, cmd["signal"])
@@ -144,7 +127,6 @@ def do_signal(cmd):
             os.kill(child, sig)
     except OSError as e:
         event(event="error", error=str(e))
-
 
 def handle(line):
     global master_open
@@ -164,9 +146,7 @@ def handle(line):
         elif op == "signal":
             do_signal(cmd)
         elif op == "hup":
-            # The terminal window closing: only the master goes away, and
-            # the kernel delivers SIGHUP to the terminal's foreground
-            # process group itself -- exactly what a real window close does.
+            # The terminal window closing: only the master goes away, and the kernel delivers SIGHUP to the foreground process group itself, exactly like a real window close.
             if master_open:
                 os.close(master)
                 master_open = False
@@ -190,7 +170,6 @@ def handle(line):
             os._exit(0)
     except Exception as e:
         event(event="error", error=str(e))
-
 
 stdin_open = True
 while True:
@@ -221,15 +200,13 @@ while True:
             drain()
     if room:
         feed()
-    # Poll the child: it is the only reliable exit signal now that the
-    # parent holds a slave fd open (no EOF on the master).
+    # Poll the child: it is the only reliable exit signal now that the parent holds a slave fd open (no EOF on the master).
     if not exited:
         try:
             pid, status = os.waitpid(child, os.WNOHANG)
         except ChildProcessError:
             pid, status = child, 0
         if pid:
-            # Let any final output land, then drain it before reporting.
             for _ in range(5):
                 ready2, _, _ = select.select([master] if master_open else [], [], [], 0.05)
                 drain()

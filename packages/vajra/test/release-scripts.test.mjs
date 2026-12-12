@@ -15,23 +15,6 @@ import {
 } from '../../../scripts/supply-chain.mjs'
 import { checkWorkflow, checkWorkflowsDir, parseWorkflow } from '../../../scripts/check-workflows.mjs'
 
-/**
- * The release trust story, checked offline: no workflow can publish
- * for real, release-check refuses to run with a publish token in the
- * environment, SHA256SUMS verifies against the tarballs it sits
- * beside, the SBOM lists exactly the packages that would ship, and
- * neither file carries a build-machine path.
- *
- * Nothing here builds Rust or runs the packaging pipeline: the sums
- * and SBOM are exercised on fixture tarballs through the same
- * generator scripts/package.mjs calls, and the token refusal exits
- * before release-check.sh builds anything. That keeps the test fast
- * and usable on a machine with no cargo at all — the real pipeline
- * is rehearsed by scripts/release-check.sh itself and by the
- * manual-dispatch release-rehearsal workflow. The one spawn that
- * needs a tool (npm pack determinism) skips when npm is absent.
- */
-
 const packageDir = resolve(import.meta.dirname, '..')
 const root = resolve(packageDir, '..', '..')
 const workflowsDir = join(root, '.github', 'workflows')
@@ -56,7 +39,6 @@ function sha256(path) {
   return createHash('sha256').update(readFileSync(path)).digest('hex')
 }
 
-/** name -> {version, license} read straight from the workspace manifests. */
 function expectedPackages() {
   const expected = new Map()
   for (const dir of PUBLISHED_PACKAGE_DIRS) {
@@ -66,23 +48,16 @@ function expectedPackages() {
   return expected
 }
 
-// --- Workflows ---------------------------------------------------------
-
 test('every workflow passes the workflow checker (no real publish, no pull_request_target)', () => {
   assert.deepEqual(checkWorkflowsDir(workflowsDir), [])
   for (const name of readdirSync(workflowsDir).filter(n => /\.ya?ml$/.test(n))) {
     const parsed = parseWorkflow(readFileSync(join(workflowsDir, name), 'utf-8'))
     assert.equal(parsed.hasPullRequestTarget, false, `${name} uses pull_request_target`)
     assert.deepEqual(parsed.tabLines, [], `${name} has tab indentation`)
-    // The rule the task states, asserted directly rather than only
-    // through the checker: a publish line may exist only in the
-    // rehearsal workflow, and there only with --dry-run.
     for (const publish of parsed.npmPublishLines) {
       assert.equal(name, 'release-rehearsal.yml', `${name}:${publish.line} runs npm publish outside the rehearsal workflow`)
       assert.ok(publish.text.includes('--dry-run'), `${name}:${publish.line} publishes without --dry-run`)
     }
-    // No workflow may reference a secret to publish with; the
-    // rehearsal workflow is checked for this by the checker too.
     if (name === 'release-rehearsal.yml') assert.deepEqual(parsed.secretsLines, [])
   }
 })
@@ -97,8 +72,6 @@ test('the rehearsal workflow is dispatch-only, read-only and publishes nothing b
     'rehearsal grants contents: read only (no id-token: a dry-run needs no OIDC identity)',
   )
   assert.deepEqual(parsed.npmPublishLines, [], 'rehearsal delegates publishing checks to release-check.sh, which dry-runs')
-  // Both platforms, the release check itself, and the artifacts a
-  // maintainer would verify a release against.
   for (const needed of ['ubuntu-22.04', 'ubuntu-24.04-arm', 'scripts/release-check.sh', 'actions/upload-artifact', SUMS_FILE, SBOM_FILE]) {
     assert.ok(text.includes(needed), `release-rehearsal.yml does not mention ${needed}`)
   }
@@ -157,8 +130,6 @@ test('the packaging scripts wire the sums and SBOM checks in', () => {
   assert.ok(verifyInstall.includes('sha256sum -c SHA256SUMS'), 'verify-install.sh does not verify SHA256SUMS')
 })
 
-// --- release-check refuses publish tokens ------------------------------
-
 for (const variable of ['NPM_TOKEN', 'NODE_AUTH_TOKEN']) {
   test(`release-check.sh refuses to run with ${variable} set, before bumping anything`, (t) => {
     const home = tempDir(t, 'vajra-rel-token-')
@@ -172,8 +143,6 @@ for (const variable of ['NPM_TOKEN', 'NODE_AUTH_TOKEN']) {
     assert.equal(JSON.parse(readFileSync(vajraPkg, 'utf-8')).version, versionBefore, 'a refused run still bumped a version')
   })
 }
-
-// --- SHA256SUMS and SBOM ------------------------------------------------
 
 function assertSumsVerify(distDir, tarballNames) {
   const sumsText = readFileSync(join(distDir, SUMS_FILE), 'utf-8')
@@ -191,7 +160,6 @@ test('SHA256SUMS verifies, the SBOM lists exactly the shippable packages, and ne
   const distDir = tempDir(t, 'vajra-supply-')
   const expected = expectedPackages()
   assert.equal(expected.size, 5)
-  // One platform's tarballs, as scripts/package.sh produces them.
   const present = [...expected.keys()].filter(name => !name.endsWith('linux-arm64-gnu'))
   for (const name of present) {
     const pkg = expected.get(name)
@@ -219,16 +187,12 @@ test('SHA256SUMS verifies, the SBOM lists exactly the shippable packages, and ne
   }
   assert.equal(sbom.metadata.timestamp, new Date(1700000000 * 1000).toISOString())
 
-  // No build-machine paths: not this fixture dir, not the checkout,
-  // not the home directory, in either file.
   for (const [label, text] of [[SUMS_FILE, sumsText], [SBOM_FILE, sbomText]]) {
     assert.ok(!text.includes(distDir), `${label} contains the fixture path`)
     assert.ok(!text.includes(root), `${label} contains the checkout path`)
     assert.ok(!text.includes(homedir()), `${label} contains the home directory`)
   }
 
-  // Deterministic: same inputs, same outputs; without
-  // SOURCE_DATE_EPOCH there is no timestamp to disagree.
   const firstSbom = sbomText
   const firstSums = sumsText
   writeSupplyChainFiles({ root, distDir, sourceDateEpoch: 1700000000 })
@@ -238,8 +202,6 @@ test('SHA256SUMS verifies, the SBOM lists exactly the shippable packages, and ne
   assert.equal(undated.metadata.timestamp, undefined)
   assert.throws(() => parseSourceDateEpoch('not-a-number'), /not a non-negative integer/)
 
-  // The combined set (both platform tarballs in one directory, as a
-  // maintainer assembles before publishing) hashes every component.
   const arm = '@codekalakaars/vajra-native-linux-arm64-gnu'
   writeFileSync(join(distDir, tarballFileName(arm, expected.get(arm).version)), 'fixture arm64 tarball\n')
   const combined = writeSupplyChainFiles({ root, distDir, sourceDateEpoch: null }).sbom
@@ -259,8 +221,6 @@ test('when dist-packages was built locally, its SHA256SUMS verifies against its 
   const sbom = JSON.parse(readFileSync(join(distDir, SBOM_FILE), 'utf-8'))
   assert.deepEqual(sbom.components.map(c => c.name).sort(), [...expectedPackages().keys()].sort())
 })
-
-// --- npm pack determinism ------------------------------------------------
 
 function packFixture(t, home, { mtime, reverse }) {
   const base = tempDir(t, 'vajra-pack-')

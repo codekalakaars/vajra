@@ -4,12 +4,7 @@ import type { TraceSupervisor, TraceOptions, SandboxCapabilities, SandboxResult 
 
 export type { SandboxCapabilities, SandboxResult, TraceOptions, TraceSupervisor }
 
-/**
- * The native addon, loaded the first time one of its functions is called and not when this module is
- * imported. The addon exists for Linux only (Landlock and seccomp are Linux kernel features); on macOS
- * the confinement is Seatbelt, which needs no addon, and importing this package must still work there.
- * Calling an addon function on a platform without the addon throws the loader's own clear message.
- */
+// Load the native addon lazily, on first use: importing this package must still work where the addon is absent, because most of it is pure policy code.
 const load = createRequire(import.meta.url)
 let addon: typeof Native | undefined
 function native(): typeof Native {
@@ -38,7 +33,6 @@ export interface EnvVar {
   value: string
 }
 
-/** Public template suffixes that must remain readable. */
 const PUBLIC_ENV_SUFFIXES = new Set([
   'example',
   'sample',
@@ -48,12 +42,7 @@ const PUBLIC_ENV_SUFFIXES = new Set([
   'dist',
 ])
 
-/**
- * Basename masking rule — mirrors permissions.rs is_masked.
- * Masks `.env` and environment-specific variants such as `.env.local`,
- * `.env.production`, and `.env.development`, while leaving public templates
- * like `.env.example` readable.
- */
+/** Basename masking rule; mirrors `is_masked` in permissions.rs (`.env` variants masked, templates like `.env.example` readable). */
 export function isMaskedName(name: string): boolean {
   if (name === '.env') return true
   if (!name.startsWith('.env.')) return false

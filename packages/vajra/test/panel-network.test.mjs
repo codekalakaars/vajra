@@ -139,7 +139,6 @@ test('summariseDenials groups denied and failed records for the same target sepa
     { host: 'mixed.example', port: 443, kind: 'failed', reason: 'Could not resolve allowed host mixed.example.', at: 3000 },
     { host: 'failed.example', port: 443, kind: 'failed', reason: 'Could not connect to failed.example:443: refused.', at: 4000 },
     { host: 'failed.example', port: 443, kind: 'failed', reason: 'Could not connect to failed.example:443: refused.', at: 5000 },
-    // No kind: data from before the distinction existed was a policy denial.
     { host: 'legacy.example', port: 443, reason: 'not in the allowlist', at: 6000 },
   ]
   const summary = summariseDenials(denials)
@@ -158,7 +157,6 @@ test('summariseDenials groups denied and failed records for the same target sepa
   assert.equal(byKind['failed.example:443:failed'].count, 2)
   assert.equal(byKind['failed.example:443:failed'].offerable, false)
   assert.equal(byKind['legacy.example:443:denied'].offerable, true, 'a record with no kind keeps the old denial meaning')
-  // Only the denied rows are offerable; the mixed host qualifies through its denial.
   assert.deepEqual(offerableTargets(denials), new Set(['mixed.example:443', 'legacy.example:443']))
 })
 
@@ -180,15 +178,12 @@ test('a host whose only records are failures cannot be allowed through the one-c
   assert.match((await res.json()).error, /was not denied to the running shell/)
   assert.equal(readFile(file), before, 'the file was not written')
 
-  // The same host is allowlistable once a policy denial for it is in the log.
   const allowed = await call('/api/network/allow-denied', { method: 'POST', body: { host: 'mixed.example:443' } })
   assert.equal(allowed.status, 200)
   assert.deepEqual(savedNetwork(root).allow, ['allowed.example:443', 'mixed.example:443'])
 })
 
 test('an allowed name that resolves to nothing is recorded as failed, not denied, through the panel', async (t) => {
-  // The injected resolver returns no addresses: the name is in the allowlist, so policy
-  // passes it and only the upstream lookup fails. That must not look like a denial.
   const session = await startNetworkSession({
     allow: ['unresolvable.example:443'],
     resolver: async () => [],
@@ -284,9 +279,6 @@ test('a mode change creates .vajra.json when the project has none, starting from
   const { call, root } = await panel(t)
   const res = await call('/api/network/mode', { method: 'POST', body: { mode: 'restricted', confirm: modeConfirmation('restricted') } })
   assert.equal(res.status, 200)
-  // No file existed, so the page started from the balanced default the
-  // session is running: its rights and filtered env are in the new file,
-  // with the network edit on top, not a bare read-only policy.
   assert.deepEqual(JSON.parse(readFile(join(root, '.vajra.json'))), {
     version: 1,
     default: { create: true },
@@ -299,7 +291,6 @@ test('a mode change creates .vajra.json when the project has none, starting from
 })
 
 test('a mode change that would leave an unusable policy is rolled back', async (t) => {
-  // The network edit itself is valid, but the file's default write is not: the shell would refuse to start.
   const broken = { version: 1, default: { write: true }, network: { mode: 'restricted', allow: ['a.example:443'] } }
   const { call, file } = await panel(t, { policy: broken })
   const before = readFile(file)

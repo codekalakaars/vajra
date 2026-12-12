@@ -40,23 +40,16 @@ test('a project elsewhere is explicitly bound into the allowlisted root', () => 
 })
 
 test('with no bubblewrap on PATH (or in the system locations) the probe says so and does not work', () => {
-  // The system locations are tried before PATH now, so the seam that stands
-  // in for a machine without a system bubblewrap passes an empty list.
   const status = probeBubblewrap('/nonexistent-dir', { systemPaths: [] })
   assert.equal(status.works, false)
   assert.equal(status.path, null)
   assert.match(status.detail, /not installed/)
 })
 
-// The whole command, through bubblewrap, Landlock and seccomp. It needs a machine where bubblewrap can
-// make its namespaces, which Ubuntu 24.04 and later do not allow without an AppArmor exception.
 const view = probeBubblewrap()
 const skip = view.works ? false : `bubblewrap cannot build the view here: ${view.detail}`
 
-// The CLI makes its per-project tool cache under HOME before the shell starts. Point HOME at a
-// throwaway directory so a test never writes into the developer's own home. It sits beside the
-// project root, never inside it: a project that is a parent of HOME is refused now, so a home
-// under the root would refuse every one of these shells before it started.
+// Point HOME at a throwaway directory beside the project root, never inside it: a project that is a parent of HOME is refused, so a home under the root would refuse every one of these shells before it started.
 const strayHomes = []
 process.on('exit', () => { for (const home of strayHomes) rmSync(home, { recursive: true, force: true }) })
 function homeEnv(root, extra = {}) {
@@ -153,7 +146,6 @@ test('vajra: every agent can write its own state directory, and no other place i
     'echo log > ~/.local/share/opencode/opencode.log && echo wrote-state',
     'echo k > ~/.codex/auth.json && echo codex-wrote',
     'echo k > ~/.claude/state && echo claude-wrote',
-    // Codex makes symlinks to itself in its own tmp directory every time it starts.
     'mkdir -p ~/.codex/tmp/arg0 && ln -s /bin/true ~/.codex/tmp/arg0/apply_patch && echo codex-linked',
     'ln -s /bin/true ~/.local/share/escape 2>/dev/null && echo opencode-escaped || echo opencode-parent-closed',
     'echo x > ~/.local/share/other 2>/dev/null || echo blocked-other',
@@ -169,8 +161,6 @@ test('vajra: every agent can write its own state directory, and no other place i
   assert.equal(spawnSync('cat', [join(home, '.local/share/opencode/opencode.log')], { encoding: 'utf-8' }).stdout, 'log\n', 'the write reached the real directory')
 })
 
-// The restart: a live shell on a terminal, an "agent" running in it, a rule changed through the control page's API,
-// and the shell restarted from the new file with the agent started again by its own continue option.
 import { spawn } from 'node:child_process'
 import { chmodSync, existsSync, readFileSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -184,15 +174,10 @@ test('vajra: changing a rule and applying it restarts the shell and resumes the 
   mkdirSync(join(root, 'src'))
   writeFileSync(join(root, 'a.txt'), 'inside\n')
   writeFileSync(join(root, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'src/': { write: true } } }))
-  // A stand-in for an agent. Started plainly it runs as a process named "claude"; started with --continue
-  // it leaves a note in a writable folder, which is how this test sees that it was resumed.
-  // The launcher puts the sandbox notice in front of the arguments, so it looks for --continue among them all.
   writeFileSync(join(root, 'bin', 'claude'), '#!/bin/bash\nfor a in "$@"; do if [ "$a" = "--continue" ]; then echo resumed > src/resumed.txt; exit 0; fi; done\nprintf "%s\\n" "$@" > src/first-args.txt\nexec -a claude sleep 300\n')
   chmodSync(join(root, 'bin', 'claude'), 0o755)
 
   const env = homeEnv(root, { PATH: `${join(root, 'bin')}:${process.env.PATH}` })
-  // A hand-written file that omits `env` is passthrough, which applies only for a file the developer trusted; a prompt on
-  // this terminal would wait for a key, so the consent is recorded the way `vajra trust --yes` records it.
   trustPolicyFile(root, env)
   const vajra = spawn('script', ['-qec', `node ${join(dist, 'cli', 'index.js')} --verbose --no-browser`, '/dev/null'], { cwd: root, env, stdio: ['pipe', 'pipe', 'pipe'] })
   t.after(() => vajra.kill('SIGKILL'))
@@ -207,8 +192,6 @@ test('vajra: changing a rule and applying it restarts the shell and resumes the 
     assert.fail(`never saw ${pattern} in:\n${output}`)
   }
 
-  // No token URL is printed at startup any more; `vajra status` shows the
-  // running session's control-page address on demand.
   let port = null
   let token = null
   for (let waited = 0; waited < 25_000 && token === null; waited += 200) {
@@ -222,16 +205,12 @@ test('vajra: changing a rule and applying it restarts the shell and resumes the 
 
   await until(/Type exit to leave/)
   vajra.stdin.write('claude\n')
-  // The stand-in agent writes its argv to first-args.txt before settling
-  // into sleep, so that file appearing is the condition that it has started;
-  // a fixed 1500 ms sleep only worked while the machine was fast enough.
   {
     const deadline = Date.now() + 15000
     while (!existsSync(join(root, 'src', 'first-args.txt')) && Date.now() < deadline) await delay(100)
     assert.ok(existsSync(join(root, 'src', 'first-args.txt')), `the agent never started after being typed at the shell:\n${output}`)
   }
 
-  // Allow writing a.txt, and see that the page reports the change as waiting, with the agent it would resume.
   assert.equal((await api('/api/rights', { path: 'a.txt', isDir: false, read: true, write: true, delete: false })).status, 200)
   const waiting = await (await api('/api/status')).json()
   assert.equal(waiting.pending, true)
@@ -248,12 +227,6 @@ test('vajra: changing a rule and applying it restarts the shell and resumes the 
   assert.equal(readFileSync(join(root, 'src', 'resumed.txt'), 'utf-8'), 'resumed\n', 'the agent was started again with --continue')
   assert.match(readFileSync(join(root, 'src', 'first-args.txt'), 'utf-8'), /--append-system-prompt\nVAJRA SANDBOX NOTICE/, 'and the first start was given the sandbox notice')
 
-  // The new shell has the new rule: a.txt is writable now. The resumed agent
-  // has exited (its marker is written just before it exits), so the new
-  // shell is at its prompt; wait until the control page reports no pending
-  // change for the restarted session instead of sleeping a fixed 500 ms.
-  // Input typed into the tty is buffered by the line discipline in any case,
-  // and the until(/now-writable/) below is the final proof.
   {
     const deadline = Date.now() + 10000
     let pending = true
@@ -277,15 +250,10 @@ test('vajra: an agent started in the shell with options is restarted with those 
   mkdirSync(join(root, 'src'))
   writeFileSync(join(root, 'a.txt'), 'inside\n')
   writeFileSync(join(root, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'src/': { write: true } } }))
-  // Unlike the plain-resume fake above, this one stays itself while it runs (a trap, not an
-  // exec), so its real argv still holds the options it was started with when Apply stops it.
-  // On the restarted run it records its arguments NUL-separated and leaves a note.
   writeFileSync(join(root, 'bin', 'claude'), '#!/bin/bash\nprintf \'%s\\0\' "$@" > src/last-args.bin\nfor a in "$@"; do if [ "$a" = "--continue" ]; then cp src/last-args.bin src/second-args.bin; echo resumed > src/resumed.txt; exit 0; fi; done\ntrap \'exit 0\' TERM\nsleep 300 & wait $!\n')
   chmodSync(join(root, 'bin', 'claude'), 0o755)
 
   const env = homeEnv(root, { PATH: `${join(root, 'bin')}:${process.env.PATH}` })
-  // A hand-written file that omits `env` is passthrough, which applies only for a file the developer trusted; a prompt on
-  // this terminal would wait for a key, so the consent is recorded the way `vajra trust --yes` records it.
   trustPolicyFile(root, env)
   delete env.DISPLAY
   delete env.WAYLAND_DISPLAY
@@ -303,8 +271,6 @@ test('vajra: an agent started in the shell with options is restarted with those 
     assert.fail(`never saw ${pattern} in:\n${output}`)
   }
 
-  // No token URL is printed at startup any more; `vajra status` shows the
-  // running session's control-page address on demand.
   let port = null
   let token = null
   for (let waited = 0; waited < 25_000 && token === null; waited += 200) {
@@ -318,8 +284,6 @@ test('vajra: an agent started in the shell with options is restarted with those 
 
   await until(/Type exit to leave/)
   vajra.stdin.write('claude --model x --permission-mode plan\n')
-  // The fake agent records its arguments before staying alive, so that file appearing is the
-  // condition that it has started; a fixed wait only worked while the machine was fast enough.
   for (let waited = 0; waited < 10000 && !existsSync(join(root, 'src', 'last-args.bin')); waited += 100) await delay(100)
   assert.ok(existsSync(join(root, 'src', 'last-args.bin')), 'the agent was started')
 
@@ -329,8 +293,6 @@ test('vajra: an agent started in the shell with options is restarted with those 
   for (let waited = 0; waited < 10000 && !existsSync(join(root, 'src', 'resumed.txt')); waited += 100) await delay(100)
   assert.equal(readFileSync(join(root, 'src', 'resumed.txt'), 'utf-8'), 'resumed\n', 'the agent was started again')
 
-  // Minus the notice the new session's launcher injected in front of them, the restarted
-  // arguments are the ones it was first started with, plus --continue.
   const raw = readFileSync(join(root, 'src', 'second-args.bin'), 'utf-8').split('\0')
   if (raw.at(-1) === '') raw.pop()
   const userArgs = raw.filter((word, index) => !(word === '--append-system-prompt' || raw[index - 1] === '--append-system-prompt'))

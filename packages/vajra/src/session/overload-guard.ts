@@ -2,15 +2,6 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { cpus } from 'node:os'
 import { DEFAULT_LIMITS, OverloadState, type HostSample, type OverloadEvent, type OverloadLevel, type OverloadLimits, type ProcSample, type Sample, type Victim } from './overload.js'
 
-/**
- * The part of overload protection that touches the machine: sample `/proc` (this session's process tree and the host),
- * hand the sample to the decision logic in `overload.ts`, and signal the branch it picks. Host side only: nothing runs in
- * the shell, so nothing in the shell can switch it off or fool it except by outpacing the two-second poll, which is why
- * a hard stop, not a polite one, follows a polite one after three seconds.
- *
- * Linux only, like the rest of Vajra: it reads `/proc/<pid>/stat`, `/proc/loadavg` and `/proc/meminfo`.
- */
-
 const PAGE_SIZE = 4096
 const INTERVAL_MS = 2000
 const KILL_AFTER_MS = 3000
@@ -24,13 +15,11 @@ interface Stat {
   rss: number
 }
 
-/** One `/proc/<pid>/stat`, or null when it is gone or malformed. The name may hold spaces and parentheses, so it is cut at the last `)`. */
 export function parseStat(pid: number, text: string): Stat | null {
   const open = text.indexOf('(')
   const close = text.lastIndexOf(')')
   if (open < 0 || close < open) return null
   const rest = text.slice(close + 2).split(' ')
-  // Fields after the name, counted from 1 at the state: ppid is the 2nd, utime the 12th, stime the 13th, starttime the 20th, rss the 22nd.
   const ppid = Number(rest[1])
   const utime = Number(rest[11])
   const stime = Number(rest[12])
@@ -39,7 +28,6 @@ export function parseStat(pid: number, text: string): Stat | null {
   return { pid, ppid, name: text.slice(open + 1, close), start: rest[19] ?? '', cpuTicks: utime + stime, rss: Math.max(0, rssPages) * PAGE_SIZE }
 }
 
-/** Every process under `rootPid` (the root included), read from a `/proc` directory. Empty when the root is gone. */
 export function readTree(rootPid: number, procRoot = '/proc'): (ProcSample & { start: string })[] {
   const all = new Map<number, Stat>()
   const children = new Map<number, number[]>()
@@ -67,10 +55,9 @@ export function readTree(rootPid: number, procRoot = '/proc'): (ProcSample & { s
   return found
 }
 
-/** The machine as `/proc` and the OS report it. */
 export function readHost(procRoot = '/proc', cores = cpus().length): HostSample {
   let load1 = 0
-  try { load1 = Number(readFileSync(`${procRoot}/loadavg`, 'utf-8').split(' ')[0]) } catch { /* no load average */ }
+  try { load1 = Number(readFileSync(`${procRoot}/loadavg`, 'utf-8').split(' ')[0]) } catch {}
   let memTotal = 0
   let memAvailable = 0
   try {
@@ -80,11 +67,10 @@ export function readHost(procRoot = '/proc', cores = cpus().length): HostSample 
       if (match[1] === 'MemTotal') memTotal = Number(match[2]) * 1024
       else memAvailable = Number(match[2]) * 1024
     }
-  } catch { /* no meminfo */ }
+  } catch {}
   return { cores, load1: Number.isFinite(load1) ? load1 : 0, memTotal, memAvailable }
 }
 
-/** The process name as a developer would say it: the executable, and for an interpreter the script it runs (the kernel's name is the thread name, `MainThread` for node). */
 function displayName(pid: number, fallback: string, procRoot: string): string {
   try {
     const args = readFileSync(`${procRoot}/${pid}/cmdline`, 'utf-8').split('\0').filter(Boolean)
@@ -98,24 +84,17 @@ function displayName(pid: number, fallback: string, procRoot: string): string {
 }
 
 export interface OverloadGuardOptions {
-  /** The session's outer process: the root of the tree watched. */
   rootPid: number
   limits?: Partial<OverloadLimits>
-  /** The pids that must not be stopped while anything else can be: the root, the guard's inner process, the shell, the agent. */
   protectedPids: () => ReadonlySet<number>
-  /** Something happened worth saying. `text` is one plain sentence, safe to print or to record. */
   onEvent: (event: OverloadEvent, text: string) => void
-  /** The worst level now changed, or when the guard will next act on it (`actsAt`, epoch ms, null when nothing is due). */
   onLevel?: (level: OverloadLevel, why: string, actsAt: number | null) => void
-  /** Acting did not help (or there is nothing left but the agent): stop the whole session. */
   onStop: (reason: string) => void
   intervalMs?: number
   procRoot?: string
-  /** For tests: replace the signalling. */
   kill?: (pid: number, signal: NodeJS.Signals) => void
 }
 
-/** What a stopped session's developer changes, named for the condition that stopped it: a session limit has its flag and config key; the machine-wide defaults have no raised value, only an off switch (in the user configuration, since a project file is floored by it). */
 function stopHint(id: string): string {
   switch (id) {
     case 'session-memory': return 'raise --max-memory <size>, or overload.maxMemory in your configuration or .vajra.json'
@@ -139,7 +118,6 @@ function describe(event: OverloadEvent): string {
   }
 }
 
-/** Start watching. Returns a function that stops the watch. */
 export function startOverloadGuard(options: OverloadGuardOptions): () => void {
   const procRoot = options.procRoot ?? '/proc'
   const kill = options.kill ?? ((pid: number, signal: NodeJS.Signals) => { process.kill(pid, signal) })
@@ -150,7 +128,6 @@ export function startOverloadGuard(options: OverloadGuardOptions): () => void {
   let actsAt: number | null = null
   let latest: (ProcSample & { start: string })[] = []
 
-  /** Stop one branch: TERM to every process in it now, KILL to those still the same process three seconds later. */
   const stopBranch = (victim: Victim): void => {
     const byPid = new Map(latest.map(proc => [proc.pid, proc]))
     const children = new Map<number, number[]>()
@@ -168,9 +145,9 @@ export function startOverloadGuard(options: OverloadGuardOptions): () => void {
     const same = (proc: ProcSample & { start: string }): boolean => {
       try { return parseStat(proc.pid, readFileSync(`${procRoot}/${proc.pid}/stat`, 'utf-8'))?.start === proc.start } catch { return false }
     }
-    for (const proc of members) if (same(proc)) { try { kill(proc.pid, 'SIGTERM') } catch { /* gone */ } }
+    for (const proc of members) if (same(proc)) { try { kill(proc.pid, 'SIGTERM') } catch {} }
     const timer = setTimeout(() => {
-      for (const proc of members) if (same(proc)) { try { kill(proc.pid, 'SIGKILL') } catch { /* gone */ } }
+      for (const proc of members) if (same(proc)) { try { kill(proc.pid, 'SIGKILL') } catch {} }
     }, KILL_AFTER_MS)
     timer.unref()
   }
@@ -183,7 +160,6 @@ export function startOverloadGuard(options: OverloadGuardOptions): () => void {
     const sample: Sample = { at: Date.now(), host: readHost(procRoot), procs, ticksPerSecond: 100 }
     for (const event of state.step(sample)) {
       if (event.type === 'act') {
-        // Name the victim as a developer would, now, while it is still there.
         const victim = { ...event.victim, name: displayName(event.victim.pid, event.victim.name, procRoot) }
         const named: OverloadEvent = { ...event, victim }
         options.onEvent(named, describe(named))

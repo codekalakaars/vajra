@@ -6,13 +6,6 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { removeTree } from './support/remove-tree.mjs'
 
-/**
- * Whether the rules on disk differ from the ones a running session started with. Each session records a hash of its
- * policy file (or "none" when it started with no file); status and the dashboard compare it to the file now. The
- * comparison only reads: it never moves, rewrites or trusts a file, because the policy-trust check is the only code that
- * may move one aside.
- */
-
 const { policyHash, policyDriftOf, NO_POLICY } = await import(pathToFileURL(join(import.meta.dirname, '..', 'dist', 'session', 'drift.js')).href)
 
 function project(t) {
@@ -73,8 +66,6 @@ test('an unreadable project or a malformed record is unknown, never a throw', t 
   assert.equal(policyDriftOf({}), null)
 })
 
-// ---- the record, status and the dashboard, end to end ----------------------------------------------------------------
-
 test('a real session records its rules; status and the dashboard say when the file moves on, and restart clears it', async t => {
   const { spawn, spawnSync } = await import('node:child_process')
   const { existsSync, readFileSync, realpathSync: real } = await import('node:fs')
@@ -96,7 +87,7 @@ test('a real session records its rules; status and the dashboard say when the fi
   delete env.VAJRA_HEADLESS
   const child = spawn(process.execPath, [cli, 'run', '--agent', 'none', '--', 'sh', '-c', 'echo x >> src/runs; sleep 60'], { cwd: projectDir, env, stdio: 'ignore' })
   t.after(async () => {
-    try { child.kill('SIGKILL') } catch { /* gone */ }
+    try { child.kill('SIGKILL') } catch {}
     const deadline = Date.now() + 10_000
     while (Date.now() < deadline && child.exitCode === null && child.signalCode === null) await delay(25)
     await removeTree(root)
@@ -109,13 +100,11 @@ test('a real session records its rules; status and the dashboard say when the fi
   await until(() => runs() === 1, 'the first start')
   await until(() => status()?.rulesChanged === false, 'the session to record its rules')
 
-  // Edit by hand: the running session has not moved, and now says so.
   writeFileSync(join(projectDir, '.vajra.json'), JSON.stringify({ ...policy, paths: { ...policy.paths, 'docs/': { write: true } } }))
   assert.equal(status().rulesChanged, true)
   assert.match(vajra(['status']).stdout, /RULES/)
   assert.match(vajra(['status']).stdout, /changed/)
 
-  // The dashboard's list says the same, and its restart button asks for the restart `vajra restart` makes.
   const ui = spawn(process.execPath, [cli, 'ui'], { cwd: projectDir, env, stdio: ['ignore', 'ignore', 'pipe'] })
   t.after(() => ui.kill('SIGKILL'))
   let uiErr = ''
@@ -134,10 +123,8 @@ test('a real session records its rules; status and the dashboard say when the fi
   await until(async () => (await api('/api/sessions')).body.sessions[0]?.rulesChanged === false, 'the dashboard to show the rules current again')
   assert.equal((await api('/api/sessions/no-such-session/restart', {})).status, 404)
 
-  // The same through the command line, after another edit.
   writeFileSync(join(projectDir, '.vajra.json'), JSON.stringify({ ...policy, paths: { ...policy.paths, 'docs/': { write: true, delete: true } } }))
   assert.equal(status().rulesChanged, true)
-  // Restart: the new start runs the new rules, and the record catches up.
   assert.equal(vajra(['restart']).status, 0)
   await until(() => runs() === 3, 'the restarted command')
   await until(() => status()?.rulesChanged === false, 'the record to catch up after the restart')

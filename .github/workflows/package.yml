@@ -1,10 +1,5 @@
 name: Package
 
-# Builds the npm tarballs and proves they install without a Rust
-# toolchain — and nothing more. This workflow NEVER publishes, has no
-# secrets and needs none (`permissions` below is read-only): publishing
-# is a manual maintainer step against the artifacts produced here, see
-# docs/releasing.md. The existing ci.yml jobs are unchanged.
 on:
   workflow_dispatch:
   pull_request:
@@ -38,12 +33,7 @@ jobs:
       matrix:
         include:
           - { platform: linux-x64-gnu, os: ubuntu-24.04, artifact: vajra-packages-linux-x64-gnu }
-          # Oldest glibc on purpose: the linux-x64 binary built here is
-          # the publishable x86-64 addon, because a binary built against
-          # Ubuntu 24.04's newer glibc cannot be assumed to run on older
-          # systems. The verify-x64-ubuntu2204 job below proves this
-          # artifact installs and runs on ubuntu-22.04. The 24.04 build
-          # above remains as the development-runner check.
+          # Oldest glibc on purpose: the linux-x64 binary built here is the publishable addon, because a binary built against 24.04's newer glibc cannot be assumed to run on older systems.
           - { platform: linux-x64-gnu, os: ubuntu-22.04, artifact: vajra-packages-linux-x64-gnu-ubuntu2204 }
           - { platform: linux-arm64-gnu, os: ubuntu-24.04-arm, artifact: vajra-packages-linux-arm64-gnu }
     steps:
@@ -68,11 +58,6 @@ jobs:
             packages/native/target
           key: cargo-package-${{ matrix.os }}-${{ hashFiles('packages/native/Cargo.lock') }}
 
-      # scripts/package.sh builds everything (with path remapping so no
-      # builder paths leak into the addon), stages the four tarballs for
-      # this platform, writes SHA256SUMS and the CycloneDX SBOM beside
-      # them (scripts/supply-chain.mjs), verifies the sums and runs its
-      # privacy grep over the tarballs and both files.
       - name: Build and pack
         run: bash scripts/package.sh
 
@@ -89,10 +74,6 @@ jobs:
             dist-packages/vajra-sbom.cyclonedx.json
           if-no-files-found: error
 
-  # Each verify job runs on the same platform its tarballs were built
-  # for, with Rust removed from PATH by scripts/verify-install.sh itself
-  # (it asserts cargo/rustc/pnpm are absent), so an install that secretly
-  # needed a toolchain fails here instead of on a user's machine.
   verify-x64:
     name: Verify install without Rust (linux-x86_64)
     needs: build
@@ -108,8 +89,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
-          # setup-node v5 turns package-manager caching on by itself when package.json has a `packageManager`
-          # field, which needs pnpm on PATH; these jobs install nothing with pnpm, so caching is off.
+          # setup-node v5 turns package-manager caching on by itself when package.json has a packageManager field, which needs pnpm on PATH; these jobs install nothing with pnpm, so caching is off.
           package-manager-cache: false
 
       - name: Install bubblewrap
@@ -118,9 +98,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y bubblewrap
 
-      # The same narrow AppArmor profile ci.yml installs, so bubblewrap
-      # can make user namespaces on Ubuntu 24.04 and the confined run in
-      # verify-install.sh exercises the real sandbox.
       - name: Allow bubblewrap to make user namespaces
         shell: bash
         run: |
@@ -135,15 +112,10 @@ jobs:
             sudo apparmor_parser -r /etc/apparmor.d/vajra-bwrap
           fi
 
-      # No Rust toolchain is installed in this job at all; the script
-      # additionally runs everything under a PATH without cargo/rustc/pnpm.
       - name: Verify the tarballs install and run
         shell: bash
         run: bash scripts/verify-install.sh dist-packages
 
-  # The ubuntu-22.04-built x86-64 tarballs, verified on ubuntu-22.04
-  # itself (older glibc than the 24.04 build). This is the artifact a
-  # maintainer publishes for linux-x64; see docs/releasing.md.
   verify-x64-ubuntu2204:
     name: Verify install without Rust (linux-x86_64, ubuntu-22.04)
     needs: build
@@ -159,8 +131,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
-          # setup-node v5 turns package-manager caching on by itself when package.json has a `packageManager`
-          # field, which needs pnpm on PATH; these jobs install nothing with pnpm, so caching is off.
+          # setup-node v5 turns package-manager caching on by itself when package.json has a packageManager field, which needs pnpm on PATH; these jobs install nothing with pnpm, so caching is off.
           package-manager-cache: false
 
       - name: Install bubblewrap
@@ -169,8 +140,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y bubblewrap
 
-      # Guarded the same way as the 24.04 job: a no-op where the sysctl
-      # is absent or already allows unprivileged user namespaces.
       - name: Allow bubblewrap to make user namespaces
         shell: bash
         run: |
@@ -185,8 +154,6 @@ jobs:
             sudo apparmor_parser -r /etc/apparmor.d/vajra-bwrap
           fi
 
-      # No Rust toolchain is installed in this job at all; the script
-      # additionally runs everything under a PATH without cargo/rustc/pnpm.
       - name: Verify the tarballs install and run
         shell: bash
         run: bash scripts/verify-install.sh dist-packages
@@ -206,8 +173,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
-          # setup-node v5 turns package-manager caching on by itself when package.json has a `packageManager`
-          # field, which needs pnpm on PATH; these jobs install nothing with pnpm, so caching is off.
+          # setup-node v5 turns package-manager caching on by itself when package.json has a packageManager field, which needs pnpm on PATH; these jobs install nothing with pnpm, so caching is off.
           package-manager-cache: false
 
       - name: Install bubblewrap

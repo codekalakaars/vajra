@@ -16,12 +16,6 @@ const { snapshotTree, saveBaseline } = await import(pathToFileURL(join(dist, 'ac
 const { summarize } = await import(pathToFileURL(join(dist, 'activity', 'summary.js')).href)
 const { loadProjectPolicy } = await import(pathToFileURL(join(dist, 'guard', 'project-policy.js')).href)
 
-/**
- * The activity section of the control page. The record is untrusted (hosts,
- * file names and command lines come from inside the shell), so these tests
- * pin the token/Host/Origin checks, the bound, and text-only rendering.
- */
-
 const restrictedPolicy = {
   version: 1,
   paths: { 'a.txt': { read: true } },
@@ -77,7 +71,6 @@ test('/api/activity needs the token and keeps the Host and Origin checks', async
   assert.equal((await call('/api/activity', { token: null })).status, 401)
   assert.equal((await call('/api/activity', { token: 'wrong' })).status, 401)
   assert.equal((await call('/api/activity')).status, 200)
-  // A read must stay a read: no other method is routed to it.
   assert.equal((await call('/api/activity', { method: 'POST', body: {} })).status, 404)
 
   const raw = (headers) => new Promise((resolve, reject) => {
@@ -93,7 +86,6 @@ test('/api/activity needs the token and keeps the Host and Origin checks', async
 
 test('the summary matches a known set of events, including live project changes against the baseline', async (t) => {
   const { root, call } = await panel(t, {})
-  // A throwaway activity record for this project, in its own temp state home.
   const stateHome = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-panel-activity-home-')))
   t.after(() => rmSync(stateHome, { recursive: true, force: true }))
   const log = ActivityLog.start({
@@ -117,7 +109,6 @@ test('the summary matches a known set of events, including live project changes 
   log.append({ kind: 'exec', pid: 1, argv: ['node', 'build.js'] })
   log.append({ kind: 'note', text: 'a note about this session' })
 
-  // Project changes made after the baseline: one created, one modified, one deleted.
   mkdirSync(join(root, 'src'))
   writeFileSync(join(root, 'src', 'made.ts'), 'new\n')
   writeFileSync(join(root, 'a.txt'), 'changed and longer\n')
@@ -148,8 +139,6 @@ test('the summary matches a known set of events, including live project changes 
   assert.deepEqual(activity.commands.lines, ['git status', 'node build.js'])
   assert.ok(activity.notes.includes('a note about this session'))
 
-  // The same values through the endpoint. A fresh log object avoids the
-  // loader's short-lived cache serving the snapshot above.
   const { call: call2 } = await panel(t, { activity: () => activityFromEvents([
     { kind: 'net', t: 1, host: 'denied.example', port: 443, outcome: 'denied' },
   ]) })
@@ -191,7 +180,6 @@ test('hostile names come back as plain JSON strings and are never put on the pag
   assert.equal(res.headers.get('x-content-type-options'), 'nosniff')
   const text = await res.text()
   const body = JSON.parse(text)
-  // JSON carries the exact strings as data: a name cannot break out of its string.
   assert.equal(body.hosts[0].host, `${hostile}.example`)
   assert.equal(body.hosts[0].offerable, false, 'a hostile name is not a valid DNS name, so it earns no Allow button')
   assert.deepEqual(body.changes.created, [`${hostile}.txt`])
@@ -203,7 +191,6 @@ test('hostile names come back as plain JSON strings and are never put on the pag
   const script = html.match(/<script nonce="([^"]+)">([\s\S]*)<\/script>/)[2]
   assert.doesNotThrow(() => new Script(script))
   for (const unsafe of ['innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write', 'eval(', 'new Function']) assert.ok(!script.includes(unsafe), `uses ${unsafe}`)
-  // Activity data is written through textContent, and refreshed from the endpoint.
   assert.match(script, /target\.textContent = host\.target/)
   assert.match(script, /\/api\/activity/)
   assert.match(script, /setInterval\(pollActivity, 4000\)/)
@@ -252,7 +239,6 @@ test('the size bound holds for a huge record, however large the stored strings a
   for (const line of body.commands.lines) assert.ok(line.length <= MAX_ACTIVITY_STRING)
   assert.equal(readFileSync(file, 'utf-8'), before, 'reading activity writes nothing')
 
-  // One enormous stored name is cut, and a cut host loses its Allow offer.
   const longHost = `${'a'.repeat(5000)}.example`
   const bounded = boundPanelActivity(activityFromEvents([{ kind: 'net', t: 1, host: longHost, port: 443, outcome: 'denied' }]))
   assert.ok(bounded.hosts[0].host.length <= MAX_ACTIVITY_STRING)
@@ -273,7 +259,6 @@ test('Allow on a refused activity host goes through the existing network allow, 
   assert.match(refused.reason, /add it to the network allowlist/, 'the activity host carries the refusal reason in full')
   assert.equal(body.hosts.find(h => h.target === 'api.example:443').reason, null, 'an allowed-only host carries none')
 
-  // The page script builds this exact call for an offerable refused host.
   const script = renderPage('abc').match(/<script nonce="abc">([\s\S]*)<\/script>/)[1]
   const activityScript = script.slice(script.indexOf('function renderActivity'))
   assert.match(activityScript, /api\('\/api\/network\/allow-denied', \{ host: host\.target \}\)/)
@@ -282,6 +267,5 @@ test('Allow on a refused activity host goes through the existing network allow, 
   assert.equal(res.status, 200)
   const saved = JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf-8'))
   assert.deepEqual(saved.network.allow, ['allowed.example:443', 'denied.example:443'])
-  // What a restarted shell reads is exactly the file the allow wrote.
   assert.ok(loadProjectPolicy(root).network.effective.includes('denied.example:443'))
 })

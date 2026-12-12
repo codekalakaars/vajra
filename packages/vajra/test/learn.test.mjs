@@ -7,13 +7,6 @@ import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { pathToFileURL } from 'node:url'
 
-/**
- * File learning (`--learn`): the proposal logic (collapsing, secret refusal,
- * never broadening), the parser refusal for enabling it from a project file,
- * and real confined runs whose attempts become proposals — without the run
- * itself ever seeing more than the normal policy allows.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const learn = await import(pathToFileURL(join(dist, 'cli', 'learn.js')).href)
@@ -70,7 +63,7 @@ test('many files in ecosystem outputs collapse to the folder the ecosystem table
     fx.ev('delete', 'dist/old.txt'),
     fx.ev('mkdir', 'build/sub'),
     fx.ev('write', 'node_modules/pkg/index.js'),
-    fx.ev('write', 'src/a.txt'), // already granted: no proposal
+    fx.ev('write', 'src/a.txt'),
     fx.ev('read', 'src/a.txt'),
   ]) learn.recordLearnFile(collector, event)
   const result = learn.buildLearnProposal(collector, fx.ctx)
@@ -80,10 +73,8 @@ test('many files in ecosystem outputs collapse to the folder the ecosystem table
   assert.deepEqual(byKey.get('.cache/').rights, { write: true })
   assert.deepEqual(byKey.get('build/').rights, { write: true })
   assert.deepEqual(byKey.get('node_modules/').rights, { write: true })
-  // Evidence names the real attempts, with counts.
   const distEvidence = byKey.get('dist/').evidence.map(item => `${item.path} ${item.op} x${item.count}`).sort()
   assert.deepEqual(distEvidence, ['dist/old.txt delete x1', 'dist/out.js write x1', 'dist/sub/bundle.js write x1'])
-  // And the merged policy is one the real parser and view planner accept.
   const { result: filtered, rejected } = learn.filterValidProposals(fx.project, fx.policyObject, result)
   assert.deepEqual(rejected, [])
   assert.deepEqual(filtered.proposals.map(p => p.key), ['.cache/', 'build/', 'dist/', 'node_modules/'])
@@ -124,7 +115,6 @@ test('deep attempts collapse to the smallest enclosing folder, never the root or
   assert.equal(byKey.has('/'), false)
   assert.ok(result.touchedOther.some(entry => entry.path === 'todelete.txt' && /project root is never granted/.test(entry.reason)))
   assert.ok(result.touchedOther.some(entry => entry.path === '/' && /filesystem root is never granted/.test(entry.reason)))
-  // The merged policy (root create included) still loads.
   const merged = learn.mergeLearnPolicy(fx.policyObject, result)
   assert.equal(merged.default.create, true)
   loadProjectPolicy(fx.project, {}, new Set(), merged)
@@ -163,7 +153,6 @@ test('secrets and other agents\' state are touched, never proposed', t => {
 })
 
 test('a proposal the view planner refuses is dropped with its reason, not written', t => {
-  // data/ holds a hidden .env: a writable folder rule over it is refused at startup.
   const fx = unitProject(t, { 'data/': { read: true }, 'data/.env': { read: false } })
   const collector = learn.createLearnCollector()
   learn.recordLearnFile(collector, fx.ev('write', 'data/x1.txt'))
@@ -182,9 +171,8 @@ test('exec attempts and system reads do not become proposals', t => {
   const collector = learn.createLearnCollector()
   learn.recordLearnFile(collector, { op: 'read', path: '/usr/share/doc/readme' })
   learn.recordLearnExec(collector, { argv: ['/usr/bin/true'], cwd: fx.project })
-  learn.recordLearnExec(collector, { argv: ['./src/a.txt'], cwd: fx.project }) // readable already
+  learn.recordLearnExec(collector, { argv: ['./src/a.txt'], cwd: fx.project })
   learn.recordLearnExec(collector, { argv: ['/opt/tool/run'], cwd: fx.project })
-  // A binary in a directory the launch already grants (a toolchain home) is a current grant, not an attempt outside the rights.
   fx.ctx.policyRead = [join(fx.home, '.opencode', 'bin')]
   learn.recordLearnExec(collector, { argv: [join(fx.home, '.opencode', 'bin', 'opencode')], cwd: fx.project })
   const result = learn.buildLearnProposal(collector, fx.ctx)
@@ -217,8 +205,6 @@ test('the write decision and the TTY prompt', async () => {
   }
 })
 
-// --- Real confined runs -----------------------------------------------------
-
 function learnFixture(t) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-learn-e2e-')))
   t.after(() => rmSync(root, { recursive: true, force: true }))
@@ -235,8 +221,6 @@ function learnFixture(t) {
   writeFileSync(join(project, '.vajra.json'), policyText)
   const env = { ...process.env, HOME: home, XDG_STATE_HOME: state, XDG_RUNTIME_DIR: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', DISPLAY: '', WAYLAND_DISPLAY: '', XAUTHORITY: '' }
   const vajra = (args) => spawnSync(process.execPath, [cli, ...args], { cwd: project, env, encoding: 'utf-8', timeout: 60_000 })
-  // dist/ and .cache/ are read-only under this strict policy, ~/.ssh is not in the view at all:
-  // every one of these attempts fails, the learning run included. src/ is writable.
   const script = [
     'echo x > dist/out.txt 2>/dev/null',
     'echo x > .cache/blob1 2>/dev/null',
@@ -254,24 +238,19 @@ test('a real --learn run proposes the build and cache folders, reports ~/.ssh to
   const fx = learnFixture(t)
   const run = fx.vajra(['run', '--no-browser', '--headless', '--network', 'open', '--learn', '--agent', 'none', '--', 'sh', '-c', fx.script])
   assert.equal(run.status, 0, run.stderr)
-  // Loud at the start and at the end.
   assert.match(run.stderr, /warning: LEARNING RUN \(--learn\)/)
   assert.match(run.stderr, /LEARNING RUN \(--learn\) ended/)
-  // The proposals, collapsed, with evidence.
   assert.match(run.stderr, /"dist\/": \{"write":true,"delete":true\}/)
   assert.match(run.stderr, /evidence: .*dist\/old\.txt \(delete ×1\)/)
   assert.match(run.stderr, /".cache\/": \{"write":true\}/)
   assert.match(run.stderr, /"build\/": \{"write":true\}/)
-  // The secret was touched in the view (where it does not exist) and is reported, never proposed.
   assert.match(run.stderr, /~\/\.ssh — read ×1/)
   assert.match(run.stderr, /touched, not proposed/)
   assert.doesNotMatch(`${run.stdout}\n${run.stderr}`, /SENTINEL-SECRET/)
-  // Confinement during learning was the normal policy: the denied writes really were denied.
   assert.equal(existsSync(join(fx.project, 'dist', 'out.txt')), false)
   assert.equal(existsSync(join(fx.project, 'dist', 'old.txt')), true)
   assert.equal(readFileSync(join(fx.project, 'src', 'ok.txt'), 'utf-8'), 'ok\n')
   assert.equal(readFileSync(join(fx.project, 'src', 'leaked.txt'), 'utf-8'), '')
-  // Nothing written without being asked.
   assert.equal(readFileSync(join(fx.project, '.vajra.json'), 'utf-8'), fx.policyText)
   assert.match(run.stderr, /nothing was written/)
 })
@@ -286,12 +265,10 @@ test('a real --learn --learn-write run writes the proposals, works next run, and
   assert.deepEqual(written.paths['.cache/'], { write: true })
   assert.deepEqual(written.paths['build/'], { write: true })
   assert.deepEqual(written.paths['src/'], { write: true })
-  // The new rights really work in an ordinary run now.
   const after = fx.vajra(['run', '--no-browser', '--headless', '--network', 'open', '--agent', 'none', '--', 'sh', '-c', 'echo made > dist/new.txt; rm dist/old.txt'])
   assert.equal(after.status, 0, after.stderr)
   assert.equal(readFileSync(join(fx.project, 'dist', 'new.txt'), 'utf-8'), 'made\n')
   assert.equal(existsSync(join(fx.project, 'dist', 'old.txt')), false)
-  // And the write is revertible through the normal policy history.
   const undo = fx.vajra(['undo', '--yes'])
   assert.equal(undo.status, 0, undo.stderr)
   assert.equal(readFileSync(join(fx.project, '.vajra.json'), 'utf-8'), fx.policyText)

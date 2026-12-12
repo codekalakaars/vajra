@@ -6,12 +6,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-/**
- * Activity retention: the record is bounded when a session starts and by
- * `vajra activity prune`, running sessions are never removed, and nothing
- * that is not a recognisable session directory is ever deleted.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { ActivityLog, listSessions, pruneActivity, sessionSizeBytes } = await import(pathToFileURL(join(dist, 'activity', 'log.js')).href)
@@ -27,7 +21,6 @@ function tempRoot(t) {
   return dir
 }
 
-/** A pid nothing owns, so a fabricated session with it is not running. */
 function deadPid() {
   for (let pid = 999_999; pid > 100_000; pid--) {
     try { process.kill(pid, 0) } catch (error) { if (error.code === 'ESRCH') return pid }
@@ -45,7 +38,6 @@ function sessionId(startedAt) {
   return `${stamp}-${(counter % 0x10000).toString(16).padStart(4, '0')}`
 }
 
-/** A planned-session record for planPrune, without touching disk. */
 function fakeStored({ startedAt, endedAt, running = false, sizeBytes = 100 }) {
   const id = sessionId(startedAt)
   return {
@@ -56,7 +48,6 @@ function fakeStored({ startedAt, endedAt, running = false, sizeBytes = 100 }) {
   }
 }
 
-/** The same, as a real directory under `root` with a meta file and an events file of `eventBytes` bytes. */
 function fakeSessionOnDisk(root, { startedAt = NOW - DAY, endedAt = startedAt + 1000, pid = DEAD, eventBytes = 10, extra } = {}) {
   const id = sessionId(startedAt)
   const dir = join(root, id)
@@ -79,9 +70,7 @@ test('keep limit alone removes the oldest sessions first', () => {
 test('age limit alone drops sessions ended long ago, judged by their end', () => {
   const oldEnded = fakeStored({ startedAt: NOW - 40 * DAY, endedAt: NOW - 31 * DAY })
   const recentEnded = fakeStored({ startedAt: NOW - 29 * DAY, endedAt: NOW - 29 * DAY })
-  // A long session that only ended yesterday is a recent record.
   const longButEndedYesterday = fakeStored({ startedAt: NOW - 40 * DAY, endedAt: NOW - DAY })
-  // Never ended and its owner is gone: judged by its start.
   const interruptedLongAgo = fakeStored({ startedAt: NOW - 40 * DAY })
   const result = planPrune([recentEnded, oldEnded, longButEndedYesterday, interruptedLongAgo], { olderThanDays: 30, now: NOW })
   assert.deepEqual(result.removed.map(c => c.id).sort(), [oldEnded.meta.id, interruptedLongAgo.meta.id].sort())
@@ -97,14 +86,12 @@ test('size limit alone removes oldest first until the total fits', () => {
 
 test('all three limits together remove the union, oldest first, without double counting', () => {
   const sessions = [
-    fakeStored({ startedAt: NOW - 10 * DAY, endedAt: NOW - 9 * DAY, sizeBytes: 100 }), // old enough for age at 5d
+    fakeStored({ startedAt: NOW - 10 * DAY, endedAt: NOW - 9 * DAY, sizeBytes: 100 }),
     fakeStored({ startedAt: NOW - 2 * DAY, endedAt: NOW - 2 * DAY, sizeBytes: 100 }),
     fakeStored({ startedAt: NOW - DAY, endedAt: NOW - DAY, sizeBytes: 100 }),
     fakeStored({ startedAt: NOW - 12 * 60 * 60 * 1000, endedAt: NOW - 12 * 60 * 60 * 1000, sizeBytes: 100 }),
   ]
   const result = planPrune(sessions, { keep: 3, olderThanDays: 5, maxSizeBytes: 250, now: NOW })
-  // Age removes the first; that already satisfies keep-3. Size then needs
-  // the total (300) under 250, so the next oldest goes too.
   assert.deepEqual(result.removed.map(c => c.id), [sessions[0].meta.id, sessions[1].meta.id])
   assert.match(result.removed[0].reasons.join('; '), /older than 5d/)
   assert.equal(result.kept, 2)
@@ -124,8 +111,6 @@ test('running sessions count toward the keep and size limits but are skipped ove
   const runningOldest = fakeStored({ startedAt: NOW - 4 * DAY, running: true })
   const sessions = [runningOldest, ...Array.from({ length: 3 }, (_, i) => fakeStored({ startedAt: NOW - (3 - i) * DAY }))]
   const byKeep = planPrune(sessions, { keep: 2, now: NOW })
-  // 4 sessions, keep 2: the two oldest deletable go, the running one stays
-  // even though it is the oldest of all.
   assert.deepEqual(byKeep.removed.map(c => c.id), sessions.slice(1, 3).map(s => s.meta.id))
   assert.equal(byKeep.kept, 2)
 })
@@ -135,9 +120,6 @@ test('prune on disk removes sessions and leaves foreign entries alone', t => {
   const activity = join(root, 'activity')
   const gone = fakeSessionOnDisk(activity, { startedAt: NOW - 2 * DAY })
   const kept = fakeSessionOnDisk(activity, { startedAt: NOW - DAY })
-  // Foreign entries of every flavour: a plain file, a plain directory, a
-  // session-named directory with no meta, one whose meta names another id,
-  // and a symlinked session directory pointing outside the activity root.
   writeFileSync(join(activity, 'random.txt'), 'not a session')
   mkdirSync(join(activity, 'not-a-session'), { recursive: true })
   writeFileSync(join(activity, 'not-a-session', 'keep.me'), 'keep me')
@@ -172,7 +154,6 @@ test('a session with a symlinked events file is removed without following the li
   const victim = join(root, 'victim.jsonl')
   writeFileSync(victim, 'y'.repeat(10_000))
   const session = fakeSessionOnDisk(activity, { eventBytes: 0, extra: dir => symlinkSync(victim, join(dir, 'events.jsonl')) })
-  // The link counts as nothing: the target's 10000 bytes are not this session's.
   assert.equal(sessionSizeBytes(session.dir), statSync(join(session.dir, 'meta.json')).size)
   const listed = listSessions(activity)
   assert.equal(listed.length, 1)
@@ -200,15 +181,13 @@ test('dry-run plans the removal and deletes nothing', t => {
 test('starting a session prunes the record to the default keep limit first', t => {
   const root = tempRoot(t)
   const activity = join(root, 'activity')
-  // Automatic retention judges ages against the real clock, so these
-  // sessions are minutes old on that clock, not on the fixed NOW above.
+  // Automatic retention judges ages against the real clock, so these sessions are minutes old on that clock, not on the fixed NOW above.
   const realNow = Date.now()
   const ids = []
   for (let i = 0; i < 205; i++) ids.push(fakeSessionOnDisk(activity, { startedAt: realNow - (205 - i) * 60_000 }).id)
   const log = ActivityLog.start(meta, activity)
   log.end(0)
   const listed = listSessions(activity)
-  // 205 existed, the start pruned 5 oldest to reach 200, then added its own.
   assert.equal(listed.length, 201)
   for (const id of ids.slice(0, 5)) assert.ok(!listed.some(s => s.meta.id === id), `${id} was pruned at start`)
   assert.ok(listed.some(s => s.meta.id === ids[5]), 'the sixth-oldest session remains')
@@ -220,8 +199,6 @@ test('automatic retention at start never removes a running session', t => {
   const realNow = Date.now()
   const running = fakeSessionOnDisk(activity, { startedAt: realNow - 90 * DAY, endedAt: null, pid: process.pid })
   for (let i = 0; i < 205; i++) fakeSessionOnDisk(activity, { startedAt: realNow - (205 - i) * 60_000 })
-  // 206 sessions exist (one running, and older than the 30d default too);
-  // starting must leave 201 including the running one.
   const log = ActivityLog.start(meta, activity)
   log.end(0)
   const listed = listSessions(activity)
@@ -239,9 +216,6 @@ test('pruning a directory of 1000 sessions stays fast', t => {
   const elapsed = performance.now() - began
   assert.equal(result.removed.length, 800)
   assert.equal(listSessions(activity).length, 200)
-  // 10 s, not 1 s: the bound catches an accidental quadratic prune while
-  // leaving room for a loaded machine's scheduling and filesystem latency,
-  // which a synchronous 1000-directory walk cannot shrug off.
   assert.ok(elapsed < 10_000, `pruning 1000 sessions took ${Math.round(elapsed)}ms`)
 })
 
@@ -281,7 +255,6 @@ function cliFixture(t) {
   const home = join(root, 'home')
   mkdirSync(home, { recursive: true })
   const env = { ...process.env, HOME: home, XDG_STATE_HOME: state }
-  // No display is needed to prune, and none may leak into a child process.
   delete env.DISPLAY
   delete env.WAYLAND_DISPLAY
   delete env.XAUTHORITY
@@ -334,8 +307,6 @@ test('vajra activity prune applies --older-than and --max-size from the command 
   assert.match(byAge.stdout, new RegExp(`would remove 1 session.*\n  ${old.id}.*older than 30d`))
   assert.equal(existsSync(old.dir), true)
 
-  // A size limit that fits exactly the newest session removes only the
-  // oldest: the total is then at the limit, not over it.
   const newestSize = listSessions(fx.activity).find(s => s.meta.id === recent.id).sizeBytes
   const bySize = fx.vajra(['activity', 'prune', '--max-size', String(newestSize), '--older-than', '365d'])
   assert.equal(bySize.status, 0, bySize.stderr)

@@ -3,39 +3,24 @@ import { existsSync, readFileSync } from 'node:fs'
 import { findExecutable } from '../guard/launch.js'
 import { BWRAP_REFUSAL_FIX } from '../view/bwrap-resolution.js'
 
-/**
- * `vajra doctor --fix`: say what is wrong, show the exact commands that would fix it,
- * and run them only when the person agrees. Anything that needs root goes through
- * `sudo`, so the person sees the password prompt and can read what they are approving.
- */
-
-/** What the diagnosis needs to know about this machine. Gathered once, so a test can describe any machine. */
 export interface MachineState {
   landlockEnforced: boolean
   landlockDetail: string
-  /** Landlock exists but is older than the ABI Vajra needs: some rights cannot be enforced (see guard/enforcement.ts). */
   landlockPartial?: boolean
-  /** Where bwrap really is, after following links: an AppArmor profile is attached to that path. */
   bwrapPath: string | null
   bwrapWorks: boolean
   bwrapDetail: string
-  /** The shared refusal text when candidates were found but every one was refused (see view/bwrap-resolution.ts), or null when bwrap is simply absent or trusted. */
   bwrapRejected?: string | null
-  /** `kernel.apparmor_restrict_unprivileged_userns`, or null when the kernel has no such setting. */
   apparmorRestrictsUserns: string | null
-  /** `kernel.unprivileged_userns_clone` (Debian), or null. */
   unprivilegedUsernsClone: string | null
-  /** `user.max_user_namespaces`, or null. */
   maxUserNamespaces: string | null
   hasApparmorParser: boolean
   packageManager: PackageManager | null
-  /** `ID` and `VERSION_ID` from /etc/os-release, so kernel advice can name this distribution's own route. Absent when unknown. */
   distro?: { id: string; versionId: string }
 }
 
 export type PackageManager = 'apt' | 'dnf' | 'pacman' | 'zypper'
 
-/** One command. `input` is fed to its standard input, so a file can be written through `tee`. */
 export interface Command {
   argv: string[]
   input?: string
@@ -50,16 +35,13 @@ export interface Fix {
 export interface Problem {
   id: 'landlock' | 'bubblewrap-missing' | 'bubblewrap-rejected' | 'bubblewrap-apparmor' | 'bubblewrap-userns-denied' | 'bubblewrap-userns-clone' | 'bubblewrap-max-userns' | 'bubblewrap-unknown'
   message: string
-  /** Present when the commands can be run for the person; absent when they have to act themselves. */
   fix?: Fix
-  /** What the person has to do when there is no fix to run. */
   manual?: string
 }
 
 export const PROFILE_PATH = '/etc/apparmor.d/vajra-bwrap'
 const SYSCTL_PATH = '/etc/sysctl.d/60-vajra-userns.conf'
 
-/** The AppArmor profile that lets only bubblewrap make a user namespace. */
 export function bwrapProfile(bwrapPath: string): string {
   return ['abi <abi/4.0>,', 'include <tunables/global>', `${bwrapPath} flags=(unconfined) {`, '  userns,', '}', ''].join('\n')
 }
@@ -81,8 +63,6 @@ function sysctlFix(title: string, key: string, value: string): Fix {
   }
 }
 
-
-/** Parse the `ID` and `VERSION_ID` of an os-release file. Quotes are stripped; anything unreadable is null. */
 export function parseOsRelease(text: string | null): { id: string; versionId: string } | null {
   if (text === null) return null
   const value = (key: string): string => {
@@ -93,11 +73,6 @@ export function parseOsRelease(text: string | null): { id: string; versionId: st
   return id === '' ? null : { id, versionId: value('VERSION_ID') }
 }
 
-/**
- * What to do about a kernel that is too old (or has no Landlock), in this distribution's own words.
- * Never run for the person: replacing a kernel is theirs to decide, so this is advice only. The
- * commands are the distributions' documented routes to a newer kernel, not something Vajra tests.
- */
 export function kernelUpgradeAdvice(distro: { id: string; versionId: string } | undefined): string {
   const generic = 'Upgrade the kernel to Linux 6.2 or later (a newer HWE or backports kernel on most distributions).'
   if (distro === undefined) return generic
@@ -120,7 +95,6 @@ export function kernelUpgradeAdvice(distro: { id: string; versionId: string } | 
   return generic
 }
 
-/** Work out what is wrong, in the order it has to be fixed. An empty list means the machine is ready. */
 export function diagnose(state: MachineState): Problem[] {
   const problems: Problem[] = []
 
@@ -139,11 +113,6 @@ export function diagnose(state: MachineState): Problem[] {
   }
 
   if (state.bwrapPath === null && state.bwrapRejected) {
-    // Candidates exist but none is trusted (inside the project, wrong owner,
-    // writable, or under a writable ancestor): installing over them is one
-    // remedy and removing the refused PATH entry (or the pin) is the other.
-    // Neither is run for the person: which PATH entry is theirs to remove is
-    // their call, and `doctor --fix` says so instead of deleting it.
     problems.push({
       id: 'bubblewrap-rejected',
       message: state.bwrapRejected,
@@ -161,10 +130,6 @@ export function diagnose(state: MachineState): Problem[] {
   }
 
   if (!state.bwrapWorks) {
-    // The error bubblewrap itself prints when a user namespace is refused
-    // (`bwrap: setting up uid map: Permission denied`): recognised here so the
-    // AppArmor restriction behind it is named even when the sysctl cannot be
-    // read, or the parser that could load the profile is not installed.
     const uidMapDenied = /setting up uid map/i.test(state.bwrapDetail)
       || (/permission denied/i.test(state.bwrapDetail) && /user namespace|uid map|unshare/i.test(state.bwrapDetail))
     if (state.apparmorRestrictsUserns === '1' && state.hasApparmorParser) {
@@ -203,7 +168,6 @@ export function diagnose(state: MachineState): Problem[] {
   return problems
 }
 
-/** The commands as a person would type them, for display before anything runs. */
 export function describeCommand(command: Command): string[] {
   const line = `${command.sudo ? 'sudo ' : ''}${command.argv.join(' ')}`
   if (command.input === undefined) return [line]
@@ -221,9 +185,6 @@ export function readState(env: NodeJS.ProcessEnv = process.env): Omit<MachineSta
   const pathValue = env.PATH ?? ''
   const distro = parseOsRelease(read('/etc/os-release'))
   const manager = (['apt-get', 'dnf', 'pacman', 'zypper'] as const).find(name => findExecutable(name, pathValue) !== null)
-  // These three are Linux kernel settings with no macOS equivalent, so they
-  // stay as direct reads: `read` already turns a missing file into null, which
-  // is the "not applicable here" answer the diagnosis below expects.
   return {
     apparmorRestrictsUserns: read('/proc/sys/kernel/apparmor_restrict_unprivileged_userns'),
     unprivilegedUsernsClone: read('/proc/sys/kernel/unprivileged_userns_clone'),
@@ -236,14 +197,11 @@ export function readState(env: NodeJS.ProcessEnv = process.env): Omit<MachineSta
 
 export interface FixIO {
   write: (line: string) => void
-  /** Ask a yes/no question. Resolves false when the person declines or there is nobody to ask. */
   confirm: (question: string) => Promise<boolean>
   run: (command: Command) => number
-  /** Gather the machine's state again after a fix. */
   recheck: () => Problem[]
 }
 
-/** Run one fix, command by command, stopping at the first that fails. Returns whether all succeeded. */
 function runFix(fix: Fix, io: FixIO): boolean {
   for (const command of fix.commands) {
     const status = io.run(command)
@@ -255,10 +213,6 @@ function runFix(fix: Fix, io: FixIO): boolean {
   return true
 }
 
-/**
- * Walk through the problems: show each fix, ask, run it, and check again at the end.
- * Returns whether the machine is ready afterwards. Nothing runs without a yes.
- */
 export async function guideFixes(problems: Problem[], io: FixIO): Promise<boolean> {
   if (problems.length === 0) {
     io.write('Nothing to fix.')
@@ -290,7 +244,6 @@ export async function guideFixes(problems: Problem[], io: FixIO): Promise<boolea
   return false
 }
 
-/** Real commands: `sudo` for anything that needs root, with the terminal attached so its password prompt works. */
 export function runCommand(command: Command): number {
   const [program, ...args] = command.sudo ? ['sudo', ...command.argv] : command.argv
   const result = spawnSync(program as string, args, {

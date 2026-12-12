@@ -1,7 +1,3 @@
-// File-based sandbox configuration persistence.
-// Loads and saves `.vajra-sandbox.json` in a project directory.
-// Supports two formats: flat (single config) and environments (named configs).
-
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { SandboxConfig, FileRule, CreateSandboxInput, SandboxEnvironments } from './config.js'
@@ -57,10 +53,7 @@ function parseConfig(
   }
 }
 
-/**
- * Load all named environments from `.vajra-sandbox.json`.
- * If flat format (no `environments` key), returns a single "default" environment.
- */
+/** Load all named environments from `.vajra-sandbox.json`. */
 export function loadSandboxEnvironments(projectDir: string): SandboxEnvironments {
   const path = join(projectDir, DEFAULT_CONFIG_FILE)
   let raw: string
@@ -90,11 +83,7 @@ export function loadSandboxEnvironments(projectDir: string): SandboxEnvironments
   return result
 }
 
-/**
- * Load a SandboxConfig from `.vajra-sandbox.json`.
- *  - `loadSandboxConfig(projectDir)` — loads flat or "default" environment
- *  - `loadSandboxConfig(projectDir, 'editor')` — loads named environment
- */
+/** Load a SandboxConfig from `.vajra-sandbox.json`. */
 export function loadSandboxConfig(
   projectDir: string,
   environment?: string,

@@ -13,10 +13,6 @@ import {
   saveSandboxEnvironments,
 } from '../dist/file-config.js'
 
-// ---------------------------------------------------------------------------
-// matchesPattern
-// ---------------------------------------------------------------------------
-
 describe('matchesPattern', () => {
   it('matches exact filenames', () => {
     assert.ok(matchesPattern('package.json', 'package.json'))
@@ -59,10 +55,6 @@ describe('matchesPattern', () => {
   })
 })
 
-// ---------------------------------------------------------------------------
-// createSandboxConfig
-// ---------------------------------------------------------------------------
-
 describe('createSandboxConfig', () => {
   it('creates a config with defaults', () => {
     const config = createSandboxConfig({ projectDir: '/test' })
@@ -91,10 +83,6 @@ describe('createSandboxConfig', () => {
     })
   })
 })
-
-// ---------------------------------------------------------------------------
-// File config persistence
-// ---------------------------------------------------------------------------
 
 describe('file config persistence', () => {
   let tempDir
@@ -163,10 +151,6 @@ describe('file config persistence', () => {
   })
 })
 
-// ---------------------------------------------------------------------------
-// resolveFilePermission
-// ---------------------------------------------------------------------------
-
 describe('resolveFilePermission', () => {
   it('returns default permissions when no rules match', () => {
     const config = createSandboxConfig({
@@ -186,11 +170,9 @@ describe('resolveFilePermission', () => {
         { pattern: 'src/secret.ts', write: false },
       ],
     })
-    // src/index.ts matches first rule only
     const perm1 = resolveFilePermission(config, 'src/index.ts')
     assert.equal(perm1.write, true)
 
-    // src/secret.ts matches both rules; second overrides
     const perm2 = resolveFilePermission(config, 'src/secret.ts')
     assert.equal(perm2.write, false)
   })
@@ -203,19 +185,13 @@ describe('resolveFilePermission', () => {
         { pattern: '!.env', write: false },
       ],
     })
-    // .env does NOT match !.env (negated), so default write=true applies
     const perm1 = resolveFilePermission(config, '.env')
     assert.equal(perm1.write, true)
 
-    // src/index.ts matches !.env (it's not .env), so write=false
     const perm2 = resolveFilePermission(config, 'src/index.ts')
     assert.equal(perm2.write, false)
   })
 })
-
-// ---------------------------------------------------------------------------
-// resolveFilePermissions
-// ---------------------------------------------------------------------------
 
 describe('resolveFilePermissions', () => {
   it('returns PermissionsConfig with default permissions', () => {
@@ -229,10 +205,6 @@ describe('resolveFilePermissions', () => {
     assert.deepEqual(result.files, {})
   })
 })
-
-// ---------------------------------------------------------------------------
-// filterFileEntries
-// ---------------------------------------------------------------------------
 
 describe('filterFileEntries', () => {
   it('hides directories that have no readable descendants', () => {
@@ -266,4 +238,3 @@ describe('filterFileEntries', () => {
     assert.ok(filtered.every(e => e.path !== '.env'))
   })
 })
-

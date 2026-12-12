@@ -9,14 +9,6 @@ import { pathToFileURL } from 'node:url'
 import { runInView } from './support/run-in-view.mjs'
 import { trustPolicyFile } from './support/trust.mjs'
 
-/**
- * A linked worktree (`git worktree add`, as T3 Code makes per thread) through the full stack:
- * the project's `.git` is a pointer file at metadata outside the project. Read-only git must work
- * there, writes under the main repository's git directory must fail, the main working tree and
- * other worktrees' admin directories must not be visible, and a pointer at anything that is not
- * provably this worktree's admin directory is refused before anything is created.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
 const { prepareLaunch } = await import(pathToFileURL(join(dist, 'cli', 'session-launch.js')).href)
@@ -38,7 +30,6 @@ function git(cwd, home, ...args) {
   return result
 }
 
-/** A main repository with two commits and two linked worktrees under a throwaway home. */
 function world(t, { mainInsideHome = false, gitCommit = false } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-linked-')))
   t.after(() => rmSync(root, { recursive: true, force: true }))
@@ -205,7 +196,6 @@ test('commit mode in a linked worktree loads, and a malicious pointer still refu
     if (previousHome === undefined) delete process.env.HOME
     else process.env.HOME = previousHome
   }
-  // The same malicious pointer read-only mode refuses is refused here, with the same reason.
   writeFileSync(join(worktree, '.git'), `gitdir: ${join(common, 'worktrees', 'wt2')}\n`)
   assert.throws(() => loadProjectPolicy(worktree), err => /pointer file/.test(err.message) && /does not belong to this worktree/.test(err.message))
   process.env.HOME = home
@@ -243,7 +233,6 @@ test('commit mode in a linked worktree: add, commit, amend, branch, tag, stash, 
   assert.equal(result.status, 0, result.stdout + result.stderr)
   assert.match(result.stdout, /workflow-done/)
   assert.doesNotMatch(result.stderr, /SECURITY FAILURE|AUDIT FINDING/)
-  // The host sees the commits on the worktree's branch, and the objects are sound.
   const log = git(main, home, 'log', '--oneline', 'wt1').stdout
   assert.match(log, /one-amended/)
   assert.match(log, /base-change/)
@@ -276,16 +265,12 @@ test('commit mode in a linked worktree: config, hooks, pointers, modules, info a
     `! git worktree add ${join(home, 'escape')}`,
     `! git worktree remove ${other}`,
     `! git worktree move ${worktree} ${join(home, 'moved-wt')}`,
-    // Prune is a no-op here (this worktree exists in the view) and cannot reach the others.
     `git worktree prune && test -f ${admin}/HEAD`,
-    // The main worktree's branch cannot be checked out twice: common HEAD says it is taken.
     `! git checkout main && test "$(git branch --show-current)" = wt1`,
     `! git -C ${other} status`,
-    // A symlinked ref inside the writable refs must not let a write follow it to the config.
     `ln -s ${common}/config ${common}/refs/heads/evil-link`,
     `! echo hacked > ${common}/refs/heads/evil-link`,
     `rm ${common}/refs/heads/evil-link`,
-    // And a symlinked object path must not write through to the main working tree.
     `ln -s ${main}/README.md ${common}/objects/evil-link`,
     `! echo hacked > ${common}/objects/evil-link`,
     `rm ${common}/objects/evil-link`,
@@ -336,7 +321,6 @@ test('view mounts and Landlock grants agree in commit mode, with the writable su
   process.env.HOME = home
   process.env.XDG_STATE_HOME = join(home, '.local', 'state')
   try {
-    // Commit mode is a looser key, which applies only for a file the developer trusted (guard/project-trust.ts).
     trustPolicyFile(worktree, process.env)
     launch = prepareLaunch(worktree, bwrap, null, { networkMode: 'open', networkMode: 'open' })
   } finally {
@@ -362,13 +346,11 @@ test('view mounts and Landlock grants agree in commit mode, with the writable su
     else if (flag === '--ro-bind') mounts.add(launch.args[index + 2])
     else if (flag === '--tmpfs' || flag === '--dir') mounts.add(launch.args[index + 1])
   }
-  // Every writable bind is a Landlock write grant and a writable mount; none is also read-only-granted.
   for (const path of linked.writableGrants) {
     assert.ok(policy.readWrite.includes(path), `Landlock writes ${path}`)
     assert.ok(writableMounts.has(path), `the view binds ${path} writable`)
     assert.ok(!policy.readExecute.includes(path), `${path} is not also granted read-only`)
   }
-  // The read-only pieces are granted read-only and mounted, including the pins over writable binds.
   for (const path of [...linked.grants.filter(p => !linked.writableBinds.includes(p)), join(common, 'logs')]) {
     assert.ok(policy.readExecute.includes(path), `Landlock reads ${path}`)
     assert.ok(mounts.has(path), `the view contains ${path}`)
@@ -392,24 +374,20 @@ test('the audit detects commondir and gitdir rewrites, a packed-refs change, a r
     plant()
     return auditGitState(worktree, snapshot)
   }
-  // commondir rewrite: the watched hash changes, a security failure.
   let findings = auditAfter(() => writeFileSync(join(admin, 'commondir'), '../evil\n'))
   assert.ok(findings.some(f => f.kind === 'security-failure' && f.path === join(admin, 'commondir')), JSON.stringify(findings))
   writeFileSync(join(admin, 'commondir'), '../..\n')
 
-  // gitdir back-pointer rewrite.
   const backBefore = readFileSync(join(admin, 'gitdir'), 'utf-8')
   findings = auditAfter(() => writeFileSync(join(admin, 'gitdir'), '/etc/config\n'))
   assert.ok(findings.some(f => f.kind === 'security-failure' && f.path === join(admin, 'gitdir')), JSON.stringify(findings))
   writeFileSync(join(admin, 'gitdir'), backBefore)
 
-  // packed-refs change in the common dir.
   writeFileSync(join(common, 'packed-refs'), '# pack-refs with: peeled fully-peeled sorted\n')
   findings = auditAfter(() => writeFileSync(join(common, 'packed-refs'), '# pack-refs with: peeled fully-peeled sorted\nhacked refs/heads/wt1 0000000000000000000000000000000000000000\n'))
   assert.ok(findings.some(f => f.kind === 'security-failure' && f.path === join(common, 'packed-refs')), JSON.stringify(findings))
   rmSync(join(common, 'packed-refs'))
 
-  // rebase-merge todo exec planted in the writable admin directory.
   findings = auditAfter(() => {
     mkdirSync(join(admin, 'rebase-merge'), { recursive: true })
     writeFileSync(join(admin, 'rebase-merge', 'git-rebase-todo'), 'pick abc1234 x\nexec touch /tmp/pwned\n')
@@ -417,7 +395,6 @@ test('the audit detects commondir and gitdir rewrites, a packed-refs change, a r
   assert.ok(findings.some(f => f.kind === 'warning' && f.path === join(admin, 'rebase-merge', 'git-rebase-todo') && /exec touch/.test(f.detail)), JSON.stringify(findings))
   rmSync(join(admin, 'rebase-merge'), { recursive: true, force: true })
 
-  // A planted module gitdir under the common dir.
   findings = auditAfter(() => {
     mkdirSync(join(common, 'modules', 'evil'), { recursive: true })
     writeFileSync(join(common, 'modules', 'evil', 'config'), '[core]\n\thooksPath = /tmp/evil-hooks\n')
@@ -428,7 +405,6 @@ test('the audit detects commondir and gitdir rewrites, a packed-refs change, a r
 
 test('user-config git commit applies to a linked worktree, and a malicious pointer refuses the same way', { skip }, t => {
   const { home, main, worktree, common } = world(t)
-  // The project file is silent on git; the user file opts this agent's sessions into commit mode.
   writeFileSync(join(worktree, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'src/': { write: true } } }))
   mkdirSync(join(home, '.config', 'vajra'), { recursive: true })
   chmodSync(join(home, '.config'), 0o700)
@@ -467,27 +443,22 @@ test('a malicious or mistaken .git pointer is refused before anything is bound',
     setup()
     assert.throws(() => detectLinkedWorktree(worktree, home), err => err instanceof LinkedWorktreeError && pattern.test(err.message))
   }
-  // An arbitrary directory with a hook-looking config: no commondir proof, refused.
   const evil = join(root, 'evil')
   mkdirSync(evil)
   writeFileSync(join(evil, 'HEAD'), 'ref: refs/heads/main\n')
   writeFileSync(join(evil, 'config'), '[core]\n fsmonitor = /bin/true\n')
   refuse(() => writeFileSync(join(worktree, '.git'), `gitdir: ${evil}\n`), /commondir|cannot be read|does not exist/)
 
-  // /etc and the filesystem root have no admin directory proof either.
   refuse(() => writeFileSync(join(worktree, '.git'), 'gitdir: /etc\n'), /commondir|HEAD|does not exist/)
   refuse(() => writeFileSync(join(worktree, '.git'), 'gitdir: /\n'), /commondir|HEAD|does not exist/)
 
-  // Another worktree's admin directory: its gitdir back-pointer names the other worktree.
   refuse(() => writeFileSync(join(worktree, '.git'), `gitdir: ${join(common, 'worktrees', 'wt2')}\n`), /does not belong to this worktree/)
 
-  // A perfectly shaped fake inside ~/.ssh is refused on where it lives, before shape is trusted.
   const sshFake = join(home, '.ssh', 'worktrees', 'x')
   mkdirSync(sshFake, { recursive: true })
   for (const name of ['HEAD', 'commondir', 'gitdir']) writeFileSync(join(sshFake, name), 'x\n')
   refuse(() => writeFileSync(join(worktree, '.git'), `gitdir: ${sshFake}\n`), /inside \.ssh under the home directory/)
 
-  // More than one line, and a symlinked .git file, are not pointer files git worktrees have.
   refuse(() => writeFileSync(join(worktree, '.git'), `gitdir: ${join(common, 'worktrees', 'wt1')}\ngitdir: /etc\n`), /exactly one line/)
   rmSync(join(worktree, '.git'))
   symlinkSync(join(common, 'worktrees', 'wt1'), join(worktree, '.git'))

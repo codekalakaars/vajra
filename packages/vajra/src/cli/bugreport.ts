@@ -20,50 +20,15 @@ import { resolveProject, canonicalHome } from './project-root.js'
 import { loadLaunchPolicy, type LaunchPolicyResolution } from './session-launch.js'
 import { briefSafe, displaySafe } from './display.js'
 
-/**
- * `vajra bugreport`: one Markdown support bundle a developer can read, trim
- * and attach to a GitHub issue.
- *
- * Privacy is the point of this command, so it is built in layers and the
- * last layer runs over the whole finished text, not over the parts:
- *
- * - Nothing here prints a file's contents or an environment variable's
- *   value: system facts are read one by one, the project policy contributes
- *   only its source, the keys it writes and the enum modes (never its
- *   values), and the session part is `vajra activity export`'s own
- *   Markdown, whose command lines are redacted again by that machinery.
- * - The doctor rows are gathered by the same collector `vajra doctor`
- *   runs, with its session-starting probes skipped (see
- *   `collectDoctorReport`), so gathering a bundle starts no session and
- *   dials nothing. The skipped rows say so in the file.
- * - `redactBugreportText` then scrubs the assembled text as a whole: the
- *   project path becomes `<project>`, the home directory becomes `~`,
- *   the user and host names are replaced, values of environment variables
- *   whose names look private (and long private-looking values generally)
- *   are replaced wherever they appear, values of the same kinds collected
- *   from the policy file are replaced too, well-known credential shapes
- *   and `name=value` pairs are redacted, URL passwords are removed, and
- *   terminal escapes become visible `\xNN` text.
- * - Every part that cannot be gathered becomes one plain note in the file
- *   naming what is missing and why, in one line — never a stack trace.
- *   The command still writes the file and exits 0; only a failure to
- *   write the file itself is a failure of the command.
- *
- * The file is hard-capped (the session summary has its own smaller cap),
- * and a cut says so in the file. It is written mode `0600`, never through
- * a symbolic link and never over an existing file: the same writer
- * `vajra activity export --output` uses, with no force option.
- */
+// Privacy is the point: nothing prints a file's contents or an env value (the policy contributes only source, keys and enum modes), doctor's session-starting probes are skipped so gathering starts no session, and the finished text is scrubbed as a whole last.
+// The file is written 0600, never through a symlink and never over an existing file.
 
 export const BUGREPORT_USAGE = 'Usage: vajra bugreport [--session <session>] [--output <file>] [--json]'
 
-/** The whole report in bytes. Past it, the end of the file is cut and the note at the cut says so. */
 export const BUGREPORT_MAX_BYTES = 256 * 1024
 
-/** The session summary inside the report, in bytes: a session can record far more than a bug report should carry. */
 export const BUGREPORT_SESSION_MAX_BYTES = 64 * 1024
 
-/** The three reminder lines printed after the path. Kept together so the wording lives in one place. */
 export const BUGREPORT_REMINDER: readonly string[] = [
   'Before sharing: read the file first.',
   'It was scrubbed for paths, names and values that look private, but remove anything private to you.',
@@ -71,16 +36,11 @@ export const BUGREPORT_REMINDER: readonly string[] = [
 ]
 
 const SECRET_NAME = /(?:token|secret|passw(?:or)?d|passwd|passphrase|api[-_]?key|apikey|access[-_]?key|private[-_]?key|authorization|credential|bearer|cookie)/i
-// The provider shapes the activity record redacts (`activity/events.ts`); copied here because events.ts does not export the pattern.
 const KNOWN_TOKEN_SHAPE = /(?:sk-[A-Za-z0-9_-]{8,}|gh[pos]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]{8,}|xox[abprs]-[A-Za-z0-9-]{8,}|npm_[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{12,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*)/
-// Names so common that replacing them would mangle every sentence without hiding anyone in particular; a home path is still replaced whole.
 const GENERIC_NAMES = new Set(['user', 'root', 'admin', 'test', 'ubuntu', 'debian', 'home', 'localhost', 'host', 'you'])
-// Environment values that are switches, not values anyone could reuse; replacing the word everywhere would only corrupt the report.
 const TRIVIAL_VALUES = new Set(['true', 'false', 'null', 'yes', 'no', 'on', 'off', '1', '0', 'none'])
-// Absolute environment values under these are the machine's own layout, not the developer's.
 const SYSTEM_PATH_PREFIXES = ['/usr/', '/etc/', '/bin/', '/sbin/', '/lib/', '/opt/', '/var/', '/proc/', '/sys/', '/dev/', '/run/', '/boot/']
 
-/** One line of an error made safe for the report: no stack trace, no raw control characters, bounded length. */
 function noteLine(error: unknown): string {
   return doctorOneLine(error instanceof Error ? error.message : String(error), 240)
 }
@@ -89,7 +49,6 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-/** A long string with the shape of a generated value rather than a word or a path. */
 function looksGeneratedValue(value: string): boolean {
   return /^[A-Za-z0-9_\-.+/=]{16,}$/.test(value) && /[A-Za-z]/.test(value) && /[0-9]/.test(value)
 }
@@ -98,14 +57,7 @@ function isSystemPath(value: string): boolean {
   return SYSTEM_PATH_PREFIXES.some(prefix => value.startsWith(prefix))
 }
 
-/**
- * Environment values that must not appear anywhere in the report: the value
- * of every variable whose name looks private, every long generated-looking
- * value, and every non-system absolute path a variable names (including each
- * entry of a `:`-list such as `PATH`). Trivial switch values are left alone,
- * because replacing the word `true` everywhere would corrupt the report
- * without hiding anything.
- */
+// Trivial switch values are left alone: replacing the word `true` everywhere would corrupt the report without hiding anything; private-looking names' values, long generated-looking values and non-system paths a variable names must not appear anywhere in it.
 export function envSecretLiterals(env: Readonly<Record<string, string | undefined>>): string[] {
   const out: string[] = []
   const push = (value: string): void => {
@@ -128,15 +80,6 @@ export function envSecretLiterals(env: Readonly<Record<string, string | undefine
   return [...new Set(out)]
 }
 
-/**
- * Private-looking strings written in the project policy file: generated
- * values, known credential shapes, and long values under private-looking
- * names. Collected from the raw file (best effort; an unreadable or invalid
- * file contributes nothing) so that even a refusal message quoting the file
- * cannot carry one into the report. Ordinary policy values are not
- * collected: the report never prints them in the first place, and a normal
- * host or folder name in them is useful context, not a value to hide.
- */
 export function policySecretLiterals(projectRoot: string | null): string[] {
   const raw = readPolicyRaw(projectRoot)
   if (raw === null) return []
@@ -165,8 +108,6 @@ function readPolicyRaw(projectRoot: string | null): Record<string, unknown> | nu
   const file = join(projectRoot, '.vajra.json')
   try {
     const info = lstatSync(file)
-    // A link is never followed for the scrub list either; the policy loader
-    // reports what it makes of the file, and its message is scrubbed below.
     if (info.isSymbolicLink() || !info.isFile() || info.size > 1024 * 1024) return null
     const parsed = JSON.parse(readFileSync(file, 'utf-8')) as unknown
     return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null
@@ -175,19 +116,12 @@ function readPolicyRaw(projectRoot: string | null): Record<string, unknown> | nu
   }
 }
 
-/** What the report may replace, everywhere in the finished text. Lists are built by the builder; the final pass is the only place they are applied. */
 export interface BugreportScrub {
-  /** Replaced with `<project>`: the current project and the included session's project. */
   projectPaths: string[]
-  /** Replaced with `~`: every spelling of the home directory. */
   homePaths: string[]
-  /** Absolute roots outside home (state, config, data, runtime) replaced with `<redacted-path>`. */
   roots: string[]
-  /** Replaced with `<user>` on a name boundary. */
   usernames: string[]
-  /** Replaced with `<host>` on a name boundary. */
   hostnames: string[]
-  /** Exact private values (environment, policy file) replaced with `<redacted>`. */
   literals: string[]
 }
 
@@ -199,7 +133,7 @@ function personalNames(env: NodeJS.ProcessEnv, home: string | null): { usernames
   try {
     const fromOs = userInfo().username
     if (fromOs !== '') usernames.add(fromOs)
-  } catch { /* no password entry to ask; the environment spellings above still apply */ }
+  } catch {}
   const hostnames = new Set<string>()
   for (const candidate of [env.HOSTNAME, safeHostname()]) {
     if (candidate !== undefined && candidate !== null && candidate !== '') hostnames.add(candidate)
@@ -215,7 +149,6 @@ function safeHostname(): string | null {
   }
 }
 
-/** Every spelling of home: the environment's, its canonical form, and this process's own. */
 function homeSpellings(env: NodeJS.ProcessEnv): string[] {
   const out = new Set<string>()
   const raw = env.HOME
@@ -223,20 +156,14 @@ function homeSpellings(env: NodeJS.ProcessEnv): string[] {
   try {
     const canonical = canonicalHome(env)
     if (canonical !== '/') out.add(canonical)
-  } catch { /* the raw spelling above still applies */ }
+  } catch {}
   try {
     const fromOs = homedir()
     if (fromOs !== '' && fromOs !== '/') out.add(fromOs)
-  } catch { /* as above */ }
+  } catch {}
   return [...out]
 }
 
-/**
- * `name<separator>value` pairs whose value looks generated: redacted whole,
- * keeping the name. A plain word of a few letters after a hyphen is left
- * readable, so ordinary hyphenated prose in the gathered text survives;
- * `redactEmbeddedSecrets` underneath covers the `name=value` forms.
- */
 function redactNamedValues(text: string): string {
   return text.replace(/\b(token|secret|password|passwd|passphrase|api[-_]?key|apikey|access[-_]?key|private[-_]?key|credential|authorization|bearer|cookie)([-_=:]+|\s+)([^\s"',}\]|<>]{4,})/gi, (whole, name: string, separator: string, value: string) => {
     const bare = value.replace(/[.\])]+$/, '')
@@ -245,7 +172,6 @@ function redactNamedValues(text: string): string {
   })
 }
 
-/** Control characters made visible, newlines kept: the report is Markdown to read in a terminal and on GitHub, so a stray escape must show as text, never act. */
 function escapeControls(text: string): string {
   const normalised = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
   let out = ''
@@ -259,13 +185,7 @@ function escapeControls(text: string): string {
   return out
 }
 
-/**
- * The final privacy pass over the whole assembled report. Order matters:
- * the project path goes before the home directory (a project inside home
- * would otherwise survive as `~/<folder>`), exact private values go before
- * the pattern redaction, and visible escapes come last so nothing the
- * earlier steps leave behind can act on a terminal.
- */
+// Order matters: project path before home directory (a project inside home would otherwise survive as ~/<folder>), exact private values before pattern redaction, and visible escapes last so nothing left behind can act on a terminal.
 export function redactBugreportText(text: string, scrub: BugreportScrub): string {
   let out = text
   const longestFirst = (values: string[]): string[] => [...new Set(values)].filter(value => value.length > 1).sort((a, b) => b.length - a.length)
@@ -273,7 +193,6 @@ export function redactBugreportText(text: string, scrub: BugreportScrub): string
   for (const path of longestFirst(scrub.homePaths)) out = out.split(path).join('~')
   for (const root of longestFirst(scrub.roots)) out = out.split(root).join('<redacted-path>')
   for (const literal of longestFirst(scrub.literals)) out = out.split(literal).join('<redacted>')
-  // Below three characters a name is more likely to be ordinary text than an identifier (the home path itself is replaced whole above), so it is left alone.
   for (const name of longestFirst(scrub.usernames)) {
     if (name.length < 3 || GENERIC_NAMES.has(name.toLowerCase())) continue
     out = out.replace(new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(name)}(?![A-Za-z0-9_])`, 'g'), '<user>')
@@ -283,31 +202,26 @@ export function redactBugreportText(text: string, scrub: BugreportScrub): string
     out = out.replace(new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(name)}(?![A-Za-z0-9_])`, 'g'), '<host>')
   }
   // Passwords inside URLs (`scheme://user:value@host`): the password never belongs in a report.
-  out = out.replace(/([a-z][a-z0-9+.-]*:\/\/[^/\s:@|]+:)[^/\s@|]+@/gi, '$1<redacted>@')
+  out = out.replace(/([a-z][a-z0-9+.-]{0,31}:\/\/[^/\s:@|]+:)[^/\s@|]+@/gi, '$1<redacted>@')
   out = redactNamedValues(out)
   out = redactEmbeddedSecrets(out)
-  // A long unbroken run mixing letters and digits is a generated value, whatever named it.
   out = out.replace(/[A-Za-z0-9_-]{40,}/g, run => (/[A-Za-z]/.test(run) && /[0-9]/.test(run) ? '<redacted>' : run))
   return escapeControls(out)
 }
 
-/** Cut `text` to a byte cap, saying so inside the text. The finished text (note included) is at most `maxBytes`. */
 export function capBugreportText(text: string, maxBytes: number, note: string): { text: string; truncated: boolean } {
   if (Buffer.byteLength(text, 'utf-8') <= maxBytes) return { text, truncated: false }
   const budget = Math.max(0, maxBytes - Buffer.byteLength(note, 'utf-8') - 2)
   let cut = Buffer.from(text, 'utf-8').subarray(0, budget).toString('utf-8')
-  // A cut through a multi-byte character decodes as replacement characters; drop them rather than print them.
   while (cut.endsWith('�')) cut = cut.slice(0, -1)
   return { text: `${cut}\n${note}\n`, truncated: true }
 }
 
-/** The interpreter's kernel line parts, from `/etc/os-release`: only `ID` and `VERSION_ID`, never the rest of the file. */
 export interface OsRelease {
   id?: string
   versionId?: string
 }
 
-/** Read just the `ID`/`VERSION_ID` lines of an os-release file; anything else in it is not this command's business. */
 export function parseOsRelease(content: string): OsRelease {
   const out: OsRelease = {}
   for (const line of content.split('\n')) {
@@ -329,27 +243,16 @@ function defaultOsRelease(): OsRelease {
 
 export interface BubblewrapVersion {
   version: string | null
-  /** Where the `bwrap` that answered lives; scrubbed with everything else in the report. */
   path: string | null
   note: string | null
 }
 
 export interface BubblewrapVersionOptions {
-  /** The project the report is gathered in, when known: a candidate inside it is refused, never run even for `--version`. */
   projectRoot?: string | null
-  /** The directory gathering happens in, when `projectRoot` is not given; the current project is resolved from it as `vajra why` resolves its own. */
   cwd?: string
-  /** Test seam: the system candidate paths resolution tries before `PATH`. */
   systemPaths?: readonly string[]
 }
 
-/**
- * `bwrap --version`, first line only, with display variables removed and a
- * short deadline, like the doctor probes. The program run is the one
- * resolved safely (`view/bwrap-resolution.ts`) — a repository's own `bwrap`
- * first on PATH is refused or skipped for the system one, and a refusal is
- * reported as a note naming the candidate, never executed to ask its version.
- */
 export function bubblewrapVersion(env: NodeJS.ProcessEnv, options: BubblewrapVersionOptions = {}): BubblewrapVersion {
   const resolution = resolveBubblewrap({
     env,
@@ -371,7 +274,6 @@ export function bubblewrapVersion(env: NodeJS.ProcessEnv, options: BubblewrapVer
 }
 
 function readPackageVersion(): string {
-  // `dist/cli/bugreport.js` sits two levels below the package root, as in session-program.ts.
   try {
     const fromHere = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'package.json')
     const pkg = JSON.parse(readFileSync(fromHere, 'utf-8')) as { version?: string }
@@ -381,7 +283,6 @@ function readPackageVersion(): string {
   }
 }
 
-/** `vajra-bugreport-YYYYMMDD-HHMMSSmmm.md`: sortable by time, and the milliseconds keep two bundles in one second apart. */
 export function defaultBugreportFilename(now: Date = new Date()): string {
   const pad = (n: number, width = 2): string => String(n).padStart(width, '0')
   const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}${pad(now.getMilliseconds(), 3)}`
@@ -392,9 +293,7 @@ export interface BugreportBuildOptions {
   env?: NodeJS.ProcessEnv
   cwd?: string
   now?: Date
-  /** The session to include; undefined means the last recorded session when one exists. */
   session?: string
-  // Test seams: each stands in for gathering that part, exactly as the doctor checks take seams.
   doctorReport?: () => Promise<DoctorReportData>
   capabilities?: () => SandboxCapabilities
   vajraVersion?: string
@@ -411,9 +310,7 @@ export interface BugreportBuildOptions {
 
 export interface BugreportResult {
   content: string
-  /** Whether a session summary is in the file (false when there was none to include, or it could not be read). */
   sessionIncluded: boolean
-  /** Whether anything was cut by a size cap (the session cap, or the cap on the whole file). */
   truncated: boolean
 }
 
@@ -421,10 +318,6 @@ function bullet(label: string, value: string | null, missingNote: string): strin
   return value === null ? `- ${label}: could not be gathered (${missingNote})` : `- ${label}: ${value}`
 }
 
-/**
- * Assemble the report. Never throws for a part that cannot be gathered:
- * that part becomes a note in the file and the rest is still written.
- */
 export async function buildBugreport(options: BugreportBuildOptions = {}): Promise<BugreportResult> {
   const env: NodeJS.ProcessEnv = options.env ?? process.env
   const cwd = options.cwd ?? process.cwd()
@@ -449,7 +342,6 @@ export async function buildBugreport(options: BugreportBuildOptions = {}): Promi
   lines.push(`Generated ${now.toISOString()} by \`vajra bugreport\`. Read this file before sharing it.`, '')
   lines.push('Your home directory is replaced with `~`, the project path with `<project>`, and your user and host names with placeholders; values that look private are replaced with `<redacted>`. No file contents are included. Parts that could not be gathered say so in place.', '')
 
-  // --------------------------------------------------------------- system
   lines.push('## System', '')
   const plain = (label: string, gather: () => string | null): void => {
     try {
@@ -493,9 +385,8 @@ export async function buildBugreport(options: BugreportBuildOptions = {}): Promi
   }
   lines.push('')
 
-  // --------------------------------------------------------------- doctor
   lines.push('## Doctor', '')
-  lines.push('The rows `vajra doctor --json` prints, gathered by the same code without starting a session: the Restricted, Recording and T3 wrappers rows are marked skipped here because probing them would start one (run `vajra doctor` for those rows).', '')
+  lines.push('The rows `vajra doctor --json` prints, gathered by the same code without starting a session: the Restricted and Recording rows are marked skipped here because probing them would start one (run `vajra doctor` for those rows).', '')
   try {
     const report = await (options.doctorReport ?? (() => collectDoctorReport({ sessionProbes: false })))()
     lines.push(`- Ready: ${report.checklist.ready ? 'yes' : 'no'}; enforced: ${report.caps.filesystem === 'enforced' ? 'yes' : 'no'}`, '')
@@ -519,7 +410,6 @@ export async function buildBugreport(options: BugreportBuildOptions = {}): Promi
     lines.push(`- Doctor rows: could not be gathered (${noteLine(error)})`, '')
   }
 
-  // --------------------------------------------------------------- policy
   lines.push('## Policy and limits', '')
   lines.push('The effective policy for the current project (its source and modes only — no policy values are included), then the effective session limits and where each came from.', '')
   let projectRoot: string | null = null
@@ -534,7 +424,7 @@ export async function buildBugreport(options: BugreportBuildOptions = {}): Promi
     lines.push('- Effective policy and limits: could not be gathered for this directory. The doctor rows above still report the standing overload guard and limits from your configuration and the built-in defaults.')
   } else {
     scrub.projectPaths.push(projectRoot)
-    try { scrub.projectPaths.push(realpathSync(projectRoot)) } catch { /* the resolved spelling above already applies */ }
+    try { scrub.projectPaths.push(realpathSync(projectRoot)) } catch {}
     scrub.literals.push(...policySecretLiterals(projectRoot))
     lines.push('- Project: `<project>`')
     const policyFile = join(projectRoot, '.vajra.json')
@@ -592,7 +482,6 @@ export async function buildBugreport(options: BugreportBuildOptions = {}): Promi
   }
   lines.push('')
 
-  // --------------------------------------------------------------- session
   lines.push('## Session', '')
   let sessionIncluded = false
   let sessionTruncated = false
@@ -608,7 +497,6 @@ export async function buildBugreport(options: BugreportBuildOptions = {}): Promi
     } else {
       try {
         const render = options.sessionMarkdown ?? (async (chosen: string, sessionRoot: string) => {
-          // Loaded only here, as `vajra activity export` loads its renderer: a bundle with no session to include never needs it.
           const { loadForExport, renderExport } = await import('../activity/export.js')
           const loaded = loadForExport(chosen, sessionRoot)
           return { markdown: renderExport(loaded, 'md'), project: loaded.session.meta.project }
@@ -634,7 +522,6 @@ export async function buildBugreport(options: BugreportBuildOptions = {}): Promi
   return { content: cappedWhole.text, sessionIncluded, truncated: sessionTruncated || cappedWhole.truncated }
 }
 
-/** Write the bundle. A refusal to overwrite or follow a link is the writer's, unchanged from `vajra activity export --output`. */
 async function runBugreport(options: { session?: string; output?: string; json?: boolean }): Promise<void> {
   if (options.session !== undefined && options.session.trim() === '') throw new InvalidArgumentError('--session needs a session id, a session name or "last"')
   if (options.output !== undefined && options.output === '') throw new InvalidArgumentError('give --output <file> a file to write')
@@ -656,12 +543,6 @@ async function runBugreport(options: { session?: string; output?: string; json?:
   for (const line of BUGREPORT_REMINDER) console.log(displaySafe(line))
 }
 
-/**
- * `vajra bugreport [--session <id|name|last>] [--output <file>] [--json]`:
- * write the support bundle described at the top of this file. The file is
- * always Markdown; `--json` changes only what is printed (the path as one
- * JSON object instead of the reminder lines).
- */
 export function bugreportCommand(): Command {
   return new Command('bugreport')
     .description('Write a privacy-scrubbed Markdown bug report (versions, doctor rows, effective policy and limits, and one sanitised session summary) to a private file to attach to a GitHub issue')

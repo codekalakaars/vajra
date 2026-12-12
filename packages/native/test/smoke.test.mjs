@@ -1,10 +1,3 @@
-// End-to-end checks against the built addon.
-//
-// These exist because the Rust unit tests cannot see the Node boundary: the
-// bugs they catch (a struct exported as a JS class instead of a plain object,
-// a loader pointing at the wrong filename) are invisible to `cargo test` and
-// only surface when JavaScript actually requires the binding.
-
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, symlinkSync, rmSync } from 'node:fs'
@@ -13,12 +6,9 @@ import { join } from 'node:path'
 import { createRequire } from 'node:module'
 
 const require = createRequire(import.meta.url)
-// The package, not a path to a generated file: this is the same resolution the
-// packages get, and it survives the bindings moving.
+// Import by package name, as packages do, not by path to a generated file.
 const native = require('../index.js')
 
-// The shell differs between the two supported platforms; the behaviour under
-// test does not.
 const SHELL = 'sh'
 const sleepCmd = (seconds) => `sleep ${seconds}`
 
@@ -81,7 +71,6 @@ test('createDir makes missing parents and is idempotent', () => {
   native.createDir(nested)
   assert.equal(native.isDir(nested), true)
 
-  // Calling again on an existing directory must not throw.
   native.createDir(nested)
 
   rmSync(dir, { recursive: true, force: true })
@@ -99,7 +88,6 @@ test('copyFile refuses to overwrite unless told to', () => {
 
   native.copyFile(src, dst, true)
   assert.equal(readFileSync(dst, 'utf8'), 'new')
-  // The source must survive a copy.
   assert.equal(native.fileExists(src), true)
 
   rmSync(dir, { recursive: true, force: true })
@@ -118,7 +106,6 @@ test('renameFile refuses to overwrite unless told to', () => {
 
   native.renameFile(src, dst, true)
   assert.equal(readFileSync(dst, 'utf8'), 'new')
-  // Unlike copy, the source must be gone after a rename.
   assert.equal(native.fileExists(src), false)
 
   rmSync(dir, { recursive: true, force: true })
@@ -147,8 +134,7 @@ test('listFiles returns plain objects, not class instances', () => {
   assert.equal(entries.length, 1)
 
   const [entry] = entries
-  // A #[napi] struct would arrive as a class instance whose fields are not own
-  // enumerable properties; #[napi(object)] gives a real plain object.
+  // A #[napi] struct would arrive as a class instance; #[napi(object)] gives a plain object.
   assert.equal(Object.getPrototypeOf(entry), Object.prototype)
   assert.deepEqual(Object.keys(entry).sort(), ['isDir', 'isFile', 'isSymlink', 'name', 'path', 'size'])
   assert.equal(entry.name, 'a.txt')
@@ -163,7 +149,6 @@ test('listFiles does not follow symlink cycles', () => {
   writeFileSync(join(sub, 'f.txt'), 'x')
   symlinkSync(dir, join(sub, 'loop'), 'dir')
 
-  // The previous implementation recursed through this link until it overflowed.
   const entries = native.listFiles(dir, true)
   assert.ok(entries.some((e) => e.name === 'f.txt'))
   assert.equal(entries.find((e) => e.name === 'loop').isSymlink, true)
@@ -172,8 +157,6 @@ test('listFiles does not follow symlink cycles', () => {
 })
 
 test('path helpers normalize without touching the filesystem', () => {
-  // Separators are platform-native, so compare against a joined expectation
-  // rather than a hardcoded POSIX string. None of these paths exist.
   assert.equal(native.normalizePath(join('a', 'b', '..', 'c')), join('a', 'c'))
   assert.equal(native.normalizePath(join('a', '..', '..', 'b')), join('..', 'b'))
   assert.equal(native.joinPaths(join('a', 'b'), join('..', 'c')), join('a', 'c'))
@@ -193,7 +176,6 @@ test('process helpers run commands and locate executables', () => {
 
   const shell = native.which(SHELL)
   assert.ok(native.isAbsolute(shell))
-  // `which` prints one line per match; the result must be one path.
   assert.ok(!shell.includes('\n'))
   assert.equal(native.which('vajra-no-such-program'), null)
 })
@@ -225,8 +207,6 @@ test('async file helpers round-trip off the event loop', async () => {
 })
 
 test('runShellAsync does not block the event loop', async () => {
-  // The sync version holds the loop for the child's whole lifetime. If the async
-  // one did too, no timer could fire while the sleep is in flight.
   let ticked = false
   const timer = setInterval(() => {
     ticked = true
@@ -260,7 +240,6 @@ test('runCommandAsync reports failures as rejections', async () => {
 })
 
 test('mutating env bindings are deliberately absent', () => {
-  // set_var/remove_var are not thread-safe and Node runs worker threads.
   assert.equal(native.setEnv, undefined)
   assert.equal(native.removeEnv, undefined)
 })

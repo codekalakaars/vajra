@@ -6,17 +6,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-/**
- * `vajra completion <shell>`: the scripts name every subcommand and agent
- * the parser accepts, parse under their own shell, and cannot drift from
- * the parser — the generator and the parser read the same command tree,
- * and the drift test below walks that tree flag by flag.
- *
- * Every spawned process gets a temporary HOME (and XDG dirs under it) and
- * no display variables, so nothing here can touch the real home directory
- * or reach for a desktop.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { buildProgram } = await import(pathToFileURL(join(dist, 'cli', 'program.js')).href)
@@ -32,14 +21,12 @@ function cleanEnv(home) {
   return env
 }
 
-/** Run the real CLI in a throwaway home. */
 function vajra(t, args) {
   const home = mkdtempSync(join(tmpdir(), 'vajra-completion-test-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   return { home, result: spawnSync(process.execPath, [cli, ...args], { encoding: 'utf-8', env: cleanEnv(home), cwd: home }) }
 }
 
-/** Does a script offer this parser flag? Fish spells them `-l <long>` / `-s <short>`, without dashes. */
 function flagPresent(script, shell, flag) {
   if (shell !== 'fish') return script.includes(flag)
   if (flag.startsWith('--')) return script.includes(`-l ${flag.slice(2)}`)
@@ -50,7 +37,6 @@ function shellAvailable(exe) {
   return spawnSync(exe, ['--version'], { encoding: 'utf-8' }).error === undefined
 }
 
-/** Every flag the parser accepts, read off the same tree it parses with. */
 function parserFlags() {
   const flags = new Set()
   const walk = command => {
@@ -58,7 +44,6 @@ function parserFlags() {
       if (option.long) flags.add(option.long)
       if (option.short) flags.add(option.short)
     }
-    // Commander adds --help/-h itself; they are accepted flags too.
     flags.add('--help')
     flags.add('-h')
     for (const sub of command.commands) walk(sub)

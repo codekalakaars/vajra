@@ -1,8 +1,5 @@
 #!/usr/bin/env node
-// Write the checked-in man page, man/vajra.1, from the parser's own command
-// tree (dist must be built first). The same render is what the hidden
-// `vajra manpage` command prints, and test/manpage.test.mjs fails if the
-// checked-in copy drifts from a fresh render.
+// Write the checked-in man page, man/vajra.1, from the parser's own command tree (dist must be built first); test/manpage.test.mjs fails if it drifts from a fresh render.
 
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'

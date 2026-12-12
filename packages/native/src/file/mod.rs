@@ -24,8 +24,7 @@ pub fn write_file(path: String, content: String) -> Result<(), Error> {
         .map_err(|e| Error::from_reason(format!("Failed to write file '{}': {}", path, e)))
 }
 
-/// Returns the number of replacements made. Fails when `old_string` is absent
-/// or occurs more than once (unless `replace_all` is set).
+/// Returns the number of replacements made.
 #[napi]
 pub fn edit_file(
     path: String,
@@ -99,7 +98,7 @@ pub fn delete_dir(path: String, recursive: Option<bool>) -> Result<(), Error> {
     result.map_err(|e| Error::from_reason(format!("Failed to delete directory '{}': {}", path, e)))
 }
 
-/// Creates missing parents. Idempotent.
+/// Creates missing parents.
 #[napi]
 pub fn create_dir(path: String) -> Result<(), Error> {
     fs::create_dir_all(&path)

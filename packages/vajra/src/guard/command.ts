@@ -3,7 +3,6 @@ import { KNOWN_AGENTS, runGuarded } from './launch.js'
 
 const collect = (value: string, previous: string[]): string[] => [...previous, value]
 
-/** The guard, as a command tree. Only the tests use it; the `vajra` command starts the shell itself. */
 export function guardCommand(): Command {
   return new Command('guard')
     .description('Run a command, or your shell, confined to a project directory')

@@ -8,15 +8,6 @@ import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { removeTree } from './support/remove-tree.mjs'
 
-/**
- * The aggregate disk-growth cap across concurrent sessions (Phase 2): capped sessions publish
- * growth records to the guardrails registry in the state directory; when live sessions
- * together pass the aggregate cap, the largest grower alone is stopped (124) and the others
- * are warned in their record and in `vajra status`, never over an agent's screen. A session
- * with the cap off publishes nothing and counts for nobody, and a dead session's record is
- * swept by the next reader instead of being counted.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { assessAggregateDisk, aggregateDiskCapBytes, selectAggregateActor } = await import(pathToFileURL(join(dist, 'session', 'disk-aggregate.js')).href)
@@ -57,7 +48,6 @@ async function waitFor(predicate, what, timeoutMs = 30_000) {
 }
 
 test('the aggregate cap is the tighter of the smallest cap and half the smallest free space at start', () => {
-  // Two default sessions: caps are half their start-time free space, so the two bounds coincide.
   const defaults = [
     record(101, { freeAtStartBytes: 100 * GiB, capBytes: 50 * GiB, growthBytes: 30 * GiB }),
     record(102, { freeAtStartBytes: 64 * GiB, capBytes: 32 * GiB, growthBytes: 25 * GiB }),
@@ -70,19 +60,14 @@ test('the aggregate cap is the tighter of the smallest cap and half the smallest
   assert.equal(over.actorPid, 101, 'the largest grower stops, not the tightest session')
   assert.equal(over.breached, true)
 
-  // Explicit huge caps do not loosen the machine-relative bound: the smallest free space at
-  // any live start still bounds the total to half of it.
   const raised = [
     record(101, { freeAtStartBytes: 100 * GiB, capBytes: 500 * GiB, growthBytes: 1 * GiB }),
     record(102, { freeAtStartBytes: 8 * GiB, capBytes: 500 * GiB, growthBytes: 1 * GiB }),
   ]
   assert.equal(aggregateDiskCapBytes(raised), 4 * GiB)
 
-  // The 1 GiB floor is the default's floor: it sizes a default cap on a nearly full disk, and
-  // a default record's capBytes already carries it.
   assert.equal(aggregateDiskCapBytes([record(101, { freeAtStartBytes: 100 * MiB, capBytes: GiB })]), GiB)
 
-  // Under the aggregate nothing breaches, whoever the largest grower is.
   const under = assessAggregateDisk([
     record(101, { growthBytes: 3 * MiB }),
     record(102, { growthBytes: 4 * MiB }),
@@ -112,8 +97,6 @@ test('actor ties go to the lowest pid, and unusable or duplicate records do not 
   assert.equal(selectAggregateActor(tied).pid, 204, 'equal growth: the lowest pid is the one actor')
   assert.equal(assessAggregateDisk(tied).actorPid, 204)
 
-  // A record with a shape the registry would never accept (a zero cap, a negative growth)
-  // is dropped by the pure rule as well, and a duplicated pid keeps its newest start.
   const messy = [
     record(101, { growthBytes: 9 * MiB, startedAt: 1 }),
     record(101, { growthBytes: 2 * MiB, startedAt: 2 }),
@@ -147,7 +130,6 @@ test('the registry publishes 0600 records by staged rename for the real process,
   publisher.remove()
   assert.equal(existsSync(path), false, 'a clean end removes the record')
   assert.deepEqual(readLiveDiskGrowthRecords(env), [])
-  // A missing registry directory reads as empty, never as an error.
   assert.deepEqual(readLiveDiskGrowthRecords({ HOME: join(root, 'nope'), XDG_STATE_HOME: join(root, 'no-state') }), [])
 })
 
@@ -184,15 +166,10 @@ test('corrupt, loose-mode and foreign records are skipped and left alone; dead r
     chmodSync(path, mode)
     return path
   }
-  // Dead: a well-shaped record whose process is not there. Readers sweep it by claiming it
-  // aside, so it is gone afterwards and was never counted.
   const deadPid = spawnSync('true').pid
   const deadPath = write(deadPid, `${JSON.stringify(record(deadPid, { procStartTime: '999999' }))}\n`)
-  // Corrupt: unparseable, and a well-shaped record under a loose mode. Both are skipped and
-  // left where they are, because nobody can judge them.
   const corruptPath = write(910001, 'this is not json\n')
   const loosePath = write(910002, `${JSON.stringify(record(910002))}\n`, 0o644)
-  // A name that is not a record at all is ignored.
   writeFileSync(join(dir, 'notes.txt'), 'hello\n')
 
   const live = readLiveDiskGrowthRecords(env, () => false)
@@ -214,9 +191,7 @@ test('sweeping and removal never delete a newer record that won the pid in betwe
   const newer = record(pid, { procStartTime: '222', startedAt: 2, growthBytes: 5 })
   writeFileSync(path, `${JSON.stringify(judged)}\n`, { mode: 0o600 })
   chmodSync(path, 0o600)
-  // The liveness answer is where the race happens: this reader has just judged the old
-  // record dead, and the file under its name is replaced (a new session reused the pid)
-  // before it sweeps. The claim-aside must put the newer record back, not delete it.
+  // The liveness answer is where the race happens: this reader has just judged the old record dead and the file under its name is replaced (a new session reused the pid) before it sweeps; the claim-aside must put the newer record back, not delete it.
   let swapped = false
   const live = (recordedPid, start) => {
     if (!swapped && start === '111') {
@@ -230,8 +205,6 @@ test('sweeping and removal never delete a newer record that won the pid in betwe
   assert.deepEqual(readLiveDiskGrowthRecords(env, live), [])
   assert.equal(JSON.parse(readFileSync(path, 'utf-8')).startedAt, 2, 'the newer live record survived the sweep')
 
-  // The same protection on clean-end removal: the first publisher's remove must not take
-  // the second publisher's record.
   const first = createDiskGrowthPublisher(record(pid, { procStartTime: '111', startedAt: 1 }), env, live)
   const second = createDiskGrowthPublisher(record(pid, { procStartTime: '222', startedAt: 2 }), env, live)
   second.publish(5)
@@ -250,16 +223,12 @@ test('two guardrails over tiny caps: the largest grower breaches the aggregate, 
   mkdirSync(dirA)
   mkdirSync(dirB)
   const env = stateEnv(root)
-  // Fake pids (this process can own only one registry file), judged live by the injected
-  // liveness, so both records count exactly as two real sessions' would.
   const alwaysLive = () => true
   const pubA = createDiskGrowthPublisher(record(930001, { capBytes: 10 * MiB }), env, alwaysLive)
   const pubB = createDiskGrowthPublisher(record(930002, { capBytes: 10 * MiB }), env, alwaysLive)
   const breachesA = []
   const breachesB = []
   const warningsB = []
-  // Per-session caps are the same 10 MiB the records carry: 9 MiB and 6 MiB are each under
-  // their own cap, and only together over the aggregate.
   const stopA = startGuardrails({ rootPid: process.pid, limits: { maxDiskBytes: 10 * MiB }, writableRoots: [dirA], intervalMs: 25, diskBaselineBytes: 0, diskGrowth: pubA, onBreach: breach => breachesA.push(breach) })
   const stopB = startGuardrails({ rootPid: process.pid, limits: { maxDiskBytes: 10 * MiB }, writableRoots: [dirB], intervalMs: 25, diskBaselineBytes: 0, diskGrowth: pubB, onBreach: breach => breachesB.push(breach), onAggregateWarning: warning => warningsB.push(warning) })
   t.after(() => { stopA(); stopB() })
@@ -274,9 +243,6 @@ test('two guardrails over tiny caps: the largest grower breaches the aggregate, 
   await waitFor(() => warningsB.some(warning => typeof warning === 'string' && /aggregate disk-growth limit of 10 MiB/.test(warning) && /left alone/.test(warning)), 'the other session to be warned')
   assert.equal(breachesB.length, 0)
 
-  // The actor's record stays while its session is being stopped (removal is the clean-end
-  // step when the watch stops), so the warning above could be computed from a snapshot that
-  // still counted it. Once that watch stops, the other session's next tick clears the warning.
   stopA()
   await waitFor(() => warningsB.includes(null), 'the warning to clear once the actor is gone')
   stopB()
@@ -301,14 +267,11 @@ test('a session past its own cap still breaches per-session first, not the aggre
   assert.match(breaches[0].message, /over the limit of 2 MiB/)
 })
 
-// --- Real confined sessions -------------------------------------------------
-
 function fixture(t) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-agg-e2e-')))
   const spawned = []
   t.after(async () => {
-    for (const entry of spawned) { try { if (entry.child.exitCode === null) entry.child.kill('SIGKILL') } catch { /* gone */ } }
-    // Wait for the close events themselves, bounded, not a fixed 300 ms.
+    for (const entry of spawned) { try { if (entry.child.exitCode === null) entry.child.kill('SIGKILL') } catch {} }
     await Promise.race([
       Promise.allSettled(spawned.map(entry => entry.done)),
       delay(5000),
@@ -319,7 +282,8 @@ function fixture(t) {
   const xdg = join(root, 'xdg')
   const state = join(root, 'state')
   for (const dir of [home, xdg]) mkdirSync(dir, { recursive: true })
-  const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: xdg, XDG_STATE_HOME: state, XDG_CACHE_HOME: join(root, 'cache'), XDG_DATA_HOME: '', XDG_RUNTIME_DIR: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' }
+  // The disk poll normally ticks every 10s; the test knob shortens the tick so cases do not wait it out several times over, while still measuring real du growth in real sessions.
+  const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: xdg, XDG_STATE_HOME: state, XDG_CACHE_HOME: join(root, 'cache'), XDG_DATA_HOME: '', XDG_RUNTIME_DIR: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', VAJRA_DISK_POLL_MS: '500' }
   delete env.DISPLAY
   delete env.WAYLAND_DISPLAY
   delete env.XAUTHORITY
@@ -346,7 +310,6 @@ function fixture(t) {
     return run
   }
 
-  /** The record text (meta plus events) of the session that ran in `projectDir`, now ended. */
   function recordedFor(projectDir) {
     const activity = join(state, 'vajra', 'activity')
     for (const name of readdirSync(activity)) {
@@ -355,9 +318,9 @@ function fixture(t) {
         const meta = JSON.parse(readFileSync(join(dir, 'meta.json'), 'utf-8'))
         if (meta.project !== projectDir) continue
         let events = ''
-        try { events = readFileSync(join(dir, 'events.jsonl'), 'utf-8') } catch { /* no events file */ }
+        try { events = readFileSync(join(dir, 'events.jsonl'), 'utf-8') } catch {}
         return { meta, text: `${JSON.stringify(meta)}\n${events}` }
-      } catch { /* not a readable session directory */ }
+      } catch {}
     }
     return null
   }
@@ -365,27 +328,28 @@ function fixture(t) {
   return { root, env, state, project, spawnRun, recordedFor, dir: guardrailsDir(env) }
 }
 
-// Writes `files` MiB quickly, then idles: long enough to be present at a 10 s disk tick,
-// short enough that a stopped or completed session ends the test promptly.
-function writerScript(files, sleepSeconds, ignoreTerm = false) {
+// Writes `files` MiB quickly, signals `src/wrote`, then waits for the host to create `src/release` before printing `done`, so the host releases each writer exactly when the scenario needs it and a stopped/killed writer never reaches `done`.
+function writerScript(files, ignoreTerm = false) {
   const write = `i=0; while [ $i -lt ${files} ]; do head -c 1048576 /dev/zero > src/f$i; i=$((i+1)); done`
-  return `${ignoreTerm ? "trap '' TERM; " : ''}${write}; sleep ${sleepSeconds}; echo done`
+  return `${ignoreTerm ? "trap '' TERM; " : ''}${write}; touch src/wrote; while [ ! -e src/release ]; do sleep 0.05; done; echo done`
+}
+
+const wrote = projectDir => existsSync(join(projectDir, 'src', 'wrote'))
+const release = projectDir => writeFileSync(join(projectDir, 'src', 'release'), '')
+function publishedGrowth(fx, pid) {
+  try { return JSON.parse(readFileSync(diskGrowthRecordPath(pid, fx.env), 'utf-8')).growthBytes ?? 0 } catch { return 0 }
 }
 
 test('two sessions under their own caps but over the aggregate: the largest stops 124, the smaller completes', { skip }, async t => {
   const fx = fixture(t)
   const projectA = fx.project('a', { maxDisk: '10M' })
   const projectB = fx.project('b', { maxDisk: '10M' })
-  // The actor ignores SIGTERM, so the SIGKILL that follows a breach a few seconds later is
-  // what ends it: that keeps its registry record present while the smaller session's tick
-  // (started just after, so a moment later) computes the same ranking and warns itself.
-  const a = fx.spawnRun(projectA, ['--agent', 'none', '--', 'sh', '-c', writerScript(9, 30, true)])
+  const a = fx.spawnRun(projectA, ['--agent', 'none', '--', 'sh', '-c', writerScript(9, true)])
   await waitFor(() => existsSync(diskGrowthRecordPath(a.pid, fx.env)), 'session A to publish its registry record')
-  // B outlives A's second disk tick: A's first tick may run before B's first publish of its
-  // 6 MiB (B started just after A), giving a harmless under-cap total, and it is A's next
-  // tick, with B's growth published, that breaches. B must still be running then.
-  const b = fx.spawnRun(projectB, ['--agent', 'none', '--', 'sh', '-c', writerScript(6, 26)])
+  await waitFor(() => wrote(projectA), 'session A to write its 9 MiB')
+  const b = fx.spawnRun(projectB, ['--agent', 'none', '--', 'sh', '-c', writerScript(6)])
   await waitFor(() => existsSync(diskGrowthRecordPath(b.pid, fx.env)), 'session B to publish its registry record')
+  await waitFor(() => wrote(projectB), 'session B to write its 6 MiB')
 
   const resultA = await a.done
   assert.equal(resultA.code, 124, resultA.stderr)
@@ -394,6 +358,7 @@ test('two sessions under their own caps but over the aggregate: the largest stop
   assert.ok(recordedA !== null, 'session A has an activity record')
   assert.match(recordedA.text, /stopped by a limit: the sessions together have written \d+ MiB, over the aggregate disk-growth limit of 10 MiB across 2 sessions/)
 
+  release(projectB)
   const resultB = await b.done
   assert.equal(resultB.code, 0, resultB.stderr)
   assert.match(resultB.stdout, /done/)
@@ -407,10 +372,12 @@ test('two sessions whose growth stays under the aggregate both complete untouche
   const fx = fixture(t)
   const projectA = fx.project('a', { maxDisk: '10M' })
   const projectB = fx.project('b', { maxDisk: '10M' })
-  // Each writes 3 MiB and idles past one 10 s disk tick, so the tick really assesses the
-  // aggregate (6 MiB, under the 10 MiB cap) instead of the sessions ending before it.
-  const a = fx.spawnRun(projectA, ['--agent', 'none', '--', 'sh', '-c', writerScript(3, 13)])
-  const b = fx.spawnRun(projectB, ['--agent', 'none', '--', 'sh', '-c', writerScript(3, 13)])
+  const a = fx.spawnRun(projectA, ['--agent', 'none', '--', 'sh', '-c', writerScript(3)])
+  const b = fx.spawnRun(projectB, ['--agent', 'none', '--', 'sh', '-c', writerScript(3)])
+  await waitFor(() => wrote(projectA) && wrote(projectB), 'both writers to write')
+  await waitFor(() => publishedGrowth(fx, a.pid) >= 3 * MiB && publishedGrowth(fx, b.pid) >= 3 * MiB, 'both sessions to publish their growth')
+  release(projectA)
+  release(projectB)
   const [resultA, resultB] = await Promise.all([a.done, b.done])
   assert.equal(resultA.code, 0, resultA.stderr)
   assert.equal(resultB.code, 0, resultB.stderr)
@@ -421,14 +388,12 @@ test('two sessions whose growth stays under the aggregate both complete untouche
 test('a session with the disk cap disabled publishes no record and is counted by nobody', { skip }, async t => {
   const fx = fixture(t)
   const projectDir = fx.project('off')
-  const session = fx.spawnRun(projectDir, ['--agent', 'none', '--max-disk', '0', '--', 'sh', '-c', writerScript(15, 13)])
-  // While it runs (past its startup, before its 13 s idle ends), the registry must hold no
-  // file for its outer pid: it is the only session, so the directory must be empty.
-  await waitFor(() => existsSync(join(fx.state, 'vajra', 'activity')), 'the session to be recording')
-  await delay(3000)
+  const session = fx.spawnRun(projectDir, ['--agent', 'none', '--max-disk', '0', '--', 'sh', '-c', writerScript(15)])
+  await waitFor(() => wrote(projectDir), 'the disabled-cap session to write and keep running')
   const names = existsSync(fx.dir) ? readdirSync(fx.dir) : []
   assert.deepEqual(names.filter(name => name === `${session.pid}.json`), [], 'no registry record for the disabled-cap session')
   assert.deepEqual(names, [], 'the registry holds nothing at all while only the disabled session runs')
+  release(projectDir)
   const result = await session.done
   assert.equal(result.code, 0, result.stderr)
   assert.match(result.stdout, /done/, '15 MiB written under a disabled cap completes')
@@ -439,16 +404,16 @@ test('a SIGKILLed session record is swept by the next session and no longer coun
   const fx = fixture(t)
   const projectA = fx.project('a', { maxDisk: '10M' })
   const projectB = fx.project('b', { maxDisk: '10M' })
-  const victim = fx.spawnRun(projectA, ['--agent', 'none', '--', 'sh', '-c', writerScript(9, 8)])
+  const victim = fx.spawnRun(projectA, ['--agent', 'none', '--', 'sh', '-c', writerScript(9)])
   await waitFor(() => existsSync(diskGrowthRecordPath(victim.pid, fx.env)), 'the victim to publish its registry record')
   victim.child.kill('SIGKILL')
   await victim.done
   const deadPath = diskGrowthRecordPath(victim.pid, fx.env)
   assert.equal(existsSync(deadPath), true, 'a SIGKILLed session cannot remove its own record')
 
-  // The next capped session ticks, sweeps the dead record instead of counting its 9 MiB,
-  // and finishes cleanly, removing its own record on the way out.
-  const b = fx.spawnRun(projectB, ['--agent', 'none', '--', 'sh', '-c', writerScript(3, 13)])
+  const b = fx.spawnRun(projectB, ['--agent', 'none', '--', 'sh', '-c', writerScript(3)])
+  await waitFor(() => !existsSync(deadPath), 'the next session to sweep the dead record on its tick')
+  release(projectB)
   const resultB = await b.done
   assert.equal(resultB.code, 0, resultB.stderr)
   assert.doesNotMatch(resultB.stderr, /limit reached/)

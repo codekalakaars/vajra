@@ -12,20 +12,6 @@ import { briefSafe } from './display.js'
 import { isVerifiedVajraPid, processLive, stopSession } from './session-control.js'
 import { runningDashboard } from '../ui/server.js'
 
-/**
- * `vajra status` and `vajra stop`: see and end the confined sessions running
- * now. Both read the activity record (the only list of sessions there is)
- * and cross-check it against /proc, because the record alone cannot say
- * whether the outer vajra process is still there: a session whose process
- * is gone but whose record never got an end mark is stale, not running.
- *
- * Every recorded string is untrusted (the confined agent chose most of it),
- * so it is printed through sanitize.ts and its argv is re-redacted here too.
- * `stop` signals only the recorded outer pid, the same path a parent's
- * SIGTERM takes, after verifying from /proc that the pid is still that
- * session's own vajra process and still owned by this user.
- */
-
 const STATUS_USAGE = 'Usage: vajra status [--json]'
 const STOP_USAGE = 'Usage: vajra stop <session|all> [--force]'
 
@@ -37,7 +23,6 @@ function fail(message: string): void {
   process.stderr.write(`vajra: ${briefSafe(message)}\n`)
 }
 
-// The verified-stop helpers live in session-control.ts, shared with the dashboard.
 export { procStartTime } from './session-control.js'
 
 function ago(ms: number): string {
@@ -52,7 +37,6 @@ function ago(ms: number): string {
 
 type SessionState = 'running' | 'stale'
 
-/** One session as status shows it: live fields from the record, missing older fields as null. */
 interface StatusView {
   id: string
   name: string | null
@@ -67,15 +51,10 @@ interface StatusView {
   allowlistSize: number | null
   pid: number | null
   headless: boolean | null
-  /** True when the rules on disk differ from the ones the session started with; null when it cannot be said. Only meaningful while running. */
   rulesChanged: boolean | null
-  /** The session's worst overload level and why, or null while it is fine. */
   overload: { level: 'warning' | 'critical'; why: string } | null
-  /** The running session's control-page address, token included, when its panel record verifies; null otherwise. This is the one place the address is shown, on demand, since startup no longer prints it. */
   controlPage: string | null
-  /** Hosts this running session was refused (or that failed), with counts and the first refusal's reason; empty while running clean, for ended/stale sessions, and when nothing was recorded. */
   refusedHosts: RefusedHostView[]
-  /** Whether kernel (cgroup2) limits are active for this session, from its record; null in older records. */
   cgroup: CgroupView | null
 }
 
@@ -88,14 +67,11 @@ interface CgroupView {
   maxProcesses: number | null
 }
 
-/** A recorded cgroup state, judged defensively like every other recorded field: anything misshapen is null, never trusted text. */
 function cgroupViewOf(raw: unknown): CgroupView | null {
   if (typeof raw !== 'object' || raw === null) return null
   const record = raw as Record<string, unknown>
   if (record.mode !== 'auto' && record.mode !== 'explicit' && record.mode !== 'off') return null
   if (typeof record.active !== 'boolean') return null
-  // Recorded text is untrusted and printed through the sanitizer like every other field here;
-  // the reason and paths also get secret-shaped values redacted, as a recorded argv does.
   const shown = (value: unknown): string | null => typeof value === 'string' ? redactEmbeddedSecrets(safe(value)) : null
   return {
     mode: record.mode,
@@ -112,22 +88,16 @@ interface RefusedHostView {
   port: number
   denied: number
   failed: number
-  /** The first refusal's reason, sanitized and bounded; null when the record carries none. */
   reason: string | null
 }
 
 function viewOf(session: StoredSession, now: number): StatusView {
   const meta = session.meta
-  // Re-redact at print time as well as at write time: a record written by
-  // hand or by an older build must not be able to put a secret on the screen.
   const command = Array.isArray(meta.command) ? redactArgv(meta.command.filter(word => typeof word === 'string')) : null
   const displayName = sessionDisplayName(meta)
   return {
     id: meta.id,
     name: displayName === null ? null : safe(displayName),
-    // StoredSession.running already cross-checks the pid with the kernel;
-    // a record with no end mark whose process is gone (or only a zombie is
-    // left) is stale.
     state: session.running && processLive(meta.pid) ? 'running' : 'stale',
     project: typeof meta.project === 'string' ? safe(meta.project) : null,
     agent: typeof meta.agent === 'string' ? safe(meta.agent) : null,
@@ -147,7 +117,6 @@ function viewOf(session: StoredSession, now: number): StatusView {
   }
 }
 
-/** Whether a control page answers on this port, as the dashboard check does for its own record. */
 function panelAnswers(port: number): Promise<boolean> {
   return new Promise(resolve => {
     const req = httpRequest({ host: '127.0.0.1', port, path: '/', method: 'GET', timeout: 1000 }, res => {
@@ -162,14 +131,6 @@ function panelAnswers(port: number): Promise<boolean> {
   })
 }
 
-/**
- * The live extras only a running session can have: its control-page address and the hosts
- * it was refused. The address comes from the session's own panel record (session/control.ts),
- * trusted only when the pid still verifies as that session's vajra process, the record's
- * start time is the session's, and the port answers — the same scepticism the dashboard
- * record gets above. Refused hosts are read from the record's events, so a denial a
- * full-screen agent hid from the terminal is one `vajra status` away, with its reason.
- */
 async function enrichLive(view: StatusView, session: StoredSession): Promise<void> {
   if (view.state !== 'running') return
   const meta = session.meta
@@ -193,10 +154,9 @@ async function enrichLive(view: StatusView, session: StoredSession): Promise<voi
         failed: host.failed,
         reason: host.reason === undefined ? null : safe(host.reason).slice(0, 300),
       }))
-  } catch { /* an unreadable record loses the refused list, never the listing itself */ }
+  } catch {}
 }
 
-/** Sessions whose record has no end mark: running, or stale when the outer process is gone. Ended sessions are history, not status. */
 function currentSessions(): StoredSession[] {
   return listSessions().filter(session => session.meta.endedAt === undefined)
 }
@@ -205,10 +165,6 @@ async function printStatus(json: boolean): Promise<void> {
   const sessions = currentSessions()
   const views = sessions.map(session => viewOf(session, Date.now()))
   await Promise.all(views.map((view, index) => enrichLive(view, sessions[index] as StoredSession)))
-  // The dashboard record is verified the same way `vajra ui` verifies it
-  // (pid still that vajra process, port still answering), and only its
-  // port is shown: the token in that record is the dashboard's credential
-  // and never belongs in a listing.
   const running = await runningDashboard()
   const dashboard = { running: running !== null, port: running?.port ?? null }
   if (json) {
@@ -237,9 +193,6 @@ async function printStatus(json: boolean): Promise<void> {
         view.command === null || view.command.length === 0 ? '-' : view.command.join(' '),
       ].join('  '))
     }
-    // The on-demand lines: each running session's control page, and any host it was
-    // refused with the reason — the two things a developer in another terminal needs
-    // in seconds, neither printed at the session's own startup or over its agent.
     for (const view of views) {
       const label = view.name ?? view.id
       if (view.cgroup !== null) {
@@ -255,8 +208,6 @@ async function printStatus(json: boolean): Promise<void> {
       }
     }
   }
-  // The project in this directory: a `.vajra.json` whose looser keys are ignored until the developer trusts it. Before the
-  // dashboard line, which stays the last line of the listing.
   const { untrustedLooseKeys } = await import('./consent.js')
   const ignored = await untrustedLooseKeys()
   if (ignored !== null) out(`project: .vajra.json keys ignored until trusted: ${ignored.keys.join(', ')} (review and apply them with: vajra trust)`)
@@ -278,11 +229,6 @@ async function runStop(selector: string, force: boolean): Promise<void> {
   }
   if (selector === 'all') {
     const sessions = currentSessions()
-    // Only sessions that are actually there are stopped, and only those can
-    // fail the command. A stale record (its process is gone, or the pid now
-    // belongs to a different process) is reported and skipped: `stop all`
-    // has done its job when every running session stopped, as it must also
-    // work while other sessions are starting or ending around it.
     const live = sessions.filter(session => processLive(session.meta.pid, session.meta.procStartTime))
     for (const session of sessions) {
       if (!live.includes(session)) process.stderr.write(`vajra: stop: session ${session.meta.id} is stale; nothing to stop\n`)
@@ -295,8 +241,6 @@ async function runStop(selector: string, force: boolean): Promise<void> {
     let stopped = 0
     let failed = 0
     for (const session of live) {
-      // Sequential on purpose: each wait is bounded, and stopping several at
-      // once would spend the waits in parallel for no clearer report.
       if (await stopOne(session, force)) stopped++
       else failed++
     }

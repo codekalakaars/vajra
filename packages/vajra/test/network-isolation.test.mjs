@@ -21,7 +21,6 @@ const skip = view.works && netns.works ? false : `bubblewrap or a private networ
 const bwrap = view.path ?? 'bwrap'
 const hasCurl = spawnSync('sh', ['-c', 'command -v curl'], { encoding: 'utf-8' }).status === 0
 
-/** The public address the injected resolver returns. The connector ignores it and uses the local echo server. */
 const PUBLIC_LOOKALIKE = { address: '93.184.216.34', family: 4 }
 
 function project(t, network, extra = {}) {
@@ -36,7 +35,6 @@ function writeScript(root, name, source) {
   return `node ${name}`
 }
 
-/** A host TCP echo server; the injected connector maps allowed names to it. */
 async function hostEcho(t) {
   const sockets = new Set()
   const server = createServer(socket => {
@@ -53,7 +51,6 @@ async function hostEcho(t) {
   return { port: server.address().port }
 }
 
-/** A resolver and connector that walk the production proxy path but stay on this machine. */
 function injected(echoPort) {
   return {
     resolver: async host => {
@@ -64,7 +61,6 @@ function injected(echoPort) {
   }
 }
 
-/** Ask a proxy Unix socket for one CONNECT and return its status line. */
 function proxyStatus(socketPath, target) {
   return new Promise((resolve, reject) => {
     const socket = connect({ path: socketPath })
@@ -119,7 +115,6 @@ socket.on('close', () => {})
   assert.match(result.stderr, /vajra: network: restricted to allowed\.test:443/)
   assert.match(result.stdout, /header:"HTTP\/1\.1 200 Connection Established"/)
   assert.match(result.stdout, /echo:ping-through/)
-  // The command ran only after the guard applied; the relay kept serving afterwards.
   assert.match(result.stdout, new RegExp(`guard:${root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`))
   assert.match(result.stdout, /node-fetch-proxy:1/)
   assert.match(result.stdout, /no-proxy:127\.0\.0\.1,localhost,::1/)
@@ -182,7 +177,6 @@ await new Promise(resolve => {
   assert.match(result.stderr, /vajra: denied hosts can be allowed on the control page/)
   assert.ok(result.denials.some(denial => denial.host === 'denied.test' && denial.port === 443), JSON.stringify(result.denials))
 
-  // The page reads only this snapshot: the applied policy and the denials the proxy reported.
   const server = await startPanel({
     projectRoot: root,
     appliedPolicy: () => '',
@@ -201,7 +195,6 @@ await new Promise(resolve => {
   assert.ok(denied, JSON.stringify(state.denials))
   assert.equal(denied.offerable, true)
   assert.equal((await call('/api/network/allow-denied', { host: 'denied.test:443' })).status, 200)
-  // A restart re-reads the file; the running shell and its proxy were never touched.
   assert.ok(loadProjectPolicy(root).network.effective.includes('denied.test:443'))
   assert.equal(loadProjectPolicy(root).network.mode, 'restricted')
 })
@@ -244,20 +237,13 @@ console.log('direct-host-loopback:' + await probe('127.0.0.1', ${echo.port}))
 })
 
 test('open mode is unchanged: the host loopback is reachable and the banner says NOT restricted', { skip }, async t => {
-  // Restricted is the default now, so a project that wants the host network says so.
   const root = project(t, { mode: 'open' })
   const echo = await hostEcho(t)
   const command = `node -e 'const net=require("node:net");const s=net.connect(${echo.port},"127.0.0.1");s.setTimeout(3000,()=>{console.log("open-timeout");s.destroy()});s.on("connect",()=>{console.log("open-connected");s.destroy()});s.on("error",e=>console.log("open-"+e.code))'`
-  // Async, because the echo server lives in this process: a synchronous
-  // spawn would block the event loop serving it, and the connect would then
-  // only be completing at kernel level (the listen backlog) rather than
-  // against an accepted connection.
+  // Async, because the echo server lives in this process: a synchronous spawn would block the event loop serving it, and the connect would only complete at kernel level (the listen backlog) rather than reaching the server.
   const result = await runInViewAsync(root, command, bwrap, { printLaunchMessages: true, verbose: true })
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /open-connected/, result.stdout)
-  // The async helper reports open mode with its "--network open" warning
-  // line rather than the synchronous helper's "network: NOT restricted"
-  // session banner; both say the network is not restricted, which is the claim.
   assert.match(result.stderr, /not restricted/i)
   assert.doesNotMatch(result.stderr, /vajra: network: restricted/)
   assert.doesNotMatch(result.stderr, /denied hosts can be allowed on the control page/)
@@ -265,7 +251,6 @@ test('open mode is unchanged: the host loopback is reachable and the banner says
 
 test('a setup failure refuses before a shell exists', { skip }, async t => {
   const root = project(t, { mode: 'restricted', allow: ['allowed.test:443'] }, { default: { create: true } })
-  // The command would leave this marker if a shell ever started.
   await assert.rejects(
     runInViewAsync(root, 'echo started > started.txt', bwrap, {
       startProxy: async () => { throw new Error('simulated proxy failure') },
@@ -335,8 +320,6 @@ test('a restart removes the old socket and applies only the new allowlist', { sk
   assert.equal(existsSync(dirname(second.socketPath)), false)
 })
 
-// The point of a live allow: the shell that was refused a host keeps running and is let through on its next attempt,
-// with no restart. The proxy is on the host, so the host extends it; the shell never touches it.
 test('restricted: a host added to the running proxy is reachable from the same shell, and only that host', { skip }, async t => {
   const echo = await hostEcho(t)
   const root = project(t, { mode: 'restricted', allow: ['allowed.test:443'] }, { default: { create: true } })
@@ -367,7 +350,6 @@ console.log('other:' + await ask('other.test:443'))
     connector: () => connect({ host: '127.0.0.1', port: echo.port }),
     startProxy: async options => { handle = await startEgressProxy(options); return handle },
   })
-  // The shell's first ask is refused; only then does the host extend the running proxy.
   for (let i = 0; i < 200 && !existsSync(join(root, 'asked-once')); i++) await new Promise(r => setTimeout(r, 50))
   assert.ok(existsSync(join(root, 'asked-once')), 'the shell asked once')
   assert.ok(handle, 'the proxy handle was captured')

@@ -7,18 +7,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-/**
- * The wrong-way matrix: every command in the tree, invoked the wrong ways, must
- * fail the same way — the documented exit code (125 usage/setup refusal, 1
- * asked-but-no, the wrapped command's own for `run`), a one- or two-line
- * `vajra:` message on stderr naming the problem, nothing on stdout, no stack
- * trace, no raw control characters, and nothing created or changed.
- *
- * Cases that would only refuse by reaching the sandbox (a real confined run)
- * sit behind the bubblewrap skip guard other suites use; every refusal here
- * happens before confinement, so the matrix itself needs no bubblewrap.
- */
-
 const cli = join(import.meta.dirname, '..', 'dist', 'cli', 'index.js')
 const { probeBubblewrap } = await import(pathToFileURL(join(import.meta.dirname, '..', 'dist', 'view', 'launch.js')).href)
 const bwrapSkip = (() => { const view = probeBubblewrap(); return view.works ? false : `bubblewrap cannot build the view here: ${view.detail}` })()
@@ -78,7 +66,6 @@ function fixture(t) {
   return fx
 }
 
-/** Assert a refusal: code, `vajra:` first line on stderr, 1-2 lines, empty stdout, no trace, no creation. */
 function refuses(fx, args, code, options = {}) {
   const before = fx.snapshot()
   const result = fx.run(args, options)
@@ -153,7 +140,6 @@ test('run and the plain shell: a bad --agent refuses before anything is created'
     ['run', '--agent', 'agy', '--', 'true'], ['run', '--agent', 'antigravity', '--', 'true'],
     ['--agent', 'agy'], ['agy'], ['antigravity'],
   ]) refuses(fx, args, 125)
-  // The plain shell with a bad --agent never starts either (same payload, no command).
   refuses(fx, ['--agent', 'banana'], 125)
 })
 
@@ -248,51 +234,6 @@ test('config set: an unwritable config location refuses at 125, not a raw Node e
   refuses(fx, ['config', 'set', 'claude', 'preset', 'review'], 125)
 })
 
-test('wrappers: bare, unknown subcommand/option, extra arguments, missing option values', t => {
-  const fx = fixture(t)
-  for (const args of [
-    ['wrappers'], ['wrappers', 'bogus'],
-    ['wrappers', 'install', 'extra'], ['wrappers', 'install', '--bogus'], ['wrappers', 'install', '--agent'],
-    ['wrappers', 'install', '--dir'],
-    ['wrappers', 'check', 'extra'], ['wrappers', 'check', '--bogus'], ['wrappers', 'check', '--dir'],
-    ['wrappers', 'remove', 'extra'], ['wrappers', 'remove', '--bogus'],
-    ['wrappers', 'print', 'extra'], ['wrappers', 'print', '--bogus'],
-  ]) refuses(fx, args, 125)
-})
-
-test('wrappers install: an unknown or empty --agent is a usage error; codex stays a documented refusal (1)', t => {
-  const fx = fixture(t)
-  refuses(fx, ['wrappers', 'install', '--agent', 'banana'], 125)
-  refuses(fx, ['wrappers', 'install', '--agent', ''], 125)
-  refuses(fx, ['wrappers', 'install', '--agent', 'cl\u0430ude'], 125)
-  refuses(fx, ['wrappers', 'install', '--agent', 'codex'], 1)
-  refuses(fx, ['wrappers', 'install', '--agent', 'opencode'], 1)
-})
-
-test('wrappers: an empty --dir is a usage error everywhere (it used to mean the current directory)', t => {
-  const fx = fixture(t)
-  for (const sub of ['install', 'check', 'remove', 'print']) refuses(fx, ['wrappers', sub, '--dir', ''], 125)
-})
-
-test('wrappers: a --dir that is a file refuses clearly instead of a raw ENOTDIR', t => {
-  const fx = fixture(t)
-  const file = join(fx.root, 'afile')
-  writeFileSync(file, 'x\n')
-  refuses(fx, ['wrappers', 'install', '--dir', file], 1)
-  refuses(fx, ['wrappers', 'check', '--dir', file], 1)
-  refuses(fx, ['wrappers', 'remove', '--dir', file], 1)
-})
-
-test('wrappers install: --agent agy and --agent antigravity are unknown agents now', t => {
-  const fx = fixture(t)
-  const dir = join(fx.root, 'wrappers')
-  for (const name of ['agy', 'antigravity']) {
-    const result = refuses(fx, ['wrappers', 'install', '--dir', dir, '--agent', name], 125)
-    assert.match(result.stderr, new RegExp(`unknown agent '${name}'`))
-  }
-  assert.equal(existsSync(dir), false, 'no wrapper directory is created for an unknown agent')
-})
-
 test('activity: bare is list (documented), but an unknown word or extra argument refuses', t => {
   const fx = fixture(t)
   const bare = fx.run(['activity'])
@@ -377,43 +318,7 @@ test('ui: extra/unknown arguments and bad --port refuse; --stop combines with no
     ['ui', '--port', 'banana'], ['ui', '--port', '0'], ['ui', '--port', '-1'],
     ['ui', '--stop', 'extra'], ['ui', '--stop', '--open'], ['ui', '--stop', '--new'], ['ui', '--stop', '--port', '12345'],
   ]) refuses(fx, args, 125)
-  // Asked and answered no: there is no dashboard to stop.
   refuses(fx, ['ui', '--stop'], 1)
-})
-
-test('opencode-broker: missing root, unknown/extra argument, missing option values', t => {
-  const fx = fixture(t)
-  for (const args of [
-    ['opencode-broker'], ['opencode-broker', '--bogus'], ['opencode-broker', 'extra'],
-    ['opencode-broker', '--root'], ['opencode-broker', '--listen'],
-    ['opencode-broker', '--root', fx.roots, 'extra'],
-  ]) refuses(fx, args, 125, { env: { OPENCODE_PASSWORD: 'pw' } })
-})
-
-test('opencode-broker: bad listen, root, idle timeout, password-env and allow-loopback values', t => {
-  const fx = fixture(t)
-  const pw = { OPENCODE_PASSWORD: 'pw' }
-  for (const args of [
-    ['opencode-broker', '--listen', 'banana', '--root', fx.roots],
-    ['opencode-broker', '--listen', '0.0.0.0:1234', '--root', fx.roots],
-    ['opencode-broker', '--listen', '127.0.0.1:99999', '--root', fx.roots],
-    ['opencode-broker', '--root', join(fx.root, 'no-such-dir')],
-    ['opencode-broker', '--root', '/'], ['opencode-broker', '--root', '/usr'],
-    ['opencode-broker', '--root', fx.roots, '--idle-timeout', 'banana'],
-    ['opencode-broker', '--root', fx.roots, '--idle-timeout', '-1'],
-    ['opencode-broker', '--root', fx.roots, '--password-env', 'BAD-NAME'],
-    ['opencode-broker', '--root', fx.roots, '--password-env', ''],
-    ['opencode-broker', '--root', fx.roots, '--allow-loopback', '99999'],
-    ['opencode-broker', '--root', fx.roots, '--allow-loopback', 'banana'],
-  ]) refuses(fx, args, 125, { env: pw })
-})
-
-test('opencode-broker: a root that is a file, and a missing broker password, refuse at 125', t => {
-  const fx = fixture(t)
-  const file = join(fx.root, 'afile')
-  writeFileSync(file, 'x\n')
-  refuses(fx, ['opencode-broker', '--root', file], 125, { env: { OPENCODE_PASSWORD: 'pw' } })
-  refuses(fx, ['opencode-broker', '--root', fx.roots], 125)
 })
 
 test('completion: missing, extra, unknown and empty shell are usage errors', t => {
@@ -435,7 +340,7 @@ test('HOME unset: stateful commands refuse at 125 and create nothing; pure print
   const noHome = { HOME: undefined, XDG_STATE_HOME: undefined, XDG_CONFIG_HOME: undefined, XDG_DATA_HOME: undefined }
   for (const args of [
     ['status'], ['config', 'path'], ['config', 'set', 'claude', 'preset', 'review'],
-    ['why', '.'], ['activity', 'list'], ['wrappers', 'print'], ['undo', '--list'],
+    ['why', '.'], ['activity', 'list'], ['undo', '--list'],
   ]) refuses(fx, args, 125, { env: noHome })
   for (const args of [['--help'], ['--version'], ['completion', 'bash'], ['manpage']]) {
     const result = fx.run(args, { env: noHome })
@@ -446,10 +351,8 @@ test('HOME unset: stateful commands refuse at 125 and create nothing; pure print
 
 test('stdin closed or /dev/null: refusals are unchanged', t => {
   const fx = fixture(t)
-  // /dev/null stdin through the normal spawn path.
   refuses(fx, ['init', 'extra'], 125)
   refuses(fx, ['undo', '--steps', 'banana'], 125)
-  // A truly closed stdin (<&-) via a shell, for a command that would otherwise prompt.
   const before = fx.snapshot()
   const closed = fx.shell(`node ${JSON.stringify(cli)} init extra <&-`)
   assert.equal(closed.status, 125, closed.stderr)
@@ -476,8 +379,6 @@ test('SIGPIPE: piping help into head -1 leaves no stack trace on stderr', t => {
 
 test('repeated single-value options: the last one wins (the documented placement rule, kept)', { skip: bwrapSkip }, t => {
   const fx = fixture(t)
-  // --network given twice is not a refusal: the later value is the run's mode,
-  // exactly like a session option given before and after `run`.
   const result = fx.run(['run', '--headless', '--network', 'open', '--network', 'restricted', '--', 'true'])
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stderr, /network: restricted/)

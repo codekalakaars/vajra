@@ -1,16 +1,5 @@
-// Glob matching and file permission resolution.
-//
-// Converts an array of FileRule patterns into a concrete PermissionsConfig
-// that vajra-native understands. Also filters ProjectFileEntry lists to only
-// show files the sandbox allows.
-//
-// Glob support is intentionally minimal: *, **, ?, and ! negation. No brace
-// expansion, no character classes — keep config files human-readable.
-
 import type { FilePermissions, PermissionsConfig, ProjectFileEntry } from './types.js'
 import type { SandboxConfig, FileRule } from './config.js'
-
-// ---- Memoization cache for glob matching ----
 
 const _matchCache = new Map<string, boolean>()
 
@@ -18,18 +7,7 @@ function cacheKey(filePath: string, pattern: string): string {
   return `${filePath}\0${pattern}`
 }
 
-/**
- * Test whether a project-relative file path matches a glob pattern.
- *
- * Supported syntax:
- *  - `*`   matches any characters except `/`
- *  - `**`  matches any characters including `/`
- *  - `?`   matches exactly one character except `/`
- *  - `!`   prefix negates the pattern
- *
- * Matching is against the full path (e.g. "src/index.ts"), not just the
- * filename. A pattern without `/` is matched against each path segment.
- */
+/** Test whether a project-relative file path matches a glob pattern. */
 export function matchesPattern(filePath: string, pattern: string): boolean {
   const key = cacheKey(filePath, pattern)
   const cached = _matchCache.get(key)
@@ -50,7 +28,6 @@ export function matchesPattern(filePath: string, pattern: string): boolean {
 }
 
 function matchGlob(path: string, pattern: string): boolean {
-  // Split both into segments for comparison
   const pathSegments = path.split('/')
   const patternSegments = pattern.split('/')
 
@@ -63,16 +40,13 @@ function matchSegments(
   pi: number,
   si: number,
 ): boolean {
-  // Pattern exhausted — path must also be exhausted
   if (si >= pattern.length) {
     return pi >= path.length
   }
 
   const seg = pattern[si]
 
-  // ** matches zero or more directories
   if (seg === '**') {
-    // Try matching ** against 0, 1, 2, ... path segments
     for (let skip = pi; skip <= path.length; skip++) {
       if (matchSegments(path, pattern, skip, si + 1)) {
         return true
@@ -81,12 +55,10 @@ function matchSegments(
     return false
   }
 
-  // Path exhausted but pattern remains
   if (pi >= path.length) {
     return false
   }
 
-  // Match single segment
   if (!matchSegment(path[pi], seg)) {
     return false
   }
@@ -104,41 +76,29 @@ function matchSimpleGlob(
   ti: number,
   pi: number,
 ): boolean {
-  // Both exhausted
   if (ti >= text.length && pi >= pat.length) return true
 
-  // Pattern exhausted but text remains
   if (pi >= pat.length) return false
 
   const p = pat[pi]
 
   if (p === '*') {
-    // * matches everything except /
-    // Try matching 0, 1, 2, ... characters
     for (let skip = ti; skip <= text.length; skip++) {
-      if (text[skip] === '/') break // * cannot cross /
+      if (text[skip] === '/') break
       if (matchSimpleGlob(text, pat, skip, pi + 1)) return true
     }
     return false
   }
 
   if (p === '?') {
-    // ? matches one character (not /)
     if (ti >= text.length || text[ti] === '/') return false
     return matchSimpleGlob(text, pat, ti + 1, pi + 1)
   }
 
-  // Literal character
   if (ti >= text.length || text[ti] !== p) return false
   return matchSimpleGlob(text, pat, ti + 1, pi + 1)
 }
 
-// ---- Compiled rules for fast permission resolution ----
-
-/**
- * Pre-compiled set of file rules for fast permission resolution.
- * Avoids re-evaluating glob patterns on every tool call.
- */
 export class CompiledRules {
   private rules: Array<{ pattern: string; negated: boolean; permissions: Partial<FilePermissions> }> = []
   private permCache = new Map<string, FilePermissions>()
@@ -163,9 +123,6 @@ export class CompiledRules {
     }
   }
 
-  /**
-   * Resolve permissions for a file path. Cached after first call.
-   */
   resolve(filePath: string): FilePermissions {
     const cached = this.permCache.get(filePath)
     if (cached) return cached
@@ -187,20 +144,12 @@ export class CompiledRules {
     return result
   }
 
-  /** Clear the permission cache. Call after file operations. */
   clearCache(): void {
     this.permCache.clear()
   }
 }
 
-/**
- * Resolve the effective file permissions for a path by applying rules in order.
- *
- * Rules are evaluated in array order — later rules override earlier ones.
- * The default permissions serve as the base.
- *
- * For repeated calls with the same config, use CompiledRules instead.
- */
+/** Resolve the effective file permissions for a path by applying rules in order. */
 export function resolveFilePermission(
   config: SandboxConfig,
   filePath: string,
@@ -219,27 +168,17 @@ export function resolveFilePermission(
   return result
 }
 
-/**
- * Build a PermissionsConfig (the shape vajra-native expects) from a
- * SandboxConfig. The result contains a `files` map with one entry per
- * unique path that has non-default permissions.
- *
- * This materializes glob rules into concrete per-path entries so the OS
- * layer enforces them too, not just the in-process check.
- */
+/** Build a PermissionsConfig (the shape vajra-native expects) from a SandboxConfig. */
 export function resolveFilePermissions(config: SandboxConfig): PermissionsConfig {
   const files: Record<string, FilePermissions> = {}
 
-  // Scan the project directory to find all files
   const projectDir = config.projectDir
   const entries = scanProjectFiles(projectDir)
 
-  // For each file, resolve its permissions using the glob rules
   const compiled = new CompiledRules(config.defaultPermissions, config.fileRules)
 
   for (const entry of entries) {
     const perm = compiled.resolve(entry)
-    // Only include files with non-default permissions
     if (
       perm.read !== config.defaultPermissions.read ||
       perm.write !== config.defaultPermissions.write ||
@@ -257,9 +196,6 @@ export function resolveFilePermissions(config: SandboxConfig): PermissionsConfig
   }
 }
 
-/**
- * Scan a project directory and return all file paths (relative to project root).
- */
 function scanProjectFiles(projectDir: string): string[] {
   const files: string[] = []
   const SKIP_DIRS = new Set(['node_modules', '.git', 'target', '.next', 'dist', 'build', '__pycache__'])
@@ -290,12 +226,7 @@ function scanProjectFiles(projectDir: string): string[] {
   return files
 }
 
-/**
- * Filter a list of project file entries to only those the sandbox allows
- * (read permission = true after applying rules).
- *
- * For repeated calls with the same config, use CompiledRules instead.
- */
+/** Filter a list of project file entries to only those the sandbox allows (read permission = true after applying rules). */
 export function filterFileEntries(
   entries: ProjectFileEntry[],
   config: SandboxConfig,

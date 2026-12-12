@@ -7,14 +7,6 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 
-/**
- * Headless runs for a host program that owns the lifecycle (T3 Code):
- * `--headless` / `VAJRA_HEADLESS=1`, `--project`, `--preset`, `--no-notice`
- * and `--allow-home-project`, plus the home-directory refusal that applies
- * in every mode. Successful runs need bubblewrap; refusals happen before
- * anything is created, so they are tested without it.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
@@ -80,12 +72,11 @@ function processesWith(marker) {
     try {
       const command = readFileSync(`/proc/${entry}/cmdline`, 'utf-8').split('\0').join(' ')
       if (command.includes(marker)) found.push(`${entry} ${command}`)
-    } catch { /* gone or not ours */ }
+    } catch {}
   }
   return found
 }
 
-/** Listening TCP socket inodes owned by `pid`, read from its own fd table. */
 function listeningSocketInodes(pid) {
   const inodes = new Set()
   for (const fd of readdirSync(`/proc/${pid}/fd`)) {
@@ -94,12 +85,11 @@ function listeningSocketInodes(pid) {
       const link = readlinkSync(`/proc/${pid}/fd/${fd}`)
       const match = /^socket:\[(\d+)\]$/.exec(link.trim())
       if (match) inodes.add(match[1])
-    } catch { /* fd closed between listing and reading */ }
+    } catch {}
   }
   const listening = new Set()
   for (const line of readFileSync('/proc/net/tcp', 'utf-8').split('\n').slice(1)) {
     const fields = line.trim().split(/\s+/)
-    // sl local_address rem_address st ... inode is field 10; st 0A is LISTEN.
     if (fields[3] === '0A' && fields[9]) listening.add(fields[9])
   }
   return [...inodes].filter(inode => listening.has(inode))
@@ -133,18 +123,15 @@ test('headless starts no control-page listener, and a policy edit restarts nothi
   writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'out/': { write: true } } }))
   fx.fake('looper', '#!/bin/sh\necho started > out/started.txt\nexec sleep 1000\n')
   const child = spawn(process.execPath, [cli, 'run', '--headless', '--agent', 'none', '--', 'looper'], { cwd: fx.project, env: fx.env, stdio: ['ignore', 'pipe', 'pipe'] })
-  t.after(() => { try { child.kill('SIGKILL') } catch { /* already gone */ } })
+  t.after(() => { try { child.kill('SIGKILL') } catch {} })
   let stderr = ''
   child.stderr.on('data', chunk => { stderr += chunk })
   child.stdout.on('data', () => {})
   assert.ok(await waitFor(() => existsSync(join(fx.project, 'out', 'started.txt'))), stderr)
   assert.deepEqual(listeningSocketInodes(child.pid), [], 'the headless process must own no listening socket')
   assert.doesNotMatch(stderr, /control page/)
-  // A restart-requiring edit does nothing: no panel exists to apply it, and
-  // the loop that would relaunch the command as a resume is disabled.
   writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'out/': { write: true }, 'a.txt': { write: true } } }))
-  // Proving a negative needs a window, but poll inside it: if a restart ever
-  // did happen, fail at once with the output instead of after a blind sleep.
+  // Proving a negative needs a window, but poll inside it: if a restart ever did happen, fail at once with the output instead of after a blind sleep.
   {
     const deadline = Date.now() + 1500
     while (Date.now() < deadline) {
@@ -243,8 +230,6 @@ test('a project inside the home directory works with no flag, and --allow-home-p
   assert.equal(plain.stdout, 'x\n')
   assert.doesNotMatch(plain.stderr, /allow-home-project/)
 
-  // With the project being the home directory, the default state directory (under home) is inside it, where the shell
-  // could read Vajra's record: that is refused, and a state directory elsewhere is the way through.
   const refused = fx.run(['run', '--headless', '--allow-home-project', '--agent', 'none', '--', 'sh', '-c', 'pwd'], { cwd: fx.home })
   assert.equal(refused.status, 125, refused.stderr)
   assert.match(refused.stderr, /state directory is inside the project/)
@@ -277,8 +262,6 @@ test('--preset balanced applies the init proposal in memory: edits and a test ru
 test('--preset review is read-only, and a preset never comes from the environment', { skip }, t => {
   const fx = fixture(t)
   const script = 'echo edited > src/note.txt && echo wrote || echo refused'
-  // The flag wins, and the environment is not consulted: VAJRA_PRESET=balanced cannot
-  // widen an explicit review, and VAJRA_PRESET=review cannot narrow the balanced default.
   const review = fx.run(['run', '--headless', '--preset', 'review', '--agent', 'none', '--', 'sh', '-c', script], { env: { VAJRA_PRESET: 'balanced' } })
   assert.equal(review.status, 0, review.stderr)
   assert.match(review.stdout, /refused/, '--preset review')
@@ -302,7 +285,6 @@ test('no .vajra.json and no --preset: the balanced default writes inside the pro
   assert.equal(existsSync(join(fx.root, 'outside.txt')), false, 'nothing was written outside the project')
   assert.equal(existsSync(join(fx.project, '.vajra.json')), false, 'the default wrote no file')
 
-  // The plain shell takes the same default: it is the same launch, before an agent is chosen.
   const shell = fx.run(['--headless'], { input: 'echo from-shell > src/note.txt && echo shell-wrote\nexit\n' })
   assert.equal(shell.status, 0, shell.stderr)
   assert.match(shell.stdout, /shell-wrote/)
@@ -367,7 +349,6 @@ test("the project's own .vajra.json always wins over --preset, and says so in on
 
 test("the project's own .vajra.json wins over the balanced default, with no preset named", { skip }, t => {
   const fx = fixture(t)
-  // A read-only file of its own: the balanced default would let this write happen.
   writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1 }))
   const result = fx.run(['run', '--headless', '--agent', 'none', '--', 'sh', '-c', 'echo edited > src/note.txt && echo wrote || echo refused'])
   assert.equal(result.status, 0, result.stderr)
@@ -429,7 +410,7 @@ fs.writeFileSync('out/started.txt', 'yes')
 setInterval(() => {}, 1000)
 `)
     const child = spawn(process.execPath, [cli, 'run', '--headless', '--agent', 'none', '--', 'trapagent'], { cwd: fx.project, env: fx.env, stdio: ['ignore', 'pipe', 'pipe'] })
-    t.after(() => { try { child.kill('SIGKILL') } catch { /* already gone */ } })
+    t.after(() => { try { child.kill('SIGKILL') } catch {} })
     child.stdout.on('data', () => {})
     let stderr = ''
     child.stderr.on('data', chunk => { stderr += chunk })
@@ -452,11 +433,9 @@ test('a command killed by a signal exits 128+n, like a shell', { skip }, t => {
 test('SIGKILL of Vajra still kills the confined command (--die-with-parent)', { skip }, async t => {
   const fx = fixture(t)
   writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'out/': { write: true, delete: true } } }))
-  // A shell loop, not `exec sleep`: its cmdline keeps the marker path, and
-  // SIGKILL needs no graceful handling from it.
   fx.fake('looper', '#!/bin/sh\necho started > out/started.txt\nwhile :; do sleep 1; done\n')
   const child = spawn(process.execPath, [cli, 'run', '--headless', '--agent', 'none', '--', 'looper'], { cwd: fx.project, env: fx.env, stdio: ['ignore', 'pipe', 'pipe'] })
-  t.after(() => { try { child.kill('SIGKILL') } catch { /* already gone */ } })
+  t.after(() => { try { child.kill('SIGKILL') } catch {} })
   child.stdout.on('data', () => {})
   child.stderr.on('data', () => {})
   assert.ok(await waitFor(() => existsSync(join(fx.project, 'out', 'started.txt'))))

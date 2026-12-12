@@ -7,13 +7,6 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { trustPolicyFile } from './support/trust.mjs'
 
-/**
- * The network nobody configured is restricted: the agent's own model API and the registries of the ecosystems found in the
- * project, exact hosts only. A project file's own network and `--network` replace it; the user's
- * `network.allow` adds to it, an explicit user preset list defines the base, and an explicit user
- * `open` opens.
- */
-
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { defaultNetwork } = await import(pathToFileURL(join(dist, 'guard', 'default-network.js')).href)
@@ -31,8 +24,6 @@ function fixture(t, files = { 'package.json': '{}\n' }) {
   for (const dir of [project, home, config]) mkdirSync(dir, { recursive: true })
   for (const [name, content] of Object.entries(files)) writeFileSync(join(project, name), content)
   const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: config, XDG_STATE_HOME: join(root, 'state'), XDG_RUNTIME_DIR: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', DISPLAY: '', WAYLAND_DISPLAY: '' }
-  // The developer's consent to the project's file as it is now (guard/project-trust.ts): a file that names hosts beyond the
-  // default, or an open network, applies only after this, in the state directory the resolution reads.
   const trust = () => trustPolicyFile(project, { ...env })
   const resolve = (options = {}) => {
     const saved = { ...process.env }
@@ -63,7 +54,6 @@ test('no file: restricted to the chosen agent\'s model API and the project\'s re
   assert.deepEqual(none.effective, ['registry.npmjs.org:443'])
   const codex = fx.resolve({ command: ['codex'], agent: 'codex' })
   assert.deepEqual(codex.effective, ['api.openai.com:443', 'auth.openai.com:443', 'chatgpt.com:443', 'registry.npmjs.org:443'])
-  // A shell granted every agent gets every agent's model host; a list narrows it the same way.
   const shell = fx.resolve({ agent: 'all' })
   for (const host of ['api.anthropic.com:443', 'api.openai.com:443', 'registry.npmjs.org:443']) assert.ok(shell.effective.includes(host), host)
   const two = fx.resolve({ agent: 'claude,codex' })
@@ -109,8 +99,6 @@ test('the user\'s network.allow adds to the default (an explicit open still open
   writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1 }))
   assert.equal(fx.resolve({ command: ['claude'], agent: 'claude' }).mode, 'open', 'and for a file that took no position')
   fx.writeConfig({ version: 1, agents: { claude: { network: { mode: 'restricted', allow: ['mine.example:443'] } } } })
-  // Changed expectation, deliberately: `allow` adds to the built-in default instead of replacing
-  // it, so Claude keeps its model API and the project's registry alongside the added host.
   assert.deepEqual(fx.resolve({ command: ['claude'], agent: 'claude' }).effective, ['api.anthropic.com:443', 'mine.example:443', 'platform.claude.com:443', 'registry.npmjs.org:443'])
   writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, network: { mode: 'open' } }))
   assert.equal(fx.resolve({ command: ['claude'], agent: 'claude' }).mode, 'restricted', 'a project cannot open what the user restricted')

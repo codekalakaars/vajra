@@ -5,7 +5,6 @@ import { setTimeout as delay } from 'node:timers/promises'
 
 export const ptyHelper = join(import.meta.dirname, 'pty-run.py')
 
-/** Whether the pty helper can run here: python3 with a working pty module. */
 export function ptyAvailable() {
   try {
     accessSync(ptyHelper, constants.R_OK)
@@ -17,15 +16,6 @@ export function ptyAvailable() {
   return false
 }
 
-/**
- * Start a command on a real pseudo-terminal through the Python helper.
- * The command is a session leader with a controlling terminal.
- *
- * `output()` is everything read from the pty so far (decoded lossily; use
- * `outputBytes()` when the exact bytes matter). Events from the helper
- * (termios reads, the exit status) arrive as promises, never lines mixed
- * into the terminal stream.
- */
 export function spawnPty({ argv, cwd, env, cols = 80, rows = 24 }) {
   const proc = spawn('python3', [ptyHelper, String(cols), String(rows), '--', ...argv], {
     cwd,
@@ -96,7 +86,6 @@ export function spawnPty({ argv, cwd, env, cols = 80, rows = 24 }) {
       delay(ms).then(() => { throw new Error(`timed out waiting for the pty command to exit\n--- output ---\n${pty.output()}`) }),
     ]),
     exited: () => exitInfo,
-    /** Poll `predicate(pty)` until it is truthy, or fail naming what was waited for. */
     async waitFor(predicate, what, ms = 30_000) {
       const deadline = Date.now() + ms
       for (;;) {
@@ -109,7 +98,7 @@ export function spawnPty({ argv, cwd, env, cols = 80, rows = 24 }) {
     },
     textSince: mark => pty.output().slice(mark),
     mark: () => pty.output().length,
-    kill: () => { try { send({ cmd: 'shutdown' }) } catch { /* gone */ } try { proc.kill('SIGKILL') } catch { /* gone */ } },
+    kill: () => { try { send({ cmd: 'shutdown' }) } catch {} try { proc.kill('SIGKILL') } catch {} },
   }
   readyPromise.then(ev => { pty.childPid = ev.pid }).catch(() => {})
   pty.ready = readyPromise
