@@ -201,12 +201,11 @@ rehearses a release on GitHub without publishing anything:
 every other workflow: no workflow other than the rehearsal may run
 `npm publish` at all (and there only with `--dry-run`), no
 `pull_request_target`, no secrets in the rehearsal. Run it with
-`node scripts/check-workflows.mjs`. The other workflows pin actions
-by major-version tag (`actions/checkout@v5` and so on), not by commit
-SHA; the rehearsal follows that existing convention rather than
-introducing a second, unverified pinning style in one file. Pinning
-every workflow by full SHA, together, is a reasonable maintainer
-follow-up — it is not done here.
+`node scripts/check-workflows.mjs`. Every workflow pins each action by full commit SHA with the
+version tag in a trailing comment (`actions/checkout@<sha> # v5`);
+the checker fails on a tag. To update one, resolve the new tag with
+`gh api repos/<owner>/<action>/commits/<tag> --jq .sha` and replace
+the SHA and the comment together.
 
 ## Before the first release (one-time, not done yet)
 
