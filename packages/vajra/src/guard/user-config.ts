@@ -15,33 +15,14 @@ import { sameFile } from '../cli/project-root.js'
 
 export { PolicyFileError }
 
-/**
- * The user-level Vajra configuration: one file, outside every project, holding
- * per-agent settings. The outer `vajra` process is the only reader in a
- * session; the confined process never sees the file (it sits under a home
- * directory the view does not contain, and no grant may name it).
- *
- *   { "version": 1,
- *     "default": { ...settings... },
- *     "agents": { "claude": { ...settings... }, ... } }
- *
- * A setting is `preset`, `network`, `env`, `grants`, `git`, `overload` or `limits`, each
- * in exactly the shape the matching `.vajra.json` key has. The merged settings
- * for one agent (`default` under `agents.<name>`) are a floor for `network`,
- * `env`, `overload` and `limits` against a project's own file: see `floorNetwork`,
- * `floorEnv`, `floorOverload` (in `overload-policy.ts`) and `floorLimits`
- * (in `limits-policy.ts`).
- */
 export const USER_CONFIG_AGENTS: readonly AgentName[] = AGENTS.map(agent => agent.name)
 
 const TOP_KEYS = new Set(['version', 'default', 'agents'])
 const SETTING_KEYS = new Set(['preset', 'network', 'env', 'grants', 'git', 'overload', 'limits'])
 const GRANT_KEYS = new Set(['read', 'write'])
 
-/** Directories a grant may never name: granting one would expose the system. */
 const SYSTEM_DIRS = ['/usr', '/etc', '/var', '/bin', '/sbin', '/opt', '/proc', '/sys', '/dev', '/run', '/tmp']
 
-/** The user config path: `$XDG_CONFIG_HOME/vajra/config.json` when that variable is absolute, else the same path under `~/.config`. */
 export function userConfigPath(env: Readonly<Record<string, string | undefined>> = process.env): string {
   const xdg = env.XDG_CONFIG_HOME
   if (xdg !== undefined && xdg !== '' && isAbsolute(xdg)) return join(xdg, 'vajra', 'config.json')
@@ -59,7 +40,6 @@ export interface UserGrants {
   write: string[]
 }
 
-/** One section (`default` or one agent) after parsing, presence preserved so merging knows what was actually written. */
 export interface UserSettings {
   preset?: 'balanced' | 'review'
   git?: 'read-only' | 'commit'
@@ -72,11 +52,8 @@ export interface UserSettings {
   envDeny: string[]
   envSpecified: boolean
   grants: UserGrants
-  /** The section's `overload` limits, field by field; absent fields take the other section's, then the defaults. */
   overload?: OverloadSettings
-  /** The section's `limits` (disk growth cap and process limit), field by field, like `overload`. */
   limits?: LimitsSettings
-  /** True when the section named at least one setting; an empty section contributes nothing. */
   specified: boolean
 }
 
@@ -86,7 +63,6 @@ export interface UserConfig {
   agents: Partial<Record<AgentName, UserSettings>>
 }
 
-/** The merged settings one session runs with, plus where each piece came from, for `vajra config show` and the status line. */
 export interface EffectiveUserSettings {
   preset?: 'balanced' | 'review'
   presetSource?: string
@@ -102,17 +78,11 @@ export interface EffectiveUserSettings {
   envDenySource?: string
   grantsRead: { path: string; source: string }[]
   grantsWrite: { path: string; source: string }[]
-  /** The merged `overload` limits, when either section set any field. */
   overload?: OverloadSettings
-  /** Where each merged overload field came from (`default`, `agents.<name>`), for `config show` and doctor. */
   overloadSources?: { maxMemory?: string; maxCpu?: string; graceSeconds?: string; enabled?: string }
-  /** The merged `limits`, when either section set any field. */
   limits?: LimitsSettings
-  /** Where each merged limits field came from (`default`, `agents.<name>`), for `config show` and doctor. */
   limitsSources?: { maxDisk?: string; maxProcesses?: string }
-  /** The `default` section named at least one setting. */
   defaultContributed: boolean
-  /** This agent's section named at least one setting (false when there is no single agent). */
   agentContributed: boolean
 }
 
@@ -127,19 +97,12 @@ function plainObject(value: unknown, path: string, where: string): Record<string
   return value as Record<string, unknown>
 }
 
-/** `$HOME` canonicalised the way a session sees it, for grant checks. */
 export function canonicalUserHome(env: Readonly<Record<string, string | undefined>>): string {
   const raw = env.HOME ?? homedir()
   try { return realpathSync(resolve(raw)) } catch { return resolve(raw) }
 }
 
-/**
- * One grant path, validated and resolved. A grant must be absolute, name an
- * existing path (Vajra creates nothing for a grant), contain no `..`, and not
- * be the home directory, an ancestor of it, `/` or a system directory. The
- * stored path is the resolved one, so a symlink cannot smuggle a grant into
- * a place the written path does not name.
- */
+// The stored grant is the resolved path, so a symlink cannot smuggle a grant into a place the written path does not name.
 export function validateGrantPath(raw: unknown, path: string, where: string, home: string): string {
   if (typeof raw !== 'string') fail(path, `${where} must be an absolute path string, not ${describeValue(raw)}`)
   const given = raw as string
@@ -152,14 +115,8 @@ export function validateGrantPath(raw: unknown, path: string, where: string, hom
     fail(path, `${where} "${given}" does not exist; Vajra creates nothing for a grant, so create the path first`)
   }
   if (real === '/') fail(path, `${where} "${given}" must not be "/"; that would grant the whole filesystem`)
-  // By inode as well as spelling: a bind mount of home (or of a system
-  // directory, checked below) onto an innocent path resolves to that
-  // path, not to its source, so string comparison alone would miss it.
   if (real === home || sameFile(real, home)) fail(path, `${where} "${given}" is the home directory itself; name the one folder or file inside it instead`)
   if (home.startsWith(`${real}/`)) fail(path, `${where} "${given}" is a parent of the home directory (${home}); name a path inside home instead`)
-  // `/tmp` itself is refused, but a named folder below it is a normal grant
-  // target (tests and build trees live there); below a real system directory
-  // a grant would expose that tree, so descendants are refused too.
   const systemTree = SYSTEM_DIRS.filter(dir => dir !== '/tmp')
   if (SYSTEM_DIRS.includes(real) || systemTree.some(dir => real.startsWith(`${dir}/`)) || SYSTEM_DIRS.some(dir => sameFile(real, dir)) || /^\/lib[^/]*$/.test(real) || /^\/lib[^/]*\//.test(real)) {
     fail(path, `${where} "${given}" is a system directory; a grant there would expose the system`)
@@ -180,8 +137,6 @@ function parseGrants(value: unknown, path: string, where: string, home: string):
     if (!Array.isArray(list)) fail(path, `${where}.${kind} must be an array of absolute paths`)
     for (const [index, entry] of list.entries()) {
       const resolved = validateGrantPath(entry, path, `${where}.${kind}[${index}]`, home)
-      // The same path twice is one grant; listing it once per section is a
-      // merge artefact, not a mistake worth refusing over.
       if (!out[kind].includes(resolved)) out[kind].push(resolved)
     }
   }
@@ -217,9 +172,6 @@ function parseSettings(value: unknown, path: string, where: string, home: string
   if (record.network !== undefined) {
     out.networkSpecified = true
     const network = plainObject(record.network, path, `${where}.network`)
-    // Validate entries with the network parser, forcing a mode for this pass
-    // only: whether the merged mode (which may come from `default`) can carry
-    // the lists is decided on the merged settings below.
     const forced = parseNetworkPolicy({ ...network, mode: typeof network.mode === 'string' ? network.mode : 'restricted' }, path)
     out.networkMode = typeof network.mode === 'string' ? forced.mode : undefined
     out.networkPresets = forced.presets
@@ -249,12 +201,6 @@ function unionInOrder(first: readonly string[], second: readonly string[]): stri
   return out
 }
 
-/**
- * Validate the merged network/env of one section pair the strict way a
- * project policy is validated: an open mode carrying a list, or a
- * passthrough env carrying `allow`, looks restrictive while changing
- * nothing, so it is refused here exactly as in `.vajra.json`.
- */
 function validateMerged(path: string, settings: UserSettings, where: string): void {
   const network = parseNetworkPolicy({
     mode: settings.networkMode ?? 'open',
@@ -288,8 +234,6 @@ function mergeSettings(base: UserSettings, over: UserSettings | undefined): User
       read: unionInOrder(base.grants.read, over.grants.read),
       write: unionInOrder(base.grants.write, over.grants.write),
     },
-    // Overload fields override field by field, like `preset`: the agent's
-    // section names what it changes and inherits the rest from `default`.
     overload: base.overload === undefined && over.overload === undefined
       ? undefined
       : {
@@ -299,7 +243,6 @@ function mergeSettings(base: UserSettings, over: UserSettings | undefined): User
           ...(over.overload?.graceSeconds !== undefined ? { graceSeconds: over.overload.graceSeconds } : {}),
           ...(over.overload?.enabled !== undefined ? { enabled: over.overload.enabled } : {}),
         },
-    // Limits fields override field by field, like `overload`.
     limits: base.limits === undefined && over.limits === undefined
       ? undefined
       : {
@@ -311,12 +254,6 @@ function mergeSettings(base: UserSettings, over: UserSettings | undefined): User
   }
 }
 
-/**
- * Parse a user config object (already read from disk, or a candidate a
- * `config set` is about to write). Every section is validated, including
- * agents this session will not run: a file that is wrong for one agent is
- * wrong, and startup says so rather than failing only that agent later.
- */
 export function parseUserConfig(value: unknown, path: string, env: Readonly<Record<string, string | undefined>> = process.env): UserConfig {
   const home = canonicalUserHome(env)
   const top = plainObject(value, path, 'the configuration')
@@ -341,8 +278,6 @@ export function parseUserConfig(value: unknown, path: string, env: Readonly<Reco
       }
       const label = `"agents.${rawName}"`
       const settings = parseSettings(rawSettings, path, label, home)
-      // The merged settings are what a session for this agent would run, so
-      // they are what must pass the strict checks.
       validateMerged(path, mergeSettings(defaults, settings), label)
       agents[name as AgentName] = settings
     }
@@ -350,10 +285,7 @@ export function parseUserConfig(value: unknown, path: string, env: Readonly<Reco
   return { path, default: defaults, agents }
 }
 
-/** Refuse a config file or its directory when group or other can write it: anyone who can write it can change the developer's protections. */
 function refuseWorldWritable(path: string, file: string, isDirectory = false): void {
-  // lstat, not stat: the mode that matters is the entry itself, and callers
-  // have already refused a symbolic link here, so nothing is followed.
   const mode = lstatSync(file).mode & 0o777
   if ((mode & 0o022) !== 0) {
     const named = isDirectory ? `the configuration directory ${file}` : file
@@ -361,12 +293,6 @@ function refuseWorldWritable(path: string, file: string, isDirectory = false): v
   }
 }
 
-/**
- * Read the user config from disk. A missing file is not an error: it means
- * no user configuration and every built-in default applies. Anything present
- * but unreadable, world-writable, malformed or invalid is refused with the
- * file, the key and the reason named.
- */
 export function loadUserConfig(path: string = userConfigPath(), env: Readonly<Record<string, string | undefined>> = process.env): UserConfig | null {
   let info
   try {
@@ -376,11 +302,7 @@ export function loadUserConfig(path: string = userConfigPath(), env: Readonly<Re
   }
   const dir = resolve(path, '..')
   try {
-    // A symlinked config file or directory is refused outright, as
-    // `vajra config set` already refuses it: following it would let a
-    // planted link silently substitute another file for the developer's
-    // protections, and a link the developer placed for dotfiles is exactly
-    // the habit this refusal is meant to break.
+    // A symlinked config file or directory is refused outright, so a planted link cannot silently substitute another file for the developer's configuration.
     const dirInfo = lstatSync(dir)
     if (dirInfo.isSymbolicLink()) fail(path, `the configuration directory ${dir} is a symbolic link; refusing to follow it`)
     if (!dirInfo.isDirectory()) fail(path, `the configuration directory ${dir} is not a directory`)
@@ -408,7 +330,6 @@ export function loadUserConfig(path: string = userConfigPath(), env: Readonly<Re
   return parseUserConfig(raw, path, env)
 }
 
-/** The merged settings for one agent (or only `default` when `agent` is null), with sources. */
 export function effectiveUserSettings(config: UserConfig, agent: AgentName | null): EffectiveUserSettings {
   const base = config.default
   const over = agent === null ? undefined : config.agents[agent]
@@ -482,13 +403,6 @@ export function effectiveUserSettings(config: UserConfig, agent: AgentName | nul
 
 const overlaps = (a: string, b: string): boolean => a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`)
 
-/**
- * Overlap by spelling or by inode: a bind mount of `b` onto an unrelated
- * path has `b`'s inode under a different name, and a grant naming that
- * path (or a path under it, or a path with `b` under it) covers the same
- * directory the spelling check is guarding. Ancestors of both sides are
- * compared by device+inode, the same test the project guard uses for home.
- */
 function overlapsByInode(a: string, b: string): boolean {
   if (overlaps(a, b)) return true
   const ancestors = (path: string): string[] => {
@@ -504,43 +418,25 @@ function overlapsByInode(a: string, b: string): boolean {
   return ancestors(a).some(path => sameFile(path, b)) || ancestors(b).some(path => sameFile(path, a))
 }
 
-/** A resolved path under `root`, for comparing a grant against directories that may not exist yet. */
 function resolvedOrGiven(path: string): string {
   try { return realpathSync(path) } catch { return resolve(path) }
 }
 
 export interface GrantSessionContext {
-  /** The canonical home directory. */
   home: string
-  /** The canonical project root. */
   projectRoot: string
-  /** The user config path, which no grant may expose. */
   configPath: string
-  /** Environment the agent profiles are read with (overrides included). */
   env: Readonly<Record<string, string | undefined>>
-  /** Profiles this session resolved; a grant inside any other profile's state is refused. */
   resolvedAgents: readonly AgentName[]
 }
 
-/**
- * The session-specific grant refusals a plain parse cannot know: a grant
- * inside or overlapping the project, inside another agent's state, over a
- * directory a profile deliberately keeps read-only, over the config file
- * itself, or over Vajra's per-project caches. Refusing beats letting the
- * kernel add the right up, which is how a grant would silently override a
- * profile or the project policy.
- */
+// Refusing beats letting the kernel add the right up, which would silently override a profile or the project policy.
 export function validateGrantsForSession(effective: EffectiveUserSettings, context: GrantSessionContext): void {
   const path = context.configPath
   const project = resolvedOrGiven(context.projectRoot)
   const cacheRoot = resolvedOrGiven(join(context.home, '.cache', 'vajra'))
-  // Resolved, not spelled: a config path that reaches its directory through
-  // a symlink must still match the real directory a stored grant names, or
-  // the comparison quietly passes over the very directory it guards.
+  // Resolved, not spelled: a config path reaching its directory through a symlink must still match the real directory a stored grant names, or the comparison quietly passes over the very directory it guards.
   const configDir = resolvedOrGiven(resolve(path, '..'))
-  // The activity records are the developer's private evidence of what an
-  // agent did; a grant covering them would let the confined process read
-  // or rewrite its own record, so they are refused like the config itself.
   const activityDir = resolvedOrGiven(activityRoot(context.env))
   const resolved = new Set(context.resolvedAgents)
   const otherState: { name: AgentName; path: string }[] = []
@@ -556,8 +452,7 @@ export function validateGrantsForSession(effective: EffectiveUserSettings, conte
   }
   const check = (grant: { path: string; source: string }, kind: 'read' | 'write'): void => {
     const where = `${grant.source === 'default' ? '"default"' : `"${grant.source}"`}.grants.${kind} "${grant.path}"`
-    // Re-resolved at session time: a component swapped for a symlink since
-    // the grant was parsed must be judged by where it points now.
+    // Re-resolved at session time: a component swapped for a symlink since the grant was parsed must be judged by where it points now.
     const grantPath = resolvedOrGiven(grant.path)
     if (overlapsByInode(grantPath, project)) {
       fail(path, `${where} overlaps the project ${project}; rights inside the project come only from .vajra.json`)
@@ -586,13 +481,6 @@ export function validateGrantsForSession(effective: EffectiveUserSettings, conte
   for (const grant of effective.grantsWrite) check(grant, 'write')
 }
 
-/**
- * Whether the pattern `wanted` (a name or one trailing-`*` prefix) is
- * covered by one of `patterns`: every variable `wanted` matches is also
- * matched by the covering pattern. An exact name is covered by itself or by
- * a wildcard whose prefix it starts with; a wildcard is covered only by a
- * wildcard with a prefix of its own prefix.
- */
 export function patternCovered(wanted: string, patterns: readonly string[]): boolean {
   const wantedWild = wanted.endsWith('*')
   const wantedPrefix = wantedWild ? wanted.slice(0, -1) : wanted
@@ -604,18 +492,9 @@ export function patternCovered(wanted: string, patterns: readonly string[]): boo
 
 export interface Floored<T> {
   effective: T
-  /** True when a looser part of the project setting was dropped for the user's floor. */
   ignored: boolean
 }
 
-/**
- * The network floor. Open is looser than restricted; a restricted project
- * allowlist carrying any host the user's effective list does not is looser
- * in those hosts, which are dropped (the intersection stays). A project
- * restricted to a subset of the user's list is stricter and honoured as
- * written, and a project restricted under a user's open mode is likewise
- * stricter and honoured.
- */
 export function floorNetwork(project: NetworkPolicy, user: NetworkPolicy | undefined): Floored<NetworkPolicy> {
   if (user === undefined) return { effective: project, ignored: false }
   if (project.mode === 'open') {
@@ -630,13 +509,6 @@ export function floorNetwork(project: NetworkPolicy, user: NetworkPolicy | undef
   return { effective: { mode: 'restricted', presets: [], allow: kept, effective: kept }, ignored: true }
 }
 
-/**
- * The env floor. Passthrough is looser than filtered; in filtered mode an
- * `allow` entry the user's allow list does not cover is looser and is
- * dropped; a `deny` pattern the project does not carry is looser still, so
- * the user's deny always survives as a union. A filtered project under a
- * user's passthrough is stricter and honoured, with the user's deny added.
- */
 export function floorEnv(project: EnvPolicy, user: EnvPolicy | undefined): Floored<EnvPolicy> {
   if (user === undefined) return { effective: project, ignored: false }
   const deny = unionInOrder(project.deny, user.deny)
@@ -655,12 +527,10 @@ export function floorEnv(project: EnvPolicy, user: EnvPolicy | undefined): Floor
   return { effective: { mode: 'filtered', allow: keptAllow, deny }, ignored }
 }
 
-/** True when a path exists on disk; used by `vajra config` before writing. */
 export function userConfigExists(path: string): boolean {
   return existsSync(path)
 }
 
-/** Where this session's agent state lives, for tests and messages; not used to grant anything. */
 export function agentStatePaths(name: AgentName, home: string, env: Readonly<Record<string, string | undefined>>): string[] {
   const profile = AGENTS.find(agent => agent.name === name)
   if (profile === undefined) return []

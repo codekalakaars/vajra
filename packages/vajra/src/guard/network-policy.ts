@@ -4,31 +4,10 @@ import { ECOSYSTEMS, type RegistryEntry } from '../ecosystems/index.js'
 
 export { PolicyFileError }
 
-/**
- * The optional `network` key in `.vajra.json`.
- *
- * This file parses and validates the policy. The shell applies it in
- * `network/session.ts`, `network/relay.ts`, `view/launch.ts` and `cli/shell-inner.ts`;
- * the effective list here is exactly what the egress proxy receives.
- */
-
 export type NetworkMode = 'open' | 'restricted'
 
-/**
- * Versioned, local preset data. Each preset names the hosts measured for
- * that agent in docs/agent-hosts.md: the model-API host, and for OpenCode
- * also the model-catalog host it contacts at startup. Login, telemetry and
- * product-service hosts are not included because their exact use has not been
- * verified; a developer who needs one writes it in `allow` explicitly.
- */
 const MEASURED = 'docs/agent-hosts.md (measured in restricted mode with an empty allowlist)'
 
-/**
- * Each agent preset host with how it is known. `measured`: seen in a confined run (docs/agent-hosts.md and
- * `--learn-network`). `documented`: the token-refresh endpoint named in the installed agent's own binary; a
- * signed-in agent refreshes its login there when the token expires, which a short measured run does not reach,
- * and a refusal there would end the session long after it started.
- */
 const AGENT_PRESET_DETAILS: Readonly<Record<string, readonly RegistryEntry[]>> = {
   'opencode-go': [
     { host: 'models.opencode.ai:443', status: 'measured', source: MEASURED },
@@ -38,22 +17,13 @@ const AGENT_PRESET_DETAILS: Readonly<Record<string, readonly RegistryEntry[]>> =
     { host: 'api.anthropic.com:443', status: 'measured', source: MEASURED },
     { host: 'platform.claude.com:443', status: 'documented', source: 'token endpoint https://platform.claude.com/v1/oauth/token in the installed claude binary (Claude Code 2.1.341)' },
   ],
-  // An API-key login talks to the OpenAI API.
   openai: [{ host: 'api.openai.com:443', status: 'measured', source: MEASURED }],
-  // A ChatGPT login talks to ChatGPT's backend instead: measured with a confined `codex exec` (Codex 0.175.0,
-  // `--learn-network`, 2026-12-11), and refreshes at OpenAI's auth host.
   chatgpt: [
     { host: 'chatgpt.com:443', status: 'measured', source: 'confined codex exec with a ChatGPT login (--learn-network, Codex 0.175.0)' },
     { host: 'auth.openai.com:443', status: 'documented', source: 'token endpoint https://auth.openai.com/oauth/token in the installed codex binary (0.175.0)' },
   ],
 }
 
-/**
- * Every preset with the status of each host. Ecosystem presets are read from
- * the ecosystem table; the agent presets above are measured (docs/agent-hosts.md).
- * The control page and docs/ecosystems.md show this status; expansion into
- * NETWORK_PRESETS below stays exactly the old visible list shape.
- */
 export const NETWORK_PRESET_DETAILS: Readonly<Record<string, readonly RegistryEntry[]>> = (() => {
   const details: Record<string, RegistryEntry[]> = {}
   for (const [name, entries] of Object.entries(AGENT_PRESET_DETAILS)) details[name] = [...entries]
@@ -64,55 +34,30 @@ export const NETWORK_PRESET_DETAILS: Readonly<Record<string, readonly RegistryEn
   return details
 })()
 
-/**
- * Presets expanded into exact `host:443` entries: the agent presets above and
- * one preset per ecosystem that declares registries (npm, pypi, go, crates,
- * maven, gradle, nuget, packagist, rubygems, jsr). Local, visible, sorted by
- * the parser where it lists valid names; never fetched.
- */
 export const NETWORK_PRESETS: Readonly<Record<string, readonly string[]>> = Object.fromEntries(
   Object.entries(NETWORK_PRESET_DETAILS).map(([name, entries]) => [name, entries.map(entry => entry.host)]),
 )
 
 export interface NetworkPolicy {
   mode: NetworkMode
-  /** The presets as written, without duplicates, in file order. */
   presets: string[]
-  /** The exact `host:port` entries as written, in file order. */
   allow: string[]
-  /** Presets expanded with `allow`, sorted and de-duplicated: what a shell would be allowed to reach. */
   effective: string[]
 }
 
 const NETWORK_KEYS = new Set(['mode', 'presets', 'allow'])
 
-/** The one command that adds a host to the restricted network for good, in the user's own configuration. */
 export function networkAllowCommand(agent: string, target: string): string {
   return `vajra config set ${agent} network.allow ${target}`
 }
 
-/**
- * The one hint text for adding a refused host, shared by the first-denial
- * line, `vajra why` and the activity suggestions, so every place says the
- * same thing: the command *adds* the host to the restricted default, which
- * the agent keeps (its model API is not lost by running it).
- */
 export function networkAllowHint(agent: string, target: string): string {
-  // A `<agent>` placeholder (no single agent was named) must say it is one:
-  // copied verbatim into a terminal it would only fail.
   const aside = agent === '<agent>'
     ? ' (replace <agent> with the agent you use, such as claude; the command adds the host to that agent\'s restricted default)'
     : ' (adds the host to the restricted default)'
   return `to add ${target}: ${networkAllowCommand(agent, target)}${aside}; for this run only: --network open`
 }
 
-/**
- * A readable one-phrase form of a proxy denial reason, for the one line a
- * developer sees (the first-denial terminal line, the session-end summary,
- * `vajra activity show`, `vajra status`). The full sentence stays in the
- * activity record and on the control page; this only shortens the known
- * refusals and leaves any other reason's words, minus its final full stop.
- */
 export function shortNetworkReason(reason: string): string {
   if (/add it to the network allowlist/.test(reason)) return 'not in the allowlist'
   if (/only TCP 443/.test(reason)) return 'only port 443 is permitted'
@@ -124,7 +69,6 @@ export function shortNetworkReason(reason: string): string {
   return reason.replace(/\.$/, '')
 }
 
-/** The effective, sorted, de-duplicated list a later task prints or applies. */
 export function effectiveAllowList(network: Pick<NetworkPolicy, 'presets' | 'allow'>): string[] {
   const entries = new Set<string>()
   for (const preset of network.presets) {
@@ -134,11 +78,6 @@ export function effectiveAllowList(network: Pick<NetworkPolicy, 'presets' | 'all
   return [...entries].sort()
 }
 
-/**
- * Parse a `network` key. `label` names the file the key came from in refusals
- * (`.vajra.json` for a project policy, the user config path for a user-level
- * one), so a refusal always names the file that is actually wrong.
- */
 export function parseNetworkPolicy(value: unknown, label = '.vajra.json'): NetworkPolicy {
   if (value === undefined) return { mode: 'open', presets: [], allow: [], effective: [] }
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
@@ -176,12 +115,9 @@ function parsePresets(value: unknown, label: string): string[] {
     if (typeof entry !== 'string') {
       throw new PolicyFileError(`${label}: "network.presets[${index}]" must be a string, not ${describeValue(entry)}`)
     }
-    // `in` would accept inherited names such as "toString"; only own keys are presets.
     if (!Object.hasOwn(NETWORK_PRESETS, entry)) {
       throw new PolicyFileError(`${label}: unknown network preset "${entry}"; valid presets are ${valid.join(', ')}`)
     }
-    // A repeated preset is the same permission twice; keep it out of the
-    // visible list instead of making the developer remove a harmless repeat.
     if (!out.includes(entry)) out.push(entry)
   }
   return out
