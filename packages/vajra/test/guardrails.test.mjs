@@ -107,9 +107,11 @@ test('a disk scan that cannot run or cannot finish measures null, never a guesse
   process.env.PATH = savedPath
   // A scan that does not finish in time is also null, not the partial sum of a killed walk. A `du`
   // that sleeps makes that deterministic: a real one can finish inside any fixed millisecond.
+  // `exec` so the timeout's SIGKILL lands on the sleeping process itself: a shell-spawned `sleep`
+  // would keep the stdout pipe open until it exits, adding its full 5 s to this test.
   const slowBin = join(dir, 'slow-bin')
   mkdirSync(slowBin)
-  writeFileSync(join(slowBin, 'du'), '#!/bin/sh\nsleep 5\n', { mode: 0o755 })
+  writeFileSync(join(slowBin, 'du'), '#!/bin/sh\nexec sleep 5\n', { mode: 0o755 })
   process.env.PATH = `${slowBin}:${savedPath}`
   assert.equal(await diskUsage([dir], 200), null, 'a timed-out scan measures nothing')
   process.env.PATH = savedPath
