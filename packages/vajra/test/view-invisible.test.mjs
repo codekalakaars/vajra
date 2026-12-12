@@ -23,9 +23,20 @@ function makeProject(t) {
   return { root, project }
 }
 
-function commandCheck(project, command, options = {}) {
-  const encoded = JSON.stringify(command)
-  return runInView(project, `node -e 'const {spawnSync}=require("node:child_process"); const c=${encoded}; const r=spawnSync(c[0],c.slice(1),{encoding:"utf8"}); if(r.status!==0){console.error(c.join(" ")+" failed: "+r.stderr); process.exit(r.status||1)} console.log(c[0]+" ok")'`, 'bwrap', options)
+/**
+ * Run every command in one confined session, as a developer's shell would run them in sequence:
+ * the view is built once instead of once per command. Each command still runs as its own process
+ * inside the view and reports its own exit status; one marker line per command carries it back.
+ */
+function commandsInOneView(project, cases, options = {}) {
+  const script = `node -e 'const {spawnSync}=require("node:child_process"); const cases=${JSON.stringify(cases)}; let failed=false; cases.forEach((c,i)=>{ const r=spawnSync(c.argv[0],c.argv.slice(1),{encoding:"utf8",input:c.input??""}); console.log("@@CASE "+i+" "+(r.status??"null")+"@@"); if(r.status!==0){failed=true; console.log("@@FAIL "+i+" "+c.argv.join(" ")+"@@"); if(r.stderr) console.error(r.stderr)} }); process.exit(failed?1:0)'`
+  const result = runInView(project, script, 'bwrap', options)
+  const statuses = new Map()
+  for (const line of result.stdout.split('\n')) {
+    const match = line.match(/^@@CASE (\d+) (\S+)@@$/)
+    if (match) statuses.set(Number(match[1]), match[2])
+  }
+  return { ...result, statuses }
 }
 
 const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -205,9 +216,12 @@ test('common developer commands keep working in the allowlisted view', { skip },
   const previousPath = process.env.PATH
   if (rust?.cargoBin) process.env.PATH = `${rust.cargoBin}:${previousPath ?? ''}`
   try {
-    for (const command of commands) {
-      const actual = command[0] === 'sort' ? runInView(project, `printf 'b\\na\\n' | sort`, 'bwrap', { home }) : commandCheck(project, command, { home })
-      assert.equal(actual.status, 0, `${command.join(' ')}\n${actual.stderr}`)
+    // `sort` reads its input, so it carries stdin here instead of the pipeline it used to get.
+    const cases = commands.map(command => command[0] === 'sort' ? { argv: command, input: 'b\na\n' } : { argv: command })
+    const actual = commandsInOneView(project, cases, { home })
+    assert.equal(actual.status, 0, actual.stderr + actual.stdout)
+    for (const [index, command] of commands.entries()) {
+      assert.equal(actual.statuses.get(index), '0', `${command.join(' ')} did not succeed in the view\n${actual.stdout}\n${actual.stderr}`)
     }
   } finally {
     if (previousPath === undefined) delete process.env.PATH

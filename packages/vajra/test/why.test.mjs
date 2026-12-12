@@ -274,13 +274,24 @@ test('why agrees with a real confined cat or ls for representative paths outside
     ['/etc/passwd', '/etc/passwd', 'cat'],
     ['/tmp', '/tmp', 'ls'],
   ]
-  for (const [name, path, op] of cases) {
-    // --agent all on both sides: the plain shell grants every profile, and a direct
-    // command without it would grant no agent state, so the two launches must match.
-    const expected = run('--agent', 'all', '--', 'sh', '-c', `${op} -- ${JSON.stringify(path)}`)
+  // The confined side runs once for all cases: each `cat`/`ls` is its own command in one
+  // session (markers carry its exit status), instead of one launch per path. `--agent all`
+  // on both sides: the plain shell grants every profile, and a direct command without it
+  // would grant no agent state, so the two launches must match.
+  const batch = cases.map(([, path, op], i) => `printf '@@CASE ${i}@@\\n'; ${op} -- ${JSON.stringify(path)} >/dev/null 2>&1; printf '@@END ${i} %s@@\\n' "$?"`).join('\n')
+  const confined = run('--agent', 'all', '--', 'sh', '-c', batch)
+  assert.equal(confined.status, 0, confined.stderr)
+  const confinedStatuses = new Map()
+  for (const line of confined.stdout.split('\n')) {
+    const match = line.match(/^@@END (\d+) (\d+)@@$/)
+    if (match) confinedStatuses.set(Number(match[1]), Number(match[2]))
+  }
+  for (const [index, [name, path]] of cases.entries()) {
     const answer = why('--agent', 'all', '--json', path)
     const verdict = JSON.parse(answer.stdout)
-    assert.equal(verdict.allowed, expected.status === 0, `${name}: why allowed=${verdict.allowed} (${verdict.rule}) but confined ${op} exited ${expected.status}: ${expected.stderr}`)
+    const expectedStatus = confinedStatuses.get(index)
+    assert.ok(expectedStatus !== undefined, `${name}: the confined batch reported no status`)
+    assert.equal(verdict.allowed, expectedStatus === 0, `${name}: why allowed=${verdict.allowed} (${verdict.rule}) but confined command exited ${expectedStatus}`)
     assert.equal(answer.status, verdict.allowed ? 0 : 1, `${name}: why exit ${answer.status} for allowed=${verdict.allowed}`)
   }
 })
