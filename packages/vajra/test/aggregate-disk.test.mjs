@@ -133,6 +133,25 @@ test('the registry publishes 0600 records by staged rename for the real process,
   assert.deepEqual(readLiveDiskGrowthRecords({ HOME: join(root, 'nope'), XDG_STATE_HOME: join(root, 'no-state') }), [])
 })
 
+test('a staging file left by a killed writer is swept; one from a live writer is kept', t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-agg-stage-')))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  mkdirSync(join(root, 'home'))
+  const env = stateEnv(root)
+  const publisher = createDiskGrowthPublisher(record(process.pid, { procStartTime: procStartTime(process.pid) }), env)
+  assert.equal(publisher.publish(1), true)
+  const deadWriter = spawnSync('true').pid
+  const dir = guardrailsDir(env)
+  const orphan = `.${deadWriter}.json.tmp-${deadWriter}-0123456789ab`
+  const inFlight = `.${process.pid}.json.tmp-${process.pid}-ba9876543210`
+  writeFileSync(join(dir, orphan), '{', { mode: 0o600 })
+  writeFileSync(join(dir, inFlight), '{', { mode: 0o600 })
+  readLiveDiskGrowthRecords(env)
+  assert.equal(existsSync(join(dir, orphan)), false, 'a staging file whose writer is gone is removed')
+  assert.equal(existsSync(join(dir, inFlight)), true, 'a staging file whose writer is alive is left alone')
+  publisher.remove()
+})
+
 test('registry records carry version 1; an unversioned older record reads, a newer version is not counted', t => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-agg-ver-')))
   t.after(() => rmSync(root, { recursive: true, force: true }))
