@@ -44,6 +44,13 @@ ever signalled, and the same cleanup runs on interrupt. After every run it print
 cgroups. `VAJRA_SUITE_COMMAND` replaces the runner command (a test knob; `test/suite-watchdog.test.mjs` uses it
 with hanging/exiting fakes under a private `VAJRA_TEST_LOCK`).
 
+One production timer has a test knob: `VAJRA_DISK_POLL_MS` shortens the guardrails disk poll
+(production 10 s, `DISK_POLL_MS` in `session/guardrails.ts`) for the aggregate-disk end-to-end
+tests, which set it to 500 in their fixture env (`diskPollIntervalMs` in `cli/shell.ts`; unset,
+malformed or under 100 ms means the production interval). The ticks still measure real `du`
+growth and assess real registry records, only more often, so those tests can wait on conditions
+(published records, a swept record, a breach) instead of idling out several 10 s ticks.
+
 Do not run a bare full `node --test` yourself: several agents may share one machine, and
 parallel full runs starve each other into timing failures. One-off runs of single files
 (see below) are fine. The other packages have their own suites (`pnpm -r test`, or
@@ -179,6 +186,30 @@ spuriously, except where noted):
 - `packages/vajra/test/support/run-in-view.mjs:106` and `:178` — synchronous `rmSync` of a temporary home
   after an awaited child; detached helpers of a finished session can still be writing, the same race
   `removeTree` retries elsewhere (the sync helper cannot await).
+
+## Keeping the suite fast
+
+The spec reporter prints every test's duration, so the slowest tests are visible in one full run
+(`./scripts/run-suite.sh` from `packages/vajra`); a single file's wall time is its `duration_ms`
+under `time node --test --test-timeout=300000 test/<file>`. Note that work done at module load
+(`write-matrix.test.mjs` runs its batched shells there) is in no test's duration.
+
+- **No fixed sleep as synchronisation.** Wait on the condition (a file appears, a record is
+  published, a process exits) with a short poll interval and a generous deadline. Fixed waits
+  remain only as named negative windows, proving something did *not* happen.
+- **One launch for independent cases.** Cases that do not interfere (read-only probes, per-folder
+  operations on disjoint folders) belong in one confined session with a marker per case, as
+  `test/support/write-matrix.mjs` does; keep separate launches when the host must observe or
+  reset state between cases (a snapshot comparison, a planted file).
+- **Tie durations to the mechanism, at its minimum.** A hog test costs one guard sample plus the
+  configured grace; use the smallest grace that still proves warn-then-act, and a workload's
+  length in whole samples, not margin beyond them.
+- **Test knobs default to production.** If a timer must shorten in tests, expose it the way
+  `VAJRA_DISK_POLL_MS` does (see above): unset, malformed or out of range means the production
+  value, and the test still measures and assesses the real thing, only more often.
+- **A slow test is a finding, not a constant.** Profile before accepting a duration: the audit in
+  `docs/test-audit.md` found a quadratic production regex and per-pid `cat` forks in
+  `run-suite.sh` hiding inside test times.
 
 ## Opt-in gates
 

@@ -79,7 +79,9 @@ cleaning=0
 ST_STATE=""; ST_PPID=""; ST_PGRP=""
 read_stat() {
   local stat rest
-  stat=$(cat "/proc/$1/stat" 2>/dev/null) || return 1
+  # `read` in this shell, not a `cat` subshell per pid: the group scans below walk every pid on
+  # the machine, and forking `cat` for each one took seconds of cleanup on a busy host.
+  { IFS= read -r stat || return 1; } 2>/dev/null < "/proc/$1/stat" || return 1
   rest=${stat##*) }
   local -a f=($rest)
   ST_STATE="${f[0]:-}"; ST_PPID="${f[1]:-}"; ST_PGRP="${f[2]:-}"

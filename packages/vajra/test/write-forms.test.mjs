@@ -381,10 +381,20 @@ test('the policy vajra init proposes lets output folders be replaced and keeps t
     for (const name of readdirSync(root)) if (!(name in before)) rmSync(join(root, name), { recursive: true, force: true })
   }
   // Each output folder is the developer's to rebuild: remove a file in it, and replace one by rename.
-  for (const output of outputs) {
-    if (!(output in proposal.policy.paths) && !(`${output}/` in proposal.policy.paths)) continue
-    const result = runInView(root, `rm -f ${output}/out.txt && echo n > ${output}/.tmp && mv ${output}/.tmp ${output}/new.txt && cat ${output}/new.txt`, bwrap, { networkMode: 'open' })
-    assert.equal(result.stdout, 'n\n', `${output}: ${result.stderr}`)
+  // All of them run in one session (one marker segment per folder, each still its own
+  // rm/rename/cat sequence) instead of one launch per folder; the host restores each folder
+  // afterwards exactly as the per-folder loop did.
+  const batched = [...outputs].filter(output => (output in proposal.policy.paths) || (`${output}/` in proposal.policy.paths))
+  const quote = value => `'${value.replaceAll("'", "'\\''")}'`
+  const script = batched.map((output, i) => `printf '@@OUT ${i}@@\\n'; rm -f ${quote(`${output}/out.txt`)} && echo n > ${quote(`${output}/.tmp`)} && mv ${quote(`${output}/.tmp`)} ${quote(`${output}/new.txt`)} && cat ${quote(`${output}/new.txt`)}; printf '@@END ${i} %s@@\\n' "$?"`).join('\n')
+  const result = runInView(root, script, bwrap, { networkMode: 'open' })
+  const segments = new Map()
+  for (const match of result.stdout.matchAll(/@@OUT (\d+)@@\n([\s\S]*?)@@END \1 (\d+)@@/g)) segments.set(Number(match[1]), { body: match[2], status: Number(match[3]) })
+  for (const [i, output] of batched.entries()) {
+    const segment = segments.get(i)
+    assert.ok(segment !== undefined, `${output}: no segment in the batched run\n${result.stdout}\n${result.stderr}`)
+    assert.equal(segment.status, 0, `${output}: ${result.stderr}`)
+    assert.equal(segment.body, 'n\n', `${output}: ${result.stderr}`)
     writeFileSync(join(root, output, 'out.txt'), 'out\n')
     rmSync(join(root, output, 'new.txt'), { force: true })
   }

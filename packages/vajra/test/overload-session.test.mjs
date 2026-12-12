@@ -68,8 +68,10 @@ function fixture(t) {
 
 test('a memory hog is warned about, then its branch is stopped, and the session carries on', { skip }, t => {
   const fx = fixture(t)
-  // The shell starts the hog as a child and waits for it. The guard samples every 2 s; grace 3 s.
-  const result = fx.run(['run', '--headless', '--no-cgroup', '--agent', 'none', '--max-memory', '300M', '--overload-grace', '3', '--', 'sh', '-c', 'node hog.cjs & wait; echo shell-still-here'])
+  // The shell starts the hog as a child and waits for it. The guard samples every 2 s; grace 1 s
+  // (the shortest accepted) still proves warn-then-act: the warning comes at the first sample
+  // past the hog's allocation and the stop at the next one, a full grace later.
+  const result = fx.run(['run', '--headless', '--no-cgroup', '--agent', 'none', '--max-memory', '300M', '--overload-grace', '1', '--', 'sh', '-c', 'node hog.cjs & wait; echo shell-still-here'])
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /shell-still-here/, 'the shell was spared')
   assert.match(result.stderr, /vajra: overload: the session uses \d+ MiB of memory, against a limit of 300 MiB/)
@@ -83,7 +85,7 @@ test('a memory hog is warned about, then its branch is stopped, and the session 
 
 test('with nothing but the hog to stop, the session is stopped with exit 124', { skip }, t => {
   const fx = fixture(t)
-  const result = fx.run(['run', '--headless', '--no-cgroup', '--agent', 'none', '--max-memory', '300M', '--overload-grace', '3', '--', 'node', 'hog.cjs'])
+  const result = fx.run(['run', '--headless', '--no-cgroup', '--agent', 'none', '--max-memory', '300M', '--overload-grace', '1', '--', 'node', 'hog.cjs'])
   assert.equal(result.status, 124, result.stderr)
   assert.match(result.stderr, /stopping the session/)
   assert.equal(fx.record().meta.exitCode, 124)

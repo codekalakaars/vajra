@@ -319,7 +319,10 @@ function fixture(t) {
   const xdg = join(root, 'xdg')
   const state = join(root, 'state')
   for (const dir of [home, xdg]) mkdirSync(dir, { recursive: true })
-  const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: xdg, XDG_STATE_HOME: state, XDG_CACHE_HOME: join(root, 'cache'), XDG_DATA_HOME: '', XDG_RUNTIME_DIR: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' }
+  // The disk poll normally ticks every 10 s, which would make each case below wait that out
+  // several times over; the test knob shortens the tick (see `diskPollIntervalMs` in
+  // `cli/shell.ts`). The ticks still measure real `du` growth in real sessions.
+  const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: xdg, XDG_STATE_HOME: state, XDG_CACHE_HOME: join(root, 'cache'), XDG_DATA_HOME: '', XDG_RUNTIME_DIR: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', VAJRA_DISK_POLL_MS: '500' }
   delete env.DISPLAY
   delete env.WAYLAND_DISPLAY
   delete env.XAUTHORITY
@@ -365,11 +368,19 @@ function fixture(t) {
   return { root, env, state, project, spawnRun, recordedFor, dir: guardrailsDir(env) }
 }
 
-// Writes `files` MiB quickly, then idles: long enough to be present at a 10 s disk tick,
-// short enough that a stopped or completed session ends the test promptly.
-function writerScript(files, sleepSeconds, ignoreTerm = false) {
+// Writes `files` MiB quickly, signals `src/wrote`, then waits for the host to create
+// `src/release` before printing `done`. The host releases each writer exactly when the
+// condition it is proving has happened (a breach, a published record, a sweep), so no case
+// idles out a fixed sleep; a writer that is stopped or killed never reaches `done`.
+function writerScript(files, ignoreTerm = false) {
   const write = `i=0; while [ $i -lt ${files} ]; do head -c 1048576 /dev/zero > src/f$i; i=$((i+1)); done`
-  return `${ignoreTerm ? "trap '' TERM; " : ''}${write}; sleep ${sleepSeconds}; echo done`
+  return `${ignoreTerm ? "trap '' TERM; " : ''}${write}; touch src/wrote; while [ ! -e src/release ]; do sleep 0.05; done; echo done`
+}
+
+const wrote = projectDir => existsSync(join(projectDir, 'src', 'wrote'))
+const release = projectDir => writeFileSync(join(projectDir, 'src', 'release'), '')
+function publishedGrowth(fx, pid) {
+  try { return JSON.parse(readFileSync(diskGrowthRecordPath(pid, fx.env), 'utf-8')).growthBytes ?? 0 } catch { return 0 }
 }
 
 test('two sessions under their own caps but over the aggregate: the largest stops 124, the smaller completes', { skip }, async t => {
@@ -379,13 +390,17 @@ test('two sessions under their own caps but over the aggregate: the largest stop
   // The actor ignores SIGTERM, so the SIGKILL that follows a breach a few seconds later is
   // what ends it: that keeps its registry record present while the smaller session's tick
   // (started just after, so a moment later) computes the same ranking and warns itself.
-  const a = fx.spawnRun(projectA, ['--agent', 'none', '--', 'sh', '-c', writerScript(9, 30, true)])
+  const a = fx.spawnRun(projectA, ['--agent', 'none', '--', 'sh', '-c', writerScript(9, true)])
   await waitFor(() => existsSync(diskGrowthRecordPath(a.pid, fx.env)), 'session A to publish its registry record')
-  // B outlives A's second disk tick: A's first tick may run before B's first publish of its
-  // 6 MiB (B started just after A), giving a harmless under-cap total, and it is A's next
-  // tick, with B's growth published, that breaches. B must still be running then.
-  const b = fx.spawnRun(projectB, ['--agent', 'none', '--', 'sh', '-c', writerScript(6, 26)])
+  await waitFor(() => wrote(projectA), 'session A to write its 9 MiB')
+  // B stays alive on its release file until A has been stopped: A's first tick may run before
+  // B's first publish of its 6 MiB (B started just after A), giving a harmless under-cap total,
+  // and a later tick, with B's growth published, breaches. While A is then being stopped (the
+  // SIGKILL follows the ignored SIGTERM seconds later), B's own ticks compute the same ranking
+  // and warn B instead of stopping it.
+  const b = fx.spawnRun(projectB, ['--agent', 'none', '--', 'sh', '-c', writerScript(6)])
   await waitFor(() => existsSync(diskGrowthRecordPath(b.pid, fx.env)), 'session B to publish its registry record')
+  await waitFor(() => wrote(projectB), 'session B to write its 6 MiB')
 
   const resultA = await a.done
   assert.equal(resultA.code, 124, resultA.stderr)
@@ -394,6 +409,7 @@ test('two sessions under their own caps but over the aggregate: the largest stop
   assert.ok(recordedA !== null, 'session A has an activity record')
   assert.match(recordedA.text, /stopped by a limit: the sessions together have written \d+ MiB, over the aggregate disk-growth limit of 10 MiB across 2 sessions/)
 
+  release(projectB)
   const resultB = await b.done
   assert.equal(resultB.code, 0, resultB.stderr)
   assert.match(resultB.stdout, /done/)
@@ -407,10 +423,16 @@ test('two sessions whose growth stays under the aggregate both complete untouche
   const fx = fixture(t)
   const projectA = fx.project('a', { maxDisk: '10M' })
   const projectB = fx.project('b', { maxDisk: '10M' })
-  // Each writes 3 MiB and idles past one 10 s disk tick, so the tick really assesses the
-  // aggregate (6 MiB, under the 10 MiB cap) instead of the sessions ending before it.
-  const a = fx.spawnRun(projectA, ['--agent', 'none', '--', 'sh', '-c', writerScript(3, 13)])
-  const b = fx.spawnRun(projectB, ['--agent', 'none', '--', 'sh', '-c', writerScript(3, 13)])
+  // Each writes 3 MiB and waits. The host releases them only once both records publish
+  // their growth: publishing precedes assessing on every tick, so the tick that published
+  // the second record assessed the aggregate (6 MiB, under the 10 MiB cap) with both
+  // sessions' full growth counted, instead of the sessions ending before any tick.
+  const a = fx.spawnRun(projectA, ['--agent', 'none', '--', 'sh', '-c', writerScript(3)])
+  const b = fx.spawnRun(projectB, ['--agent', 'none', '--', 'sh', '-c', writerScript(3)])
+  await waitFor(() => wrote(projectA) && wrote(projectB), 'both writers to write')
+  await waitFor(() => publishedGrowth(fx, a.pid) >= 3 * MiB && publishedGrowth(fx, b.pid) >= 3 * MiB, 'both sessions to publish their growth')
+  release(projectA)
+  release(projectB)
   const [resultA, resultB] = await Promise.all([a.done, b.done])
   assert.equal(resultA.code, 0, resultA.stderr)
   assert.equal(resultB.code, 0, resultB.stderr)
@@ -421,14 +443,15 @@ test('two sessions whose growth stays under the aggregate both complete untouche
 test('a session with the disk cap disabled publishes no record and is counted by nobody', { skip }, async t => {
   const fx = fixture(t)
   const projectDir = fx.project('off')
-  const session = fx.spawnRun(projectDir, ['--agent', 'none', '--max-disk', '0', '--', 'sh', '-c', writerScript(15, 13)])
-  // While it runs (past its startup, before its 13 s idle ends), the registry must hold no
-  // file for its outer pid: it is the only session, so the directory must be empty.
-  await waitFor(() => existsSync(join(fx.state, 'vajra', 'activity')), 'the session to be recording')
-  await delay(3000)
+  const session = fx.spawnRun(projectDir, ['--agent', 'none', '--max-disk', '0', '--', 'sh', '-c', writerScript(15)])
+  // While it runs (its `wrote` marker is touched only after the 15 MiB are written, well past
+  // the startup at which a publish would have happened), the registry must hold no file for
+  // its outer pid: it is the only session, so the directory must be empty.
+  await waitFor(() => wrote(projectDir), 'the disabled-cap session to write and keep running')
   const names = existsSync(fx.dir) ? readdirSync(fx.dir) : []
   assert.deepEqual(names.filter(name => name === `${session.pid}.json`), [], 'no registry record for the disabled-cap session')
   assert.deepEqual(names, [], 'the registry holds nothing at all while only the disabled session runs')
+  release(projectDir)
   const result = await session.done
   assert.equal(result.code, 0, result.stderr)
   assert.match(result.stdout, /done/, '15 MiB written under a disabled cap completes')
@@ -439,7 +462,7 @@ test('a SIGKILLed session record is swept by the next session and no longer coun
   const fx = fixture(t)
   const projectA = fx.project('a', { maxDisk: '10M' })
   const projectB = fx.project('b', { maxDisk: '10M' })
-  const victim = fx.spawnRun(projectA, ['--agent', 'none', '--', 'sh', '-c', writerScript(9, 8)])
+  const victim = fx.spawnRun(projectA, ['--agent', 'none', '--', 'sh', '-c', writerScript(9)])
   await waitFor(() => existsSync(diskGrowthRecordPath(victim.pid, fx.env)), 'the victim to publish its registry record')
   victim.child.kill('SIGKILL')
   await victim.done
@@ -447,8 +470,11 @@ test('a SIGKILLed session record is swept by the next session and no longer coun
   assert.equal(existsSync(deadPath), true, 'a SIGKILLed session cannot remove its own record')
 
   // The next capped session ticks, sweeps the dead record instead of counting its 9 MiB,
-  // and finishes cleanly, removing its own record on the way out.
-  const b = fx.spawnRun(projectB, ['--agent', 'none', '--', 'sh', '-c', writerScript(3, 13)])
+  // and finishes cleanly, removing its own record on the way out. The host releases it only
+  // once the sweep has happened, so its last ticks ran with the dead record already gone.
+  const b = fx.spawnRun(projectB, ['--agent', 'none', '--', 'sh', '-c', writerScript(3)])
+  await waitFor(() => !existsSync(deadPath), 'the next session to sweep the dead record on its tick')
+  release(projectB)
   const resultB = await b.done
   assert.equal(resultB.code, 0, resultB.stderr)
   assert.doesNotMatch(resultB.stderr, /limit reached/)

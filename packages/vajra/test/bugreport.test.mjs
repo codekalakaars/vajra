@@ -126,6 +126,13 @@ test('redactBugreportText: home, project, names, environment values, credential 
   assert.match(out, /<project>/)
   assert.match(out, /<redacted>/)
   assert.match(out, /\\x1b\[31m/, 'the escape is shown as visible text')
+  // A long unbroken run (a capped session summary can be one) must not make the URL-password
+  // pass quadratic: the scheme match is bounded, so this stays a fast linear scan.
+  const longRun = redactBugreportText(`${'y'.repeat(70_000)} https://someone:${ENV_PLAIN}@example.com/x`, {
+    projectPaths: [], homePaths: [], roots: [], usernames: [], hostnames: [], literals: [],
+  })
+  assert.ok(!longRun.includes(ENV_PLAIN), 'a URL password after a long run survived redaction')
+  assert.match(longRun, /<redacted>@example\.com/)
 })
 
 test('capBugreportText: the cut says so in the text and the byte cap holds', () => {

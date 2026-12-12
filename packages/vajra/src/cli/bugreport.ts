@@ -283,7 +283,9 @@ export function redactBugreportText(text: string, scrub: BugreportScrub): string
     out = out.replace(new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(name)}(?![A-Za-z0-9_])`, 'g'), '<host>')
   }
   // Passwords inside URLs (`scheme://user:value@host`): the password never belongs in a report.
-  out = out.replace(/([a-z][a-z0-9+.-]*:\/\/[^/\s:@|]+:)[^/\s@|]+@/gi, '$1<redacted>@')
+  // The scheme is bounded: an unbounded one backtracks at every position of a long unbroken run
+  // (a capped session summary can be one 64 KiB word), which took seconds on such a run.
+  out = out.replace(/([a-z][a-z0-9+.-]{0,31}:\/\/[^/\s:@|]+:)[^/\s@|]+@/gi, '$1<redacted>@')
   out = redactNamedValues(out)
   out = redactEmbeddedSecrets(out)
   // A long unbroken run mixing letters and digits is a generated value, whatever named it.

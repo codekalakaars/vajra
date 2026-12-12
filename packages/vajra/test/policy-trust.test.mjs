@@ -361,13 +361,16 @@ test('a marker whose pid was reused is dead, and a live one is kept; a second se
   assert.deepEqual(readdirSync(f.markerDir).filter(name => name.startsWith('session-')), [`session-${process.pid}-${start}`], 'the reused pid\'s marker is cleared, the live one stays')
 
   // A second session starts while the first still runs, and finds the file the first one's command wrote.
-  const first = f.start(`printf '%s' '${LOADABLE}' > .vajra.json; sleep 6`)
+  // The first waits for a host-created release file instead of sleeping a fixed 6 s: it is still
+  // running when the second starts either way, and the host releases it as soon as the second ends.
+  const first = f.start(`printf '%s' '${LOADABLE}' > .vajra.json; while [ ! -e src/release ]; do sleep 0.05; done`)
   t.after(() => first.child.kill('SIGKILL'))
   for (let waited = 0; !existsSync(join(f.project, '.vajra.json')) && waited < 100; waited++) await new Promise(resolve => setTimeout(resolve, 100))
   assert.equal(existsSync(join(f.project, '.vajra.json')), true, 'the first session planted its file')
   const second = f.run('echo second')
   assert.equal(second.status, 0, second.stderr)
   assert.match(second.stderr, /moved to \.vajra\.json\.untrusted-/, 'the second session moved the live session\'s file aside')
+  writeFileSync(join(f.project, 'src', 'release'), '')
   assert.equal(await first.done, 0)
   assert.equal(f.untrusted().length, 1)
 })
