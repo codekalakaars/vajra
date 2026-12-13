@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version to rehearse, e.g. 0.1.0. Must already be named in CHANGELOG.md; scripts/release-check.sh refuses otherwise. Nothing is published."
+        description: "Version to rehearse, e.g. 0.0.1. Must already be named in CHANGELOG.md; scripts/release-check.sh refuses otherwise. Nothing is published."
         required: true
         type: string
 

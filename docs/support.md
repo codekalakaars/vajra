@@ -2,15 +2,15 @@
 
 Run `vajra doctor`: it checks your machine and exits 1 if Vajra cannot run.
 
-**On this page:** [Support promise](#support-promise-for-010) ·
+**On this page:** [Support promise](#support-promise-for-001) ·
 [Requirements](#requirements) · [Kernels](#landlock-abi-and-kernels) ·
 [Old kernels](#what-vajra-does-on-a-kernel-below-the-floor) ·
 [Installing](#installing-without-a-build-toolchain) ·
 [State files](#state-files-and-upgrades) · [Testing](#what-has-been-tested)
 
-## Support promise for 0.1.0
+## Support promise for 0.0.1
 
-0.1.0 is the first public release of the CLI.
+0.0.1 is the first public release of the CLI, and it is experimental.
 
 ### Supported
 
@@ -134,11 +134,9 @@ from `.vajra.json`, because accepting a weaker sandbox is your decision.
 
 ## Installing without a build toolchain
 
-The npm packages are built and checked but **not published yet**. Install from a
-checkout with `pnpm install:global` (Node 22+, pnpm, Rust).
-
-Once published, npm will need only Node 22+ on Linux x86-64 or arm64 with glibc,
-installing the matching native addon. Publishing is manual; see
+`npm install -g @codekalakaars/vajra` needs only Node 22+ on Linux x86-64 or
+arm64 with glibc, and installs the matching native addon. From a checkout, use
+`pnpm install:global` (Node 22+, pnpm, Rust). Publishing is manual; see
 [releasing.md](releasing.md).
 
 | Checked | Result |
