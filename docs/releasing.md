@@ -13,7 +13,7 @@ hand. Workflows only build and check.
 
 ## Cutting a release (manual)
 
-Replace `X.Y.Z` with the version, for example `0.1.0`.
+Replace `X.Y.Z` with the version, for example `0.0.1`.
 
 **1. Prepare the tree** (clean):
 

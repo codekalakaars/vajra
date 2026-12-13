@@ -1,7 +1,7 @@
 # Set up Vajra from local code
 
 These steps build the code in this checkout and install it as the `vajra`
-command. You need them because the npm packages are not published yet.
+command. To only use Vajra, run `npm install -g @codekalakaars/vajra` instead.
 
 For tests, pull request checks and troubleshooting, see the full guide in
 [docs/development.md](docs/development.md).

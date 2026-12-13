@@ -14,18 +14,21 @@ enforced, Vajra refuses to start rather than run a weaker sandbox.
 
 ## Install
 
-The npm packages are built and verified but **not published yet**: there is
-no `npm install -g @codekalakaars/vajra` today, and nothing in this
-repository publishes automatically. When they are published, that command
-will install the CLI and the prebuilt native addon for your machine, with
-no Rust toolchain or source checkout needed; see
-[docs/releasing.md](docs/releasing.md). The packaging step already writes
-`SHA256SUMS` and a CycloneDX SBOM beside the tarballs, so a release can be
-verified against its checksums after publication; how that works is in
-[SECURITY.md](SECURITY.md) and
+Vajra 0.0.1 is experimental. It needs Linux on x86_64 or arm64 with glibc,
+Node 22 or later and bubblewrap:
+
+```bash
+npm install -g @codekalakaars/vajra
+vajra doctor
+```
+
+The package brings the prebuilt native addon for your machine, with no Rust
+toolchain or source checkout needed. Publishing is manual (see
+[docs/releasing.md](docs/releasing.md)); how to verify a release against its
+checksums is in [SECURITY.md](SECURITY.md) and
 [docs/releasing.md#checksums-sbom-and-reproducibility](docs/releasing.md#checksums-sbom-and-reproducibility).
 
-Install from a checkout instead:
+To install from a checkout instead:
 
 ```bash
 pnpm install:global
@@ -154,10 +157,10 @@ that proves it, and the residual risks — is in
 
 ## Documentation
 
-- [Quick start](docs/quickstart.md) — install from a checkout, first run,
+- [Quick start](docs/quickstart.md) — install, first run,
   allowing a host, restarting a session.
 - [Command reference](docs/cli.md) — every command, flag and exit code.
-- [Supported systems](docs/support.md) — the 0.1.0 support promise:
+- [Supported systems](docs/support.md) — the 0.0.1 support promise:
   kernel, architecture, agents and ecosystems.
 - [Project policy](docs/project-policy.md) — the `.vajra.json` format.
 - [Your configuration](docs/user-config.md) — per-agent settings outside

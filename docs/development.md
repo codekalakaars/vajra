@@ -178,7 +178,7 @@ bash scripts/package.sh                 # builds npm tarballs for this platform 
 bash scripts/verify-install.sh          # installs them in a throwaway home with no Rust, pnpm or source tree on PATH
 ```
 
-`bash scripts/release-check.sh 0.1.0` rehearses a release end to end without
+`bash scripts/release-check.sh 0.0.1` rehearses a release end to end without
 publishing anything. It bumps the package versions in your working tree only,
 so afterwards discard them with
 `git checkout -- packages/*/package.json packages/native/Cargo.* pnpm-lock.yaml`.

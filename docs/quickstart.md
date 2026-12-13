@@ -9,8 +9,13 @@ Windows version.
 
 ## 1. Install
 
-The npm packages are **not published yet**, so install from a checkout. You need
-Node 22 or later, pnpm and a Rust toolchain.
+You need Node 22 or later.
+
+```bash
+npm install -g @codekalakaars/vajra
+```
+
+To install from a checkout instead, you also need pnpm and a Rust toolchain:
 
 ```bash
 pnpm install:global

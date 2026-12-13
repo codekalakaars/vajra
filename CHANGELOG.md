@@ -7,12 +7,10 @@ once the first release is published.
 
 ## [Unreleased]
 
-The first release is planned as version 0.1.0; it has not been published
-yet. This section summarises what exists in the tree today, gathered from
-the project documentation and history, so a release can be cut from it by
-renaming this heading to the release version and date. The npm packages
-are built and verified (see [docs/releasing.md](docs/releasing.md)) but no
-`npm install -g @codekalakaars/vajra` exists yet.
+## [0.0.1] - 2026-12-13
+
+The first release, and an experimental one. Install it with
+`npm install -g @codekalakaars/vajra`. This entry summarises what it contains.
 
 ### Added
 
