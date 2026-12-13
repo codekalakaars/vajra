@@ -16,7 +16,7 @@ const VOID_TAGS = new Set(['meta', 'input', 'br', 'hr', 'link', 'img'])
 const ELEMENT_PROPS = [
   'tagName', 'className', 'id', 'hidden', 'disabled', 'value', 'checked', 'type',
   'title', 'placeholder', 'readOnly', 'scrollTop', 'onclick', 'oninput', 'onchange', 'onkeydown',
-  'href', 'download', 'open', 'ontoggle',
+  'href', 'download', 'open', 'ontoggle', 'onclose', 'oncancel',
   'style', 'dataset', '_attributes', '_nodes', '_text', '_parent', '_harness', '_isElement', '_focused', '_selected', '_selection',
 ]
 
@@ -68,6 +68,8 @@ class FakeElement {
     this.download = ''
     this.open = false
     this.ontoggle = null
+    this.onclose = null
+    this.oncancel = null
     this.scrollTop = 0
     this.onclick = null
     this.oninput = null
@@ -166,6 +168,26 @@ class FakeElement {
   select() { this._selected = true }
 
   setSelectionRange(start, end) { this._selection = [start, end] }
+
+  // A modal dialog's two entry points, modelled only as far as a page can
+  // tell: opening an open dialog is an error, opening moves focus to the
+  // first button inside, and closing fires the close handler the page
+  // registered (which is how Esc and the backdrop reach it too).
+  showModal() {
+    if (this.open) throw new Error('fake-dom: showModal on an already-open dialog')
+    this.open = true
+    if (this._harness) this._harness.dialogCalls.push({ method: 'showModal', id: this.id || null })
+    let firstButton = null
+    walk(this, element => { if (firstButton === null && element !== this && element.tagName === 'BUTTON' && !element.disabled) firstButton = element })
+    if (firstButton) firstButton.focus()
+  }
+
+  close() {
+    if (!this.open) return
+    this.open = false
+    if (this._harness) this._harness.dialogCalls.push({ method: 'close', id: this.id || null })
+    if (typeof this.onclose === 'function') this.onclose({ target: this })
+  }
 
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null }
 
@@ -317,6 +339,7 @@ export class FakePageHarness {
     this.clipboardWrites = []
     this.historyCalls = []
     this.anchorClicks = []
+    this.dialogCalls = []
     this.blobs = []
     this.objectUrls = []
     this.revokedUrls = []

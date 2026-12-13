@@ -45,10 +45,21 @@ export interface LoadInfo {
 }
 
 export interface DiskInfo {
+  // The plain name shown before "disk" in the strip ("home disk",
+  // "Vajra data disk", "project disk"): a fixed server-side word, never a
+  // path, because the route is aggregates-only.
   label: string
+  // What this filesystem holds, as short fixed role names from the same
+  // small set. A filesystem holding several of them is listed once, so the
+  // popup names every role it merged instead of leaving a missing entry
+  // unexplained.
+  roles: DiskRole[]
   totalBytes: number | null
   freeBytes: number | null
   usedBytes: number | null
+  // Space the system keeps back from everybody (blocks df counts as used
+  // neither for you nor against you): total is used + free + reserved.
+  reservedBytes: number | null
   usedPercent: number | null
 }
 
@@ -83,6 +94,10 @@ export interface DiskCandidate {
 export interface StatfsLike {
   bsize: number
   blocks: number
+  // All free blocks, including the ones reserved for the system: used
+  // space is counted from these, exactly as df counts it.
+  bfree: number
+  // Blocks an unprivileged user may actually use: the free space shown.
   bavail: number
 }
 
@@ -165,47 +180,88 @@ export function parseUptime(text: string): number | null {
 }
 
 function buildDisks(candidates: readonly DiskCandidate[], statfsOf: (path: string) => StatfsLike | null, devOf: (path: string) => number | null): DiskInfo[] {
-  const disks: DiskInfo[] = []
-  const seen = new Set<string>()
-  let projectCount = 0
+  // Group the candidates by filesystem first: the state directory, home
+  // and a project usually share one disk, and repeating it would crowd the
+  // strip without saying anything new. The device number is the test;
+  // when it cannot be read, only the exact same path is treated as the
+  // same filesystem, because nothing else can be told apart safely.
+  // Grouping before naming matters: a disk is named for everything it
+  // holds, so the state directory's disk stops being a separate
+  // "Vajra data disk" the moment home turns out to share it.
+  const groups: { roles: DiskRole[]; path: string }[] = []
+  const byKey = new Map<string, { roles: DiskRole[]; path: string }>()
   for (const candidate of candidates) {
     if (candidate.path === '') continue
-    // Each filesystem is listed once: the state directory, home and a
-    // project usually share one disk, and repeating it would crowd the
-    // strip without saying anything new. The device number is the test;
-    // when it cannot be read, only the exact same path is treated as a
-    // repeat, because nothing else can be told apart safely.
     const dev = devOfSafe(devOf, candidate.path)
     const key = dev !== null ? `dev:${dev}` : `path:${candidate.path}`
-    if (seen.has(key)) continue
-    seen.add(key)
+    const existing = byKey.get(key)
+    if (existing !== undefined) {
+      if (!existing.roles.includes(candidate.role)) existing.roles.push(candidate.role)
+      continue
+    }
+    const group = { roles: [candidate.role], path: candidate.path }
+    byKey.set(key, group)
+    groups.push(group)
+  }
+
+  const disks: DiskInfo[] = []
+  let projectCount = 0
+  for (const group of groups) {
+    // Home names the disk whenever home is on it, shared with the state
+    // directory or a project or not, because that is the disk the reader
+    // knows. Vajra's own records alone are the "Vajra data" disk. A disk
+    // holding only projects is numbered among project-only disks, so a
+    // project sharing the home disk never leaves a gap in the numbering.
     let label: string
-    if (candidate.role === 'state') label = 'state'
-    else if (candidate.role === 'home') label = 'home'
+    if (group.roles.includes('home')) label = 'home'
+    else if (group.roles.includes('state')) label = 'Vajra data'
     else {
       projectCount += 1
       label = projectCount === 1 ? 'project' : `project ${projectCount}`
     }
-    const stats = statfsOfSafe(statfsOf, candidate.path)
+    const unavailable: DiskInfo = {
+      label,
+      roles: [...group.roles],
+      totalBytes: null,
+      freeBytes: null,
+      usedBytes: null,
+      reservedBytes: null,
+      usedPercent: null,
+    }
+    const stats = statfsOfSafe(statfsOf, group.path)
     if (stats === null) {
-      disks.push({ label, totalBytes: null, freeBytes: null, usedBytes: null, usedPercent: null })
+      disks.push(unavailable)
       continue
     }
-    const { bsize, blocks, bavail } = stats
-    if (!Number.isFinite(bsize) || bsize <= 0 || !Number.isFinite(blocks) || blocks < 0 || !Number.isFinite(bavail) || bavail < 0 || bavail > blocks) {
-      disks.push({ label, totalBytes: null, freeBytes: null, usedBytes: null, usedPercent: null })
+    const { bsize, blocks, bfree, bavail } = stats
+    if (!Number.isFinite(bsize) || bsize <= 0
+      || !Number.isFinite(blocks) || blocks < 0
+      || !Number.isFinite(bfree) || bfree < 0 || bfree > blocks
+      || !Number.isFinite(bavail) || bavail < 0 || bavail > bfree) {
+      disks.push(unavailable)
       continue
     }
-    // Free is bavail, the space an unprivileged user can actually use,
-    // which is the same choice freeDiskBytes in guardrails.ts makes.
+    // Used is counted from bfree and free space is bavail, which is how
+    // df reports a filesystem: the gap between them is space the system
+    // reserves (usually for root), so counting used as total minus free
+    // would charge that reserve to the reader and overstate the disk.
+    // The percent therefore divides by used + free, not by the total.
     const totalBytes = blocks * bsize
+    const usedBytes = (blocks - bfree) * bsize
     const freeBytes = bavail * bsize
-    if (totalBytes <= 0) {
-      disks.push({ label, totalBytes: null, freeBytes: null, usedBytes: null, usedPercent: null })
+    if (totalBytes <= 0 || usedBytes + freeBytes <= 0) {
+      disks.push(unavailable)
       continue
     }
-    const usedBytes = totalBytes - freeBytes
-    disks.push({ label, totalBytes, freeBytes, usedBytes, usedPercent: percentOf(usedBytes, totalBytes) })
+    disks.push({
+      label,
+      roles: [...group.roles],
+      totalBytes,
+      freeBytes,
+      usedBytes,
+      reservedBytes: totalBytes - usedBytes - freeBytes,
+      usedPercent: percentOf(usedBytes, usedBytes + freeBytes),
+    })
   }
   return disks
 }
@@ -238,7 +294,7 @@ function defaultReadProc(name: string): string | null {
 function defaultStatfs(path: string): StatfsLike | null {
   try {
     const stats = statfsSync(path)
-    return { bsize: stats.bsize, blocks: stats.blocks, bavail: stats.bavail }
+    return { bsize: stats.bsize, blocks: stats.blocks, bfree: stats.bfree, bavail: stats.bavail }
   } catch {
     return null
   }
@@ -358,25 +414,50 @@ export async function collectSystemSnapshot(env: NodeJS.ProcessEnv = process.env
 }
 
 // The strip itself: one quiet line under the header, wrapping on narrow
-// screens, with the fuller figures behind the Details button. A value is
-// marked high only when it is actually a concern, and the word travels
-// with the colour so the warning never depends on colour alone.
+// screens, with the fuller figures in a popup behind the Details button.
+// A value is marked high only when it is actually a concern, and the word
+// travels with the colour so the warning never depends on colour alone.
+// The popup is a native dialog: the browser gives it Esc, a backdrop,
+// focus trapping and focus return, and only the dialog's own content is
+// rebuilt by a poll, so the Close button and the scroll position stay put
+// while it is open. Colours come from the page's variables (and Canvas,
+// which follows the same light/dark choice) so both themes read the same.
 export const systemCss = `
   #system-strip { display: flex; gap: 4px 10px; align-items: baseline; flex-wrap: wrap; padding: 6px 20px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--muted); }
   #system-strip .sys-high { color: var(--bad); font-weight: 600; }
   #system-strip .sys-stale { color: var(--warn); font-weight: 600; }
   #system-toggle { font-size: 12px; padding: 1px 8px; border-radius: 99px; }
-  #system-detail { flex-basis: 100%; display: flex; flex-direction: column; gap: 2px; }
-  #system-detail[hidden] { display: none; }
-  @media (max-width: 480px) { #system-strip { padding: 6px 12px; } }`
+  #system-dialog { box-sizing: border-box; width: min(560px, calc(100vw - 24px)); max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px); padding: 0; border: 1px solid var(--line); border-radius: 10px; background: Canvas; color: CanvasText; }
+  #system-dialog[open] { overflow-y: auto; }
+  #system-dialog::backdrop { background: rgb(0 0 0 / 45%); }
+  #system-dialog .sys-high { color: var(--bad); font-weight: 600; }
+  #system-dialog .sys-stale { color: var(--warn); font-weight: 600; }
+  .sys-dialog-head { position: sticky; top: 0; display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid var(--line); background: Canvas; }
+  .sys-dialog-head h2 { margin: 0; font-size: 16px; }
+  #system-close { flex: none; font-size: 13px; padding: 4px 12px; border-radius: 99px; }
+  #system-detail { display: flex; flex-direction: column; gap: 16px; padding: 14px 16px 16px; }
+  .sys-section h3 { margin: 0 0 6px; font-size: 13px; }
+  .sys-section h3::first-letter { text-transform: uppercase; }
+  .sys-rows { margin: 0; }
+  .sys-row { display: flex; gap: 16px; align-items: baseline; justify-content: space-between; padding: 2px 0; }
+  .sys-row dt { color: var(--muted); flex: none; }
+  .sys-row dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
+  .sys-note { color: var(--muted); }
+  .sys-holds { color: var(--muted); font-size: 12px; margin: 0 0 6px; overflow-wrap: anywhere; }
+  .sys-stale-note { border: 1px solid var(--warn); border-radius: 8px; padding: 8px 12px; }
+  @media (max-width: 480px) { #system-strip { padding: 6px 12px; } #system-dialog { width: calc(100vw - 16px); max-height: calc(100vh - 16px); max-height: calc(100dvh - 16px); } }`
 
-export const systemHtml = `<div id="system-strip" role="region" aria-label="Machine resources"><span id="system-summary">Machine unavailable</span><button id="system-toggle" class="secondary" type="button" hidden aria-expanded="false">Details</button><div id="system-detail" hidden></div></div>`
+export const systemHtml = `<div id="system-strip" role="region" aria-label="Machine resources"><span id="system-summary">Machine unavailable</span><button id="system-toggle" class="secondary" type="button" hidden aria-haspopup="dialog" aria-expanded="false" aria-controls="system-dialog">Details</button></div><dialog id="system-dialog" aria-labelledby="system-dialog-title"><div class="sys-dialog-head"><h2 id="system-dialog-title">Machine resources</h2><button id="system-close" class="secondary" type="button">Close</button></div><div id="system-detail"></div></dialog>`
 
 // Everything the server sends here is still written with textContent: a
 // disk label is server-sent text, so it is data to display, never markup
 // to build. Polling rides the sessions poll and its
 // backoff (pollSystem is called from there), so a lost server marks the
-// last values stale instead of leaving them looking current.
+// last values stale instead of leaving them looking current. The popup
+// content is rebuilt in place on each poll while the dialog itself -- and
+// the Close button holding focus in it -- is never rebuilt, so a poll can
+// refresh the figures without closing the popup or stealing focus; the
+// dialog's scroll position is saved and restored around the rebuild.
 export const systemScript = `
   var systemLast = null;
   var systemLastAt = 0;
@@ -385,6 +466,8 @@ export const systemScript = `
   var systemSummary = document.getElementById('system-summary');
   var systemDetail = document.getElementById('system-detail');
   var systemToggle = document.getElementById('system-toggle');
+  var systemDialog = document.getElementById('system-dialog');
+  var systemClose = document.getElementById('system-close');
   function sysEl(tag, cls, text) {
     var node = document.createElement(tag);
     if (cls) node.className = cls;
@@ -400,6 +483,68 @@ export const systemScript = `
     return (unit === 0 ? String(Math.round(value)) : value.toFixed(1).replace(/\\.0$/, '')) + ' ' + units[unit];
   }
   function sysPct(value) { return typeof value === 'number' && isFinite(value) ? Math.round(value) + '%' : 'unavailable'; }
+  function sysPct1(value) {
+    if (typeof value !== 'number' || !isFinite(value)) return 'unavailable';
+    var text = (Math.round(value * 10) / 10).toFixed(1);
+    if (text.slice(-2) === '.0') text = text.slice(0, -2);
+    return text + '%';
+  }
+  function sysClock(ms) {
+    if (typeof ms !== 'number' || !isFinite(ms)) return 'unavailable';
+    var date = new Date(ms);
+    if (isNaN(date.getTime())) return 'unavailable';
+    function pad(n) { return (n < 10 ? '0' : '') + n; }
+    return pad(date.getHours()) + ':' + pad(date.getMinutes()) + ':' + pad(date.getSeconds());
+  }
+  function sysCount(value) { return typeof value === 'number' && isFinite(value) ? String(value) : 'unavailable'; }
+  function sysDiskName(disk) { return String((disk && disk.label) || 'disk') + ' disk'; }
+  // df rounds its whole-percent column up to the next point (84.4% shows
+  // as 85%), and the strip is the figure readers compare with df, so the
+  // bar's disk percent rounds the same way. The popup keeps the exact
+  // one-decimal percent behind it. Computed from the bytes, not the
+  // rounded percent, so a fraction the server rounded away still counts.
+  function sysDiskPct(disk) {
+    var used = disk && disk.usedBytes;
+    var free = disk && disk.freeBytes;
+    if (typeof used === 'number' && isFinite(used) && used >= 0 && typeof free === 'number' && isFinite(free) && free >= 0 && used + free > 0) {
+      return String(Math.ceil((used / (used + free)) * 100)) + '%';
+    }
+    var pct = disk && disk.usedPercent;
+    return typeof pct === 'number' && isFinite(pct) ? String(Math.ceil(pct)) + '%' : 'unavailable';
+  }
+  // The server sends only the fixed role names it merged for a filesystem,
+  // and this order reads naturally, so an unknown role from a malformed
+  // answer adds no words rather than reaching the page as text to show.
+  var SYS_ROLE_WORDS = { home: 'home folder', state: "Vajra's records", project: 'project files' };
+  function sysHolds(disk) {
+    if (!disk || !Array.isArray(disk.roles)) return '';
+    var words = [];
+    ['home', 'state', 'project'].forEach(function (role) {
+      if (disk.roles.indexOf(role) >= 0) words.push(SYS_ROLE_WORDS[role]);
+    });
+    return words.length ? 'Holds: ' + words.join(', ') : '';
+  }
+  function sysSection(title) {
+    var sec = sysEl('section', 'sys-section');
+    sec.appendChild(sysEl('h3', '', title));
+    return sec;
+  }
+  function sysList(sec) {
+    var list = sysEl('dl', 'sys-rows');
+    sec.appendChild(list);
+    return list;
+  }
+  function sysRow(list, label, value, high) {
+    var row = sysEl('div', 'sys-row');
+    row.appendChild(sysEl('dt', '', label));
+    row.appendChild(sysEl('dd', high ? 'sys-high' : '', value));
+    list.appendChild(row);
+  }
+  function sysNoteSection(title, note) {
+    var sec = sysSection(title);
+    sec.appendChild(sysEl('div', 'sys-note', note));
+    return sec;
+  }
   function sysLoad(value) { return typeof value === 'number' && isFinite(value) ? value.toFixed(2) : 'unavailable'; }
   function sysHigh(value) { return typeof value === 'number' && isFinite(value) && value >= 90; }
   function sysAgo(ms) {
@@ -411,6 +556,7 @@ export const systemScript = `
   }
   function sysUptime(seconds) {
     var left = Math.floor(seconds);
+    if (left < 60) return left + 's';
     var d = Math.floor(left / 86400); left = left % 86400;
     var h = Math.floor(left / 3600); left = left % 3600;
     var m = Math.floor(left / 60);
@@ -438,45 +584,98 @@ export const systemScript = `
     (data.disks || []).forEach(function (disk) {
       if (disk && typeof disk.usedPercent === 'number' && isFinite(disk.usedPercent)) {
         var diskHigh = sysHigh(disk.usedPercent);
-        segs.push({ text: String(disk.label || 'disk') + ' disk ' + sysPct(disk.usedPercent) + (diskHigh ? ' — high' : ''), high: diskHigh });
+        segs.push({ text: sysDiskName(disk) + ' ' + sysDiskPct(disk) + (diskHigh ? ' — high' : ''), high: diskHigh });
       }
     });
     return segs;
   }
-  function systemDetailLines(data) {
-    var lines = [];
-    if (systemStale) lines.push('Stale — showing the last values received' + (systemLastAt ? ' (' + sysAgo(Date.now() - systemLastAt) + ')' : '') + '.');
+  // The popup body, rebuilt in place by each poll into the one container
+  // inside the dialog: headings and label/value rows, not a pile of
+  // sentences, so each figure can be found and checked on its own. Every
+  // server-sent string reaches it through textContent above.
+  function renderSystemDetail(data) {
+    if (!systemDetail) return;
+    if (systemStale) {
+      systemDetail.appendChild(sysEl('div', 'sys-stale-note sys-stale', 'Stale — showing the last values received' + (systemLastAt ? ' (' + sysAgo(Date.now() - systemLastAt) + ')' : '') + '.'));
+    }
     if (data.memory) {
-      lines.push('Memory: ' + sysFmtBytes(data.memory.usedBytes) + ' used of ' + sysFmtBytes(data.memory.totalBytes) + ' (' + sysPct(data.memory.usedPercent) + '), ' + sysFmtBytes(data.memory.availableBytes) + ' available' + (sysHigh(data.memory.usedPercent) ? ' — high' : '') + '.');
-    } else lines.push('Memory: unavailable.');
-    if (data.swap) {
-      if (data.swap.totalBytes > 0) lines.push('Swap: ' + sysFmtBytes(data.swap.usedBytes) + ' used of ' + sysFmtBytes(data.swap.totalBytes) + ' (' + sysPct(data.swap.usedPercent) + '), ' + sysFmtBytes(data.swap.freeBytes) + ' free' + (sysHigh(data.swap.usedPercent) ? ' — high' : '') + '.');
-      else lines.push('Swap: none configured.');
-    } else lines.push('Swap: unavailable.');
-    if (data.cpu && typeof data.cpu.percent === 'number' && isFinite(data.cpu.percent)) lines.push('CPU: ' + Math.round(data.cpu.percent) + '% of ' + data.cpu.cores + ' cores.');
-    else lines.push('CPU: unavailable.');
-    if (data.load) lines.push('Load average: ' + sysLoad(data.load.one) + ' / ' + sysLoad(data.load.five) + ' / ' + sysLoad(data.load.fifteen) + ' (1, 5 and 15 minutes) on ' + data.load.cores + ' cores' + (typeof data.load.one === 'number' && typeof data.load.cores === 'number' && data.load.one > data.load.cores ? ' — high' : '') + '.');
-    else lines.push('Load average: unavailable.');
+      var mem = sysSection('Memory');
+      var memList = sysList(mem);
+      var memHigh = sysHigh(data.memory.usedPercent);
+      sysRow(memList, 'Used', sysFmtBytes(data.memory.usedBytes) + ' (' + sysPct1(data.memory.usedPercent) + ')' + (memHigh ? ' — high' : ''), memHigh);
+      sysRow(memList, 'Available', sysFmtBytes(data.memory.availableBytes));
+      sysRow(memList, 'Total', sysFmtBytes(data.memory.totalBytes));
+      systemDetail.appendChild(mem);
+    } else systemDetail.appendChild(sysNoteSection('Memory', 'unavailable'));
+    if (data.swap && typeof data.swap.totalBytes === 'number' && data.swap.totalBytes > 0) {
+      var swap = sysSection('Swap');
+      var swapList = sysList(swap);
+      var swapHigh = sysHigh(data.swap.usedPercent);
+      sysRow(swapList, 'Used', sysFmtBytes(data.swap.usedBytes) + ' (' + sysPct1(data.swap.usedPercent) + ')' + (swapHigh ? ' — high' : ''), swapHigh);
+      sysRow(swapList, 'Free', sysFmtBytes(data.swap.freeBytes));
+      sysRow(swapList, 'Total', sysFmtBytes(data.swap.totalBytes));
+      systemDetail.appendChild(swap);
+    } else if (data.swap) systemDetail.appendChild(sysNoteSection('Swap', 'none configured'));
+    else systemDetail.appendChild(sysNoteSection('Swap', 'unavailable'));
+    if (data.cpu && typeof data.cpu.percent === 'number' && isFinite(data.cpu.percent)) {
+      var cpu = sysSection('CPU');
+      var cpuList = sysList(cpu);
+      // The figure is two stat samples a short pause apart, so the popup
+      // says so instead of letting it read as a measured average.
+      sysRow(cpuList, 'Use', Math.round(data.cpu.percent) + '% (short sample)');
+      sysRow(cpuList, 'Cores', sysCount(data.cpu.cores));
+      systemDetail.appendChild(cpu);
+    } else systemDetail.appendChild(sysNoteSection('CPU', 'unavailable'));
+    if (data.load) {
+      var load = sysSection('Load');
+      var loadList = sysList(load);
+      var loadHigh = typeof data.load.one === 'number' && typeof data.load.cores === 'number' && data.load.one > data.load.cores;
+      sysRow(loadList, '1 minute', sysLoad(data.load.one) + (loadHigh ? ' — high' : ''), loadHigh);
+      sysRow(loadList, '5 minutes', sysLoad(data.load.five));
+      sysRow(loadList, '15 minutes', sysLoad(data.load.fifteen));
+      sysRow(loadList, 'Cores', sysCount(data.load.cores));
+      systemDetail.appendChild(load);
+    } else systemDetail.appendChild(sysNoteSection('Load', 'unavailable'));
     if (data.disks && data.disks.length) {
       data.disks.forEach(function (disk) {
+        var sec = sysSection(sysDiskName(disk));
+        var holds = sysHolds(disk);
+        if (holds) sec.appendChild(sysEl('div', 'sys-holds', holds));
         if (disk && typeof disk.usedPercent === 'number' && isFinite(disk.usedPercent)) {
-          lines.push(String(disk.label || 'disk') + ' disk: ' + sysFmtBytes(disk.usedBytes) + ' used, ' + sysFmtBytes(disk.freeBytes) + ' free of ' + sysFmtBytes(disk.totalBytes) + ' (' + sysPct(disk.usedPercent) + ')' + (sysHigh(disk.usedPercent) ? ' — high' : '') + '.');
-        } else {
-          lines.push(String((disk && disk.label) || 'disk') + ' disk: unavailable.');
-        }
+          var list = sysList(sec);
+          var diskHigh = sysHigh(disk.usedPercent);
+          sysRow(list, 'Used', sysFmtBytes(disk.usedBytes) + ' (' + sysPct1(disk.usedPercent) + ')' + (diskHigh ? ' — high' : ''), diskHigh);
+          sysRow(list, 'Free', sysFmtBytes(disk.freeBytes));
+          // Used + free need not make the total: the difference is space
+          // the system reserves, shown as its own row so the figures add
+          // up instead of looking short by however much was reserved.
+          var reserved = typeof disk.reservedBytes === 'number' && isFinite(disk.reservedBytes) ? disk.reservedBytes
+            : (typeof disk.totalBytes === 'number' && typeof disk.usedBytes === 'number' && typeof disk.freeBytes === 'number' ? disk.totalBytes - disk.usedBytes - disk.freeBytes : null);
+          if (reserved !== null && reserved >= 0) sysRow(list, 'Reserved by the system', sysFmtBytes(reserved));
+          sysRow(list, 'Size', sysFmtBytes(disk.totalBytes));
+        } else sec.appendChild(sysEl('div', 'sys-note', 'unavailable'));
+        systemDetail.appendChild(sec);
       });
-    } else lines.push('Disks: unavailable.');
-    if (typeof data.uptimeSeconds === 'number' && isFinite(data.uptimeSeconds)) lines.push('Up: ' + sysUptime(data.uptimeSeconds) + '.');
-    return lines;
+    } else systemDetail.appendChild(sysNoteSection('Disks', 'unavailable'));
+    var sysSec = sysSection('System');
+    var sysListEl = sysList(sysSec);
+    sysRow(sysListEl, 'Uptime', typeof data.uptimeSeconds === 'number' && isFinite(data.uptimeSeconds) && data.uptimeSeconds >= 0 ? sysUptime(data.uptimeSeconds) : 'unavailable');
+    sysRow(sysListEl, 'Last updated', sysClock(typeof data.sampledAt === 'number' && isFinite(data.sampledAt) ? data.sampledAt : systemLastAt));
+    systemDetail.appendChild(sysSec);
   }
+  function systemIsOpen() { return systemOpen || !!(systemDialog && systemDialog.open); }
   function renderSystemStrip() {
     if (!systemSummary || !systemDetail) return;
+    // A poll while the popup is open rebuilds only its body, in the same
+    // synchronous turn, so it never paints empty or flickers shut; the
+    // dialog's scroll is put back afterwards because replacing the body
+    // can otherwise let the browser clamp it while the height changes.
+    var dialogScroll = systemDialog ? systemDialog.scrollTop : 0;
     systemSummary.replaceChildren();
     systemDetail.replaceChildren();
     if (!systemLast) {
       systemSummary.textContent = 'Machine unavailable';
       if (systemToggle) { systemToggle.hidden = true; systemToggle.setAttribute('aria-expanded', 'false'); }
-      systemDetail.hidden = true;
       return;
     }
     var segs = systemSegments(systemLast);
@@ -488,13 +687,48 @@ export const systemScript = `
     if (systemStale && segs.length) {
       systemSummary.appendChild(sysEl('span', 'sys-stale', ' · stale' + (systemLastAt ? ' (' + sysAgo(Date.now() - systemLastAt) + ')' : '')));
     }
-    systemDetailLines(systemLast).forEach(function (text) { systemDetail.appendChild(sysEl('div', '', text)); });
+    renderSystemDetail(systemLast);
     if (systemToggle) {
       systemToggle.hidden = false;
-      systemToggle.textContent = systemOpen ? 'Hide details' : 'Details';
-      systemToggle.setAttribute('aria-expanded', systemOpen ? 'true' : 'false');
+      // The button always reads Details, open or closed: the popup has
+      // its own Close button, so the strip button never has to rename.
+      systemToggle.textContent = 'Details';
+      systemToggle.setAttribute('aria-expanded', systemIsOpen() ? 'true' : 'false');
     }
-    systemDetail.hidden = !systemOpen;
+    if (systemDialog && typeof dialogScroll === 'number') systemDialog.scrollTop = dialogScroll;
+  }
+  function openSystemDialog() {
+    if (!systemDialog || !systemToggle) return;
+    if (systemIsOpen()) { systemOpen = true; return; }
+    systemOpen = true;
+    renderSystemStrip();
+    try {
+      if (typeof systemDialog.showModal === 'function') systemDialog.showModal();
+      else if (typeof systemDialog.setAttribute === 'function') systemDialog.setAttribute('open', '');
+    } catch (ignored) {
+      // showModal refuses a dialog that is already open; that race needs
+      // no recovery here, because the popup is then already showing.
+    }
+    systemToggle.setAttribute('aria-expanded', 'true');
+    // showModal moves focus into the dialog, but naming the Close button
+    // here keeps the landing spot the same in every browser.
+    if (systemClose && typeof systemClose.focus === 'function') systemClose.focus();
+  }
+  function closeSystemDialog() {
+    if (!systemDialog) return;
+    systemOpen = false;
+    if (systemDialog.open && typeof systemDialog.close === 'function') systemDialog.close();
+    else if (systemToggle) systemToggle.setAttribute('aria-expanded', 'false');
+  }
+  function onSystemDialogClosed() {
+    // Every way out of a modal dialog -- the Close button, Esc and a click
+    // on the backdrop -- arrives here on its close event, so the strip
+    // button is put back in step and takes focus back where it started.
+    systemOpen = false;
+    if (systemToggle) {
+      systemToggle.setAttribute('aria-expanded', 'false');
+      if (typeof systemToggle.focus === 'function') systemToggle.focus();
+    }
   }
   function markSystemStale() {
     // The server could not be reached (or the system route failed): the
@@ -511,6 +745,16 @@ export const systemScript = `
       renderSystemStrip();
     }, function () { markSystemStale(); });
   }
-  if (systemToggle) systemToggle.onclick = function () { systemOpen = !systemOpen; renderSystemStrip(); };
+  if (systemToggle) systemToggle.onclick = function () { if (systemIsOpen()) closeSystemDialog(); else openSystemDialog(); };
+  if (systemClose) systemClose.onclick = function () { closeSystemDialog(); };
+  if (systemDialog) {
+    systemDialog.onclose = function () { onSystemDialogClosed(); };
+    // A click on the backdrop reaches the dialog with the dialog itself
+    // as the target, while a click inside it names the child hit, so only
+    // the backdrop click closes it from here. Esc needs no handler: the
+    // browser closes a modal dialog for it and the close event above
+    // puts the strip button back in step.
+    systemDialog.onclick = function (ev) { if (ev && ev.target === systemDialog) closeSystemDialog(); };
+  }
   renderSystemStrip();
 `

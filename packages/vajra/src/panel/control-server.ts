@@ -7,7 +7,7 @@ import type { ChangeReport } from '../session/change.js'
 import type { RestartPreview } from '../session/preview.js'
 import { boundPanelActivity, boundPanelOverload, loadRunningActivity, runningOverload, type PanelActivity, type PanelOverload } from './activity.js'
 import { modeConfirmation, offerableTargets, saveNetworkAllow, saveNetworkMode, summariseDenials } from './network.js'
-import { cleanRelative, listFolder, loadPanelPolicy, policyProblem, policyText, RightsError, saveGitMode, saveRights, type PanelPreset, type Rights } from './rights.js'
+import { cleanGitMode, cleanRelative, draftBeforeRights, draftConflict, listFolder, loadPanelPolicy, policyProblem, policyText, readPanelPolicyObject, RightsError, sameRights, saveDraftChanges, saveGitMode, saveRights, validateDraftRights, type DraftRightsChange, type GitMode, type PanelPreset, type Rights } from './rights.js'
 
 // A session's rule changes only through this private Unix socket, which the dashboard reaches after
 // verifying the session's process. The socket file's permissions (0600, in a 0700 state directory the
@@ -89,6 +89,73 @@ function flag(body: Record<string, unknown>, name: string): boolean {
 }
 
 export async function startControlServer(options: ControlServerOptions): Promise<ControlServer> {
+  // File and Git changes from the dashboard are staged here, in this session's memory, and reach
+  // .vajra.json only when the person saves the reviewed batch (which then restarts the shell).
+  // The snapshot the batch started from is kept beside it, so a save that would overwrite a change
+  // made outside the dashboard in the meantime is refused instead. Discarding is simply forgetting
+  // this state; nothing was ever written. It lives and dies with this session process.
+  interface Draft {
+    baseTop: Record<string, unknown>
+    rights: DraftRightsChange[]
+    git: { from: GitMode; to: GitMode } | null
+  }
+  const MAX_DRAFT_RIGHTS = 1000
+  let draft: Draft | null = null
+
+  function clearDraftIfEmpty(): void {
+    if (draft !== null && draft.rights.length === 0 && draft.git === null) draft = null
+  }
+
+  function snapshotTop(): Record<string, unknown> {
+    try {
+      return JSON.parse(JSON.stringify(readPanelPolicyObject(options.projectRoot, options.preset))) as Record<string, unknown>
+    } catch (error) {
+      throw new RightsError(`the current policy is not valid JSON: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  function ensureDraft(): Draft {
+    if (draft === null) draft = { baseTop: snapshotTop(), rights: [], git: null }
+    return draft
+  }
+
+  function currentConflict(): string | null {
+    if (draft === null) return null
+    let currentTop: Record<string, unknown>
+    try {
+      currentTop = readPanelPolicyObject(options.projectRoot, options.preset)
+    } catch {
+      return 'The .vajra.json on disk has changed and cannot be read, so these unsaved changes cannot be saved safely. Discard them, fix the file, then make the changes again.'
+    }
+    return draftConflict(draft.baseTop, currentTop, draft.rights, draft.git?.to ?? null)
+  }
+
+  function draftView(): Record<string, unknown> | null {
+    if (draft === null || (draft.rights.length === 0 && draft.git === null)) return null
+    const reasons: string[] = []
+    if (draft.rights.some(change => change.path === '')) reasons.push('rights changed (the project defaults)')
+    if (draft.rights.some(change => change.path !== '')) reasons.push('rights changed (a path rule)')
+    if (draft.git !== null) reasons.push('git access changed')
+    return {
+      rights: draft.rights.map(change => ({ path: change.path, isDir: change.isDir, before: change.before, after: change.after })),
+      git: draft.git,
+      reasons,
+      conflict: currentConflict(),
+    }
+  }
+
+  // The shared ending of apply and of saving a draft: restart only when the change on disk needs
+  // one, take a live network change live when the session can, and say which happened.
+  function respondApply(res: ServerResponse, extra: Record<string, unknown> = {}): void {
+    // With no change report from the session, applying (or saving a batch) restarts, as it always
+    // has: the caller asked for the on-disk rules to take effect.
+    const change = options.change?.() ?? fallbackChange(true)
+    if (change.kind === 'none') return send(res, 200, { ok: true, restarted: false, ...extra })
+    if (change.kind === 'live' && options.applyLive?.() === true) return send(res, 200, { ok: true, restarted: false, live: true, ...extra })
+    send(res, 202, { ok: true, restarted: true, ...extra })
+    options.onApply()
+  }
+
   const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1')
     if (!url.pathname.startsWith('/api/')) return send(res, 404, { error: 'not found' })
@@ -103,7 +170,10 @@ export async function startControlServer(options: ControlServerOptions): Promise
         try { git = loadPanelPolicy(options.projectRoot, options.preset).git } catch {}
         const change = options.change?.() ?? fallbackChange(policyText(options.projectRoot) !== options.appliedPolicy())
         const overload = boundPanelOverload(options.overload !== undefined ? options.overload() : runningOverload())
-        return send(res, 200, { project: options.projectRoot, git, pending: change.kind !== 'none', change, preview: change.kind === 'restart' ? options.preview?.() ?? null : null, agent: options.agent(), problem, overload })
+        const staged = draftView()
+        // A staged batch restarts the shell when saved, exactly like a change already on disk, so
+        // the preview of what resumes and what ends is offered for it too, before anything is saved.
+        return send(res, 200, { project: options.projectRoot, git, pending: change.kind !== 'none', change, preview: change.kind === 'restart' || staged !== null ? options.preview?.() ?? null : null, draft: staged, agent: options.agent(), problem, overload })
       }
       if (req.method === 'GET' && url.pathname === '/api/list') {
         const rel = cleanRelative(url.searchParams.get('path') ?? '')
@@ -120,6 +190,56 @@ export async function startControlServer(options: ControlServerOptions): Promise
         const body = await readJson(req)
         saveGitMode(options.projectRoot, body.git, options.preset)
         return send(res, 200, { ok: true })
+      }
+      if (req.method === 'POST' && url.pathname === '/api/draft/rights') {
+        const body = await readJson(req)
+        const isDir = flag(body, 'isDir')
+        const desired: Rights = { read: flag(body, 'read'), write: flag(body, 'write'), delete: flag(body, 'delete'), create: body.create === undefined ? false : flag(body, 'create') }
+        const rel = validateDraftRights(options.projectRoot, body.path, isDir, desired, options.preset)
+        const beforeNow = draftBeforeRights(options.projectRoot, rel, isDir, options.preset)
+        const existing = draft?.rights.find(change => change.path === rel)
+        // Back to the rights on disk: the change is unstaged, unless a folder above it is also
+        // staged (then this path's own rule is what keeps its rights when that folder saves).
+        const stagedAncestor = draft?.rights.some(change => change.path !== rel && (change.path === '' || rel.startsWith(`${change.path}/`))) ?? false
+        if (existing !== undefined && sameRights(desired, beforeNow) && !stagedAncestor) {
+          draft?.rights.splice(draft.rights.indexOf(existing), 1)
+        } else if (!sameRights(desired, beforeNow) || (existing !== undefined && stagedAncestor)) {
+          const staged = ensureDraft()
+          if (existing === undefined && staged.rights.length >= MAX_DRAFT_RIGHTS) throw new RightsError('too many unsaved changes are already staged')
+          const change: DraftRightsChange = { path: rel, isDir, before: existing?.before ?? beforeNow, after: desired }
+          if (existing === undefined) staged.rights.push(change)
+          else staged.rights[staged.rights.indexOf(existing)] = change
+        }
+        clearDraftIfEmpty()
+        return send(res, 200, { ok: true })
+      }
+      if (req.method === 'POST' && url.pathname === '/api/draft/git') {
+        const body = await readJson(req)
+        const mode = cleanGitMode(body.git)
+        const currentGit = loadPanelPolicy(options.projectRoot, options.preset).git
+        if (mode === currentGit) {
+          if (draft !== null) draft.git = null
+        } else {
+          const staged = ensureDraft()
+          staged.git = { from: staged.git?.from ?? currentGit, to: mode }
+        }
+        clearDraftIfEmpty()
+        return send(res, 200, { ok: true })
+      }
+      if (req.method === 'POST' && url.pathname === '/api/draft/discard') {
+        await readJson(req)
+        draft = null
+        return send(res, 200, { ok: true })
+      }
+      if (req.method === 'POST' && url.pathname === '/api/draft/save') {
+        await readJson(req)
+        if (draft === null || (draft.rights.length === 0 && draft.git === null)) return send(res, 200, { ok: true, saved: false, restarted: false })
+        const conflict = currentConflict()
+        if (conflict !== null) return send(res, 409, { error: `${conflict} Saving is refused until the unsaved changes are discarded.` })
+        const staged = draft
+        saveDraftChanges(options.projectRoot, staged.rights, staged.git?.to ?? null, options.preset)
+        draft = null
+        return respondApply(res, { saved: true })
       }
       if (req.method === 'GET' && url.pathname === '/api/network') {
         // Read once: the callback is a snapshot, and calling it twice could mix two moments.
@@ -169,12 +289,7 @@ export async function startControlServer(options: ControlServerOptions): Promise
         await readJson(req)
         const problem = policyProblem(options.projectRoot, options.preset)
         if (problem !== null) return send(res, 409, { error: `the rules cannot be used, so the shell was not restarted: ${problem}` })
-        const change = options.change?.() ?? fallbackChange(true)
-        if (change.kind === 'none') return send(res, 200, { ok: true, restarted: false })
-        if (change.kind === 'live' && options.applyLive?.() === true) return send(res, 200, { ok: true, restarted: false, live: true })
-        send(res, 202, { ok: true, restarted: true })
-        options.onApply()
-        return
+        return respondApply(res)
       }
       return send(res, 404, { error: 'not found' })
     } catch (error) {

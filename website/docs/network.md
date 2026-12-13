@@ -100,7 +100,7 @@ Pressing **Allow now** in the dashboard adds exactly that `host:443` to the runn
 
 - It works on the agent’s next attempt, with no restart.
 - The shell cannot extend its own allowlist: the proxy’s allow operation is a method only the host process holds, and CONNECT requests from inside cannot add an entry. Only additions are live.
-- Removing a host, switching modes, and rights, Git or environment changes wait for **Apply and restart shell**.
+- Removing a host and switching modes wait for **Apply and restart shell**. Rights and Git changes wait for the dashboard’s staged batch to be saved and restarted (**Save changes and restart shell**); environment changes apply at the next restart.
 
 > **An allowed host is a data channel.** The agent can send any readable project data to every allowed API. The proxy sees the requested name, resolved address and timing — CONNECT leaves TLS end-to-end — but cannot judge whether a request is appropriate.
 

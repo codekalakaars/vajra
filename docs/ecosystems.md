@@ -160,6 +160,8 @@ prints the refused hosts; a host the tool really needs goes in the table above a
 `measured`, never as a looser proxy rule.
 
 - Missing tools are skipped. `COMPOSER_PHAR=/path` gives Composer as a phar.
+- A registry that answers `429 Too Many Requests` (after one retry) is reported
+  as skipped: that preset was not verified in that run.
 - CI's `registry-presets` job runs it, informationally.
 - Passed here on 2026-12-10: npm, pypi, go, crates, maven, gradle (core plugin),
   packagist, jsr.

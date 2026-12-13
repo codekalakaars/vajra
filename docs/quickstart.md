@@ -52,6 +52,12 @@ vajra claude              # or: vajra opencode, vajra codex
 The plain shell grants every agent installed on the machine; narrow it with
 `vajra --agent claude,codex`. Give a session a name with `--name <label>`.
 
+From a subdirectory, an interactive launch offers the nearest enclosing
+`.vajra.json` project and keeps the working directory. Noninteractive runs
+use the current directory. Pass `--project <path>` to select an enclosing
+project explicitly. A home directory selected as the project needs
+`--allow-home-project`.
+
 Vajra prints a short labelled status first (wrapped to your terminal; when stderr is piped, each label is one stable line):
 
 ```text
@@ -95,7 +101,9 @@ yourself when you want to change its rules. A session `--open` asks for the
 dashboard explicitly instead: it starts if needed and opens a tab even under
 `VAJRA_DASHBOARD=0` (but `--no-browser`, and `--headless`, still win).
 
-Rights changes need **Apply and restart shell** in the dashboard. Allowing a
+Rights and Git changes are staged in the dashboard's Files tab until you
+review them and choose **Save changes and restart shell** (or discard them);
+rights already saved to disk take **Apply and restart shell**. Allowing a
 host works at once.
 
 ## 5. When something is blocked

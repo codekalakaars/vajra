@@ -25,7 +25,7 @@ prints a table. JSON output is unchanged either way.
 | `vajra run -- <command> [args...]` | Run one command confined |
 | `vajra init` | Propose a project policy, and write `.vajra.json` if you agree |
 | `vajra doctor` | Check whether this machine can run Vajra |
-| `vajra why [--agent <list>] [--network open\|restricted] [--json] <path\|host:port>` | Explain what an agent could do with a path or host |
+| `vajra why [--session <session>] [--project <dir>] [--op <operation>] [--agent <list>] [--network open\|restricted] [--json] <path\|host:port>` | Explain what an agent could do with a path or host, optionally for a running session or one operation |
 | `vajra config path\|show\|validate\|set\|unset` | See and change your own [configuration](user-config.md) |
 | `vajra activity list\|show\|suggest\|tail\|export\|prune` | See what past sessions did ([activity.md](activity.md)) |
 | `vajra status [--json]` | List running sessions |
@@ -64,7 +64,7 @@ after `run` takes the value after `run`.
 
 | Option | Effect |
 |--------|--------|
-| `--project <path>` | Project root, instead of the current directory |
+| `--project <path>` | Project root, instead of the current directory. From a subdirectory, interactive sessions offer the nearest enclosing policy. Headless and noninteractive sessions use the current directory unless this option is given. |
 | `--name <label>` | Session name (1 to 40 printable characters) |
 | `--agent <list>` | Which agents' state to grant: names, `all` or `none` |
 | `--preset <balanced\|review>` | Policy to use when there is no `.vajra.json` |
@@ -426,8 +426,8 @@ It starts no session, and notes anything it could not gather.
 ## `vajra why`
 
 ```
-vajra why [--agent <list>] [--network open|restricted] [--json] <path>
-vajra why [--agent <list>] [--network open|restricted] [--json] <host>:<port>
+vajra why [--session <session>] [--project <dir>] [--op <operation>] [--agent <list>] [--network open|restricted] [--json] <path>
+vajra why [--session <session>] [--project <dir>] [--op <operation>] [--agent <list>] [--network open|restricted] [--json] <host>:<port>
 ```
 
 Answers without starting a session, using the same policy a real start would.
@@ -437,13 +437,47 @@ Answers without starting a session, using the same policy a real start would.
   `bin` folder under home on `PATH` it over-reports, and it calls `~/.rustup`
   not granted although a session can read it.
 - **A host:** allowed or refused, what allowed it, and how to add it.
+- **`--op <operation>`** (the long spelling is accepted too): check one operation instead of plain readability —
+  `read`, `write`, `create`, `delete` or `execute` for a path, `connect` for a
+  host. The verdict evaluates Vajra's policy. Ordinary filesystem permissions,
+  executable file format and other operating-system checks still apply.
+  Exit 0 then means that operation is allowed by the policy; a refusal prints the
+  deciding rule and a `fix:` line saying what to change (which `.vajra.json`
+  entry or configuration grant would allow it), plus the `vajra why` command
+  to re-check afterwards. A file operation on a host, or `connect` on a path,
+  is a usage error.
+- **`--project <dir>`:** answer offline for that project instead of the
+  current directory, from anywhere. Relative targets are read in that project
+  (or in the current subdirectory of it).
+- **`--session <session>`:** answer for a named running session (an id, its
+  name, or a unique prefix, as in `vajra status`) instead of a fresh launch,
+  from any directory. The session's own project is used, with the agent,
+  preset and network mode its record kept. The answer also says when the
+  record does not contain the full applied policy, so path and restricted
+  network verdicts are reported as unknown for the session (exit 1). The
+  displayed rules are estimates based on current settings, which can differ
+  from the session's actual settings. The answer also reports whether the
+  policy file has changed since the session started when a hash is available.
+  A learning session (`--learn-network`) allows every host on port 443
+  only. An ended or stale session is refused: its record keeps a hash of the
+  rules it started with, not the rules, so they cannot be reconstructed —
+  use `--project` for an offline answer instead. `--session` cannot be
+  combined with `--agent` or `--network`; `--project` with it must name the
+  session's own project.
 
-`--json` gives the same answer with stable keys.
+Without `--op` and `--session` the answer is unchanged: exit 0 means allowed
+or visible (for a path, readable), and `--json` gives the same answer with
+the same stable keys. With either option, `--json` adds `operation`,
+`deletable` and `fix` for a path (`operation` and `fix` for a host), and a
+`session` object (id, pid, project, recorded agent and whether it is certain,
+recorded network mode and policy label, whether the rules changed, and
+notes) plus `uncertain: true` when a verdict could not be confirmed for the
+named session.
 
 | Exit code | Meaning |
 |-----------|---------|
-| 0 | Allowed or visible |
-| 1 | Refused or hidden |
+| 0 | Allowed or visible (with `--op`, that operation is allowed) |
+| 1 | Refused or hidden, an unknown, ended or stale `--session`, or a verdict that cannot be confirmed for the named session |
 | 125 | Usage error, or a policy a start would refuse |
 
 If `.vajra.json` has looser keys you have not trusted, the answer leaves them
@@ -569,8 +603,9 @@ vajra restart [session]
 ```
 
 Rereads `.vajra.json` and resumes the agent, keeping the same session. Without
-an argument it picks the one running session in this project. Headless sessions
-cannot be restarted.
+an argument it picks the one running session in this project. If there is none,
+it looks for a session in the nearest enclosing project with a policy file.
+Headless sessions cannot be restarted.
 
 | Exit code | Meaning |
 |-----------|---------|
@@ -640,8 +675,20 @@ and restart shell** starts a new shell from the new file and resumes the agent:
 | Agent | Restarted with |
 |-------|----------------|
 | `claude` | `claude <kept options> --continue` |
-| `opencode` | `opencode <kept options> --continue` |
+| `opencode` | `opencode <kept options> -s <session it printed as it closed>` |
 | `codex` | `codex resume <kept options> --last` |
+
+For OpenCode the session is named exactly, never by `--continue` (which
+would reopen the newest conversation in the project, possibly another
+terminal's): as OpenCode closes it prints a `Continue opencode -s <id>`
+line, and a small launcher relay on its private terminal notes that id for
+the restart. The printed id wins even if you switched conversations inside
+OpenCode after launching it with a different `-s`. If no id was printed (no
+session was open, or OpenCode was started without the launcher, by its
+absolute path or with `--no-notice`), the launch's own `-s <id>` is reused
+when it named one;
+otherwise OpenCode opens without continuing a conversation and Vajra says
+so, so you can pick from its session list.
 
 **Kept:** model, permission or sandbox mode, settings and config files, extra
 directories, tool, plugin and MCP choices, a system prompt you passed, and
@@ -653,7 +700,9 @@ agent's checks off (`--dangerously-skip-permissions`,
 anything that looks like a credential (its value is never shown).
 
 **Dropped silently:** prompts (so they do not run twice), a one-off
-`--resume <id>`, and Vajra's own sandbox notice.
+resume/session selector, and Vajra's own sandbox notice. (OpenCode's launch
+`-s` is the one exception: it is reused as a fallback when no closing id
+was noted.)
 
 Another command run with `vajra run` restarts unchanged. Everything else in the
 shell is stopped.

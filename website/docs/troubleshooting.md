@@ -98,7 +98,7 @@ Because the plain shell grants every installed agent by default, so it works wit
 
 ### Can rights change without restarting the session?
 
-Only network additions: Allow takes effect on the next attempt with no restart. Removals, mode switches and rights/Git/environment edits are written to `.vajra.json` but apply at **Apply and restart shell** (or `vajra restart`), which resumes the agent with its continue option.
+Only network additions: Allow takes effect on the next attempt with no restart. Removals and mode switches are written to `.vajra.json` but apply at **Apply and restart shell** (or `vajra restart`); rights and Git edits are staged in the dashboard and apply when the reviewed batch is saved and the shell restarts, which resumes the agent with its continue option.
 
 ## Changelog
 

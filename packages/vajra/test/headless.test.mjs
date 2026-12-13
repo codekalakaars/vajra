@@ -169,6 +169,37 @@ test('--project names the root from another cwd, and a cwd inside it is kept', {
   assert.equal(missing.stdout, '')
 })
 
+test('headless launches from a subdirectory keep the boundary unless an enclosing project is named', { skip }, t => {
+  const fx = fixture(t)
+  writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, default: { create: true }, env: { mode: 'filtered' }, paths: { 'src/': { write: true, delete: true } } }))
+  const deep = join(fx.project, 'src', 'deep')
+  mkdirSync(deep, { recursive: true })
+
+  const fromSubdir = fx.run(['run', '--headless', '--network', 'open', '--agent', 'none', '--project', fx.project, '--', 'sh', '-c', 'pwd; echo after >> ../note.txt; cat ../note.txt'], { cwd: deep })
+  assert.equal(fromSubdir.status, 0, fromSubdir.stderr)
+  assert.equal(fromSubdir.stdout, `${deep}\nbefore\nafter\n`)
+  assert.match(fromSubdir.stderr, /working directory:/)
+
+  const explicit = fx.run(['run', '--headless', '--network', 'open', '--agent', 'none', '--project', '.', '--', 'sh', '-c', 'pwd; cat ../note.txt'], { cwd: deep })
+  assert.equal(explicit.stdout, `${deep}\n`, `an explicit --project . confines only the current folder, so ../note.txt is outside it:\n${explicit.stderr}`)
+  assert.doesNotMatch(explicit.stderr, /enclosing project/)
+  const implicit = fx.run(['run', '--headless', '--network', 'open', '--agent', 'none', '--', 'sh', '-c', 'pwd; cat ../note.txt'], { cwd: deep })
+  assert.equal(implicit.stdout, `${deep}\n`)
+  assert.match(implicit.stderr, /project policy found in/)
+})
+
+test('in nested projects a launch from the inner subdirectory uses the inner policy, not the outer one', { skip }, t => {
+  const fx = fixture(t)
+  writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, default: { create: true }, env: { mode: 'filtered' }, paths: { 'src/': { write: true, delete: true } } }))
+  writeFileSync(join(fx.project, 'src', '.vajra.json'), JSON.stringify({ version: 1, env: { mode: 'filtered' } }))
+  const deep = join(fx.project, 'src', 'deep')
+  mkdirSync(deep, { recursive: true })
+
+  const result = fx.run(['run', '--headless', '--network', 'open', '--agent', 'none', '--project', join(fx.project, 'src'), '--', 'sh', '-c', 'pwd; echo after >> ../note.txt; cat ../note.txt'], { cwd: deep })
+  assert.equal(result.stdout, `${deep}\nbefore\n`, `the inner project (src/) governs, and it grants no write to note.txt:\n${result.stderr}`)
+  assert.match(result.stderr, /working directory:/)
+})
+
 for (const [label, projectOf, pattern] of [
   ['the home directory', (fx) => fx.home, /home directory/],
   ['a parent of the home directory', (fx) => fx.root, /parent of your home/],
@@ -260,6 +291,18 @@ test('--preset balanced applies the init proposal in memory: edits and a test ru
   assert.match(result.stderr, /^ {2}hidden: \.env$/m)
   assert.equal(readFileSync(join(fx.project, 'src', 'note.txt'), 'utf-8'), 'edited\n')
   assert.equal(existsSync(join(fx.project, '.vajra.json')), false, 'the preset wrote no file')
+})
+
+test('the activity record identifies a review preset selected in user configuration', { skip }, t => {
+  const fx = fixture(t)
+  const config = join(fx.home, '.config', 'vajra')
+  mkdirSync(config, { recursive: true, mode: 0o700 })
+  writeFileSync(join(config, 'config.json'), JSON.stringify({ version: 1, default: { preset: 'review' } }), { mode: 0o600 })
+  const result = fx.run(['run', '--headless', '--agent', 'none', '--', 'true'])
+  assert.equal(result.status, 0, result.stderr)
+  const activity = join(fx.home, '.local', 'state', 'vajra', 'activity')
+  const records = readdirSync(activity).map(name => JSON.parse(readFileSync(join(activity, name, 'meta.json'), 'utf8')))
+  assert.equal(records[0].policy, 'review')
 })
 
 test('--preset review is read-only, and a preset never comes from the environment', { skip }, t => {

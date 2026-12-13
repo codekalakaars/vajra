@@ -16,6 +16,10 @@ are built and verified (see [docs/releasing.md](docs/releasing.md)) but no
 
 ### Added
 
+- `vajra why` accepts `--op`, `--project` and `--session` for operation
+  checks, another project's settings and recorded session context. Interactive
+  launches from a subdirectory offer an enclosing project policy.
+
 - **The `vajra` command line tool** confining a shell or one command so an
   AI coding agent inside it cannot act outside a project policy: a
   bubblewrap view built from an allowlist, Landlock rules (requiring
@@ -204,7 +208,18 @@ are built and verified (see [docs/releasing.md](docs/releasing.md)) but no
   read-only project. The dashboard edits the rights of the
   running session over its private control socket and restarts it with the agent's original options;
   options that switch the agent's own checks off, and anything that looks
-  like a credential, are dropped and named.
+  like a credential, are dropped and named. An OpenCode session is resumed in
+  the exact conversation it printed as it closed (`-s <id>`, noted by its
+  launcher relay), never with `--continue`; when no id was printed, its
+  launch `-s` is reused or it opens plainly, and the restart line says so.
+- **Reviewable dashboard rights changes**: ticking file rights or choosing
+  the Git mode in the dashboard now stages the change with the session instead
+  of saving it at once. A review panel lists the whole batch with the restart
+  preview (what resumes, what ends), **Save changes and restart shell** writes
+  it in one checked write and restarts, and **Discard unsaved changes** leaves
+  `.vajra.json` untouched. If the file was edited outside the dashboard in the
+  meantime, saving a batch whose rules moved is refused until it is discarded
+  and made again.
 - **Saving and removing new files in a `create` folder**: the command may
   rename and remove the names it made during the session, so editors that
   write a temporary file and rename it can save. Names that existed at
@@ -387,6 +402,18 @@ are built and verified (see [docs/releasing.md](docs/releasing.md)) but no
 
 ### Fixed
 
+- **The dashboard's machine-resources figures now match the machine.** The
+  **Details** button under the header opens a popup dialog (closed by
+  **Esc**, a click on the backdrop or its **Close** button, and updated in
+  place by each poll) instead of expanding the strip inline, laid out in
+  sections for memory, swap, CPU, load, each disk, uptime and when the
+  values were last updated. Disk used space is now counted as `df` counts
+  it — without the space the system reserves, which the popup shows as its
+  own row — and the percent divides by used + free, so a disk that `df`
+  calls 85% no longer showed about 133 GiB used here. Disks also go by
+  plain names (**home disk**, **Vajra data disk**, **project disk**)
+  instead of the bare role word behind "state disk", and the popup says
+  what each disk holds.
 - **The Git audit report is readable lines again.** It was printed through the
   one-line terminal escaper, so every newline and tab in it became a literal
   `\x0a`/`\x09` and a changed `.git/config` arrived as one enormous line

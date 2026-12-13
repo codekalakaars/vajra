@@ -37,6 +37,8 @@ The token is there because listening on `127.0.0.1` keeps out other machines, no
 
 **On the right**, the selected session: its actions, any alerts, then five tabs. An alert such as “2 hosts refused” opens the tab that explains it.
 
+Under the header, one quiet line shows the machine itself — memory, CPU, load, swap when there is any, and each relevant disk as a percentage. **Details** opens a popup dialog (closed with **Esc**, a click on the backdrop, or its **Close** button) with the fuller figures in sections: memory used, available and total; swap or that none is configured; CPU use from a short sample; the 1, 5 and 15 minute load averages; each disk’s used, free, size and percent, including the space the system reserves; uptime; and when the values were last updated. Disks go by plain names — **home disk**, **Vajra data disk** and **project disk** — and the popup says in words what each disk holds, with used space and percent counted the way `df` counts them. A popup left open updates in place as the page polls; when the server cannot be reached, the last figures are labelled stale, and a figure that cannot be read is shown as unavailable, never as zero.
+
 | Tab | What is in it |
 | --- | --- |
 | **Timeline** | Everything in one list, newest first, with filters. |
@@ -47,9 +49,10 @@ The token is there because listening on `127.0.0.1` keeps out other machines, no
 
 ## What you can do
 
-- **File permissions and Git access** (Files tab) — tick rights or choose the Git mode for the selected running session; saved to `.vajra.json` at once, applied on restart.
+- **File permissions and Git access** (Files tab) — tick rights or choose the Git mode for the selected running session. These are staged, not saved: a review panel lists them with the restart preview, and nothing reaches `.vajra.json` until you save.
 - **Network rules** (Network tab) — allow a refused host or add one (works at once), or switch open/restricted after the session’s own confirmation (applied on restart).
-- **Apply and restart shell** — shown when a change needs a restart, with its reasons and preview; a live host change instead gets **Apply the network change now**, with no restart.
+- **Save changes and restart shell** — in the Files tab’s review panel while changes are staged: writes the reviewed batch together, then restarts. **Discard unsaved changes** beside it forgets the batch and leaves the file unchanged.
+- **Apply and restart shell** — shown when a change already saved needs a restart, with its reasons and preview; a live host change instead gets **Apply the network change now**, with no restart. Neither is offered while changes are only staged.
 - **Restart session** — rereads `.vajra.json` and resumes the agent.
 - **Stop session** — asks you to confirm, then stops it.
 - **Remove** (in the Earlier list) — deletes a finished session’s record, after a confirmation. **Remove all** on the Earlier heading deletes the earlier sessions shown in the current view (Agents or Commands; only those shown, when a filter is on). Running sessions cannot be removed.
@@ -78,13 +81,13 @@ The controls sit in the selected session’s Files tab (permissions and Git) and
 | Change | When it applies |
 | --- | --- |
 | Allow a host | Immediately |
-| File and folder rights (Read, Write, Delete, Create) | After **Apply and restart shell** |
+| File and folder rights (Read, Write, Delete, Create) | Staged first; saved with **Save changes and restart shell** |
 | Remove a host, or switch open and restricted network | After restart |
-| Git access | After restart |
+| Git access | Staged with the file rights; saved and restarted with them |
 
-Changes are saved to `.vajra.json` and checked first: a file that could not start is refused. `vajra undo` restores an earlier version.
+Staged file and Git changes are held by the session and written nowhere until you save the reviewed batch, which is checked first: a file that could not start is refused and the old text put back. If `.vajra.json` was edited outside the dashboard meanwhile, saving a batch whose rules moved is refused until it is discarded and made again. `vajra undo` restores an earlier version.
 
-Before a restart the page tells you which agent will be resumed and which other processes, such as a dev server, will end. From a terminal, `vajra restart` does the same.
+Before a restart the page tells you which agent will be resumed, with what command, and which other processes, such as a dev server, will end and not be resumed. From a terminal, `vajra restart` does the same.
 
 ## Security
 

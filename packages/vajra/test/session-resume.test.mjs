@@ -7,12 +7,20 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 
-const { agentOf, findAgent, quote, rebuildResumeCommand, resumeCommand, startWith } = await import(pathToFileURL(join(import.meta.dirname, '..', 'dist', 'session', 'resume.js')).href)
+const { agentOf, findAgent, quote, readCapturedOpencodeSessionId, rebuildResumeCommand, resumeCommand, startWith, validOpencodeSessionId } = await import(pathToFileURL(join(import.meta.dirname, '..', 'dist', 'session', 'resume.js')).href)
+
+const SES_A = 'ses_d929a2d56ffe3BS9YZSsbypoAF'
+const SES_B = 'ses_0123456789abcdefABCDEF01'
 
 test('each agent resumes with its own option', () => {
   assert.deepEqual(resumeCommand('claude'), ['claude', '--continue'])
-  assert.deepEqual(resumeCommand('opencode'), ['opencode', '--continue'])
   assert.deepEqual(resumeCommand('codex'), ['codex', 'resume', '--last'])
+})
+
+test('opencode resumes the exact session it was in, and never the newest conversation in the project', () => {
+  assert.deepEqual(resumeCommand('opencode'), ['opencode'], 'with no known conversation it opens plainly, not with --continue')
+  assert.deepEqual(resumeCommand('opencode', SES_A), ['opencode', '-s', SES_A])
+  assert.deepEqual(resumeCommand('opencode', 'ses_x; rm -rf ~'), ['opencode'], 'a hostile value is refused, never passed through')
 })
 
 test('a claude restart keeps its model and permission mode, and does not re-send its prompt', () => {
@@ -45,12 +53,82 @@ test('codex and opencode restarts keep their options behind their own resume opt
   )
   assert.deepEqual(
     rebuildResumeCommand('opencode', ['opencode', '--model', 'x', '--auto', '-p', 'do it']).command,
-    ['opencode', '--model', 'x', '--auto', '--continue'],
+    ['opencode', '--model', 'x', '--auto'],
+    'with no session known, kept options are carried over and no continue selector is added',
+  )
+})
+
+test('an opencode restart names the session from its closing lines over the launch -s, and the launch -s over nothing', () => {
+  // The person switched conversations inside OpenCode: the id printed as it closed is the one to reopen, not the launch's.
+  assert.deepEqual(
+    rebuildResumeCommand('opencode', ['opencode', '-s', SES_A, '--continue'], { capturedSessionId: SES_B }).command,
+    ['opencode', '-s', SES_B],
+  )
+  // A newer conversation elsewhere in the project is irrelevant: only the two sources above are consulted.
+  assert.deepEqual(
+    rebuildResumeCommand('opencode', ['opencode', '-s', SES_A]).command,
+    ['opencode', '-s', SES_A],
   )
   assert.deepEqual(
-    rebuildResumeCommand('opencode', ['opencode', '-s', 'ses-1', '--continue']).command,
-    ['opencode', '--continue'],
+    rebuildResumeCommand('opencode', ['opencode', `--session=${SES_A}`]).command,
+    ['opencode', '-s', SES_A],
   )
+  assert.deepEqual(
+    rebuildResumeCommand('opencode', ['opencode', `-s${SES_A}`]).command,
+    ['opencode', '-s', SES_A],
+  )
+  assert.deepEqual(
+    rebuildResumeCommand('opencode', ['python3', '/tmp/vajra-shims/opencode', '-s', SES_A]).command,
+    ['opencode', '-s', SES_A],
+    'the launcher relay process rebuilds from the arguments it was given',
+  )
+  const plain = rebuildResumeCommand('opencode', ['opencode', '--model', 'x'])
+  assert.deepEqual(plain.command, ['opencode', '--model', 'x'])
+  assert.match(plain.sessionNote ?? '', /could not be identified/, 'nothing captured and no launch -s: the caller is told to say so')
+  assert.equal(rebuildResumeCommand('opencode', ['opencode', '-s', SES_A], { capturedSessionId: SES_B }).sessionNote, undefined)
+})
+
+test('a hostile or look-alike opencode session id is refused wherever it came from', () => {
+  for (const bad of ['ses_x', 'ses_', 'ses-0123456789abcdef', 'SES_0123456789abcdef', '-ses_0123456789abcdef', 'ses_0123 456789', 'ses_0123456789abcdef;rm', 'ses_0123456789abcdef\nopencode', 'x'.repeat(80), '', 'ses_0123456789abcdef!', 42, null, undefined]) {
+    assert.equal(validOpencodeSessionId(bad), null, JSON.stringify(bad))
+  }
+  assert.equal(validOpencodeSessionId(SES_A), SES_A)
+  assert.equal(validOpencodeSessionId(`  ${SES_A}\n`), SES_A, 'the relay file ends its line; surrounding whitespace is not part of the id')
+  // A refused captured id falls back to the launch selector, then to plainly, never to the refused text.
+  assert.deepEqual(
+    rebuildResumeCommand('opencode', ['opencode', '-s', SES_A], { capturedSessionId: 'ses_ok-but-no; rm -rf ~' }).command,
+    ['opencode', '-s', SES_A],
+  )
+  assert.deepEqual(
+    rebuildResumeCommand('opencode', ['opencode'], { capturedSessionId: '$(rm -rf ~)' }).command,
+    ['opencode'],
+  )
+  // A launch selector that is malformed, missing, doubled, or behind --fork names no reusable conversation.
+  for (const argv of [
+    ['opencode', '-s', 'not-a-session'],
+    ['opencode', '--session'],
+    ['opencode', '-s', SES_A, '-s', SES_B],
+    ['opencode', '-s', SES_A, '--fork'],
+  ]) {
+    const rebuilt = rebuildResumeCommand('opencode', argv)
+    assert.deepEqual(rebuilt.command, ['opencode'], argv.join(' '))
+    assert.match(rebuilt.sessionNote ?? '', /could not be identified/, argv.join(' '))
+  }
+})
+
+test('the captured id file is read whole or not at all: two words or a shell fragment in it are refused', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'vajra-capture-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, 'vajra-opencode-session-id')
+  const write = text => writeFileSync(file, text)
+  write(`${SES_A}\n`)
+  assert.equal(readCapturedOpencodeSessionId(file), SES_A)
+  for (const text of [`${SES_A} ${SES_B}\n`, `${SES_A}; rm -rf ~\n`, 'opencode -s ' + SES_A + '\n', 'x'.repeat(600), '']) {
+    write(text)
+    assert.equal(readCapturedOpencodeSessionId(file), null, JSON.stringify(text.slice(0, 40)))
+  }
+  assert.equal(readCapturedOpencodeSessionId(join(dir, 'missing')), null)
+  assert.equal(readCapturedOpencodeSessionId(undefined), null)
 })
 
 test('an unknown flag is dropped and named, and a token-looking flag is dropped without its value anywhere', () => {

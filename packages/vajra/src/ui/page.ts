@@ -100,6 +100,11 @@ ${systemCss}
   /* The selected session's rule controls, rendered by the shared control renderers (panel/control-render.ts). */
   .ctl-banner { margin: 10px 0 0; padding: 8px 12px; border: 1px solid var(--bad); border-radius: 8px; }
   .ctl-banner.problem { border-color: var(--bad); }
+  /* The review of staged (unsaved) file and Git changes, in the Files tab where they were made. */
+  .draft-review { margin: 14px 0 0; padding: 10px 12px; border: 1px solid var(--accent); border-radius: 8px; }
+  .draft-review.conflict { border-color: var(--bad); }
+  .draft-review .confirm { background: var(--bad); border-color: var(--bad); color: var(--accent-text); }
+  .draft-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
   .subhead { font-size: 13px; margin: 14px 0 6px; }
   .kv { display: flex; gap: 8px; align-items: baseline; padding: 2px 0; }
   .kv .k { color: var(--muted); flex: none; min-width: 140px; }
@@ -232,6 +237,8 @@ ${CONTROL_RENDER_JS}
   var controlExpanded = { '': true };
   var controlPendingRights = Object.create(null);
   var controlPendingGit = null;
+  var confirmDiscardDraft = false;
+  var savingDraft = false;
   var controlAddHostDraft = '';
   var controlListsError = null;
   var controlEffectiveOpen = {};
@@ -368,6 +375,8 @@ ${systemScript}
     controlExpanded = { '': true };
     controlPendingRights = Object.create(null);
     controlPendingGit = null;
+    confirmDiscardDraft = false;
+    savingDraft = false;
     controlAddHostDraft = '';
     controlListsError = null;
     controlEffectiveOpen = {};
@@ -385,6 +394,22 @@ ${systemScript}
     if (controlUnavailable) return 'The dashboard cannot reach this session to change its rules: ' + controlUnavailable;
     return 'These rules can only be changed for a running session the dashboard can reach.';
   }
+
+  // The session's staged (unsaved) file and Git changes, from its status answer: held by the
+  // session, never written to .vajra.json until the reviewed batch is saved. Null when there is
+  // no batch (or the answer predates staging, from an older session).
+  function draftOf(status) {
+    if (!status || !status.draft) return null;
+    var draft = status.draft;
+    if ((!draft.rights || !draft.rights.length) && !draft.git) return null;
+    return draft;
+  }
+  function draftRightsByPath(draft) {
+    var out = Object.create(null);
+    if (draft) (draft.rights || []).forEach(function (entry) { out[entry.path] = entry.after; });
+    return out;
+  }
+  function gitWord(mode) { return mode === 'commit' ? 'Allow commits' : 'Read only'; }
 
   // The agents a record can name. Only these make a session an agent session: a recorded name that is none of them still shows, under Commands, as the text it is.
   var KNOWN_AGENT_NAMES = ['claude', 'opencode', 'codex'];
@@ -774,30 +799,46 @@ ${systemScript}
   // and resumes the agent. A headless session has no restart loop, so it gets no button. Alongside it, the
   // session's own pending change (from its control socket) gets its Apply: a live network change applies
   // with no restart, any other pending change applies and restarts through the socket, saying why first.
+  // While file or Git changes are staged (unsaved), neither button is offered: the one way to restart
+  // for them is the review panel in the Files tab, whose Save changes and restart shell also applies
+  // anything already saved, and a plain restart here would leave the staged batch behind unsaved with
+  // nothing saying so. The notice below just points there.
   // Every button is bound to the session it was rendered for; a late answer for a session no longer
   // selected is ignored rather than shown under the new one.
   function renderRestartBox(into, session) {
     if (!session || session.state !== 'running' || session.headless) return;
     var forId = session.id;
-    var wrap = el('div'); wrap.id = 'restart-box';
-    var button = el('button', 'secondary', session.rulesChanged ? 'Restart to apply the new rules' : 'Restart session');
-    button.type = 'button';
-    button.onclick = function () {
-      button.disabled = true;
-      api('/api/sessions/' + encodeURIComponent(forId) + '/restart', {}).then(function (data) {
-        if (forId !== selectedId) return;
-        show(data.message || 'Restart requested.', false);
-        pollSessions();
-      }, function (error) { if (forId !== selectedId) return; show(error.message, true); pollDetail(); });
-    };
-    button.title = 'Reads the rules on disk again and resumes the agent.';
-    wrap.appendChild(button);
-    into.appendChild(wrap);
-    if (session.rulesChanged) into.appendChild(el('span', 'muted', 'The rules on disk differ from the ones this session started with.'));
     var status = controlSessionId === forId ? controlStatus : null;
+    var draft = draftOf(status);
+    var wrap = el('div'); wrap.id = 'restart-box';
+    if (draft || Object.keys(controlPendingRights).length > 0 || controlPendingGit !== null) {
+      if (activeTab !== 'files') {
+        wrap.appendChild(el('span', 'muted', 'Unsaved file or Git changes are waiting to be reviewed in the Files tab. '));
+        var review = el('button', 'secondary', 'Review unsaved changes');
+        review.type = 'button';
+        review.onclick = function () { openTab('files'); };
+        wrap.appendChild(review);
+      }
+      into.appendChild(wrap);
+    } else {
+      var button = el('button', 'secondary', session.rulesChanged ? 'Restart to apply the new rules' : 'Restart session');
+      button.type = 'button';
+      button.onclick = function () {
+        button.disabled = true;
+        api('/api/sessions/' + encodeURIComponent(forId) + '/restart', {}).then(function (data) {
+          if (forId !== selectedId) return;
+          show(data.message || 'Restart requested.', false);
+          pollSessions();
+        }, function (error) { if (forId !== selectedId) return; show(error.message, true); pollDetail(); });
+      };
+      button.title = 'Reads the rules on disk again and resumes the agent.';
+      wrap.appendChild(button);
+      into.appendChild(wrap);
+      if (session.rulesChanged) into.appendChild(el('span', 'muted', 'The rules on disk differ from the ones this session started with.'));
+    }
     var change = status && status.change;
     // What the session itself says the change needs, and what the restart would end (text only: process names come from the shell).
-    if (change && change.kind === 'restart') {
+    if (!draft && Object.keys(controlPendingRights).length === 0 && controlPendingGit === null && change && change.kind === 'restart') {
       var detail = ctlChangeDetail(change, status.preview);
       if (detail) line(into, detail, 'muted');
       var applyRestart = el('button', '', 'Apply and restart shell');
@@ -812,7 +853,7 @@ ${systemScript}
       };
       into.appendChild(applyRestart);
     }
-    if (change && change.kind === 'live') {
+    if (!draft && Object.keys(controlPendingRights).length === 0 && controlPendingGit === null && change && change.kind === 'live') {
       var applyNow = el('button', '', 'Apply the network change now');
       applyNow.type = 'button';
       applyNow.onclick = function () {
@@ -1020,12 +1061,15 @@ ${systemScript}
     });
   }
 
-  // One rights edit, bound to the session it was rendered for. What was ticked is kept as pending until
-  // the session answers, so a poll re-render in between cannot untick it; a failed edit is dropped and
-  // the tree goes back to what the session holds.
-  function postRights(forId, entry, desired) {
+  // One rights tick, bound to the session it was rendered for: it stages the change with the
+  // session (nothing is written to .vajra.json yet; the review panel in the Files tab is where the
+  // batch is saved or discarded). What was ticked is kept as pending until the session answers, so
+  // a poll re-render in between cannot untick it; a refused tick is dropped and the tree goes back
+  // to what the session holds, staged or on disk.
+  function stageRights(forId, entry, desired) {
     controlPendingRights[entry.path] = { read: desired.read, write: desired.write, delete: desired.delete, create: desired.create };
-    api('/api/sessions/' + encodeURIComponent(forId) + '/control/rights', { path: entry.path, isDir: entry.isDir, read: desired.read, write: desired.write, delete: desired.delete, create: desired.create }).then(function () {
+    if (lastDetail) renderDetail(lastDetail);
+    api('/api/sessions/' + encodeURIComponent(forId) + '/control/draft/rights', { path: entry.path, isDir: entry.isDir, read: desired.read, write: desired.write, delete: desired.delete, create: desired.create }).then(function () {
       if (forId !== selectedId) return;
       delete controlPendingRights[entry.path];
       pollDetail();
@@ -1053,12 +1097,17 @@ ${systemScript}
       option.textContent = pair[1];
       select.appendChild(option);
     });
-    select.value = controlPendingGit || controlStatus.git || 'read-only';
+    var stagedGit = controlStatus && controlStatus.draft ? controlStatus.draft.git : null;
+    select.value = controlPendingGit || (stagedGit ? stagedGit.to : null) || controlStatus.git || 'read-only';
+    select.disabled = controlPendingGit !== null;
     select.onchange = function () {
+      // Staged with the file rights, not saved: the review panel below is where the batch that
+      // contains this Git change is saved and restarted, or discarded.
       var next = select.value;
       controlPendingGit = next;
       select.disabled = true;
-      api('/api/sessions/' + encodeURIComponent(forId) + '/control/git', { git: next }).then(function () {
+      if (lastDetail) renderDetail(lastDetail);
+      api('/api/sessions/' + encodeURIComponent(forId) + '/control/draft/git', { git: next }).then(function () {
         if (forId !== selectedId) return;
         controlPendingGit = null;
         pollDetail();
@@ -1071,7 +1120,95 @@ ${systemScript}
     };
     row.appendChild(select);
     into.appendChild(row);
-    line(into, 'Changes take effect after Apply and restart shell.', 'muted');
+    line(into, 'Choosing a mode stages the Git change with the file rights above. Nothing is saved until you save and restart from the review panel below.', 'muted');
+  }
+
+  // The review of everything staged in the Files tab, before any of it is saved: each right that
+  // would change (allowed/not allowed, before and after), the Git change, why a restart is needed,
+  // and the restart preview (what resumes, what ends). Saving writes the whole batch to
+  // .vajra.json at once and restarts the shell, applying anything already saved too; discarding
+  // forgets the batch and leaves the file unchanged. The one save action is labelled for both.
+  function renderDraftReview(into, detail) {
+    var forId = detail.session.id;
+    var status = controlSessionId === forId ? controlStatus : null;
+    var draft = draftOf(status);
+    if (!draft) { confirmDiscardDraft = false; return; }
+    var box = el('div', 'draft-review' + (draft.conflict ? ' conflict' : ''));
+    var editsInFlight = Object.keys(controlPendingRights).length > 0 || controlPendingGit !== null;
+    box.id = 'draft-review';
+    box.appendChild(el('h3', 'subhead', 'Unsaved changes \\u2014 review before saving'));
+    line(box, 'These changes are held by this session only. They have not been written to .vajra.json, and the running shell is unchanged.', 'muted');
+    (draft.rights || []).forEach(function (entry) {
+      var label = entry.path === '' ? '(project root)' : entry.path + (entry.isDir ? '/' : '');
+      var diffs = [];
+      [['Read', 'read'], ['Write', 'write'], ['Delete', 'delete'], ['Create', 'create']].forEach(function (pair) {
+        var before = !!(entry.before && entry.before[pair[1]]);
+        var after = !!(entry.after && entry.after[pair[1]]);
+        if (before !== after) diffs.push(pair[0] + ': ' + (before ? 'allowed' : 'not allowed') + ' \\u2192 ' + (after ? 'allowed' : 'not allowed'));
+      });
+      line(box, label + (diffs.length ? ' \\u2014 ' + diffs.join(', ') : ' \\u2014 no net change by itself; it is kept because a folder above it also changed'), 'mono');
+    });
+    if ((draft.rights || []).some(function (entry) { return entry.isDir && entry.path !== ''; })) {
+      line(box, 'Folder changes can affect items inside. Their rows show saved rights unless those items are also staged.', 'muted');
+    }
+    if (draft.git) line(box, 'Git access: ' + gitWord(draft.git.from) + ' \\u2192 ' + gitWord(draft.git.to), 'mono');
+    var explanation = ctlChangeDetail({ reasons: draft.reasons || [] }, status.preview);
+    if (explanation) line(box, explanation);
+    if (!status.preview) line(box, 'The restart preview is not available for this session, so what resumes and what ends cannot be shown here.', 'muted');
+    if (status.change && status.change.kind === 'restart') line(box, 'Saving and restarting also applies the changes already saved in .vajra.json.', 'muted');
+    if (draft.conflict) line(box, draft.conflict, 'muted');
+    var row = el('div', 'draft-actions');
+    if (confirmDiscardDraft) {
+      row.appendChild(el('span', '', 'Discard all unsaved file and Git changes? .vajra.json will not change.'));
+      var yes = el('button', 'confirm', 'Yes, discard them');
+      yes.type = 'button';
+      yes.disabled = savingDraft || editsInFlight;
+      yes.onclick = function () {
+        yes.disabled = true;
+        api('/api/sessions/' + encodeURIComponent(forId) + '/control/draft/discard', {}).then(function () {
+          if (forId !== selectedId) return;
+          confirmDiscardDraft = false;
+          show('Discarded the unsaved changes. .vajra.json was not changed.', false);
+          pollDetail();
+        }, function (error) { if (forId !== selectedId) return; show(error.message, true); pollDetail(); });
+      };
+      var keep = el('button', 'secondary', 'Keep them');
+      keep.type = 'button';
+      keep.onclick = function () { confirmDiscardDraft = false; if (lastDetail) renderDetail(lastDetail); };
+      row.appendChild(yes);
+      row.appendChild(keep);
+    } else {
+      var save = el('button', '', 'Save changes and restart shell');
+      save.type = 'button';
+      save.disabled = savingDraft || editsInFlight || !!draft.conflict;
+      save.title = draft.conflict ? 'Saving is refused until the unsaved changes are discarded: ' + draft.conflict : 'Writes the reviewed changes to .vajra.json together, then restarts the shell.';
+      save.onclick = function () {
+        if (savingDraft || Object.keys(controlPendingRights).length > 0 || controlPendingGit !== null) return;
+        savingDraft = true;
+        save.disabled = true;
+        discard.disabled = true;
+        api('/api/sessions/' + encodeURIComponent(forId) + '/control/draft/save', {}).then(function (data) {
+          if (forId !== selectedId) return;
+          savingDraft = false;
+          confirmDiscardDraft = false;
+          show(data && data.restarted ? 'Saved the unsaved changes. Restarting the shell\\u2026' : data && data.live ? 'Saved the unsaved changes, and applied the network change now with no restart.' : 'Saved the unsaved changes.', false);
+          pollDetail();
+        }, function (error) {
+          if (forId !== selectedId) return;
+          savingDraft = false;
+          show(error.message, true);
+          pollDetail();
+        });
+      };
+      var discard = el('button', 'secondary', 'Discard unsaved changes');
+      discard.type = 'button';
+      discard.disabled = savingDraft || editsInFlight;
+      discard.onclick = function () { confirmDiscardDraft = true; if (lastDetail) renderDetail(lastDetail); };
+      row.appendChild(save);
+      row.appendChild(discard);
+    }
+    box.appendChild(row);
+    into.appendChild(box);
   }
 
   // Files, upper half: the permissions edited here, drawn from the folders the poll fetched
@@ -1084,19 +1221,25 @@ ${systemScript}
     var treeBox = el('div');
     treeBox.id = 'perm-tree';
     into.appendChild(treeBox);
+    // Staged rights overlay the on-disk ones in the tree (an edit still in flight wins over the
+    // staged answer the last poll fetched), so a ticked box stays ticked while its batch is unsaved.
+    var shown = draftRightsByPath(draftOf(controlStatus));
+    Object.keys(controlPendingRights).forEach(function (path) { shown[path] = controlPendingRights[path]; });
     ctlRenderTree(treeBox, {
       expanded: controlExpanded,
-      pending: controlPendingRights,
+      pending: shown,
+      inFlight: controlPendingRights,
       getFolder: function (path) { return controlLists[path] || null; },
       onExpand: function (path) {
         if (forId !== selectedId) return;
         controlExpanded[path] = !controlExpanded[path];
         pollDetail();
       },
-      onToggle: function (entry, desired) { postRights(forId, entry, desired); },
+      onToggle: function (entry, desired) { stageRights(forId, entry, desired); },
     });
-    line(into, 'Tick a box to change a right. Changes take effect after Apply and restart shell.', 'muted');
+    line(into, 'Tick a box to stage a change. Nothing is saved yet: review the staged changes below, then save and restart, or discard them.', 'muted');
     renderGitControl(into, detail);
+    renderDraftReview(into, detail);
   }
 
   // Recent denials from the running shell, with a one-click Allow: the

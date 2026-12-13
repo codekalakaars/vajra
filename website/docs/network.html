@@ -119,7 +119,7 @@ approved hostname:443</code></pre></div>
 <ul>
 <li>It works on the agent&rsquo;s next attempt, with no restart.</li>
 <li>The shell cannot extend its own allowlist: the proxy&rsquo;s allow operation is a method only the host process holds, and CONNECT requests from inside cannot add an entry. Only additions are live.</li>
-<li>Removing a host, switching modes, and rights, Git or environment changes wait for <strong>Apply and restart shell</strong>.</li>
+<li>Removing a host and switching modes wait for <strong>Apply and restart shell</strong>. Rights and Git changes wait for the dashboard&rsquo;s staged batch to be saved and restarted (<strong>Save changes and restart shell</strong>); environment changes apply at the next restart.</li>
 </ul>
 <div class="callout warn"><p><strong>An allowed host is a data channel.</strong> The agent can send any readable project data to every allowed API. The proxy sees the requested name, resolved address and timing — CONNECT leaves TLS end-to-end — but cannot judge whether a request is appropriate.</p></div>
 

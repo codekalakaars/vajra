@@ -23,7 +23,7 @@ import { removeIfKilled } from '../session/reaper.js'
 import { compactPaths, displaySafe, labelledLines, listLines, proseLines, terminalWidth, wrapUnits } from './display.js'
 import { ensureProjectCache, projectCacheDir } from '../session/caches.js'
 import { auditGitStateAgainstPrevious, formatGitAudit, readGitAuditSnapshot, snapshotGitState, writeGitAuditSnapshot, type GitAuditSnapshot } from '../session/git-audit.js'
-import { SHIM_DIR, refreshNotice, writeNotice, type NoticeInput } from '../session/notice.js'
+import { OPENCODE_CAPTURE_FILE, SHIM_DIR, refreshNotice, writeNotice, type NoticeInput } from '../session/notice.js'
 import type { NetworkSession } from '../network/session.js'
 import { dedupeLoopbackEndpoints, type LoopbackEndpoint } from '../network/forward.js'
 import { bubblewrapArgs, SANDBOX_EGRESS_SOCKET } from '../view/launch.js'
@@ -73,6 +73,8 @@ export interface SessionLaunch {
   cgroupUnavailable?: { mode: 'auto'; reason: string; parentDir: string | null }
   traceZones?: TraceZones
   refreshNotice?: (allow: readonly string[]) => void
+  // Where the OpenCode launcher relay notes the session id OpenCode printed as it closed: a file in this session's own tmp folder, which cleanup removes with it. Read before cleanup, never kept.
+  opencodeSessionCapture?: string
 }
 
 export interface SessionLaunchOptions {
@@ -87,6 +89,8 @@ export interface SessionLaunchOptions {
   verbose?: boolean
   noNotice?: boolean
   workingDir?: string
+  // The project was found by walking up from workingDir to its .vajra.json: the startup lines say so, and name --project . as the way to confine only workingDir.
+  enclosingProject?: boolean
   /** Bind git config files unscrubbed: credentials in them become readable in the shell. */
   allowUnscrubbedGitConfig?: boolean
   loopbackPorts?: readonly LoopbackEndpoint[]
@@ -555,6 +559,12 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     if (resolved.has(note.agent)) messages.push(`${note.message}\n`)
   }
   messages.push(direct ? `vajra: run on ${projectRoot}\n` : `vajra: shell on ${projectRoot}\n`)
+  // The project boundary is named whenever the command starts below the project root, so a launch from a subdirectory never looks like a launch of the subdirectory alone.
+  if (options.enclosingProject === true && workingDir !== projectRoot) {
+    messages.push(`vajra: enclosing project: ${projectRoot} (.vajra.json above ${workingDir}); working directory kept: ${workingDir}. Pass --project . to confine only the current folder\n`)
+  } else if (workingDir !== projectRoot && workingDir.startsWith(`${projectRoot}/`)) {
+    messages.push(`vajra: working directory: ${workingDir} (inside the project at ${projectRoot})\n`)
+  }
   messages.push(...agentStateMessage(grantPolicy.agentState, home, everyAgent, outputWidth).map(line => `${line}\n`))
   if (!direct || chosen.length > 1) messages.push(`vajra: ${agentScopeLine(chosen)}\n`)
   if (grantedNames.length > 1) {
@@ -653,6 +663,8 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
           || line.includes('ignoring relative')
           || line.includes('ignored because this project has a')
           || line.includes('ignored .vajra.json')
+          || line.startsWith('vajra: enclosing project:')
+          || line.startsWith('vajra: working directory:')
           || keptEnvFirstLines.has(line)
           || auditMessages.includes(line)
           || view.gitWarnings.includes(line)
@@ -791,6 +803,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     ...(cgroupUnavailable === undefined ? {} : { cgroupUnavailable }),
     messages,
     ...(noticeBase !== null && restricted && !learning ? { refreshNotice: (allow: readonly string[]) => refreshNotice(shims, { ...noticeBase, network: { mode: 'restricted' as const, allow } }) } : {}),
+    opencodeSessionCapture: join(tmpSource, OPENCODE_CAPTURE_FILE),
     cleanup: () => {
       scrubStore.cleanup()
       for (const path of [shims, tmpSource, homeStage]) if (!removeTree(path)) process.stderr.write(`vajra: warning: could not remove ${displaySafe(path)}\n`)

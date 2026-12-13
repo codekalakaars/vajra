@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const dist = join(import.meta.dirname, '..', 'dist')
-const { cleanRelative, inheritedRights, listFolder, rightsFor, saveRights, withRights, RightsError } = await import(pathToFileURL(join(dist, 'panel', 'rights.js')).href)
+const { cleanRelative, draftConflict, inheritedRights, listFolder, rightsFor, saveDraftChanges, saveRights, validateDraftRights, withRights, RightsError } = await import(pathToFileURL(join(dist, 'panel', 'rights.js')).href)
 const { loadProjectPolicy } = await import(pathToFileURL(join(dist, 'guard', 'project-policy.js')).href)
 
 function project(t, files, policy) {
@@ -163,6 +163,34 @@ test('write already includes create, so asking for both writes only write', (t) 
   const root = project(t, ['src/a.ts'])
   saveRights(root, 'src', true, all(true, true, false, true))
   assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf-8')).paths, { 'src/': { write: true } })
+})
+
+test('a staged batch saves once: root create, a file rule and the Git mode land together', (t) => {
+  const root = project(t, ['a.txt', '.git/config'], { version: 1, env: { mode: 'filtered' } })
+  assert.equal(validateDraftRights(root, '', true, all(true, false, false, true)), '')
+  assert.throws(() => validateDraftRights(root, 'a.txt', false, all(true, true, true)), RightsError)
+  saveDraftChanges(root, [
+    { path: 'a.txt', isDir: false, before: all(true), after: all(true, true) },
+    { path: '', isDir: true, before: all(true), after: all(true, false, false, true) },
+  ], 'commit')
+  const saved = JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf-8'))
+  assert.deepEqual(saved.default, { create: true })
+  assert.deepEqual(saved.paths, { 'a.txt': { write: true } })
+  assert.equal(saved.git, 'commit')
+  assert.deepEqual(saved.env, { mode: 'filtered' }, 'untouched keys survive the batch')
+})
+
+test('a draft conflicts only when the same rule or the Git mode moved underneath it', () => {
+  const base = { version: 1, git: 'commit', paths: { 'src/': { write: true } }, network: { mode: 'restricted', allow: [] } }
+  const changes = [{ path: 'a.txt', isDir: false, before: all(true), after: all(true, true) }]
+  assert.equal(draftConflict(base, { ...base, network: { mode: 'restricted', allow: ['x.example:443'] } }, changes, 'commit'), null)
+  assert.match(draftConflict(base, { ...base, paths: { 'src/': { write: true }, 'a.txt': { read: false } } }, changes, 'commit'), /rights for a\.txt changed/)
+  assert.match(draftConflict(base, { ...base, paths: { 'src/': { write: true, delete: true } } }, [{ path: 'src', isDir: true, before: all(true), after: all(true, true) }], null), /rights for src\/ changed/)
+  assert.match(draftConflict(base, { version: 1, paths: {} }, [], 'commit'), /Git access changed/)
+  assert.equal(draftConflict(base, { version: 1, git: 'commit', paths: {} }, [], 'read-only'), null, 'the staged Git value arriving on disk by itself is no conflict')
+  const child = [{ path: 'src/a.txt', isDir: false, before: all(true, true), after: all(true, true) }]
+  assert.match(draftConflict(base, { ...base, default: { read: false } }, child, null), /project defaults changed/)
+  assert.match(draftConflict(base, { ...base, paths: { 'src/': { read: false } } }, child, null), /rights for src\/.*inherits/)
 })
 
 test('hiding a name inside a folder that can only be deleted from is refused by the view, with its own reason', (t) => {

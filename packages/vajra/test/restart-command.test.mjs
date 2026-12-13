@@ -62,6 +62,17 @@ test('restart asks the one running session in this project to restart, and the c
   assert.equal(session.child.exitCode, null, 'the same vajra process carried on')
 })
 
+test('restart with no id finds the enclosing project session from a subdirectory', { skip }, async t => {
+  const fx = fixture(t)
+  const session = fx.start([], 'echo x >> src/runs; sleep 60')
+  await fx.waitFor(() => fx.runs() === 1, 'the first start')
+  const result = fx.vajra(['restart'], join(fx.project, 'src'))
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout + result.stderr, /Restart requested for session/)
+  await fx.waitFor(() => fx.runs() === 2, 'the restarted command')
+  assert.equal(session.child.exitCode, null, 'the same vajra process carried on')
+})
+
 test('a SIGUSR2 sent from inside the shell does not restart the session', { skip }, async t => {
   const fx = fixture(t)
   const session = fx.start([], 'echo x >> src/runs; ls /proc > src/procs; kill -USR2 1 2>>src/procs; echo after >> src/procs')

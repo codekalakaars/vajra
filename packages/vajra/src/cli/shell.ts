@@ -31,14 +31,14 @@ import {
 } from './learn.js'
 import type { TraceZones } from '../activity/trace.js'
 // The control socket server is imported lazily below: a headless run never starts it.
-import { agentOf, findAgent, findCommand, findShellInnerPid, planRestart, resumeCommand, type RunningAgent } from '../session/resume.js'
+import { agentOf, findAgent, findCommand, findShellInnerPid, planRestart, readCapturedOpencodeSessionId, rebuildResumeCommand, resumeCommand, type RunningAgent } from '../session/resume.js'
 import { procStartTime, waitGone } from '../platform/processes.js'
 import { auditGitState, formatGitAudit } from '../session/git-audit.js'
 import { probeBubblewrap, requireNetworkNamespace } from '../view/launch.js'
 import { POLICY_FILE } from '../guard/project-policy.js'
 import { beginNoPolicySession, enclosingPolicyWarnings, liveMarkerExists, rejectPlantedPolicy, type NoPolicySession } from '../guard/policy-trust.js'
 import { loadLaunchPolicy, prepareLaunch, type LaunchPolicyResolution, type SessionLaunch } from './session-launch.js'
-import { askProjectConsent, canAsk } from './consent.js'
+import { askProjectConsent, askYesNo, canAsk } from './consent.js'
 import { timingMark, timingMeasure, timingMeasureAsync } from '../timing.js'
 import { classifyChange, type ChangeReport } from '../session/change.js'
 import { startOverloadGuard } from '../session/overload-guard.js'
@@ -49,7 +49,7 @@ import { controlSocketPath, prepareControlDir, stateInsideProject } from '../ses
 import { restartPreview } from '../session/preview.js'
 import { closeFd } from '@codekalakaars/vajra-sandbox'
 import { startTracing } from '../activity/trace.js'
-import { canonicalHome, homeProjectWarning, resolveProject } from './project-root.js'
+import { canonicalHome, findEnclosingProject, homeProjectWarning, resolveProject } from './project-root.js'
 import { availableParallelism } from 'node:os'
 import { cgroupLimitHitText, defaultProcessCapTasks, type CgroupLimits, type CgroupMode } from '../session/cgroup.js'
 import { displaySafe } from './display.js'
@@ -115,6 +115,7 @@ interface Ended {
   resume: string[] | null
   command: string[] | null
   droppedFlags?: string[]
+  sessionNote?: string
   agent?: string
 }
 
@@ -172,7 +173,7 @@ function recordDecision(decision: { host: string; port: number; kind: 'allowed' 
   recordNet({ host: decision.host, port: decision.port, outcome: decision.kind, reason: decision.reason })
 }
 
-function startSession(projectRoot: string, bwrap: string, request: SessionRequest, network: NetworkSessionManager, options: SessionRunOptions & { headless: boolean; workingDir: string; learnCollector?: LearnCollector }): Promise<Session> {
+function startSession(projectRoot: string, bwrap: string, request: SessionRequest, network: NetworkSessionManager, options: SessionRunOptions & { headless: boolean; workingDir: string; enclosingProject?: boolean; learnCollector?: LearnCollector }): Promise<Session> {
   const applied = policyText(projectRoot)
   const resolution = timingMeasure('policy-resolution', () => loadLaunchPolicy(projectRoot, {
     ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
@@ -243,6 +244,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         ...(options.learnNetwork ? { learnNetwork: true } : {}),
         ...(options.learn ? { learn: true } : {}),
         ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
+        ...(options.enclosingProject === true ? { enclosingProject: true } : {}),
         ...(loopbackPorts.length > 0 ? { loopbackPorts } : {}),
         ...(options.publishPorts !== undefined && options.publishPorts.length > 0 ? { publishPorts: options.publishPorts } : {}),
         ...(traceMode === 'off' ? {} : { trace: true, ...(traceMode === 'reads' ? { traceReads: true } : {}), ...(traceMode === 'exec' ? { traceExecOnly: true } : {}) }),
@@ -253,7 +255,8 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
       startRecording(projectRoot, request, options, resolution)
       recordCgroup(cgroupMetaForLaunch(launch, cgroupMode))
       if (launch.cgroupUnavailable !== undefined) {
-        currentActivityLog()?.note(`kernel limits are not active (auto unavailable): ${launch.cgroupUnavailable.reason}`)
+        // Short on purpose: the full reason is in the session's cgroup record, which status and the Overview tab show.
+        currentActivityLog()?.note('hard resource limits are off; Vajra’s own checks are still on (`vajra status` says why)')
       }
       if (options.learn === true) currentActivityLog()?.note('learning run (--learn): file attempts are being recorded for an end-of-run proposal; confinement is unchanged')
 
@@ -317,6 +320,19 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         child.once('error', error => { void stop().then(() => reject(error)) })
         child.once('exit', (code, signal) => {
           timingMark('command-exited')
+          // The OpenCode relay notes the id OpenCode printed as it closed before this child exits, and cleanup removes the folder it is in, so a restart reads it here, before any teardown. It is set only when the command that just ended was OpenCode's.
+          let finalRebuilt = rebuilt
+          if (restarting) {
+            const knownForCapture = request.kind === 'command' ? agentOf(request.command) : agent?.name
+            if (knownForCapture === 'opencode') {
+              const captured = readCapturedOpencodeSessionId(launch.opencodeSessionCapture)
+              if (captured !== null) {
+                finalRebuilt = request.kind === 'shell'
+                  ? (agent !== null ? rebuildResumeCommand('opencode', agent.argv, { exact: agent.argvExact, capturedSessionId: captured }) : null)
+                  : rebuildResumeCommand('opencode', request.command, { capturedSessionId: captured })
+              }
+            }
+          }
           void (async () => {
             await stop()
             const audit = launch.gitAudit ? auditGitState(projectRoot, launch.gitAudit) : []
@@ -326,9 +342,10 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
             resolve({
               restart: restarting,
               code: securityFailure ? 125 : code ?? (signal ? 128 + (signalConstants.signals[signal] ?? 0) : 1),
-              resume: request.kind === 'shell' && agent ? (rebuilt?.command ?? resumeCommand(agent.name)) : null,
-              command: request.kind === 'command' ? (rebuilt?.command ?? (known ? resumeCommand(known) : [...request.command])) : null,
-              ...(rebuilt && restarting ? { droppedFlags: [...rebuilt.dropped, ...rebuilt.secretDropped.map(flag => `${flag} (secret-looking)`)] } : {}),
+              resume: request.kind === 'shell' && agent ? (finalRebuilt?.command ?? resumeCommand(agent.name)) : null,
+              command: request.kind === 'command' ? (finalRebuilt?.command ?? (known ? resumeCommand(known) : [...request.command])) : null,
+              ...(finalRebuilt && restarting ? { droppedFlags: [...finalRebuilt.dropped, ...finalRebuilt.secretDropped.map(flag => `${flag} (secret-looking)`)] } : {}),
+              ...(finalRebuilt?.sessionNote !== undefined && restarting ? { sessionNote: finalRebuilt.sessionNote } : {}),
               ...(request.kind === 'command' && known ? { agent: known } : request.kind === 'command' ? { agent: request.agent } : {}),
             })
           })()
@@ -344,6 +361,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         const direct = request.kind === 'command' && agent === null ? findCommand(child.pid, request.command) : null
         const target = agent?.pid ?? direct
         if (target !== null && target !== undefined && target !== child.pid) {
+          // For OpenCode the target is its launcher relay when one is running (the foreground agent process above); the relay turns this SIGTERM into OpenCode's own Ctrl+C quit, which prints the session line the relay notes for the restart. The wait and the harder escalation below are unchanged, so an OpenCode that ignores it is still stopped.
           process.kill(target, 'SIGTERM')
           await waitGone(target, 4000)
         }
@@ -372,11 +390,24 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
   if (options.cgroupMode === 'off' && options.cgroupDir !== undefined) {
     throw new Error('--no-cgroup and --cgroup-dir cannot be used together: --no-cgroup turns kernel limits off, --cgroup-dir forces them on under a named parent')
   }
-  // The project refusal comes before anything is created, in every mode.
-  const resolved = resolveProject({
+  let resolved = resolveProject({
     ...(options.project !== undefined ? { project: options.project } : {}),
     ...(options.allowHomeProject ? { allowHomeProject: true } : {}),
   })
+  const enclosingProject = options.project === undefined ? findEnclosingProject(resolved.workingDir) : undefined
+  if (enclosingProject !== undefined) {
+    const enclosing = displaySafe(enclosingProject)
+    const current = displaySafe(resolved.workingDir)
+    if (canAsk(headless)) {
+      const accepted = await askYesNo(`vajra: found a project policy in ${enclosing}. Use that project while working in ${current}? [y/N] `, process.stdin, process.stderr)
+      if (accepted) {
+        const currentDir = resolved.workingDir
+        resolved = { ...resolveProject({ project: enclosingProject, ...(options.allowHomeProject ? { allowHomeProject: true } : {}) }), discoveredFrom: currentDir }
+      }
+    } else {
+      process.stderr.write(`vajra: project policy found in ${enclosing}; using ${current}. Pass --project with the enclosing path to use it.\n`)
+    }
+  }
   const projectRoot = resolved.projectRoot
   if (resolved.allowedHomeProject) process.stderr.write(homeProjectWarning(projectRoot))
   if (stateInsideProject(projectRoot)) {
@@ -562,7 +593,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
           stopWatchingDashboard = watchDashboard({ browser })
         }
       }
-      current = await startSession(projectRoot, bubblewrap.path, next, network, { ...options, headless, workingDir: resolved.workingDir, ...(learnCollector !== null ? { learnCollector } : {}) })
+      current = await startSession(projectRoot, bubblewrap.path, next, network, { ...options, headless, workingDir: resolved.workingDir, ...(resolved.discoveredFrom !== undefined ? { enclosingProject: true } : {}), ...(learnCollector !== null ? { learnCollector } : {}) })
       learnSessionStarted = true
       recordPolicyApplied(current.applied)
       control ??= await startControlOnce()
@@ -682,6 +713,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
         process.stderr.write(`vajra: rules changed, restarting ${known ? `agent ${known}` : 'the command'}${known ? droppedNote : ''}\n`)
         next = { kind: 'command', command: ended.command ?? next.command, ...(ended.agent !== undefined ? { agent: ended.agent } : {}), ...(next.allowUnscrubbedGitConfig ? { allowUnscrubbedGitConfig: true } : {}) }
       }
+      if (ended.sessionNote !== undefined) process.stderr.write(displayLine(`vajra: opencode: ${ended.sessionNote}\n`))
     }
   } finally {
     process.removeListener('SIGINT', onInterrupt)
@@ -838,7 +870,7 @@ function startRecording(projectRoot: string, request: SessionRequest, options: S
       ...(request.kind === 'command' ? { command: request.command } : {}),
       ...(agent !== undefined ? { agent } : {}),
     })
-    policyLine = loaded.policy.fromFile ? '.vajra.json' : (options.preset ?? 'balanced')
+    policyLine = loaded.policy.fromFile ? '.vajra.json' : loaded.effectivePreset
     network = options.learnNetwork ? 'learning' : loaded.policy.network.mode === 'restricted' ? 'restricted' : 'open'
     allowlistSize = network === 'restricted' ? loaded.policy.network.effective.length : null
     if (loaded.chosen.length === 1) named = loaded.chosen[0]?.name ?? null

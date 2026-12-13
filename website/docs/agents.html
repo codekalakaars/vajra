@@ -122,11 +122,11 @@ vajra --agent claude,codex</code></pre></div>
 <p>When a session restarts (<strong>Apply and restart shell</strong>, or <code>vajra restart</code>), a known agent is resumed with its own continue option, keeping the allowlisted options it was started with — its model, permission mode, settings and config choices, and similar flags its <code>--help</code> documents:</p>
 <div class="table-wrap"><table><thead><tr><th scope="col">Agent</th><th scope="col">Restarted with</th></tr></thead><tbody>
 <tr><td><code>claude</code></td><td><code>claude &lt;kept options&gt; --continue</code></td></tr>
-<tr><td><code>opencode</code></td><td><code>opencode &lt;kept options&gt; --continue</code></td></tr>
+<tr><td><code>opencode</code></td><td><code>opencode &lt;kept options&gt; -s &lt;session it printed as it closed&gt;</code></td></tr>
 <tr><td><code>codex</code></td><td><code>codex resume &lt;kept options&gt; --last</code></td></tr>
 </tbody></table></div>
 <p>Anything else is not carried over, and the restart line names it: an unknown flag, a print-mode or one-shot placement flag, and a flag or value that turns the agent&rsquo;s own checks off (for example <code>--dangerously-skip-permissions</code>) are dropped.</p>
-<p>A prompt is never re-sent, a one-shot resume selector is replaced by the continue option above, and a flag that looks like a credential is dropped without its value being printed or passed on.</p>
+<p>A prompt is never re-sent, a one-shot resume selector is replaced by the continue option above, and a flag that looks like a credential is dropped without its value being printed or passed on. OpenCode is the exception to “continue”: as it closes it prints a <code>Continue opencode -s &lt;id&gt;</code> line, and a small launcher relay on its private terminal notes that id for the restart, so the exact conversation reopens even if another terminal has a newer one, and even if you switched conversations inside OpenCode after launching it with a different <code>-s</code>. When no id was printed, the launch&rsquo;s own <code>-s</code> is reused if it had one; otherwise OpenCode opens without continuing a conversation and the restart line says so.</p>
 <p>A direct <code>vajra run -- &lt;command&gt;</code> that is not a known agent restarts with the same command and arguments, unchanged. See <a href="dashboard.html#changing-rules">Dashboard</a>.</p>
 <nav class="prev-next" aria-label="Previous and next documentation pages"><a href="commands.html">← Commands</a><a href="configuration.html">Configuration →</a></nav></div></div></main><footer class="site-footer"><div class="container footer-inner">
 <div><p><strong>Vajra</strong> — free software under the <span>Apache License 2.0</span>.</p>

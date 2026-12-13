@@ -64,6 +64,10 @@ function unexpectedDenials(denials, presetHosts) {
 
 const TRANSIENT_HTTP = /status code:?\s*(?:429|5\d\d)\b|HTTP\/[\d.]+\s+(?:429|5\d\d)\b|\b429\b[^\n]{0,80}Too Many Requests|Too Many Requests[^\n]{0,40}\b429\b|returned error:?\s*(?:429|5\d\d)\b/i
 const TRANSIENT_PROXY_REASON = /^(?:resolved to a blocked address|could not resolve|could not connect|the proxy is at its connection limit)$/
+// A registry answering 429 has rate-limited this machine's address. Vajra's
+// proxy never sends that status, so the request got through, and the failed
+// install says nothing about the preset either way.
+const RATE_LIMITED = /status code:?\s*429\b|HTTP\/[\d.]+\s+429\b|\b429\b[^\n]{0,80}Too Many Requests|Too Many Requests[^\n]{0,40}\b429\b|returned error:?\s*429\b/i
 
 function transientFailure(stdout, stderr, denials, presetHosts) {
   if (TRANSIENT_HTTP.test(`${stdout}\n${stderr}`)) return true
@@ -388,10 +392,18 @@ for (const case_ of cases) {
         record(case_, 'pass', `preset ${case_.preset} sufficient for ${case_.toolLabel} install; example.com refused${attempt === 2 ? ' (on the one transient retry)' : ''}`)
         return
       }
-      if (attempt === 1 && !result.error && stdout.includes('INSTALL_FAILED') && unexpected.length === 0 && transientFailure(stdout, stderr, denials, presetHosts)) {
+      // Only a failed install that stayed inside the preset can be excused.
+      const installFailed = !result.error && stdout.includes('INSTALL_FAILED') && unexpected.length === 0
+      if (attempt === 1 && installFailed && transientFailure(stdout, stderr, denials, presetHosts)) {
         t.diagnostic(`attempt 1 failed with a transient registry/proxy signal for preset ${case_.preset}; retrying once with a fresh fixture and tool cache`)
         await new Promise(resolve => setTimeout(resolve, 30_000))
         continue
+      }
+      if (installFailed && RATE_LIMITED.test(`${stdout}\n${stderr}`)) {
+        const reason = `not verified: the registry answered 429 Too Many Requests${attempt === 2 ? ', also after one retry' : ''}`
+        record(case_, 'skip', reason)
+        t.skip(reason)
+        return
       }
       record(case_, 'fail', `${failure}; denied: ${denials.join(', ') || '(none)'}`)
       assert.fail(`${failure}\n${diagnostic}`)

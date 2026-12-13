@@ -162,6 +162,13 @@ function fakeSession(t) {
           pending: false,
           change: { kind: 'none', reasons: [], added: [] },
           preview: null,
+          draft: {
+            rights: [{ path: 'a.txt', isDir: false, before: { read: true, write: false, delete: false, create: false, evil: true }, after: { read: true, write: true, delete: false, create: false }, junk: 'drop me' }],
+            git: { from: 'read-only', to: 'commit', junk: 'drop me' },
+            reasons: ['rights changed (a path rule)', 'bad \u001b[31mreason'],
+            conflict: 'changed \u001b[31mon disk',
+            junk: 'drop me',
+          },
           agent: 'claude',
           problem: null,
           overload: { level: 'warning', why: 'hot \u001b[31mhost', actsInMs: 5000 },
@@ -207,6 +214,7 @@ function fakeSession(t) {
       if (req.method === 'POST') {
         if (parsed.host === 'evil.example:443') return send(400, { error: 'refused \u001b[31mhost' })
         if (url.pathname === '/api/apply') return send(202, { ok: true, restarted: true, extra: 'drop' })
+        if (url.pathname === '/api/draft/save') return send(202, { ok: true, saved: true, restarted: true, extra: 'drop' })
         return send(200, {
           ok: true,
           live: true,
@@ -234,6 +242,10 @@ const ROUTES = [
   ['GET', '/list?path=src', undefined],
   ['POST', '/rights', { path: 'a.txt', isDir: false, read: true, write: true, delete: false, create: false }],
   ['POST', '/git', { git: 'commit' }],
+  ['POST', '/draft/rights', { path: 'a.txt', isDir: false, read: true, write: true, delete: false, create: false }],
+  ['POST', '/draft/git', { git: 'commit' }],
+  ['POST', '/draft/discard', {}],
+  ['POST', '/draft/save', {}],
   ['POST', '/allow', { host: 'refused.example:443' }],
   ['POST', '/network/allow', { host: 'new.example:443' }],
   ['POST', '/network/allow-denied', { host: 'refused.example:443' }],
@@ -263,6 +275,12 @@ test('every forwarded control route reaches the session with only its known fiel
   assert.equal(statusBody.git, 'read-only')
   assert.equal(statusBody.overload.level, 'warning')
   assert.equal('extraField' in statusBody, false, 'an extra session field was forwarded')
+  assert.deepEqual(statusBody.draft, {
+    rights: [{ path: 'a.txt', isDir: false, before: { read: true, write: false, delete: false, create: false }, after: { read: true, write: true, delete: false, create: false } }],
+    git: { from: 'read-only', to: 'commit' },
+    reasons: ['rights changed (a path rule)', 'bad \\x1b[31mreason'],
+    conflict: 'changed \\x1b[31mon disk',
+  }, 'the staged draft was rebuilt field by field, sanitized, with nothing extra forwarded')
 
   const network = await (await ui.call(at('/network'))).json()
   assert.equal(network.confirm.open, 'OPEN TEXT')
@@ -285,6 +303,7 @@ test('every forwarded control route reaches the session with only its known fiel
   const legacy = await (await ui.call(at(''))).json()
   assert.equal(legacy.available, true)
   assert.equal(legacy.change.kind, 'none')
+  assert.equal(legacy.draft.git.to, 'commit', 'the combined answer carries the staged draft too')
   assert.equal(legacy.denials[0].target, 'refused.example:443')
 
   const rights = await ui.call(at('/rights'), { method: 'POST', body: { path: 'a.txt', isDir: false, read: true, write: true, delete: false, create: false, evil: 'drop me' } })
@@ -294,6 +313,15 @@ test('every forwarded control route reaches the session with only its known fiel
   assert.equal('extra' in rightsBody, false)
 
   assert.equal((await ui.call(at('/git'), { method: 'POST', body: { git: 'commit', evil: 1 } })).status, 200)
+  assert.equal((await ui.call(at('/draft/rights'), { method: 'POST', body: { path: 'a.txt', isDir: false, read: true, write: true, delete: false, create: false, evil: 'drop me' } })).status, 200)
+  assert.equal((await ui.call(at('/draft/git'), { method: 'POST', body: { git: 'commit', evil: 1 } })).status, 200)
+  assert.equal((await ui.call(at('/draft/discard'), { method: 'POST', body: { anything: 'ignored' } })).status, 200)
+  const draftSaved = await ui.call(at('/draft/save'), { method: 'POST', body: { anything: 'ignored' } })
+  assert.equal(draftSaved.status, 202)
+  const draftSavedBody = await draftSaved.json()
+  assert.equal(draftSavedBody.saved, true, 'the saved flag of a batch save is forwarded')
+  assert.equal(draftSavedBody.restarted, true)
+  assert.equal('extra' in draftSavedBody, false)
   assert.equal((await ui.call(at('/allow'), { method: 'POST', body: { host: 'refused.example:443', evil: 1 } })).status, 200)
   assert.equal((await ui.call(at('/network/allow-denied'), { method: 'POST', body: { host: 'refused.example:443' } })).status, 200)
   assert.equal((await ui.call(at('/network/allow'), { method: 'POST', body: { host: 'new.example:443', evil: 1 } })).status, 200)
@@ -312,6 +340,10 @@ test('every forwarded control route reaches the session with only its known fiel
     'GET /api/network',
     'POST /api/rights',
     'POST /api/git',
+    'POST /api/draft/rights',
+    'POST /api/draft/git',
+    'POST /api/draft/discard',
+    'POST /api/draft/save',
     'POST /api/network/allow-denied',
     'POST /api/network/allow-denied',
     'POST /api/network/allow',
@@ -320,6 +352,10 @@ test('every forwarded control route reaches the session with only its known fiel
   ], 'each route forwarded to exactly its session route, with no extra query or path')
   assert.deepEqual(fake.received.find(r => r.url === '/api/rights').body, { path: 'a.txt', isDir: false, read: true, write: true, delete: false, create: false })
   assert.deepEqual(fake.received.find(r => r.url === '/api/git').body, { git: 'commit' })
+  assert.deepEqual(fake.received.find(r => r.url === '/api/draft/rights').body, { path: 'a.txt', isDir: false, read: true, write: true, delete: false, create: false })
+  assert.deepEqual(fake.received.find(r => r.url === '/api/draft/git').body, { git: 'commit' })
+  assert.deepEqual(fake.received.find(r => r.url === '/api/draft/discard').body, {})
+  assert.deepEqual(fake.received.find(r => r.url === '/api/draft/save').body, {})
   assert.deepEqual(fake.received.find(r => r.url === '/api/network/mode').body, { mode: 'open', confirm: 'OPEN TEXT' })
   assert.deepEqual(fake.received.find(r => r.url === '/api/apply').body, {}, 'apply forwards an empty object, whatever the caller sent')
   for (const post of fake.received.filter(r => r.method === 'POST')) {
@@ -378,6 +414,10 @@ test('wrong-typed, extra and oversized bodies are refused before anything is for
     ['/rights', { path: 'a.txt', isDir: false, read: true, write: true, delete: false, create: 'yes' }],
     ['/git', { git: 'writable' }],
     ['/git', { git: 42 }],
+    ['/draft/rights', { path: 'a.txt', isDir: false, read: true, write: true, delete: false, create: 'yes' }],
+    ['/draft/rights', { path: 42, isDir: false, read: true, write: true, delete: false }],
+    ['/draft/git', { git: 'writable' }],
+    ['/draft/git', { git: 42 }],
     ['/network/allow', { host: 42 }],
     ['/network/allow-denied', { host: null }],
     ['/allow', { host: 42 }],
@@ -489,8 +529,34 @@ test('through a real control server behind the socket, edits land in the policy 
 
   assert.deepEqual(await (await ui.call(at('/activity'))).json(), { running: false })
 
+  // Staged through the dashboard: held by the session, visible in status, discarded, then staged
+  // again and saved as one batch that restarts.
+  const beforeStaging = readFileSync(policyPath, 'utf-8')
+  assert.equal((await ui.call(at('/draft/rights'), { method: 'POST', body: { path: 'secret.txt', isDir: false, read: false, write: false, delete: false, create: false } })).status, 200)
+  assert.equal(readFileSync(policyPath, 'utf-8'), beforeStaging, 'staging a right wrote nothing')
+  const stagedStatus = await (await ui.call(at('/status'))).json()
+  assert.deepEqual(stagedStatus.draft.rights, [{
+    path: 'secret.txt',
+    isDir: false,
+    before: { read: true, write: true, delete: false, create: false },
+    after: { read: false, write: false, delete: false, create: false },
+  }])
+  assert.equal(stagedStatus.draft.conflict, null)
+  assert.equal((await ui.call(at('/draft/discard'), { method: 'POST', body: {} })).status, 200)
+  assert.equal((await (await ui.call(at('/status'))).json()).draft, null, 'discarding cleared the batch')
+  assert.equal(readFileSync(policyPath, 'utf-8'), beforeStaging, 'discarding wrote nothing either')
+
+  assert.equal((await ui.call(at('/draft/rights'), { method: 'POST', body: { path: 'secret.txt', isDir: false, read: false, write: false, delete: false, create: false } })).status, 200)
+  assert.equal((await ui.call(at('/draft/git'), { method: 'POST', body: { git: 'read-only' } })).status, 200)
+  const draftSaved = await ui.call(at('/draft/save'), { method: 'POST', body: {} })
+  assert.equal(draftSaved.status, 202, JSON.stringify(await draftSaved.clone().json()))
+  assert.equal((await draftSaved.json()).saved, true)
+  assert.equal(calls.applied, 1, 'saving the batch restarted the shell once')
+  assert.deepEqual(policy().paths['secret.txt'], { read: false })
+  assert.equal(policy().git, undefined, 'the staged Git change saved with the batch')
+
   const applied = await ui.call(at('/apply'), { method: 'POST', body: {} })
   assert.equal(applied.status, 202)
   assert.equal((await applied.json()).restarted, true)
-  assert.equal(calls.applied, 1)
+  assert.equal(calls.applied, 2)
 })

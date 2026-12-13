@@ -95,6 +95,7 @@ function uiControl(overrides = {}) {
     available: true,
     change: { kind: 'none', reasons: [], added: [] },
     preview: null,
+    draft: null,
     problem: null,
     denials: [],
     applied: { mode: 'restricted', presets: [], allow: [], effective: [] },
@@ -124,6 +125,7 @@ function bootDashboard({ sessions, details = {}, control = null, posts = {}, sta
         pending: (base.change?.kind ?? 'none') !== 'none',
         change: base.change ?? { kind: 'none', reasons: [], added: [] },
         preview: base.preview ?? null,
+        draft: base.draft ?? null,
         agent: 'claude',
         problem: base.problem ?? null,
         overload: base.overload ?? null,
@@ -183,6 +185,14 @@ function bootDashboard({ sessions, details = {}, control = null, posts = {}, sta
     if (m) return typeof posts.networkAllow === 'function' ? posts.networkAllow(decodeURIComponent(m[1])) : posts.networkAllow ?? { ok: true, live: false }
     m = url.match(/^\/api\/sessions\/([^/]+)\/control\/network\/mode$/)
     if (m) return typeof posts.networkMode === 'function' ? posts.networkMode(decodeURIComponent(m[1])) : posts.networkMode ?? { ok: true }
+    m = url.match(/^\/api\/sessions\/([^/]+)\/control\/draft\/rights$/)
+    if (m) return typeof posts.draftRights === 'function' ? posts.draftRights(decodeURIComponent(m[1])) : posts.draftRights ?? posts.rights ?? { ok: true }
+    m = url.match(/^\/api\/sessions\/([^/]+)\/control\/draft\/git$/)
+    if (m) return typeof posts.draftGit === 'function' ? posts.draftGit(decodeURIComponent(m[1])) : posts.draftGit ?? posts.git ?? { ok: true }
+    m = url.match(/^\/api\/sessions\/([^/]+)\/control\/draft\/save$/)
+    if (m) return typeof posts.draftSave === 'function' ? posts.draftSave(decodeURIComponent(m[1])) : posts.draftSave ?? { ok: true, saved: true, restarted: true }
+    m = url.match(/^\/api\/sessions\/([^/]+)\/control\/draft\/discard$/)
+    if (m) return typeof posts.draftDiscard === 'function' ? posts.draftDiscard(decodeURIComponent(m[1])) : posts.draftDiscard ?? { ok: true }
     m = url.match(/^\/api\/sessions\/([^/]+)\/control\/rights$/)
     if (m) return typeof posts.rights === 'function' ? posts.rights(decodeURIComponent(m[1])) : posts.rights ?? { ok: true }
     m = url.match(/^\/api\/sessions\/([^/]+)\/control\/git$/)
@@ -1479,24 +1489,26 @@ test('dashboard: the Files tab edits rights and Git mode for the selected runnin
   assert.match(h.visibleText(), /Git access/)
   assert.equal(h.byId('git-mode').value, 'read-only')
 
-  // Root first (4 boxes), then a.txt: its Write box is the sixth. Ticking it posts that path's new rights.
+  // Root first (4 boxes), then a.txt: its Write box is the sixth. Ticking it stages that path's
+  // new rights with the session; nothing is saved until the reviewed batch is saved.
   assert.ok(rightsBoxes(h).length >= 8)
   const writeBox = rightsBoxes(h)[5]
   assert.equal(writeBox.checked, false)
   writeBox.checked = true
   h.change(writeBox)
   await h.flush()
-  const rightsPost = h.fetchCalls.find(c => c.url === '/api/sessions/sess-1/control/rights')
-  assert.ok(rightsPost, 'rights were posted to the selected session')
+  const rightsPost = h.fetchCalls.find(c => c.url === '/api/sessions/sess-1/control/draft/rights')
+  assert.ok(rightsPost, 'rights were staged with the selected session, not saved')
   assert.equal(rightsPost.method, 'POST')
   assert.deepEqual(rightsPost.body, { path: 'a.txt', isDir: false, read: true, write: true, delete: false, create: false })
+  assert.ok(!h.fetchCalls.some(c => c.url === '/api/sessions/sess-1/control/rights'), 'no tick saved anything on its own')
 
   // Unticking Read on the re-rendered row clears the rights that depend on it.
   const readBox = rightsBoxes(h)[4]
   readBox.checked = false
   h.change(readBox)
   await h.flush()
-  const secondPost = h.fetchCalls.filter(c => c.url === '/api/sessions/sess-1/control/rights').at(-1)
+  const secondPost = h.fetchCalls.filter(c => c.url === '/api/sessions/sess-1/control/draft/rights').at(-1)
   assert.deepEqual(secondPost.body, { path: 'a.txt', isDir: false, read: false, write: false, delete: false, create: false })
 
   // A folder expands through the control list route for this session.
@@ -1510,9 +1522,82 @@ test('dashboard: the Files tab edits rights and Git mode for the selected runnin
 
   h.change(h.byId('git-mode'), 'commit')
   await h.flush()
-  const gitPost = h.fetchCalls.find(c => c.url === '/api/sessions/sess-1/control/git')
-  assert.ok(gitPost, 'git mode was posted to the selected session')
+  const gitPost = h.fetchCalls.find(c => c.url === '/api/sessions/sess-1/control/draft/git')
+  assert.ok(gitPost, 'git mode was staged with the selected session, not saved')
   assert.deepEqual(gitPost.body, { git: 'commit' })
+  assert.ok(!h.fetchCalls.some(c => c.url === '/api/sessions/sess-1/control/git'), 'the Git tick saved nothing on its own')
+})
+
+test('dashboard: staged changes are reviewed with the restart preview, saved with one action, and discardable as a batch', async () => {
+  const draft = {
+    rights: [{ path: 'a.txt', isDir: false, before: { read: true, write: false, delete: false, create: false }, after: { read: true, write: true, delete: false, create: false } }],
+    git: { from: 'read-only', to: 'commit' },
+    reasons: ['rights changed (a path rule)', 'git access changed'],
+    conflict: null,
+  }
+  const control = {
+    'sess-1': uiControl({
+      draft,
+      preview: { agent: 'claude', resume: 'claude --continue', dropped: ['--token'], others: ['vite'] },
+    }),
+  }
+  const boot = () => bootDashboard({ sessions: [uiSummary('sess-1')], details: { 'sess-1': uiDetail() }, control })
+
+  const { harness: h } = boot()
+  await h.flush()
+  // Outside the Files tab the staged batch is only pointed at, with the way there, never saved.
+  assert.match(h.visibleText(), /Unsaved file or Git changes are waiting/)
+  assert.equal(h.buttons('Save changes and restart shell').length, 0)
+  h.click(h.button('Review unsaved changes'))
+  await h.flush()
+  assert.equal(tabButton(h, 'Files').className, 'tab active')
+
+  assert.match(h.textOf('draft-review'), /Unsaved changes \u2014 review before saving/)
+  assert.match(h.textOf('draft-review'), /not been written to \.vajra\.json/)
+  assert.match(h.textOf('draft-review'), /a\.txt \u2014 Write: not allowed \u2192 allowed/)
+  assert.match(h.textOf('draft-review'), /Git access: Read only \u2192 Allow commits/)
+  assert.match(h.textOf('draft-review'), /Why a restart: rights changed \(a path rule\); git access changed\./)
+  assert.match(h.textOf('draft-review'), /Restart resumes claude with: claude --continue\./)
+  assert.match(h.textOf('draft-review'), /Not carried over: --token\./)
+  assert.match(h.textOf('draft-review'), /These will end and are not resumed: vite\./)
+  // The staged rights show in the tree itself, and the plain Restart and Apply buttons stand down.
+  assert.equal(rightsBoxes(h)[5].checked, true, 'the staged Write shows ticked in the tree')
+  assert.equal(h.buttons('Restart session').length, 0)
+  assert.equal(h.buttons('Apply and restart shell').length, 0)
+
+  h.click(h.button('Save changes and restart shell'))
+  await h.flush()
+  const savePost = h.fetchCalls.find(c => c.url === '/api/sessions/sess-1/control/draft/save')
+  assert.ok(savePost, 'save-and-restart was posted to the selected session')
+  assert.equal(savePost.method, 'POST')
+  assert.deepEqual(savePost.body, {})
+
+  // Discarding asks first, then forgets the whole batch without saving any of it.
+  const discardBoot = boot()
+  await discardBoot.harness.flush()
+  await clickTab(discardBoot.harness, 'Files')
+  discardBoot.harness.click(discardBoot.harness.button('Discard unsaved changes'))
+  await discardBoot.harness.flush()
+  assert.match(discardBoot.harness.textOf('draft-review'), /Discard all unsaved file and Git changes\?/)
+  assert.ok(!discardBoot.harness.fetchCalls.some(c => c.url.endsWith('/control/draft/discard')), 'nothing discarded before the confirmation')
+  discardBoot.harness.click(discardBoot.harness.button('Yes, discard them'))
+  await discardBoot.harness.flush()
+  const discardPost = discardBoot.harness.fetchCalls.find(c => c.url === '/api/sessions/sess-1/control/draft/discard')
+  assert.ok(discardPost, 'the discard was posted after confirming')
+  assert.ok(!discardBoot.harness.fetchCalls.some(c => c.url.endsWith('/control/draft/save')), 'discarding never saved')
+  assert.ok(!discardBoot.harness.fetchCalls.some(c => c.url.endsWith('/control/draft/rights') || c.url.endsWith('/control/draft/git')), 'the discard re-saved nothing')
+
+  // A batch the file on disk has moved away from cannot be saved until it is discarded.
+  const conflicted = bootDashboard({
+    sessions: [uiSummary('sess-1')],
+    details: { 'sess-1': uiDetail() },
+    control: { 'sess-1': uiControl({ draft: { ...draft, conflict: 'The rights for a.txt changed in .vajra.json since these unsaved changes were made.' } }) },
+  })
+  await conflicted.harness.flush()
+  await clickTab(conflicted.harness, 'Files')
+  assert.match(conflicted.harness.textOf('draft-review'), /changed in \.vajra\.json since these unsaved changes/)
+  assert.equal(conflicted.harness.button('Save changes and restart shell').disabled, true, 'saving is refused while the batch conflicts')
+  assert.equal(conflicted.harness.button('Discard unsaved changes').disabled, false, 'discarding stays available')
 })
 
 test('dashboard: the Network tab shows applied against on-disk rules, confirms a mode switch with the server text, adds a host and allows a denial', async () => {
@@ -1641,9 +1726,11 @@ test('dashboard: an edit in flight, an expanded folder and a half-typed host sur
   await h.runIntervals()
   assert.match(h.textOf('perm-tree'), /in\.txt/, 'the expanded folder stays expanded across the poll')
   assert.equal(rightsBoxes(h)[5].checked, true, 'the edit still in flight is not unticked by the poll')
+  assert.equal(rightsBoxes(h)[5].disabled, true, 'the same right cannot be submitted twice while the edit is in flight')
+  assert.equal(h.buttons('Restart session').length, 0, 'restart waits for the pending edit')
   resolveRights()
   await h.flush()
-  assert.deepEqual(h.fetchCalls.find(c => c.url.endsWith('/control/rights')).body, { path: 'a.txt', isDir: false, read: true, write: true, delete: false, create: false })
+  assert.deepEqual(h.fetchCalls.find(c => c.url.endsWith('/control/draft/rights')).body, { path: 'a.txt', isDir: false, read: true, write: true, delete: false, create: false })
 
   await clickTab(h, 'Network')
   h.input(h.byId('ctl-network-add-host'), 'half-typed.example:44')
@@ -1651,6 +1738,31 @@ test('dashboard: an edit in flight, an expanded folder and a half-typed host sur
   await h.runIntervals()
   assert.equal(h.byId('ctl-network-add-host').value, 'half-typed.example:44', 'the half-typed host survives the poll rebuild')
   assert.equal(tabButton(h, 'Network').className, 'tab active')
+})
+
+test('dashboard: a staged batch cannot be saved or discarded while another edit is in flight', async () => {
+  let resolveRights
+  const held = new Promise(resolve => { resolveRights = resolve })
+  const draft = {
+    rights: [{ path: 'a.txt', isDir: false, before: { read: true, write: false, delete: false, create: false }, after: { read: true, write: true, delete: false, create: false } }],
+    git: null, reasons: [], conflict: null,
+  }
+  const { harness: h } = bootDashboard({
+    sessions: [uiSummary('sess-1')],
+    details: { 'sess-1': uiDetail() },
+    control: { 'sess-1': uiControl({ draft }) },
+    posts: { rights: () => held.then(() => ({ ok: true })) },
+  })
+  await h.flush()
+  await clickTab(h, 'Files')
+  const box = rightsBoxes(h)[5]
+  box.checked = false
+  h.change(box)
+  assert.equal(h.button('Save changes and restart shell').disabled, true)
+  assert.equal(h.button('Discard unsaved changes').disabled, true)
+  resolveRights()
+  await h.flush()
+  assert.equal(h.button('Save changes and restart shell').disabled, false)
 })
 
 test('dashboard: switching session while requests are in flight never shows the old session answer under the new one', async () => {
@@ -1700,9 +1812,9 @@ test('dashboard: a rights edit in flight for one session is sent only to that se
   resolveRights()
   await h.flush()
 
-  const rightsPosts = h.fetchCalls.filter(c => c.url.endsWith('/control/rights'))
+  const rightsPosts = h.fetchCalls.filter(c => c.url.endsWith('/control/draft/rights'))
   assert.equal(rightsPosts.length, 1)
-  assert.equal(rightsPosts[0].url, '/api/sessions/sess-a/control/rights', 'the edit went to alpha only, never to beta')
+  assert.equal(rightsPosts[0].url, '/api/sessions/sess-a/control/draft/rights', 'the staged edit went to alpha only, never to beta')
   assert.match(h.textOf('detail-title'), /beta work/)
 })
 

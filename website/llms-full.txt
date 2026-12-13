@@ -282,7 +282,7 @@ Session options may also be given before `run` (`vajra --project ~/code/app run 
 | Option | Effect |
 | --- | --- |
 | `--agent <list>` | Grant only those agents’ state (one name, a comma-separated list such as `claude,codex`, `all`, or `none`). Without it, a command named `claude`, `opencode` or `codex` gets that agent’s profile; anything else gets none. |
-| `--project <path>` | Project root instead of the current directory. Must be an existing directory. |
+| `--project <path>` | Project root instead of the current directory. An interactive launch from a subdirectory offers the nearest enclosing policy. Noninteractive runs use the current directory unless this option is given. |
 | `--name <label>` | Name the session (1–40 printable characters). Shown in `vajra status`, the activity record and the shell prompt; accepted by `vajra stop` and `vajra activity show` in place of the id. |
 | `--preset balanced\|review` | In-memory policy only when the project has no `.vajra.json`; nothing is written. `balanced` is the default (the `vajra init` proposal, filtered environment included); `review` is read-only. A project’s own file always wins. |
 | `--network open\|restricted` | This run’s network only — never from a project file. `restricted` is the default: only the agent’s model API and the project’s registries, as exact hosts, through the proxy. `open` shares the host network and prints a warning. See [Network policy](docs/network.md). |
@@ -361,12 +361,17 @@ Inspects the current project, prints the detected ecosystems, one row per propos
 ```
 vajra why src/app.ts
 vajra why example.com:443
+vajra why --op write src/app.ts
+vajra why --project /path/to/project src/app.ts
+vajra why --session SESSION_ID --op write src/app.ts
 vajra why --agent claude --json ~/.ssh/id_rsa
 ```
 
 Answers, without starting a session, what a confined agent could do with one path (visible, readable, writable — or hidden) or one host (`allowed` or `refused`), and which rule decided it, using the same policy resolution as a real launch.
 
 - `--agent <list>` answers for those agents’ launch instead of a plain shell; `--network open|restricted` answers for that mode for this question only; `--json` gives stable structured keys.
+- `--op` checks read, write, create, delete, execute or connect against Vajra’s policy. `--project` selects another project.
+- `--session` shows a running session’s recorded context. The record does not contain its full policy, so file and restricted-network verdicts are unknown and the displayed rules are estimates from current settings.
 - Exit 0 when allowed or visible, 1 when refused or hidden, 125 for a usage error or a policy a launch would refuse.
 - A refusal prints the remedy line a session denial uses, such as `vajra config set claude network.allow example.com:443`.
 
@@ -432,9 +437,9 @@ vajra restart
 vajra restart <session>
 ```
 
-Asks a running session to restart: the rules on disk are read again, the agent is resumed with its own continue option (Claude `--continue`, OpenCode `--continue`, Codex `resume … --last`), and the session keeps its `vajra` process.
+Asks a running session to restart: the rules on disk are read again, the agent is resumed in the conversation it was in (Claude `--continue`, OpenCode `-s` with the session it printed as it closed, Codex `resume … --last`), and the session keeps its `vajra` process. OpenCode is never resumed with `--continue`, which would reopen the newest conversation in the project; when no session id was printed as it closed, its launch `-s` is reused if it had one, and otherwise it opens without continuing one and the restart line says so.
 
-With no argument it means the one running session in this project; with several, it lists them and asks which. Use it after editing `.vajra.json` by hand.
+With no argument it means the one running session in this project, or in the nearest enclosing project with a policy file if none is running here; with several, it lists them and asks which. Use it after editing `.vajra.json` by hand.
 
 Like `stop`, it signals only a verified session; a headless session has no restart loop and is refused.
 
@@ -622,12 +627,12 @@ When a session restarts (**Apply and restart shell**, or `vajra restart`), a kno
 | Agent | Restarted with |
 | --- | --- |
 | `claude` | `claude <kept options> --continue` |
-| `opencode` | `opencode <kept options> --continue` |
+| `opencode` | `opencode <kept options> -s <session it printed as it closed>` |
 | `codex` | `codex resume <kept options> --last` |
 
 Anything else is not carried over, and the restart line names it: an unknown flag, a print-mode or one-shot placement flag, and a flag or value that turns the agent’s own checks off (for example `--dangerously-skip-permissions`) are dropped.
 
-A prompt is never re-sent, a one-shot resume selector is replaced by the continue option above, and a flag that looks like a credential is dropped without its value being printed or passed on.
+A prompt is never re-sent, a one-shot resume selector is replaced by the continue option above, and a flag that looks like a credential is dropped without its value being printed or passed on. OpenCode is the exception to “continue”: as it closes it prints a `Continue opencode -s <id>` line, and a small launcher relay on its private terminal notes that id for the restart, so the exact conversation reopens even if another terminal has a newer one, and even if you switched conversations inside OpenCode after launching it with a different `-s`. When no id was printed, the launch’s own `-s` is reused if it had one; otherwise OpenCode opens without continuing a conversation and the restart line says so.
 
 A direct `vajra run -- <command>` that is not a known agent restarts with the same command and arguments, unchanged. See [Dashboard](docs/dashboard.md#changing-rules).
 
@@ -915,7 +920,7 @@ Pressing **Allow now** in the dashboard adds exactly that `host:443` to the runn
 
 - It works on the agent’s next attempt, with no restart.
 - The shell cannot extend its own allowlist: the proxy’s allow operation is a method only the host process holds, and CONNECT requests from inside cannot add an entry. Only additions are live.
-- Removing a host, switching modes, and rights, Git or environment changes wait for **Apply and restart shell**.
+- Removing a host and switching modes wait for **Apply and restart shell**. Rights and Git changes wait for the dashboard’s staged batch to be saved and restarted (**Save changes and restart shell**); environment changes apply at the next restart.
 
 > **An allowed host is a data channel.** The agent can send any readable project data to every allowed API. The proxy sees the requested name, resolved address and timing — CONNECT leaves TLS end-to-end — but cannot judge whether a request is appropriate.
 
@@ -1209,6 +1214,8 @@ The token is there because listening on `127.0.0.1` keeps out other machines, no
 
 **On the right**, the selected session: its actions, any alerts, then five tabs. An alert such as “2 hosts refused” opens the tab that explains it.
 
+Under the header, one quiet line shows the machine itself — memory, CPU, load, swap when there is any, and each relevant disk as a percentage. **Details** opens a popup dialog (closed with **Esc**, a click on the backdrop, or its **Close** button) with the fuller figures in sections: memory used, available and total; swap or that none is configured; CPU use from a short sample; the 1, 5 and 15 minute load averages; each disk’s used, free, size and percent, including the space the system reserves; uptime; and when the values were last updated. Disks go by plain names — **home disk**, **Vajra data disk** and **project disk** — and the popup says in words what each disk holds, with used space and percent counted the way `df` counts them. A popup left open updates in place as the page polls; when the server cannot be reached, the last figures are labelled stale, and a figure that cannot be read is shown as unavailable, never as zero.
+
 | Tab | What is in it |
 | --- | --- |
 | **Timeline** | Everything in one list, newest first, with filters. |
@@ -1219,9 +1226,10 @@ The token is there because listening on `127.0.0.1` keeps out other machines, no
 
 ## What you can do
 
-- **File permissions and Git access** (Files tab) — tick rights or choose the Git mode for the selected running session; saved to `.vajra.json` at once, applied on restart.
+- **File permissions and Git access** (Files tab) — tick rights or choose the Git mode for the selected running session. These are staged, not saved: a review panel lists them with the restart preview, and nothing reaches `.vajra.json` until you save.
 - **Network rules** (Network tab) — allow a refused host or add one (works at once), or switch open/restricted after the session’s own confirmation (applied on restart).
-- **Apply and restart shell** — shown when a change needs a restart, with its reasons and preview; a live host change instead gets **Apply the network change now**, with no restart.
+- **Save changes and restart shell** — in the Files tab’s review panel while changes are staged: writes the reviewed batch together, then restarts. **Discard unsaved changes** beside it forgets the batch and leaves the file unchanged.
+- **Apply and restart shell** — shown when a change already saved needs a restart, with its reasons and preview; a live host change instead gets **Apply the network change now**, with no restart. Neither is offered while changes are only staged.
 - **Restart session** — rereads `.vajra.json` and resumes the agent.
 - **Stop session** — asks you to confirm, then stops it.
 - **Remove** (in the Earlier list) — deletes a finished session’s record, after a confirmation. **Remove all** on the Earlier heading deletes the earlier sessions shown in the current view (Agents or Commands; only those shown, when a filter is on). Running sessions cannot be removed.
@@ -1250,13 +1258,13 @@ The controls sit in the selected session’s Files tab (permissions and Git) and
 | Change | When it applies |
 | --- | --- |
 | Allow a host | Immediately |
-| File and folder rights (Read, Write, Delete, Create) | After **Apply and restart shell** |
+| File and folder rights (Read, Write, Delete, Create) | Staged first; saved with **Save changes and restart shell** |
 | Remove a host, or switch open and restricted network | After restart |
-| Git access | After restart |
+| Git access | Staged with the file rights; saved and restarted with them |
 
-Changes are saved to `.vajra.json` and checked first: a file that could not start is refused. `vajra undo` restores an earlier version.
+Staged file and Git changes are held by the session and written nowhere until you save the reviewed batch, which is checked first: a file that could not start is refused and the old text put back. If `.vajra.json` was edited outside the dashboard meanwhile, saving a batch whose rules moved is refused until it is discarded and made again. `vajra undo` restores an earlier version.
 
-Before a restart the page tells you which agent will be resumed and which other processes, such as a dev server, will end. From a terminal, `vajra restart` does the same.
+Before a restart the page tells you which agent will be resumed, with what command, and which other processes, such as a dev server, will end and not be resumed. From a terminal, `vajra restart` does the same.
 
 ## Security
 
@@ -1413,7 +1421,7 @@ Because the plain shell grants every installed agent by default, so it works wit
 
 ### Can rights change without restarting the session?
 
-Only network additions: Allow takes effect on the next attempt with no restart. Removals, mode switches and rights/Git/environment edits are written to `.vajra.json` but apply at **Apply and restart shell** (or `vajra restart`), which resumes the agent with its continue option.
+Only network additions: Allow takes effect on the next attempt with no restart. Removals and mode switches are written to `.vajra.json` but apply at **Apply and restart shell** (or `vajra restart`); rights and Git edits are staged in the dashboard and apply when the reviewed batch is saved and the shell restarts, which resumes the agent with its continue option.
 
 ## Changelog
 

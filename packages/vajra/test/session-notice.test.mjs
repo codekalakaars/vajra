@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-const { refreshNotice, buildNotice, writeNotice, tomlString, LAUNCHED_AGENTS, BLOCKED_COMMANDS, SHIM_DIR } = await import(pathToFileURL(join(import.meta.dirname, '..', 'dist', 'session', 'notice.js')).href)
+const { refreshNotice, buildNotice, writeNotice, tomlString, LAUNCHED_AGENTS, BLOCKED_COMMANDS, OPENCODE_CAPTURE_FILE, SHIM_DIR } = await import(pathToFileURL(join(import.meta.dirname, '..', 'dist', 'session', 'notice.js')).href)
 
 test('the notice says what can be written and what is hidden, and that a refusal is the policy', () => {
   const text = buildNotice({ writable: ['src', 'notes.md'], hidden: ['secret.txt'] })
@@ -152,6 +152,16 @@ test('the opencode launcher hands over the notice file through its config, and l
   assert.deepEqual(JSON.parse(config), { instructions: [join(shims, 'notice.md')] })
   assert.ok(run('opencode', ['--continue']).stdout.includes('ARG:--continue'))
   assert.equal(run('opencode', [], { OPENCODE_CONFIG_CONTENT: '{"theme":"x"}' }).stdout.match(/CONFIG:(.*)/)[1], '{"theme":"x"}')
+})
+
+test('the opencode launcher relay is valid Python, falls back to the real program without a terminal, and notes its capture file where the outer command reads it', (t) => {
+  const { shims, real } = launchers(t, 'opencode')
+  const shim = readFileSync(join(shims, 'opencode'), 'utf-8')
+  assert.ok(shim.includes(OPENCODE_CAPTURE_FILE), 'the relay and the session launch agree on the capture file name')
+  assert.ok(shim.includes('pty.openpty') || shim.includes('openpty'), 'the relay allocates a private terminal for OpenCode')
+  const viaPython = spawnSync('python3', [join(shims, 'opencode'), '--continue'], { encoding: 'utf-8', env: { PATH: `${shims}:${real}:/usr/bin:/bin` } })
+  assert.equal(viaPython.status, 0, viaPython.stderr)
+  assert.ok(viaPython.stdout.includes('ARG:--continue'), 'without a terminal the real program still gets the arguments')
 })
 
 test('a launcher never starts itself: with no real program it says so and stops', (t) => {
