@@ -47,7 +47,7 @@ node scripts/supply-chain.mjs --dir <dir>
 (cd <dir> && sha256sum -c SHA256SUMS)
 ```
 
-Prefer the `ubuntu-22.04` build for x64 (older glibc).
+Prefer the `ubuntu-22.04` builds for both architectures (older glibc).
 
 **4. Commit** the version bumps, changelog and README. Do not tag yet.
 

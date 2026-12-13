@@ -72,7 +72,7 @@ test('the rehearsal workflow is dispatch-only, read-only and publishes nothing b
     'rehearsal grants contents: read only (no id-token: a dry-run needs no OIDC identity)',
   )
   assert.deepEqual(parsed.npmPublishLines, [], 'rehearsal delegates publishing checks to release-check.sh, which dry-runs')
-  for (const needed of ['ubuntu-22.04', 'ubuntu-24.04-arm', 'scripts/release-check.sh', 'actions/upload-artifact', SUMS_FILE, SBOM_FILE]) {
+  for (const needed of ['ubuntu-22.04', 'ubuntu-22.04-arm', 'scripts/release-check.sh', 'actions/upload-artifact', SUMS_FILE, SBOM_FILE]) {
     assert.ok(text.includes(needed), `release-rehearsal.yml does not mention ${needed}`)
   }
   const packageWorkflow = readFileSync(join(workflowsDir, 'package.yml'), 'utf-8')
