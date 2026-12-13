@@ -23,9 +23,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # ubuntu-22.04 for x86-64, as in package.yml: its older glibc is what makes the linux-x64 addon the publishable one.
+          # ubuntu-22.04 for both, as in package.yml: its older glibc is what makes the native addons publishable.
           - { platform: linux-x64-gnu, os: ubuntu-22.04, artifact: vajra-release-rehearsal-linux-x64-gnu }
-          - { platform: linux-arm64-gnu, os: ubuntu-24.04-arm, artifact: vajra-release-rehearsal-linux-arm64-gnu }
+          - { platform: linux-arm64-gnu, os: ubuntu-22.04-arm, artifact: vajra-release-rehearsal-linux-arm64-gnu }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
