@@ -25,6 +25,8 @@ vendor/
 # Packaged npm tarballs and their staging area (scripts/package.sh)
 dist-packages/
 *.tgz
+# The files collected for publishing, one folder per version (docs/releasing.md)
+/release/
 
 # Env
 .env
