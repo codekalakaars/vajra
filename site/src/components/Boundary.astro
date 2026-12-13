@@ -1,0 +1,229 @@
+---
+import Mark from './Mark.astro'
+
+// The balanced default (the policy `vajra init` proposes): source, test and
+// documentation folders and manifests are writable, detected secrets are
+// hidden, and everything else existing stays read-only.
+const tree = [
+  { path: 'src/', status: 'writable' },
+  { path: 'tests/', status: 'writable' },
+  { path: 'docs/', status: 'writable' },
+  { path: 'package.json', status: 'writable' },
+  { path: 'README.md', status: 'writable' },
+  { path: 'node_modules/', status: 'writable' },
+  { path: '.git/', status: 'read-only' },
+  { path: '.vajra.json', status: 'read-only' },
+  { path: '.env', status: 'hidden' },
+  { path: 'secrets/', status: 'hidden' },
+]
+
+const hosts = [
+  { label: 'the chosen agent’s model API', example: 'api.anthropic.com:443' },
+  { label: 'the registries of the ecosystems found in the project', example: 'registry.npmjs.org:443' },
+]
+
+const outside = [
+  { path: '~/.ssh', why: 'not in the view' },
+  { path: '~/.aws', why: 'not in the view' },
+  { path: 'Other projects', why: 'outside this project' },
+  { path: 'Other agents’ logins', why: 'only this agent’s state is present' },
+  { path: 'Every other host', why: 'not on the allowlist' },
+]
+---
+
+<section class="section boundary" aria-labelledby="boundary-heading">
+  <div class="wrap">
+    <p class="eyebrow">The boundary</p>
+    <h2 id="boundary-heading">What the agent can reach, and what does not exist.</h2>
+    <p class="lede">
+      With no <code>.vajra.json</code>, the balanced default applies in memory — source and output
+      folders and manifests writable, detected secrets hidden, and everything else existing
+      read-only.
+    </p>
+
+    <div class="panel cut">
+      <div class="halves">
+        <div class="half">
+          <h3 class="half-title">Inside</h3>
+          <p class="half-note">One project folder, under that default.</p>
+
+          <p class="tree-root"><code>my-project/</code></p>
+          <ul class="tree" aria-label="Project paths and their rights under the default policy">
+            {tree.map((entry, i) => (
+              <li class="tree-row">
+                <span class="path">
+                  <span class="branch" aria-hidden="true">{i === tree.length - 1 ? '└─' : '├─'}</span>{' '}
+                  <code class:list={[entry.status === 'hidden' && 'is-hidden']}>{entry.path}</code>
+                </span>
+                <span class:list={['status', entry.status]}>{entry.status}</span>
+              </li>
+            ))}
+          </ul>
+
+          <div class="network">
+            <p class="sublabel">Allowed network hosts — port 443</p>
+            <ul class="host-list">
+              {hosts.map((host) => (
+                <li>
+                  <span class="host-label">{host.label}</span>
+                  <code>e.g. {host.example}</code>
+                </li>
+              ))}
+            </ul>
+            <p class="note">Exact hosts only. Every other host is refused.</p>
+          </div>
+        </div>
+
+        <div class="divider" aria-hidden="true">
+          <span class="divider-mark"><Mark class="mark" /></span>
+        </div>
+
+        <div class="half">
+          <h3 class="half-title">Outside</h3>
+          <p class="half-note">The rest of your machine.</p>
+
+          <ul class="outside-list" aria-label="Paths and hosts outside the boundary">
+            {outside.map((row) => (
+              <li>
+                <code class="gone">{row.path}</code>
+                <span class="why">{row.why}</span>
+              </li>
+            ))}
+          </ul>
+
+          <p class="note outside-note">
+            The view is built only from allowlisted paths. What is not granted is not there to open.
+          </p>
+        </div>
+      </div>
+    </div>
+
+    <p class="panel-note">
+      Shown for a single-agent run — <code>vajra claude</code>, <code>vajra opencode</code> or
+      <code>vajra codex</code>. The plain <code>vajra</code> shell grants the installed agents
+      together, so one agent there can read another’s login.
+    </p>
+  </div>
+</section>
+
+<style>
+  .boundary .lede { margin-bottom: clamp(2.5rem, 5vw, 4rem); }
+
+  .panel {
+    border: 1px solid var(--line-strong);
+    background: var(--bg-raised);
+  }
+  .halves {
+    --pad: clamp(1.5rem, 3.5vw, 2.75rem);
+    position: relative;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+  .half { padding: var(--pad); min-width: 0; }
+
+  .divider {
+    position: absolute;
+    top: 0; bottom: 0; left: 50%;
+    width: 1px;
+    background: var(--line-strong);
+  }
+  .divider-mark {
+    position: absolute;
+    left: 50%;
+    top: calc(var(--pad) + 0.45rem);
+    transform: translate(-50%, -50%);
+    display: block;
+    background: var(--bg-raised);
+    padding: 0.55rem;
+    line-height: 0;
+  }
+  .mark { width: 1.6rem; height: auto; color: var(--ink); }
+
+  .half-title {
+    font-family: var(--font-mono);
+    font-size: var(--step--1);
+    font-weight: 400;
+    letter-spacing: 0.22em;
+    text-transform: uppercase;
+    color: var(--ink);
+  }
+  .half-note { margin-top: 0.7rem; color: var(--ink-2); font-size: var(--step--1); }
+
+  .tree-root { margin-top: 2rem; font-size: var(--step--1); }
+  .tree { margin-top: 0.4rem; font-size: var(--step--1); }
+  .tree-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 1rem;
+    padding-block: 0.42rem;
+  }
+  .path { min-width: 0; overflow-wrap: anywhere; }
+  .branch { color: var(--ink-3); }
+  .path code.is-hidden { color: var(--ink-3); }
+  .status {
+    flex-shrink: 0;
+    font-size: var(--step--1);
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+  }
+  .status.writable { color: var(--ink); }
+  .status.read-only { color: var(--ink-2); }
+  .status.hidden { color: var(--ink-3); }
+
+  .network { margin-top: 2rem; border-top: 1px solid var(--line); padding-top: 1.5rem; }
+  .sublabel {
+    font-family: var(--font-mono);
+    font-size: var(--step--1);
+    letter-spacing: 0.22em;
+    text-transform: uppercase;
+    color: var(--ink-3);
+  }
+  .host-list { margin-top: 1rem; }
+  .host-list li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.35rem 1rem;
+    padding-block: 0.42rem;
+    font-size: var(--step--1);
+  }
+  .host-label { color: var(--ink-2); }
+  .network .note { margin-top: 0.8rem; }
+
+  .outside-list { margin-top: 1.6rem; }
+  .outside-list li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.35rem 1.25rem;
+    padding-block: 0.9rem;
+    border-top: 1px solid var(--line);
+    font-size: var(--step--1);
+  }
+  .outside-list li:first-child { border-top: 0; padding-top: 0.25rem; }
+  .gone {
+    color: var(--ink-3);
+    text-decoration: line-through;
+    text-decoration-color: var(--line-strong);
+    overflow-wrap: anywhere;
+  }
+  .why { color: var(--ink-2); text-align: right; }
+  .outside-note { margin-top: 1.6rem; }
+
+  .note { color: var(--ink-2); font-size: var(--step--1); max-width: 34rem; }
+  .panel-note { margin-top: 1.5rem; color: var(--ink-2); font-size: var(--step--1); max-width: 42rem; }
+
+  @media (max-width: 60rem) {
+    .halves { grid-template-columns: 1fr; }
+    .divider {
+      position: relative;
+      top: auto; bottom: auto; left: auto;
+      width: auto;
+      height: 1px;
+      margin-inline: var(--pad);
+    }
+    .divider-mark { top: 50%; }
+  }
+</style>

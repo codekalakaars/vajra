@@ -1,0 +1,99 @@
+---
+const layers = [
+  {
+    num: '01',
+    name: 'Filesystem view',
+    tag: 'bubblewrap',
+    text: 'The shell is given a view built only from allowlisted paths. Anything not granted — your home outside the project, a path marked read: false, another project — is absent from it, not just refused.',
+  },
+  {
+    num: '02',
+    name: 'Kernel file rules',
+    tag: 'Landlock',
+    text: 'The project policy sets, path by path, what may be read, written, deleted or created, and Landlock enforces it in the kernel. A rule Landlock cannot express exactly is refused at startup, never loosened.',
+  },
+  {
+    num: '03',
+    name: 'System call filter',
+    tag: 'seccomp',
+    text: 'A seccomp filter refuses escape calls such as tracing or reading another process, mounting or creating namespaces, and typing into your terminal. Ordinary file and network work continues under the other layers.',
+  },
+  {
+    num: '04',
+    name: 'Restricted network',
+    tag: 'proxy',
+    text: 'The shell has a private network namespace with no direct route out. Only exact host:443 entries on the allowlist pass the proxy — by default the agent’s model API and the registries detected in the project — and every other host is refused and named.',
+  },
+]
+---
+
+<section class="section layers" aria-labelledby="layers-heading">
+  <div class="wrap">
+    <p class="eyebrow">How it holds</p>
+    <h2 id="layers-heading">Separate layers, each with one job.</h2>
+
+    <ol class="layer-list">
+      {layers.map((layer) => (
+        <li class="layer">
+          <span class="num" aria-hidden="true">{layer.num}</span>
+          <div class="layer-body">
+            <h3>{layer.name}</h3>
+            <p>{layer.text}</p>
+          </div>
+          <span class="tag">{layer.tag}</span>
+        </li>
+      ))}
+    </ol>
+
+    <p class="layers-note">
+      If a layer cannot be enforced, Vajra refuses to start rather than run a weaker sandbox —
+      <a href="/docs/threat-model">see the threat model</a>.
+    </p>
+  </div>
+</section>
+
+<style>
+  .layers h2 { margin-bottom: clamp(2.5rem, 5vw, 4rem); }
+
+  .layer-list { border-bottom: 1px solid var(--line); }
+  .layer {
+    display: grid;
+    grid-template-columns: 6.5rem 1fr auto;
+    align-items: start;
+    gap: 1rem clamp(1.25rem, 4vw, 3.5rem);
+    padding-block: clamp(1.75rem, 3.5vw, 2.75rem);
+    border-top: 1px solid var(--line);
+    transition: border-color 0.25s var(--ease);
+  }
+  .layer:hover { border-color: var(--line-strong); }
+
+  .num {
+    font-family: var(--font-mono);
+    font-size: var(--step-2);
+    line-height: 1.15;
+    color: var(--ink-3);
+    transition: color 0.25s var(--ease);
+  }
+  .layer:hover .num { color: var(--ink); }
+
+  .layer-body { min-width: 0; }
+  .layer-body h3 { font-size: var(--step-1); }
+  .layer-body p { margin-top: 0.65rem; color: var(--ink-2); max-width: 38rem; }
+
+  .tag {
+    font-family: var(--font-mono);
+    font-size: var(--step--1);
+    letter-spacing: 0.04em;
+    color: var(--ink-2);
+    padding-top: 0.35rem;
+    white-space: nowrap;
+  }
+
+  .layers-note { margin-top: 2rem; color: var(--ink-2); font-size: var(--step-1); max-width: 40rem; }
+
+  @media (max-width: 36rem) {
+    .layer { grid-template-columns: auto 1fr; }
+    .num { grid-row: 1 / 3; }
+    .tag { grid-column: 2; justify-self: start; padding-top: 0; }
+  }
+</style>

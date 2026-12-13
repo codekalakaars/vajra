@@ -1,0 +1,187 @@
+---
+import Mark from './Mark.astro'
+---
+
+<section class="hero" aria-labelledby="hero-title">
+  <div class="wrap hero-grid">
+    <div class="hero-copy">
+      <p class="eyebrow hero-label">Security Layer for CLI Agents</p>
+      <h1 id="hero-title" class="hero-title">
+        <span>Let the agent work.</span>
+        <span>Keep your machine yours.</span>
+      </h1>
+      <p class="lede hero-lede">
+        Vajra runs your coding agent in a sandbox: it changes only what your
+        project allows, and the rest of your home directory is not there.
+        Version 0.0.1 is experimental.
+      </p>
+      <div class="install" data-install>
+        <code data-install-command>npm install -g @codekalakaars/vajra</code>
+        <button type="button" class="copy-btn" data-copy hidden>Copy</button>
+      </div>
+      <div class="hero-actions">
+        <a class="btn btn-solid" href="/docs/quickstart">Get started</a>
+        <a target="_blank" rel="noopener noreferrer" class="btn" href="https://github.com/codekalakaars/vajra">View on GitHub</a>
+      </div>
+    </div>
+    <div class="hero-visual">
+      <div class="hero-stage" aria-hidden="true">
+        <svg class="hero-hexes" viewBox="0 0 600 640" focusable="false">
+          <polygon points="300,80 507.8,200 507.8,440 300,560 92.2,440 92.2,200" />
+          <polygon points="300,48 535.6,184 535.6,456 300,592 64.4,456 64.4,184" />
+          <polygon points="300,16 563.3,168 563.3,472 300,624 36.7,472 36.7,168" />
+        </svg>
+        <Mark class="hero-logo" />
+      </div>
+    </div>
+  </div>
+</section>
+
+<style>
+  .hero {
+    min-height: calc(100svh - 5rem);
+    display: flex;
+    align-items: center;
+    padding-block: clamp(3rem, 6vw, 5rem);
+  }
+  .hero-grid {
+    display: grid;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    gap: clamp(1.5rem, 3vw, 2.5rem);
+    align-items: center;
+  }
+  .hero-copy { grid-column: 1 / 8; min-width: 0; }
+  .hero-visual {
+    grid-column: 8 / 13;
+    min-width: 0;
+    display: flex;
+    justify-content: flex-end;
+  }
+  .hero-label { margin-bottom: 2rem; }
+  /* Sized so each sentence stays on one line in its seven columns. */
+  .hero-title { margin-bottom: 1.75rem; font-size: clamp(1.875rem, 0.5rem + 3.6vw, 3.4rem); }
+  .hero-title span { display: block; }
+  .hero-lede { margin-top: 0; }
+
+  .install {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    margin-top: 2.5rem;
+    padding: 0.85rem 1.1rem;
+    border: 1px solid var(--line-strong);
+    background: var(--bg-raised);
+  }
+  .install code {
+    min-width: 0;
+    font-size: var(--step--1);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+  .copy-btn {
+    flex: none;
+    min-height: 2.25rem;
+    padding: 0 0.85rem;
+    border: 1px solid var(--line-strong);
+    background: transparent;
+    color: var(--ink-2);
+    font: 400 var(--step--1) / 1 var(--font-mono);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    cursor: pointer;
+    transition: color 0.2s var(--ease), border-color 0.2s var(--ease);
+  }
+  .copy-btn:hover { color: var(--ink); border-color: var(--ink); }
+  /* The button is hidden until the script below reveals it; without
+     JavaScript the command itself is still there to read and copy by hand. */
+  .copy-btn[hidden] { display: none !important; }
+
+  .hero-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1rem;
+    margin-top: 1.5rem;
+  }
+
+  /* The mark sits inside three concentric hexagons. The mark's own outline
+     is a pointy-top hexagon with its top and bottom points cut off, so the
+     rings use the same orientation: vertical sides parallel to the mark's,
+     a point top and bottom. */
+  .hero-stage {
+    position: relative;
+    width: min(26rem, 100%, 62svh);
+    aspect-ratio: 600 / 640;
+    animation: hero-in 1.8s var(--ease) both;
+  }
+  .hero-hexes {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
+  .hero-hexes polygon {
+    fill: none;
+    stroke: var(--line);
+    stroke-width: 1;
+    /* A rendered 1px line at every size, so the rings stay fine on small
+       screens instead of scaling away to nothing. */
+    vector-effect: non-scaling-stroke;
+  }
+  :global(.hero-logo) {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 66%;
+    height: auto;
+    transform: translate(-50%, -50%);
+    color: var(--ink);
+  }
+  /* Opacity and a few px only, and very slow. The global reduced-motion
+     rule switches this off entirely, leaving the mark at full opacity. */
+  @keyframes hero-in {
+    from { opacity: 0; transform: translateY(6px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  @media (max-width: 60rem) {
+    .hero-grid { grid-template-columns: minmax(0, 1fr); }
+    .hero-copy, .hero-visual { grid-column: 1 / -1; }
+    /* Mark above the copy, small: 9rem wide inside its rings. */
+    .hero-visual { order: -1; justify-content: flex-start; }
+    .hero-stage { width: min(13.6rem, 100%); }
+    .install code { font-size: 0.72rem; }
+    .hero-label { letter-spacing: 0.14em; }
+  }
+</style>
+
+<script>
+  const install = document.querySelector('[data-install]')
+  const button = install?.querySelector('[data-copy]')
+  const command = install?.querySelector('[data-install-command]')?.textContent?.trim()
+
+  if (install && button && command) {
+    button.hidden = false
+    button.addEventListener('click', async () => {
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(command)
+        } else {
+          const area = document.createElement('textarea')
+          area.value = command
+          area.setAttribute('readonly', '')
+          area.style.position = 'fixed'
+          area.style.opacity = '0'
+          document.body.appendChild(area)
+          area.select()
+          document.execCommand('copy')
+          area.remove()
+        }
+        button.textContent = 'Copied'
+        setTimeout(() => { button.textContent = 'Copy' }, 1800)
+      } catch {
+        // Leave the command visible to copy by hand.
+      }
+    })
+  }
+</script>

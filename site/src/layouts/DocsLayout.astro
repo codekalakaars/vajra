@@ -1,0 +1,59 @@
+---
+import Layout from './Layout.astro'
+import Header from '../components/Header.astro'
+import Footer from '../components/Footer.astro'
+import { DOCS_PAGES } from '../data/pages.mjs'
+import '../styles/docs.css'
+
+// Docs pages: the home page's header and footer, with the documentation
+// sidebar to the left and the previous/next chain after the article.
+// All docs styling lives in src/styles/docs.css (imported above); this
+// layout only owns the structure and the class names the styles expect.
+const { page } = Astro.props
+const index = DOCS_PAGES.findIndex((p) => p.slug === page.slug)
+const prev = index > 0 ? DOCS_PAGES[index - 1] : null
+const next = index < DOCS_PAGES.length - 1 ? DOCS_PAGES[index + 1] : null
+---
+
+<Layout
+  title={page.title}
+  description={page.description}
+  keywords={page.keywords}
+  markdownHref={page.slug + '.md'}
+  docsSkip
+>
+  <Header />
+  <main id="main" tabindex="-1">
+    <div class="container docs-layout">
+      <aside class="docs-sidebar">
+        <details class="docs-menu" open>
+          <summary>Documentation menu</summary>
+          <div>
+            <form id="docs-search" class="docs-search" role="search" hidden>
+              <label for="docs-search-input">Search documentation</label>
+              <input id="docs-search-input" type="search" name="q" placeholder="Titles and headings" autocomplete="off" />
+              <ul id="docs-search-results" class="search-results" aria-live="polite"></ul>
+            </form>
+            <noscript><p class="noscript-note">Search and copy buttons need JavaScript; the menu and all text work without it.</p></noscript>
+            <nav aria-label="Documentation" id="docs-nav" tabindex="-1">
+              <ul class="docs-nav">
+                {DOCS_PAGES.map((p) => (
+                  <li><a href={'/docs/' + p.slug} aria-current={p.slug === page.slug ? 'page' : undefined}>{p.label}</a></li>
+                ))}
+              </ul>
+            </nav>
+          </div>
+        </details>
+      </aside>
+      <div class="docs-content">
+        <slot />
+        <nav class="prev-next" aria-label="Previous and next documentation pages">{prev ? <a href={'/docs/' + prev.slug}>← {prev.label}</a> : <span class="spacer"></span>}{next ? <a href={'/docs/' + next.slug}>{next.label} →</a> : <span class="spacer"></span>}</nav>
+      </div>
+    </div>
+  </main>
+  <Footer />
+  {/* is:inline keeps these generated endpoint files as plain external scripts (they are not source files for Vite to bundle); the tags carry no inline code, so the CSP is unaffected. */}
+  <script is:inline src="/assets/site-config.js"></script>
+  <script is:inline src="/assets/search-index.js"></script>
+  <script>import '../scripts/site.js'</script>
+</Layout>

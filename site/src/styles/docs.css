@@ -1,0 +1,849 @@
+/* Docs, download and 404 pages. Imported after global.css by their layout
+   only, and every selector is anchored to markup that exists only on those
+   pages (.container, .docs-layout, .docs-content and the docs-* classes are
+   absent from the home page), so this file cannot change the home page.
+   Generic elements (h1, p, ul, table, ...) therefore never appear bare.
+   The site header and footer are the home page components and are
+   deliberately not styled here. Colours come only from the global.css
+   tokens; corners are square. */
+
+/* --- Skip links ----------------------------------------------------------
+   The second link appears below the first only in tab order; because the
+   first is unfocused (and back off-screen) by then, both rest at the same
+   place. */
+.skip-link {
+  position: absolute;
+  top: -5rem;
+  left: 1rem;
+  z-index: 30;
+  padding: 0.7rem 1rem;
+  background: var(--ink);
+  color: var(--bg);
+  font-weight: 500;
+  text-decoration: none;
+}
+.skip-link:focus { top: 1rem; }
+
+/* Hidden stays hidden: author display rules below must not resurrect the
+   search form, a pill or a copy button that the script has not revealed. */
+.container [hidden],
+.docs-content [hidden] { display: none !important; }
+
+/* --- Page container and page headings ------------------------------------ */
+.container {
+  width: min(var(--measure), 100% - 2 * var(--gutter));
+  margin-inline: auto;
+  padding-block: clamp(2.5rem, 5vw, 4rem) clamp(3.5rem, 7vw, 5.5rem);
+}
+/* Docs get a wider measure so sidebar, article and the on-this-page rail
+   fit side by side; below the rail breakpoint the gutter is what limits
+   the width anyway, so the 74rem cap of the home page still holds. */
+.container.docs-layout { width: min(87.5rem, 100% - 2 * var(--gutter)); }
+
+.container > .eyebrow { margin-bottom: 1.25rem; }
+
+.container h1,
+.docs-content h1,
+main:has(.lead) h1 {
+  font-size: 2.25rem;
+  line-height: 1.12;
+  margin-bottom: 1.25rem;
+  max-width: 32ch;
+}
+
+.container .lead,
+.docs-content .lead {
+  font-size: var(--step-1);
+  line-height: 1.6;
+  color: var(--ink-2);
+  max-width: 40rem;
+  margin-bottom: 1.75rem;
+}
+
+/* The "back to home" line that opens every docs article. */
+.docs-content > p:first-child {
+  margin-bottom: 1.75rem;
+  font-family: var(--font-mono);
+  font-size: var(--step--1);
+  letter-spacing: 0.06em;
+}
+.docs-content > p:first-child > a {
+  color: var(--ink-2);
+  text-decoration: none;
+}
+.docs-content > p:first-child > a:hover {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 0.22em;
+}
+
+/* --- Docs layout: sidebar, search, navigation ---------------------------- */
+.docs-layout {
+  display: grid;
+  grid-template-columns: 15rem minmax(0, 1fr);
+  gap: 3rem;
+  align-items: start;
+}
+.docs-content { min-width: 0; }
+
+.docs-sidebar {
+  position: sticky;
+  top: 6.5rem;
+  max-height: calc(100svh - 8rem);
+  overflow-y: auto;
+}
+/* The summary is the disclosure control. On wide screens an open menu
+   hides it and is simply there; a closed one (the script closes the menu
+   on narrow screens, and CSS cannot reopen a closed details element)
+   keeps the bar, so the sidebar never becomes an empty void after the
+   viewport widens. */
+.docs-menu summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 2.75rem;
+  padding: 0.6rem 0.25rem;
+  cursor: pointer;
+  list-style: none;
+  font-family: var(--font-mono);
+  font-size: var(--step--1);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ink);
+}
+.docs-menu summary::-webkit-details-marker { display: none; }
+.docs-menu summary::after {
+  content: '+';
+  font-size: 1rem;
+  line-height: 1;
+  color: var(--ink-2);
+}
+.docs-menu[open] summary::after { content: '−'; }
+@media (min-width: 61rem) {
+  .docs-menu[open] summary { display: none; }
+  .docs-menu:not([open]) {
+    border-block: 1px solid var(--line-strong);
+    padding-block: 0.25rem;
+  }
+}
+
+.docs-search { margin-bottom: 1.5rem; }
+.docs-search label {
+  display: block;
+  margin-bottom: 0.45rem;
+  font-family: var(--font-mono);
+  font-size: var(--step--1);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+.docs-search input {
+  width: 100%;
+  min-height: 2.75rem;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 0;
+  background: var(--bg-sunken);
+  color: var(--ink);
+  /* 1rem stops mobile browsers zooming on focus. */
+  font: 400 1rem/1.4 var(--font-sans);
+}
+.docs-search input::placeholder { color: var(--ink-2); }
+.docs-search input:focus { border-color: var(--ink); }
+
+.docs-sidebar .search-results {
+  list-style: none;
+  padding: 0;
+  margin: 0.6rem 0 0;
+  display: grid;
+}
+.docs-sidebar .search-results:empty { display: none; }
+.docs-sidebar .search-results a,
+.docs-sidebar .search-results .empty {
+  display: block;
+  padding: 0.6rem 0.75rem;
+  border-top: 1px solid var(--line);
+  font-size: var(--step--1);
+  line-height: 1.45;
+}
+.docs-sidebar .search-results a {
+  color: var(--ink-2);
+  text-decoration: none;
+}
+.docs-sidebar .search-results a:hover {
+  color: var(--ink);
+  background: var(--bg-raised);
+}
+.docs-sidebar .search-results .empty { color: var(--ink-2); }
+
+.docs-sidebar .noscript-note,
+.container .noscript-note {
+  margin: 0 0 1.25rem;
+  color: var(--ink-2);
+  font-size: var(--step--1);
+  line-height: 1.5;
+}
+
+.docs-sidebar .docs-nav {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: 0.15rem;
+}
+/* Every link is indented by the width of the current-page diamond (plus its
+   gap), so the labels line up whether or not they carry the diamond. */
+.docs-sidebar .docs-nav a {
+  position: relative;
+  display: block;
+  padding: 0.5rem 0.75rem 0.5rem 1.7rem;
+  color: var(--ink-2);
+  font-size: var(--step-0);
+  line-height: 1.4;
+  text-decoration: none;
+  transition: color 0.2s var(--ease), background-color 0.2s var(--ease);
+}
+.docs-sidebar .docs-nav a:hover {
+  color: var(--ink);
+  background: var(--bg-raised);
+}
+.docs-sidebar .docs-nav a[aria-current="page"] {
+  color: var(--ink);
+  font-weight: 500;
+}
+.docs-sidebar .docs-nav a[aria-current="page"]::before {
+  content: '';
+  position: absolute;
+  left: 0.8rem;
+  top: 50%;
+  width: 0.45rem;
+  height: 0.45rem;
+  background: var(--ink);
+  transform: translateY(-50%) rotate(45deg);
+}
+
+/* --- "On this page" --------------------------------------------------------
+   At the top of the article until there is room for a right-hand rail,
+   where it leaves the flow and sits at the article's top right. */
+.on-this-page {
+  margin-block: 0 2.5rem;
+  padding-block: 1.25rem;
+  border-block: 1px solid var(--line);
+  border-top-color: var(--line-strong);
+  max-width: 44rem;
+}
+.on-this-page-title {
+  margin-bottom: 0.8rem;
+  font-family: var(--font-mono);
+  font-size: var(--step--1);
+  font-weight: 400;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+.docs-content .on-this-page ul {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: 0.15rem 2rem;
+}
+@media (min-width: 40rem) {
+  .docs-content .on-this-page ul { grid-template-columns: 1fr 1fr; }
+}
+.docs-content .on-this-page a {
+  display: block;
+  padding: 0.3rem 0;
+  color: var(--ink-2);
+  font-size: var(--step-0);
+  text-decoration: none;
+}
+.docs-content .on-this-page a:hover {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 0.22em;
+}
+
+@media (min-width: 80rem) {
+  .docs-content { position: relative; }
+  /* Everything except the rail stays in the article column. */
+  .docs-content > :not(.on-this-page) {
+    max-width: min(44rem, calc(100% - 18rem));
+  }
+  .on-this-page {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    right: 0;
+    width: 15rem;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  /* Stays below the 5rem header while the article scrolls; a list taller
+     than the window scrolls by itself. */
+  .on-this-page-inner {
+    position: sticky;
+    top: 6.5rem;
+    max-height: calc(100vh - 8rem);
+    overflow-y: auto;
+    padding-top: 1.25rem;
+    border-top: 1px solid var(--line-strong);
+  }
+  .docs-content .on-this-page ul { grid-template-columns: 1fr; }
+}
+
+/* --- Article text ---------------------------------------------------------- */
+.container h2,
+.docs-content h2,
+main:has(.install-method) h2 {
+  font-size: 1.5rem;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+  margin-block: 3rem 1rem;
+  padding-top: 1.5rem;
+  border-top: 1px solid var(--line);
+  scroll-margin-top: 6.5rem;
+}
+/* In an article the rule stops at the text measure; on the download page
+   it spans the full measure above the card grid. (The wide-screen rail
+   rule above caps article children further, at higher specificity.) */
+.docs-content h2 { max-width: 44rem; }
+.container h3,
+.docs-content h3 {
+  font-size: 1.125rem;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+  margin-block: 2.25rem 0.6rem;
+  scroll-margin-top: 6.5rem;
+}
+.container h4,
+.docs-content h4 {
+  font-size: 1rem;
+  font-weight: 500;
+  margin-block: 1.75rem 0.5rem;
+  scroll-margin-top: 6.5rem;
+}
+
+.docs-content p,
+.container p {
+  margin-block: 0 1rem;
+  max-width: 44rem;
+  color: var(--ink-2);
+}
+.docs-content strong,
+.container strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+/* Prose links differ from navigation links by their underline alone, so
+   they are ink against ink-2 text; component links below carry more
+   specific selectors and their own colours. */
+.docs-content :where(p, li, td) a,
+.container :where(p, li, td) a {
+  color: var(--ink);
+  text-decoration-color: var(--line-strong);
+  text-decoration-thickness: 1px;
+}
+.docs-content :where(p, li, td) a:hover,
+.container :where(p, li, td) a:hover { text-decoration-color: var(--ink); }
+
+.docs-content blockquote,
+.container blockquote {
+  margin-block: 1.25rem;
+  padding-left: 1.25rem;
+  border-left: 1px solid var(--line-strong);
+  color: var(--ink-2);
+}
+.docs-content blockquote p,
+.container blockquote p { margin-bottom: 0; }
+.docs-content hr,
+.container hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin-block: 2rem;
+}
+
+/* Lists: global.css removes markers everywhere, so restore them for prose
+   (the sidebar and on-this-page lists remove them again, above). */
+.docs-content ul,
+.container > ul {
+  list-style: disc;
+  padding-left: 1.4rem;
+  margin-block: 0 1rem;
+}
+.docs-content ol {
+  list-style: decimal;
+  padding-left: 1.4rem;
+  margin-block: 0 1rem;
+}
+.docs-content ul ul { list-style: circle; }
+.docs-content ul ul ul { list-style: square; }
+.docs-content ::marker,
+.container > ul ::marker { color: var(--ink-3); }
+.docs-content li {
+  margin-block: 0.35rem;
+  max-width: 44rem;
+  color: var(--ink-2);
+}
+.container > ul li { margin-block: 0.35rem; }
+.docs-content li > ul,
+.docs-content li > ol { margin-block: 0.35rem 0; }
+.docs-content li > p { margin-bottom: 0.35rem; }
+
+/* Numbered steps, in the home page's mono numerals. */
+.docs-content .steps,
+.container .steps {
+  list-style: none;
+  padding-left: 0;
+  counter-reset: step;
+  display: grid;
+  gap: 0.55rem;
+}
+/* The numeral is positioned, not a grid column: a step's inline code and
+   would otherwise become separate grid items in the numeral's column. */
+.docs-content .steps li,
+.container .steps li {
+  position: relative;
+  padding-left: 3.25rem;
+  margin: 0;
+  counter-increment: step;
+}
+.docs-content .steps li::before,
+.container .steps li::before {
+  content: counter(step, decimal-leading-zero);
+  position: absolute;
+  left: 0;
+  top: 0.45rem;
+  font-family: var(--font-mono);
+  font-size: var(--step--1);
+  color: var(--ink-3);
+}
+
+/* Inline code is plain mono ink, as on the home page: a bordered chip
+   fragments across line breaks, and long commands must be able to wrap
+   inside a narrow column without pushing the page sideways. */
+.docs-content code,
+.container code {
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.docs-content .pill,
+.container .pill {
+  display: inline-block;
+  vertical-align: middle;
+  margin-left: 0.5rem;
+  padding: 0.15rem 0.55rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 0;
+  background: var(--bg-raised);
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.docs-content .placeholder-note,
+.container .placeholder-note {
+  color: var(--ink-2);
+  font-size: var(--step--1);
+}
+.docs-content .note { color: var(--ink-2); }
+
+/* --- Code blocks, diagrams and terminals ----------------------------------- */
+.codeblock {
+  position: relative;
+  margin-block: 1.25rem;
+  max-width: 44rem;
+}
+.codeblock pre,
+.terminal {
+  margin: 0;
+  background: var(--bg-sunken);
+  border: 1px solid var(--line-strong);
+  border-radius: 0;
+  padding: 1rem 1.1rem;
+  overflow-x: auto;
+  color: var(--ink);
+  font: 400 var(--step--1)/1.65 var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.codeblock pre code,
+.terminal code {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  overflow-wrap: inherit;
+}
+/* A diagram is a drawing: its spaces are the alignment, so it scrolls
+   sideways inside its own block instead of wrapping. */
+.codeblock.diagram pre {
+  white-space: pre;
+  overflow-wrap: normal;
+}
+/* The copy button the script appends sits over the block's top right;
+   reserve its line so no code hides under it. In a narrow card there is
+   no room beside it, so the code drops below it instead. */
+.codeblock pre { padding-right: 6.25rem; }
+.codeblock.diagram pre { padding-top: 3.25rem; }
+
+.codeblock .copy-btn {
+  position: absolute;
+  top: 0.5rem;
+  right: 0.5rem;
+  min-height: 2rem;
+  padding: 0.3rem 0.7rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 0;
+  background: var(--bg-raised);
+  color: var(--ink-2);
+  font: 500 var(--step--1)/1 var(--font-mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: color 0.2s var(--ease), border-color 0.2s var(--ease);
+}
+.codeblock .copy-btn:hover {
+  color: var(--ink);
+  border-color: var(--ink);
+}
+
+/* A terminal: commands the reader types in ink, the "$" muted, Vajra's own
+   lines in ink-2, as on the home page. */
+.terminal p { margin: 0; max-width: none; }
+.terminal .prompt { color: var(--ink); }
+.terminal span.prompt,
+.codeblock span.prompt {
+  color: var(--ink-3);
+  user-select: none;
+}
+.terminal .note,
+.codeblock .note { color: var(--ink-2); }
+
+/* --- Callouts ----------------------------------------------------------------
+   A left rule and a small mono label, no fill: ink for warnings,
+   line-strong for notes. */
+.callout {
+  margin-block: 1.5rem;
+  padding: 0.35rem 0 0.35rem 1.25rem;
+  border-left: 2px solid var(--line-strong);
+  max-width: 44rem;
+}
+.callout::before {
+  content: 'Note';
+  display: block;
+  margin-bottom: 0.45rem;
+  font-family: var(--font-mono);
+  font-size: var(--step--1);
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+.callout.warn { border-left-color: var(--ink); }
+.callout.warn::before {
+  content: 'Warning';
+  color: var(--ink);
+}
+.callout p { margin: 0; }
+.callout p + p { margin-top: 0.6rem; }
+
+/* --- Tables: horizontal rules only ------------------------------------------- */
+.table-wrap {
+  overflow-x: auto;
+  max-width: 100%;
+  margin-block: 1.25rem;
+  border-bottom: 1px solid var(--line);
+}
+.container .table-wrap table,
+.docs-content .table-wrap table {
+  width: 100%;
+  min-width: 34rem;
+  border-collapse: collapse;
+}
+.table-wrap caption {
+  caption-side: top;
+  text-align: left;
+  padding: 0.7rem 0.85rem 0.35rem;
+  font-family: var(--font-mono);
+  font-size: var(--step--1);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+.table-wrap th,
+.table-wrap td {
+  padding: 0.7rem 0.85rem;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--line);
+}
+.table-wrap th {
+  font-family: var(--font-mono);
+  font-size: var(--step--1);
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-2);
+  border-bottom: 1px solid var(--line-strong);
+}
+.table-wrap td { color: var(--ink-2); }
+.table-wrap tbody tr:hover { background: var(--bg-raised); }
+.table-wrap td a { overflow-wrap: anywhere; }
+
+/* --- Facts (definition lists) -------------------------------------------------- */
+
+.docs-content dl {
+  display: grid;
+  grid-template-columns: 8.5rem minmax(0, 1fr);
+  gap: 0 1.25rem;
+  margin-block: 0;
+}
+
+.docs-content dl dt,
+.docs-content dl dd {
+  padding-block: 0.65rem;
+  border-top: 1px solid var(--line);
+}
+
+.docs-content dl dt {
+  font-family: var(--font-mono);
+  font-size: var(--step--1);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ink-2);
+}
+
+.docs-content dl dd {
+  margin: 0;
+  color: var(--ink-2);
+}
+
+/* --- Cards and the download grid ----------------------------------------------
+   Separated by a top rule and air, not by boxes. */
+
+/* --- Buttons ---------------------------------------------------------------------
+   The home page's button, under the old pages' class names. */
+.container .hero-actions,
+.docs-content .hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  margin-top: 1.75rem;
+}
+.container .btn-primary,
+.docs-content .btn-primary,
+main:has(.lead) .btn-primary {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--bg);
+}
+.container .btn-primary:hover,
+.docs-content .btn-primary:hover,
+main:has(.lead) .btn-primary:hover {
+  background: transparent;
+  color: var(--ink);
+}
+.container .btn-ghost,
+.docs-content .btn-ghost {
+  background: transparent;
+  color: var(--ink);
+}
+
+/* --- Previous / next --------------------------------------------------------------- */
+.prev-next {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-top: 3.5rem;
+  padding-top: 1.5rem;
+  border-top: 1px solid var(--line-strong);
+}
+.prev-next a {
+  border: 1px solid var(--line);
+  border-radius: 0;
+  padding: 0.7rem 1rem;
+  color: var(--ink-2);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+  transition: color 0.2s var(--ease), border-color 0.2s var(--ease);
+}
+.prev-next a:hover {
+  color: var(--ink);
+  border-color: var(--ink);
+}
+.prev-next .spacer { flex: 1 1 auto; }
+
+/* --- Below 60rem: the sidebar becomes a disclosure above the article --------------- */
+@media (max-width: 60rem) {
+  .docs-layout { grid-template-columns: minmax(0, 1fr); gap: 1.5rem; }
+  .docs-sidebar {
+    position: static;
+    max-height: none;
+    overflow: visible;
+  }
+  .docs-menu {
+    border-block: 1px solid var(--line-strong);
+    padding-block: 0.25rem;
+  }
+  .docs-menu[open] > div { padding-block: 0.75rem 1.25rem; }
+  .docs-sidebar .search-results { max-height: 50svh; overflow-y: auto; }
+}
+
+/* --- Narrow screens ------------------------------------------------------------------ */
+@media (max-width: 40rem) {
+  /* Facts stack: the term above its value, the rule staying with the term. */
+  
+  .docs-content dl { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  
+  .docs-content dl dt { padding-block: 0.7rem 0.1rem; }
+  
+  .docs-content dl dd {
+    padding-block: 0.1rem 0.7rem;
+    border-top: 0;
+  }
+
+}
+@media (max-width: 40rem) {
+  /* A long on-this-page list (commands has nineteen entries) must not push
+     the article far down a narrow screen. */
+  .docs-content .on-this-page a {
+    padding-block: 0.18rem;
+    font-size: var(--step--1);
+  }
+}
+@media (max-width: 30rem) {
+  .container h1,
+  .docs-content h1,
+  main:has(.lead) h1 { font-size: 1.9rem; }
+  .container .table-wrap table,
+  .docs-content .table-wrap table {
+    min-width: 0;
+    font-size: var(--step--1);
+  }
+  .table-wrap th,
+  .table-wrap td { padding: 0.55rem 0.6rem; }
+  /* No sideways room beside the copy button: it takes its own line. */
+  .codeblock pre { padding-right: 1.1rem; padding-top: 3.25rem; }
+  .codeblock.diagram pre { font-size: 0.72rem; }
+  .prev-next a { flex: 1 1 100%; }
+  .prev-next .spacer { display: none; }
+}
+
+/* --- Print ---------------------------------------------------------------------------
+   Paper has no dark background, so the tokens swap roles: near-white ground,
+   near-black text, the same greys for rules. Reading markup only. */
+@media print {
+  .docs-sidebar,
+  .on-this-page,
+  .prev-next,
+  .skip-link,
+  .docs-search,
+  .codeblock .copy-btn { display: none !important; }
+
+  .container {
+    width: 100%;
+    padding: 0;
+    background: var(--ink);
+    color: var(--bg);
+  }
+  .docs-layout { display: block; }
+  .docs-content > * { max-width: none !important; }
+  .container h1,
+  .container h2,
+  .container h3,
+  .container h4,
+  .container p,
+  .docs-content li,
+  .container strong,
+  .callout p,
+  .table-wrap td { color: var(--bg); }
+  .container a { color: var(--bg); text-decoration: none; }
+  .codeblock pre,
+  .terminal {
+    background: transparent;
+    color: var(--bg);
+    border-color: var(--line-strong);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .codeblock,
+  .callout,
+  .table-wrap { break-inside: avoid; }
+  .container h2,
+  .container h3 { break-after: avoid; }
+  .table-wrap { overflow: visible; }
+  .container .table-wrap table,
+  .docs-content .table-wrap table { min-width: 0; }
+}
+
+/* The docs grid is wider than the home page's measure; the header and footer
+   follow it so the logo lines up with the sidebar. */
+body:has(.docs-layout) { --measure: 87.5rem; }
+
+/* Download: one full-width row per install method, so commands do not wrap,
+   then the release facts as a single strip. */
+.install-method {
+  display: grid;
+  gap: 1.25rem;
+  padding-block: 2rem;
+  border-top: 1px solid var(--line-strong);
+}
+.container .install-method h3 { margin: 0 0 0.5rem; }
+.container .install-method p { color: var(--ink-2); margin: 0.75rem 0 0; }
+.container .install-method .install-tag {
+  margin: 0;
+  font: 400 var(--step--1)/1.4 var(--font-mono);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+.install-method code { white-space: nowrap; }
+.install-method pre code { white-space: inherit; }
+.container .install-method .codeblock { margin: 0; min-width: 0; }
+.release {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--line);
+  border-block: 1px solid var(--line);
+}
+.release > div { background: var(--bg); padding: 1.25rem; }
+.release dt {
+  font: 400 var(--step--1)/1.4 var(--font-mono);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+  margin-bottom: 0.4rem;
+}
+@media (min-width: 60rem) {
+  .install-method { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 3rem; align-items: start; }
+  .release { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+
+/* Download: requirements share the release strip's cells, three across. */
+.requirements { grid-template-columns: minmax(0, 1fr); }
+.requirements dd { color: var(--ink-2); }
+.requirements strong { color: var(--ink); font-weight: 500; }
+@media (min-width: 40rem) { .requirements { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (min-width: 60rem) { .requirements { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+.container .requirements-note { margin-top: 1.5rem; color: var(--ink-2); }
+
+/* The search form is revealed by script; hold its place until then so the
+   sidebar below it does not move. */
+@media (scripting: enabled) {
+  .docs-sidebar .docs-search[hidden] { display: block !important; visibility: hidden; }
+}
+
+/* The sidebar and page outline scroll without drawing a scrollbar. */
+.docs-sidebar,
+.on-this-page-inner { scrollbar-width: none; }
+.docs-sidebar::-webkit-scrollbar,
+.on-this-page-inner::-webkit-scrollbar { display: none; }

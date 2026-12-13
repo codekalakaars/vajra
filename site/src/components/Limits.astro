@@ -1,0 +1,166 @@
+---
+// Limits: what Vajra does not protect against, stated plainly.
+---
+
+<section class="section" aria-labelledby="limits-heading">
+  <div class="wrap limits-grid">
+    <div>
+      <p class="eyebrow">Plainly</p>
+      <h2 id="limits-heading">What it does not protect against.</h2>
+      <p class="lede">
+        Read this before trusting Vajra with an agent you do not trust.
+      </p>
+    </div>
+
+    <div>
+      <ol class="limits-list">
+        <li>
+          <p>
+            <span class="item-title">Allowed hosts are data channels.</span>
+            Anything the agent can read can be sent to a host on the
+            allowlist; the proxy cannot judge whether a request is
+            appropriate, and <code>--network open</code> shares the host
+            network entirely.
+          </p>
+        </li>
+        <li>
+          <p>
+            <span class="item-title">A multi-agent shell shares logins.</span>
+            The plain <code>vajra</code> shell grants the installed agents by
+            default, so one agent inside it can read another's login — use
+            <code>vajra claude</code>, <code>vajra opencode</code> or
+            <code>vajra codex</code> when that matters.
+          </p>
+        </li>
+        <li>
+          <p>
+            <span class="item-title">
+              OpenCode inside always uses its own private server.
+            </span>
+            It never attaches to the background server OpenCode runs outside,
+            <code>--server</code> is refused, and its host state folder is not
+            mounted — Vajra mounts its own persistent copy instead. In
+            <code>--network open</code> mode a passwordless local service is
+            still reachable; passwords are what stay hidden.
+          </p>
+        </li>
+        <li>
+          <p>
+            <span class="item-title">
+              Secrets inside the project are readable
+            </span>
+            unless the policy hides them with <code>"read": false</code> —
+            paths are read-only, not unreadable. A policy that omits the
+            <code>env</code> key also passes your exported environment
+            through unchanged, with a warning naming secret-looking variables.
+          </p>
+        </li>
+        <li>
+          <p>
+            <span class="item-title">
+              Names and metadata inside granted directories are visible,
+            </span>
+            and a pathname Unix socket inside a granted directory remains
+            reachable.
+          </p>
+        </li>
+        <li>
+          <p>
+            <span class="item-title">Git commit mode</span>
+            lets the agent move any branch, and some hidden Git state is
+            detected after the fact rather than prevented.
+          </p>
+        </li>
+        <li>
+          <p>
+            <span class="item-title">
+              The dashboard token is powerful, and sits on a command line.
+            </span>
+            Anyone holding it can change each running session's rules in the
+            dashboard itself, and at a terminal other local users can read
+            the token address from <code>/proc</code> unless it is hidden. A
+            confined shell in open network mode can reach the dashboard port
+            but has no token, and the session control sockets are outside its
+            view.
+          </p>
+        </li>
+        <li>
+          <p>
+            <span class="item-title">Polling limits can overshoot.</span>
+            Overload and disk checks poll, so a fast fork or write burst can
+            pass a cap before the next poll. Kernel (cgroup2) process limits
+            are automatic only where the machine delegates a cgroup2 subtree
+            to this user, and polling-only where it does not.
+          </p>
+        </li>
+        <li>
+          <p>
+            <span class="item-title">
+              It is a sandbox, not a virtual machine.
+            </span>
+            It runs on the same kernel and user account, so kernel exploits, a
+            malicious developer, supply-chain attacks through installed
+            packages, and code the agent writes that you later run outside
+            Vajra are outside its scope. The activity record is also partial:
+            it is evidence, not a complete audit.
+          </p>
+        </li>
+      </ol>
+
+      <p class="threat-link">
+        Read the <a href="/docs/threat-model">full threat model</a> — each
+        attack, the layer that stops it, the test that proves it, and the
+        residual risks.
+      </p>
+    </div>
+  </div>
+</section>
+
+<style>
+  .limits-grid {
+    display: grid;
+    grid-template-columns: 5fr 7fr;
+    gap: clamp(2.5rem, 6vw, 6rem);
+    align-items: start;
+  }
+
+  .limits-list {
+    counter-reset: limit;
+    border-top: 1px solid var(--line);
+  }
+  .limits-list li {
+    counter-increment: limit;
+    display: grid;
+    grid-template-columns: 3rem 1fr;
+    gap: 1rem;
+    padding-block: 1.25rem;
+    border-bottom: 1px solid var(--line);
+  }
+  .limits-list li::before {
+    content: counter(limit, decimal-leading-zero);
+    font-family: var(--font-mono);
+    font-size: var(--step--1);
+    color: var(--ink-3);
+    padding-top: 0.45rem;
+  }
+  .limits-list p {
+    color: var(--ink-2);
+  }
+  .item-title {
+    color: var(--ink);
+    font-weight: 500;
+  }
+
+  .threat-link {
+    font-family: var(--font-mono);
+    font-size: var(--step--1);
+    color: var(--ink-2);
+    margin-top: 2rem;
+  }
+
+  @media (max-width: 60rem) {
+    .limits-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>

@@ -1,0 +1,25 @@
+---
+import Layout from './Layout.astro'
+import Header from '../components/Header.astro'
+import Footer from '../components/Footer.astro'
+import '../styles/docs.css'
+
+// Plain content pages (download, 404): the home page's header and footer
+// around a simple container. Docs styling is imported here so these pages
+// share the docs stylesheet without it touching the home page.
+const { title, description } = Astro.props
+---
+
+<Layout title={title} description={description}>
+  <Header />
+  <main id="main" tabindex="-1">
+    <div class="container">
+      <slot />
+      <noscript><p class="noscript-note">Copy buttons and the release links filled in by script need JavaScript; all text works without it.</p></noscript>
+    </div>
+  </main>
+  <Footer />
+  {/* is:inline: see DocsLayout — external endpoint file, no inline code. */}
+  <script is:inline src="/assets/site-config.js"></script>
+  <script>import '../scripts/site.js'</script>
+</Layout>

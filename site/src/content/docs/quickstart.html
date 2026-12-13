@@ -1,0 +1,72 @@
+<p><a href="/">← Back to Vajra home</a></p>
+<h1>Quickstart</h1>
+<p class="lead">From checking your machine to a first confined agent run in a few commands. Vajra is Linux only (x86_64 and arm64), kernel 6.2 or later (Landlock ABI 3), with bubblewrap and Node 22 or later — see <a href="/docs/troubleshooting#requirements">Requirements</a>.</p>
+
+<nav class="on-this-page" aria-label="On this page"><p class="on-this-page-title">On this page</p><ul><li><a href="#install">Install from a checkout</a></li><li><a href="#doctor-first">Check the machine</a></li><li><a href="#first-run">First run</a></li><li><a href="#startup-lines">Reading the startup lines</a></li><li><a href="#refused-host">When a host is refused</a></li><li><a href="#save-policy">Save the policy, see what happened</a></li></ul></nav>
+<h2 id="install">Install from a checkout</h2>
+<p>To use Vajra, install the release with <code>npm install -g @codekalakaars/vajra</code> (see the <a href="/download">Download</a> page). To run your own build from a checkout instead:</p>
+<div class="codeblock"><pre><code>pnpm install:global</code></pre></div>
+<p>That builds everything and installs a <code>vajra-local</code> launcher at <code>~/.local/bin/vajra-local</code> that runs the checkout, so it can sit beside an npm-installed <code>vajra</code> (both use the same state and configuration folders); run it as <code>vajra-local doctor</code>, <code>vajra-local claude</code> and so on. No root is needed, and rebuilding updates the installed command. You need Node 22 or later, pnpm and a Rust toolchain (for the native addon).</p>
+
+<h2 id="doctor-first">Check the machine</h2>
+<div class="codeblock"><pre><code>vajra doctor</code></pre></div>
+<p>This reports the kernel, Landlock, bubblewrap, network-namespace and configuration checks, starts one throwaway restricted run and one tiny traced run, says which agents are installed and which the plain shell would grant, and checks the activity record and dashboard directory.</p>
+<p>A problem row names the cause and the exact fix beneath it — never a stack trace.</p>
+<p>It exits 1 when the machine cannot run Vajra or a row is a problem.</p>
+<p>On Ubuntu 24.04 and later, bubblewrap may be blocked from creating user namespaces by AppArmor. Then:</p>
+<div class="codeblock"><pre><code>vajra doctor --fix</code></pre></div>
+<p>shows the exact repair (a narrow AppArmor profile allowing only <code>bwrap</code>), asks before running each command (some use <code>sudo</code>), and checks again afterwards. It changes nothing without a yes, and with no terminal it asks nothing and runs nothing.</p>
+
+<h2 id="first-run">First run</h2>
+<div class="codeblock"><pre><code>cd /path/to/project
+vajra claude</code></pre></div>
+<p><code>vajra claude</code> starts Claude Code confined to this project, with only Claude&rsquo;s own state visible. <code>vajra opencode</code> and <code>vajra codex</code> work the same way. Two other starts:</p>
+<div class="codeblock"><pre><code>vajra                    # a confined shell in this project
+vajra run -- make test   # one command, confined</code></pre></div>
+<p>The plain shell grants the agents installed on this machine (every agent when none is detected), so only their logins and model hosts are reachable inside it — which also means one agent inside it can read another&rsquo;s login.</p>
+<p>Scope it explicitly when that matters, for example <code>vajra --agent claude,codex</code>; the startup line names who is granted and who is not.</p>
+<p>A direct run (<code>vajra claude</code>) grants only that one agent and creates its missing state directories.</p>
+<p>If the project has no <code>.vajra.json</code>, nothing is written: the balanced policy that <code>vajra init</code> would save applies in memory for this run (filtered environment and restricted network included).</p>
+<p><code>--preset review</code> gives a read-only project instead.</p>
+<p>If a cloned project came with a <code>.vajra.json</code> that loosens those protections, it is not applied until you review and trust that exact file — see <a href="/docs/configuration#floor-and-trust">Configuration: the floor and <code>vajra trust</code></a>.</p>
+
+<h2 id="startup-lines">Reading the startup lines</h2>
+<p>A run prints labelled status lines on stderr, something like (wrapped to the terminal when there is one):</p>
+<div class="codeblock"><pre><code>vajra: project: /path/to/project
+  policy: balanced (not saved; run vajra init to save it)
+  writable: package.json, src
+  create in: .
+  hidden: none
+  env: filtered
+  network: restricted to api.anthropic.com:443, platform.claude.com:443, registry.npmjs.org:443</code></pre></div>
+<p>(The writable list, hidden paths and hosts depend on the project.) Read it as:</p>
+<ul>
+<li><strong>The policy line</strong> — <code>balanced (not saved; …)</code> when no <code>.vajra.json</code> exists yet, or the file name when one is in use.</li>
+<li><strong>Writable / create</strong> — the project paths the agent may change, and where it may create new names. Everything else in the project is read-only.</li>
+<li><strong>Hidden</strong> — the paths removed from the view entirely (such as a detected <code>.env</code>), or <code>none</code>.</li>
+<li><strong><code>env: filtered</code></strong> — your shell&rsquo;s environment is not passed through except for a base set, the chosen agent&rsquo;s own variables, and names the policy allows.</li>
+<li><strong><code>network: restricted to …</code></strong> — only the listed <code>host:443</code> destinations are reachable.</li>
+</ul>
+<h3 id="watch">Watch and control it</h3>
+<p>At a terminal, the <a href="/docs/dashboard">dashboard</a> starts and opens in your browser. Select a session to see what it did, then:</p>
+<ul>
+<li>change its rights, network and Git access in its Files and Network tabs;</li>
+<li><strong>Restart session</strong> or <strong>Stop session</strong>.</li>
+</ul>
+<p>If it did not open, run <code>vajra ui</code> for the address, or start a session with <code>--open</code> to ask for it explicitly (even under <code>VAJRA_DASHBOARD=0</code>). <code>--no-browser</code> stops it opening, and <code>--headless</code> wins over <code>--open</code>. <code>--verbose</code> prints detailed startup lines.</p>
+
+<h2 id="refused-host">When a host is refused</h2>
+<p>The network is restricted by default: the agent&rsquo;s own model API and token endpoint, plus the registries of the ecosystems found in the project. Every other host is refused and named:</p>
+<div class="codeblock"><pre><code>vajra: network denied example.com:443 (not in the allowlist)
+vajra: to add example.com:443: vajra config set claude network.allow example.com:443 (adds the host to the restricted default); for this run only: --network open</code></pre></div>
+<p>Press <strong>Allow now</strong> in the dashboard: it works on the agent&rsquo;s next attempt with no restart, and is saved in <code>.vajra.json</code>. To allow a host in every project, for one agent, the printed command adds it to the restricted default:</p>
+<div class="codeblock"><pre><code>vajra config set claude network.allow example.com:443</code></pre></div>
+<p>To check before starting whether a path or host would be allowed, and which rule decides it, use <code>vajra why &lt;path&gt;</code> or <code>vajra why &lt;host&gt;:443</code>. To open the network for one run only: <code>vajra --network open claude</code> (flag before the agent name).</p>
+
+<h2 id="save-policy">Save the policy, see what happened</h2>
+<div class="codeblock"><pre><code>vajra init
+vajra activity show last</code></pre></div>
+<p><code>vajra init</code> inspects the project (ecosystems, likely writable folders, secrets to hide), shows the proposed <code>.vajra.json</code> with the reason for each right, and writes it only after you agree.</p>
+<p>Until you save one, the balanced policy applies in memory.</p>
+<p>After a session, <code>vajra activity show last</code> summarises the files it changed, the hosts it reached or was refused, and settings worth considering.</p>
+<div class="callout"><p><strong>Remove Vajra, later:</strong> <code>vajra stop all</code> ends every session and <code>vajra ui --stop</code> ends the dashboard; then remove the command (<code>pnpm uninstall:global</code> from a checkout, or <code>npm uninstall -g @codekalakaars/vajra</code> for the npm install), delete any completion line you added, and delete Vajra&rsquo;s state, configuration and cache directories. Per-project <code>.vajra.json</code> files are yours to keep or delete.</p></div>

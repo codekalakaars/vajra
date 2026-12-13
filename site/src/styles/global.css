@@ -1,0 +1,84 @@
+/* The design system. Components use these tokens and classes and add only
+   their own layout; see DESIGN.md. */
+:root {
+  --bg: #080808;
+  --bg-raised: #0e0e0f;
+  --bg-sunken: #050505;
+  --ink: #f4f3f0;
+  --ink-2: #b4b2ac;
+  --ink-3: #85837e;
+  --line: #222224;
+  --line-strong: #3a3a3d;
+
+  --font-sans: 'Geist Variable', system-ui, sans-serif;
+  --font-mono: 'Geist Mono Variable', ui-monospace, monospace;
+
+  --step--1: 0.8125rem;
+  --step-0: 1rem;
+  --step-1: clamp(1.0625rem, 1rem + 0.35vw, 1.25rem);
+  --step-2: clamp(1.375rem, 1.2rem + 0.8vw, 1.75rem);
+  --step-3: clamp(1.875rem, 1.4rem + 2.1vw, 3.25rem);
+  --step-4: clamp(2.5rem, 1.5rem + 4.6vw, 5.5rem);
+
+  --gutter: clamp(1.25rem, 5vw, 4rem);
+  --measure: 74rem;
+  --section: clamp(5rem, 11vw, 10rem);
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  color-scheme: dark;
+}
+
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font: 400 var(--step-0)/1.65 var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  overflow-x: clip;
+}
+svg { display: block; }
+a { color: inherit; text-underline-offset: 0.22em; text-decoration-thickness: 1px; }
+ul, ol { list-style: none; }
+::selection { background: var(--ink); color: var(--bg); }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+
+h1, h2, h3 { font-weight: 500; letter-spacing: -0.03em; line-height: 1.08; text-wrap: balance; }
+h1 { font-size: var(--step-4); }
+h2 { font-size: var(--step-3); }
+h3 { font-size: var(--step-2); letter-spacing: -0.02em; }
+p { text-wrap: pretty; }
+code { font-family: var(--font-mono); font-size: 0.92em; }
+
+.wrap { width: min(var(--measure), 100% - 2 * var(--gutter)); margin-inline: auto; }
+.section { padding-block: var(--section); border-top: 1px solid var(--line); }
+.eyebrow {
+  display: flex; align-items: center; gap: 0.7rem;
+  font: 400 var(--step--1)/1 var(--font-mono);
+  letter-spacing: 0.22em; text-transform: uppercase; color: var(--ink-3);
+  margin-bottom: 1.5rem;
+}
+/* The diamond from the logo marks each section. */
+.eyebrow::before { content: ''; width: 0.45rem; height: 0.45rem; background: var(--ink); transform: rotate(45deg); }
+.lede { font-size: var(--step-1); color: var(--ink-2); max-width: 40rem; margin-top: 1.5rem; }
+.muted { color: var(--ink-2); }
+
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 0.6rem;
+  min-height: 3rem; padding: 0 1.5rem; border: 1px solid var(--line-strong);
+  font-weight: 500; text-decoration: none; background: transparent; color: var(--ink);
+  transition: background-color 0.2s var(--ease), color 0.2s var(--ease), border-color 0.2s var(--ease);
+}
+.btn:hover { border-color: var(--ink); }
+.btn-solid { background: var(--ink); border-color: var(--ink); color: var(--bg); }
+.btn-solid:hover { background: transparent; color: var(--ink); }
+
+/* The bracket corner, after the logo's hexagon: a cut at two opposite corners. */
+.cut { clip-path: polygon(1.25rem 0, 100% 0, 100% calc(100% - 1.25rem), calc(100% - 1.25rem) 100%, 0 100%, 0 1.25rem); }
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+
+/* Short and long pages keep the same width, so nothing steps sideways. */
+html { scrollbar-gutter: stable; }

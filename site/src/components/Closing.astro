@@ -1,0 +1,134 @@
+---
+import Mark from './Mark.astro'
+---
+
+<section class="section closing" aria-labelledby="closing-title">
+  <div class="wrap closing-inner">
+    <Mark class="closing-mark" />
+    <h2 id="closing-title" class="closing-title">Give it the project. Not the machine.</h2>
+    <div class="install cut">
+      <pre class="install-code"><code><span class="prompt" aria-hidden="true">$ </span>npm install -g @codekalakaars/vajra
+<span class="prompt" aria-hidden="true">$ </span>vajra doctor</code></pre>
+      <button type="button" class="copy-btn" data-copy hidden>Copy</button>
+    </div>
+    <p class="requirements">Linux 6.2+ · x86-64 or arm64 · Node 22+ · bubblewrap</p>
+    <div class="closing-actions">
+      <a class="btn btn-solid" href="/docs/quickstart">Quickstart</a>
+      <a class="btn" href="/download">Download</a>
+    </div>
+  </div>
+</section>
+
+<script>
+  // Progressive enhancement only: the commands are readable without
+  // JavaScript, and the button appears once copying is actually wired up.
+  const copyButton = document.querySelector('[data-copy]')
+  if (copyButton) {
+    copyButton.hidden = false
+    copyButton.addEventListener('click', async () => {
+      const text = 'npm install -g @codekalakaars/vajra\nvajra doctor'
+      try {
+        await navigator.clipboard.writeText(text)
+        copyButton.textContent = 'Copied'
+      } catch {
+        copyButton.textContent = 'Copy failed'
+      }
+      window.setTimeout(() => {
+        copyButton.textContent = 'Copy'
+      }, 2000)
+    })
+  }
+</script>
+
+<style>
+  /* The one centred section: an exception to the left-aligned page. */
+  .closing-inner {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+  }
+  /* Child components do not carry this file's scope attribute, hence :global. */
+  .closing-inner :global(.closing-mark) {
+    width: 2.5rem;
+    height: 2.5rem;
+    margin-bottom: 2rem;
+    color: var(--ink);
+  }
+  .closing-title {
+    max-width: 38rem;
+    margin-bottom: 2.75rem;
+  }
+  .install {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 1rem;
+    width: min(38rem, 100%);
+    background: var(--bg-raised);
+    border: 1px solid var(--line-strong);
+    text-align: left;
+  }
+  .install-code {
+    flex: 1;
+    min-width: 0;
+    overflow-x: auto;
+    margin: 0;
+    padding: 1.35rem 0 1.35rem 1.5rem;
+    font: 400 var(--step--1)/1.9 var(--font-mono);
+    color: var(--ink);
+    white-space: pre;
+  }
+  .prompt {
+    color: var(--ink-3);
+    user-select: none;
+  }
+  .copy-btn {
+    flex: none;
+    min-height: 2.75rem;
+    margin: 0.85rem 0.85rem 0 0;
+    padding: 0 1rem;
+    border: 1px solid var(--line-strong);
+    background: transparent;
+    color: var(--ink-2);
+    font: 500 var(--step--1)/1 var(--font-mono);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    cursor: pointer;
+    transition: color 0.2s var(--ease), border-color 0.2s var(--ease);
+  }
+  .copy-btn[hidden] {
+    display: none;
+  }
+  .copy-btn:hover {
+    color: var(--ink);
+    border-color: var(--ink);
+  }
+  .requirements {
+    margin-top: 1.25rem;
+    font-family: var(--font-mono);
+    font-size: var(--step--1);
+    letter-spacing: 0.04em;
+    color: var(--ink-3);
+  }
+  @media (max-width: 30rem) {
+    .install {
+      flex-direction: column;
+      gap: 0.25rem;
+    }
+    .install-code {
+      padding-bottom: 0.35rem;
+    }
+    .copy-btn {
+      align-self: flex-end;
+      margin: 0 0.85rem 0.85rem 0;
+    }
+  }
+  .closing-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 1rem;
+    margin-top: 2.75rem;
+  }
+</style>

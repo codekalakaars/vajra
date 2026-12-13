@@ -1,0 +1,85 @@
+---
+import Wordmark from './Wordmark.astro'
+---
+
+<footer class="site-footer">
+  <div class="wrap">
+    <div aria-hidden="true">
+      <Wordmark class="footer-word" />
+    </div>
+    <div class="footer-row">
+      <p class="footer-meta">
+        <span>Security Layer for CLI Agents</span>
+        <span>Apache-2.0</span>
+        <span>Experimental, provided without warranty</span>
+      </p>
+      <nav aria-label="Footer">
+        <ul class="footer-links">
+          <li><a target="_blank" rel="noopener noreferrer" href="https://github.com/codekalakaars/vajra">GitHub</a></li>
+          <li><a target="_blank" rel="noopener noreferrer" href="https://www.npmjs.com/package/@codekalakaars/vajra">npm</a></li>
+          <li><a href="/docs/overview">Docs</a></li>
+          <li><a target="_blank" rel="noopener noreferrer" href="https://github.com/codekalakaars/vajra/blob/main/SECURITY.md">Security</a></li>
+        </ul>
+      </nav>
+    </div>
+  </div>
+</footer>
+
+<style>
+  .site-footer {
+    border-top: 1px solid var(--line);
+    padding-block: clamp(3rem, 7vw, 5rem) 2rem;
+  }
+  /* Child components do not carry this file's scope attribute, hence :global. */
+  .site-footer :global(.footer-word) {
+    width: 100%;
+    height: auto;
+    color: var(--line-strong);
+  }
+  .footer-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem 3rem;
+    margin-top: clamp(1.75rem, 4vw, 3rem);
+    padding-top: 1.5rem;
+    border-top: 1px solid var(--line);
+  }
+  .footer-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem 2rem;
+    font-size: var(--step--1);
+    color: var(--ink-2);
+  }
+  .footer-links {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem;
+  }
+  .footer-links a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 2.75rem;
+    padding-inline: 0.65rem;
+    font-family: var(--font-mono);
+    font-size: var(--step--1);
+    letter-spacing: 0.06em;
+    color: var(--ink-2);
+    text-decoration: none;
+    transition: color 0.2s var(--ease);
+  }
+  .footer-links a:hover {
+    color: var(--ink);
+  }
+
+  @media (max-width: 40rem) {
+    .footer-row {
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 0.25rem;
+    }
+  }
+</style>
