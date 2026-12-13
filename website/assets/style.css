@@ -42,7 +42,8 @@ h2,h3{scroll-margin-top:5.5rem}
 .site-header{position:sticky;top:0;z-index:10;background:var(--bg);border-bottom:1px solid var(--border)}
 .header-inner{display:flex;align-items:center;gap:1rem;min-height:4rem;padding-block:.5rem;flex-wrap:wrap}
 .brand{display:inline-flex;align-items:center;gap:.6rem;color:var(--text);text-decoration:none;font-weight:750;font-size:1.2rem;letter-spacing:.01em}
-.logo{width:2rem;height:2rem;flex:none}
+.logo{width:2.25rem;height:2.25rem;flex:none}
+.wordmark{display:block;width:6.4rem;height:.75rem;margin:.1rem 0 .3rem}
 .brand small{display:block;font-size:.68rem;font-weight:600;color:var(--muted);letter-spacing:.08em;text-transform:uppercase;line-height:1.2}
 .main-nav{margin-left:auto}
 .main-nav ul{display:flex;gap:.25rem;list-style:none;margin:0;padding:0;flex-wrap:wrap}
@@ -71,19 +72,22 @@ p{max-width:72ch}
 .card{background:var(--surface);border:1px solid var(--border);border-radius:.9rem;padding:1.1rem 1.15rem}
 .card h3{margin-top:.15rem}
 .card p{margin-bottom:0;color:var(--muted)}
-.callout{border:1px solid var(--border);border-left:4px solid var(--accent);background:var(--surface);border-radius:.6rem;padding:.9rem 1.1rem;margin-block:1.2rem}
+.callout{max-width:48rem;border:1px solid var(--border);border-left:4px solid var(--accent);background:var(--surface);border-radius:.6rem;padding:.9rem 1.1rem;margin-block:1.2rem}
 .callout.warn{border-left-color:var(--warn);background:var(--warn-bg)}
 .callout p{margin:.25rem 0}
 .pill{display:inline-block;vertical-align:middle;font-size:.68rem;font-weight:800;letter-spacing:.07em;text-transform:uppercase;border:1px solid var(--border);background:var(--accent-soft);color:var(--accent);border-radius:999px;padding:.12rem .5rem;margin-left:.45rem}
 code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;font-size:.92em;background:var(--surface2);border:1px solid var(--border);border-radius:.35rem;padding:.08em .32em;overflow-wrap:anywhere}
 .codeblock{position:relative;margin-block:1rem}
-.codeblock pre,.terminal{margin:0;background:var(--code-bg);color:var(--code-text);border-radius:.75rem;padding:1rem 1.1rem;overflow-x:auto;line-height:1.55;font-size:.9rem}
+.codeblock pre,.terminal{margin:0;background:var(--code-bg);color:var(--code-text);border-radius:.75rem;padding:1rem 1.1rem;overflow-x:auto;line-height:1.55;font-size:.9rem;white-space:pre-wrap;overflow-wrap:anywhere;border:1px solid var(--border)}
+.codeblock.diagram pre{white-space:pre;overflow-wrap:normal}
 .codeblock code,.terminal code{background:none;border:none;padding:0;font-size:inherit;color:inherit}
-.codeblock pre{padding-right:1.1rem;padding-top:2.6rem;white-space:pre}
+/* Room for the copy button beside the code, only when the script has added one. */
+.codeblock:has(.copy-btn) pre{padding-right:5.5rem}
+.codeblock.diagram:has(.copy-btn) pre{padding-right:1.1rem;padding-top:2.9rem}
 .codeblock,.terminal{max-width:100%}
 .copy-btn{position:absolute;top:.55rem;right:.55rem;border:1px solid #355064;background:#1b2c3c;color:#e9f2f6;border-radius:.5rem;padding:.28rem .65rem;font:inherit;font-size:.8rem;font-weight:650;cursor:pointer}
 .copy-btn:hover{background:#263d53}
-.terminal{margin-block:1.2rem;white-space:pre}
+.terminal{margin-block:1.2rem}
 .terminal .prompt{color:#8fd8c2}
 .terminal .note{color:var(--code-muted)}
 .table-wrap{overflow-x:auto;max-width:100%;border:1px solid var(--border);border-radius:.75rem;margin-block:1rem;background:var(--bg)}
@@ -95,7 +99,7 @@ dl.facts{display:grid;grid-template-columns:max-content 1fr;gap:.35rem 1.2rem;ma
 dl.facts dt{font-weight:700}
 dl.facts dd{margin:0;color:var(--muted)}
 .docs-layout{display:grid;grid-template-columns:16.5rem minmax(0,1fr);gap:2.5rem;align-items:start}
-.docs-sidebar{position:sticky;top:5.25rem}
+.docs-sidebar{position:sticky;top:5.25rem;max-height:calc(100vh - 6.25rem);overflow-y:auto}
 .docs-menu{border:1px solid var(--border);border-radius:.8rem;background:var(--surface);padding:.8rem}
 .docs-menu summary{font-weight:750;cursor:pointer;padding:.25rem .3rem;display:none}
 .docs-search{margin-bottom:1rem}
@@ -118,11 +122,14 @@ dl.facts dd{margin:0;color:var(--muted)}
 .footer-inner ul{display:flex;gap:1.1rem;list-style:none;margin:0;padding:0;flex-wrap:wrap}
 .footer-inner p{margin:.2rem 0}
 .download-card{position:relative}
+/* A card is too narrow to share a line with the copy button, so the button sits above. */
+.card .codeblock pre,.card .codeblock:has(.copy-btn) pre{padding:2.9rem .85rem 1rem;font-size:.82rem}
 .placeholder-note{color:var(--muted)}
-ol.steps li,ul.steps li{margin-block:.45rem;max-width:72ch}
+main li{max-width:72ch}
+ol.steps li,ul.steps li{margin-block:.45rem}
 @media (max-width:860px){
   .docs-layout{grid-template-columns:1fr;gap:1.2rem}
-  .docs-sidebar{position:static}
+  .docs-sidebar{position:static;max-height:none;overflow:visible}
   .docs-menu summary{display:block}
   .main-nav{margin-left:0}
   .header-inner{gap:.6rem}
@@ -132,7 +139,11 @@ ol.steps li,ul.steps li{margin-block:.45rem;max-width:72ch}
 @media (max-width:480px){
   .container{width:calc(100% - 1.5rem)}
   main{padding-top:1.6rem}
-  .codeblock pre{padding-right:1rem;padding-top:2.6rem}
+  .codeblock:has(.copy-btn) pre{padding-right:1rem;padding-top:2.9rem}
+  table{min-width:0;font-size:.85rem}
+  th,td{padding:.5rem .35rem;overflow-wrap:break-word}
+  th{font-size:.8rem}
+  td code{padding:0 .15em}
   .copy-btn{top:.5rem;right:.5rem}
   h1{font-size:1.85rem}
   .header-inner{gap:.45rem .6rem}

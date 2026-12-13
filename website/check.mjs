@@ -229,6 +229,20 @@ try {
   fail('placeholder pill check failed (' + e.message + ')');
 }
 
+// Tags must nest and close: one stray closing tag once rendered most of a page as code.
+const voidTags = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr']);
+for (const p of pages) {
+  const bare = pageText.get(p).replace(/<!--[\s\S]*?-->/g, '').replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/g, '');
+  const open = [];
+  for (const [, closing, name, attrs] of bare.matchAll(/<(\/?)([a-zA-Z][a-zA-Z0-9]*)((?:"[^"]*"|'[^']*'|[^'">])*)>/g)) {
+    const tag = name.toLowerCase();
+    if (voidTags.has(tag) || attrs.endsWith('/')) continue;
+    if (!closing) open.push(tag);
+    else if (open.pop() !== tag) { fail(rel(p) + ': </' + tag + '> does not match the open tag'); open.length = 0; break; }
+  }
+  if (open.length > 0) fail(rel(p) + ': never closed: ' + open.join(', '));
+}
+
 // 5. No page may mention unsupported platforms/agents. Patterns are assembled
 //    from fragments so this checker does not itself contain them literally.
 const banned = [
