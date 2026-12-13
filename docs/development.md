@@ -167,7 +167,7 @@ From the repository root:
 
 ```bash
 node scripts/check-workflows.mjs        # workflow rules, including every action pinned by commit SHA
-node website/check.mjs                  # the website; run node website/build.mjs first after editing it
+npm ci --prefix site && npm --prefix site run build && npm --prefix site run check   # the website (one Astro site in site/; see site/README.md)
 ```
 
 Also: add a `CHANGELOG.md` entry under `[Unreleased]` for a user-visible
@@ -214,4 +214,4 @@ How a release is cut, signed and verified is in [releasing.md](releasing.md).
 | `packages/native` | Rust (napi) addon: Landlock, seccomp, command execution, path and environment handling |
 | `docs` | Documentation; the index is [README.md](README.md) |
 | `scripts` | Packaging, release rehearsal, install verification, workflow and supply-chain checks |
-| `website` | The public website (client-side only; see its own README) |
+| `site` | The public website (one Astro site; see its own README) |

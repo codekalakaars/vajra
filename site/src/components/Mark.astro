@@ -1,0 +1,8 @@
+---
+// The logo mark. Size it with a class from the parent.
+const { class: className = '', label } = Astro.props
+---
+
+<svg viewBox="347 268 556 558" class={className} role={label ? 'img' : undefined} aria-label={label} aria-hidden={label ? undefined : 'true'} focusable="false">
+  <path fill="currentColor" d="M579 268V348L413 449V649L577 746V826L347 687V409ZM674 268 902 409V687L673 826V746L837 649V448L674 348ZM626 464 703 552 626 640 549 552Z" />
+</svg>
