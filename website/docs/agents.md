@@ -24,6 +24,7 @@ On this page
 - **Overrides move the grant.** `CLAUDE_CONFIG_DIR` moves Claude’s config, and removes `~/.claude` and `~/.claude.json` from the grant. `CODEX_HOME` moves Codex’s state. `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME` and `XDG_CONFIG_HOME` move OpenCode’s data, state, cache and config directories respectively.
 - Set an override to an absolute path. A relative value is ignored for every override, so the default is used, and Vajra prints one line saying which variable it ignored and what it used instead, for example `vajra: ignoring relative CLAUDE_CONFIG_DIR; using ~/.claude`.
 - OpenCode’s config directory is read-only, so the agent cannot edit its own settings or add plugins. A Claude install directory is read-only, so it cannot rewrite itself. Codex applies a sandbox of its own, which stacks inside this one.
+- OpenCode always runs with its own private server inside the sandbox (`--standalone`, added on the subcommands that accept it): its background service runs outside, and a client that attached to it would run its commands there, outside the sandbox. Its registration files (`service.json` and its channel spellings, plus the handoff ticket) are hidden in the config and state folders, `OPENCODE_PASSWORD` and `OPENCODE_SERVER_PASSWORD` are removed from the environment, and a given `--server` is refused. Sessions saved outside still list inside, from the same data folder. See [Threat model](threat-model.md).
 - Claude updates `~/.claude.json` in place (its lock and temporary files would otherwise land in the closed home directory), so run one Claude session at a time.
 
 ## Environment variables and the sandbox notice
@@ -47,7 +48,7 @@ In restricted network mode the notice also states the exact allowed `host:443` l
 The same launcher directory holds blockers for the commands an agent reaches for when a write is refused: `sudo`, `su`, `doas`, `mount` (except a read-only listing), `umount`, `fusermount`, `fusermount3`, `unshare`, `nsenter` and `chroot` answer with the notice and exit 1.
 
 - A command run by its full path, such as `/usr/bin/sudo`, gets the kernel’s own refusal instead.
-- `--no-notice` installs none of these shims, so the agent’s arguments are exactly what the caller passed.
+- `--no-notice` installs none of these shims, so the agent’s arguments are exactly what the caller passed — except a directly started OpenCode, which still gets its private server (and still refuses `--server`), because that is confinement, not a notice.
 - The notice is advice to the agent, not enforcement — the view, Landlock and seccomp are the enforcement.
 
 ## Direct commands vs the plain shell
@@ -64,7 +65,7 @@ vajra --agent claude,codex
 
 - Only that agent’s state, environment variables, launcher shims and default network hosts are granted; the other agents’ directories do not exist in the view at all, so one agent cannot read another’s login.
 - `vajra run --agent <name>` and a `vajra run` command whose own name is one of the three agents do the same.
-- Everything after the agent name (or after `--` on `run`) is passed to the agent unchanged, including its own options — so Vajra’s own flags must come *before* the agent name.
+- Everything after the agent name (or after `--` on `run`) is passed to the agent unchanged, including its own options — so Vajra’s own flags must come *before* the agent name. OpenCode is the one exception: it gets `--standalone` where it accepts it, and `--server` is refused (exit 125), because that would run it on a server outside the sandbox.
 
 The plain `vajra` shell is opened before an agent is chosen, so its scope is decided at startup.
 
@@ -98,7 +99,7 @@ When a session restarts (**Apply and restart shell**, or `vajra restart`), a kno
 | Agent | Restarted with |
 | --- | --- |
 | `claude` | `claude <kept options> --continue` |
-| `opencode` | `opencode <kept options> -s <session it printed as it closed>` |
+| `opencode` | `opencode <kept options> --standalone -s <session it printed as it closed>` |
 | `codex` | `codex resume <kept options> --last` |
 
 Anything else is not carried over, and the restart line names it: an unknown flag, a print-mode or one-shot placement flag, and a flag or value that turns the agent’s own checks off (for example `--dangerously-skip-permissions`) are dropped.

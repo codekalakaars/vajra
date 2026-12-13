@@ -228,6 +228,43 @@ test('the size bound holds for a huge record, however large the stored strings a
   assert.equal(bounded.hosts[0].offerable, false)
 })
 
+test('blocked file attempts are listed with counts, and only an allowables one is offerable', async (t) => {
+  const { root } = await panel(t, { policy: { version: 1, paths: { 'src/': { write: true } } } })
+  mkdirSync(join(root, 'src'), { recursive: true })
+  writeFileSync(join(root, 'src', 'a.txt'), 'x\n')
+  mkdirSync(join(root, 'components'))
+  writeFileSync(join(root, 'components', 'button.js'), 'old\n')
+  mkdirSync(join(root, '.git'), { recursive: true })
+  writeFileSync(join(root, '.git', 'config'), 'x\n')
+  const activity = toPanelActivity(summarize([
+    { kind: 'file', t: 1, op: 'write', path: join(root, 'components', 'button.js'), zone: 'project', denied: { kind: 'refused', rule: 'no write', fix: 'add "write": true' } },
+    { kind: 'file', t: 2, op: 'write', path: join(root, 'components', 'button.js'), zone: 'project', denied: { kind: 'refused', rule: 'no write', fix: 'add "write": true' } },
+    { kind: 'file', t: 3, op: 'write', path: join(root, '.git', 'config'), zone: 'project', denied: { kind: 'refused', rule: 'protected', fix: 'run it outside the shell' } },
+    { kind: 'file', t: 4, op: 'read', path: join(root, 'secret.env'), zone: 'project', denied: { kind: 'hidden', rule: 'hidden', fix: 'leave it hidden' } },
+    { kind: 'file', t: 5, op: 'write', path: join(root, 'src', 'a.txt'), zone: 'project' },
+  ]), {
+    sessionId: 'test-session',
+    agent: 'claude',
+    network: 'restricted',
+    sources: { net: true, exec: true, files: true, changes: true },
+    project: root,
+  })
+  assert.equal(activity.running, true)
+  const blocked = Object.fromEntries(activity.blockedFiles.map(entry => [`${entry.op} ${entry.path}`, entry]))
+  assert.deepEqual(
+    { count: blocked[`write ${join(root, 'components', 'button.js')}`].count, offerable: blocked[`write ${join(root, 'components', 'button.js')}`].offerable },
+    { count: 2, offerable: true },
+  )
+  assert.equal(blocked[`write ${join(root, '.git', 'config')}`].offerable, false, 'a protected Git path earns no allow')
+  assert.equal(blocked[`read ${join(root, 'secret.env')}`].offerable, false, 'a hidden path earns no allow')
+
+  const { call: call2 } = await panel(t, { activity: () => activity })
+  const body = await (await call2('/api/activity')).json()
+  assert.equal(body.blockedFiles.length, 3)
+  assert.equal(body.blockedFiles.find(entry => entry.path.endsWith('button.js')).offerable, true)
+  assert.equal(body.omitted.blockedFiles, 0)
+})
+
 test('Allow on a refused activity host goes through the existing network allow, and the next session would have it', async (t) => {
   const denials = [{ host: 'denied.example', port: 443, reason: 'Denied denied.example:443', at: 1 }]
   const activity = activityFromEvents([

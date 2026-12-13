@@ -512,6 +512,23 @@ function pickActivity(body: Record<string, unknown>): Record<string, unknown> {
     })
   }
   const changes = recordOf(body.changes)
+  // A blocked file's path travels as it is (the page writes it with textContent and sends it
+  // back as the identifier the session matches its record against); its rule and fix are shown.
+  const blockedIn = Array.isArray(body.blockedFiles) ? body.blockedFiles : []
+  const blockedFiles: Record<string, unknown>[] = []
+  for (const item of blockedIn.slice(0, 100)) {
+    const entry = recordOf(item)
+    if (entry === null) continue
+    blockedFiles.push({
+      path: typeof entry.path === 'string' ? entry.path.slice(0, 1024) : '',
+      op: typeof entry.op === 'string' ? entry.op.slice(0, 64) : '',
+      kind: typeof entry.kind === 'string' ? entry.kind.slice(0, 64) : '',
+      count: countOf(entry.count),
+      rule: shownText(entry.rule),
+      fix: shownText(entry.fix),
+      offerable: entry.offerable === true && entry.kind === 'refused',
+    })
+  }
   const shownPaths = (value: unknown): string[] => shownList(value, 100)
   const commands = recordOf(body.commands)
   const programsIn = commands !== null && Array.isArray(commands.programs) ? commands.programs : []
@@ -545,6 +562,7 @@ function pickActivity(body: Record<string, unknown>): Record<string, unknown> {
       }),
     },
     notes: shownList(body.notes, 50),
+    blockedFiles,
     truncated: body.truncated === true,
     omitted: {
       hosts: omittedCount('hosts'),
@@ -553,6 +571,7 @@ function pickActivity(body: Record<string, unknown>): Record<string, unknown> {
       deleted: omittedCount('deleted'),
       commands: omittedCount('commands'),
       notes: omittedCount('notes'),
+      blockedFiles: Math.max(omittedCount('blockedFiles'), blockedIn.length - blockedFiles.length),
     },
   }
 }
@@ -913,6 +932,18 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
             create: body.create === undefined ? false : requiredBool(body, 'create'),
           }
           const answer = await callControl(pid, 'POST', '/api/draft/rights', forwarded)
+          const picked = pickPostAnswer(answer)
+          return send(res, picked.status, picked.body)
+        }
+        if (req.method === 'POST' && action === 'draft/allow-denied') {
+          // Only the recorded path and operation travel: whether that attempt was really denied
+          // to this shell, and what staging it would mean, are judged by the session itself.
+          const body = await readJson(req)
+          const forwarded = {
+            path: requiredString(body, 'path', 4096),
+            op: requiredString(body, 'op', 64),
+          }
+          const answer = await callControl(pid, 'POST', '/api/draft/allow-denied', forwarded)
           const picked = pickPostAnswer(answer)
           return send(res, picked.status, picked.body)
         }

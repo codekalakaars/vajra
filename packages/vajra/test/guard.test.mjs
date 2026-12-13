@@ -173,11 +173,16 @@ test('--dry-run prints the policy and confines nothing', { skip }, t => {
 })
 
 test('with no command it starts the SHELL, confined', { skip }, t => {
-  const { project, outside } = world(t)
+  const { root, project, outside } = world(t)
+  // A fresh HOME with no OpenCode registration in it: the guard without the view refuses to start any agent
+  // whose background-service files it cannot hide (see test/opencode-service.test.mjs), and the shell here
+  // resolves every installed agent.
+  const home = join(root, 'home')
+  mkdirSync(home)
   const result = spawnSync(process.execPath, [cli, 'guard', '-q', '--dir', project], {
     encoding: 'utf-8',
     input: `cat ${outside}/secret.txt; echo "still: $VAJRA_GUARD"\nexit\n`,
-    env: { ...process.env, SHELL: '/bin/sh' },
+    env: { ...process.env, HOME: home, SHELL: '/bin/sh' },
   })
   assert.doesNotMatch(result.stdout, /^outside$/m)
   assert.match(result.stdout, new RegExp(`still: ${project}`))

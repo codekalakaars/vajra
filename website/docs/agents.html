@@ -65,6 +65,7 @@
 <li><strong>Overrides move the grant.</strong> <code>CLAUDE_CONFIG_DIR</code> moves Claude&rsquo;s config, and removes <code>~/.claude</code> and <code>~/.claude.json</code> from the grant. <code>CODEX_HOME</code> moves Codex&rsquo;s state. <code>XDG_DATA_HOME</code>, <code>XDG_STATE_HOME</code>, <code>XDG_CACHE_HOME</code> and <code>XDG_CONFIG_HOME</code> move OpenCode&rsquo;s data, state, cache and config directories respectively.</li>
 <li>Set an override to an absolute path. A relative value is ignored for every override, so the default is used, and Vajra prints one line saying which variable it ignored and what it used instead, for example <code>vajra: ignoring relative CLAUDE_CONFIG_DIR; using ~/.claude</code>.</li>
 <li>OpenCode&rsquo;s config directory is read-only, so the agent cannot edit its own settings or add plugins. A Claude install directory is read-only, so it cannot rewrite itself. Codex applies a sandbox of its own, which stacks inside this one.</li>
+<li>OpenCode always runs with its own private server inside the sandbox (<code>--standalone</code>, added on the subcommands that accept it): its background service runs outside, and a client that attached to it would run its commands there, outside the sandbox. Its registration files (<code>service.json</code> and its channel spellings, plus the handoff ticket) are hidden in the config and state folders, <code>OPENCODE_PASSWORD</code> and <code>OPENCODE_SERVER_PASSWORD</code> are removed from the environment, and a given <code>--server</code> is refused. Sessions saved outside still list inside, from the same data folder. See <a href="threat-model.html">Threat model</a>.</li>
 <li>Claude updates <code>~/.claude.json</code> in place (its lock and temporary files would otherwise land in the closed home directory), so run one Claude session at a time.</li>
 </ul>
 
@@ -82,7 +83,7 @@
 <p>The same launcher directory holds blockers for the commands an agent reaches for when a write is refused: <code>sudo</code>, <code>su</code>, <code>doas</code>, <code>mount</code> (except a read-only listing), <code>umount</code>, <code>fusermount</code>, <code>fusermount3</code>, <code>unshare</code>, <code>nsenter</code> and <code>chroot</code> answer with the notice and exit 1.</p>
 <ul>
 <li>A command run by its full path, such as <code>/usr/bin/sudo</code>, gets the kernel&rsquo;s own refusal instead.</li>
-<li><code>--no-notice</code> installs none of these shims, so the agent&rsquo;s arguments are exactly what the caller passed.</li>
+<li><code>--no-notice</code> installs none of these shims, so the agent&rsquo;s arguments are exactly what the caller passed — except a directly started OpenCode, which still gets its private server (and still refuses <code>--server</code>), because that is confinement, not a notice.</li>
 <li>The notice is advice to the agent, not enforcement — the view, Landlock and seccomp are the enforcement.</li>
 </ul>
 
@@ -96,7 +97,7 @@ vajra --agent claude,codex</code></pre></div>
 <ul>
 <li>Only that agent&rsquo;s state, environment variables, launcher shims and default network hosts are granted; the other agents&rsquo; directories do not exist in the view at all, so one agent cannot read another&rsquo;s login.</li>
 <li><code>vajra run --agent &lt;name&gt;</code> and a <code>vajra run</code> command whose own name is one of the three agents do the same.</li>
-<li>Everything after the agent name (or after <code>--</code> on <code>run</code>) is passed to the agent unchanged, including its own options — so Vajra&rsquo;s own flags must come <em>before</em> the agent name.</li>
+<li>Everything after the agent name (or after <code>--</code> on <code>run</code>) is passed to the agent unchanged, including its own options — so Vajra&rsquo;s own flags must come <em>before</em> the agent name. OpenCode is the one exception: it gets <code>--standalone</code> where it accepts it, and <code>--server</code> is refused (exit 125), because that would run it on a server outside the sandbox.</li>
 </ul>
 <p>The plain <code>vajra</code> shell is opened before an agent is chosen, so its scope is decided at startup.</p>
 <p>With <code>--agent &lt;list&gt;</code> that scope is the list (one name, a comma-separated list, <code>all</code>, or <code>none</code>).</p>
@@ -122,7 +123,7 @@ vajra --agent claude,codex</code></pre></div>
 <p>When a session restarts (<strong>Apply and restart shell</strong>, or <code>vajra restart</code>), a known agent is resumed with its own continue option, keeping the allowlisted options it was started with — its model, permission mode, settings and config choices, and similar flags its <code>--help</code> documents:</p>
 <div class="table-wrap"><table><thead><tr><th scope="col">Agent</th><th scope="col">Restarted with</th></tr></thead><tbody>
 <tr><td><code>claude</code></td><td><code>claude &lt;kept options&gt; --continue</code></td></tr>
-<tr><td><code>opencode</code></td><td><code>opencode &lt;kept options&gt; -s &lt;session it printed as it closed&gt;</code></td></tr>
+<tr><td><code>opencode</code></td><td><code>opencode &lt;kept options&gt; --standalone -s &lt;session it printed as it closed&gt;</code></td></tr>
 <tr><td><code>codex</code></td><td><code>codex resume &lt;kept options&gt; --last</code></td></tr>
 </tbody></table></div>
 <p>Anything else is not carried over, and the restart line names it: an unknown flag, a print-mode or one-shot placement flag, and a flag or value that turns the agent&rsquo;s own checks off (for example <code>--dangerously-skip-permissions</code>) are dropped.</p>

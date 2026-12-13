@@ -197,8 +197,9 @@ function fakeSession(t) {
           changes: { created: ['new.txt'], modified: [], deleted: [] },
           commands: { total: 1, lines: ['make test'], programs: [{ name: 'make', count: 1 }] },
           notes: ['a note \u001b[31m'],
+          blockedFiles: [{ path: '/tmp/proj/src/a.txt', op: 'write', kind: 'refused', count: 2, rule: 'no write \u001b[31m', fix: 'add write', offerable: true, junk: 'drop me' }],
           truncated: false,
-          omitted: { hosts: 0, created: 0, modified: 0, deleted: 0, commands: 0, notes: 0 },
+          omitted: { hosts: 0, created: 0, modified: 0, deleted: 0, commands: 0, notes: 0, blockedFiles: 0 },
         })
       }
       if (req.method === 'GET' && url.pathname === '/api/list') {
@@ -243,6 +244,7 @@ const ROUTES = [
   ['POST', '/rights', { path: 'a.txt', isDir: false, read: true, write: true, delete: false, create: false }],
   ['POST', '/git', { git: 'commit' }],
   ['POST', '/draft/rights', { path: 'a.txt', isDir: false, read: true, write: true, delete: false, create: false }],
+  ['POST', '/draft/allow-denied', { path: '/tmp/proj/src/a.txt', op: 'write' }],
   ['POST', '/draft/git', { git: 'commit' }],
   ['POST', '/draft/discard', {}],
   ['POST', '/draft/save', {}],
@@ -293,6 +295,9 @@ test('every forwarded control route reaches the session with only its known fiel
   assert.equal(activity.running, true)
   assert.equal(activity.hosts[0].target, 'h.example:443')
   assert.ok(!activity.notes[0].includes('\u001b'), 'activity text is sanitized like other recorded text')
+  assert.deepEqual(activity.blockedFiles, [{
+    path: '/tmp/proj/src/a.txt', op: 'write', kind: 'refused', count: 2, rule: 'no write \\x1b[31m', fix: 'add write', offerable: true,
+  }], 'blocked files are rebuilt field by field, with the rule sanitized and no extra field forwarded')
 
   const listed = await (await ui.call(`${at('/list')}?path=src&admin=true`)).json()
   assert.equal(listed.entries[0].path, 'src/in.txt')
@@ -314,6 +319,7 @@ test('every forwarded control route reaches the session with only its known fiel
 
   assert.equal((await ui.call(at('/git'), { method: 'POST', body: { git: 'commit', evil: 1 } })).status, 200)
   assert.equal((await ui.call(at('/draft/rights'), { method: 'POST', body: { path: 'a.txt', isDir: false, read: true, write: true, delete: false, create: false, evil: 'drop me' } })).status, 200)
+  assert.equal((await ui.call(at('/draft/allow-denied'), { method: 'POST', body: { path: '/tmp/proj/src/a.txt', op: 'write', evil: 'drop me' } })).status, 200)
   assert.equal((await ui.call(at('/draft/git'), { method: 'POST', body: { git: 'commit', evil: 1 } })).status, 200)
   assert.equal((await ui.call(at('/draft/discard'), { method: 'POST', body: { anything: 'ignored' } })).status, 200)
   const draftSaved = await ui.call(at('/draft/save'), { method: 'POST', body: { anything: 'ignored' } })
@@ -341,6 +347,7 @@ test('every forwarded control route reaches the session with only its known fiel
     'POST /api/rights',
     'POST /api/git',
     'POST /api/draft/rights',
+    'POST /api/draft/allow-denied',
     'POST /api/draft/git',
     'POST /api/draft/discard',
     'POST /api/draft/save',
@@ -353,6 +360,7 @@ test('every forwarded control route reaches the session with only its known fiel
   assert.deepEqual(fake.received.find(r => r.url === '/api/rights').body, { path: 'a.txt', isDir: false, read: true, write: true, delete: false, create: false })
   assert.deepEqual(fake.received.find(r => r.url === '/api/git').body, { git: 'commit' })
   assert.deepEqual(fake.received.find(r => r.url === '/api/draft/rights').body, { path: 'a.txt', isDir: false, read: true, write: true, delete: false, create: false })
+  assert.deepEqual(fake.received.find(r => r.url === '/api/draft/allow-denied').body, { path: '/tmp/proj/src/a.txt', op: 'write' }, 'only the recorded path and operation are forwarded')
   assert.deepEqual(fake.received.find(r => r.url === '/api/draft/git').body, { git: 'commit' })
   assert.deepEqual(fake.received.find(r => r.url === '/api/draft/discard').body, {})
   assert.deepEqual(fake.received.find(r => r.url === '/api/draft/save').body, {})
@@ -416,6 +424,8 @@ test('wrong-typed, extra and oversized bodies are refused before anything is for
     ['/git', { git: 42 }],
     ['/draft/rights', { path: 'a.txt', isDir: false, read: true, write: true, delete: false, create: 'yes' }],
     ['/draft/rights', { path: 42, isDir: false, read: true, write: true, delete: false }],
+    ['/draft/allow-denied', { path: 42, op: 'write' }],
+    ['/draft/allow-denied', { path: '/tmp/proj/src/a.txt' }],
     ['/draft/git', { git: 'writable' }],
     ['/draft/git', { git: 42 }],
     ['/network/allow', { host: 42 }],

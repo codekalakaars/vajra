@@ -1457,7 +1457,28 @@ ${systemScript}
         });
         function deniedLine(entry) {
           shownAny = true;
-          line(into, '  denied by policy evaluation: ' + entry.op + ' ' + entry.path + ' (' + entry.kind + (entry.count > 1 ? ', ×' + entry.count : '') + ') — ' + entry.rule, 'mono');
+          var row = el('div', 'rowline');
+          row.appendChild(el('span', 'mono', '  denied by policy evaluation: ' + entry.op + ' ' + entry.path + ' (' + entry.kind + (entry.count > 1 ? ', ×' + entry.count : '') + ') — ' + entry.rule));
+          // Staging an allow never saves on its own: it holds the change with the session, where
+          // the review panel below is where it is saved (and the shell restarted) or discarded.
+          // Hidden and protected attempts are never offered one; their fix line is the advice.
+          if (entry.offerable && entry.allowPath && controlEditable(detail)) {
+            var stage = el('button', 'secondary', 'Stage allow');
+            stage.type = 'button';
+            stage.title = 'Stages the right this attempt needed, with this session. Nothing is saved until you review the unsaved changes below and choose Save changes and restart shell.';
+            stage.setAttribute('aria-label', 'Stage allowing ' + entry.path);
+            stage.onclick = function () {
+              stage.disabled = true;
+              var forId = detail.session.id;
+              api('/api/sessions/' + encodeURIComponent(forId) + '/control/draft/allow-denied', { path: entry.allowPath, op: entry.op }).then(function () {
+                if (forId !== selectedId) return;
+                show('Staged an allow for ' + entry.path + '. Nothing is written yet: review the unsaved changes below, then save and restart the shell, or discard them.', false);
+                pollDetail();
+              }, function (error) { if (forId !== selectedId) return; show(error.message, true); pollDetail(); });
+            };
+            row.appendChild(stage);
+          }
+          into.appendChild(row);
           line(into, '    fix: ' + entry.fix, 'muted');
         }
         if (filesDeniedOnly) {

@@ -44,7 +44,8 @@ export function readCapturedOpencodeSessionId(path: string | null | undefined): 
 export function resumeCommand(agent: AgentName, capturedSessionId?: string | null): string[] {
   if (agent === 'opencode') {
     const id = validOpencodeSessionId(capturedSessionId)
-    return id === null ? [...RESUME.opencode] : ['opencode', '-s', id]
+    // Always its own private server, never the background service outside the sandbox.
+    return id === null ? [...RESUME.opencode, '--standalone'] : ['opencode', '--standalone', '-s', id]
   }
   return [...RESUME[agent]]
 }
@@ -258,7 +259,8 @@ const RESTART_SPECS: Record<AgentName, RestartSpec> = {
       '--agent': 'keep-value',
       '--log-level': 'keep-value',
       '--auto': 'keep-bool',
-      '--standalone': 'keep-bool',
+      // Replaced by the tail's own --standalone, so a restart never carries a duplicated or missing one.
+      '--standalone': 'replace-bool',
       '--print-logs': 'keep-bool',
       '--thinking': 'keep-bool',
       '--continue': 'replace-bool', '-c': 'replace-bool',
@@ -509,7 +511,7 @@ export function rebuildResumeCommand(agent: AgentName, argv: readonly string[], 
   if (agent === 'opencode') {
     const explicitId = !forked && !explicitPoisoned && explicitIds.size === 1 ? [...explicitIds][0] as string : null
     const chosen = capturedId ?? explicitId
-    tail = chosen === null ? [] : ['-s', chosen]
+    tail = chosen === null ? ['--standalone'] : ['--standalone', '-s', chosen]
     if (chosen === null) sessionNote = OPENCODE_UNKNOWN_SESSION_NOTE
   }
   return {

@@ -308,6 +308,16 @@ test('creating state is idempotent on a second run', { skip }, t => {
   assert.match(second.stdout, /own-wrote/, 'the agent still writes its state on the second run')
 })
 
+test('two direct runs racing on a fresh home both start instead of one dying on the directory the other made', { skip }, async t => {
+  const fx = makeFixture(t, { state: false })
+  const children = [spawn(process.execPath, [cli, '--no-browser', 'opencode'], { cwd: fx.project, env: fx.env }),
+    spawn(process.execPath, [cli, '--no-browser', 'opencode'], { cwd: fx.project, env: fx.env })]
+  for (const child of children) reap(t, child)
+  const codes = await Promise.all(children.map(child => exited(child)))
+  for (const { code } of codes) assert.equal(code, 0)
+  for (const rel of STATE_DIRS.opencode) assert.ok(existsSync(join(fx.home, rel)), `${rel} was created`)
+})
+
 test('an existing state directory keeps its permissions and only the missing one is made', { skip }, t => {
   const fx = makeFixture(t, { state: false })
   const claude = join(fx.home, '.claude')
@@ -625,7 +635,7 @@ test('a directly started opencode comes back with its options and no prompt afte
   // This run has no terminal, so no launcher relay could note the session OpenCode printed as it closed; it must open plainly rather than with --continue, which would reopen the newest conversation in the project.
   const { ended, output, secondArgs, temp } = await restartFakeAgent(t, 'opencode', ['--model', 'x', '--auto', '-p', 'do it'])
   assert.equal(ended.code, 0, output())
-  assert.deepEqual(secondArgs, ['--model', 'x', '--auto'])
+  assert.deepEqual(secondArgs, ['--model', 'x', '--auto', '--standalone'], 'the restart always runs OpenCode with its own private server')
   assert.match(output(), /vajra: opencode: the conversation could not be identified, so it opens without continuing one; pick the conversation from its session list/)
   assert.ok(await waitFor(() => readdirSync(temp).length === 0), `temporary directories left behind: ${readdirSync(temp).join(', ')}`)
 })

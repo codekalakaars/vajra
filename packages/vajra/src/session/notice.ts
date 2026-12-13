@@ -1,5 +1,6 @@
 import { chmodSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { OPENCODE_NO_STANDALONE_SUBCOMMANDS, OPENCODE_VALUE_FLAGS } from '../guard/opencode-args.js'
 
 export const SHIM_DIR = '/tmp/vajra-shims'
 
@@ -10,6 +11,7 @@ export interface NoticeInput {
   creatable?: readonly string[]
   hidden: readonly string[]
   gitCommit?: boolean
+  gitReadOnly?: boolean
   gitLinkedWorktree?: boolean
   nestedGitScan?: boolean
   network?: { mode: 'open' | 'restricted'; allow: readonly string[] }
@@ -52,7 +54,8 @@ export function buildNotice(input: NoticeInput): string {
     ...((input.creatable ?? []).length > 0 ? [`- You can create new files and folders directly in: ${list(input.creatable ?? [])}. Files that were already there stay read-only, and you cannot delete or rename.`] : []),
     ...(input.hidden.length > 0 ? [`- These do not exist for you: ${list(input.hidden)}.`] : []),
     ...(input.gitCommit ? ['- Git commit mode is opt-in. Git configuration changes and worktree or submodule setup commands are blocked by policy; ask the developer to run them outside this shell. Hidden Git state such as a new .git/commondir or exec commands in a rebase todo is detected after this shell ends, not prevented, so do not plant or leave either behind.'] : []),
-    ...(input.gitLinkedWorktree && input.gitCommit ? ['- This project is a linked git worktree with git commit mode on. Add, commit, branch, checkout, tag, stash, merge and rebase work in this worktree, and every branch of the main repository can be moved. Git configuration changes, hooks, and branch/tag deletion are blocked by policy; ask the developer to run them outside this shell.'] : input.gitLinkedWorktree ? ['- This project is a linked git worktree. Read-only git commands (status, diff, log, show) work, but anything that writes under .git (add, commit, branch, checkout, tag) is refused by policy; ask the developer to run it outside this shell.'] : []),
+    ...(input.gitReadOnly && !input.gitCommit && !input.gitLinkedWorktree ? ['- Git is read-only in this sandbox: git add, commit, branch and other commands that write under .git will fail, and that failure is this policy working. Read-only git commands (status, diff, log, show) work. Only the developer can enable git commit mode (in the dashboard, with "git": "commit" in .vajra.json trusted with vajra trust, or --git commit for a run); ask them instead of trying to work around it.'] : []),
+    ...(input.gitLinkedWorktree && input.gitCommit ? ['- This project is a linked git worktree with git commit mode on. Add, commit, branch, checkout, tag, stash, merge and rebase work in this worktree, and every branch of the main repository can be moved. Git configuration changes, hooks, and branch/tag deletion are blocked by policy; ask the developer to run them outside this shell.'] : input.gitLinkedWorktree ? ['- This project is a linked git worktree. Read-only git commands (status, diff, log, show) work, but anything that writes under .git (add, commit, branch, checkout, tag) is refused by policy; ask the developer to run it outside this shell. Only the developer can enable git commit mode for this project (the dashboard\'s Git mode, "git": "commit" trusted with vajra trust, or --git commit for a run).'] : []),
     ...(input.nestedGitScan ? ['- Git metadata in repositories found in writable folders was protected at shell startup. Repositories created later need a shell restart to be protected.'] : []),
     '- Everything else is read-only.',
     ...networkNotice(input.network),
@@ -170,7 +173,41 @@ def die_like(status):
     return 128 + sig
 
 
-def lead(real, report):
+NO_STANDALONE = ${JSON.stringify(OPENCODE_NO_STANDALONE_SUBCOMMANDS)}
+VALUE_FLAGS = ${JSON.stringify(OPENCODE_VALUE_FLAGS)}
+
+
+def standalone_args(args):
+    # The same private-server rule the shell half and a direct vajra launch apply (guard/opencode-args.ts).
+    first = None
+    standalone = False
+    skip = False
+    for word in args:
+        if word == "--":
+            break
+        if word == "--server" or word.startswith("--server="):
+            return None
+        if word == "--standalone":
+            standalone = True
+        if skip:
+            skip = False
+            continue
+        if word.startswith("--"):
+            if "=" not in word and word in VALUE_FLAGS:
+                skip = True
+            continue
+        if word.startswith("-") and len(word) > 1:
+            if len(word) == 2 and word[1] in "mspf":
+                skip = True
+            continue
+        if first is None:
+            first = word
+    if first in NO_STANDALONE or standalone:
+        return args
+    return ["--standalone"] + args
+
+
+def lead(real, report, argv):
     # Linux ignores Ctrl+Z's stop signal in a process group with no parent in its session, which is what OpenCode would be if it led the private terminal itself. So this small process leads it, runs OpenCode in the foreground group, and tells the relay when OpenCode stops.
     app = os.fork()
     if app == 0:
@@ -178,7 +215,7 @@ def lead(real, report):
         signal.signal(signal.SIGTTOU, signal.SIG_IGN)
         os.tcsetpgrp(0, os.getpid())
         signal.signal(signal.SIGTTOU, signal.SIG_DFL)
-        os.execv(real, [real] + sys.argv[1:])
+        os.execv(real, [real] + argv)
     os.write(report, (str(app) + "\n").encode("ascii"))
     while True:
         _, status = os.waitpid(app, os.WUNTRACED)
@@ -190,11 +227,15 @@ def lead(real, report):
 def main():
     real = real_program()
     capture = capture_path()
+    argv = standalone_args(sys.argv[1:])
+    if argv is None:
+        sys.stderr.write("vajra: refusing opencode --server inside this sandbox: it would run on a server outside the sandbox, where commands are not confined. Run it without --server; OpenCode here uses its own private server.\n")
+        return 125
     # With no real program there is nothing to start. With no terminal or no folder of Vajra's own there is nothing to note, so OpenCode runs directly on the terminal it was given, exactly as the launcher started it before.
     if real is None:
         return 127
     if capture is None or not sys.stdin.isatty() or not sys.stdout.isatty():
-        os.execv(real, [real] + sys.argv[1:])
+        os.execv(real, [real] + argv)
         return 127
     try:
         os.unlink(capture)
@@ -203,7 +244,7 @@ def main():
     try:
         master, slave = pty.openpty()
     except OSError:
-        os.execv(real, [real] + sys.argv[1:])
+        os.execv(real, [real] + argv)
         return 127
     set_winsize(master, winsize(1) or winsize(0))
     report, report_in = os.pipe()
@@ -219,7 +260,7 @@ def main():
             os.dup2(slave, 2)
             if slave > 2:
                 os.close(slave)
-            lead(real, report_in)
+            lead(real, report_in, argv)
         except BaseException:
             os._exit(127)
     os.close(slave)
@@ -415,6 +456,10 @@ if __name__ == "__main__":
 
 export const OPENCODE_CAPTURE_FILE = 'vajra-opencode-session-id'
 
+const NO_STANDALONE_CASE = OPENCODE_NO_STANDALONE_SUBCOMMANDS.join('|')
+const VALUE_FLAGS_CASE = OPENCODE_VALUE_FLAGS.filter(flag => flag !== '--server').join('|')
+const OPENCODE_SERVER_REFUSAL_LINE = 'vajra: refusing opencode --server inside this sandbox: it would run on a server outside the sandbox, where commands are not confined. Run it without --server; OpenCode here uses its own private server.'
+
 const LAUNCHERS: Record<string, string> = {
   claude: `${HEADER}${finder('claude')}for a in "$@"; do
   case "$a" in
@@ -422,8 +467,28 @@ const LAUNCHERS: Record<string, string> = {
   esac
 done
 exec "$real" --append-system-prompt "$(cat "$here/notice.md")" "$@"\n`,
-  // A shell/Python polyglot: the shell half (inside the Python docstring) hands over the notice config and, only on a terminal with a Python to run, replaces itself with the relay above; otherwise it starts the real OpenCode directly, as before.
-  opencode: `${HEADER}''':'\n${finder('opencode')}if [ -z "\${OPENCODE_CONFIG_CONTENT:-}" ]; then
+  // A shell/Python polyglot: the shell half (inside the Python docstring) hands over the notice config and, only on a terminal with a Python to run, replaces itself with the relay above; otherwise it starts the real OpenCode directly, as before. Both halves give it its private server (see guard/opencode-args.ts).
+  opencode: `${HEADER}''':'\n${finder('opencode')}vajra_first=
+vajra_skip=
+vajra_standalone=
+for vajra_a in "$@"; do
+  if [ "$vajra_a" = "--" ]; then break; fi
+  case "$vajra_a" in
+    --server|--server=*) echo "${OPENCODE_SERVER_REFUSAL_LINE}" >&2; exit 125 ;;
+    --standalone) vajra_standalone=1 ;;
+  esac
+  if [ -n "$vajra_skip" ]; then vajra_skip=; continue; fi
+  case "$vajra_a" in
+    ${VALUE_FLAGS_CASE}|-m|-p|-s|-f) vajra_skip=1 ;;
+    -*) ;;
+    *) if [ -z "$vajra_first" ]; then vajra_first=$vajra_a; fi ;;
+  esac
+done
+case "$vajra_first" in
+  ${NO_STANDALONE_CASE}) ;;
+  *) if [ -z "$vajra_standalone" ]; then set -- --standalone "$@"; fi ;;
+esac
+if [ -z "\${OPENCODE_CONFIG_CONTENT:-}" ]; then
   OPENCODE_CONFIG_CONTENT="{\\"instructions\\":[\\"$here/notice.md\\"]}"
   export OPENCODE_CONFIG_CONTENT
 fi

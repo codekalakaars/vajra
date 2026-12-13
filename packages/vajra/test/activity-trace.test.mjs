@@ -245,6 +245,18 @@ test('trace: denied file attempts carry the policy verdict, and activity show an
   assert.doesNotMatch(exported.stdout, /\x1b/, 'the export escapes the hostile name too')
 })
 
+test('trace: the end-of-session summary names a denied write the run went on without', { skip }, t => {
+  const { home, project } = world(t)
+  writeFileSync(join(project, 'ro.txt'), 'pinned\n')
+  // The denied write is not the script's last command, so the run exits 0: the summary must
+  // still say what was blocked, from the same record `vajra activity show` reads.
+  const result = runTraced({ home, project }, 'echo y > ro.txt || true; echo x >> box/a.txt', ['--summary'])
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stderr, /1 file changed \(box\/a\.txt\); 1 denied file attempt by policy evaluation \(ro\.txt\); see vajra activity show last/, result.stderr)
+  assert.match(result.stderr, /vajra: suggestion: add a "ro\.txt": \{ "write": true \} entry to \.vajra\.json/, result.stderr)
+  assert.equal(readFileSync(join(project, 'ro.txt'), 'utf-8'), 'pinned\n', 'the denied write did not land')
+})
+
 test('trace: verdicts stop at the distinct-denied cap and the record says so', { skip }, t => {
   const { home, project } = world(t)
   const script = `python3 -c "

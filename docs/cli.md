@@ -70,6 +70,7 @@ after `run` takes the value after `run`.
 | `--preset <balanced\|review>` | Policy to use when there is no `.vajra.json` |
 | `--allow-home-project` | Accept `$HOME` itself as the project |
 | `--allow-unscrubbed-git-config` | Show git config with its credentials |
+| `--git commit` | This run only: allow writes under `.git` (add, commit, branch); config, hooks and protected pieces stay read-only. The only accepted value |
 | `--no-notice` | Do not tell the agent it is sandboxed |
 
 **Output and browser**
@@ -139,6 +140,16 @@ secret-named keys, inline helpers) are removed from the copy the shell sees. A
 config file that cannot be parsed refuses the start (125) unless you pass the
 flag. See [git-access.md](git-access.md).
 
+**Git commit mode.** `--git commit` turns commit mode on for this run only,
+whatever `.vajra.json` or your configuration says; nothing is written and
+nothing is trusted. It is the developer's own typed choice, like
+`--network open`. Config, hooks and the other protected pieces stay read-only,
+and the same startup refusals apply as with `"git": "commit"` in a file (for
+example, no `.git` directory refuses the start). The saved ways to allow
+commits are the dashboard's Git mode and the top-level `"git": "commit"` in
+`.vajra.json`, which a project file needs your consent (`vajra trust`) for.
+See [git-access.md](git-access.md).
+
 **Headless.** Stdout carries only the command's output. SIGINT, SIGTERM and
 SIGHUP are forwarded; a signal *n* exits 128+*n*. Confinement is unchanged.
 Headless means no dashboard or browser at all, so it wins over `--open`:
@@ -198,10 +209,16 @@ Codex they are sandboxed; an instruction you pass yourself is left alone.
 files, with the prompt `vajra(<name>):\w\$ `.
 
 `vajra claude` is short for `vajra run --agent claude -- claude`. Everything
-after the agent name goes to the agent unchanged.
+after the agent name goes to the agent unchanged, with one exception:
+OpenCode always gets `--standalone` where it accepts it (its own private
+server inside the sandbox, never the background server outside), and
+`--server`, which would run it on a server outside the sandbox, is refused
+with exit 125. See [agents.md](agents.md).
 
 **Startup output.** One line names the project, policy, writable paths, hidden
-files, environment mode and network. After it come only warnings that matter.
+files, environment mode and network. In a Git repository without commit mode
+it also says Git is read-only and commits are blocked, and how the developer
+can enable commit mode. After it come only warnings that matter.
 `--verbose` prints the details instead. A terminal session may first say the
 dashboard opened, moved to another port, or did not start.
 
@@ -324,11 +341,28 @@ with its reason, and the risks. Writes `.vajra.json` only after a yes.
 
 - Source folders and the output folders of each ecosystem found
   ([ecosystems.md](ecosystems.md)), including monorepo workspace members.
+  Source folders are the ordinary authored-source roots by name: `src`,
+  `lib`, `app`, `components`, `pages`, `routes`, `views`, `hooks`, `utils`,
+  `util`, `types`, `styles`, `templates`, `public`, `static`, `assets`,
+  `tests`, `test`, `docs`, `scripts`, `stories`, `fixtures` and `mocks` (and
+  the same names inside a workspace member). CI, container and build
+  configuration is never granted this way: `.github/`, config folders,
+  a `Dockerfile` and a `Makefile` stay read-only. Any other top-level folder
+  stays read-only too; the proposal names those folders, and at a terminal
+  `vajra init` asks which of them to make writable (by number or name)
+  before it asks to write. `--yes` and `--print` never ask.
 - A restricted network with the presets of installed agents and the project's
   registries.
 - A filtered environment.
 - `.env` files (not the `.example` ones), `secrets/` folders and root
-  `*.pem`/`*.key` files hidden. A folder holding a hidden file stays read-only.
+  `*.pem`/`*.key` files hidden. A folder holding a hidden file stays
+  read-only as a whole, and its other existing files and subfolders are
+  proposed individually instead (up to 200 names at one level and 500 in
+  all), so a new name still cannot be created directly in it; a hidden file
+  at the root likewise stops creating new names at the root while it is
+  there. The proposal, and startup under the default, name the hidden file
+  and say to move it into a folder hidden as a whole (such as `secrets/`)
+  or remove it to allow the folder as a whole.
 
 Without `--force` an existing file is kept and the differences printed. The file
 it writes is trusted. With no terminal and no `--yes` it exits 1.
@@ -445,7 +479,11 @@ Answers without starting a session, using the same policy a real start would.
   deciding rule and a `fix:` line saying what to change (which `.vajra.json`
   entry or configuration grant would allow it), plus the `vajra why` command
   to re-check afterwards. A file operation on a host, or `connect` on a path,
-  is a usage error.
+  is a usage error. For a path under `.git` the fix never names a path entry
+  (the loader refuses those): it names git commit mode — the top-level
+  `"git": "commit"` in `.vajra.json` (trusted with `vajra trust`), the
+  dashboard's Git mode, or `--git commit` for a run — except for protected
+  pieces such as config and hooks, which stay read-only in both modes.
 - **`--project <dir>`:** answer offline for that project instead of the
   current directory, from anywhere. Relative targets are read in that project
   (or in the current subdirectory of it).
@@ -675,7 +713,7 @@ and restart shell** starts a new shell from the new file and resumes the agent:
 | Agent | Restarted with |
 |-------|----------------|
 | `claude` | `claude <kept options> --continue` |
-| `opencode` | `opencode <kept options> -s <session it printed as it closed>` |
+| `opencode` | `opencode <kept options> --standalone -s <session it printed as it closed>` |
 | `codex` | `codex resume <kept options> --last` |
 
 For OpenCode the session is named exactly, never by `--continue` (which

@@ -36,6 +36,8 @@ Inside a session, three things are true at once. With the balanced default (the 
 
 Outside the project, the only writable places are the agent’s own state and that per-project tool cache (plus a private temporary directory). Your `network.allow` configuration, `grants` outside the project, and loopback forwarding options are the deliberate, named exceptions — see [Configuration](configuration.md) and [Network policy](network.md).
 
+With no `.vajra.json`, startup also says why a folder beside a hidden secret is read-only as a whole (its other existing paths are writable individually, but new names cannot be created directly in it), why a root secret stops creating files at the root, and which top-level folders the default leaves read-only — `vajra init` at a terminal asks which of those to allow.
+
 ## The project folder
 
 The project is the current directory, or the folder named with `--project <path>`. A project *inside* your home directory (such as `~/code/app`) is normal and needs no flag. The project itself is refused (exit 125) when it is:

@@ -72,6 +72,7 @@ export interface SessionRunOptions {
   stopWithParent?: boolean
   publishPorts?: number[]
   networkMode?: 'open' | 'restricted'
+  gitMode?: 'commit'
   learnNetwork?: boolean
   learn?: boolean
   learnWrite?: boolean
@@ -177,6 +178,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
   const applied = policyText(projectRoot)
   const resolution = timingMeasure('policy-resolution', () => loadLaunchPolicy(projectRoot, {
     ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
+    ...(options.gitMode !== undefined ? { gitCommit: true } : {}),
     ...(options.preset !== undefined ? { preset: options.preset } : {}),
     ...(request.kind === 'command' ? { command: request.command, ...(request.agent !== undefined ? { agent: request.agent } : {}) } : {}),
     ...(request.kind === 'shell' && request.agent !== undefined ? { agent: request.agent } : {}),
@@ -244,6 +246,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         ...(options.learnNetwork ? { learnNetwork: true } : {}),
         ...(options.learn ? { learn: true } : {}),
         ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
+        ...(options.gitMode !== undefined ? { gitCommit: true } : {}),
         ...(options.enclosingProject === true ? { enclosingProject: true } : {}),
         ...(loopbackPorts.length > 0 ? { loopbackPorts } : {}),
         ...(options.publishPorts !== undefined && options.publishPorts.length > 0 ? { publishPorts: options.publishPorts } : {}),
@@ -446,6 +449,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
       const request = session.request
       const next = loadLaunchPolicy(projectRoot, {
         ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
+        ...(options.gitMode !== undefined ? { gitCommit: true } : {}),
         ...(options.preset !== undefined ? { preset: options.preset } : {}),
         ...(request.kind === 'command' ? { command: request.command, ...(request.agent !== undefined ? { agent: request.agent } : {}) } : {}),
       }).policy.network
@@ -478,6 +482,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
         controlSocket: socket,
         ...(options.preset !== undefined ? { preset: options.preset } : {}),
         appliedPolicy: () => current?.applied ?? '',
+        ...(options.gitMode !== undefined ? { gitFlag: true } : {}),
         agent: () => (current ? findAgent(current.pid)?.name ?? null : null),
         onApply: () => { void current?.requestRestart() },
         change: () => checkChange().report,
@@ -570,6 +575,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
         try {
           const asked = loadLaunchPolicy(projectRoot, {
             ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
+            ...(options.gitMode !== undefined ? { gitCommit: true } : {}),
             ...(options.preset !== undefined ? { preset: options.preset } : {}),
             ...(next.kind === 'command' ? { command: next.command, ...(next.agent !== undefined ? { agent: next.agent } : {}) } : {}),
             ...(next.kind === 'shell' && next.agent !== undefined ? { agent: next.agent } : {}),
@@ -780,6 +786,7 @@ async function finishLearnRun(projectRoot: string, options: SessionRunOptions, r
     resolution = loadLaunchPolicy(projectRoot, {
       ...(options.preset !== undefined ? { preset: options.preset } : {}),
       ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
+      ...(options.gitMode !== undefined ? { gitCommit: true } : {}),
       ...(request.kind === 'command' ? { command: request.command, ...(request.agent !== undefined ? { agent: request.agent } : {}) } : {}),
       ...(request.kind === 'shell' && request.agent !== undefined ? { agent: request.agent } : {}),
     })
@@ -866,6 +873,7 @@ function startRecording(projectRoot: string, request: SessionRequest, options: S
     const agent = request.kind === 'command' ? request.agent : undefined
     const loaded = resolution ?? loadLaunchPolicy(projectRoot, {
       ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
+      ...(options.gitMode !== undefined ? { gitCommit: true } : {}),
       ...(options.preset !== undefined ? { preset: options.preset } : {}),
       ...(request.kind === 'command' ? { command: request.command } : {}),
       ...(agent !== undefined ? { agent } : {}),

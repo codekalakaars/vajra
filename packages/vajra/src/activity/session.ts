@@ -1,6 +1,6 @@
 import { policyHash } from '../session/drift.js'
 import { join } from 'node:path'
-import { ActivityLog } from './log.js'
+import { ActivityLog, readEvents } from './log.js'
 import { enableVajraCompileCache } from '../compile-cache.js'
 import { activityWalkLimits, changesBetween, loadBaseline, saveBaseline, scopeCoversPath, snapshotForBaseline, snapshotTree, type SnapshotLimits, type SnapshotResult, type SnapshotScope } from './changes.js'
 import type { ActivityEvent, NetEvent, SessionMeta } from './events.js'
@@ -112,6 +112,9 @@ export interface FinishedActivity {
   name?: string | null
   network: SessionMeta['network']
   exitCode?: number | null
+  // The project the session ran in, so the end summary can show a denied path inside it in the
+  // same short form as a changed file instead of a long absolute path cut to fit.
+  project?: string | null
 }
 
 export function finishActivity(exitCode: number | null): FinishedActivity | null {
@@ -128,13 +131,18 @@ export function finishActivity(exitCode: number | null): FinishedActivity | null
     for (const change of changes) current.append({ kind: 'change', op: change.op, path: change.path })
     if (baseline.truncated || after.truncated) current.note('the before/after comparison was partial: the project is large')
   }
+  const dir = current.dir
+  const tracedFiles = current.sources.files === true
   current.end(exitCode)
   current = null
-  const events: ActivityEvent[] = []
+  // Traced file attempts (and their policy denials) exist only in the record, so they are read
+  // back from it. Hosts and changes still come from memory: the record stops at a size limit, and
+  // what is appended last would be the first thing a long traced session loses.
+  const events: ActivityEvent[] = tracedFiles ? readEvents(dir).filter(event => event.kind === 'file') : []
   for (const { event, count } of netCounts.values()) events.push(count > 1 ? { ...event, t: 0, count, tally: true } : { ...event, t: 0 })
   for (const change of changes) events.push({ kind: 'change', t: 0, op: change.op, path: change.path })
   if (cgroupLimitNote !== null) events.push({ kind: 'note', t: 0, text: cgroupLimitNote })
-  return { summary: summarize(events), agent, name, network, exitCode }
+  return { summary: summarize(events), agent, name, network, exitCode, project: projectRoot }
 }
 
 export { loadBaseline }

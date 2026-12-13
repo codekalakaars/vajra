@@ -14,9 +14,26 @@ export interface InitProposal {
   risks: string[]
   created: string[]
   wouldCreate?: string[]
+  // Folders that lost a whole-folder (or, for '', root-create) right because a hidden secret sits in them.
+  // `expanded` counts the existing paths inside the folder that were listed individually instead.
+  blockedFolders: { folder: string; secrets: string[]; expanded: number; capped: boolean }[]
+  // Top-level folders the default leaves read-only as a whole and that `vajra init` may offer to allow.
+  readOnlyTopLevel: string[]
 }
 
-const sourceDirs = ['src', 'lib', 'app', 'apps', 'packages', 'crates', 'cmd', 'internal', 'pkg', 'tests', 'test', 'spec', 'e2e', 'docs', 'scripts']
+// Ordinary authored-source roots, by the name's ordinary meaning: general code (src, lib, app, internal, pkg,
+// cmd, crates), tests and docs, framework UI roots (components, pages, routes, views), shared code (hooks,
+// utils, util, types), authored markup/style and static files served as-is (styles, templates, public, static,
+// assets), and test/story support (stories, fixtures, mocks). Deliberately absent: CI, container and build
+// configuration names (.github, config, infra, deploy and the like) and output or dependency folders, which
+// only the ecosystem table grants; an ordinary folder of any other name stays read-only until allowed.
+const sourceDirs = ['src', 'lib', 'app', 'apps', 'packages', 'crates', 'cmd', 'internal', 'pkg', 'tests', 'test', 'spec', 'e2e', 'docs', 'scripts', 'components', 'pages', 'routes', 'views', 'hooks', 'utils', 'util', 'types', 'styles', 'templates', 'public', 'static', 'assets', 'stories', 'fixtures', 'mocks']
+
+// Listing a very large folder path by path would make an unbounded policy and view command line, so a folder
+// with more direct names than this (or a proposal whose secret listings total more than the second cap) keeps
+// the read-only whole and says so, rather than listing a prefix of it.
+export const MAX_SECRET_LISTED_PER_FOLDER = 200
+export const MAX_SECRET_LISTED_TOTAL = 500
 const manifests = /^(package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|Cargo\.toml|Cargo\.lock|go\.mod|go\.sum|pyproject\.toml|requirements.*\.txt|setup\.py|tsconfig.*\.json|README\.md)$/
 
 function globMatches(pattern: string, name: string): boolean {
@@ -524,22 +541,112 @@ export function detectProject(root: string, options: { agentPresets?: readonly s
     }
   }
   findSecrets(root, '')
-  for (const secret of [...new Set(secrets)]) {
-    const key = secret.endsWith('/') ? secret : secret
-    const parent = key.includes('/') ? `${key.slice(0, key.lastIndexOf('/') + 1)}` : ''
-    const writableParent = Object.keys(paths).find(path => path.endsWith('/') && parent.startsWith(path))
-    if (writableParent) {
-      delete paths[writableParent]
-      reasons.delete(writableParent)
-      risks.push(`${writableParent} stays read-only because it contains hidden ${secret}; a hidden name cannot be inside a writable folder.`)
-    }
+  const uniqueSecrets = [...new Set(secrets)]
+  for (const secret of uniqueSecrets) {
     paths[secret] = { read: false }
     reasons.set(secret, 'Possible secret; hidden from the confined shell.')
   }
-  const rootSecret = [...new Set(secrets)].some(secret => !secret.replace(/\/$/, '').includes('/'))
-  if (rootSecret) {
-    risks[0] = 'Root create is disabled because a hidden secret is at the project root; create files in a writable project folder instead. Existing root files remain read-only unless listed.'
+  // A hidden name cannot sit inside a writable folder (the view rebuilds that folder without it, and a
+  // writable bind would put the real folder back), so every writable folder above a secret loses its rule.
+  // The other existing names in such a folder are then listed one by one instead: the folder itself stays
+  // read-only, so no new name can be created directly in it and the secret cannot be renamed, linked or
+  // reached by moving the folder, while the files and subfolders beside it keep the editing they would
+  // have had. A subfolder that itself holds a secret is opened the same way, never granted as a whole.
+  const withoutSlash = (secret: string): string => secret.replace(/\/$/, '')
+  const secretAbove = (folderKey: string): boolean => uniqueSecrets.some(secret => withoutSlash(secret).startsWith(folderKey))
+  const removedFolders = new Map<string, { write: boolean; delete: boolean }>()
+  for (const secret of uniqueSecrets) {
+    const parts = withoutSlash(secret).split('/')
+    for (let length = 1; length < parts.length; length += 1) {
+      const folderKey = `${parts.slice(0, length).join('/')}/`
+      const rights = paths[folderKey]
+      if (rights !== undefined && (rights.write === true || rights.delete === true)) removedFolders.set(folderKey, { write: rights.write === true, delete: rights.delete === true })
+    }
   }
+  for (const folderKey of removedFolders.keys()) {
+    delete paths[folderKey]
+    reasons.delete(folderKey)
+  }
+  const listedCounts = new Map<string, number>()
+  const cappedFolders = new Set<string>()
+  const handledFolders = new Set<string>()
+  let listedTotal = 0
+  const listFolderNamed = (folderRel: string, rights: { write: boolean; delete: boolean }): number => {
+    handledFolders.add(folderRel === '' ? '' : `${folderRel}/`)
+    let listedHere = 0
+    let entries: Dirent[]
+    try { entries = readdirSync(join(root, folderRel), { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)) } catch { listedCounts.set(folderRel, 0); return 0 }
+    const cappedHere = entries.length > MAX_SECRET_LISTED_PER_FOLDER
+    if (cappedHere) cappedFolders.add(folderRel)
+    for (const entry of entries) {
+      const childRel = folderRel === '' ? entry.name : `${folderRel}/${entry.name}`
+      const childAbs = join(root, childRel)
+      if (entryIsDirectory(entry, childAbs)) {
+        const childKey = `${childRel}/`
+        if (uniqueSecrets.includes(childKey)) continue
+        if (entry.name === '.git') continue
+        if (secretAbove(childKey)) {
+          if (suppressedParents.has(childRel) || memberKinds.has(childRel)) continue
+          listedHere += listFolderNamed(childRel, rights)
+          continue
+        }
+        if (childKey in paths || suppressedParents.has(childRel) || memberKinds.has(childRel)) continue
+        if (childRel.split('/').length > 8 && !['node_modules', 'target'].includes(entry.name)) continue
+        if (cappedHere || listedTotal >= MAX_SECRET_LISTED_TOTAL) { cappedFolders.add(folderRel); continue }
+        paths[childKey] = { write: true, ...(rights.delete ? { delete: true } : {}) }
+        reasons.set(childKey, 'Existing folder kept writable on its own because its parent holds a hidden secret and stays read-only as a whole.')
+        listedHere += 1
+        listedTotal += 1
+        continue
+      }
+      if (!entryIsRealFile(entry, childAbs)) continue
+      if (uniqueSecrets.includes(childRel) || childRel in paths) continue
+      if (childRel === '.vajra.json' || childRel.split('/').length > 8 || !rights.write) continue
+      if (cappedHere || listedTotal >= MAX_SECRET_LISTED_TOTAL) { cappedFolders.add(folderRel); continue }
+      paths[childRel] = { write: true }
+      reasons.set(childRel, 'Existing file kept writable on its own because its parent holds a hidden secret and stays read-only as a whole.')
+      listedHere += 1
+      listedTotal += 1
+    }
+    listedCounts.set(folderRel, listedHere)
+    return listedHere
+  }
+  const byDepth = (a: string, b: string): number => a.replace(/\/$/, '').split('/').length - b.replace(/\/$/, '').split('/').length || a.localeCompare(b)
+  for (const folderKey of [...removedFolders.keys()].sort(byDepth)) {
+    if (!handledFolders.has(folderKey)) listFolderNamed(folderKey.slice(0, -1), removedFolders.get(folderKey) as { write: boolean; delete: boolean })
+  }
+  const boundedSecrets = (list: readonly string[]): string => list.length <= 5 ? list.join(', ') : `${list.slice(0, 5).join(', ')} and ${list.length - 5} more`
+  const blockedFolders: InitProposal['blockedFolders'] = []
+  for (const folderKey of [...removedFolders.keys()].sort(byDepth)) {
+    const folderRel = folderKey.slice(0, -1)
+    const folderSecrets = uniqueSecrets.filter(secret => withoutSlash(secret).startsWith(folderKey)).sort()
+    const expanded = listedCounts.get(folderRel) ?? 0
+    const capped = [...cappedFolders].some(rel => rel === folderRel || rel.startsWith(folderKey))
+    blockedFolders.push({ folder: folderRel, secrets: folderSecrets, expanded, capped })
+    const several = folderSecrets.length > 1
+    const moveHelp = `Move the hidden name${several ? 's' : ''} out of ${folderKey} into a folder hidden as a whole (such as secrets/), or remove ${several ? 'them' : 'it'}, if you want ${folderKey} writable as a whole.`
+    risks.push(expanded > 0
+      ? `${folderKey} stays read-only as a whole because it contains hidden ${boundedSecrets(folderSecrets)}; a hidden name cannot be inside a writable folder. ${expanded} existing path${expanded === 1 ? '' : 's'} inside it ${expanded === 1 ? 'is' : 'are'} proposed individually instead, so new names cannot be created directly in ${folderKey}. ${moveHelp}`
+      : `${folderKey} stays read-only because it contains hidden ${boundedSecrets(folderSecrets)}; a hidden name cannot be inside a writable folder${capped ? ', and it has too many names to list the others individually' : ''}, so new names cannot be created directly in ${folderKey}. ${moveHelp}`)
+  }
+  const rootSecretList = uniqueSecrets.filter(secret => !withoutSlash(secret).includes('/')).sort()
+  const rootSecret = rootSecretList.length > 0
+  if (rootSecret) {
+    blockedFolders.push({ folder: '', secrets: rootSecretList, expanded: 0, capped: false })
+    risks[0] = `Root create is disabled because a hidden secret is at the project root (${boundedSecrets(rootSecretList)}); create files in a writable project folder instead. Existing root files and folders keep their usual rights.`
+  }
+  // Plain read-only top-level folders (not hidden, not secret-holding, not a workspace parent, and with no
+  // writable path listed under them) are the ones startup names and `vajra init` may offer to allow whole.
+  const secretTopNames = new Set(uniqueSecrets.map(secret => withoutSlash(secret).split('/')[0]))
+  const blockedTopNames = new Set(blockedFolders.map(blocked => blocked.folder.split('/')[0]))
+  const readOnlyTopLevel = [...dirs].sort().filter(name => {
+    if (name === '.git' || secretTopNames.has(name) || blockedTopNames.has(name)) return false
+    if (suppressedParents.has(name) || memberKinds.has(name)) return false
+    const own = paths[`${name}/`]
+    if (own !== undefined && (own.write === true || own.delete === true || own.read === false)) return false
+    if (Object.keys(paths).some(key => key.startsWith(`${name}/`) && key !== `${name}/` && (paths[key].write === true || paths[key].delete === true))) return false
+    return true
+  })
   for (const path of Object.keys(paths)) if (/(?:^|\/)(?:node_modules|target|\.venv|venv)\/$/.test(path)) risks.push(`${path} is writable. Changes are not in git diff${/(?:node_modules|target)\/$/.test(path) ? ' and can run when you build or test' : ''}.`)
   try { if (lstatSync(join(root, '.git')).isDirectory()) risks.push('Git commits are not enabled. Use --git commit only if you accept the Git risks described in docs/git-access.md.') } catch {}
   const expectedOutputs = new Set<string>()
@@ -568,7 +675,7 @@ export function detectProject(root: string, options: { agentPresets?: readonly s
       outputs: [...ecosystem.outputs],
       ...(ecosystem.preset === undefined ? {} : { preset: ecosystem.preset }),
     })),
-    rows, risks, created: [],
+    rows, risks, created: [], blockedFolders, readOnlyTopLevel,
   }
 }
 

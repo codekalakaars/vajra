@@ -9,10 +9,32 @@ import { detectProject, isOptionalOutput } from './init-proposal.js'
 import { usageError } from './session-program.js'
 import { resolveProject } from './project-root.js'
 import { formatTable, printWrapped } from './format.js'
+import { displaySafe } from './display.js'
 
 const INIT_USAGE = 'Usage: vajra init [--yes] [--print] [--force] [--git <mode>] [--create-output-dirs]'
 
 const gitRisk = 'Commit mode lets Git update its index, objects, refs, logs and commit state, while config, hooks and selected metadata stay read-only. Vajra audits some risky Git state after the shell ends; it cannot prevent a new commondir redirect or executable rebase todo from being used by a developer Git command before the next start. Use this only if you accept those risks.'
+
+// Numbers are the list as printed; a folder name (with or without its slash) is accepted too. Anything else
+// rejects the whole answer, so a mistyped choice never partly applies.
+export function parseFolderChoice(answer: string, candidates: readonly string[]): string[] | null {
+  const tokens = answer.trim().split(/[\s,]+/).filter(token => token !== '')
+  if (tokens.length === 0 || tokens.every(token => token.toLowerCase() === 'none')) return []
+  if (tokens.some(token => token.toLowerCase() === 'none')) return null
+  const chosen = new Set<string>()
+  for (const token of tokens) {
+    if (/^[0-9]+$/.test(token)) {
+      const name = candidates[Number(token) - 1]
+      if (name === undefined) return null
+      chosen.add(name)
+      continue
+    }
+    const name = candidates.find(candidate => candidate === token || `${candidate}/` === token)
+    if (name === undefined) return null
+    chosen.add(name)
+  }
+  return candidates.filter(name => chosen.has(name))
+}
 
 export function initCommand(): Command {
   return new Command('init')
@@ -64,6 +86,8 @@ export function initCommand(): Command {
           const refreshed = detectProject(root)
           proposal.policy.paths = refreshed.policy.paths
           proposal.rows = refreshed.rows
+          proposal.blockedFolders = refreshed.blockedFolders
+          proposal.readOnlyTopLevel = refreshed.readOnlyTopLevel
           proposal.risks.push(...refreshed.risks.filter(line => !proposal.risks.includes(line)))
           proposal.risks = proposal.risks.filter(line => !proposal.created.some(name => line.startsWith(`${name}/ does not exist`)))
         }
@@ -74,14 +98,17 @@ export function initCommand(): Command {
         proposal.risks.push(gitRisk)
       }
 
-      try {
-        const loaded = loadProjectPolicy(root, {}, new Set(), proposal.policy)
-        const checked = planView(root, loaded.config, loaded.create, undefined, loaded.git)
-        checked.cleanup?.()
-      } catch (error) {
-        if (error instanceof PolicyFileError || error instanceof ViewPolicyError) throw new Error(`proposal refused: ${error.message}`)
-        throw error
+      const checkProposal = (): void => {
+        try {
+          const loaded = loadProjectPolicy(root, {}, new Set(), proposal.policy)
+          const checked = planView(root, loaded.config, loaded.create, undefined, loaded.git)
+          checked.cleanup?.()
+        } catch (error) {
+          if (error instanceof PolicyFileError || error instanceof ViewPolicyError) throw new Error(`proposal refused: ${error.message}`)
+          throw error
+        }
       }
+      checkProposal()
 
       const file = join(root, POLICY_FILE)
       const printProposal = (): void => {
@@ -106,7 +133,31 @@ export function initCommand(): Command {
       if (!options.yes) {
         const input = createInterface({ input: process.stdin, output: process.stdout })
         let answer: string
-        try { answer = await input.question(`\nWrite ${POLICY_FILE}? [y/N] `) } finally { input.close() }
+        try {
+          if (proposal.readOnlyTopLevel.length > 0) {
+            printWrapped('', process.stdout)
+            printWrapped('Read-only top-level folders:', process.stdout)
+            proposal.readOnlyTopLevel.forEach((name, index) => {
+              printWrapped(`  ${index + 1}. ${displaySafe(name)}/`, process.stdout)
+            })
+            let chosen: string[] = []
+            for (;;) {
+              const parsed = parseFolderChoice(await input.question('Make any of these folders writable? Enter their numbers separated by commas, or none: '), proposal.readOnlyTopLevel)
+              if (parsed !== null) { chosen = parsed; break }
+              printWrapped('Enter numbers from the list (or folder names), separated by commas, or none.', process.stdout)
+            }
+            if (chosen.length > 0) {
+              for (const name of chosen) {
+                proposal.policy.paths[`${name}/`] = { write: true, delete: true }
+                proposal.rows.push({ path: `${name}/`, rights: 'write: true, delete: true', why: 'Chosen at vajra init; this folder was read-only in the default proposal.' })
+              }
+              proposal.readOnlyTopLevel = proposal.readOnlyTopLevel.filter(name => !chosen.includes(name))
+              checkProposal()
+              printWrapped(`Added writable folders: ${chosen.map(name => `${displaySafe(name)}/`).join(', ')}`, process.stdout)
+            }
+          }
+          answer = await input.question(`\nWrite ${POLICY_FILE}? [y/N] `)
+        } finally { input.close() }
         if (!/^y(es)?$/i.test(answer.trim())) return
       }
       try { savePolicy(root, proposal.policy, { consent: 'fresh' }) } catch (error) { throw new Error(`proposal refused: ${error instanceof Error ? error.message : String(error)}`) }
@@ -120,6 +171,7 @@ function render(proposal: ReturnType<typeof detectProject>): string {
   if (!proposal.rows.length) lines.push('(no existing paths need a rule)')
   lines.push('', 'Risks:')
   lines.push(...proposal.risks.map(risk => `- ${risk}`))
+  if (proposal.readOnlyTopLevel.length) lines.push('', `Read-only top-level folders: ${proposal.readOnlyTopLevel.map(name => `${displaySafe(name)}/`).join(', ')}. In a terminal, vajra init asks which of them to make writable; otherwise allow them in the dashboard (vajra ui).`)
   if (proposal.created.length) lines.push('', `Created output folders: ${proposal.created.join(', ')}`)
   if (proposal.wouldCreate?.length) lines.push('', `Would create output folders: ${proposal.wouldCreate.join(', ')} (print mode made no changes)`)
   return lines.join('\n')

@@ -111,6 +111,14 @@ const OWN_EXACT = new Set([
   'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_OPTIONAL_LOCKS',
 ])
 
+// Names that hand the shell the address or password of a server outside it: OpenCode's background-service
+// password (either spelling) and its SSH askpass loopback port and token. OpenCode sets its own askpass pair
+// for its own children when it starts one inside, so removing the host's costs nothing there. Removed in both
+// env modes, ahead of any allow list: a policy that kept them would look filtered while leaving the escape.
+export const SERVER_CREDENTIAL_ENV: ReadonlySet<string> = new Set([
+  'OPENCODE_PASSWORD', 'OPENCODE_SERVER_PASSWORD', 'OPENCODE_SSH_ASKPASS_PORT', 'OPENCODE_SSH_ASKPASS_TOKEN',
+])
+
 // A developer-supplied value for a name Vajra computes is dropped in filtered mode, never passed through under Vajra's name.
 export function isVajraOwnName(name: string): boolean {
   return name === 'VAJRA' || name.startsWith('VAJRA_') || OWN_EXACT.has(name)
@@ -146,12 +154,14 @@ export function buildConfinedEnv(input: BuildConfinedEnvInput): ConfinedEnv {
   const env: Record<string, string> = {}
   if (policy.mode === 'passthrough') {
     for (const [name, value] of developer) {
+      if (SERVER_CREDENTIAL_ENV.has(name) && !vajraNames.has(name)) continue
       if (matchesAny(name, policy.deny) && !vajraNames.has(name)) continue
       env[name] = value
     }
   } else {
     for (const [name, value] of developer) {
       if (isVajraOwnName(name)) continue
+      if (SERVER_CREDENTIAL_ENV.has(name)) continue
       if (matchesAny(name, policy.deny)) continue
       if (isBaseName(name) || matchesAny(name, agentPatterns) || matchesAny(name, policy.allow)) {
         env[name] = value

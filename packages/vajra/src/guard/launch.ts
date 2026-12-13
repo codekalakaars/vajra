@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { constants as signalConstants } from 'node:os'
 import { accessSync, constants, existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import {
   applySandbox,
   applySeccomp,
@@ -13,6 +13,8 @@ import {
 } from '@codekalakaars/vajra-sandbox'
 import { currentCapabilities, judgeEnforcement } from './enforcement.js'
 import { AGENTS, relativeOverrideNotes, resolveAgents, UnknownAgentError } from './agents.js'
+import { SERVER_CREDENTIAL_ENV } from './env-policy.js'
+import { OPENCODE_SERVER_REFUSAL, opencodeStandaloneArgs } from './opencode-args.js'
 import { buildGuardPolicy, type PathProbe } from './policy.js'
 import { loadProjectPolicy, POLICY_FILE, PolicyFileError, type PolicyChanges, type ProjectPolicy } from './project-policy.js'
 
@@ -117,7 +119,7 @@ export async function runGuarded(options: GuardOptions): Promise<number> {
   }
   if (verdict.degraded && env.VAJRA !== '1') write(`vajra: warning: ${verdict.message}`)
 
-  const command = options.command.length > 0 ? options.command : [env.SHELL || '/bin/sh']
+  let command = options.command.length > 0 ? options.command : [env.SHELL || '/bin/sh']
   const pathValue = env.PATH ?? ''
   // A launcher in front of an agent would otherwise be taken for the agent, and its install directory would never be granted — filter launcher dirs out of PATH resolution.
   const launchers = new Set(options.launcherDirs ?? [])
@@ -137,6 +139,30 @@ export async function runGuarded(options: GuardOptions): Promise<number> {
     return GUARD_EXIT_SETUP
   }
   const home = env.HOME ?? homedir()
+  // The same private-server rule as a vajra launch, for a command run through the guard alone.
+  if (basename(command[0] as string) === 'opencode') {
+    const adjusted = opencodeStandaloneArgs(command.slice(1))
+    if (adjusted === null) {
+      write(OPENCODE_SERVER_REFUSAL)
+      return GUARD_EXIT_SETUP
+    }
+    command = [command[0] as string, ...adjusted]
+  }
+  // Without the view there is no layer that can hide one file inside a granted folder (Landlock rights only
+  // add up), so a background-service registration that is already there refuses the run instead of leaking.
+  // A launch through vajra always has the view and rebuilds the folder without those files.
+  if (options.grantPolicy === undefined && !options.dryRun) {
+    for (const profile of profiles) {
+      for (const spec of profile.concealed?.({ home, env }) ?? []) {
+        let names: string[] = []
+        try { names = readdirSync(spec.dir) } catch {}
+        if (names.some(name => spec.hide(name))) {
+          write(`vajra: ${spec.dir} holds a background-service registration file that this guard cannot hide without the shell's view; refusing to run ${profile.name} here. Start it with \`vajra ${profile.name}\` or a plain \`vajra\` shell, which builds the view that hides those files`)
+          return GUARD_EXIT_SETUP
+        }
+      }
+    }
+  }
   const resolvedAgents = new Set(profiles.map(profile => profile.name))
   for (const note of options.headless ? [] : relativeOverrideNotes(env)) {
     if (resolvedAgents.has(note.agent)) write(note.message)
@@ -213,6 +239,8 @@ export async function runGuarded(options: GuardOptions): Promise<number> {
 
     return await new Promise<number>(done => {
       const { VAJRA_TEST_TRACE_FAIL: _traceFailSimulated, ...spawnEnv } = env
+      // The outer launch already removed these; removing them here too keeps a guard run on its own honest.
+      for (const name of SERVER_CREDENTIAL_ENV) delete spawnEnv[name]
       const child = spawn(executable, command.slice(1), {
         cwd: options.cwd ?? project.real,
         stdio: 'inherit',

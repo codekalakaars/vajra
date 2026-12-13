@@ -169,6 +169,8 @@ quick start.
 | `<state>/guardrails/<pid>.json` | A session with a disk cap | Not counted in the total |
 | `<state>/policy-history/…` | Dashboard edits | Loaded by the real loader; rolled back if it cannot start |
 | `<state>/policy-trust/…` | Sessions without a policy file | Read as empty (the safe side) |
+| `<state>/opencode-state/` | First OpenCode session | The sandbox's own persistent copy of OpenCode's state folder, seeded once from the host folder (never its registration, lock or handoff files, never through a link); the shell sees it at OpenCode's usual state path, and the host folder is not mounted. Deleting it reseeds from the host folder at the next OpenCode session |
+| `<state>/opencode-state.seeded` | The seeding above | Empty marker: the copy exists. A version that does not know it reseeds nothing and mounts the folder as it finds it |
 | Session cgroup folders | Kernel limits | Removed when the session ends |
 | `~/.cache/vajra/projects/…` | Each session | Tool caches; safe to delete |
 

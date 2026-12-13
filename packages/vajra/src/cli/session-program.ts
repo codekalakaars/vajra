@@ -60,6 +60,7 @@ export interface CliSessionOptions {
   notice?: boolean
   allowHomeProject?: boolean
   allowUnscrubbedGitConfig?: boolean
+  git?: string
   learnNetwork?: boolean
   learn?: boolean
   learnWrite?: boolean
@@ -93,6 +94,7 @@ export function addSessionOptions<T extends Command>(command: T): T {
     .addOption(new Option('--preset <name>', 'In-memory policy when the project has no .vajra.json: balanced (the vajra init proposal; the default with no .vajra.json) or review (read-only)').choices(['balanced', 'review']))
     .option('--no-notice', 'Do not install the per-agent launcher shims; the agent argv is exactly what was passed')
     .addOption(new Option('--network <mode>', 'This run only: open (no network restriction) or restricted (the default: only the agent\'s model API and the registries of what the project uses)').choices(['open', 'restricted']))
+    .addOption(new Option('--git <mode>', 'This run only (the only accepted value is commit): let the command write under .git (add, commit, branch and similar); git configuration, hooks and other protected pieces stay read-only, exactly as with "git": "commit" in .vajra.json').choices(['commit']))
     .addOption(new Option('--allow-loopback <port>', 'Restricted network: let the shell reach this port on the host\'s 127.0.0.1, or [::1]:<port> for the host\'s ::1 (repeatable)').argParser((value: string, previous: LoopbackEndpoint[] = []) => {
       try { return [...previous, parseLoopbackEndpoint(value, '--allow-loopback')] } catch (error) { throw new InvalidArgumentError(error instanceof Error ? error.message : String(error)) }
     }))
@@ -172,6 +174,7 @@ export function sessionOptions(options: CliSessionOptions) {
     ...(options.traceExec ? { traceExecOnly: true } : {}),
     ...(options.traceReads ? { traceReads: true } : {}),
     ...(options.allowUnscrubbedGitConfig ? { allowUnscrubbedGitConfig: true } : {}),
+    ...(options.git !== undefined ? { gitMode: 'commit' as const } : {}),
     ...(options.cgroupDir !== undefined ? { cgroupDir: options.cgroupDir } : {}),
     ...(options.cgroup === false ? { cgroupMode: 'off' as const } : {}),
   }
@@ -270,6 +273,7 @@ export function addSessionCommands(program: Command): void {
     vajra run --agent claude,codex -- sh -c 'claude --version && codex --version'
     vajra run --agent all -- sh -c 'claude --version && opencode --version'
     vajra run --no-browser --agent none -- sh -c 'ls'
+    vajra run --git commit -- sh -c 'git add -A && git commit -m x'
 
   A named --agent grants only those agents' own directories (a comma-separated list grants
   several). The other agents' state directories do not exist in the view at all. Without
@@ -293,7 +297,7 @@ export function addSessionCommands(program: Command): void {
     const binary = name
     return strict(new Command(commandName)
       .description(`Run ${binary} confined to this project, with only ${name}'s own state`)
-      .argument('[args...]', `Arguments for ${binary}, passed through unchanged`)
+      .argument('[args...]', name === 'opencode' ? 'Arguments for opencode, passed through except that it always runs with its own private server (--standalone is added where accepted) and --server, which would run it on a server outside the sandbox, is refused' : `Arguments for ${binary}, passed through unchanged`)
       .allowUnknownOption(true)
       .passThroughOptions()
       .action(async (args: string[]) => {
@@ -325,7 +329,7 @@ export function buildSessionProgram(): Command {
   return program
 }
 
-const VALUE_OPTIONS = new Set(['--project', '--preset', '--network', '--allow-loopback', '--publish', '--max-processes', '--max-disk', '--max-memory', '--max-cpu', '--overload-grace', '--cgroup-dir', '--name', '--agent', '--op', '--operation', '--session'])
+const VALUE_OPTIONS = new Set(['--project', '--preset', '--network', '--allow-loopback', '--publish', '--max-processes', '--max-disk', '--max-memory', '--max-cpu', '--overload-grace', '--cgroup-dir', '--name', '--agent', '--op', '--operation', '--session', '--git'])
 
 const SESSION_WORDS = new Set(['run', ...AGENTS.map(agent => agent.name)])
 

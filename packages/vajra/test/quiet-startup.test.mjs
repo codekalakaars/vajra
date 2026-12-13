@@ -80,7 +80,7 @@ test('default interactive run: labelled status lines only, no token URL', { skip
   assert.equal(result.status, 0, result.stderr)
   assert.equal(result.stdout, 'ran-out\n')
   const lines = fx.vajraLines(result.stderr)
-  assert.equal(lines.length, 1, result.stderr)
+  assert.equal(lines.length, 2, result.stderr)
   // Piped stderr has no terminal width to wrap to, so each label is one stable line.
   assert.deepEqual(result.stderr.trim().split('\n'), [
     `vajra: project: ${fx.project}`,
@@ -89,6 +89,7 @@ test('default interactive run: labelled status lines only, no token URL', { skip
     '  hidden: .env',
     '  env: filtered',
     '  network: restricted to registry.npmjs.org:443',
+    'vajra: warning: new files cannot be created at the project root because hidden .env is there; existing root files and folders keep their usual rights. Move the hidden name into a folder hidden as a whole (such as secrets/), or remove it, to allow creating files at the root again.',
   ])
   assert.doesNotMatch(result.stderr, /tool caches|run on|agent state granted|Type exit|network: NOT restricted|env: filtered; kept/)
   assert.doesNotMatch(result.stderr, /#token=/, 'no session token address is printed at any start')
@@ -97,7 +98,7 @@ test('default interactive run: labelled status lines only, no token URL', { skip
   const shell = fx.run(['--agent', 'all'], { input: 'echo from-shell\nexit\n' })
   assert.equal(shell.status, 0, shell.stderr)
   assert.match(shell.stdout, /from-shell/)
-  assert.equal(fx.vajraLines(shell.stderr).length, 2, shell.stderr)
+  assert.equal(fx.vajraLines(shell.stderr).length, 3, shell.stderr)
   assert.match(shell.stderr, /vajra: warning: this shell grants every agent's state/)
   assert.doesNotMatch(shell.stderr, /Type exit to leave|#token=/)
 })
@@ -129,6 +130,24 @@ test('a project with many writable folders: labelled lines, grouped shared paren
   assert.match(result.stderr, /target\//)
 })
 
+test('the quiet status names a secret-blocked folder, blocked root creation, and the read-only folders left', { skip }, t => {
+  const fx = fixture(t)
+  mkdirSync(join(fx.project, 'src', 'sub'), { recursive: true })
+  mkdirSync(join(fx.project, 'components'))
+  mkdirSync(join(fx.project, 'custom'))
+  writeFileSync(join(fx.project, 'src', 'index.js'), 'old\n')
+  writeFileSync(join(fx.project, 'src', 'sub', 'keep.js'), 'keep\n')
+  writeFileSync(join(fx.project, 'src', '.env'), 'SECRET=sentinel-not-real\n')
+  const result = fx.run(['run', '--agent', 'none', '--', 'sh', '-c', 'true'])
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stderr, /^ {2}writable: .*components.*src\/\{index\.js, note\.txt, sub\}/m, result.stderr)
+  assert.match(result.stderr, /^ {2}hidden: \.env, src\/\.env$/m)
+  assert.match(result.stderr, /vajra: warning: src\/ stays read-only as a whole because it holds hidden src\/\.env; 3 existing paths inside it are writable individually, but new names cannot be created directly in src\/\. Move the hidden name out of src\/ into a folder hidden as a whole \(such as secrets\/\), or remove it, to allow src\/ as a whole\./)
+  assert.match(result.stderr, /vajra: warning: new files cannot be created at the project root because hidden \.env is there/)
+  assert.match(result.stderr, /vajra: warning: read-only folders in the default policy: custom\/\. Run vajra init to choose folders to make writable, or allow them in the dashboard \(vajra ui\)\./)
+  assert.doesNotMatch(result.stderr, /read-only folders in the default policy: [^\n]*components/)
+})
+
 test('--verbose prints the detailed startup lines the quiet default folds away', { skip }, t => {
   const fx = fixture(t)
   const result = fx.run(['run', '--verbose', '--agent', 'none', '--', 'sh', '-c', 'true'])
@@ -138,6 +157,7 @@ test('--verbose prints the detailed startup lines the quiet default folds away',
   assert.match(result.stderr, /^vajra: agent state granted: none$/m)
   assert.match(result.stderr, /^vajra: no \.vajra\.json here, so the balanced default policy applies in memory and nothing was written/m)
   assert.match(result.stderr, /^vajra: hidden: \.env$/m)
+  assert.match(result.stderr, /vajra: warning: new files cannot be created at the project root because hidden \.env is there/)
   assert.match(result.stderr, /^vajra: writable: package\.json, src$/m)
   assert.match(result.stderr, /^vajra: tool caches for this project: .+[/\\]project-[0-9a-f]+$/m)
   assert.match(result.stderr, /^vajra: env: filtered; kept \d+ of \d+ variables$/m)
