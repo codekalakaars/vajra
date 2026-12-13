@@ -1,0 +1,24 @@
+---
+import DocsLayout from '../../layouts/DocsLayout.astro'
+import { DOCS_PAGES } from '../../data/pages.mjs'
+import { docsContent } from '../../lib/docs-content.mjs'
+
+// One Astro page per docs entry in the page list. The article body is the
+// fragment in src/content/docs/<slug>.html — the same source the Markdown
+// and search-index generators read — rendered verbatim so its element
+// structure, class names and heading ids are exactly the authored ones.
+export function getStaticPaths() {
+  return DOCS_PAGES.map((page) => ({ params: { slug: page.slug }, props: { page } }))
+}
+const { page } = Astro.props
+// The rail needs one box to stick to the top as a whole, inside a column as
+// tall as the article. It is added here so the page sources stay plain.
+const content = docsContent(page.slug).replace(
+  /(<nav class="on-this-page"[^>]*>)([\s\S]*?)(<\/nav>)/,
+  '$1<div class="on-this-page-inner">$2</div>$3',
+)
+---
+
+<DocsLayout page={page}>
+  <Fragment set:html={content} />
+</DocsLayout>

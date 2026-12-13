@@ -1,0 +1,36 @@
+---
+import '@fontsource-variable/geist'
+import '@fontsource-variable/geist-mono'
+import sans from '@fontsource-variable/geist/files/geist-latin-wght-normal.woff2?url'
+import mono from '@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2?url'
+import '../styles/global.css'
+
+const { title, description, keywords, markdownHref, docsSkip } = Astro.props
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#080808" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    {keywords && <meta name="search-keywords" content={keywords} />}
+    {markdownHref && <link rel="alternate" type="text/markdown" href={markdownHref} />}
+    {/* A font that arrives after first paint re-wraps the text under the reader. */}
+    <link rel="preload" href={sans} as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href={mono} as="font" type="font/woff2" crossorigin />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  </head>
+  <body>
+    <a class="skip skip-link" href="#main">Skip to main content</a>
+    {docsSkip && <a class="skip-link skip-link-docs" href="#docs-nav">Skip to documentation navigation</a>}
+    <slot />
+  </body>
+</html>
+
+<style>
+  .skip { position: absolute; left: 1rem; top: -5rem; z-index: 30; background: var(--ink); color: var(--bg); padding: 0.7rem 1rem; }
+  .skip:focus { top: 1rem; }
+</style>

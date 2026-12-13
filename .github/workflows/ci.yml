@@ -93,8 +93,14 @@ jobs:
       - name: Build TypeScript packages
         run: pnpm build:all
 
-      - name: Website checks (links, search index, CLI headings, CSP hash)
-        run: node website/check.mjs
+      # The Astro site check also verifies the docs "vajra <command>" headings
+      # against the CLI built above (it skips that part when no CLI is present,
+      # as in the dedicated site job below).
+      - name: Website checks (links, search index, CLI headings, CSP)
+        run: |
+          npm ci --prefix site
+          npm --prefix site run build
+          npm --prefix site run check
 
       - name: Vajra can confine on this runner
         shell: bash
@@ -132,6 +138,34 @@ jobs:
             node packages/vajra/dist/cli/index.js doctor 2>&1 || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  site:
+    name: Site (Astro)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+
+      - name: Install site dependencies
+        run: npm ci
+
+      # One Astro site: src/pages/ holds the home page, download, 404 and
+      # every docs page; endpoints generate the Markdown, llms files, search
+      # index and site config. No copy step.
+      - name: Build site
+        run: npm run build
+
+      - name: Check built site (no inline style/script, no other-host requests, local refs, docs/search/Markdown sync, headers)
+        run: npm run check
 
   registry-presets:
     name: Registry presets (real network, informational)

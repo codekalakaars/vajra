@@ -1,0 +1,105 @@
+---
+import Mark from './Mark.astro'
+import Wordmark from './Wordmark.astro'
+---
+
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="/" aria-label="Vajra home">
+      <Mark class="brand-mark" />
+      <Wordmark class="brand-word" />
+    </a>
+    <nav class="site-nav" aria-label="Primary">
+      <ul>
+        <li><a href="/docs/overview">Docs</a></li>
+        <li class="hide-narrow"><a href="/docs/quickstart">Quickstart</a></li>
+        <li><a href="/download">Download</a></li>
+        <li><a target="_blank" rel="noopener noreferrer" href="https://github.com/codekalakaars/vajra">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<style>
+  .site-header {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    height: 5rem;
+    background: var(--bg);
+    border-bottom: 1px solid var(--line);
+  }
+  .header-inner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 2rem;
+    height: 100%;
+  }
+  .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.85rem;
+    flex: none;
+    min-height: 2.75rem;
+    color: var(--ink);
+    text-decoration: none;
+  }
+  /* Child components do not carry this file's scope attribute, hence :global. */
+  .brand :global(.brand-mark) {
+    width: 2rem;
+    height: 2rem;
+    flex: none;
+    color: var(--ink);
+  }
+  .brand :global(.brand-word) {
+    width: 6rem;
+    height: auto;
+    flex: none;
+    color: var(--ink);
+  }
+  .site-nav ul {
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+  }
+  .site-nav a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 2.75rem;
+    padding-inline: 0.75rem;
+    font-family: var(--font-mono);
+    font-size: var(--step--1);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ink-2);
+    text-decoration: none;
+    transition: color 0.2s var(--ease);
+  }
+  .site-nav a:hover {
+    color: var(--ink);
+  }
+
+  /* No hamburger: on narrow screens only Quickstart goes. */
+  @media (max-width: 40rem) {
+    .hide-narrow {
+      display: none;
+    }
+    .header-inner {
+      gap: 0.75rem;
+    }
+    .brand {
+      gap: 0.6rem;
+    }
+    .brand :global(.brand-word) {
+      width: 4.5rem;
+    }
+    .site-nav ul {
+      gap: 0;
+    }
+    .site-nav a {
+      padding-inline: 0.4rem;
+      letter-spacing: 0.04em;
+    }
+  }
+</style>

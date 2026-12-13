@@ -1,0 +1,154 @@
+---
+// Agents: the three supported agents, direct or through a confined shell.
+---
+
+<section class="section" aria-labelledby="agents-heading">
+  <div class="wrap">
+    <p class="eyebrow">Your agents</p>
+    <h2 id="agents-heading">Bring the one you already use.</h2>
+    <p class="lede">
+      Each direct run grants that agent only its own folders — login, settings
+      and history — never a shared parent such as <code>~/.config</code>.
+    </p>
+
+    <ul class="agents">
+      <li class="agent">
+        <h3 class="agent-name">Claude Code</h3>
+        <p class="agent-command"><code>vajra claude</code></p>
+        <p class="agent-desc">
+          Runs with only its own writable folders (<code>~/.claude</code>,
+          <code>~/.claude.json</code>) and a read-only install; the other
+          agents' folders do not exist inside.
+        </p>
+      </li>
+      <li class="agent">
+        <h3 class="agent-name">OpenCode</h3>
+        <p class="agent-command"><code>vajra opencode</code></p>
+        <p class="agent-desc">
+          Always runs with its own private server inside the sandbox, on
+          Vajra's persistent copy of its state folder — never the outside
+          server.
+        </p>
+      </li>
+      <li class="agent">
+        <h3 class="agent-name">Codex</h3>
+        <p class="agent-command"><code>vajra codex</code></p>
+        <p class="agent-desc">
+          Gets <code>~/.codex</code> writable and its install read-only, and
+          runs its own sandbox inside this one.
+        </p>
+      </li>
+    </ul>
+
+    <p class="alt-forms">
+      Any command: <code>vajra run -- make test</code> — or a confined shell:
+      <code>vajra</code>
+    </p>
+
+    <ul class="keep">
+      <li>
+        <h3 class="keep-name">Dashboard</h3>
+        <p>
+          <code>vajra ui</code> opens one local page over all your sessions,
+          where a running session's rules can be changed and it can be
+          restarted or stopped.
+        </p>
+      </li>
+      <li>
+        <h3 class="keep-name">Activity record</h3>
+        <p>
+          Every session records the files changed and hosts reached — and,
+          when traced, the commands run — in a record the confined shell
+          cannot see.
+        </p>
+      </li>
+      <li>
+        <h3 class="keep-name">Overload protection</h3>
+        <p>
+          Limits on by default stop a runaway session — fork, disk or load —
+          instead of letting it starve the machine or fill the disk.
+        </p>
+      </li>
+    </ul>
+  </div>
+</section>
+
+<style>
+  .agents {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    margin-top: 3.5rem;
+  }
+  .agent {
+    padding-inline: 2rem;
+  }
+  .agent:first-child {
+    padding-left: 0;
+  }
+  .agent:last-child {
+    padding-right: 0;
+  }
+  .agent:not(:first-child) {
+    border-left: 1px solid var(--line);
+  }
+  .agent-name {
+    font-size: var(--step-2);
+  }
+  .agent-command {
+    font-family: var(--font-mono);
+    font-size: var(--step-0);
+    margin-top: 1rem;
+  }
+  .agent-desc {
+    color: var(--ink-2);
+    margin-top: 1rem;
+    max-width: 21rem;
+  }
+
+  .alt-forms {
+    font-family: var(--font-mono);
+    font-size: var(--step-1);
+    color: var(--ink-2);
+    margin-top: 3rem;
+    padding-top: 1.5rem;
+    border-top: 1px solid var(--line);
+  }
+  .alt-forms code {
+    color: var(--ink);
+  }
+
+  .keep {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 2rem;
+    margin-top: 2.5rem;
+  }
+  .keep-name {
+    font-family: var(--font-mono);
+    font-size: var(--step--1);
+    font-weight: 400;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: var(--ink-3);
+  }
+  .keep p {
+    color: var(--ink-2);
+    margin-top: 0.75rem;
+  }
+
+  @media (max-width: 60rem) {
+    .agents,
+    .keep {
+      grid-template-columns: 1fr;
+    }
+    .agent {
+      padding: 0;
+    }
+    .agent:not(:first-child) {
+      border-left: 0;
+      border-top: 1px solid var(--line);
+      margin-top: 2rem;
+      padding-top: 2rem;
+    }
+  }
+</style>
