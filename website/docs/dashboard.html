@@ -79,9 +79,10 @@ vajra ui --foreground   # serve from this terminal until Ctrl-C</code></pre></di
 
 <h2 id="actions">What you can do</h2>
 <ul>
-<li><strong>File permissions and Git access</strong> (Files tab) &mdash; tick rights or choose the Git mode for the selected running session; saved to <code>.vajra.json</code> at once, applied on restart.</li>
+<li><strong>File permissions and Git access</strong> (Files tab) &mdash; tick rights or choose the Git mode for the selected running session. These are staged, not saved: a review panel lists them with the restart preview, and nothing reaches <code>.vajra.json</code> until you save.</li>
 <li><strong>Network rules</strong> (Network tab) &mdash; allow a refused host or add one (works at once), or switch open/restricted after the session&rsquo;s own confirmation (applied on restart).</li>
-<li><strong>Apply and restart shell</strong> &mdash; shown when a change needs a restart, with its reasons and preview; a live host change instead gets <strong>Apply the network change now</strong>, with no restart.</li>
+<li><strong>Save changes and restart shell</strong> &mdash; in the Files tab&rsquo;s review panel while changes are staged: writes the reviewed batch together, then restarts. <strong>Discard unsaved changes</strong> beside it forgets the batch and leaves the file unchanged.</li>
+<li><strong>Apply and restart shell</strong> &mdash; shown when a change already saved needs a restart, with its reasons and preview; a live host change instead gets <strong>Apply the network change now</strong>, with no restart. Neither is offered while changes are only staged.</li>
 <li><strong>Restart session</strong> &mdash; rereads <code>.vajra.json</code> and resumes the agent.</li>
 <li><strong>Stop session</strong> &mdash; asks you to confirm, then stops it.</li>
 <li><strong>Remove</strong> (in the Earlier list) &mdash; deletes a finished session&rsquo;s record, after a confirmation. <strong>Remove all</strong> on the Earlier heading deletes the earlier sessions shown in the current view (Agents or Commands; only those shown, when a filter is on). Running sessions cannot be removed.</li>
@@ -107,12 +108,12 @@ vajra ui --foreground   # serve from this terminal until Ctrl-C</code></pre></di
 <p>The controls sit in the selected session&rsquo;s Files tab (permissions and Git) and Network tab (rules above traffic), with the overload and problem banners above its tabs. A refused host that can be allowed is counted on the Network tab.</p>
 <div class="table-wrap"><table><thead><tr><th scope="col">Change</th><th scope="col">When it applies</th></tr></thead><tbody>
 <tr><td>Allow a host</td><td>Immediately</td></tr>
-<tr><td>File and folder rights (Read, Write, Delete, Create)</td><td>After <strong>Apply and restart shell</strong></td></tr>
+<tr><td>File and folder rights (Read, Write, Delete, Create)</td><td>Staged first; saved with <strong>Save changes and restart shell</strong></td></tr>
 <tr><td>Remove a host, or switch open and restricted network</td><td>After restart</td></tr>
-<tr><td>Git access</td><td>After restart</td></tr>
+<tr><td>Git access</td><td>Staged with the file rights; saved and restarted with them</td></tr>
 </tbody></table></div>
-<p>Changes are saved to <code>.vajra.json</code> and checked first: a file that could not start is refused. <code>vajra undo</code> restores an earlier version.</p>
-<p>Before a restart the page tells you which agent will be resumed and which other processes, such as a dev server, will end. From a terminal, <code>vajra restart</code> does the same.</p>
+<p>Staged file and Git changes are held by the session and written nowhere until you save the reviewed batch, which is checked first: a file that could not start is refused and the old text put back. If <code>.vajra.json</code> was edited outside the dashboard meanwhile, saving a batch whose rules moved is refused until it is discarded and made again. <code>vajra undo</code> restores an earlier version.</p>
+<p>Before a restart the page tells you which agent will be resumed, with what command, and which other processes, such as a dev server, will end and not be resumed. From a terminal, <code>vajra restart</code> does the same.</p>
 
 <h2 id="security">Security</h2>
 <ul>

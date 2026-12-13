@@ -115,7 +115,7 @@
 <h3 id="faq-shared-login">Why can one agent in the plain shell read another&rsquo;s login?</h3>
 <p>Because the plain shell grants every installed agent by default, so it works with no tweaking. Scope it with <code>--agent &lt;list&gt;</code>, or use the direct form (<code>vajra claude</code>) which grants only that one agent&rsquo;s state.</p>
 <h3 id="faq-rights-change">Can rights change without restarting the session?</h3>
-<p>Only network additions: Allow takes effect on the next attempt with no restart. Removals, mode switches and rights/Git/environment edits are written to <code>.vajra.json</code> but apply at <strong>Apply and restart shell</strong> (or <code>vajra restart</code>), which resumes the agent with its continue option.</p>
+<p>Only network additions: Allow takes effect on the next attempt with no restart. Removals and mode switches are written to <code>.vajra.json</code> but apply at <strong>Apply and restart shell</strong> (or <code>vajra restart</code>); rights and Git edits are staged in the dashboard and apply when the reviewed batch is saved and the shell restarts, which resumes the agent with its continue option.</p>
 
 <h2 id="changelog">Changelog <span class="pill" data-placeholder="changelogUrl">Placeholder</span></h2>
 <p>Vajra&rsquo;s first release is not published yet, so there is no changelog to link to. When one exists, fill <code>changelogUrl</code> in <code>assets/site-config.js</code> and this link follows it:</p>

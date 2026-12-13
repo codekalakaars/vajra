@@ -20,6 +20,22 @@ const skip = !view.works ? `bubblewrap cannot build the view here: ${view.detail
   : ptyProblem ? `a real pseudo-terminal is unavailable here: ${ptyProblem}`
     : false
 
+test('a subdirectory launch asks before using the enclosing project', { skip }, async t => {
+  const fx = fixture(t)
+  const subdir = join(fx.project, 'subdir')
+  mkdirSync(subdir)
+  for (const [answer, expected] of [['n', subdir], ['y', fx.project]]) {
+    const pty = spawnPty({ argv: [process.execPath, cli, 'run', '--no-browser', '--network', 'open', '--agent', 'none', '--', 'pwd'], cwd: subdir, env: fx.env })
+    t.after(() => pty.kill())
+    await pty.waitFor(() => pty.output().includes('Use that project while working'), 'the project choice')
+    pty.write(`${answer}\n`)
+    const result = await pty.waitExit()
+    assert.equal(result.code, 0, pty.output())
+    assert.match(pty.output(), new RegExp(`project: ${expected.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`))
+    assert.ok(pty.output().includes(subdir), 'the command keeps the subdirectory as its working directory')
+  }
+})
+
 const FAKE_AGENT = `#!/usr/bin/env node
 const fs = require('fs')
 const brief = a => a.includes('VAJRA SANDBOX NOTICE') ? '<notice>' : a
@@ -46,8 +62,11 @@ if (process.env.FAKE_POKE === '1') {
   poke()
   setInterval(poke, 4000)
 }
+const agentName = (process.argv[1] || '').split('/').pop()
 process.stdin.on('data', d => {
   for (const b of d) {
+    // A Ctrl+C keypress is how the real OpenCode leaves and prints its session line; the fake opencode does the same, with the same colours, so a restart can be checked to have read it.
+    if (b === 0x03) { restore(); if (agentName === 'opencode') process.stdout.write('  \\x1b[90mSession   \\x1b[0m\\x1b[1mFake session\\x1b[0m\\r\\n  \\x1b[90mContinue  \\x1b[0m\\x1b[1mopencode -s ses_0123456789abcdefABCDEF\\x1b[0m\\r\\n'); process.exit(0) }
     if (b === 0x71) { restore(); process.stdout.write('FAKEAGENT BYE\\r\\n'); process.exit(Number(process.env.FAKE_EXIT_CODE || 0)) }
     if (b === 0x78) { restore(); process.exit(3) }
     if (b === 0x4b) { log('SELF-KILL'); process.kill(process.pid, 'SIGKILL') }
@@ -340,6 +359,47 @@ test('pty: restart via `vajra restart` resumes the agent and the prompt, once', 
   pty.write('exit 4\r')
   assert.equal((await pty.waitExit(30_000)).code, 4)
   assertSaneTermios(await pty.termios())
+})
+
+test('pty: restart resumes opencode in the session it printed as it closed, directly and from the shell, and resizing reaches it through the relay', { skip }, async t => {
+  const fx = fixture(t)
+  // OpenCode's state may only be made under HOME, so its state home belongs under the fixture home here (and the policy trust is recorded for that state directory).
+  fx.env.XDG_STATE_HOME = join(fx.home, '.local', 'state')
+  trustPolicyFile(fx.project, fx.env)
+  // The launch names one session; the fake opencode prints another as it closes (as a person switching conversations inside OpenCode would leave), and the printed one must win.
+  const pty = start(t, fx, ['opencode', '-s', 'ses_aaaaaaaaaaaaaaaaaaaaaaaa'])
+  await fakeReady(pty)
+  pty.resize(33, 111)
+  await pty.waitFor(() => agentLog(fx).includes('WINCH cols=111 rows=33'), 'the resized terminal to reach opencode through its relay', 15_000)
+  const restart = spawnSync(process.execPath, [cli, 'restart'], { cwd: fx.project, env: fx.env, encoding: 'utf-8', timeout: 30_000 })
+  assert.equal(restart.status, 0, `vajra restart failed:\n${restart.stdout}\n${restart.stderr}`)
+  await pty.waitFor(() => (agentLog(fx).match(/^START /gm) ?? []).length >= 2, 'opencode to be resumed', 30_000)
+  const starts = agentLog(fx).split('\n').filter(line => line.startsWith('START'))
+  assert.equal(starts.length, 2)
+  assert.match(starts[1], /-s ses_0123456789abcdefABCDEF/, 'the resumed opencode gets the session it printed as it closed')
+  assert.doesNotMatch(starts[1], /ses_aaaaaaaaaaaaaaaaaaaaaaaa/, 'the launch session does not win over the printed one')
+  assert.doesNotMatch(starts[1], /--continue/, 'the newest conversation in the project is never resumed instead')
+  pty.write('q')
+  assert.equal((await pty.waitExit(30_000)).code, 0)
+
+  const fx2 = fixture(t)
+  fx2.env.XDG_STATE_HOME = join(fx2.home, '.local', 'state')
+  trustPolicyFile(fx2.project, fx2.env)
+  const shell = start(t, fx2, ['--name', 'ptytest'])
+  await shellPrompt(shell)
+  shell.write('opencode\r')
+  await fakeReady(shell)
+  const restart2 = spawnSync(process.execPath, [cli, 'restart'], { cwd: fx2.project, env: fx2.env, encoding: 'utf-8', timeout: 30_000 })
+  assert.equal(restart2.status, 0, `vajra restart failed:\n${restart2.stdout}\n${restart2.stderr}`)
+  await shell.waitFor(() => (agentLog(fx2).match(/^START /gm) ?? []).length >= 2, 'the shell opencode to be resumed', 30_000)
+  const starts2 = agentLog(fx2).split('\n').filter(line => line.startsWith('START'))
+  assert.equal(starts2.length, 2, 'opencode started by hand in the shell also goes through the relay')
+  assert.match(starts2[1], /-s ses_0123456789abcdefABCDEF/)
+  const beforeQuit = shell.mark()
+  shell.write('q')
+  await shell.waitFor(() => shell.output().slice(beforeQuit).includes('vajra(ptytest):'), 'the prompt after the resumed opencode', 15_000)
+  shell.write('exit 0\r')
+  assert.equal((await shell.waitExit(30_000)).code, 0)
 })
 
 test('pty: TERM, COLORTERM, LANG, LC_* and SHELL reach a filtered shell; the prompt names the session, once, even in bash/sh', { skip }, async t => {

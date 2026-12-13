@@ -391,6 +391,48 @@ function pickOverload(value: unknown): Record<string, unknown> | null {
   }
 }
 
+function pickDraftRights(value: unknown): Record<string, boolean> {
+  const rights = recordOf(value)
+  return {
+    read: rights?.read === true,
+    write: rights?.write === true,
+    delete: rights?.delete === true,
+    create: rights?.create === true,
+  }
+}
+
+// The session's staged (unsaved) file and Git changes, rebuilt field by field like every other
+// answer: paths travel as they are (the page writes them with textContent, and escaping one would
+// change the name it round-trips to), everything shown is bounded and sanitized, and a Git mode
+// outside the two real ones is not offered at all.
+function pickDraft(value: unknown): Record<string, unknown> | null {
+  const draft = recordOf(value)
+  if (draft === null) return null
+  const rightsIn = Array.isArray(draft.rights) ? draft.rights : []
+  const rights: Record<string, unknown>[] = []
+  for (const item of rightsIn.slice(0, 1000)) {
+    const entry = recordOf(item)
+    if (entry === null || typeof entry.path !== 'string') continue
+    rights.push({
+      path: entry.path,
+      isDir: entry.isDir === true,
+      before: pickDraftRights(entry.before),
+      after: pickDraftRights(entry.after),
+    })
+  }
+  const gitRecord = recordOf(draft.git)
+  const git = gitRecord !== null && (gitRecord.from === 'read-only' || gitRecord.from === 'commit') && (gitRecord.to === 'read-only' || gitRecord.to === 'commit')
+    ? { from: gitRecord.from, to: gitRecord.to }
+    : null
+  if (rights.length === 0 && git === null) return null
+  return {
+    rights,
+    git,
+    reasons: shownList(draft.reasons, 20),
+    conflict: shownText(draft.conflict),
+  }
+}
+
 function pickStatus(body: Record<string, unknown>): Record<string, unknown> {
   const pending = body.pending === true
   return {
@@ -399,6 +441,7 @@ function pickStatus(body: Record<string, unknown>): Record<string, unknown> {
     pending,
     change: pickChange(body.change, pending),
     preview: pickPreview(body.preview),
+    draft: pickDraft(body.draft),
     agent: shownText(body.agent),
     problem: shownText(body.problem),
     overload: pickOverload(body.overload),
@@ -555,6 +598,7 @@ function pickPostAnswer(answer: { status: number; body: Record<string, unknown> 
   const out: Record<string, unknown> = { ok: answer.body.ok === true }
   if ('live' in answer.body) out.live = answer.body.live === true
   if ('restarted' in answer.body) out.restarted = answer.body.restarted === true
+  if ('saved' in answer.body) out.saved = answer.body.saved === true
   const network = pickNetworkPolicy(answer.body.network)
   if (network !== null) out.network = network
   return { status: answer.status, body: out }
@@ -804,6 +848,7 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
             available: true,
             change: pickedStatus.change,
             preview: pickedStatus.preview,
+            draft: pickedStatus.draft,
             problem: pickedStatus.problem,
             denials: pickedNetwork.denials,
             applied: pickedNetwork.applied,
@@ -852,6 +897,42 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
           const git = requiredString(body, 'git', 32)
           if (git !== 'read-only' && git !== 'commit') throw new UiError(400, '"git" must be "read-only" or "commit"')
           const answer = await callControl(pid, 'POST', '/api/git', { git })
+          const picked = pickPostAnswer(answer)
+          return send(res, picked.status, picked.body)
+        }
+        // Staging a file or Git change writes nothing: the session holds it until the reviewed
+        // batch is saved. The fields are checked here exactly as the saving routes' are.
+        if (req.method === 'POST' && action === 'draft/rights') {
+          const body = await readJson(req)
+          const forwarded = {
+            path: requiredString(body, 'path', 4096),
+            isDir: requiredBool(body, 'isDir'),
+            read: requiredBool(body, 'read'),
+            write: requiredBool(body, 'write'),
+            delete: requiredBool(body, 'delete'),
+            create: body.create === undefined ? false : requiredBool(body, 'create'),
+          }
+          const answer = await callControl(pid, 'POST', '/api/draft/rights', forwarded)
+          const picked = pickPostAnswer(answer)
+          return send(res, picked.status, picked.body)
+        }
+        if (req.method === 'POST' && action === 'draft/git') {
+          const body = await readJson(req)
+          const git = requiredString(body, 'git', 32)
+          if (git !== 'read-only' && git !== 'commit') throw new UiError(400, '"git" must be "read-only" or "commit"')
+          const answer = await callControl(pid, 'POST', '/api/draft/git', { git })
+          const picked = pickPostAnswer(answer)
+          return send(res, picked.status, picked.body)
+        }
+        if (req.method === 'POST' && action === 'draft/discard') {
+          await readJson(req)
+          const answer = await callControl(pid, 'POST', '/api/draft/discard', {})
+          const picked = pickPostAnswer(answer)
+          return send(res, picked.status, picked.body)
+        }
+        if (req.method === 'POST' && action === 'draft/save') {
+          await readJson(req)
+          const answer = await callControl(pid, 'POST', '/api/draft/save', {})
           const picked = pickPostAnswer(answer)
           return send(res, picked.status, picked.body)
         }

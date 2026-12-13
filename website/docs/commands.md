@@ -61,7 +61,7 @@ Session options may also be given before `run` (`vajra --project ~/code/app run 
 | Option | Effect |
 | --- | --- |
 | `--agent <list>` | Grant only those agents’ state (one name, a comma-separated list such as `claude,codex`, `all`, or `none`). Without it, a command named `claude`, `opencode` or `codex` gets that agent’s profile; anything else gets none. |
-| `--project <path>` | Project root instead of the current directory. Must be an existing directory. |
+| `--project <path>` | Project root instead of the current directory. An interactive launch from a subdirectory offers the nearest enclosing policy. Noninteractive runs use the current directory unless this option is given. |
 | `--name <label>` | Name the session (1–40 printable characters). Shown in `vajra status`, the activity record and the shell prompt; accepted by `vajra stop` and `vajra activity show` in place of the id. |
 | `--preset balanced\|review` | In-memory policy only when the project has no `.vajra.json`; nothing is written. `balanced` is the default (the `vajra init` proposal, filtered environment included); `review` is read-only. A project’s own file always wins. |
 | `--network open\|restricted` | This run’s network only — never from a project file. `restricted` is the default: only the agent’s model API and the project’s registries, as exact hosts, through the proxy. `open` shares the host network and prints a warning. See [Network policy](network.md). |
@@ -140,12 +140,17 @@ Inspects the current project, prints the detected ecosystems, one row per propos
 ```
 vajra why src/app.ts
 vajra why example.com:443
+vajra why --op write src/app.ts
+vajra why --project /path/to/project src/app.ts
+vajra why --session SESSION_ID --op write src/app.ts
 vajra why --agent claude --json ~/.ssh/id_rsa
 ```
 
 Answers, without starting a session, what a confined agent could do with one path (visible, readable, writable — or hidden) or one host (`allowed` or `refused`), and which rule decided it, using the same policy resolution as a real launch.
 
 - `--agent <list>` answers for those agents’ launch instead of a plain shell; `--network open|restricted` answers for that mode for this question only; `--json` gives stable structured keys.
+- `--op` checks read, write, create, delete, execute or connect against Vajra’s policy. `--project` selects another project.
+- `--session` shows a running session’s recorded context. The record does not contain its full policy, so file and restricted-network verdicts are unknown and the displayed rules are estimates from current settings.
 - Exit 0 when allowed or visible, 1 when refused or hidden, 125 for a usage error or a policy a launch would refuse.
 - A refusal prints the remedy line a session denial uses, such as `vajra config set claude network.allow example.com:443`.
 
@@ -211,9 +216,9 @@ vajra restart
 vajra restart <session>
 ```
 
-Asks a running session to restart: the rules on disk are read again, the agent is resumed with its own continue option (Claude `--continue`, OpenCode `--continue`, Codex `resume … --last`), and the session keeps its `vajra` process.
+Asks a running session to restart: the rules on disk are read again, the agent is resumed in the conversation it was in (Claude `--continue`, OpenCode `-s` with the session it printed as it closed, Codex `resume … --last`), and the session keeps its `vajra` process. OpenCode is never resumed with `--continue`, which would reopen the newest conversation in the project; when no session id was printed as it closed, its launch `-s` is reused if it had one, and otherwise it opens without continuing one and the restart line says so.
 
-With no argument it means the one running session in this project; with several, it lists them and asks which. Use it after editing `.vajra.json` by hand.
+With no argument it means the one running session in this project, or in the nearest enclosing project with a policy file if none is running here; with several, it lists them and asks which. Use it after editing `.vajra.json` by hand.
 
 Like `stop`, it signals only a verified session; a headless session has no restart loop and is refused.
 

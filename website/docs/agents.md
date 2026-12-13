@@ -98,11 +98,11 @@ When a session restarts (**Apply and restart shell**, or `vajra restart`), a kno
 | Agent | Restarted with |
 | --- | --- |
 | `claude` | `claude <kept options> --continue` |
-| `opencode` | `opencode <kept options> --continue` |
+| `opencode` | `opencode <kept options> -s <session it printed as it closed>` |
 | `codex` | `codex resume <kept options> --last` |
 
 Anything else is not carried over, and the restart line names it: an unknown flag, a print-mode or one-shot placement flag, and a flag or value that turns the agent’s own checks off (for example `--dangerously-skip-permissions`) are dropped.
 
-A prompt is never re-sent, a one-shot resume selector is replaced by the continue option above, and a flag that looks like a credential is dropped without its value being printed or passed on.
+A prompt is never re-sent, a one-shot resume selector is replaced by the continue option above, and a flag that looks like a credential is dropped without its value being printed or passed on. OpenCode is the exception to “continue”: as it closes it prints a `Continue opencode -s <id>` line, and a small launcher relay on its private terminal notes that id for the restart, so the exact conversation reopens even if another terminal has a newer one, and even if you switched conversations inside OpenCode after launching it with a different `-s`. When no id was printed, the launch’s own `-s` is reused if it had one; otherwise OpenCode opens without continuing a conversation and the restart line says so.
 
 A direct `vajra run -- <command>` that is not a known agent restarts with the same command and arguments, unchanged. See [Dashboard](dashboard.md#changing-rules).

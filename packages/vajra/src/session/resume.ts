@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { basename } from 'node:path'
 import { AGENTS, type AgentName } from '../guard/agents.js'
 import { listProcesses, resolveProcessLister, type ProcessInfo, type ProcessListSource } from '../platform/processes.js'
@@ -11,19 +12,49 @@ export interface RunningAgent {
 
 const RESUME: Record<AgentName, string[]> = {
   claude: ['claude', '--continue'],
-  opencode: ['opencode', '--continue'],
+  // OpenCode has no safe "most recent" form for a restart: --continue would reopen whichever conversation was newest in the project, possibly another terminal's. Plain OpenCode opens its home screen instead.
+  opencode: ['opencode'],
   codex: ['codex', 'resume', '--last'],
 }
 
-export function resumeCommand(agent: AgentName): string[] {
+// The id reaches this code from text the sandboxed program printed, so it is accepted only in the exact shape OpenCode itself prints (ses_ followed by 26 letters and digits today; 8 to 64 are allowed so a longer form still works) and is then passed as one argv word, never through shell text.
+const OPENCODE_SESSION_ID = /^ses_[A-Za-z0-9]{8,64}$/
+
+export function validOpencodeSessionId(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const id = raw.trim()
+  return OPENCODE_SESSION_ID.test(id) ? id : null
+}
+
+export const OPENCODE_UNKNOWN_SESSION_NOTE = 'the conversation could not be identified, so it opens without continuing one; pick the conversation from its session list'
+
+// The launcher relay writes only the id it read from OpenCode's closing lines, and only as that OpenCode process closes. Anything else in the file (a look-alike, a second word, a shell fragment) is refused here.
+export function readCapturedOpencodeSessionId(path: string | null | undefined): string | null {
+  if (path === null || path === undefined) return null
+  let text: string
+  try {
+    text = readFileSync(path, 'utf-8')
+  } catch {
+    return null
+  }
+  if (text.length > 512) return null
+  return validOpencodeSessionId(text)
+}
+
+export function resumeCommand(agent: AgentName, capturedSessionId?: string | null): string[] {
+  if (agent === 'opencode') {
+    const id = validOpencodeSessionId(capturedSessionId)
+    return id === null ? [...RESUME.opencode] : ['opencode', '-s', id]
+  }
   return [...RESUME[agent]]
 }
 
-const LAUNCHERS = new Set(['node', 'bun', 'deno', 'nodejs', 'sh', 'bash', 'dash', 'zsh', 'fish', 'ksh'])
+// Python is listed for the same reason as the shells and runtimes: Vajra's own OpenCode launcher is a Python program relaying a terminal, and its argv names the agent exactly as a shell launcher would.
+const LAUNCHERS = new Set(['node', 'bun', 'deno', 'nodejs', 'sh', 'bash', 'dash', 'zsh', 'fish', 'ksh', 'python', 'python3'])
 
 export function agentOf(argv: readonly string[]): AgentName | null {
   const first = argv[0] ? basename(argv[0]) : ''
-  const named = LAUNCHERS.has(first) && argv[1] ? basename(argv[1]).replace(/\.(m?js|cjs|ts)$/, '') : first
+  const named = LAUNCHERS.has(first) && argv[1] ? basename(argv[1]).replace(/\.(m?js|cjs|ts|py)$/, '') : first
   return AGENTS.find(agent => agent.commands.includes(named))?.name ?? null
 }
 
@@ -78,8 +109,20 @@ export function findAgent(rootPid: number, source?: ProcessListSource): RunningA
       const inForeground = proc.group !== undefined && proc.foreground !== undefined && proc.group === proc.foreground
       return name ? [{ name, pid: proc.pid, inForeground }] : []
     })
-  const chosen = found.filter(agent => agent.inForeground).at(-1) ?? found.at(-1)
-  if (!chosen) return null
+  const initiallyChosen = found.filter(agent => agent.inForeground).at(-1) ?? found.at(-1)
+  if (!initiallyChosen) return null
+  // A launcher that relays the agent it started (OpenCode's terminal relay) matches as the same agent and is the chosen agent's ancestor: the session's agent is that outermost process, and a restart signal must reach it so it can turn the stop into the agent's own quit. A same-named descendant the agent itself started is not the session's agent, so the highest matching ancestor wins over the newest match.
+  let chosen = initiallyChosen
+  const parentOf = new Map(all.map(proc => [proc.pid, proc.parent]))
+  const byPid = new Map(found.map(agent => [agent.pid, agent]))
+  let cursor = parentOf.get(chosen.pid)
+  const seen = new Set<number>([chosen.pid])
+  while (cursor !== undefined && !seen.has(cursor)) {
+    seen.add(cursor)
+    const ancestor = byPid.get(cursor)
+    if (ancestor !== undefined && ancestor.name === chosen.name) chosen = ancestor
+    cursor = parentOf.get(cursor)
+  }
   const proc = all.find(candidate => candidate.pid === chosen.pid)
   return { name: chosen.name, pid: chosen.pid, argv: proc ? [...proc.argv] : [], argvExact: proc?.argsExact ?? false }
 }
@@ -94,7 +137,7 @@ export function findCommand(rootPid: number, command: readonly string[], source?
     if (argv.length === 0) return false
     const candidates = [
       { name: basename(argv[0] as string), args: argv.slice(1) },
-      ...(argv[1] === undefined ? [] : [{ name: basename(argv[1]).replace(/\.(m?js|cjs|ts)$/, ''), args: argv.slice(2) }]),
+      ...(argv[1] === undefined ? [] : [{ name: basename(argv[1]).replace(/\.(m?js|cjs|ts|py)$/, ''), args: argv.slice(2) }]),
     ]
     return candidates.some(candidate => candidate.name === wanted && candidate.args.length >= rest.length && candidate.args.slice(0, rest.length).every((word, index) => word === rest[index]))
   }
@@ -125,7 +168,7 @@ export function startWith(shell: string, flags: readonly string[], command: read
 }
 
 // Rebuild from the running agent's real argv with per-agent allowlists (from each agent's own --help): a denylist would pass a one-shot or mode-changing flag this build has not read about.
-// Never repeated: any prompt (positional, -p/--print, --prompt, attached image), any one-shot resume/session selector (replaced by continue/last), secret-looking flags/values (dropped, named without value), and the old launcher-injected sandbox notice.
+// Never repeated: any prompt (positional, -p/--print, --prompt, attached image), any one-shot resume/session selector (replaced by the exact conversation for OpenCode, or by continue/last for the other two), secret-looking flags/values (dropped, named without value), and the old launcher-injected sandbox notice.
 // All positionals are dropped (prompt, session id, directory, subcommand word) and their values never reported — a prompt is the person's words.
 
 type FlagKind =
@@ -208,7 +251,8 @@ const RESTART_SPECS: Record<AgentName, RestartSpec> = {
   },
   opencode: {
     head: ['opencode'],
-    tail: ['--continue'],
+    // No fixed tail: the restart names the exact conversation (see the end of rebuildResumeCommand), or none.
+    tail: [],
     flags: {
       '--model': 'keep-value', '-m': 'keep-value',
       '--agent': 'keep-value',
@@ -303,10 +347,18 @@ export interface RebuiltRestart {
   command: string[]
   dropped: string[]
   secretDropped: string[]
+  // Set only for OpenCode when no conversation could be named, so the caller can say it opens plainly instead of resuming the newest conversation in the project.
+  sessionNote?: string
 }
 
-export function rebuildResumeCommand(agent: AgentName, argv: readonly string[], options: { exact?: boolean } = {}): RebuiltRestart {
-  const fallback = (): RebuiltRestart => ({ command: resumeCommand(agent), dropped: [], secretDropped: [] })
+export function rebuildResumeCommand(agent: AgentName, argv: readonly string[], options: { exact?: boolean; capturedSessionId?: string | null } = {}): RebuiltRestart {
+  const capturedId = agent === 'opencode' ? validOpencodeSessionId(options.capturedSessionId) : null
+  const fallback = (): RebuiltRestart => ({
+    command: resumeCommand(agent, capturedId),
+    dropped: [],
+    secretDropped: [],
+    ...(agent === 'opencode' && capturedId === null ? { sessionNote: OPENCODE_UNKNOWN_SESSION_NOTE } : {}),
+  })
   if (options.exact === false || argv.length === 0) return fallback()
 
   const spec = RESTART_SPECS[agent]
@@ -316,6 +368,15 @@ export function rebuildResumeCommand(agent: AgentName, argv: readonly string[], 
   const kept: string[] = []
   const dropped: string[] = []
   const secretDropped: string[] = []
+  // The -s/--session values the launch itself named, for the OpenCode tail below. A malformed or missing selector, or two different valid ones, poisons the reading: the launch then names no conversation we may reuse.
+  const explicitIds = new Set<string>()
+  let explicitPoisoned = false
+  let forked = false
+  const noteExplicit = (value: string | undefined): void => {
+    const id = validOpencodeSessionId(value)
+    if (id === null) explicitPoisoned = true
+    else explicitIds.add(id)
+  }
 
   const valueAt = (i: number): string | undefined => {
     const next = words[i + 1]
@@ -348,6 +409,7 @@ export function rebuildResumeCommand(agent: AgentName, argv: readonly string[], 
         continue
       }
       if (kind === 'keep-bool' || kind === 'replace-bool' || kind === 'drop-bool') {
+        if (agent === 'opencode' && flag === '--fork') forked = true
         if (kind === 'keep-bool' && inline !== undefined && (SECRET_VALUE.test(inline) || UNSAFE_VALUE.test(inline))) {
           pushUnique(SECRET_VALUE.test(inline) ? secretDropped : dropped, reportName(flag))
         } else if (kind === 'keep-bool') kept.push(word)
@@ -378,6 +440,7 @@ export function rebuildResumeCommand(agent: AgentName, argv: readonly string[], 
       const value = inline ?? words[i + 1]
       const consumed = inline === undefined && value !== undefined ? 2 : 1
       if (value !== undefined && isVajraNotice(agent, flag, value)) { i += consumed; continue }
+      if (agent === 'opencode' && flag === '--session') noteExplicit(value)
       if (kind === 'keep-value' && value !== undefined && (SECRET_VALUE.test(value) || isSecretConfigKey(agent, flag, value))) {
         pushUnique(secretDropped, reportName(flag))
       } else if (kind === 'keep-value' && value !== undefined && UNSAFE_VALUE.test(value)) {
@@ -407,6 +470,7 @@ export function rebuildResumeCommand(agent: AgentName, argv: readonly string[], 
       else if (kind === 'drop-bool') pushUnique(dropped, reportName(flag))
       if (kind === 'keep-value' || kind === 'replace-value' || kind === 'drop-value' || kind === 'keep-variadic' || kind === 'drop-variadic') {
         const value = rest !== '' ? rest : words[i + 1]
+        if (agent === 'opencode' && flag === '-s') noteExplicit(value)
         if (rest === '') consumedNext = value !== undefined
         let values: string[] = value === undefined ? [] : [value]
         if (kind.endsWith('variadic') && rest === '') {
@@ -439,7 +503,21 @@ export function rebuildResumeCommand(agent: AgentName, argv: readonly string[], 
     i += consumedNext ? 2 : 1
   }
 
-  return { command: [...spec.head, ...kept, ...spec.tail], dropped, secretDropped }
+  // OpenCode resumes the exact conversation, never the newest in the project: the id it printed as it closed wins (the person may have switched conversations inside it), then the one its own launch named, unless it forked, in which case that launch id is the parent and the copy is unnamed. With neither, it opens plainly and the caller says so.
+  let tail = spec.tail
+  let sessionNote: string | undefined
+  if (agent === 'opencode') {
+    const explicitId = !forked && !explicitPoisoned && explicitIds.size === 1 ? [...explicitIds][0] as string : null
+    const chosen = capturedId ?? explicitId
+    tail = chosen === null ? [] : ['-s', chosen]
+    if (chosen === null) sessionNote = OPENCODE_UNKNOWN_SESSION_NOTE
+  }
+  return {
+    command: [...spec.head, ...kept, ...tail],
+    dropped,
+    secretDropped,
+    ...(sessionNote === undefined ? {} : { sessionNote }),
+  }
 }
 
 // A process's argv name is whatever it says it is (exec -a claude can lie), so the running process is trusted only where nothing else records what was started; a direct non-agent run never becomes an agent restart.

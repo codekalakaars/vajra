@@ -294,8 +294,176 @@ export function saveRights(projectRoot: string, rawPath: unknown, isDir: boolean
   throw new RightsError(problem)
 }
 
-export function saveGitMode(projectRoot: string, mode: unknown, preset: PanelPreset | undefined = undefined): void {
+export type GitMode = 'read-only' | 'commit'
+
+export function cleanGitMode(mode: unknown): GitMode {
   if (mode !== 'read-only' && mode !== 'commit') throw new RightsError('"git" must be "read-only" or "commit"')
+  return mode
+}
+
+// A staged (unsaved) change, as the dashboard's Files tab holds it in the session until the person
+// reviews the batch and saves it: the rights a path should have, against the rights it has on disk.
+export interface DraftRightsChange {
+  path: string
+  isDir: boolean
+  before: Rights
+  after: Rights
+}
+
+export const sameRights = (a: Rights, b: Rights): boolean => a.read === b.read && a.write === b.write && a.delete === b.delete && a.create === b.create
+
+// Staging a change checks everything saving it would check, but writes nothing: the path rules the
+// listing locks (the policy file, Git paths), the project-root rule, and the depends-on-each-other
+// rights rules all refuse here exactly as they would when the batch is saved.
+export function validateDraftRights(projectRoot: string, rawPath: unknown, isDir: boolean, desired: Rights, preset: PanelPreset | undefined = undefined): string {
+  const rel = cleanRelative(rawPath)
+  if (rel === POLICY_FILE) throw new RightsError('the policy file is always read-only for the shell, so it cannot have a rule')
+  if (rel.split('/').includes('.git')) throw new RightsError('Git paths stay read-only in path rules; use the Git access setting')
+  let config: PermissionsConfig
+  try {
+    config = loadPanelPolicy(projectRoot, preset).config
+  } catch (error) {
+    if (error instanceof PolicyFileError) throw new RightsError(`the current policy is not usable, so it cannot be edited here: ${error.message}`)
+    throw error
+  }
+  if (rel === '') {
+    if (desired.read !== config.default.read || desired.write || desired.delete) {
+      throw new RightsError('the project as a whole can only be given create here. Its other rights are "default" in the file, and the root cannot be written or deleted from')
+    }
+    return rel
+  }
+  withRights({}, config, rel, isDir, desired)
+  return rel
+}
+
+// The rights a path has on disk now, as the review shows them before a staged change.
+export function draftBeforeRights(projectRoot: string, rel: string, isDir: boolean, preset: PanelPreset | undefined = undefined): Rights {
+  let loaded: ProjectPolicy
+  try {
+    loaded = loadPanelPolicy(projectRoot, preset)
+  } catch (error) {
+    if (error instanceof PolicyFileError) throw new RightsError(`the current policy is not usable, so it cannot be edited here: ${error.message}`)
+    throw error
+  }
+  if (rel === '') return { read: loaded.config.default.read, write: false, delete: false, create: loaded.create.includes('') }
+  return rightsFor(loaded.config, rel, isDir, new Set(loaded.create)).rights
+}
+
+function canonical(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`
+  if (value !== null && typeof value === 'object') {
+    const object = value as Record<string, unknown>
+    return `{${Object.keys(object).sort().map(key => `${JSON.stringify(key)}:${canonical(object[key])}`).join(',')}}`
+  }
+  return JSON.stringify(value) ?? 'null'
+}
+
+function pathsOf(top: Record<string, unknown>): Record<string, unknown> {
+  const paths = top.paths
+  return paths !== null && typeof paths === 'object' && !Array.isArray(paths) ? paths as Record<string, unknown> : {}
+}
+
+// The snapshot a draft started from stands against the file on disk now: a change outside the
+// dashboard (an editor, another terminal, a cloned checkout updated) that touched the same rule a
+// staged change would write makes saving refuse rather than overwrite it. Changes elsewhere in the
+// file (a host allowed live, say) do not conflict: the batch is applied onto the file as it is.
+export function draftConflict(baseTop: Record<string, unknown>, currentTop: Record<string, unknown>, changes: readonly DraftRightsChange[], gitTo: GitMode | null): string | null {
+  if (gitTo !== null) {
+    const baseGit: GitMode = baseTop.git === 'commit' ? 'commit' : 'read-only'
+    const currentGit: GitMode = currentTop.git === 'commit' ? 'commit' : 'read-only'
+    if (currentGit !== baseGit && currentGit !== gitTo) {
+      return `Git access changed in .vajra.json since these unsaved changes were made (was ${baseGit}, now ${currentGit}), so saving would overwrite that change. Discard the unsaved changes, then choose the Git access again.`
+    }
+  }
+  for (const change of changes) {
+    if (change.path !== '' && canonical(baseTop.default ?? null) !== canonical(currentTop.default ?? null)) {
+      return `The project defaults changed in .vajra.json since these unsaved changes were made, so the rights reviewed for ${change.path} may have changed. Discard the unsaved changes, then make the change again.`
+    }
+    const parts = change.path.split('/')
+    for (let length = 1; length < parts.length; length++) {
+      const ancestor = `${parts.slice(0, length).join('/')}/`
+      if (canonical(pathsOf(baseTop)[ancestor] ?? null) !== canonical(pathsOf(currentTop)[ancestor] ?? null)) {
+        return `The rights for ${ancestor}, which ${change.path} inherits, changed in .vajra.json since these unsaved changes were made. Discard the unsaved changes, then make the change again.`
+      }
+    }
+    if (change.path === '') {
+      if (canonical(baseTop.default ?? null) !== canonical(currentTop.default ?? null)) {
+        return 'The project defaults changed in .vajra.json since these unsaved changes were made, so saving would overwrite that change. Discard the unsaved changes, then make the change again.'
+      }
+    } else {
+      const key = change.isDir ? `${change.path}/` : change.path
+      if (canonical(pathsOf(baseTop)[key] ?? null) !== canonical(pathsOf(currentTop)[key] ?? null)) {
+        return `The rights for ${change.isDir ? `${change.path}/` : change.path} changed in .vajra.json since these unsaved changes were made, so saving would overwrite that change. Discard the unsaved changes, then make the change again.`
+      }
+    }
+  }
+  return null
+}
+
+// Saving a reviewed batch writes the file once, with every staged change in it, through the same
+// checked-and-rolled-back write the single edits use. Fragments are worked out folder by folder
+// from the top down against the rights the changes above them already give, so a folder and a file
+// inside it saved together end with the rights that were reviewed, not the ones on disk when the
+// batch started. A batch the shell could not start from puts the old file back and refuses, and
+// the caller keeps the batch unsaved.
+export function saveDraftChanges(projectRoot: string, changes: readonly DraftRightsChange[], gitTo: GitMode | null, preset: PanelPreset | undefined = undefined): void {
+  let top: Record<string, unknown>
+  try {
+    top = readPanelPolicyObject(projectRoot, preset)
+  } catch (error) {
+    throw new RightsError(`the current policy is not valid JSON: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  let loaded: ProjectPolicy
+  try {
+    loaded = loadPanelPolicy(projectRoot, preset)
+  } catch (error) {
+    if (error instanceof PolicyFileError) throw new RightsError(`the current policy is not usable, so these changes cannot be saved: ${error.message}`)
+    throw error
+  }
+  const sorted = [...changes].sort((a, b) => depth(a.path) - depth(b.path))
+  // The resolved rights the batch builds on, updated as each folder's fragment lands: withRights
+  // measures a fragment against what a path inherits, and inside one batch that inheritance is
+  // the staged folders above it, not only what is on disk.
+  const simulated: PermissionsConfig = JSON.parse(JSON.stringify(loaded.config)) as PermissionsConfig
+  let paths = { ...(top.paths === undefined ? {} : top.paths as Record<string, unknown>) }
+  let defaults = { ...((top.default ?? {}) as Record<string, unknown>) }
+  let hasDefault = top.default !== undefined
+  for (const change of sorted) {
+    const rel = cleanRelative(change.path)
+    if (rel === '') {
+      if (change.after.read !== loaded.config.default.read || change.after.write || change.after.delete) {
+        throw new RightsError('the project as a whole can only be given create here. Its other rights are "default" in the file, and the root cannot be written or deleted from')
+      }
+      if (change.after.create) defaults.create = true
+      else delete defaults.create
+      hasDefault = Object.keys(defaults).length > 0
+      continue
+    }
+    paths = withRights(paths, simulated, rel, change.isDir, change.after)
+    const key = change.isDir ? `${rel}/` : rel
+    const fragment = (paths[key] ?? {}) as { read?: boolean; write?: boolean; delete?: boolean }
+    const inherited = inheritedRights(simulated, rel).rights
+    const own = simulated.files ?? {}
+    simulated.files = {
+      ...own,
+      [key]: {
+        read: fragment.read ?? inherited.read,
+        write: fragment.write ?? inherited.write,
+        edit: fragment.write ?? inherited.write,
+        delete: fragment.delete ?? inherited.delete,
+      },
+    }
+  }
+  const next: Record<string, unknown> = { ...top, version: 1, paths }
+  if (hasDefault) next.default = defaults
+  else delete next.default
+  if (gitTo === 'commit') next.git = 'commit'
+  else if (gitTo === 'read-only') delete next.git
+  writePolicyFile(projectRoot, next, preset)
+}
+
+export function saveGitMode(projectRoot: string, mode: unknown, preset: PanelPreset | undefined = undefined): void {
+  cleanGitMode(mode)
   const file = join(projectRoot, POLICY_FILE)
   let top: Record<string, unknown>
   try { top = readPanelPolicyObject(projectRoot, preset) } catch (error) { throw new RightsError(`the current policy is not valid JSON: ${error instanceof Error ? error.message : String(error)}`) }

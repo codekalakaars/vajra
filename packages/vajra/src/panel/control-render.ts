@@ -116,6 +116,9 @@ export const CONTROL_RENDER_JS: string = String.raw`
     // Write already includes create, so the two are not both asked for.
     function sync() { c.box.disabled = !!entry.locked || !!entry.createLocked || !entry.isDir || w.box.checked; if (w.box.checked) c.box.checked = false; }
     sync();
+    if (opts.inFlight && opts.inFlight[entry.path]) {
+      [r, w, d, c].forEach(function (item) { item.box.disabled = true; });
+    }
     var tag = document.createElement('span'); tag.className = 'source';
     tag.textContent = entry.root ? 'root' : entry.rights.read ? entry.source : 'hidden';
     if (!entry.rights.read) tag.className += ' hidden-tag';

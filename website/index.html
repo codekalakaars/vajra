@@ -69,7 +69,7 @@
 <span class="note"># In the dashboard, press Allow next to the refused host. It works on the agent&rsquo;s next attempt, with no restart, and is saved in .vajra.json for next time.</span>
 <span class="prompt">$</span> vajra activity show last
 <span class="note">vajra: session claude@api-server: 3 files changed (src/, README.md); 2 hosts refused (example.com:443, pypi.org:443 — not in the allowlist); see vajra activity show last</span></code></pre>
-<div class="callout"><p><strong>Live Allow, without a terminal line:</strong> only additions to the allowlist take effect in a running session. Removing a host, switching network mode, and rights, Git or environment changes wait for <strong>Apply and restart shell</strong> — the agent is resumed with its own continue option.</p></div>
+<div class="callout"><p><strong>Live Allow, without a terminal line:</strong> only additions to the allowlist take effect in a running session. Removing a host and switching network mode wait for <strong>Apply and restart shell</strong>; rights and Git changes are staged in the dashboard until you review them and choose <strong>Save changes and restart shell</strong> — either way the agent is resumed with its own continue option.</p></div>
 </section>
 
 <section aria-labelledby="limits-home">

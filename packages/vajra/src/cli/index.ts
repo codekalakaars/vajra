@@ -15,7 +15,7 @@ import { timingMark } from '../timing.js'
 timingMark('imports')
 
 function isPurePrint(args: readonly string[]): boolean {
-  const valueOptions = new Set(['--project', '--preset', '--network', '--allow-loopback', '--publish', '--max-processes', '--max-disk', '--max-memory', '--max-cpu', '--overload-grace', '--cgroup-dir', '--name', '--agent'])
+  const valueOptions = new Set(['--project', '--preset', '--network', '--allow-loopback', '--publish', '--max-processes', '--max-disk', '--max-memory', '--max-cpu', '--overload-grace', '--cgroup-dir', '--name', '--agent', '--session', '--op', '--operation'])
   for (let i = 0; i < args.length; i += 1) {
     const token = args[i] as string
     if (token === '--') return false

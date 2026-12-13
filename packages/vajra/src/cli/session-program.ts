@@ -23,7 +23,7 @@ function readPackageVersion(): string {
 const known = AGENTS.map(agent => agent.name).join(', ')
 
 export const RUN_USAGE = 'Usage: vajra run [options] -- <command> [args...]'
-export const WHY_USAGE = 'Usage: vajra why [--agent <list>] [--network open|restricted] [--json] <path|host:port>'
+export const WHY_USAGE = 'Usage: vajra why [--session <session>] [--project <dir>] [--op <operation>] [--agent <list>] [--network open|restricted] [--json] <path|host:port>'
 export const ROOT_USAGE = 'Usage: vajra [options] [command]'
 
 export function strict(command: Command): Command {
@@ -86,7 +86,7 @@ export function addSessionOptions<T extends Command>(command: T): T {
     .option('--verbose', 'Print the detailed startup lines instead of the quiet status lines')
     .option('--headless', 'No dashboard or browser, no restart loop; a short status summary on stderr, and the command runs once')
     .option('--summary', 'Print the short session-end summary (files changed, hosts refused) even when headless; interactive runs print it by default')
-    .option('--project <path>', 'Project root instead of the current directory')
+    .option('--project <path>', 'Project root instead of the current directory (from a subdirectory, Vajra offers the enclosing project on a terminal; pass --project to choose it explicitly)')
     .addOption(new Option('--name <label>', 'Name this session (1 to 40 printable characters): shown in status, the activity record and the shell prompt, and accepted by stop and activity show in place of the id; without it the name is derived as <agent-or-shell>@<project folder>').argParser((value: string) => {
       try { return parseSessionName(value) } catch (error) { throw new InvalidArgumentError(error instanceof Error ? error.message : String(error)) }
     }))
@@ -205,7 +205,7 @@ const USAGES: Readonly<Record<string, string>> = {
   manpage: 'Usage: vajra manpage',
 }
 
-const ANY_VALUE_OPTIONS = new Set(['--project', '--preset', '--network', '--allow-loopback', '--publish', '--max-processes', '--max-disk', '--max-memory', '--max-cpu', '--overload-grace', '--cgroup-dir', '--name', '--agent', '--format', '--output', '--keep', '--older-than', '--max-size', '--steps', '--port', '--git', '--session'])
+const ANY_VALUE_OPTIONS = new Set(['--project', '--preset', '--network', '--allow-loopback', '--publish', '--max-processes', '--max-disk', '--max-memory', '--max-cpu', '--overload-grace', '--cgroup-dir', '--name', '--agent', '--format', '--output', '--keep', '--older-than', '--max-size', '--steps', '--port', '--git', '--session', '--op', '--operation'])
 
 export function usageFor(argv: string[]): string {
   const words: string[] = []
@@ -325,7 +325,7 @@ export function buildSessionProgram(): Command {
   return program
 }
 
-const VALUE_OPTIONS = new Set(['--project', '--preset', '--network', '--allow-loopback', '--publish', '--max-processes', '--max-disk', '--max-memory', '--max-cpu', '--overload-grace', '--cgroup-dir', '--name', '--agent'])
+const VALUE_OPTIONS = new Set(['--project', '--preset', '--network', '--allow-loopback', '--publish', '--max-processes', '--max-disk', '--max-memory', '--max-cpu', '--overload-grace', '--cgroup-dir', '--name', '--agent', '--op', '--operation', '--session'])
 
 const SESSION_WORDS = new Set(['run', ...AGENTS.map(agent => agent.name)])
 

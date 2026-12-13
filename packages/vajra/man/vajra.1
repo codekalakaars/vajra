@@ -44,7 +44,7 @@ No dashboard or browser, no restart loop; a short status summary on stderr, and 
 Print the short session\-end summary (files changed, hosts refused) even when headless; interactive runs print it by default
 .TP
 .B \-\-project <path>
-Project root instead of the current directory
+Project root instead of the current directory (from a subdirectory, Vajra offers the enclosing project on a terminal; pass \-\-project to choose it explicitly)
 .TP
 .B \-\-name <label>
 Name this session (1 to 40 printable characters): shown in status, the activity record and the shell prompt, and accepted by stop and activity show in place of the id; without it the name is derived as <agent\-or\-shell>@<project folder>
@@ -140,20 +140,30 @@ Print help for this command and exit.
 .SS vajra why
 .TP
 .B vajra why [options] <target>
-Say what a confined agent could do with one path or one host, and which rule decided it, without starting a session
+Say what a confined agent could do with one path or one host, and which rule decided it, without starting a session; with \-\-session, what a running session could do
 .PP
 Arguments:
 .TP
 .I <target>
-A path (relative to the current directory, absolute, or ~/...) or a host:port such as api.example.com:443
+A path (relative to the project working directory, absolute, or ~/...) or a host:port such as api.example.com:443
 .PP
 Options:
 .TP
+.B \-\-session <session>
+Answer for this running session (a session id, its name, or a unique prefix, as in vajra status) instead of a fresh launch: its own project, and the agent, preset and network mode its record kept. Says when the record does not keep something, or the rules on disk have changed since it started
+.TP
+.B \-\-project <path>
+Project root for an offline answer, instead of the current directory (with \-\-session it must name that session's project)
+.TP
+.B \-\-op|\-\-operation <operation>
+Check this operation instead of plain readability: for a path read, write, create, delete or execute; for a host:port connect. A refusal names the deciding rule and how to allow it
+Choices: read, write, create, delete, execute, connect.
+.TP
 .B \-\-agent <list>
-Answer for these agents' launch instead of a plain shell, one name or a comma\-separated list: claude, opencode, codex, all or none
+Answer for these agents' launch instead of a plain shell, one name or a comma\-separated list: claude, opencode, codex, all or none (not with \-\-session)
 .TP
 .B \-\-network <mode>
-Answer for this run only: open or restricted, replacing every other source
+Answer for this run only: open or restricted, replacing every other source (not with \-\-session)
 Choices: open, restricted.
 .TP
 .B \-\-json
@@ -433,7 +443,7 @@ Ask a running confined session to restart now, picking up the rules on disk and 
 Arguments:
 .TP
 .I [session]
-a session id or unique prefix; omitted means the one running session in this project
+a session id or unique prefix; omitted means the one running session in this project or in the enclosing project above this folder
 .PP
 Options:
 .TP
@@ -562,7 +572,7 @@ No dashboard or browser, no restart loop; a short status summary on stderr, and 
 Print the short session\-end summary (files changed, hosts refused) even when headless; interactive runs print it by default
 .TP
 .B \-\-project <path>
-Project root instead of the current directory
+Project root instead of the current directory (from a subdirectory, Vajra offers the enclosing project on a terminal; pass \-\-project to choose it explicitly)
 .TP
 .B \-\-name <label>
 Name this session (1 to 40 printable characters): shown in status, the activity record and the shell prompt, and accepted by stop and activity show in place of the id; without it the name is derived as <agent\-or\-shell>@<project folder>

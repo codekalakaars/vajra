@@ -621,10 +621,12 @@ test('a directly started codex comes back under resume --last with its options, 
   assert.ok(await waitFor(() => readdirSync(temp).length === 0), `temporary directories left behind: ${readdirSync(temp).join(', ')}`)
 })
 
-test('a directly started opencode comes back with its options and --continue, and no prompt, after Apply', { skip }, async t => {
+test('a directly started opencode comes back with its options and no prompt after Apply, plainly and saying so when its conversation was not identified', { skip }, async t => {
+  // This run has no terminal, so no launcher relay could note the session OpenCode printed as it closed; it must open plainly rather than with --continue, which would reopen the newest conversation in the project.
   const { ended, output, secondArgs, temp } = await restartFakeAgent(t, 'opencode', ['--model', 'x', '--auto', '-p', 'do it'])
   assert.equal(ended.code, 0, output())
-  assert.deepEqual(secondArgs, ['--model', 'x', '--auto', '--continue'])
+  assert.deepEqual(secondArgs, ['--model', 'x', '--auto'])
+  assert.match(output(), /vajra: opencode: the conversation could not be identified, so it opens without continuing one; pick the conversation from its session list/)
   assert.ok(await waitFor(() => readdirSync(temp).length === 0), `temporary directories left behind: ${readdirSync(temp).join(', ')}`)
 })
 

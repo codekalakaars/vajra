@@ -16,6 +16,10 @@ are built and verified (see [docs/releasing.md](docs/releasing.md)) but no
 
 ### Added
 
+- `vajra why` accepts `--op`, `--project` and `--session` for operation
+  checks, another project's settings and recorded session context. Interactive
+  launches from a subdirectory offer an enclosing project policy.
+
 - **The `vajra` command line tool** confining a shell or one command so an
   AI coding agent inside it cannot act outside a project policy: a
   bubblewrap view built from an allowlist, Landlock rules (requiring
@@ -204,7 +208,18 @@ are built and verified (see [docs/releasing.md](docs/releasing.md)) but no
   read-only project. The dashboard edits the rights of the
   running session over its private control socket and restarts it with the agent's original options;
   options that switch the agent's own checks off, and anything that looks
-  like a credential, are dropped and named.
+  like a credential, are dropped and named. An OpenCode session is resumed in
+  the exact conversation it printed as it closed (`-s <id>`, noted by its
+  launcher relay), never with `--continue`; when no id was printed, its
+  launch `-s` is reused or it opens plainly, and the restart line says so.
+- **Reviewable dashboard rights changes**: ticking file rights or choosing
+  the Git mode in the dashboard now stages the change with the session instead
+  of saving it at once. A review panel lists the whole batch with the restart
+  preview (what resumes, what ends), **Save changes and restart shell** writes
+  it in one checked write and restarts, and **Discard unsaved changes** leaves
+  `.vajra.json` untouched. If the file was edited outside the dashboard in the
+  meantime, saving a batch whose rules moved is refused until it is discarded
+  and made again.
 - **Saving and removing new files in a `create` folder**: the command may
   rename and remove the names it made during the session, so editors that
   write a temporary file and rename it can save. Names that existed at

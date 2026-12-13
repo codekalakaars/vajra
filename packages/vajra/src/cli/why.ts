@@ -20,19 +20,60 @@ import { SHIM_DIR } from '../session/notice.js'
 import { detectLinkedWorktree } from '../view/linked-worktree.js'
 import { containingNodeModules, loadLaunchPolicy, resolvedPackageRoot, type LaunchPolicyResolution } from './session-launch.js'
 import { bwrapRefusalMessage, resolveBubblewrap } from '../view/bwrap-resolution.js'
+import { findSession, type StoredSession } from '../activity/log.js'
+import { sessionDisplayName } from '../activity/name.js'
+import { policyDriftOf } from '../session/drift.js'
+import { processLive } from './session-control.js'
 
 export const WHY_EXIT_ALLOWED = 0
 export const WHY_EXIT_REFUSED = 1
 export const WHY_EXIT_USAGE = 125
 
-const USAGE = 'Usage: vajra why [--agent <list>] [--network open|restricted] [--json] <path|host:port>'
+const USAGE = 'Usage: vajra why [--session <session>] [--project <dir>] [--op <operation>] [--agent <list>] [--network open|restricted] [--json] <path|host:port>'
 
 type NetworkModeChoice = 'open' | 'restricted'
+type HostNetworkMode = NetworkModeChoice | 'learning'
+
+export const WHY_OPERATIONS = ['read', 'write', 'create', 'delete', 'execute', 'connect'] as const
+export type WhyOperation = (typeof WHY_OPERATIONS)[number]
 
 interface WhyOptions {
   agent?: string
   network?: NetworkModeChoice
   json?: boolean
+  session?: string
+  project?: string
+  // Commander names this option after its last long flag, so both --op and --operation land here.
+  operation?: WhyOperation
+}
+
+// What a session record actually kept about the launch it describes. agent is the single granted
+// agent when the record kept one, and null when it kept none (the launch granted none, several or
+// all, which the record does not distinguish); agentCertain says which of those two cases this is.
+interface SessionInfo {
+  id: string
+  name: string | null
+  state: 'running'
+  pid: number | null
+  project: string
+  agent: string | null
+  agentCertain: boolean
+  network: string | null
+  policyLabel: string | null
+  rulesChanged: boolean | null
+  notes: string[]
+}
+
+interface SessionContext {
+  stored: StoredSession
+  info: SessionInfo
+  agent: string | null
+  agentCertain: boolean
+  learning: boolean
+  headless: boolean
+  command: string[] | null
+  preset: 'balanced' | 'review' | undefined
+  networkMode: NetworkModeChoice | undefined
 }
 
 interface PathAnswer {
@@ -50,6 +91,24 @@ interface PathAnswer {
   allowed: boolean
   rule: string
   source: string
+  // Only present when the caller opted in with --op and/or --session, so an answer without either
+  // keeps exactly the keys it had before those options existed.
+  operation?: WhyOperation
+  deletable?: boolean
+  fix?: string | null
+  uncertain?: boolean
+  session?: SessionInfo
+}
+
+// The judged answer plus the launch facts an operation verdict and its fix are built from. These
+// never reach --json output unless the caller opted in (finishPathAnswer picks the public keys).
+interface PathJudgement extends PathAnswer {
+  deletable: boolean
+  exists: boolean
+  ruleKey: string | null
+  rel: string | null
+  protectedKind: 'policy-file' | 'protected-git' | null
+  viaProfile: string | null
 }
 
 interface HostAnswer {
@@ -58,17 +117,33 @@ interface HostAnswer {
   host: string
   port: number
   agent: string | null
-  networkMode: NetworkModeChoice
+  networkMode: HostNetworkMode
   allowed: boolean
   rule: string
   source: string
   hint: string | null
+  // Only present when the caller opted in with --op and/or --session (see PathAnswer).
+  operation?: WhyOperation
+  fix?: string | null
+  uncertain?: boolean
+  session?: SessionInfo
 }
 
 function usageError(message: string): number {
   printWrapped(`vajra: ${briefSafe(message)}`, process.stderr, { indent: ' '.repeat(7) })
   printWrapped(USAGE, process.stderr, { indent: '' })
   return WHY_EXIT_USAGE
+}
+
+// A named session that cannot be answered for (unknown, ended or stale) is not a usage error in the
+// command line itself, so it exits refused like `vajra restart` and `vajra stop` do for one.
+function sessionError(message: string): number {
+  printWrapped(`vajra: ${briefSafe(message)}`, process.stderr, { indent: ' '.repeat(7) })
+  return WHY_EXIT_REFUSED
+}
+
+function shellQuote(value: string): string {
+  return /^[A-Za-z0-9_./:@%+=,-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`
 }
 
 function expandTilde(given: string, home: string): string {
@@ -140,7 +215,7 @@ function hiddenRule(entry: string, rel: string, fromFile: boolean, preset: strin
   }
 }
 
-function projectRights(policy: LaunchPolicyResolution['policy'], rel: string): { read: boolean; write: boolean; ruleKey: string | null } {
+function projectRights(policy: LaunchPolicyResolution['policy'], rel: string): { read: boolean; write: boolean; delete: boolean; ruleKey: string | null } {
   const files = policy.config.files ?? {}
   const candidates: string[] = []
   if (Object.hasOwn(files, rel)) candidates.push(rel)
@@ -154,10 +229,10 @@ function projectRights(policy: LaunchPolicyResolution['policy'], rel: string): {
   }
   if (best === null) {
     const perms = policy.config.default
-    return { read: perms.read === true, write: perms.write === true || perms.edit === true, ruleKey: null }
+    return { read: perms.read === true, write: perms.write === true || perms.edit === true, delete: perms.delete === true, ruleKey: null }
   }
   const perms = files[best]!
-  return { read: perms.read === true, write: perms.write === true || perms.edit === true, ruleKey: best }
+  return { read: perms.read === true, write: perms.write === true || perms.edit === true, delete: perms.delete === true, ruleKey: best }
 }
 
 function rightWords(read: boolean, write: boolean): string {
@@ -269,7 +344,7 @@ function realGrants(ctx: JudgeContext): RealGrants {
 }
 
 // Inside the project the view plan decides before rights (a hidden name is gone before any right is read); outside it, the grants a launch builds decide. What none of them grant is denied by default.
-function judgePath(givenTarget: string, absolute: string, shown: string, ctx: JudgeContext): PathAnswer {
+function judgePath(givenTarget: string, absolute: string, shown: string, ctx: JudgeContext): PathJudgement {
   const { resolution, projectRoot, home, profiles, agentName } = ctx
   const policy = resolution.policy
   const base = {
@@ -279,6 +354,8 @@ function judgePath(givenTarget: string, absolute: string, shown: string, ctx: Ju
     project: safe(projectRoot),
     agent: agentName,
   }
+  let exists = false
+  try { lstatSync(absolute); exists = true } catch { exists = false }
 
   const rel = insideRelative(projectRoot, absolute) ?? insideRelative(projectRoot, shown)
   if (rel !== null) {
@@ -302,26 +379,34 @@ function judgePath(givenTarget: string, absolute: string, shown: string, ctx: Ju
         .sort((a, b) => b.length - a.length)[0]
       if (hiddenEntry !== undefined) {
         const { rule, source } = hiddenRule(hiddenEntry, rel, policy.fromFile, resolution.effectivePreset)
-        return { ...base, visible: false, readable: false, writable: false, creatable: false, hidden: true, masked: true, allowed: false, rule, source }
+        return { ...base, visible: false, readable: false, writable: false, creatable: false, hidden: true, masked: true, allowed: false, rule, source, deletable: false, exists, ruleKey: hiddenEntry, rel, protectedKind: null, viaProfile: null }
       }
     }
 
     const rights = projectRights(policy, rel)
     let { read, write } = rights
+    // Removing a name requires delete on the parent, not on the name itself.
+    let deletable = rel !== '' && rel.includes('/') && projectRights(policy, dirname(rel)).delete
+    let protectedKind: 'policy-file' | 'protected-git' | null = null
     let rule: string
     let source = 'project-policy'
     const protectedPaths = [...view.protectedGit, ...view.gitConfigProtected]
     const isProtected = protectedPaths.some(path => shown === path || covers(existingRealOrLexicalPath(path), shown))
     if (rel === POLICY_FILE) {
       write = false
+      deletable = false
+      protectedKind = 'policy-file'
       rule = `${POLICY_FILE} itself stays read-only and undeletable under the policy default`
       source = 'project-policy'
     } else if (isProtected) {
       write = false
+      deletable = false
+      protectedKind = 'protected-git'
       rule = `protected git metadata at "${safe(rel)}" is pinned read-only in the view, whatever the folder rights say`
       source = 'project-policy'
     } else if (policy.git === 'commit' && (rel === '.git' || rel.startsWith('.git/'))) {
       write = true
+      deletable = true
       rule = `${POLICY_FILE} sets "git": "commit", so the project's own .git is writable (protected settings stay read-only)`
       source = 'project-policy'
     } else if (rights.ruleKey !== null) {
@@ -343,6 +428,12 @@ function judgePath(givenTarget: string, absolute: string, shown: string, ctx: Ju
       allowed: read,
       rule,
       source,
+      deletable,
+      exists,
+      ruleKey: rights.ruleKey,
+      rel,
+      protectedKind,
+      viaProfile: null,
     }
   }
 
@@ -359,6 +450,7 @@ function judgePath(givenTarget: string, absolute: string, shown: string, ctx: Ju
       return {
         ...base, visible: true, readable: true, writable: true, creatable: false, hidden: false, masked: false, allowed: true,
         rule: `your configuration (${grant.source === 'default' ? 'default' : grant.source}) grants "${safe(grant.path)}" writable`, source: 'user-config',
+        deletable: true, exists, ruleKey: null, rel: null, protectedKind: null, viaProfile: null,
       }
     }
   }
@@ -367,6 +459,7 @@ function judgePath(givenTarget: string, absolute: string, shown: string, ctx: Ju
       return {
         ...base, visible: true, readable: true, writable: false, creatable: false, hidden: false, masked: false, allowed: true,
         rule: `your configuration (${grant.source === 'default' ? 'default' : grant.source}) grants "${safe(grant.path)}" readable`, source: 'user-config',
+        deletable: false, exists, ruleKey: null, rel: null, protectedKind: null, viaProfile: null,
       }
     }
   }
@@ -379,6 +472,7 @@ function judgePath(givenTarget: string, absolute: string, shown: string, ctx: Ju
         return {
           ...base, visible: true, readable: true, writable: true, creatable: false, hidden: false, masked: false, allowed: true,
           rule: `agent profile grant: the ${profile.name} profile makes "${safe(root)}" writable`, source: 'agent-profile',
+          deletable: true, exists, ruleKey: null, rel: null, protectedKind: null, viaProfile: profile.name,
         }
       }
     }
@@ -391,6 +485,7 @@ function judgePath(givenTarget: string, absolute: string, shown: string, ctx: Ju
         return {
           ...base, visible: true, readable: true, writable: false, creatable: false, hidden: false, masked: false, allowed: true,
           rule: `agent profile grant: the ${profile.name} profile makes "${safe(root)}" readable (read-only)`, source: 'agent-profile',
+          deletable: false, exists, ruleKey: null, rel: null, protectedKind: null, viaProfile: profile.name,
         }
       }
     }
@@ -401,6 +496,7 @@ function judgePath(givenTarget: string, absolute: string, shown: string, ctx: Ju
     return {
       ...base, visible: true, readable: true, writable: true, creatable: false, hidden: false, masked: false, allowed: true,
       rule: 'system default: the per-project tool cache made for this project is writable', source: 'system-default',
+      deletable: true, exists, ruleKey: null, rel: null, protectedKind: null, viaProfile: null,
     }
   }
 
@@ -410,6 +506,7 @@ function judgePath(givenTarget: string, absolute: string, shown: string, ctx: Ju
       return {
         ...base, visible: true, readable: true, writable: false, creatable: false, hidden: false, masked: false, allowed: true,
         rule: `system default: git config at "${safe(configPath)}" is shown read-only, scrubbed of credentials`, source: 'system-default',
+        deletable: false, exists, ruleKey: null, rel: null, protectedKind: null, viaProfile: null,
       }
     }
   }
@@ -419,6 +516,7 @@ function judgePath(givenTarget: string, absolute: string, shown: string, ctx: Ju
     return {
       ...base, visible: true, readable: true, writable: false, creatable: false, hidden: false, masked: false, allowed: true,
       rule: `system default: "${safe(rustupHome)}" (rustup settings and toolchains) is read-only in the shell`, source: 'system-default',
+      deletable: false, exists, ruleKey: null, rel: null, protectedKind: null, viaProfile: null,
     }
   }
 
@@ -429,6 +527,7 @@ function judgePath(givenTarget: string, absolute: string, shown: string, ctx: Ju
     return {
       ...base, visible: true, readable: true, writable: false, creatable: false, hidden: false, masked: false, allowed: true,
       rule: `system default: ${safe(systemRoot)} is read-only in the shell`, source: 'system-default',
+      deletable: false, exists, ruleKey: null, rel: null, protectedKind: null, viaProfile: null,
     }
   }
 
@@ -436,6 +535,7 @@ function judgePath(givenTarget: string, absolute: string, shown: string, ctx: Ju
     return {
       ...base, visible: true, readable: true, writable: true, creatable: false, hidden: false, masked: false, allowed: true,
       rule: `system default: ${safe(shown)} is granted to every confined session`, source: 'system-default',
+      deletable: true, exists, ruleKey: null, rel: null, protectedKind: null, viaProfile: null,
     }
   }
 
@@ -448,12 +548,14 @@ function judgePath(givenTarget: string, absolute: string, shown: string, ctx: Ju
         ? `system default: "${safe(fallbackGrant)}" is granted writable in the shell by the session policy`
         : `system default: "${safe(fallbackGrant)}" is granted read-only in the shell by the session policy (PATH, a toolchain home or a system grant)`,
       source: 'system-default',
+      deletable: writable, exists, ruleKey: null, rel: null, protectedKind: null, viaProfile: null,
     }
   }
 
   return {
     ...base, visible: false, readable: false, writable: false, creatable: false, hidden: true, masked: false, allowed: false,
     rule: `not granted (deny by default): no rule in .vajra.json, your configuration or an agent profile grants "${safe(shown)}"`, source: 'not-granted',
+    deletable: false, exists, ruleKey: null, rel: null, protectedKind: null, viaProfile: null,
   }
 }
 
@@ -591,21 +693,294 @@ function judgeHost(givenTarget: string, host: string, port: number, ctx: JudgeCo
   }
 }
 
-function printPath(answer: PathAnswer, agents: string): void {
-  const verdict = answer.hidden && answer.masked ? 'hidden (masked)'
-    : answer.hidden ? 'not granted (deny by default)'
-      : answer.allowed ? [answer.visible ? 'visible' : null, answer.readable ? 'readable' : null, answer.writable ? 'writable' : null].filter(Boolean).join(', ')
-        : 'visible'
-  printWrapped(`${safe(answer.target)}: ${verdict}`, process.stdout)
-  printWrapped(`  rule: ${safe(answer.rule)}`, process.stdout)
-  printWrapped(`  ${safe(agents)}`, process.stdout)
+// The operation verdict for a path, from the same judged facts the plain answer prints: writing an
+// existing name needs the write right, creating one needs write on its folder or a creatable folder,
+// and deleting one needs the delete right (see judgePath). Execute rides on readability, as the
+// kernel grants read+execute together.
+function opAllowedForPath(judgement: PathJudgement, operation: WhyOperation): boolean {
+  if (!judgement.visible) return false
+  switch (operation) {
+    case 'read':
+    case 'execute':
+      return judgement.readable
+    case 'write':
+      return judgement.exists ? judgement.writable : judgement.writable || judgement.creatable
+    case 'create':
+      return judgement.writable || judgement.creatable
+    case 'delete':
+      return judgement.deletable
+    case 'connect':
+      return false
+  }
 }
 
-function printHost(answer: HostAnswer, agents: string): void {
-  printWrapped(`${safe(answer.target)}: ${answer.allowed ? 'allowed' : 'refused'}`, process.stdout)
+function neededRight(operation: WhyOperation): 'read' | 'write' | 'delete' {
+  if (operation === 'read' || operation === 'execute') return 'read'
+  if (operation === 'delete') return 'delete'
+  return 'write'
+}
+
+// The actionable half of a refusal: where the deciding rule lives and what change would allow the
+// operation. Mirrors the file-denial fixes the trace records, with one correction for this command:
+// with no saved policy there is no .vajra.json to edit yet, so the fix says to save one first.
+function pathFix(judgement: PathJudgement, operation: WhyOperation, fromFile: boolean): string {
+  if (judgement.hidden && judgement.masked) {
+    const saveFirst = fromFile ? '' : 'save a policy first (vajra init, or any save in the dashboard (vajra ui)), then '
+    return judgement.source === 'secret-mask'
+      ? `leave it hidden unless the agent really needs it; then ${saveFirst}remove read: false for it`
+      : `show it only if the agent really needs it; then ${saveFirst}remove read: false for it`
+  }
+  if (judgement.protectedKind === 'policy-file') {
+    return 'edit .vajra.json from outside the shell or in the dashboard (vajra ui); the shell itself can never write it'
+  }
+  if (judgement.protectedKind === 'protected-git') {
+    return 'run git commands that change it from outside the shell, or ask the developer to enable git commit mode for this project'
+  }
+  const needed = neededRight(operation)
+  if (judgement.rel !== null) {
+    const rel = judgement.rel
+    const where = fromFile ? 'in .vajra.json' : 'in the saved policy (run vajra init to save the default, or save in the dashboard (vajra ui))'
+    if (operation === 'delete') {
+      const parent = dirname(rel)
+      if (rel === '' || parent === '.') return 'the project root does not grant deletion of its existing direct children; move the item into a folder with delete rights'
+      return `allow "delete": true for "${parent}/" ${where}`
+    }
+    if (judgement.ruleKey !== null) return `add "${needed}": true to "${judgement.ruleKey}" ${where}`
+    const folder = dirname(rel)
+    if ((operation === 'create' || (operation === 'write' && !judgement.exists)) && folder === '.') {
+      return fromFile
+        ? 'allow new names at the project root with "create": true in the .vajra.json default'
+        : 'allow new names at the project root with "create": true in the default of the saved policy (run vajra init to save the default, or save in the dashboard (vajra ui))'
+    }
+    if (folder !== '.') return `add a "${folder}/": { "${needed}": true } entry ${where}`
+    return `add a "${rel}": { "${needed}": true } entry ${where}`
+  }
+  if (judgement.source === 'system-default') {
+    const shown = judgement.path
+    if (shown.endsWith('/.gitconfig') || shown.includes('/.config/git/') || shown === '/etc/gitconfig') {
+      return 'git configuration is shown read-only with credentials scrubbed; change it from outside the shell'
+    }
+    if (['/usr', '/bin', '/sbin', '/lib', '/lib64', '/opt', '/etc'].some(root => shown === root || shown.startsWith(`${root}/`)) || /^\/lib[^/]*(\/|$)/.test(shown)) {
+      return 'the agent cannot write system paths; if it needs the file, work on a copy in the project'
+    }
+    return 'grant it writable in your configuration (grants.write) or in the dashboard (vajra ui), only if the agent really needs it'
+  }
+  if (judgement.source === 'not-granted') {
+    const grant = needed === 'read' ? 'grants.read' : 'grants.write'
+    return `grant it in your configuration (${grant}) or in the dashboard (vajra ui), only if the agent really needs it`
+  }
+  // user-config and agent-profile read grants, and any other deciding grant outside the project.
+  return 'grant it writable in your configuration (grants.write) or in the dashboard (vajra ui), only if the agent really needs it'
+}
+
+// A fix that edits rules on disk does not reach a session already running under the old ones. The
+// dashboard is the exception that proves the suffix: saving there restarts the shell itself.
+function sessionFixSuffix(ctx: SessionContext): string {
+  return ctx.headless
+    ? '; this headless session cannot restart to pick the change up (vajra restart does not apply to it): stop it and start it again after changing the rules'
+    : `; the running session keeps the rules it started with until it restarts (vajra restart ${ctx.info.id}; saving in the dashboard (vajra ui) restarts it for you)`
+}
+
+interface FinishPathOptions {
+  operation: WhyOperation | undefined
+  sessionCtx: SessionContext | null
+  fromFile: boolean
+  checkCommand: () => string
+}
+
+function finishPathAnswer(judgement: PathJudgement, options: FinishPathOptions): { answer: PathAnswer; allowed: boolean } {
+  const { operation, sessionCtx } = options
+  let allowed = operation !== undefined ? opAllowedForPath(judgement, operation) : judgement.allowed
+  // Session records do not contain the full applied policy or launch grants.
+  const uncertain = sessionCtx !== null
+  if (uncertain) allowed = false
+  let fix: string | null | undefined
+  if (operation !== undefined || sessionCtx !== null) {
+    if (uncertain) {
+      fix = 'the session record does not contain the full applied policy, so its permissions cannot be confirmed from the current settings; check from inside the session'
+    } else if (!allowed) {
+      fix = `${pathFix(judgement, operation ?? 'read', options.fromFile)}${sessionCtx !== null ? sessionFixSuffix(sessionCtx) : ''}; check: ${options.checkCommand()}`
+    } else {
+      fix = null
+    }
+  }
+  const answer: PathAnswer = {
+    kind: judgement.kind,
+    target: judgement.target,
+    path: judgement.path,
+    project: judgement.project,
+    agent: judgement.agent,
+    visible: judgement.visible,
+    readable: judgement.readable,
+    writable: judgement.writable,
+    creatable: judgement.creatable,
+    hidden: judgement.hidden,
+    masked: judgement.masked,
+    allowed,
+    rule: judgement.rule,
+    source: judgement.source,
+  }
+  if (operation !== undefined) {
+    answer.operation = operation
+    answer.deletable = judgement.deletable
+  }
+  if (fix !== undefined) answer.fix = fix
+  if (uncertain) answer.uncertain = true
+  if (sessionCtx !== null) answer.session = sessionCtx.info
+  return { answer, allowed }
+}
+
+interface FinishHostOptions {
+  operation: WhyOperation | undefined
+  sessionCtx: SessionContext | null
+  checkCommand: () => string
+}
+
+function finishHostAnswer(judgement: HostAnswer, options: FinishHostOptions): { answer: HostAnswer; allowed: boolean } {
+  const { operation, sessionCtx } = options
+  const uncertain = sessionCtx !== null && !sessionCtx.learning && sessionCtx.networkMode !== 'open'
+  const allowed = uncertain ? false : judgement.allowed
+  let fix: string | null | undefined
+  if (operation !== undefined || sessionCtx !== null) {
+    if (uncertain) {
+      fix = 'the session record does not contain the full applied network allowlist, so this cannot be confirmed for the running session; check from inside the session'
+    } else if (!allowed) {
+      const base = judgement.hint ?? 'allow the host in the restricted network (the dashboard (vajra ui), .vajra.json network.allow, or your configuration)'
+      fix = `${base}${sessionCtx !== null ? sessionFixSuffix(sessionCtx) : ''}; check: ${options.checkCommand()}`
+    } else {
+      fix = null
+    }
+  }
+  const answer: HostAnswer = {
+    kind: judgement.kind,
+    target: judgement.target,
+    host: judgement.host,
+    port: judgement.port,
+    agent: judgement.agent,
+    networkMode: judgement.networkMode,
+    allowed,
+    rule: judgement.rule,
+    source: judgement.source,
+    hint: judgement.hint,
+  }
+  if (operation !== undefined) answer.operation = operation
+  if (fix !== undefined) answer.fix = fix
+  if (uncertain) answer.uncertain = true
+  if (sessionCtx !== null) answer.session = sessionCtx.info
+  return { answer, allowed }
+}
+
+// A learning session allows every host on port 443 and records it; its record says so in its network
+// mode, which is the one network fact a session record keeps exactly.
+function learningHostAnswer(givenTarget: string, host: string, port: number, agentName: string | null): HostAnswer {
+  const allowed = port === 443
+  return {
+    kind: 'host',
+    target: safe(givenTarget),
+    host: safe(host),
+    port,
+    agent: agentName,
+    networkMode: 'learning',
+    allowed,
+    rule: allowed
+      ? 'this session is a network learning run (--learn-network), so every host on port 443 is allowed and recorded'
+      : 'this session is a network learning run (--learn-network), which allows only port 443; other ports stay refused',
+    source: 'learning-run',
+    hint: allowed ? null : 'to allow other ports, run with a restricted network that lists the host (the dashboard (vajra ui) or .vajra.json network.allow)',
+  }
+}
+
+// The record identifies the project and some launch settings, but it does not contain the full
+// applied policy. Re-derivation from current settings is therefore only an estimate.
+function buildSessionContext(stored: StoredSession, projectRoot: string): SessionContext {
+  const meta = stored.meta
+  const recordedAgent = typeof meta.agent === 'string' && AGENTS.some(profile => profile.name === meta.agent) ? meta.agent : null
+  const command = Array.isArray(meta.command) && meta.command.length > 0 && meta.command.every(word => typeof word === 'string') ? [...meta.command] : null
+  const preset = meta.policy === 'balanced' || meta.policy === 'review' ? meta.policy : undefined
+  const policyLabel = meta.policy === '.vajra.json' || preset !== undefined ? meta.policy : null
+  const networkMode = meta.network === 'open' || meta.network === 'restricted' ? meta.network : undefined
+  const network = networkMode ?? (meta.network === 'learning' ? 'learning' : null)
+  const rulesChanged = policyDriftOf(meta)
+  const notes: string[] = []
+  notes.push('the session record does not contain its full applied policy; displayed rights and rules are estimates from current settings and may differ from the running session')
+  if (rulesChanged === true) {
+    notes.push('the .vajra.json on disk has changed since this session started (its hash differs from the recorded one), so the running session still has the earlier rules until it restarts; this answer uses the rules now on disk')
+  } else if (rulesChanged === null) {
+    notes.push('this session record has no policy hash, so whether the rules on disk are the ones it started with cannot be checked; this answer uses the rules now on disk')
+  }
+  if (recordedAgent === null) {
+    notes.push('this session record does not name a single agent (it recorded no agent, or several), so a verdict that depends on an agent profile is reported as unknown for this session instead of guessed')
+  }
+  if (preset !== undefined) {
+    notes.push('this session saved no .vajra.json, so its in-memory preset policy is re-derived from the project as it is now; the record kept only the preset name')
+  } else if (policyLabel === null) {
+    notes.push('this session record does not keep a recognisable policy label, so the preset is re-derived as a launch now would; only its project, recorded network mode and policy hash could be reused')
+  }
+  if (network === null) {
+    notes.push('this session record does not say which network mode it started with, so the network is re-derived as a launch now would')
+  }
+  if (network === 'learning') {
+    notes.push('this session is a network learning run: every host on port 443 is allowed and recorded')
+  }
+  const headless = meta.headless === true
+  if (headless) {
+    notes.push('this session is headless, so vajra restart cannot pick up changed rules for it; stop it and start it again')
+  }
+  const name = sessionDisplayName(meta)
+  const info: SessionInfo = {
+    id: safe(meta.id),
+    name: name === null ? null : safe(name),
+    state: 'running',
+    pid: Number.isInteger(meta.pid) && meta.pid > 0 ? meta.pid : null,
+    project: safe(projectRoot),
+    agent: recordedAgent,
+    agentCertain: recordedAgent !== null,
+    network,
+    policyLabel,
+    rulesChanged,
+    notes,
+  }
+  return {
+    stored,
+    info,
+    agent: recordedAgent,
+    agentCertain: recordedAgent !== null,
+    learning: network === 'learning',
+    headless,
+    command,
+    preset,
+    networkMode,
+  }
+}
+
+function sessionScopeLine(info: SessionInfo): string {
+  const rules = info.rulesChanged === null ? 'unknown' : info.rulesChanged ? 'changed on disk' : 'file unchanged'
+  return `session: ${info.id}${info.name !== null ? ` (${info.name})` : ''} running${info.pid !== null ? `, pid ${info.pid}` : ''}; project ${info.project}; agent ${info.agent ?? 'not recorded'}; network ${info.network ?? 'not recorded'}; rules ${rules}`
+}
+
+function printPath(answer: PathAnswer, scope: string): void {
+  const rights = [answer.visible ? 'visible' : null, answer.readable ? 'readable' : null, answer.writable ? 'writable' : null].filter(Boolean).join(', ')
+  const verdict = answer.uncertain === true ? 'unknown for this session'
+    : answer.operation !== undefined ? `${answer.operation} ${answer.allowed ? 'allowed' : 'refused'}${rights === '' ? '' : ` (${rights})`}`
+      : answer.hidden && answer.masked ? 'hidden (masked)'
+        : answer.hidden ? 'not granted (deny by default)'
+          : answer.allowed ? rights
+            : 'visible'
+  printWrapped(`${safe(answer.target)}: ${verdict}`, process.stdout)
   printWrapped(`  rule: ${safe(answer.rule)}`, process.stdout)
-  printWrapped(`  ${safe(agents)}`, process.stdout)
-  if (answer.hint !== null) printWrapped(`  hint: ${safe(answer.hint)}`, process.stdout)
+  if (typeof answer.fix === 'string') printWrapped(`  fix: ${safe(answer.fix)}`, process.stdout)
+  printWrapped(`  ${safe(scope)}`, process.stdout)
+  for (const note of answer.session?.notes ?? []) printWrapped(`  note: ${safe(note)}`, process.stdout)
+}
+
+function printHost(answer: HostAnswer, scope: string): void {
+  const verdict = answer.uncertain === true ? 'unknown for this session' : answer.allowed ? 'allowed' : 'refused'
+  printWrapped(`${safe(answer.target)}: ${verdict}`, process.stdout)
+  printWrapped(`  rule: ${safe(answer.rule)}`, process.stdout)
+  if (typeof answer.fix === 'string') printWrapped(`  fix: ${safe(answer.fix)}`, process.stdout)
+  printWrapped(`  ${safe(scope)}`, process.stdout)
+  for (const note of answer.session?.notes ?? []) printWrapped(`  note: ${safe(note)}`, process.stdout)
+  if (typeof answer.fix !== 'string' && answer.hint !== null) printWrapped(`  hint: ${safe(answer.hint)}`, process.stdout)
 }
 
 function parseHostTarget(target: string): { host: string; port: number } | 'invalid' | null {
@@ -631,13 +1006,65 @@ function parseHostTarget(target: string): { host: string; port: number } | 'inva
 
 function runWhy(target: string, options: WhyOptions): number {
   if (target.trim() === '') return usageError('a path or host:port is required')
+  if (options.session !== undefined && options.session.trim() === '') return usageError('--session needs a session id or name (see vajra status)')
+  if (options.agent !== undefined && options.session !== undefined) {
+    return usageError('--agent cannot be combined with --session: the session record decides which agents it was granted, and --agent here would answer for a different launch')
+  }
+  if (options.network !== undefined && options.session !== undefined) {
+    return usageError('--network cannot be combined with --session: the session record keeps the network mode it started with')
+  }
+
+  // A named session is answered for from its own record and project, wherever this command runs from.
+  // Only a running session can be answered for: its record keeps the policy hash it started with, not
+  // the policy itself, so an ended one's rules cannot be reconstructed honestly — --project answers
+  // offline from the rules on disk instead.
+  let storedSession: StoredSession | null = null
+  if (options.session !== undefined) {
+    let stored: StoredSession
+    try {
+      stored = findSession(options.session)
+    } catch (error) {
+      return sessionError(error instanceof Error ? error.message : String(error))
+    }
+    const meta = stored.meta
+    if (meta.endedAt !== undefined) {
+      return sessionError(`session ${meta.id} has ended; vajra why --session answers for a running session (use --project <dir> to analyse the rules on disk now)`)
+    }
+    if (!Number.isInteger(meta.pid) || meta.pid <= 0) {
+      return sessionError(`session ${meta.id}'s record has no usable process id; cannot answer for it as a running session`)
+    }
+    if (!processLive(meta.pid, meta.procStartTime)) {
+      return sessionError(`session ${meta.id} is stale: process ${meta.pid} is already gone (use --project <dir> to analyse the rules on disk now, or vajra status to list running sessions)`)
+    }
+    if (typeof meta.project !== 'string' || meta.project === '') {
+      return sessionError(`session ${meta.id}'s record does not say which project it ran in; cannot answer for it (see vajra activity show ${meta.id})`)
+    }
+    storedSession = stored
+  }
 
   let projectRoot: string
+  let workingDir: string
   try {
-    projectRoot = resolveProject({}).projectRoot
+    if (storedSession !== null) {
+      const sessionProject = resolveProject({ project: storedSession.meta.project, allowHomeProject: true })
+      if (options.project !== undefined) {
+        const explicit = resolveProject({ project: options.project, allowHomeProject: true })
+        if (explicit.projectRoot !== sessionProject.projectRoot) {
+          return usageError(`--project ${options.project} does not match session ${storedSession.meta.id}'s project ${sessionProject.projectRoot}; --session already names its project (omit --project, or use --project without --session for an offline answer)`)
+        }
+      }
+      projectRoot = sessionProject.projectRoot
+      workingDir = sessionProject.workingDir
+    } else {
+      const resolved = resolveProject(options.project !== undefined ? { project: options.project } : {})
+      projectRoot = resolved.projectRoot
+      workingDir = resolved.workingDir
+    }
   } catch (error) {
     return usageError(error instanceof Error ? error.message : String(error))
   }
+
+  const sessionCtx = storedSession !== null ? buildSessionContext(storedSession, projectRoot) : null
 
   const bwrap = resolveBubblewrap({ env: process.env, projectRoot })
   if (bwrap.path === null && bwrap.rejected.length > 0) {
@@ -645,8 +1072,17 @@ function runWhy(target: string, options: WhyOptions): number {
   }
 
   let command: string[] | undefined
+  let agentChoice: string | undefined
   let agentName: string | null = null
-  if (options.agent !== undefined) {
+  if (sessionCtx !== null) {
+    // Re-derive the launch the record describes: its command (present for a run session, absent for a
+    // shell), its recorded single agent, or every agent when the record kept none (see
+    // buildSessionContext for why that is the honest maximal derivation), its recorded preset and
+    // network mode. Differences the record cannot show — a changed user configuration, a trust
+    // revoked since, hosts added live — are exactly what the session notes leave open.
+    command = sessionCtx.command ?? undefined
+    agentChoice = sessionCtx.agentCertain && sessionCtx.agent !== null ? sessionCtx.agent : 'all'
+  } else if (options.agent !== undefined) {
     let profiles: AgentProfile[]
     try {
       profiles = resolveAgents(['true'], options.agent, false)
@@ -655,6 +1091,7 @@ function runWhy(target: string, options: WhyOptions): number {
       return usageError(error.message)
     }
     command = ['true']
+    agentChoice = options.agent
     agentName = profiles.length === 1 ? profiles[0]!.name : profiles.length === AGENTS.length ? 'all' : profiles.length === 0 ? 'none' : profiles.map(profile => profile.name).join(',')
   }
 
@@ -665,31 +1102,53 @@ function runWhy(target: string, options: WhyOptions): number {
   let resolution: LaunchPolicyResolution
   try {
     resolution = loadLaunchPolicy(projectRoot, {
-      ...(command !== undefined ? { command, ...(options.agent !== undefined ? { agent: options.agent } : {}) } : {}),
-      ...(options.network !== undefined ? { networkMode: options.network } : {}),
+      ...(command !== undefined ? { command } : {}),
+      ...(agentChoice !== undefined ? { agent: agentChoice } : {}),
+      ...(sessionCtx?.preset !== undefined ? { preset: sessionCtx.preset } : {}),
+      ...(sessionCtx !== null
+        ? (sessionCtx.networkMode !== undefined ? { networkMode: sessionCtx.networkMode } : {})
+        : (options.network !== undefined ? { networkMode: options.network } : {})),
     })
   } catch (error) {
     return usageError(error instanceof Error ? error.message : String(error))
   }
   if (resolution.consent.line !== null) printWrapped(resolution.consent.line, process.stderr, { indent: ' '.repeat(7) })
   const profiles: readonly AgentProfile[] = resolution.chosen
-  if (agentName === null && resolution.chosen.length === 1) {
+  if (sessionCtx !== null) {
+    agentName = sessionCtx.agent
+  } else if (agentName === null && resolution.chosen.length === 1) {
     agentName = resolution.chosen[0]!.name
   }
-  const agentsLine = agentScopeLine(profiles)
+  const scopeLine = sessionCtx !== null ? sessionScopeLine(sessionCtx.info) : agentScopeLine(profiles)
   const ctx: JudgeContext = {
     resolution,
     projectRoot,
     home: resolution.home,
     profiles,
     agentName,
-    cliNetwork: options.network,
-    ...(command !== undefined ? { command } : {}),
-    ...(options.agent !== undefined ? { agentChoice: options.agent } : {}),
+    cliNetwork: sessionCtx !== null ? undefined : options.network,
+    ...(sessionCtx !== null
+      ? (sessionCtx.command !== null ? { command: [sessionCtx.command[0] as string] } : {})
+      : (command !== undefined ? { command } : {})),
+    ...(agentChoice !== undefined ? { agentChoice } : {}),
+  }
+
+  const checkCommand = (): string => {
+    const parts = ['vajra', 'why']
+    if (sessionCtx !== null) {
+      parts.push('--session', shellQuote(sessionCtx.info.id))
+    } else {
+      if (options.project !== undefined) parts.push('--project', shellQuote(options.project))
+      if (options.agent !== undefined) parts.push('--agent', shellQuote(options.agent))
+      if (options.network !== undefined) parts.push('--network', options.network)
+    }
+    if (options.operation !== undefined) parts.push('--op', options.operation)
+    parts.push(shellQuote(target))
+    return parts.join(' ')
   }
 
   const expanded = expandTilde(target, resolution.home)
-  const absolute = isAbsolute(expanded) ? resolve(expanded) : resolve(process.cwd(), expanded)
+  const absolute = isAbsolute(expanded) ? resolve(expanded) : resolve(workingDir, expanded)
   let isExistingPath = false
   try { lstatSync(absolute); isExistingPath = true } catch { isExistingPath = false }
 
@@ -700,18 +1159,28 @@ function runWhy(target: string, options: WhyOptions): number {
         return usageError(`"${target}" is not a valid host:port (a DNS name and a port between 1 and 65535)`)
       }
       if (hostTarget !== null) {
-        const answer = judgeHost(target, hostTarget.host, hostTarget.port, ctx)
+        if (options.operation !== undefined && options.operation !== 'connect') {
+          return usageError(`--op/--operation ${options.operation} is a file operation; "${target}" is a host:port (use --op connect, or omit --op)`)
+        }
+        const judged = sessionCtx !== null && sessionCtx.learning
+          ? learningHostAnswer(target, hostTarget.host, hostTarget.port, agentName)
+          : judgeHost(target, hostTarget.host, hostTarget.port, ctx)
+        const { answer, allowed } = finishHostAnswer(judged, { operation: options.operation, sessionCtx, checkCommand })
         if (options.json === true) console.log(JSON.stringify(answer, null, 2))
-        else printHost(answer, agentsLine)
-        return answer.allowed ? WHY_EXIT_ALLOWED : WHY_EXIT_REFUSED
+        else printHost(answer, scopeLine)
+        return allowed ? WHY_EXIT_ALLOWED : WHY_EXIT_REFUSED
       }
     }
 
+    if (options.operation === 'connect') {
+      return usageError('--op/--operation connect is for a host:port; this target is a path (use --op read, write, create, delete or execute, or omit --op)')
+    }
     const shown = resolvedSpelling(absolute)
-    const answer = judgePath(target, absolute, shown, ctx)
+    const judgement = judgePath(target, absolute, shown, ctx)
+    const { answer, allowed } = finishPathAnswer(judgement, { operation: options.operation, sessionCtx, fromFile: resolution.policy.fromFile, checkCommand })
     if (options.json === true) console.log(JSON.stringify(answer, null, 2))
-    else printPath(answer, agentsLine)
-    return answer.allowed ? WHY_EXIT_ALLOWED : WHY_EXIT_REFUSED
+    else printPath(answer, scopeLine)
+    return allowed ? WHY_EXIT_ALLOWED : WHY_EXIT_REFUSED
   } catch (error) {
     return usageError(error instanceof Error ? error.message : String(error))
   }
@@ -719,14 +1188,28 @@ function runWhy(target: string, options: WhyOptions): number {
 
 export function whyCommand(): Command {
   return new Command('why')
-    .description('Say what a confined agent could do with one path or one host, and which rule decided it, without starting a session')
+    .description('Say what a confined agent could do with one path or one host, and which rule decided it, without starting a session; with --session, what a running session could do')
     .allowExcessArguments(false)
-    .argument('<target>', 'A path (relative to the current directory, absolute, or ~/...) or a host:port such as api.example.com:443')
-    .option('--agent <list>', `Answer for these agents' launch instead of a plain shell, one name or a comma-separated list: ${AGENTS.map(agent => agent.name).join(', ')}, all or none`)
-    .addOption(new Option('--network <mode>', 'Answer for this run only: open or restricted, replacing every other source').choices(['open', 'restricted']))
+    .argument('<target>', 'A path (relative to the project working directory, absolute, or ~/...) or a host:port such as api.example.com:443')
+    .option('--session <session>', 'Answer for this running session (a session id, its name, or a unique prefix, as in vajra status) instead of a fresh launch: its own project, and the agent, preset and network mode its record kept. Says when the record does not keep something, or the rules on disk have changed since it started')
+    .option('--project <path>', 'Project root for an offline answer, instead of the current directory (with --session it must name that session\'s project)')
+    .addOption(new Option('--op|--operation <operation>', 'Check this operation instead of plain readability: for a path read, write, create, delete or execute; for a host:port connect. A refusal names the deciding rule and how to allow it').choices([...WHY_OPERATIONS]))
+    .option('--agent <list>', `Answer for these agents' launch instead of a plain shell, one name or a comma-separated list: ${AGENTS.map(agent => agent.name).join(', ')}, all or none (not with --session)`)
+    .addOption(new Option('--network <mode>', 'Answer for this run only: open or restricted, replacing every other source (not with --session)').choices(['open', 'restricted']))
     .option('--json', 'Print the answer as JSON with stable keys')
-    .addHelpText('after', `\nExit codes:\n  0  allowed or visible\n  1  refused or hidden\n  125  usage error, or a policy a launch would refuse\n\n${USAGE}\n`)
-    .action((target: string, options: WhyOptions) => {
+    .addHelpText('after', `\nWith --op, exit 0 says that operation is allowed and 1 that it is refused, with the rule and the fix printed. With --session, 1 also covers a verdict the session's record cannot confirm (printed as unknown for this session).\n\nExit codes:\n  0  allowed or visible\n  1  refused or hidden, an unknown or stale session, or a verdict that cannot be confirmed for the named session\n  125  usage error, or a policy a launch would refuse\n\n${USAGE}\n`)
+    .action((target: string, options: WhyOptions, command: Command) => {
+      // `vajra --project <dir> why ...` names the project before the subcommand, as it does for a
+      // session start; honour it when --project was not given after why.
+      if (options.project === undefined) {
+        try {
+          const parent = command.parent
+          if (parent !== null && parent !== undefined && parent.getOptionValueSource('project') === 'cli') {
+            const parentProject = (parent.opts() as { project?: string }).project
+            if (typeof parentProject === 'string') options = { ...options, project: parentProject }
+          }
+        } catch {}
+      }
       process.exitCode = runWhy(target, options)
     })
 }
