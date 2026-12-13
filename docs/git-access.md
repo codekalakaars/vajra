@@ -25,6 +25,22 @@ only for a file you [trusted](user-config.md#your-consent-to-one-file).
 Everything here was tested on Linux with Git 2.43.0, through the real
 bubblewrap, Landlock and seccomp stack.
 
+### Turning commit mode on
+
+Only the developer can, and only three ways reach it (path rules naming
+`.git` or anything inside it are refused):
+
+- the dashboard's Git mode (`vajra ui`), saved into `.vajra.json`;
+- the top-level `"git": "commit"` in `.vajra.json`, which applies only for a
+  file you trusted with `vajra trust` (or wrote yourself);
+- `--git commit` on a session command (`vajra run --git commit -- ...`,
+  `vajra --git commit`, `vajra --git commit claude`), for that run only:
+  nothing is written or trusted, and the protections above still apply.
+
+When Git is read-only, Vajra says so before the session starts (the startup
+status block and, for an agent, its sandbox notice name the blocked writes),
+and `vajra why --op write .git` names these ways instead of a path entry.
+
 ### What commit mode pins read-only
 
 `.git/config`, `.git/config.worktree`, `hooks/`, `info/attributes`,

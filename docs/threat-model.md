@@ -40,6 +40,7 @@ Each table lists attacks, what stops them and the tests that show it (paths are 
 | Use a file the launcher left open | Descriptors are closed | `test/fd-inheritance.test.mjs` |
 | Read or write another project | The view and Landlock | `test/view-invisible.test.mjs`<br>`test/guard.test.mjs` |
 | Read another agent's login | Per-agent profile | `test/run-command.test.mjs` |
+| Run commands outside the sandbox through OpenCode's background server | Private server always; its state folder not mounted (a Vajra-owned copy instead) and its registration files hidden in the config view; `--server` refused | `test/opencode-service.test.mjs` |
 | Write, rename or delete without the right | Landlock and the view | `test/write-matrix.test.mjs`<br>`test/guard-project-policy.test.mjs`<br>`test/refer.test.mjs` |
 | Change or delete `.vajra.json` | The view and Landlock | `test/guard-project-policy.test.mjs`<br>`test/refer.test.mjs` |
 | Open a path hidden with `read: false` | The view removes it | `test/view-plan.test.mjs`<br>`test/view-launch.test.mjs`<br>`test/view-invisible.test.mjs` |
@@ -82,6 +83,17 @@ Each table lists attacks, what stops them and the tests that show it (paths are 
 - per-agent profile and view
 
 *Tests:* `packages/vajra/test/run-command.test.mjs` (only the chosen agent's state is in the view; the others are `ENOENT`)
+
+**Attach to OpenCode's background server outside the sandbox, so its commands run on the host**
+
+- OpenCode 2.5.1's client by default discovers a background server started outside: the state folder's `service.json` holds its address, pid and password, the config folder's `service.json` its port and password (with `service-<channel>.json` spellings and a `service.json.pty-handoff` ticket beside the registration, measured against the real binary in a throwaway home). Commands run by its tools then execute in that outside process. So every OpenCode Vajra launches — directly, through `vajra run`, typed in the shell, through the launcher relay, and on a restart — gets an explicit `--standalone` (its own private server inside the sandbox) on the subcommands that accept that flag (the TUI and `run`, `mini`, `session`, `api`, `models`, `reload`, `machine`, `auth`, `stats`, checked against the real binary's help); `service`, `serve` and the other subcommands that reject the flag are left alone.
+- A given `--server <url>` is refused (exit 125) rather than dropped or combined: it names the outside server to run on, there is no confined meaning for it, and OpenCode itself rejects the combination. The flag returned is a clear refusal, at launch and in the shell, restart included (`--server` is never carried over).
+- A flag is not a boundary, so the view also keeps the registration files out of both folders. The config folder (read-only) is rebuilt on a tmpfs with only the staying entries bound back, each staying entry carrying its own Landlock grant since a folder rule alone would not reach a bind-mounted entry: no `service*.json` or handoff file exists there, whether it was there at launch or written on the host during the session (the real folder stays underneath the tmpfs, so host writes never appear; that snapshot is also why a settings file added on the host mid-session shows only at the next launch). The writable state folder is not rebuilt or mounted at all — masking individual files there cannot work, because the host replaces them by rename — so the shell gets Vajra's own persistent copy of it instead: a folder under Vajra's state directory (mode 0700, not otherwise visible in the shell), bound writable at OpenCode's state path, with Landlock granting that path, which resolves to the copy. The copy is seeded once, on first use, from the ordinary files of the host folder — never a registration, lock or pty-handoff file, never a symbolic link (entries are copied only as regular files opened without following links, and only from inside the host folder), so even a server started mid-session after seeding contributes nothing. Because the copy is a real folder, safe-save renames over existing files work there and new files persist across sessions; because the host folder is absent, its registration files and password can never appear, whenever the outside server starts. The two state folders are separate from then on: changes inside do not reach the outside OpenCode's state, and its later changes do not enter. Sessions saved outside still list inside, because conversations live in the data folder, which is bound whole as before and lists the same inside as out; two OpenCode sessions at once share the one copy, as they shared the host folder.
+- The credential environment (`OPENCODE_PASSWORD`, `OPENCODE_SERVER_PASSWORD`, and OpenCode's SSH askpass port and token) is removed in both env modes, ahead of any allow list.
+- Residual: with `--network open` the sandbox shares the host network, so the outside server's port is reachable as a port — but an OpenCode server refuses callers without its password (measured: 401), and the password is what is hidden. A local service with no authentication at all remains reachable and drivable in open mode; restricted mode's private network namespace blocks loopback except the named ports. See the residual-risk note below.
+- Without the view (the test-only guard with no shell around it) there is no layer that can hide one file inside a granted folder, Landlock's grants only adding up; that path refuses to run OpenCode when a registration file is already present instead of leaking it. Every `vajra` launch has the view.
+
+*Tests:* `packages/vajra/test/opencode-service.test.mjs` (the flag plan per subcommand and the `--server` refusal in every spelling; the credential variables removed in both env modes; the seeding exclusions, stated directly and against a seeded folder with a symbolic link and lock material, which are never followed or copied, and a second seeding that changes nothing; in a real sandbox the config and registration files and the handoff ticket are `ENOENT` while the settings file and the seeded state files read, the config stays read-only, a safe-save rename over an existing state file works, an in-place write and a new file persist in Vajra's copy across two sessions, and the host state folder is left unchanged; the same with `XDG_STATE_HOME` outside the home; a registration and a settings file written on the host mid-session never appear (the settings file reads at the next launch), and a file made inside persists in the copy; a direct launch records `--standalone` ahead of the user's own options and never doubles it; the launcher and its Python relay do the same in the shell and refuse `--server`; the guard without the view refuses when a registration is present), `packages/vajra/test/run-command.test.mjs` (a restart comes back with `--standalone` behind the kept options), `packages/vajra/test/session-resume.test.mjs`
 
 **Write, rename or delete a project path without the right**
 
@@ -321,7 +333,7 @@ Each table lists attacks, what stops them and the tests that show it (paths are 
 **Weaken confinement through the `--trace` supervisor, reach its listener fd or trace socket, or switch tracing off from inside**
 
 - observation only: the trace filter answers `SECCOMP_RET_USER_NOTIF` with CONTINUE and sits below the deny filter (`ERRNO` outranks `USER_NOTIF`), filters are irrevocable, and the socket and listener copy are closed in the guard before the command starts;
-- nothing is enforced by the supervisor, whose reads of notified arguments are TOCTOU-prone by design and decide nothing — and neither does the policy evaluation of recorded attempts that marks denied files in the activity record (`activity/file-denials.ts`), which only annotates the log
+- nothing is enforced by the supervisor, whose reads of notified arguments are TOCTOU-prone by design and decide nothing — and neither does the policy evaluation of recorded attempts that marks denied files in the activity record (`activity/file-denials.ts`), which annotates the log and, in the dashboard, offers a staged rights change for the developer to review: it grants nothing by itself, and the session re-checks the recorded attempt and the rights rules before staging anything (hidden, `.git`, `.vajra.json` and outside-project paths are never offered)
 
 *Tests:* `packages/vajra/test/activity-trace.test.mjs` (deny rules still deny with `--trace` on, no listener or socket fd visible inside, tracing still records after the command inspects its own filters, and a denied write still does not land with its verdict recorded); feasibility and overhead in [activity-trace.md](activity-trace.md)
 
@@ -888,8 +900,15 @@ These are outside the security model:
 - In either mode, a pathname socket inside a granted directory remains reachable.
 - Keep sockets with authority over the host out of the project, the private temporary directory and agent state.
 
+#### An outside OpenCode server in open network mode
+
+- `--network open` shares the host network, so ports on the host's loopback are dialable from the shell. An OpenCode server still refuses every caller without its password (measured against OpenCode 2.5.1: 401 with no credential and with a wrong one), and Vajra hides that password's files and environment variables, so the server outside cannot be driven from inside.
+- That is only as strong as the password staying secret: a password the developer hands to the agent, or a local service with no authentication at all, is reachable in open mode and drivable with whatever authority it has over the host.
+- Restricted mode is unaffected: its network namespace has no route to the host's loopback except the ports named with `--allow-loopback`.
+
 #### Git commit mode
 
+- `--git commit` on a session command turns commit mode on for that run only, at the developer's typed request; it writes and trusts nothing, and the same read-only pins and startup refusals apply as for a saved `"git": "commit"` (tested in `why-session.test.mjs`, including that config writes still fail).
 - Git commit mode lets the agent write history and working-tree metadata.
 - Config, hooks and known execution paths stay read-only, but a writable tracked `.gitattributes` can activate a filter the developer already configured, config-referenced scripts can be edited, and hidden states such as `commondir` and rebase `exec` lines are detected after the fact, not prevented.
 
@@ -903,7 +922,7 @@ These are outside the security model:
 
 #### Linked worktrees: commit mode
 
-- With `"git": "commit"` in a linked worktree (a project file the developer trusted, or the user config where the project file is silent), the writable common `refs` means the agent can move **any** branch or tag of the main repository, not only its own worktree's branch, and can add objects to the shared store.
+- With `"git": "commit"` in a linked worktree (a project file the developer trusted, the user config where the project file is silent, or `--git commit` for that run), the writable common `refs` means the agent can move **any** branch or tag of the main repository, not only its own worktree's branch, and can add objects to the shared store.
 - This cannot be narrowed to one branch without breaking ordinary branch and tag creation.
 - Hooks, config and the pointer files stay read-only or absent, and another worktree's index stays out of reach;
 - hidden state planted in the writable admin directory is detected by the audit after the shell, not prevented.

@@ -53,7 +53,7 @@ vajra: session claude@api-server: 3 files changed (src/, README.md); 2 hosts ref
 vajra: suggestion: vajra config set default network.allow example.com:443
 ```
 
-Nothing is printed when nothing changed, nothing was refused and no file attempt was denied. Headless runs print nothing extra unless `--summary` is given.
+A traced session that was denied file attempts says so on the same line — count and first paths, with the deciding fix as a `vajra: suggestion:` line, even when the run went on to succeed. Nothing is printed when nothing changed, nothing was refused and no file attempt was denied. Headless runs print nothing extra unless `--summary` is given. An untraced session shows no denied count, which means not looked, not none.
 
 ## Tracing flags
 
@@ -68,7 +68,7 @@ Costs follow the notifications: about 0.2 ms per file write and roughly 0.2–1.
 
   - Denied attempts are recorded as attempts, each marked with Vajra’s *policy evaluation*: whether the view hides the path (it fails with `ENOENT`) or the policy gives no right for the operation, the deciding rule, and a one-line fix.
   - That evaluation is not the observed kernel verdict — the tracer stops at syscall entry and cannot learn Landlock’s answer — and nothing about it is printed while the agent runs.
-- `--trace-exec` records only commands, no file operations and no denied-file verdicts. Headless runs record nothing unless one of `--trace`, `--trace-exec` or `--trace-reads` is given.
+- `--trace-exec` records only commands, no file operations and no denied-file verdicts, so an untraced-for-files session cannot say which writes were blocked — not looked, not none. Seeing them by default would mean tracing writes by default (the cost above, on every interactive session), exact kernel verdicts via ptrace stops, or privileged audit/eBPF hooks; the repository’s tracing notes weigh those options. Headless runs record nothing unless one of `--trace`, `--trace-exec` or `--trace-reads` is given.
 - `--trace-reads` (with `--trace`; implies `--trace`) also records files read, each with its policy verdict — the expensive half of tracing (compilers and `git status` open thousands of files), so it is off by default.
 
 If tracing cannot start (an old kernel, a failed handshake), the session starts untraced with one stderr line and a `note` in the record; enforcement is unchanged either way.

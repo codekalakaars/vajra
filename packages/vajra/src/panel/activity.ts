@@ -1,10 +1,12 @@
 import { join } from 'node:path'
 import { currentActivityLog } from '../activity/session.js'
-import { readEvents, type ActivityLog } from '../activity/log.js'
+import { listSessions, readEvents, type ActivityLog } from '../activity/log.js'
 import { changesBetween, loadBaseline, snapshotForBaseline } from '../activity/changes.js'
-import { summarize, type Summary } from '../activity/summary.js'
+import { deniedFileAttempts, summarize, type DeniedFileAttempt, type Summary } from '../activity/summary.js'
 import type { ActivityEvent, SessionMeta } from '../activity/events.js'
 import { offerableTargets } from './network.js'
+import { blockedFileAllow, loadPanelPolicy } from './rights.js'
+import type { ProjectPolicy } from '../guard/project-policy.js'
 
 // Everything here is untrusted (host, file and command names from inside the confined shell): values travel only as JSON strings for textContent, and nothing here writes a file or changes a rule.
 
@@ -13,6 +15,7 @@ export const MAX_ACTIVITY_CHANGES_PER_OP = 100
 export const MAX_ACTIVITY_COMMAND_LINES = 100
 export const MAX_ACTIVITY_PROGRAMS = 50
 export const MAX_ACTIVITY_NOTES = 50
+export const MAX_ACTIVITY_BLOCKED_FILES = 100
 export const MAX_ACTIVITY_STRING = 1024
 export const ACTIVITY_CACHE_MS = 4_000
 
@@ -27,6 +30,19 @@ export interface PanelActivityHost {
   offerable: boolean
 }
 
+export interface PanelBlockedFile {
+  path: string
+  op: string
+  kind: string
+  count: number
+  rule: string | null
+  fix: string | null
+  // True only when a staged rights change could allow this attempt (see blockedFileAllow in
+  // rights.ts). Recomputed here from the recorded entry and the policy on disk, never trusted
+  // from a caller; the control endpoint checks again before staging anything.
+  offerable: boolean
+}
+
 export interface PanelActivityOmitted {
   hosts: number
   created: number
@@ -34,6 +50,7 @@ export interface PanelActivityOmitted {
   deleted: number
   commands: number
   notes: number
+  blockedFiles: number
 }
 
 export type PanelActivity =
@@ -53,6 +70,7 @@ export type PanelActivity =
         programs: { name: string; count: number }[]
       }
       notes: string[]
+      blockedFiles: PanelBlockedFile[]
       truncated: boolean
       omitted: PanelActivityOmitted
     }
@@ -141,7 +159,24 @@ export function boundPanelActivity(activity: PanelActivity): PanelActivity {
   }))
   const notesIn = boundedList(Array.isArray(activity.notes) ? activity.notes : [], MAX_ACTIVITY_NOTES)
 
-  const omittedIn = activity.omitted ?? { hosts: 0, created: 0, modified: 0, deleted: 0, commands: 0, notes: 0 }
+  // A path longer than the bound cannot round-trip to the control endpoint exactly, so it is
+  // still shown (cut) but never offered: the endpoint matches the recorded path it is sent.
+  const blockedIn = Array.isArray(activity.blockedFiles) ? activity.blockedFiles : []
+  const blockedFiles: PanelBlockedFile[] = blockedIn.slice(0, MAX_ACTIVITY_BLOCKED_FILES).map(entry => {
+    const rawPath = typeof entry?.path === 'string' ? entry.path : ''
+    const kind = boundedString(typeof entry?.kind === 'string' ? entry.kind : '')
+    return {
+      path: boundedString(rawPath),
+      op: boundedString(typeof entry?.op === 'string' ? entry.op : ''),
+      kind,
+      count: count(entry?.count),
+      rule: typeof entry?.rule === 'string' && entry.rule !== '' ? boundedString(entry.rule) : null,
+      fix: typeof entry?.fix === 'string' && entry.fix !== '' ? boundedString(entry.fix) : null,
+      offerable: entry?.offerable === true && kind === 'refused' && rawPath.length <= MAX_ACTIVITY_STRING,
+    }
+  })
+
+  const omittedIn = activity.omitted ?? { hosts: 0, created: 0, modified: 0, deleted: 0, commands: 0, notes: 0, blockedFiles: 0 }
   const omitted: PanelActivityOmitted = {
     hosts: Math.max(count(omittedIn.hosts), hostsIn.length - hosts.length),
     created: Math.max(count(omittedIn.created), created.omitted),
@@ -149,6 +184,7 @@ export function boundPanelActivity(activity: PanelActivity): PanelActivity {
     deleted: Math.max(count(omittedIn.deleted), deleted.omitted),
     commands: Math.max(count(omittedIn.commands), lines.omitted, programsIn.length - programs.length),
     notes: Math.max(count(omittedIn.notes), notesIn.omitted),
+    blockedFiles: Math.max(count(omittedIn.blockedFiles), blockedIn.length - blockedFiles.length),
   }
 
   return {
@@ -167,6 +203,7 @@ export function boundPanelActivity(activity: PanelActivity): PanelActivity {
     changes: { created: created.kept, modified: modified.kept, deleted: deleted.kept },
     commands: { total: activity.traced ? count(commandsIn.total) : 0, lines: lines.kept, programs },
     notes: notesIn.kept,
+    blockedFiles,
     truncated: activity.truncated === true || Object.values(omitted).some(value => value > 0),
     omitted,
   }
@@ -177,10 +214,29 @@ export interface PanelActivityInfo {
   agent: string | null
   network: SessionMeta['network']
   sources: SessionMeta['sources']
+  // The project the session ran in, when known: with it, a blocked file attempt can be judged
+  // offerable (a staged rights change could allow it) against the policy on disk. Without it
+  // (a caller summarizing events in memory) nothing is offered.
+  project?: string
 }
 
 export function toPanelActivity(summary: Summary, info: PanelActivityInfo): PanelActivity {
   const traced = info.sources.exec === true
+  let allowPolicy: ProjectPolicy | undefined
+  if (info.project !== undefined && info.sources.files === true) {
+    try { allowPolicy = loadPanelPolicy(info.project) } catch { allowPolicy = undefined }
+  }
+  const blockedFiles: PanelBlockedFile[] = info.sources.files === true
+    ? deniedFileAttempts(summary).map(entry => ({
+        path: entry.path,
+        op: entry.op,
+        kind: entry.kind,
+        count: entry.count,
+        rule: entry.rule,
+        fix: entry.fix,
+        offerable: allowPolicy !== undefined && blockedFileAllow(info.project as string, entry.path, entry.op, entry.kind, allowPolicy) !== null,
+      }))
+    : []
   return boundPanelActivity({
     running: true,
     sessionId: info.sessionId,
@@ -207,9 +263,21 @@ export function toPanelActivity(summary: Summary, info: PanelActivityInfo): Pane
       ? { total: summary.commands.total, lines: [...summary.commands.lines], programs: summary.commands.programs.map(program => ({ ...program })) }
       : { total: 0, lines: [], programs: [] },
     notes: [...summary.notes],
+    blockedFiles,
     truncated: false,
-    omitted: { hosts: 0, created: 0, modified: 0, deleted: 0, commands: 0, notes: 0 },
+    omitted: { hosts: 0, created: 0, modified: 0, deleted: 0, commands: 0, notes: 0, blockedFiles: 0 },
   })
+}
+
+// The recorded denials of the running session, raw (unbounded paths included): the control
+// endpoint matches a request against this list before staging anything, so a path that was
+// never denied to this shell cannot borrow an Allow it did not earn.
+export function runningBlockedFiles(log: ActivityLog | null = currentActivityLog()): DeniedFileAttempt[] {
+  // The running session's log is normally the current one; fall back to this process's own
+  // record (matched by pid, still open) for a log started without the session registry.
+  const dir = log?.dir ?? listSessions().find(session => session.meta.pid === process.pid && session.meta.endedAt === undefined)?.dir
+  if (dir === undefined) return []
+  return deniedFileAttempts(summarize(usableEvents(readEvents(dir))))
 }
 
 function usableEvents(events: readonly ActivityEvent[]): ActivityEvent[] {
@@ -256,6 +324,7 @@ export function loadRunningActivity(projectRoot: string, log: ActivityLog | null
     agent: log.agent,
     network: log.network,
     sources: log.sources,
+    project: projectRoot,
   })
   cachedKey = log.dir
   cachedAt = now

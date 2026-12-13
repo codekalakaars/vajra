@@ -18,7 +18,7 @@ export const OTHER_PROGRAM_FLAGS = new Set([
   '--config', '--continue', '--dangerously-skip-permissions',
   '--hostname', '--last', '--log-level', '--model', '--permission-mode',
   '--profile', '--prompt', '--resume', '--sandbox', '--session', '--session-id',
-  '--setting-sources', '--settings',
+  '--server', '--setting-sources', '--settings', '--standalone',
   '--die-with-parent', '--prefix', '--runs', '--timing',
   '--bogus', '--bogus-flag',
 ])

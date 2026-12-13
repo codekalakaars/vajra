@@ -129,8 +129,14 @@ export function requireNetworkNamespace(bwrapPath: string, probe: (path: string)
   }
 }
 
-export function bubblewrapArgs(options: { projectRoot: string; view: ViewPlan; command: string[]; binds?: readonly string[]; readOnlyMounts?: readonly { source: string; dest: string }[]; readOnlyGrants?: readonly string[]; readWriteGrants?: readonly { source: string; dest: string }[]; viewAliases?: readonly { path: string; target: string }[]; home?: { source: string; dest: string }; network?: { socketPath: string; sandboxSocketPath: string; inboundDir?: string }; cgroup?: { source: string; dest: string }; workingDir?: string }): string[] {
-  const { projectRoot, view, command, binds = [], readOnlyMounts = [], readOnlyGrants = [], readWriteGrants = [], viewAliases = [], home, network, cgroup } = options
+export interface ConcealedDirMount {
+  dir: string
+  writable: boolean
+  entries: readonly { source: string; dest: string }[]
+}
+
+export function bubblewrapArgs(options: { projectRoot: string; view: ViewPlan; command: string[]; binds?: readonly string[]; readOnlyMounts?: readonly { source: string; dest: string }[]; readOnlyGrants?: readonly string[]; readWriteGrants?: readonly { source: string; dest: string }[]; viewAliases?: readonly { path: string; target: string }[]; home?: { source: string; dest: string }; network?: { socketPath: string; sandboxSocketPath: string; inboundDir?: string }; cgroup?: { source: string; dest: string }; workingDir?: string; concealedDirs?: readonly ConcealedDirMount[]; redirectedMounts?: readonly { source: string; dest: string }[] }): string[] {
+  const { projectRoot, view, command, binds = [], readOnlyMounts = [], readOnlyGrants = [], readWriteGrants = [], viewAliases = [], home, network, cgroup, concealedDirs = [], redirectedMounts = [] } = options
   const workingDir = options.workingDir ?? projectRoot
   if (network && (network.socketPath.split('/').at(-1) !== network.sandboxSocketPath.split('/').at(-1))) {
     throw new Error('the egress proxy socket must keep its file name inside the view')
@@ -181,6 +187,19 @@ export function bubblewrapArgs(options: { projectRoot: string; view: ViewPlan; c
     ...readOnlyMounts.flatMap(mount => ['--ro-bind', mount.source, mount.dest]),
     '--ro-bind', projectRoot, projectRoot,
     ...view.args,
+    // Last, so a rebuild lands over the home stage and over a project bind that contains the folder: the real
+    // folder stays underneath, so names the host adds during the session never appear, and the names bound
+    // back are the only ones in it. A writable folder stays writable on its tmpfs (new names there are the
+    // session's own and go with it); a read-only one is remounted read-only, as before.
+    ...concealedDirs.flatMap(({ dir, writable, entries }) => [
+      '--tmpfs', dir,
+      ...entries.flatMap(entry => writable ? ['--bind', entry.source, entry.dest] : ['--ro-bind', entry.source, entry.dest]),
+      ...(writable ? [] : ['--remount-ro', dir]),
+    ]),
+    // A redirected folder is bound whole from its owned source, last: it lands over the staged home
+    // placeholder (or over a parent the view created for it), and because the source is a real folder,
+    // safe-save renames over existing files work and new names persist in the source across sessions.
+    ...redirectedMounts.flatMap(({ source, dest }) => ['--bind', source, dest]),
     '--chdir', workingDir,
     '--',
     ...command,

@@ -10,8 +10,10 @@ import { controlCall } from './support/control-socket.mjs'
 const dist = join(import.meta.dirname, '..', 'dist')
 const { startControlServer } = await import(pathToFileURL(join(dist, 'panel', 'control-server.js')).href)
 const { renderUiPage } = await import(pathToFileURL(join(dist, 'ui', 'page.js')).href)
+const { ActivityLog } = await import(pathToFileURL(join(dist, 'activity', 'log.js')).href)
+const { getUiSession } = await import(pathToFileURL(join(dist, 'ui', 'data.js')).href)
 
-async function panel(t, { policy, applied = '', preview, change } = {}) {
+async function panel(t, { policy, applied = '', preview, change, gitFlag } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-server-')))
   mkdirSync(join(root, 'src'))
   writeFileSync(join(root, 'src', 'a.ts'), 'x')
@@ -27,6 +29,7 @@ async function panel(t, { policy, applied = '', preview, change } = {}) {
     onApply: () => { calls.applied++ },
     ...(preview !== undefined ? { preview: () => preview } : {}),
     ...(change !== undefined ? { change: () => change } : {}),
+    ...(gitFlag !== undefined ? { gitFlag } : {}),
   })
   t.after(async () => { await server.close(); rmSync(root, { recursive: true, force: true }) })
   const call = (path, options = {}) => controlCall(socket, path, options)
@@ -120,6 +123,75 @@ test('staged rights and Git changes are held unsaved, reviewable in status, and 
   assert.equal((await (await call('/api/status')).json()).draft, null, 'the batch is gone once saved')
 })
 
+test('allowing a blocked file attempt stages the narrowest right for review, and refuses hidden, protected and never-denied paths', async t => {
+  const policy = { version: 1, paths: { 'src/': { write: true } } }
+  const { call, root, calls } = await panel(t, { policy, applied: JSON.stringify(policy) })
+  mkdirSync(join(root, 'components'))
+  writeFileSync(join(root, 'components', 'button.js'), 'old\n')
+  mkdirSync(join(root, '.git'))
+  writeFileSync(join(root, '.git', 'config'), 'x\n')
+  writeFileSync(join(root, 'secret.env'), 'x\n')
+  const stateHome = join(root, 'state-home')
+  const previousState = process.env.XDG_STATE_HOME
+  process.env.XDG_STATE_HOME = stateHome
+  const log = ActivityLog.start({
+    project: root,
+    agent: 'claude',
+    policy: 'balanced',
+    network: 'restricted',
+    sources: { net: true, exec: true, files: true, changes: true },
+  }, join(stateHome, 'vajra', 'activity'))
+  t.after(() => {
+    try { log.end(0) } catch {}
+    if (previousState === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = previousState
+  })
+  const denied = { kind: 'refused', rule: 'no write', fix: 'add "write": true' }
+  log.append({ kind: 'file', op: 'write', path: join(root, 'components', 'button.js'), zone: 'project', denied })
+  log.append({ kind: 'file', op: 'write', path: join(root, '.git', 'config'), zone: 'project', denied })
+  log.append({ kind: 'file', op: 'read', path: join(root, 'secret.env'), zone: 'project', denied: { kind: 'hidden', rule: 'hidden', fix: 'leave it hidden' } })
+  const before = readFileSync(join(root, '.vajra.json'), 'utf-8')
+
+  // The session detail the dashboard renders marks only the allowables attempt offerable.
+  const detail = getUiSession(log.id)
+  const byPath = Object.fromEntries(detail.fileOperations[0].denied.map(entry => [entry.path, entry]))
+  assert.equal(byPath[join(root, 'components', 'button.js')].offerable, true)
+  assert.equal(byPath[join(root, 'components', 'button.js')].allowPath, join(root, 'components', 'button.js'))
+  assert.equal(byPath[join(root, '.git', 'config')].offerable, false, 'a protected Git path is never offered')
+  assert.equal(byPath[join(root, 'secret.env')].offerable, false, 'a hidden path is never offered')
+  assert.match(extractDashboardScript(), /Stage allow/, 'the dashboard offers to stage an allow for a blocked attempt')
+  assert.match(extractDashboardScript(), /control\/draft\/allow-denied/, 'staging goes through the draft route, never a save')
+
+  const staged = await call('/api/draft/allow-denied', { method: 'POST', body: { path: join(root, 'components', 'button.js'), op: 'write' } })
+  assert.equal(staged.status, 200, JSON.stringify(await staged.clone().json()))
+  assert.deepEqual((await staged.json()).path, 'components/button.js')
+  assert.equal(readFileSync(join(root, '.vajra.json'), 'utf-8'), before, 'staging an allow wrote nothing')
+  assert.equal(calls.applied, 0, 'staging did not restart the shell')
+  const status = await (await call('/api/status')).json()
+  assert.deepEqual(status.draft.rights, [{
+    path: 'components/button.js',
+    isDir: false,
+    before: { read: true, write: false, delete: false, create: false },
+    after: { read: true, write: true, delete: false, create: false },
+  }], 'the staged change is the file write right, for review')
+
+  for (const [label, body, pattern] of [
+    ['protected Git path', { path: join(root, '.git', 'config'), op: 'write' }, /cannot be allowed with a file rule/],
+    ['hidden path', { path: join(root, 'secret.env'), op: 'read' }, /cannot be allowed with a file rule/],
+    ['never denied', { path: join(root, 'src', 'a.ts'), op: 'write' }, /was not denied to the running shell/],
+    ['wrong operation', { path: join(root, 'components', 'button.js'), op: 'delete' }, /was not denied to the running shell/],
+  ]) {
+    const refused = await call('/api/draft/allow-denied', { method: 'POST', body })
+    assert.equal(refused.status, 400, label)
+    assert.match((await refused.json()).error, pattern, label)
+  }
+  assert.equal((await (await call('/api/status')).json()).draft.rights.length, 1, 'the refusals staged nothing more')
+
+  // Saving the reviewed batch writes the one right and restarts, like any staged change.
+  assert.equal((await call('/api/draft/save', { method: 'POST', body: {} })).status, 202)
+  assert.equal(calls.applied, 1)
+  assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf-8')).paths, { 'src/': { write: true }, 'components/button.js': { write: true } })
+})
+
 test('discarding a staged batch leaves the policy file untouched, and saving with nothing staged changes nothing', async t => {
   const { call, root, calls } = await panel(t, { policy: { version: 1 } })
   const before = readFileSync(join(root, '.vajra.json'), 'utf-8')
@@ -202,6 +274,19 @@ test('the Git access control saves only validated modes through the control sock
   assert.equal(readFileSync(join(root, '.vajra.json'), 'utf-8'), before)
   assert.match(extractDashboardScript(), /control\/draft\/git/, 'the dashboard stages the Git mode through the control socket route')
   assert.match(extractDashboardScript(), /control\/draft\/save/, 'the dashboard saves a staged batch through the control socket route')
+})
+
+test('a --git commit session shows commits as allowed and refuses to pretend it made git read-only', async t => {
+  const { call, root } = await panel(t, { gitFlag: true })
+  mkdirSync(join(root, '.git'))
+  assert.equal((await (await call('/api/status')).json()).git, 'commit', 'the file says nothing, the flag says commit')
+  for (const route of ['/api/git', '/api/draft/git']) {
+    const refused = await call(route, { method: 'POST', body: { git: 'read-only' } })
+    assert.equal(refused.status, 400, route)
+    assert.match((await refused.json()).error, /started with --git commit/)
+  }
+  assert.equal(existsSync(join(root, '.vajra.json')), false, 'nothing was written')
+  assert.equal((await (await call('/api/status')).json()).draft, null, 'nothing was staged')
 })
 
 test('a change the shell could not start from is a 400 with the reason, and the file is unchanged', async (t) => {

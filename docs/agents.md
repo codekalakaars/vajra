@@ -29,7 +29,7 @@ later. See [cli.md](cli.md).
 | Agent | Writable | Read-only | Overrides |
 |-------|----------|-----------|-----------|
 | `claude` | `~/.claude`, `~/.claude.json`, `~/.cache/claude-cli-nodejs` | Its install folder | `CLAUDE_CONFIG_DIR` (replaces the first two) |
-| `opencode` | `~/.local/share/opencode`, `~/.local/state/opencode`, `~/.cache/opencode` | `~/.config/opencode` | `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME`, `XDG_CONFIG_HOME` |
+| `opencode` | `~/.local/share/opencode`, `~/.local/state/opencode`, `~/.cache/opencode` | `~/.config/opencode` | `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`, `OPENCODE_CONFIG_DIR` |
 | `codex` | `~/.codex` | Its install folder | `CODEX_HOME` |
 
 - **Environment variables** kept in filtered mode: claude `ANTHROPIC_*`,
@@ -41,6 +41,27 @@ later. See [cli.md](cli.md).
   install. Codex also runs its own sandbox inside this one.
 - Run one Claude session at a time: it updates `~/.claude.json` in place, because
   the home folder is closed to lock and temporary files.
+- OpenCode always runs with its own private server inside the sandbox
+  (`--standalone`, added on the subcommands that accept it): its background
+  service runs outside, and a client that attached to it would run its commands
+  there, outside the sandbox. Its registration files (`service.json` and its
+  channel spellings, plus the handoff ticket) never enter the sandbox:
+  `OPENCODE_PASSWORD` and `OPENCODE_SERVER_PASSWORD` are removed from the
+  environment, a given `--server` is refused, the read-only config folder is
+  rebuilt without them, and the state folder on this machine is not mounted
+  at all. In its place the shell gets Vajra's own persistent copy of the state
+  folder (under Vajra's state directory, `opencode-state`), mounted writable
+  at the usual path and seeded once, on first use, from the ordinary files of
+  the host folder — never the registration, lock or handoff files, and never
+  through a symbolic link. From then on the two are separate: safe-save
+  renames and new files inside persist across sessions in the copy, changes
+  made inside do not reach the outside OpenCode, and changes made outside do
+  not enter. Two OpenCode sessions at once share the one copy, as they shared
+  the host folder before. Saved conversations still list inside, from the
+  same data folder, which stays shared. The config folder keeps its snapshot
+  behaviour: it is read-only inside, rebuilt from launch, so a settings file
+  added on this machine during a session appears at the next launch. See
+  [threat-model.md](threat-model.md).
 
 ## First run on a fresh home
 

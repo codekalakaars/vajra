@@ -1,6 +1,6 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ALLOW_DEGRADED, ALLOW_ROOT, currentCapabilities, judgeEnforcement } from '../guard/enforcement.js'
 import { buildShellGuardPolicy, existingShellGrantPaths } from '../guard/shell-policy.js'
@@ -16,12 +16,14 @@ import { detectEcosystemPresets, detectProject, type InitProposal } from './init
 import { timingMeasure } from '../timing.js'
 import { defaultNetwork, effectiveUserNetwork } from '../guard/default-network.js'
 import { AGENTS, agentScopeLine, resolveAgents, relativeOverrideNotes } from '../guard/agents.js'
+import { OPENCODE_SERVER_REFUSAL, opencodeStandaloneArgs } from '../guard/opencode-args.js'
 import { buildConfinedEnv } from '../guard/env-policy.js'
 import { createAgentState } from '../session/agent-state.js'
 import { removeTree } from '../session/remove-tree.js'
 import { removeIfKilled } from '../session/reaper.js'
 import { compactPaths, displaySafe, labelledLines, listLines, proseLines, terminalWidth, wrapUnits } from './display.js'
 import { ensureProjectCache, projectCacheDir } from '../session/caches.js'
+import { ensureVajraOpencodeState, realPathAnywhere } from '../session/opencode-state.js'
 import { auditGitStateAgainstPrevious, formatGitAudit, readGitAuditSnapshot, snapshotGitState, writeGitAuditSnapshot, type GitAuditSnapshot } from '../session/git-audit.js'
 import { OPENCODE_CAPTURE_FILE, SHIM_DIR, refreshNotice, writeNotice, type NoticeInput } from '../session/notice.js'
 import type { NetworkSession } from '../network/session.js'
@@ -96,6 +98,7 @@ export interface SessionLaunchOptions {
   loopbackPorts?: readonly LoopbackEndpoint[]
   publishPorts?: readonly number[]
   networkMode?: 'open' | 'restricted'
+  gitCommit?: boolean
   // A passed-in resolution is used only when its recorded inputs match this call's preset, command, agent and network mode; anything else resolves fresh, so a resolution can never be reused across a policy edit or a different command.
   resolution?: LaunchPolicyResolution
   cgroup?: { mode: CgroupMode; parentDir?: string; limits: CgroupLimits }
@@ -126,6 +129,10 @@ export interface LaunchPolicyResolution {
   grantRead: string[]
   grantWrite: string[]
   resolutionKey: string
+  // Only for the no-file balanced default: why a folder or root creation is blocked, and which top-level
+  // folders it leaves read-only, so startup can name both instead of leaving them to be inferred.
+  blockedFolders: InitProposal['blockedFolders']
+  readOnlyTopLevel: string[]
 }
 
 function trustCommandFor(projectRoot: string, agent: string | null): string {
@@ -146,8 +153,8 @@ export interface ProjectConsent {
   line: string | null
 }
 
-function resolutionInputsKey(options: { preset?: 'balanced' | 'review'; command?: readonly string[]; agent?: string; networkMode?: 'open' | 'restricted' }): string {
-  return JSON.stringify([options.preset ?? null, options.command ?? null, options.agent ?? null, options.networkMode ?? null])
+function resolutionInputsKey(options: { preset?: 'balanced' | 'review'; command?: readonly string[]; agent?: string; networkMode?: 'open' | 'restricted'; gitCommit?: boolean }): string {
+  return JSON.stringify([options.preset ?? null, options.command ?? null, options.agent ?? null, options.networkMode ?? null, options.gitCommit === true])
 }
 
 interface DetectionReuse {
@@ -165,7 +172,7 @@ const sameOverload = (a: OverloadSettings, b: OverloadSettings): boolean =>
 const sameLimits = (a: LimitsSettings, b: LimitsSettings): boolean =>
   a.maxDiskBytes === b.maxDiskBytes && a.maxProcesses === b.maxProcesses
 
-export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balanced' | 'review'; command?: readonly string[]; agent?: string; networkMode?: 'open' | 'restricted'; detected?: DetectionReuse } = {}): LaunchPolicyResolution {
+export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balanced' | 'review'; command?: readonly string[]; agent?: string; networkMode?: 'open' | 'restricted'; gitCommit?: boolean; detected?: DetectionReuse } = {}): LaunchPolicyResolution {
   const direct = options.command !== undefined && options.command.length > 0
 
   const rawHome = process.env.HOME ?? homedir()
@@ -287,6 +294,8 @@ export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balan
     overloadEffective = floorOverload(basePolicy.overload, user?.overload).effective
     limitsEffective = floorLimits(basePolicy.limits, user?.limits).effective
   }
+  // --git commit is the developer's own typed choice for this run only, like --network open: it overrides the file and the configuration floor for this run, writes and trusts nothing, and still goes through the loader's commit-mode checks and the view's read-only pins below.
+  if (options.gitCommit === true) effectiveGit = 'commit'
   const overloadChanged = !sameOverload(overloadEffective, basePolicy.overload)
   const limitsChanged = !sameLimits(limitsEffective, basePolicy.limits)
   const networkChanged = !sameNetwork(networkEffective, basePolicy.network)
@@ -334,7 +343,9 @@ export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balan
     const handed = JSON.stringify(baseTop)
     if (handed.length < 100_000) innerOverride = baseTop
   }
-  const dropped = floorResult !== null && !trusted && floorResult.loose.length > 0
+  // A --git commit run has already answered for the git key, so it is not listed as dropped or put to the developer again; every other looser key keeps its consent step.
+  const looseKeys = floorResult === null ? [] : options.gitCommit === true ? floorResult.loose.filter(item => item.key !== 'git') : floorResult.loose
+  const dropped = floorResult !== null && !trusted && looseKeys.length > 0
   const guardOff = floorResult?.guardOff === true
   const trustCommand = trustCommandFor(projectRoot, agentName)
   let consentLine: string | null = null
@@ -352,17 +363,17 @@ export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balan
     }
     if (!trusted && floorResult.loose.some(item => item.key === 'limits' && item.userFloor)) floorLines.push(`vajra: ignored .vajra.json limits: it is looser than ${who}\n`)
     if (dropped) {
-      const names = floorResult.loose.map(item => item.key).join(', ')
-      consentLine = `vajra: ignored .vajra.json ${names}: looser than ${floorResult.loose.every(item => item.userFloor) ? 'your configuration' : 'the built-in defaults'}; to review and apply ${floorResult.loose.length === 1 ? 'it' : 'them'} for this project run: ${trustCommand}\n`
+      const names = looseKeys.map(item => item.key).join(', ')
+      consentLine = `vajra: ignored .vajra.json ${names}: looser than ${looseKeys.every(item => item.userFloor) ? 'your configuration' : 'the built-in defaults'}; to review and apply ${looseKeys.length === 1 ? 'it' : 'them'} for this project run: ${trustCommand}\n`
       floorLines.push(consentLine)
     }
   }
   if (floorResult !== null && floorResult.loose.length === 0 && fileHash !== null) noteCleanText(projectReal, fileHash)
-  const consent: ProjectConsent = { project: projectReal, fileHash, trusted, loose: floorResult?.loose ?? [], dropped, guardOff, trustCommand, line: consentLine }
+  const consent: ProjectConsent = { project: projectReal, fileHash, trusted, loose: looseKeys, dropped, guardOff, trustCommand, line: consentLine }
 
   const standingNetwork = options.networkMode === undefined
     ? policy.network
-    : loadLaunchPolicy(projectRoot, { ...(options.preset !== undefined ? { preset: options.preset } : {}), ...(options.command !== undefined ? { command: options.command } : {}), ...(options.agent !== undefined ? { agent: options.agent } : {}), detected: { proposal: ecosystems, done: detectionDone, presets: detectedPresets } }).policy.network
+    : loadLaunchPolicy(projectRoot, { ...(options.preset !== undefined ? { preset: options.preset } : {}), ...(options.command !== undefined ? { command: options.command } : {}), ...(options.agent !== undefined ? { agent: options.agent } : {}), ...(options.gitCommit !== undefined ? { gitCommit: options.gitCommit } : {}), detected: { proposal: ecosystems, done: detectionDone, presets: detectedPresets } }).policy.network
 
   const diskRank = (bytes: number): number => (bytes === 0 ? Infinity : bytes)
   const limitSources: LaunchPolicyResolution['limitSources'] = {
@@ -402,6 +413,8 @@ export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balan
     grantRead: user?.grantsRead.map(grant => grant.path) ?? [],
     grantWrite: user?.grantsWrite.map(grant => grant.path) ?? [],
     resolutionKey: resolutionInputsKey(options),
+    blockedFolders: !hasPolicyFile && effectivePreset === 'balanced' ? ecosystems?.blockedFolders ?? [] : [],
+    readOnlyTopLevel: !hasPolicyFile && effectivePreset === 'balanced' ? ecosystems?.readOnlyTopLevel ?? [] : [],
   }
 }
 
@@ -413,6 +426,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     ...(options.command !== undefined ? { command: options.command } : {}),
     ...(options.agent !== undefined ? { agent: options.agent } : {}),
     ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
+    ...(options.gitCommit !== undefined ? { gitCommit: options.gitCommit } : {}),
   }
   const resolution = options.resolution !== undefined && options.resolution.resolutionKey === resolutionInputsKey(launchOptions)
     ? options.resolution
@@ -446,6 +460,16 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   const rawShellEnv = { ...developerEnv, ...vajraOverrides }
   const direct = resolution.direct
   const chosen = resolution.chosen
+  // A directly started OpenCode gets its private server (see guard/opencode-args.ts); the launcher shim does
+  // the same for OpenCode typed in the shell. Refused here, before anything is created, when it names a server.
+  let standaloneAdded = false
+  let launchCommand: readonly string[] | undefined = options.command
+  if (direct && options.command !== undefined && options.command.length > 0 && basename(options.command[0] as string) === 'opencode') {
+    const adjusted = opencodeStandaloneArgs(options.command.slice(1))
+    if (adjusted === null) throw new Error(OPENCODE_SERVER_REFUSAL)
+    standaloneAdded = adjusted.length !== options.command.length - 1
+    launchCommand = [options.command[0] as string, ...adjusted]
+  }
   const madeState = createAgentState(direct && chosen.length === 1 ? chosen : [], rawShellEnv)
   const envAgentProfiles = chosen
   const confinedEnv = buildConfinedEnv({
@@ -533,8 +557,70 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
       : linkedWorktree.grants
     : []
   const linkedWritePaths = linkedCommit && linkedWorktree ? linkedWorktree.writableGrants : []
-  const grantPolicy = buildShellGuardPolicy(projectRoot, cacheDir, tmpDir, rawShellEnv, [SHIM_DIR], runtimePackages, direct ? options.command ?? null : null, options.agent, linkedReadPaths, { read: resolution.grantRead, write: resolution.grantWrite }, linkedWritePaths)
+  const grantPolicy = buildShellGuardPolicy(projectRoot, cacheDir, tmpDir, rawShellEnv, [SHIM_DIR], runtimePackages, direct ? launchCommand ?? null : null, options.agent, linkedReadPaths, { read: resolution.grantRead, write: resolution.grantWrite }, linkedWritePaths)
   const grants = existingShellGrantPaths(grantPolicy, home, tmpDir)
+  // Folders whose registration files must not exist in the shell (OpenCode's background service): rebuilt in
+  // the view from a tmpfs with only the staying entries bound back, so a registration written on the host
+  // during the session is as invisible as one that was there at launch. A folder outside HOME cannot be
+  // rebuilt (its parent is not in the view), so a granted one there refuses the start instead of leaking.
+  const concealedMounts: { dir: string; writable: boolean; entries: { source: string; dest: string }[] }[] = []
+  const concealedPaths = new Set<string>()
+  for (const spec of grantPolicy.concealedDirs) {
+    let dir: string
+    try { dir = realpathSync(spec.dir) } catch { continue }
+    if (!isDirectory(dir)) continue
+    if (!isUnder(home, dir)) {
+      throw new Error(`vajra: ${dir} holds OpenCode background-service files that must stay unreadable in the shell, but the folder is outside HOME, where the view cannot hide them exactly; refusing to start rather than expose them. Point the folder under HOME, or move the server's files there`)
+    }
+    const entries = spec.entries
+      .map(name => join(dir, name))
+      .filter(path => existsSync(path))
+      .map(path => ({ source: path, dest: path }))
+    concealedMounts.push({ dir, writable: spec.writable, entries })
+    concealedPaths.add(dir)
+    for (const entry of entries) concealedPaths.add(entry.dest)
+  }
+  // Writable folders bound from a Vajra-owned persistent copy instead (OpenCode's state folder): the host
+  // folder is not mounted at all, so no registration file of an outside server can enter, whenever it
+  // starts, and the folder in the shell is a real one whose changes persist in the copy. Seeding happens
+  // here, on the host, before anything is mounted; a copy that cannot be made refuses the start rather
+  // than fall back to a session whose state would vanish or leak.
+  const redirectedMounts: { source: string; dest: string }[] = []
+  const redirectedSkipped: string[] = []
+  let redirectedSkippedCount = 0
+  {
+    const underOrEqual = (path: string, root: string): boolean => path === root || path.startsWith(`${root}/`)
+    const projectAnywhere = realPathAnywhere(projectRoot)
+    const systemRoots = ['/usr', '/etc', '/bin', '/sbin', '/lib', '/lib64', '/proc', '/dev', '/sys', '/run', '/opt']
+    for (const spec of grantPolicy.redirectedDirs) {
+      const dest = realPathAnywhere(spec.dir)
+      const sourceAnywhere = realPathAnywhere(spec.source)
+      if (dest === '/') throw new Error(`refusing to start: OpenCode's state folder resolves to the filesystem root, where Vajra cannot mount its private copy. Point XDG_STATE_HOME at a folder under your home`)
+      for (const root of systemRoots) {
+        if (underOrEqual(dest, root)) throw new Error(`refusing to start: OpenCode's state folder ${spec.dir} resolves to ${dest}, under ${root}, where the view cannot mount Vajra's private copy over it. Point XDG_STATE_HOME at a folder under your home or another writable place`)
+      }
+      // A destination merely inside the project is not refused here: it is the shape of a home inside the
+      // project (the test harness, an allowed home project), and the launch entry point already refuses a
+      // Vajra state directory inside the project, which sits beside this folder under the same base.
+      // Landlock also drops grants inside the project as usual. Only a destination covering the project
+      // could shadow it wholesale, and that stays a refusal.
+      if (underOrEqual(projectAnywhere, dest)) throw new Error(`refusing to start: OpenCode's state folder ${spec.dir} resolves to ${dest}, which contains the project, where Vajra cannot mount its private copy without covering project files. Point XDG_STATE_HOME at a folder outside the project`)
+      if (dest === home || underOrEqual(home, dest)) throw new Error(`refusing to start: OpenCode's state folder ${spec.dir} resolves to ${dest}, which is your home directory or contains it, where Vajra cannot mount its private copy. Point XDG_STATE_HOME at a folder under your home, such as ~/.local/state`)
+      if (sourceAnywhere === dest || underOrEqual(sourceAnywhere, dest) || underOrEqual(dest, sourceAnywhere)) throw new Error(`refusing to start: Vajra's private OpenCode copy at ${spec.source} resolves onto or inside OpenCode's state folder ${dest}, so mounting it there would expose the host folder instead. Point XDG_STATE_HOME at a folder whose vajra subfolder is separate`)
+      concealedPaths.add(dest)
+      // Inside the project the mountpoint must already exist in the read-only project mount (the staged
+      // home placeholder is covered by that mount), so a folder that is not there on this machine keeps
+      // the old behaviour — no mount — rather than failing the launch over a folder nothing will use.
+      // Real launches never reach this shape: the entry point refuses a state directory in the project.
+      if (underOrEqual(dest, projectAnywhere) && !isDirectory(spec.dir)) continue
+      const seeded = ensureVajraOpencodeState(spec.dir, spec.source)
+      redirectedSkipped.push(...seeded.skipped)
+      redirectedSkippedCount += seeded.skippedCount
+      redirectedMounts.push({ source: realpathSync(spec.source), dest })
+    }
+  }
+  const viewReadOnlyGrants = grants.readOnly.filter(path => !concealedPaths.has(path))
+  const viewReadWriteGrants = grants.readWrite.filter(path => !concealedPaths.has(path))
   const workingDir = options.workingDir ?? projectRoot
   const quiet = options.headless === true || options.verbose !== true
   // `--trace`: one end stays with the outer supervisor; the other is passed to bubblewrap as an inherited fd and reaches the inner guard as fd 3, where it is closed before the command runs.
@@ -550,7 +636,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   }
   // The session name as data for the inner guard's prompt (an argv word, never shell code), and the inner guard escapes it for PS1.
   const effectiveSessionName = cleanSessionName(options.sessionName) ?? defaultSessionName(direct ? (chosen.length === 1 ? chosen[0]?.name ?? null : null) : null, projectRoot)
-  const inner = [nodeBinary, join(dirname(fileURLToPath(import.meta.url)), 'shell-inner.js'), projectRoot, JSON.stringify(view.hidden), JSON.stringify(resume ?? []), cacheDir, tmpDir, JSON.stringify(grantPolicy), restricted ? SANDBOX_EGRESS_SOCKET : '', JSON.stringify(learning ? ['*:443'] : restricted ? [...(options.network?.allow ?? [])] : []), JSON.stringify(direct ? options.command : []), resolution.innerOverride === undefined ? '' : JSON.stringify(resolution.innerOverride), workingDir, options.headless ? '1' : '', quiet ? '1' : '', traceSocket === undefined ? '' : '3', options.traceReads === true ? '1' : '', JSON.stringify(restricted ? [...loopbackPorts] : []), JSON.stringify(inbound === undefined ? [] : inbound.ports), JSON.stringify(effectiveSessionName), options.traceExecOnly === true ? '1' : '', policy.fromFile ? '1' : '']
+  const inner = [nodeBinary, join(dirname(fileURLToPath(import.meta.url)), 'shell-inner.js'), projectRoot, JSON.stringify(view.hidden), JSON.stringify(resume ?? []), cacheDir, tmpDir, JSON.stringify(grantPolicy), restricted ? SANDBOX_EGRESS_SOCKET : '', JSON.stringify(learning ? ['*:443'] : restricted ? [...(options.network?.allow ?? [])] : []), JSON.stringify(direct ? launchCommand ?? [] : []), resolution.innerOverride === undefined ? '' : JSON.stringify(resolution.innerOverride), workingDir, options.headless ? '1' : '', quiet ? '1' : '', traceSocket === undefined ? '' : '3', options.traceReads === true ? '1' : '', JSON.stringify(restricted ? [...loopbackPorts] : []), JSON.stringify(inbound === undefined ? [] : inbound.ports), JSON.stringify(effectiveSessionName), options.traceExecOnly === true ? '1' : '', policy.fromFile ? '1' : '']
   const grantedNames = AGENTS.filter(agent => grantPolicy.agentState.some(state => state.name === agent.name)).map(agent => agent.name)
   const everyAgent = grantedNames.length === AGENTS.length
   const messages: string[] = createdStateMessage(madeState.created, home, outputWidth).map(line => `${line}\n`)
@@ -566,6 +652,10 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     messages.push(`vajra: working directory: ${workingDir} (inside the project at ${projectRoot})\n`)
   }
   messages.push(...agentStateMessage(grantPolicy.agentState, home, everyAgent, outputWidth).map(line => `${line}\n`))
+  if (standaloneAdded) messages.push('vajra: opencode runs with its own private server (--standalone) in this sandbox\n')
+  if (concealedMounts.length > 0) messages.push('vajra: opencode background-service registration files are hidden in this shell\n')
+  if (redirectedMounts.length > 0) messages.push('vajra: opencode state in this shell is Vajra\u2019s own persistent copy at its usual path: the folder on this machine is not mounted, so an outside server\u2019s registration files never enter, and changes made here stay in the copy. Saved conversations still come from the shared data folder\n')
+  if (redirectedSkippedCount > 0) messages.push(`vajra: warning: ${redirectedSkippedCount} ${redirectedSkippedCount === 1 ? 'entry' : 'entries'} in your opencode state folder could not be copied into Vajra's private copy and will be missing inside: ${redirectedSkipped.map(name => displaySafe(name)).join(', ')}${redirectedSkippedCount > redirectedSkipped.length ? ` and ${redirectedSkippedCount - redirectedSkipped.length} more` : ''}\n`)
   if (!direct || chosen.length > 1) messages.push(`vajra: ${agentScopeLine(chosen)}\n`)
   if (grantedNames.length > 1) {
     messages.push(everyAgent
@@ -585,9 +675,32 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     : 'vajra: no .vajra.json here, so the project is read-only (--preset review). Add rules in the dashboard (vajra ui), or see docs/project-policy.md\n')
   if (view.hidden.length > 0) messages.push(...listLines('vajra: hidden:', view.hidden, outputWidth, { compact: true }).map(line => `${line}\n`))
   if (view.writable.length > 0) messages.push(...listLines('vajra: writable:', view.writable, outputWidth, { compact: true }).map(line => `${line}\n`))
+  // Said as warnings so the quiet status keeps them: a missing writable folder or a missing create right is
+  // otherwise only inferable from the writable and hidden lists on their own.
+  const boundedSecretNames = (names: readonly string[], shown: number): string => names.length <= shown ? names.join(', ') : `${names.slice(0, shown).join(', ')} and ${names.length - shown} more`
+  for (const blocked of resolution.blockedFolders) {
+    const secrets = boundedSecretNames(blocked.secrets, 3)
+    const several = blocked.secrets.length > 1
+    const moveHelp = `Move the hidden name${several ? 's' : ''} into a folder hidden as a whole (such as secrets/), or remove ${several ? 'them' : 'it'}`
+    if (blocked.folder === '') {
+      messages.push(...proseLines(`vajra: warning: new files cannot be created at the project root because hidden ${secrets} ${several ? 'are' : 'is'} there; existing root files and folders keep their usual rights. ${moveHelp}, to allow creating files at the root again.`, outputWidth).map(line => `${line}\n`))
+    } else if (blocked.expanded > 0) {
+      messages.push(...proseLines(`vajra: warning: ${blocked.folder}/ stays read-only as a whole because it holds hidden ${secrets}; ${blocked.expanded} existing path${blocked.expanded === 1 ? '' : 's'} inside it ${blocked.expanded === 1 ? 'is' : 'are'} writable individually, but new names cannot be created directly in ${blocked.folder}/. Move the hidden name${several ? 's' : ''} out of ${blocked.folder}/ into a folder hidden as a whole (such as secrets/), or remove ${several ? 'them' : 'it'}, to allow ${blocked.folder}/ as a whole.`, outputWidth).map(line => `${line}\n`))
+    } else if (blocked.capped) {
+      messages.push(...proseLines(`vajra: warning: ${blocked.folder}/ stays read-only because it holds hidden ${secrets}; it has too many names to list the others individually, and new names cannot be created directly in ${blocked.folder}/. Move the hidden name${several ? 's' : ''} out of ${blocked.folder}/ into a folder hidden as a whole (such as secrets/), or remove ${several ? 'them' : 'it'}, to allow ${blocked.folder}/ as a whole.`, outputWidth).map(line => `${line}\n`))
+    } else {
+      messages.push(...proseLines(`vajra: warning: ${blocked.folder}/ stays read-only because it holds hidden ${secrets}, so new names cannot be created directly in ${blocked.folder}/. Move the hidden name${several ? 's' : ''} out of ${blocked.folder}/ into a folder hidden as a whole (such as secrets/), or remove ${several ? 'them' : 'it'}, to allow ${blocked.folder}/ as a whole.`, outputWidth).map(line => `${line}\n`))
+    }
+  }
+  if (resolution.readOnlyTopLevel.length > 0) {
+    const shown = resolution.readOnlyTopLevel.slice(0, 8).map(name => `${name}/`)
+    const rest = resolution.readOnlyTopLevel.length - shown.length
+    messages.push(...proseLines(`vajra: warning: read-only folders in the default policy: ${shown.join(', ')}${rest > 0 ? ` (+${rest} more)` : ''}. Run vajra init to choose folders to make writable, or allow them in the dashboard (vajra ui).`, outputWidth).map(line => `${line}\n`))
+  }
   if (policy.git === 'commit') messages.push('vajra: git commit mode is on; git configuration changes and worktree/submodule setup commands are blocked by policy. Ask the developer to run them outside this shell.\n')
   if (linkedWorktree && policy.git === 'commit') messages.push(`vajra: linked worktree commit mode: this worktree's admin directory and the common objects, refs and logs/refs at ${linkedWorktree.commonDir} are writable, so any branch of the main repository can be moved; its config is shown scrubbed of credentials, and config, hooks, packed-refs and the pointer files stay read-only or absent.\n`)
-  else if (linkedWorktree) messages.push(`vajra: linked worktree: read-only git metadata at ${linkedWorktree.commonDir} (its config is shown scrubbed of credentials); git commands that write under .git will fail unless git commit mode is enabled for this project.\n`)
+  else if (linkedWorktree) messages.push(`vajra: linked worktree: read-only git metadata at ${linkedWorktree.commonDir} (its config is shown scrubbed of credentials); git commands that write under .git will fail unless the developer enables git commit mode for this project (the dashboard's Git mode, "git": "commit" in .vajra.json trusted with vajra trust, or --git commit for this run).\n`)
+  else if (hasGitMetadata && policy.git !== 'commit') messages.push('vajra: git is read-only: git add, commit, branch and other commands that write under .git will fail. The developer can enable git commit mode (the dashboard\'s Git mode, "git": "commit" in .vajra.json trusted with vajra trust, or --git commit for this run).\n')
   const scrubLine = scrubStore.summaryLine()
   if (scrubLine) messages.push(scrubLine)
   const scrubWarning = scrubStore.warningLine()
@@ -642,6 +755,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     statusLines.push(...listLines('  writable:', view.writable.length > 0 ? view.writable : ['none (read-only)'], outputWidth, { compact: true }))
     if (view.creatable.length > 0) statusLines.push(...listLines('  create in:', view.creatable, outputWidth, { compact: true }))
     statusLines.push(...listLines('  hidden:', view.hidden.length > 0 ? view.hidden : ['none'], outputWidth, { compact: true }))
+    if (hasGitMetadata && policy.git !== 'commit') statusLines.push(...labelledLines('  git:', 'read-only (commits blocked; developer: dashboard Git mode, "git": "commit" + vajra trust, or --git commit)', outputWidth))
     if (!options.headless) statusLines.push(...labelledLines('  env:', policy.env.mode, outputWidth))
     if (learning) {
       statusLines.push(...labelledLines('  network:', 'learning (every host on 443 allowed and logged)', outputWidth))
@@ -685,6 +799,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
       creatable: view.creatable,
       hidden: view.hidden,
       gitCommit: policy.git === 'commit',
+      gitReadOnly: hasGitMetadata && policy.git !== 'commit',
       gitLinkedWorktree: linkedWorktree !== null,
       nestedGitScan: view.gitScanDirectories > 0,
       ...(restricted && !learning ? { network: { mode: 'restricted' as const, allow: [...policy.network.effective] } } : {}),
@@ -702,7 +817,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   ].filter(mount => existsSync(mount.source))
   // The linked worktree's pieces are mounted by the view plan, never as generic grants: a generic bind of a writable piece would land before the plan's read-only pins over it.
   const linkedGrantPaths = new Set([...(linkedWorktree?.grants ?? []), ...linkedWritePaths, ...(linkedCommit && linkedWorktree ? [join(linkedWorktree.commonDir, 'logs'), ...linkedWorktree.protectedBinds] : [])])
-  const readWriteGrants = [...grants.readWrite.filter(path => !linkedGrantPaths.has(path)).map(path => ({ source: path, dest: path })), { source: tmpSource, dest: tmpDir }]
+  const readWriteGrants = [...viewReadWriteGrants.filter(path => !linkedGrantPaths.has(path)).map(path => ({ source: path, dest: path })), { source: tmpSource, dest: tmpDir }]
   const homeAliases = grantPolicy.viewAliases.filter(alias => isUnder(home, alias.path))
   const boundRoots = [...grants.readOnly, ...grants.readWrite, '/usr', '/etc', '/bin', '/sbin', '/lib', '/lib64', projectRoot]
   const isBound = (path: string) => boundRoots.some(root => path === root || path.startsWith(`${root}/`))
@@ -713,6 +828,9 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     ...readWriteGrants.map(grant => ({ path: grant.dest, directory: isDirectory(grant.source) })),
     ...readOnlyMounts.map(mount => ({ path: mount.dest, directory: isDirectory(mount.source) })),
     ...(isUnder(home, projectRoot) ? [{ path: projectRoot, directory: true }] : []),
+    // A redirected folder under home needs its placeholder dir in the staged home even when the folder on
+    // this machine does not exist yet (then no grant above names it): the late bind mounts over it.
+    ...redirectedMounts.filter(mount => isUnder(home, mount.dest)).map(mount => ({ path: mount.dest, directory: true })),
   ]
   const homeStage = stageHome(home, homeEntries, homeAliases)
 
@@ -752,7 +870,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   })()
   let args: string[]
   try {
-    args = bubblewrapArgs({ projectRoot, view, command: inner, readOnlyGrants: grants.readOnly.filter(path => path !== SHIM_DIR && !linkedGrantPaths.has(path)), readWriteGrants, viewAliases: symlinkAliases, home: { source: homeStage, dest: home }, readOnlyMounts, workingDir, ...(restricted ? { network: { socketPath: (options.network as NetworkSession).socketPath, sandboxSocketPath: SANDBOX_EGRESS_SOCKET, ...(inbound === undefined ? {} : { inboundDir: inbound.dir }) } } : {}), ...(createdCgroup === undefined ? {} : { cgroup: { source: createdCgroup.path, dest: SANDBOX_CGROUP_DIR } }) })
+    args = bubblewrapArgs({ projectRoot, view, command: inner, readOnlyGrants: viewReadOnlyGrants.filter(path => path !== SHIM_DIR && !linkedGrantPaths.has(path)), readWriteGrants, viewAliases: symlinkAliases, home: { source: homeStage, dest: home }, readOnlyMounts, concealedDirs: concealedMounts, redirectedMounts, workingDir, ...(restricted ? { network: { socketPath: (options.network as NetworkSession).socketPath, sandboxSocketPath: SANDBOX_EGRESS_SOCKET, ...(inbound === undefined ? {} : { inboundDir: inbound.dir }) } } : {}), ...(createdCgroup === undefined ? {} : { cgroup: { source: createdCgroup.path, dest: SANDBOX_CGROUP_DIR } }) })
   } catch (error) {
     createdCgroup?.cleanup()
     throw error

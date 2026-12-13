@@ -18,9 +18,9 @@ test('each agent resumes with its own option', () => {
 })
 
 test('opencode resumes the exact session it was in, and never the newest conversation in the project', () => {
-  assert.deepEqual(resumeCommand('opencode'), ['opencode'], 'with no known conversation it opens plainly, not with --continue')
-  assert.deepEqual(resumeCommand('opencode', SES_A), ['opencode', '-s', SES_A])
-  assert.deepEqual(resumeCommand('opencode', 'ses_x; rm -rf ~'), ['opencode'], 'a hostile value is refused, never passed through')
+  assert.deepEqual(resumeCommand('opencode'), ['opencode', '--standalone'], 'with no known conversation it opens plainly, not with --continue, always with its own private server')
+  assert.deepEqual(resumeCommand('opencode', SES_A), ['opencode', '--standalone', '-s', SES_A])
+  assert.deepEqual(resumeCommand('opencode', 'ses_x; rm -rf ~'), ['opencode', '--standalone'], 'a hostile value is refused, never passed through')
 })
 
 test('a claude restart keeps its model and permission mode, and does not re-send its prompt', () => {
@@ -53,8 +53,13 @@ test('codex and opencode restarts keep their options behind their own resume opt
   )
   assert.deepEqual(
     rebuildResumeCommand('opencode', ['opencode', '--model', 'x', '--auto', '-p', 'do it']).command,
-    ['opencode', '--model', 'x', '--auto'],
-    'with no session known, kept options are carried over and no continue selector is added',
+    ['opencode', '--model', 'x', '--auto', '--standalone'],
+    'with no session known, kept options are carried over behind --standalone and no continue selector is added',
+  )
+  assert.deepEqual(
+    rebuildResumeCommand('opencode', ['opencode', '--standalone', '--model', 'x', '--server', 'http://127.0.0.1:9']).command,
+    ['opencode', '--model', 'x', '--standalone'],
+    'a named outside server is never carried over, and --standalone is not duplicated',
   )
 })
 
@@ -62,28 +67,28 @@ test('an opencode restart names the session from its closing lines over the laun
   // The person switched conversations inside OpenCode: the id printed as it closed is the one to reopen, not the launch's.
   assert.deepEqual(
     rebuildResumeCommand('opencode', ['opencode', '-s', SES_A, '--continue'], { capturedSessionId: SES_B }).command,
-    ['opencode', '-s', SES_B],
+    ['opencode', '--standalone', '-s', SES_B],
   )
   // A newer conversation elsewhere in the project is irrelevant: only the two sources above are consulted.
   assert.deepEqual(
     rebuildResumeCommand('opencode', ['opencode', '-s', SES_A]).command,
-    ['opencode', '-s', SES_A],
+    ['opencode', '--standalone', '-s', SES_A],
   )
   assert.deepEqual(
     rebuildResumeCommand('opencode', ['opencode', `--session=${SES_A}`]).command,
-    ['opencode', '-s', SES_A],
+    ['opencode', '--standalone', '-s', SES_A],
   )
   assert.deepEqual(
     rebuildResumeCommand('opencode', ['opencode', `-s${SES_A}`]).command,
-    ['opencode', '-s', SES_A],
+    ['opencode', '--standalone', '-s', SES_A],
   )
   assert.deepEqual(
     rebuildResumeCommand('opencode', ['python3', '/tmp/vajra-shims/opencode', '-s', SES_A]).command,
-    ['opencode', '-s', SES_A],
+    ['opencode', '--standalone', '-s', SES_A],
     'the launcher relay process rebuilds from the arguments it was given',
   )
   const plain = rebuildResumeCommand('opencode', ['opencode', '--model', 'x'])
-  assert.deepEqual(plain.command, ['opencode', '--model', 'x'])
+  assert.deepEqual(plain.command, ['opencode', '--model', 'x', '--standalone'])
   assert.match(plain.sessionNote ?? '', /could not be identified/, 'nothing captured and no launch -s: the caller is told to say so')
   assert.equal(rebuildResumeCommand('opencode', ['opencode', '-s', SES_A], { capturedSessionId: SES_B }).sessionNote, undefined)
 })
@@ -97,11 +102,11 @@ test('a hostile or look-alike opencode session id is refused wherever it came fr
   // A refused captured id falls back to the launch selector, then to plainly, never to the refused text.
   assert.deepEqual(
     rebuildResumeCommand('opencode', ['opencode', '-s', SES_A], { capturedSessionId: 'ses_ok-but-no; rm -rf ~' }).command,
-    ['opencode', '-s', SES_A],
+    ['opencode', '--standalone', '-s', SES_A],
   )
   assert.deepEqual(
     rebuildResumeCommand('opencode', ['opencode'], { capturedSessionId: '$(rm -rf ~)' }).command,
-    ['opencode'],
+    ['opencode', '--standalone'],
   )
   // A launch selector that is malformed, missing, doubled, or behind --fork names no reusable conversation.
   for (const argv of [
@@ -111,7 +116,7 @@ test('a hostile or look-alike opencode session id is refused wherever it came fr
     ['opencode', '-s', SES_A, '--fork'],
   ]) {
     const rebuilt = rebuildResumeCommand('opencode', argv)
-    assert.deepEqual(rebuilt.command, ['opencode'], argv.join(' '))
+    assert.deepEqual(rebuilt.command, ['opencode', '--standalone'], argv.join(' '))
     assert.match(rebuilt.sessionNote ?? '', /could not be identified/, argv.join(' '))
   }
 })

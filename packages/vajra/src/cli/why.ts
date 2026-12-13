@@ -107,7 +107,7 @@ interface PathJudgement extends PathAnswer {
   exists: boolean
   ruleKey: string | null
   rel: string | null
-  protectedKind: 'policy-file' | 'protected-git' | null
+  protectedKind: 'policy-file' | 'protected-git' | 'git-read-only' | null
   viaProfile: string | null
 }
 
@@ -387,22 +387,30 @@ function judgePath(givenTarget: string, absolute: string, shown: string, ctx: Ju
     let { read, write } = rights
     // Removing a name requires delete on the parent, not on the name itself.
     let deletable = rel !== '' && rel.includes('/') && projectRights(policy, dirname(rel)).delete
-    let protectedKind: 'policy-file' | 'protected-git' | null = null
+    let protectedKind: 'policy-file' | 'protected-git' | 'git-read-only' | null = null
     let rule: string
     let source = 'project-policy'
     const protectedPaths = [...view.protectedGit, ...view.gitConfigProtected]
     const isProtected = protectedPaths.some(path => shown === path || covers(existingRealOrLexicalPath(path), shown))
+    // A read-only project's own .git is decided by the git setting, not by any path entry (the loader refuses rules naming .git), so its rule says that instead of naming a default.
+    let projectGitExists = false
+    try { lstatSync(join(projectRoot, '.git')); projectGitExists = true } catch { projectGitExists = false }
     if (rel === POLICY_FILE) {
       write = false
       deletable = false
       protectedKind = 'policy-file'
       rule = `${POLICY_FILE} itself stays read-only and undeletable under the policy default`
       source = 'project-policy'
-    } else if (isProtected) {
+    } else if (isProtected && !(view.linkedWorktree !== null && policy.git !== 'commit' && (rel === '.git' || rel.startsWith('.git/')))) {
       write = false
       deletable = false
       protectedKind = 'protected-git'
       rule = `protected git metadata at "${safe(rel)}" is pinned read-only in the view, whatever the folder rights say`
+      source = 'project-policy'
+    } else if (policy.git !== 'commit' && projectGitExists && (rel === '.git' || rel.startsWith('.git/'))) {
+      write = false
+      protectedKind = 'git-read-only'
+      rule = `git is read-only in this project, so "${safe(rel)}" is ${read ? 'readable but not writable' : 'not writable'}; path rules cannot name anything under .git`
       source = 'project-policy'
     } else if (policy.git === 'commit' && (rel === '.git' || rel.startsWith('.git/'))) {
       write = true
@@ -720,6 +728,18 @@ function neededRight(operation: WhyOperation): 'read' | 'write' | 'delete' {
   return 'write'
 }
 
+// The pieces commit mode pins read-only even when it is on (view/plan.ts lists the same names): writing one of those is an outside-the-shell job in both modes, never a commit-mode fix.
+const PROTECTED_GIT_PIECES = ['config', 'config.worktree', 'hooks', 'info/attributes', 'objects/info/alternates', 'objects/info/http-alternates', 'worktrees', 'commondir']
+
+function isProtectedGitPiece(underGit: string): boolean {
+  return PROTECTED_GIT_PIECES.some(piece => underGit === piece || underGit.startsWith(`${piece}/`))
+}
+
+const PROTECTED_GIT_FIX = 'run git commands that change it from outside the shell; git commit mode keeps protected pieces such as config and hooks read-only'
+
+// The only ways to make the project's own .git writable: path rules naming .git are refused by the loader, and a project file's "git": "commit" applies only once that exact file is trusted.
+const GIT_COMMIT_FIX = 'enable git commit mode for this project: the top-level "git": "commit" in .vajra.json (a project file needs your consent with vajra trust before it applies), the dashboard\'s Git mode (vajra ui), or --git commit for this run; path rules cannot name anything under .git'
+
 // The actionable half of a refusal: where the deciding rule lives and what change would allow the
 // operation. Mirrors the file-denial fixes the trace records, with one correction for this command:
 // with no saved policy there is no .vajra.json to edit yet, so the fix says to save one first.
@@ -734,12 +754,24 @@ function pathFix(judgement: PathJudgement, operation: WhyOperation, fromFile: bo
     return 'edit .vajra.json from outside the shell or in the dashboard (vajra ui); the shell itself can never write it'
   }
   if (judgement.protectedKind === 'protected-git') {
-    return 'run git commands that change it from outside the shell, or ask the developer to enable git commit mode for this project'
+    return PROTECTED_GIT_FIX
+  }
+  if (judgement.protectedKind === 'git-read-only') {
+    const underGit = (judgement.rel ?? '.git').slice('.git/'.length)
+    return isProtectedGitPiece(underGit) ? PROTECTED_GIT_FIX : GIT_COMMIT_FIX
   }
   const needed = neededRight(operation)
   if (judgement.rel !== null) {
     const rel = judgement.rel
     const where = fromFile ? 'in .vajra.json' : 'in the saved policy (run vajra init to save the default, or save in the dashboard (vajra ui))'
+    const gitIndex = rel.split('/').indexOf('.git')
+    if (gitIndex >= 0) {
+      const underGit = rel.split('/').slice(gitIndex + 1).join('/')
+      if (isProtectedGitPiece(underGit)) return PROTECTED_GIT_FIX
+      if (gitIndex === 0) return GIT_COMMIT_FIX
+      const repoFolder = rel.split('/').slice(0, gitIndex).join('/')
+      return `add a "${repoFolder}/": { "${needed}": true } entry ${where} (path rules cannot name anything under a .git folder; protected git pieces such as config and hooks stay read-only)`
+    }
     if (operation === 'delete') {
       const parent = dirname(rel)
       if (rel === '' || parent === '.') return 'the project root does not grant deletion of its existing direct children; move the item into a folder with delete rights'
@@ -754,6 +786,13 @@ function pathFix(judgement: PathJudgement, operation: WhyOperation, fromFile: bo
     }
     if (folder !== '.') return `add a "${folder}/": { "${needed}": true } entry ${where}`
     return `add a "${rel}": { "${needed}": true } entry ${where}`
+  }
+  // A linked worktree's common git directory sits outside the project, so its writes are decided by the git setting too, not by a grant.
+  const shownSegments = judgement.path.split('/')
+  const shownGitIndex = shownSegments.indexOf('.git')
+  if (shownGitIndex >= 0) {
+    const underGit = shownSegments.slice(shownGitIndex + 1).join('/')
+    return isProtectedGitPiece(underGit) ? PROTECTED_GIT_FIX : GIT_COMMIT_FIX
   }
   if (judgement.source === 'system-default') {
     const shown = judgement.path

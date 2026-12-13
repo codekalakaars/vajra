@@ -72,7 +72,7 @@ Session options may also be given before `run` (`vajra --project ~/code/app run 
 | `--learn`, `--learn-write`, `--learn-network` | Learning runs: propose file rights from traced attempts, optionally write them, or record which hosts a program uses. Nothing is loosened by learning. See [Learn mode](learn.md). |
 | `--max-processes`, `--max-disk`, `--max-memory`, `--max-cpu`, `--overload-grace`, `--no-overload-guard`, `--cgroup-dir`, `--no-cgroup` | Resource guardrails: polling stops and overload stages, plus optional kernel cgroup2 limits. See [Resource limits](limits.md). |
 | `--trace`, `--trace-exec`, `--trace-reads`, `--no-trace` | What the activity record captures beyond file changes and hosts. See [Activity and tracing](activity.md#tracing). |
-| `--allow-home-project`, `--allow-unscrubbed-git-config` | Deliberate exceptions: allow the project to be the home directory itself (with a warning), or show Git config unscrubbed so credentials in it become readable inside. |
+| `--allow-home-project`, `--allow-unscrubbed-git-config`, `--git commit` | Deliberate exceptions: allow the project to be the home directory itself (with a warning), show Git config unscrubbed so credentials in it become readable inside, or turn Git commit mode on for this run only (writes under `.git` allowed; config, hooks and protected pieces stay read-only; nothing is written or trusted). |
 
 There is no `vajra allow` command. Hosts are allowed with `vajra config set <agent> network.allow <host>:443`, live from the dashboard, or for one run with `--network open`.
 
@@ -132,6 +132,7 @@ Inspects the current project, prints the detected ecosystems, one row per propos
 
 - The proposal is checked with the same parser and view planner used at startup, so a proposal that could not start is refused before it is written.
 - Flags: `--print` (show only), `--yes` (write without asking; required with no terminal), `--force` (replace an existing `.vajra.json`), `--git commit` (the only accepted value: add commit mode), `--create-output-dirs` (create missing literal output folders of detected ecosystems, such as `dist` or `target`; nothing is created from a pattern).
+- At a terminal it names the top-level folders left read-only and asks which to make writable (by number or name) before asking to write; `--yes` and `--print` never ask. A folder holding a hidden secret stays read-only as a whole with its other existing paths listed individually, and startup under the default names the blocking file and the remedy.
 - Without `--force`, an existing file is kept and the differences are printed.
 - The file `vajra init` writes — filtered environment, restricted network — is recorded as trusted for the project.
 

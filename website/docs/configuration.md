@@ -136,7 +136,7 @@ By default Git is **read-only**: the agent can inspect the repository while `.gi
 
 A config file the scrubber cannot parse refuses startup (125) naming the file; `--allow-unscrubbed-git-config` is the explicit way past that refusal, and it prints a warning because those credentials then become readable inside.
 
-`"git": "commit"` is an explicit opt-in, applied only for a trusted file (or your own configuration): the agent may write commits and move branches — in a linked worktree, any branch of the main repository — while config, hooks and pointer files stay read-only or absent.
+`"git": "commit"` is an explicit opt-in, applied only for a trusted file (or your own configuration): the agent may write commits and move branches — in a linked worktree, any branch of the main repository — while config, hooks and pointer files stay read-only or absent. `--git commit` on a session command (`vajra run --git commit -- …`, `vajra --git commit`, `vajra --git commit claude`) turns it on for that run only, writing and trusting nothing. When Git is read-only, the startup status block and the agent’s notice say commits are blocked, and `vajra why --op write .git` names these ways instead of a path entry, which the loader refuses for `.git`.
 
 Some hidden Git state (a new `commondir`, a rebase `exec` line) is detected after the fact rather than prevented, and reported at the next start.
 

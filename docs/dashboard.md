@@ -89,7 +89,7 @@ explains it.
 | **Timeline** | Everything in one list, newest first. Filter by kind (`cmd`, `net`, `file`, `note`) or search the text. A running session opens here. |
 | **Overview** | State, start time, command and network mode, with notes. Ids, paths and limits are under **More details**. An ended session opens here. |
 | **Network** | **Rules** first (see below), then **Traffic**: hosts reached and refused, with counts. |
-| **Files** | **File permissions** first (see below), then **Changes**: files created, modified and deleted, and, for a traced session, the attempts the policy denied. |
+| **Files** | **File permissions** first (see below), then **Changes**: files created, modified and deleted, and, for a traced session, the attempts the policy denied — with **Stage allow** on an attempt a rights change could allow (see below). |
 | **Commands** | Commands the session ran, grouped by program. |
 
 The page refreshes every 2 seconds and keeps your selection, your filters and
@@ -143,6 +143,7 @@ paths, processes, command lines, environment or mount table.
 | **Stop session** | Asks you to confirm, then stops it, as `vajra stop` does. |
 | **Remove** (Earlier list) | Deletes that finished session's record, after asking you to confirm. Running sessions have no Remove. **Remove all** on the Earlier heading deletes the earlier sessions shown in the current view (Agents or Commands); with a search or status filter on, only those shown. |
 | **Allow now** (Network tab) | Adds a refused host to this project's `.vajra.json`. It works on the agent's next attempt, with no restart. |
+| **Stage allow** (Files tab) | Stages the narrowest rights change that would allow one policy-denied file attempt — the file's own write right, create on its folder, delete on its folder, the project root's create, or write on a dependency folder — with the session, for the review panel. It saves nothing: saving the batch and restarting is still your explicit choice. Hidden paths, `.git`, `.vajra.json` and paths outside the project are never offered; their line keeps the fix text saying what to do instead. The denials are policy evaluations, not observed kernel verdicts. |
 | **Copy** (Network tab) | Copies the `vajra config set <agent> network.allow <host>:443` command, which allows the host in every project. |
 | **Export Markdown / JSON** | Downloads the same report `vajra activity export` writes. |
 
@@ -334,10 +335,11 @@ it.
 
 ## Limits
 
-At most 100 sessions, 100 hosts, 100 files per change kind, 100 command lines,
-50 notes and 300 timeline rows are sent; a name or line is cut at 1024
-characters. The page says when something is left out. An untraced session shows
-its commands and file operations as "not recorded", not as empty.
+At most 100 sessions, 100 hosts, 100 files per change kind, 100 blocked file
+attempts, 100 command lines, 50 notes and 300 timeline rows are sent; a name
+or line is cut at 1024 characters. The page says when something is left out.
+An untraced session shows its commands and file operations as "not recorded",
+not as empty, and no denied attempts — which means not looked, not none.
 
 ## API
 
@@ -355,9 +357,10 @@ login route set, and the derived secret it returned, sent as
 | `GET /api/sessions/<id>/control` | What a pending change needs, and refused hosts. |
 | `GET /api/sessions/<id>/control/status` | The session's status: pending change and preview, staged (unsaved) file and Git changes with any conflict against edits made outside the dashboard, Git mode, problem, overload. |
 | `GET /api/sessions/<id>/control/network` | Applied and on-disk network rules, recent denials, and the mode confirmation texts. |
-| `GET /api/sessions/<id>/control/activity` | The running session's bounded activity answer. |
+| `GET /api/sessions/<id>/control/activity` | The running session's bounded activity answer, including blocked file attempts (`blockedFiles`, each marked offerable only when a staged rights change could allow it). |
 | `GET /api/sessions/<id>/control/list?path=<rel>` | One folder's entries with their rights, for the permissions tree. Only `path` is taken from the query. |
 | `POST /api/sessions/<id>/control/draft/rights` | Body as for `/rights` below; stages the change with the session and writes nothing. The page uses this one. |
+| `POST /api/sessions/<id>/control/draft/allow-denied` | Body `{"path": "<recorded path>", "op": "<operation>"}`; stages the narrowest rights change that would allow that recorded, policy-denied attempt and writes nothing. The session re-checks its own record and refuses hidden, protected and outside-project paths. |
 | `POST /api/sessions/<id>/control/draft/git` | Body `{"git": "read-only"}` or `{"git": "commit"}`; stages the Git change with the batch. |
 | `POST /api/sessions/<id>/control/draft/discard` | Forgets the staged batch; `.vajra.json` is untouched. |
 | `POST /api/sessions/<id>/control/draft/save` | Writes the staged batch to `.vajra.json` in one checked write, then restarts like `/apply`; 409 (the batch stays staged) if a rule it touches changed on disk meanwhile. |

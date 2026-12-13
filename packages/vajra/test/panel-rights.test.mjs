@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const dist = join(import.meta.dirname, '..', 'dist')
-const { cleanRelative, draftConflict, inheritedRights, listFolder, rightsFor, saveDraftChanges, saveRights, validateDraftRights, withRights, RightsError } = await import(pathToFileURL(join(dist, 'panel', 'rights.js')).href)
+const { blockedFileAllow, cleanRelative, draftConflict, inheritedRights, listFolder, rightsFor, saveDraftChanges, saveRights, validateDraftRights, withRights, RightsError } = await import(pathToFileURL(join(dist, 'panel', 'rights.js')).href)
 const { loadProjectPolicy } = await import(pathToFileURL(join(dist, 'guard', 'project-policy.js')).href)
 
 function project(t, files, policy) {
@@ -48,6 +48,44 @@ test('paths are cleaned: nothing outside the project, nothing odd', () => {
   assert.equal(cleanRelative(''), '')
   assert.equal(cleanRelative('a/b/'), 'a/b')
   for (const bad of ['../x', '/etc', 'a/../b', 'a//b', 'a\\b', 'a\0b', './a', 7]) assert.throws(() => cleanRelative(bad), RightsError, String(bad))
+})
+
+test('a blocked attempt gets the narrowest staged allow, and what the policy refuses gets none', (t) => {
+  const root = project(t, ['components/button.js', 'lib/db.js', 'node_modules/p/i.js', 'secret.env', 'real.txt', '.git/config'], {
+    version: 1,
+    paths: { 'lib/': { write: true }, 'secret.env': { read: false } },
+  })
+  symlinkSync('real.txt', join(root, 'link.txt'))
+  const at = rel => join(root, rel)
+  // A write to a file that is there: the file's own write right.
+  assert.deepEqual(blockedFileAllow(root, at('components/button.js'), 'write', 'refused'), {
+    path: 'components/button.js', isDir: false, rights: all(true, true), needed: 'write',
+  })
+  // Creating a name in a read-only folder: create on the folder, not write on the new file.
+  assert.deepEqual(blockedFileAllow(root, at('components/new.txt'), 'create', 'refused'), {
+    path: 'components', isDir: true, rights: all(true, false, false, true), needed: 'create',
+  })
+  // Deleting a file: delete (with write and read) on its folder, the only place it can go.
+  assert.deepEqual(blockedFileAllow(root, at('components/button.js'), 'delete', 'refused'), {
+    path: 'components', isDir: true, rights: all(true, true, true), needed: 'delete',
+  })
+  // Inside a dependency folder only the folder itself can carry a rule.
+  assert.deepEqual(blockedFileAllow(root, at('node_modules/p/i.js'), 'write', 'refused'), {
+    path: 'node_modules', isDir: true, rights: all(true, true), needed: 'write',
+  })
+  for (const [label, args] of [
+    ['hidden kind', [at('components/button.js'), 'write', 'hidden']],
+    ['hidden by rule', [at('secret.env'), 'read', 'refused']],
+    ['policy file', [at('.vajra.json'), 'write', 'refused']],
+    ['git path', [at('.git/config'), 'write', 'refused']],
+    ['outside the project', ['/etc/passwd', 'write', 'refused']],
+    ['rename needs two rights', [at('components/button.js'), 'rename', 'refused']],
+    ['symbolic link', [at('link.txt'), 'write', 'refused']],
+    ['already allowed', [at('lib/db.js'), 'write', 'refused']],
+    ['deeper than the sandbox reaches', [at('a/b/c/d/e/f/g/h/i.txt'), 'write', 'refused']],
+  ]) {
+    assert.equal(blockedFileAllow(root, ...args), null, label)
+  }
 })
 
 test('a listing has folders first, the rights of each entry, and why something cannot be changed', (t) => {

@@ -2,11 +2,12 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
+import { trustPolicyFile } from './support/trust.mjs'
 
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
@@ -83,6 +84,104 @@ function fixture(t) {
   }
   return { root, home, project, state, env, why, track, record, policyHashNow }
 }
+
+function makeGit(fx) {
+  const env = { ...fx.env, PATH: '/usr/local/bin:/usr/bin:/bin', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' }
+  const git = (...args) => {
+    const result = spawnSync('git', args, { cwd: fx.project, encoding: 'utf-8', env })
+    assert.equal(result.status, 0, `git ${args.join(' ')}: ${result.stderr}`)
+    return result
+  }
+  git('init', '-q')
+  git('config', 'user.name', 'Vajra Test')
+  git('config', 'user.email', 'vajra@example.invalid')
+  return git
+}
+
+test('why names git commit mode for a read-only .git, with and without --op, and never a .git path entry', t => {
+  const fx = fixture(t)
+  makeGit(fx)
+
+  const refused = fx.why(['--op', 'write', '.git'])
+  assert.equal(refused.status, 1, refused.stdout + refused.stderr)
+  assert.match(refused.stdout, /git is read-only in this project/)
+  assert.match(refused.stdout, /fix: enable git commit mode for this project: the top-level "git": "commit" in \.vajra\.json/)
+  assert.match(refused.stdout, /vajra trust/)
+  assert.match(refused.stdout, /dashboard's Git mode \(vajra ui\)/)
+  assert.match(refused.stdout, /--git commit for this run/)
+  assert.match(refused.stdout, /path rules cannot name anything under \.git/)
+  assert.doesNotMatch(refused.stdout, /add a "\.git\/?": \{ "write": true \}/, 'the refused path entry is never advised')
+
+  const lock = fx.why(['--json', '--op', 'write', '.git/index.lock'])
+  assert.equal(lock.status, 1, lock.stderr)
+  assert.match(JSON.parse(lock.stdout).fix, /"git": "commit"/)
+  assert.doesNotMatch(JSON.parse(lock.stdout).fix, /add a "\.git\//)
+
+  // Without --op the answer keeps its keys and meaning (readable), and the rule itself says the way.
+  const plain = fx.why(['--json', '.git'])
+  assert.equal(plain.status, 0, plain.stderr)
+  const plainAnswer = JSON.parse(plain.stdout)
+  assert.deepEqual(Object.keys(plainAnswer), ['kind', 'target', 'path', 'project', 'agent', 'visible', 'readable', 'writable', 'creatable', 'hidden', 'masked', 'allowed', 'rule', 'source'])
+  assert.match(plainAnswer.rule, /git is read-only in this project/)
+  assert.match(plainAnswer.rule, /path rules cannot name anything under \.git/)
+
+  // Protected pieces stay read-only even in commit mode, so their fix is outside the shell, not commit mode.
+  const config = fx.why(['--op', 'write', '.git/config'])
+  assert.equal(config.status, 1)
+  assert.match(config.stdout, /fix: run git commands that change it from outside the shell; git commit mode keeps protected pieces/)
+  assert.doesNotMatch(config.stdout, /enable git commit mode/)
+})
+
+test('following the why advice for .git literally (top-level "git": "commit", trusted) starts and commits', { skip: skipRealSession }, t => {
+  const fx = fixture(t)
+  const git = makeGit(fx)
+  const run = args => spawnSync(process.execPath, [cli, 'run', '--headless', '--no-browser', '--agent', 'none', '--', 'sh', '-c', args], { cwd: fx.project, encoding: 'utf-8', env: fx.env, timeout: 120_000 })
+
+  const blocked = run('git add -A && git commit -m blocked')
+  assert.notEqual(blocked.status, 0, blocked.stdout + blocked.stderr)
+  assert.match(blocked.stderr, /git: read-only \(commits blocked; developer: dashboard Git mode, "git": "commit" \+ vajra trust, or --git commit\)/)
+  assert.match(blocked.stdout + blocked.stderr, /Unable to create .*\.git\/index\.lock.*Read-only file system|Read-only file system/, 'git still fails read-only before the advice is taken')
+
+  // The advice, literally: the top-level setting plus the consent step it names.
+  const policy = JSON.parse(readFileSync(join(fx.project, '.vajra.json'), 'utf-8'))
+  policy.git = 'commit'
+  writeFileSync(join(fx.project, '.vajra.json'), `${JSON.stringify(policy, null, 2)}\n`)
+  trustPolicyFile(fx.project, fx.env)
+
+  const allowed = run('git add -A && git commit -m allowed')
+  assert.equal(allowed.status, 0, allowed.stdout + allowed.stderr)
+  assert.doesNotMatch(allowed.stderr, /commits blocked/)
+  assert.equal(git('log', '-1', '--pretty=%s').stdout.trim(), 'allowed')
+})
+
+test('--git commit on run, before run and before an agent name commits for that run only', { skip: skipRealSession }, t => {
+  const fx = fixture(t)
+  const git = makeGit(fx)
+  const before = readFileSync(join(fx.project, '.vajra.json'), 'utf-8')
+  const run = (args, env = fx.env) => spawnSync(process.execPath, [cli, ...args], { cwd: fx.project, encoding: 'utf-8', env, timeout: 120_000 })
+
+  const viaRun = run(['run', '--headless', '--no-browser', '--git', 'commit', '--agent', 'none', '--', 'sh', '-c', "git add -A && git commit -m via-flag && ! git config --local user.name Changed && test \"$(git config --local user.name)\" = 'Vajra Test'"])
+  assert.equal(viaRun.status, 0, viaRun.stdout + viaRun.stderr)
+  assert.doesNotMatch(viaRun.stderr, /commits blocked/)
+  assert.equal(readFileSync(join(fx.project, '.vajra.json'), 'utf-8'), before, 'the flag writes no policy file')
+  assert.equal(git('log', '-1', '--pretty=%s').stdout.trim(), 'via-flag')
+
+  writeFileSync(join(fx.project, 'src', 'app.ts'), 'root form\n')
+  const viaRoot = run(['--git', 'commit', 'run', '--headless', '--no-browser', '--agent', 'none', '--', 'sh', '-c', 'git add -A && git commit -m root-form'])
+  assert.equal(viaRoot.status, 0, viaRoot.stdout + viaRoot.stderr)
+  assert.equal(git('log', '-1', '--pretty=%s').stdout.trim(), 'root-form')
+
+  const bin = join(fx.root, 'bin')
+  mkdirSync(bin)
+  writeFileSync(join(bin, 'claude'), "#!/bin/sh\ngit add -A && git commit -m via-agent && echo agent-committed\n")
+  chmodSync(join(bin, 'claude'), 0o755)
+  writeFileSync(join(fx.project, 'src', 'app.ts'), 'agent form\n')
+  const viaAgent = run(['--git', 'commit', 'claude'], { ...fx.env, PATH: `${bin}:${fx.env.PATH}` })
+  assert.equal(viaAgent.status, 0, viaAgent.stdout + viaAgent.stderr)
+  assert.match(viaAgent.stdout, /agent-committed/)
+  assert.equal(git('log', '-1', '--pretty=%s').stdout.trim(), 'via-agent')
+  assert.equal(readFileSync(join(fx.project, '.vajra.json'), 'utf-8'), before, 'no form of the flag writes or trusts a file')
+})
 
 test('--op write on a read-only path is refused with the deciding rule and the fix', t => {
   const fx = fixture(t)

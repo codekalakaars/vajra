@@ -98,6 +98,24 @@ test('file denials: the policy file and protected git metadata stay refused', ()
   assert.equal(evaluate('/proj/.git/config', 'read'), null, 'protected metadata is still readable')
 })
 
+test('file denials: a read-only .git names git commit mode, never a refused .git path entry', () => {
+  const index = evaluate('/proj/.git/index.lock', 'write')
+  assert.equal(index.kind, 'refused')
+  assert.match(index.rule, /git is read-only in this project, so "\.git\/index\.lock" cannot be written; path rules cannot name anything under \.git/)
+  assert.match(index.fix, /enable git commit mode for this project: the top-level "git": "commit" in \.vajra\.json \(trusted with vajra trust\), the dashboard's Git mode, or --git commit for this run/)
+  assert.doesNotMatch(index.fix, /add a "\.git\/?": \{ "write": true \}/)
+
+  const nested = evaluate('/proj/src/vendor/.git/index', 'write')
+  assert.equal(nested.kind, 'refused')
+  assert.match(nested.fix, /add a "src\/vendor\/": \{ "write": true \} entry to \.vajra\.json \(path rules cannot name anything under a \.git folder/)
+  assert.doesNotMatch(nested.fix, /src\/vendor\/\.git":/)
+
+  const commit = createFileDenialEvaluator({ ...snapshot, git: 'commit' })
+  const config = commit('/proj/.git/config', 'write')
+  assert.match(config.fix, /run git commands that change it from outside the shell/)
+  assert.doesNotMatch(config.fix, /enable git commit mode/)
+})
+
 test('file denials: create folders allow new names and what is made in them', () => {
   assert.equal(evaluate('/proj/out/new.txt', 'create'), null)
   assert.equal(evaluate('/proj/out/new.txt', 'mkdir'), null)
@@ -171,9 +189,28 @@ test('file denials: the end-of-session summary counts them on one line, with the
   assert.ok(lines.length >= 1 && lines.length <= 2, lines.join('\n'))
   assert.match(lines[0], /4 denied file attempts by policy evaluation \(.*… \+1 more\); see vajra activity show last/)
   assert.match(lines[1], /vajra: suggestion: add "write": true/)
+  // A run that went on to succeed still names the blocked attempt with its fix: a shell script's
+  // exit code is its last command's, so exit 0 says nothing about an earlier denied write.
   const ok = sessionSummaryLines({ summary: summarize(events), agent: null, network: 'open', exitCode: 0 })
-  assert.equal(ok.filter(line => line.startsWith('vajra: suggestion:')).length, 0, ok.join('\n'))
+  assert.match(ok[0], /4 denied file attempts by policy evaluation/)
+  assert.match(ok.join('\n'), /vajra: suggestion: add "write": true/)
   assert.deepEqual(sessionSummaryLines({ summary: summarize([]), agent: null, network: 'open', exitCode: 1 }), [])
+})
+
+test('file denials: the summary shows a denied path inside the project short, and its fix beside a network suggestion', () => {
+  const denied = { kind: 'refused', rule: 'r', fix: 'add "write": true to "ro.txt" in .vajra.json; check: vajra why /proj/ro.txt' }
+  const lines = sessionSummaryLines({
+    summary: summarize([
+      { kind: 'file', t: 1, op: 'write', path: '/proj/ro.txt', zone: 'project', denied },
+      { kind: 'net', t: 2, host: 'one.example', port: 443, outcome: 'denied' },
+    ]),
+    agent: 'claude', network: 'restricted', exitCode: 1, project: '/proj',
+  })
+  assert.match(lines[0], /1 denied file attempt by policy evaluation \(ro\.txt\)/, lines.join('\n'))
+  assert.doesNotMatch(lines[0], /\/proj\/ro\.txt/, 'the long absolute path is not what the summary shows')
+  assert.match(lines.join('\n'), /1 host refused \(one\.example:443\)/)
+  assert.match(lines.join('\n'), /vajra: suggestion: vajra config set claude network\.allow one\.example:443/)
+  assert.match(lines.join('\n'), /vajra: suggestion: add "write": true to "ro\.txt"/, 'both suggestions are shown, not only the network one')
 })
 
 test('file denials: hostile paths cannot forge lines in the summary', () => {

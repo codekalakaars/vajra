@@ -187,6 +187,8 @@ function bootDashboard({ sessions, details = {}, control = null, posts = {}, sta
     if (m) return typeof posts.networkMode === 'function' ? posts.networkMode(decodeURIComponent(m[1])) : posts.networkMode ?? { ok: true }
     m = url.match(/^\/api\/sessions\/([^/]+)\/control\/draft\/rights$/)
     if (m) return typeof posts.draftRights === 'function' ? posts.draftRights(decodeURIComponent(m[1])) : posts.draftRights ?? posts.rights ?? { ok: true }
+    m = url.match(/^\/api\/sessions\/([^/]+)\/control\/draft\/allow-denied$/)
+    if (m) return typeof posts.draftAllowDenied === 'function' ? posts.draftAllowDenied(decodeURIComponent(m[1])) : posts.draftAllowDenied ?? { ok: true, staged: true }
     m = url.match(/^\/api\/sessions\/([^/]+)\/control\/draft\/git$/)
     if (m) return typeof posts.draftGit === 'function' ? posts.draftGit(decodeURIComponent(m[1])) : posts.draftGit ?? posts.git ?? { ok: true }
     m = url.match(/^\/api\/sessions\/([^/]+)\/control\/draft\/save$/)
@@ -763,6 +765,30 @@ test('dashboard: the files tab filters by text, shows denied-only, and totals po
   await h.flush()
   assert.match(h.visibleText(), /\+ new\.txt/)
   assert.match(h.visibleText(), /File operations attempted \(traced\)/)
+})
+
+test('dashboard: a blocked attempt that can be allowed offers Stage allow, which stages and saves nothing', async () => {
+  const detail = uiDetail({}, {
+    fileOperations: [{ zone: 'project', byOp: { write: ['ro.txt'] }, notInView: [], denied: [
+      { path: 'ro.txt', op: 'write', kind: 'refused', rule: 'the file default gives readable', fix: 'add "write": true', count: 1, offerable: true, allowPath: '/tmp/proj/ro.txt' },
+      { path: 'secret.env', op: 'read', kind: 'hidden', rule: 'read: false', fix: 'leave it hidden', count: 1, offerable: false, allowPath: null },
+    ], omitted: 0 }],
+  })
+  const { harness: h } = bootDashboard({
+    sessions: [uiSummary('sess-1')],
+    details: { 'sess-1': detail },
+  })
+  await h.flush()
+  await clickTab(h, 'Files')
+  assert.equal(h.buttons('Stage allow').length, 1, 'only the allowables attempt is offered')
+  h.click(h.button('Stage allow'))
+  await h.flush()
+  const post = h.fetchCalls.find(c => c.url === '/api/sessions/sess-1/control/draft/allow-denied')
+  assert.ok(post, 'staging went to the draft allow route')
+  assert.deepEqual(post.body, { path: '/tmp/proj/ro.txt', op: 'write' })
+  assert.ok(!h.fetchCalls.some(c => c.url.endsWith('/control/draft/save')), 'staging saved nothing')
+  assert.match(h.textOf('banner-text'), /Staged an allow for ro\.txt/)
+  assert.match(h.textOf('banner-text'), /Nothing is written yet/)
 })
 
 test('dashboard: kernel limits and denied-attempt facts show in the list, header and overview', async () => {

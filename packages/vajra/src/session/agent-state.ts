@@ -74,7 +74,14 @@ export function createAgentState(agents: readonly AgentProfile[], env: NodeJS.Pr
     for (const path of item.missing) {
       if (made.has(path)) continue
       made.add(path)
-      mkdirSync(path, { mode: 0o700 })
+      try {
+        mkdirSync(path, { mode: 0o700 })
+      } catch (error) {
+        // Two first runs on a fresh home race here: the other made it between the plan and this mkdir. That is
+        // fine once the directory is checked again, exactly as an existing one is.
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+        checkRealDirectory(path, uid, item.agent)
+      }
       chmodSync(path, 0o700)
     }
     if (made.has(item.target)) created.push({ agent: item.agent, path: item.target })

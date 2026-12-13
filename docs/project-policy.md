@@ -242,7 +242,7 @@ Vajra refuses to start rather than run looser than your file says.
 | `write` or `delete` at the project root | The policy file there could not be protected | Grant specific folders; `create` is allowed at the root |
 | Taking a right away under a folder that has it (`src/` writable, `src/gen/` not) | Grants add up | Grant only the paths that need it |
 | `delete` on a single file | It needs delete on the folder, which reaches every file beside it | Put `delete` on the folder |
-| A hidden name inside a writable or create folder | A shared writable folder cannot hide one name | Hide the folder, or make it read-only |
+| A hidden name inside a writable or create folder | A shared writable folder cannot hide one name | Hide the folder itself, or make the folder read-only and grant its other paths one by one (what `vajra init` proposes) |
 | Rules inside `.git`, `node_modules/` or `target/` | These folders are not walked | Use `git`, or a rule on the folder |
 | Rules more than eight folders deep | The walker stops there | Move the rule up |
 
@@ -286,6 +286,17 @@ Cargo's output folder needs both rights:
 
 - The status lines list writable paths, create folders and hidden paths, one
   labelled line each. `--verbose` prints them as separate `vajra:` lines.
+- With no `.vajra.json`, the balanced default also says why: a folder holding
+  a hidden secret stays read-only as a whole, with its other existing files
+  and subfolders listed individually (so new names still cannot be created
+  directly in it; move the hidden name into a folder hidden as a whole, such
+  as `secrets/`, or remove it, to allow the folder as a whole), a hidden
+  secret at the root stops creating new names at the root, and the top-level
+  folders the default leaves read-only are named with how to allow them
+  (`vajra init` at a terminal asks which to make writable; the dashboard
+  also can). A folder with more than 200 names at one level, or more than
+  500 individually listed paths beside secrets in all, is not listed path by
+  path and stays read-only as a whole, which the startup line says too.
 - `vajra why <path>` explains one path.
 - The [dashboard](dashboard.md) shows every file and folder, where each
   right comes from, and lets you change them.

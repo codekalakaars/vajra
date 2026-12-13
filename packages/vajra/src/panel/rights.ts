@@ -349,6 +349,125 @@ export function draftBeforeRights(projectRoot: string, rel: string, isDir: boole
   return rightsFor(loaded.config, rel, isDir, new Set(loaded.create)).rights
 }
 
+export interface BlockedFileAllow {
+  // The path the staged rule would name (project-relative, '' for the root), whether it is a
+  // folder, and the full rights to stage for it: the rights it has now with the one right the
+  // denied attempt needed added (with the rights that right depends on, as the tree enforces).
+  path: string
+  isDir: boolean
+  rights: Rights
+  needed: 'read' | 'write' | 'delete' | 'create'
+}
+
+function blockedStat(project: string, rel: string): { isDir: boolean } | null {
+  try {
+    const full = join(project, rel)
+    const info = lstatSync(full)
+    // A rule naming a symbolic link (or a path through one) is refused by the policy loader
+    // itself, so no staged change is offered for it; the fix text beside the attempt says why.
+    if (info.isSymbolicLink() || realpathSync(full) !== full) return null
+    return { isDir: info.isDirectory() }
+  } catch {
+    return null
+  }
+}
+
+// The staged change that would let one recorded, policy-denied file attempt succeed, or null
+// when the policy cannot grant it that way: hidden paths (kind 'hidden', read: false, secret
+// masks), the policy file and Git paths, anything outside the project, a rename (it needs two
+// rights at once), and anything the loader would refuse (a rule for a path that does not exist,
+// a symbolic link, deeper than the sandbox reaches). The target is the narrowest one that
+// works: the file itself for a write to a file that is there, its folder for creating or
+// deleting a name in it (deleting a file needs delete on its folder), the project root's
+// create for a new name there, and the node_modules/target folder itself for a path inside it
+// (the loader allows no rule deeper in). This only computes the change; staging it is the
+// caller's, through the same draft flow as a ticked box, and nothing is saved here.
+export function blockedFileAllow(projectRoot: string, recordedPath: unknown, op: unknown, kind: unknown, loaded?: ProjectPolicy, preset?: PanelPreset): BlockedFileAllow | null {
+  if (kind !== 'refused' || typeof recordedPath !== 'string' || recordedPath === '') return null
+  let project = projectRoot
+  try { project = realpathSync(projectRoot) } catch { return null }
+  let rel: string
+  if (recordedPath.startsWith('/')) {
+    if (recordedPath === project) return null
+    if (!recordedPath.startsWith(`${project}/`)) return null
+    rel = recordedPath.slice(project.length + 1)
+  } else {
+    rel = recordedPath
+  }
+  try { rel = cleanRelative(rel) } catch { return null }
+  if (rel === '' || rel === POLICY_FILE || rel.split('/').includes('.git')) return null
+
+  let policy: ProjectPolicy
+  try { policy = loaded ?? loadPanelPolicy(project, preset) } catch { return null }
+  const config = policy.config
+  const createSet = new Set(policy.create)
+  // A path the current rules hide (read: false, a secret mask) stays hidden: offering to stage
+  // write on it would also have to unhide it, which is a different decision than allowing the
+  // attempt. Its verdicts are 'hidden' already; this refuses the same paths spelled differently.
+  if (!rightsFor(config, rel, blockedStat(project, rel)?.isDir ?? false, createSet).rights.read) return null
+
+  const parent = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : ''
+  let target = rel
+  let needed: BlockedFileAllow['needed']
+  switch (op) {
+    case 'read': target = rel; needed = 'read'; break
+    case 'write':
+    case 'truncate': target = rel; needed = 'write'; break
+    case 'create': target = parent; needed = 'create'; break
+    case 'mkdir':
+    case 'symlink': target = parent; needed = 'write'; break
+    case 'delete':
+    case 'rmdir': target = parent; needed = 'delete'; break
+    default: return null
+  }
+  // An attempt to write a file that is not there yet needs the right on its folder (a rule for
+  // the file itself would name a path that does not exist, which the loader refuses).
+  if (target === rel && needed === 'write' && blockedStat(project, rel) === null && !existsSync(join(project, rel))) {
+    target = parent
+  }
+  if (needed === 'delete' && target === '') return null
+  const parts = rel.split('/')
+  const skippedAt = parts.findIndex(part => NOT_WALKED.has(part))
+  if (skippedAt >= 0) {
+    target = parts.slice(0, skippedAt + 1).join('/')
+    needed = op === 'delete' || op === 'rmdir' ? 'delete' : op === 'read' ? 'read' : 'write'
+  }
+  if (target !== '' && depth(target) > MAX_DEPTH && !(blockedStat(project, target)?.isDir && ['node_modules', 'target'].includes(target.split('/').at(-1) ?? ''))) return null
+
+  let isDir: boolean
+  let current: Rights
+  if (target === '') {
+    isDir = true
+    current = { read: config.default.read, write: false, delete: false, create: createSet.has('') }
+    if (needed === 'delete') return null
+    needed = 'create'
+  } else {
+    const stat = blockedStat(project, target)
+    if (stat === null) return null
+    isDir = stat.isDir
+    current = rightsFor(config, target, isDir, createSet).rights
+    // Create is not supported on the dependency folders; write on the folder itself is the
+    // supported way to let the agent work in them, as the tree says on those rows.
+    if (needed === 'create' && ['node_modules', 'target'].includes(target.split('/').at(-1) ?? '')) needed = 'write'
+    if (needed === 'create' && !isDir) return null
+    // A folder was asked for (creating, deleting or linking a name in it): a file there is no use.
+    if (target !== rel && !isDir) return null
+  }
+  if (!current.read && target !== '') return null
+  const desired: Rights = { ...current }
+  if (needed === 'read') desired.read = true
+  else if (needed === 'write') { desired.write = true; desired.read = true }
+  else if (needed === 'delete') { desired.delete = true; desired.write = true; desired.read = true }
+  else { desired.create = true; desired.read = true }
+  if (!isDir) { desired.create = false; desired.delete = false }
+  if (target === '') {
+    desired.write = false; desired.delete = false
+  }
+  if (sameRights(desired, current)) return null
+  try { withRights({}, config, target, isDir, desired) } catch { return null }
+  return { path: target, isDir, rights: desired, needed }
+}
+
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`
   if (value !== null && typeof value === 'object') {

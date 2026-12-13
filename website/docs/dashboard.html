@@ -73,7 +73,7 @@ vajra ui --foreground   # serve from this terminal until Ctrl-C</code></pre></di
 <tr><td><strong>Timeline</strong></td><td>Everything in one list, newest first, with filters.</td></tr>
 <tr><td><strong>Overview</strong></td><td>State, command, network and notes. The rest is under <em>More details</em>.</td></tr>
 <tr><td><strong>Network</strong></td><td><strong>Rules</strong> (applied against on disk, denials, add a host, mode switch), then <strong>Traffic</strong>: hosts reached and refused.</td></tr>
-<tr><td><strong>Files</strong></td><td><strong>File permissions</strong> and Git access, then <strong>Changes</strong>: files changed, and denied attempts if the session was traced.</td></tr>
+<tr><td><strong>Files</strong></td><td><strong>File permissions</strong> and Git access, then <strong>Changes</strong>: files changed, and denied attempts if the session was traced, with <strong>Stage allow</strong> on an attempt a rights change could allow.</td></tr>
 <tr><td><strong>Commands</strong></td><td>Commands run, grouped by program.</td></tr>
 </tbody></table></div>
 
@@ -87,6 +87,7 @@ vajra ui --foreground   # serve from this terminal until Ctrl-C</code></pre></di
 <li><strong>Stop session</strong> &mdash; asks you to confirm, then stops it.</li>
 <li><strong>Remove</strong> (in the Earlier list) &mdash; deletes a finished session&rsquo;s record, after a confirmation. <strong>Remove all</strong> on the Earlier heading deletes the earlier sessions shown in the current view (Agents or Commands; only those shown, when a filter is on). Running sessions cannot be removed.</li>
 <li><strong>Allow now</strong> &mdash; adds a refused host, with no restart.</li>
+<li><strong>Stage allow</strong> (Files tab) &mdash; stages the narrowest rights change that would allow one policy-denied file attempt, for the review panel. It saves nothing on its own. Hidden paths, <code>.git</code>, <code>.vajra.json</code> and paths outside the project are never offered; their fix text says what to do instead.</li>
 <li><strong>Export Markdown</strong> or <strong>JSON</strong> &mdash; downloads the session report.</li>
 </ul>
 <p>Editing appears only for a running session the dashboard can reach. Ended, stale, headless and unreachable sessions are read-only here, with the reason named in one line. Rule changes are sent to the selected session itself, which validates them; the dashboard never writes <code>.vajra.json</code> itself.</p>

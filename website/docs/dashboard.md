@@ -44,7 +44,7 @@ Under the header, one quiet line shows the machine itself — memory, CPU, load,
 | **Timeline** | Everything in one list, newest first, with filters. |
 | **Overview** | State, command, network and notes. The rest is under *More details*. |
 | **Network** | **Rules** (applied against on disk, denials, add a host, mode switch), then **Traffic**: hosts reached and refused. |
-| **Files** | **File permissions** and Git access, then **Changes**: files changed, and denied attempts if the session was traced. |
+| **Files** | **File permissions** and Git access, then **Changes**: files changed, and denied attempts if the session was traced, with **Stage allow** on an attempt a rights change could allow. |
 | **Commands** | Commands run, grouped by program. |
 
 ## What you can do
@@ -57,6 +57,7 @@ Under the header, one quiet line shows the machine itself — memory, CPU, load,
 - **Stop session** — asks you to confirm, then stops it.
 - **Remove** (in the Earlier list) — deletes a finished session’s record, after a confirmation. **Remove all** on the Earlier heading deletes the earlier sessions shown in the current view (Agents or Commands; only those shown, when a filter is on). Running sessions cannot be removed.
 - **Allow now** — adds a refused host, with no restart.
+- **Stage allow** (Files tab) — stages the narrowest rights change that would allow one policy-denied file attempt, for the review panel. It saves nothing on its own. Hidden paths, `.git`, `.vajra.json` and paths outside the project are never offered; their fix text says what to do instead.
 - **Export Markdown** or **JSON** — downloads the session report.
 
 Editing appears only for a running session the dashboard can reach. Ended, stale, headless and unreachable sessions are read-only here, with the reason named in one line. Rule changes are sent to the selected session itself, which validates them; the dashboard never writes `.vajra.json` itself.

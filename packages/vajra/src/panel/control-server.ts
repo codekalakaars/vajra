@@ -5,9 +5,9 @@ import type { NetworkPolicy } from '../guard/network-policy.js'
 import type { NetworkDenial } from '../network/session.js'
 import type { ChangeReport } from '../session/change.js'
 import type { RestartPreview } from '../session/preview.js'
-import { boundPanelActivity, boundPanelOverload, loadRunningActivity, runningOverload, type PanelActivity, type PanelOverload } from './activity.js'
+import { boundPanelActivity, boundPanelOverload, loadRunningActivity, runningBlockedFiles, runningOverload, type PanelActivity, type PanelOverload } from './activity.js'
 import { modeConfirmation, offerableTargets, saveNetworkAllow, saveNetworkMode, summariseDenials } from './network.js'
-import { cleanGitMode, cleanRelative, draftBeforeRights, draftConflict, listFolder, loadPanelPolicy, policyProblem, policyText, readPanelPolicyObject, RightsError, sameRights, saveDraftChanges, saveGitMode, saveRights, validateDraftRights, type DraftRightsChange, type GitMode, type PanelPreset, type Rights } from './rights.js'
+import { blockedFileAllow, cleanGitMode, cleanRelative, draftBeforeRights, draftConflict, listFolder, loadPanelPolicy, policyProblem, policyText, readPanelPolicyObject, RightsError, sameRights, saveDraftChanges, saveGitMode, saveRights, validateDraftRights, type DraftRightsChange, type GitMode, type PanelPreset, type Rights } from './rights.js'
 
 // A session's rule changes only through this private Unix socket, which the dashboard reaches after
 // verifying the session's process. The socket file's permissions (0600, in a 0700 state directory the
@@ -23,6 +23,8 @@ export interface ControlServerOptions {
   projectRoot: string
   preset?: PanelPreset
   appliedPolicy: () => string
+  /** The session was started with --git commit, which outlasts every restart and overrides the file. */
+  gitFlag?: boolean
   agent: () => string | null
   onApply: () => void
   change?: () => ChangeReport
@@ -144,6 +146,34 @@ export async function startControlServer(options: ControlServerOptions): Promise
     }
   }
 
+  // Saving "read-only" would change the file and leave the shell able to commit, so it is refused
+  // with the reason rather than accepted and ignored.
+  function refuseReadOnlyUnderFlag(mode: unknown): void {
+    if (options.gitFlag && mode === 'read-only') throw new RightsError('this session was started with --git commit, so commits stay allowed until it ends; start it again without the flag to make git read-only')
+  }
+
+  // Staging one path's rights with the session: the one place a ticked box and a blocked-file
+  // allow both end up, so both are validated, conflict-checked and held unsaved the same way.
+  function stageDraftRights(rawPath: unknown, isDir: boolean, desired: Rights): string {
+    const rel = validateDraftRights(options.projectRoot, rawPath, isDir, desired, options.preset)
+    const beforeNow = draftBeforeRights(options.projectRoot, rel, isDir, options.preset)
+    const existing = draft?.rights.find(change => change.path === rel)
+    // Back to the rights on disk: the change is unstaged, unless a folder above it is also
+    // staged (then this path's own rule is what keeps its rights when that folder saves).
+    const stagedAncestor = draft?.rights.some(change => change.path !== rel && (change.path === '' || rel.startsWith(`${change.path}/`))) ?? false
+    if (existing !== undefined && sameRights(desired, beforeNow) && !stagedAncestor) {
+      draft?.rights.splice(draft.rights.indexOf(existing), 1)
+    } else if (!sameRights(desired, beforeNow) || (existing !== undefined && stagedAncestor)) {
+      const staged = ensureDraft()
+      if (existing === undefined && staged.rights.length >= MAX_DRAFT_RIGHTS) throw new RightsError('too many unsaved changes are already staged')
+      const change: DraftRightsChange = { path: rel, isDir, before: existing?.before ?? beforeNow, after: desired }
+      if (existing === undefined) staged.rights.push(change)
+      else staged.rights[staged.rights.indexOf(existing)] = change
+    }
+    clearDraftIfEmpty()
+    return rel
+  }
+
   // The shared ending of apply and of saving a draft: restart only when the change on disk needs
   // one, take a live network change live when the session can, and say which happened.
   function respondApply(res: ServerResponse, extra: Record<string, unknown> = {}): void {
@@ -168,6 +198,8 @@ export async function startControlServer(options: ControlServerOptions): Promise
         const problem = policyProblem(options.projectRoot, options.preset)
         let git: 'read-only' | 'commit' = 'read-only'
         try { git = loadPanelPolicy(options.projectRoot, options.preset).git } catch {}
+        // The page must show what the shell can do, not only what the file says.
+        if (options.gitFlag) git = 'commit'
         const change = options.change?.() ?? fallbackChange(policyText(options.projectRoot) !== options.appliedPolicy())
         const overload = boundPanelOverload(options.overload !== undefined ? options.overload() : runningOverload())
         const staged = draftView()
@@ -188,6 +220,7 @@ export async function startControlServer(options: ControlServerOptions): Promise
       }
       if (req.method === 'POST' && url.pathname === '/api/git') {
         const body = await readJson(req)
+        refuseReadOnlyUnderFlag(body.git)
         saveGitMode(options.projectRoot, body.git, options.preset)
         return send(res, 200, { ok: true })
       }
@@ -195,27 +228,30 @@ export async function startControlServer(options: ControlServerOptions): Promise
         const body = await readJson(req)
         const isDir = flag(body, 'isDir')
         const desired: Rights = { read: flag(body, 'read'), write: flag(body, 'write'), delete: flag(body, 'delete'), create: body.create === undefined ? false : flag(body, 'create') }
-        const rel = validateDraftRights(options.projectRoot, body.path, isDir, desired, options.preset)
-        const beforeNow = draftBeforeRights(options.projectRoot, rel, isDir, options.preset)
-        const existing = draft?.rights.find(change => change.path === rel)
-        // Back to the rights on disk: the change is unstaged, unless a folder above it is also
-        // staged (then this path's own rule is what keeps its rights when that folder saves).
-        const stagedAncestor = draft?.rights.some(change => change.path !== rel && (change.path === '' || rel.startsWith(`${change.path}/`))) ?? false
-        if (existing !== undefined && sameRights(desired, beforeNow) && !stagedAncestor) {
-          draft?.rights.splice(draft.rights.indexOf(existing), 1)
-        } else if (!sameRights(desired, beforeNow) || (existing !== undefined && stagedAncestor)) {
-          const staged = ensureDraft()
-          if (existing === undefined && staged.rights.length >= MAX_DRAFT_RIGHTS) throw new RightsError('too many unsaved changes are already staged')
-          const change: DraftRightsChange = { path: rel, isDir, before: existing?.before ?? beforeNow, after: desired }
-          if (existing === undefined) staged.rights.push(change)
-          else staged.rights[staged.rights.indexOf(existing)] = change
-        }
-        clearDraftIfEmpty()
+        stageDraftRights(body.path, isDir, desired)
         return send(res, 200, { ok: true })
+      }
+      if (req.method === 'POST' && url.pathname === '/api/draft/allow-denied') {
+        // One-click allow for a blocked file attempt: like a refused host, the entry must be in
+        // this session's own record (a policy evaluation, the kernel's verdict is not observed),
+        // and the change it stages is the narrowest rights change that would allow it. Staged
+        // only, exactly like a ticked box: nothing reaches .vajra.json until the reviewed batch
+        // is saved. Hidden and protected paths get no offer (blockedFileAllow returns null).
+        const body = await readJson(req)
+        const entryPath = body.path
+        const entryOp = body.op
+        if (typeof entryPath !== 'string' || typeof entryOp !== 'string') throw new RightsError('this file attempt was not denied to the running shell, so it cannot be allowed from the denied list. Use File permissions for a path that was not denied')
+        const recorded = runningBlockedFiles().find(entry => entry.path === entryPath && entry.op === entryOp)
+        if (recorded === undefined) throw new RightsError('this file attempt was not denied to the running shell, so it cannot be allowed from the denied list. Use File permissions for a path that was not denied')
+        const allow = blockedFileAllow(options.projectRoot, recorded.path, recorded.op, recorded.kind, undefined, options.preset)
+        if (allow === null) throw new RightsError('this denied attempt cannot be allowed with a file rule: it is hidden, protected (.git or .vajra.json), or outside the project. Its fix in the Files tab says what to do instead')
+        const rel = stageDraftRights(allow.path, allow.isDir, allow.rights)
+        return send(res, 200, { ok: true, staged: true, path: rel, isDir: allow.isDir, needed: allow.needed })
       }
       if (req.method === 'POST' && url.pathname === '/api/draft/git') {
         const body = await readJson(req)
         const mode = cleanGitMode(body.git)
+        refuseReadOnlyUnderFlag(mode)
         const currentGit = loadPanelPolicy(options.projectRoot, options.preset).git
         if (mode === currentGit) {
           if (draft !== null) draft.git = null

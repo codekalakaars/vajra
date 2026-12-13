@@ -128,6 +128,12 @@ function hiddenDenial(snapshot: DenialSnapshot, rel: string, entry: string, path
   }
 }
 
+// The pieces commit mode pins read-only even when it is on (view/plan.ts lists the same names): those stay an outside-the-shell job in both modes.
+const PROTECTED_GIT_PIECES = ['config', 'config.worktree', 'hooks', 'info/attributes', 'objects/info/alternates', 'objects/info/http-alternates', 'worktrees', 'commondir']
+
+const isProtectedGitPiece = (underGit: string): boolean =>
+  PROTECTED_GIT_PIECES.some(piece => underGit === piece || underGit.startsWith(`${piece}/`))
+
 const READ_ONLY_SYSTEM = ['/usr', '/bin', '/sbin', '/lib', '/lib64', '/opt', '/etc']
 const DEV_WRITABLE = new Set(['/dev/null', '/dev/zero', '/dev/urandom', '/dev/random', '/dev/full', '/dev/tty', '/dev/ptmx'])
 
@@ -154,11 +160,34 @@ export function createFileDenialEvaluator(snapshot: DenialSnapshot): DenialEvalu
   }
 
   const entryFix = (rel: string, needed: 'read' | 'write' | 'delete', ruleKey: string | null, op: FileOp): string => {
+    const gitIndex = rel.split('/').indexOf('.git')
+    if (gitIndex > 0) {
+      const repoFolder = rel.split('/').slice(0, gitIndex).join('/')
+      return `add a "${repoFolder}/": { "${needed}": true } entry to .vajra.json (path rules cannot name anything under a .git folder; protected git pieces stay read-only)`
+    }
     if (ruleKey !== null) return `add "${needed}": true to "${ruleKey}" in .vajra.json`
     const folder = dirname(rel)
     if (op === 'create' && folder === '.') return `allow new names at the project root with "create": true in the .vajra.json default`
     if (folder !== '.') return `add a "${folder}/": { "${needed}": true } entry to .vajra.json`
     return `add a "${rel}": { "${needed}": true } entry to .vajra.json`
+  }
+
+  // The project's own .git is decided by the git setting in both modes: rules naming it are refused by the loader, so the fix names commit mode (and its consent step), never a path entry. Protected pieces stay read-only even then.
+  const gitDenial = (path: string, rel: string): FileDenial => {
+    const segments = rel.split('/')
+    const underGit = segments.slice(segments.indexOf('.git') + 1).join('/')
+    if (isProtectedGitPiece(underGit)) {
+      return finish({
+        kind: 'refused',
+        rule: `protected git metadata at "${rel}" is pinned read-only in the view, whatever the folder rights say`,
+        fix: `run git commands that change it from outside the shell; git commit mode keeps protected pieces such as config and hooks read-only; check: vajra why ${path}`,
+      })
+    }
+    return finish({
+      kind: 'refused',
+      rule: `git is read-only in this project, so "${rel}" cannot be written; path rules cannot name anything under .git`,
+      fix: `enable git commit mode for this project: the top-level "git": "commit" in .vajra.json (trusted with vajra trust), the dashboard's Git mode, or --git commit for this run; check: vajra why ${path}`,
+    })
   }
 
   const projectDenial = (path: string, rel: string, op: FileOp): FileDenial | null => {
@@ -169,6 +198,7 @@ export function createFileDenialEvaluator(snapshot: DenialSnapshot): DenialEvalu
     if (op === 'read') {
       const rights = effectiveRights(snapshot, rel)
       if (rights.read) return null
+      if (snapshot.git !== 'commit' && rel.split('/').includes('.git')) return gitDenial(path, rel)
       const rule = rights.ruleKey !== null
         ? `${entryWhere(snapshot, rights.ruleKey)} gives ${rightWords(rights)}`
         : snapshot.fromFile
@@ -193,6 +223,7 @@ export function createFileDenialEvaluator(snapshot: DenialSnapshot): DenialEvalu
       })
     }
     if (snapshot.git === 'commit' && (rel === '.git' || rel.startsWith('.git/'))) return null
+    if (rel === '.git' || rel.startsWith('.git/')) return gitDenial(path, rel)
     if (inCreatableFolder(rel)) return null
 
     const rights = effectiveRights(snapshot, rel)

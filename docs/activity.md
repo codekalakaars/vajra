@@ -87,10 +87,16 @@ vajra: session claude@api-server: 3 files changed (src/, README.md); 2 hosts ref
 vajra: suggestion: vajra config set default network.allow example.com:443
 ```
 
-- Denied file attempts are counted on the same line. They are Vajra's
-  **evaluation** of what was attempted, not the kernel's observed answer.
+- Denied file attempts are counted on the same line, with the first few
+  paths (inside the project, in the short form used for changed files), and
+  the deciding fix follows as a `vajra: suggestion:` line — even when the
+  run went on to succeed, because a script's exit code is its last
+  command's. They are Vajra's **evaluation** of what was attempted, not the
+  kernel's observed answer, and they are seen only in a traced session
+  (`--trace` or `--trace-reads`); an untraced session shows no denied count,
+  which means not looked, not none.
 - Nothing is printed while the session runs, and nothing at all if nothing
-  changed or was refused.
+  changed, was refused or was denied.
 - Headless runs print it only with `--summary`.
 - It never changes the exit code.
 
@@ -109,7 +115,9 @@ The record says which sources were on.
 - Each file attempt is marked `hidden` or `refused`, with the deciding rule and a
   fix. See [activity-trace.md](activity-trace.md).
 - File writes are off by default: they cost about 0.2 ms each (30,000 small files
-  went from under 2 s to about 8 s).
+  went from under 2 s to about 8 s). What it would take to see blocked writes
+  without `--trace`, and why that is not the default, is set out in
+  [activity-trace.md](activity-trace.md#seeing-blocked-writes-without---trace).
 - At most 1000 denied paths per session get a verdict.
 - If the tracer cannot start, the session runs untraced and says so.
 

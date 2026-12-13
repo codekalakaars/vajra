@@ -113,6 +113,14 @@ Read this before trusting Vajra with an agent you do not trust:
   installed agents by default, so one agent inside it can read another's
   login. Use `vajra claude`, `vajra opencode` or `vajra codex` (one agent)
   when that matters.
+- **OpenCode inside always uses its own private server.** It never attaches
+  to the background server OpenCode runs outside (whose commands would run
+  there, unconfined), its state folder on this machine is not mounted in the
+  shell at all (Vajra mounts its own persistent copy instead, so no
+  registration file or password of the outside server can enter, and OpenCode
+  state changes made inside stay in the copy), and `--server` is refused. In
+  `--network open` mode a passwordless local service is still reachable;
+  passwords are what stay hidden.
 - **Secrets inside the project are readable** unless the policy hides them
   with `"read": false`; paths are read-only, not unreadable. A project
   policy file that omits the `env` key also passes your exported

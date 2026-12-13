@@ -307,7 +307,7 @@ function normalizeKey(raw: string, projectReal: string, absent: ReadonlySet<stri
     const isSkippedFolderRule = wantsDir && skippedIndex === parts.length - 1 && skipped !== '.git'
     if (!isSkippedFolderRule) {
       if (skipped === '.git') {
-        throw new PolicyFileError(`${POLICY_FILE}: rules for ".git" and anything inside it are refused; use the top-level "git" setting`)
+        throw new PolicyFileError(`${POLICY_FILE}: rules for ".git" and anything inside it are refused; use the top-level "git" setting ("git": "commit", trusted with vajra trust, or the dashboard's Git mode)`)
       }
       throw new PolicyFileError(`${POLICY_FILE}: a rule may name the ${skipped}/ folder itself, with a trailing slash, but not a path inside it or a file named ${skipped}`)
     }

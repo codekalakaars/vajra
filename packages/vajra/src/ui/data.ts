@@ -17,6 +17,7 @@ import {
   MAX_ACTIVITY_STRING,
 } from '../panel/activity.js'
 import { offerableTargets } from '../panel/network.js'
+import { blockedFileAllow, loadPanelPolicy } from '../panel/rights.js'
 
 // Everything recorded is untrusted (file names, hosts and command lines chosen inside the confined shell, or a hand-edited record): strings are bounded and terminal-safe, travel only as JSON strings for textContent, and command lines are redacted again on the way out.
 
@@ -75,7 +76,7 @@ export interface UiFileAttempt {
   zone: string
   byOp: Partial<Record<string, string[]>>
   notInView: string[]
-  denied: { path: string; op: string; kind: string; rule: string; fix: string; count: number }[]
+  denied: { path: string; op: string; kind: string; rule: string; fix: string; count: number; offerable: boolean; allowPath: string | null }[]
   omitted: number
 }
 
@@ -339,6 +340,19 @@ export function getUiSession(selector: string): UiSessionDetail {
 
   let fileOperations: UiSessionDetail['fileOperations'] = null
   let fileOperationsOmitted = 0
+  // Whether a denied attempt could be allowed by a staged rights change, judged once against
+  // the policy on disk now (the session re-judges it against its own preset before staging).
+  // A path too long to send back exactly is shown but never offered. Loaded lazily, on the
+  // first denied entry, so a session with none never pays for (or triggers) a policy read.
+  let allowPolicy: ReturnType<typeof loadPanelPolicy> | undefined
+  let allowPolicyTried = false
+  const deniedAllowPolicy = (): ReturnType<typeof loadPanelPolicy> | undefined => {
+    if (!allowPolicyTried) {
+      allowPolicyTried = true
+      try { allowPolicy = loadPanelPolicy(probe.meta.project, meta.policy === 'review' ? 'review' : undefined) } catch { allowPolicy = undefined }
+    }
+    return allowPolicy
+  }
   if (meta.sources.files === true) {
     fileOperations = []
     for (const attempt of summary.attempts.slice(0, MAX_FILE_ZONES)) {
@@ -352,14 +366,24 @@ export function getUiSession(selector: string): UiSessionDetail {
       const notInView = boundedList(attempt.notInView.map(path => String(path)), MAX_FILE_OP_PATHS)
       omitted += notInView.omitted
       const deniedEntries = Array.isArray(attempt.denied) ? attempt.denied : []
-      const denied = deniedEntries.slice(0, MAX_FILE_OP_PATHS).map(entry => ({
-        path: boundedString(String(entry.path ?? '')),
-        op: boundedString(String(entry.op ?? '')),
-        kind: boundedString(String(entry.kind ?? '')),
-        rule: boundedString(String(entry.rule ?? '')),
-        fix: boundedString(String(entry.fix ?? '')),
-        count: count(entry.count),
-      }))
+      const denied = deniedEntries.slice(0, MAX_FILE_OP_PATHS).map(entry => {
+        const rawPath = String(entry.path ?? '')
+        // allowPath is the identifier the page sends back, as recorded (bounded, never
+        // escaped): escaping it would change the name it must match in the session's record.
+        const policy = deniedAllowPolicy()
+        const offerable = policy !== undefined && rawPath.length <= MAX_ACTIVITY_STRING
+          && blockedFileAllow(probe.meta.project, rawPath, entry.op, entry.kind, policy) !== null
+        return {
+          path: boundedString(rawPath),
+          op: boundedString(String(entry.op ?? '')),
+          kind: boundedString(String(entry.kind ?? '')),
+          rule: boundedString(String(entry.rule ?? '')),
+          fix: boundedString(String(entry.fix ?? '')),
+          count: count(entry.count),
+          offerable,
+          allowPath: offerable ? rawPath : null,
+        }
+      })
       omitted += Math.max(0, deniedEntries.length - denied.length)
       fileOperationsOmitted += omitted
       fileOperations.push({ zone: boundedString(String(attempt.zone ?? '')), byOp, notInView: notInView.kept, denied, omitted })

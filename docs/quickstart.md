@@ -177,8 +177,9 @@ Only the last AppArmor step needs root.
    rm -rf "$HOME/.cache/vajra"
    ```
 
-   This removes your activity history, undo copies, trust records and
-   configuration. See [State files](support.md#state-files-and-upgrades).
+   This removes your activity history, undo copies, trust records,
+   configuration and the sandbox's private copy of OpenCode's state folder.
+   See [State files](support.md#state-files-and-upgrades).
 5. **Remove the AppArmor profile**, if `vajra doctor --fix` installed one:
 
    ```bash

@@ -36,6 +36,32 @@ test('an unknown option before -- is a usage error, and the command after it nev
   assert.match(noDashes.stderr, /vajra: unknown option '--bogus'/)
 })
 
+test('--git accepts only commit, and --git commit reaches the policy instead of being an unknown option', t => {
+  const fx = fixture(t)
+  for (const args of [
+    ['run', '--git', 'banana', '--', 'true'],
+    ['run', '--git', '--', 'true'],
+    ['--git', 'read-only', 'run', '--', 'true'],
+  ]) {
+    const result = fx.run(args)
+    assert.equal(result.status, 125, `${args.join(' ')}: ${result.stderr}`)
+    assert.match(result.stderr, /--git/, args.join(' '))
+    assert.match(result.stderr, /Usage: vajra/, args.join(' '))
+  }
+
+  // In a project with no .git the flag is parsed and the commit-mode policy refuses the start (125), which is the same refusal a saved "git": "commit" gets there.
+  for (const args of [
+    ['run', '--git', 'commit', '--', 'true'],
+    ['--git', 'commit', 'run', '--', 'true'],
+    ['--git', 'commit'],
+  ]) {
+    const result = fx.run(args)
+    assert.equal(result.status, 125, `${args.join(' ')}: ${result.stderr}`)
+    assert.doesNotMatch(result.stderr, /unknown option '--git'/, args.join(' '))
+    assert.match(result.stderr, /git commit mode needs the project's \.git to be a real directory/, args.join(' '))
+  }
+})
+
 test('vajra run without a command is a usage error, with and without --', t => {
   const fx = fixture(t)
   for (const args of [['run'], ['run', '--'], ['run', '--agent', 'none']]) {

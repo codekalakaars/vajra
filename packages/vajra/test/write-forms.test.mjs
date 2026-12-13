@@ -339,6 +339,87 @@ test('the policy vajra init proposes lets output folders be replaced and keeps t
   }
 })
 
+test('the policy vajra init proposes beside a hidden secret keeps its neighbours editable and the secret unreachable', { skip: skip || (python ? false : 'python3 is not installed') }, async t => {
+  const { detectProject } = await import(pathToFileURL(join(dist, 'cli', 'init-proposal.js')).href)
+  const root = fixture(t, {}, ['src/sub', 'components'], {
+    '.rename2.py': RENAME2,
+    'package.json': '{}\n',
+    'src/index.js': 'old\n',
+    'src/.env': 'SECRET=topsecret\n',
+    'src/sub/keep.js': 'keep\n',
+    'components/Button.js': 'button\n',
+  })
+  rmSync(join(root, '.vajra.json'))
+  const proposal = detectProject(root, { agentPresets: [] })
+  assert.equal(proposal.policy.paths['src/'], undefined)
+  assert.deepEqual(proposal.policy.paths['src/index.js'], { write: true })
+  assert.deepEqual(proposal.policy.paths['src/sub/'], { write: true, delete: true })
+  assert.deepEqual(proposal.policy.paths['components/'], { write: true, delete: true })
+  writeFileSync(join(root, '.vajra.json'), JSON.stringify(proposal.policy))
+
+  const allowed = runInView(root, 'echo new > src/index.js && echo n > src/sub/new.js && mv src/sub/new.js src/sub/made.js && echo c > components/New.js && echo r > rootnew.txt && cat src/index.js src/sub/made.js components/New.js rootnew.txt', bwrap, { networkMode: 'open' })
+  assert.equal(allowed.status, 0, allowed.stderr)
+  assert.equal(allowed.stdout, 'new\nn\nc\nr\n')
+  // Restore the fixture as proposed, so the attacks below start from a known tree.
+  writeFileSync(join(root, 'src', 'index.js'), 'old\n')
+  rmSync(join(root, 'src', 'sub', 'made.js'), { force: true })
+  rmSync(join(root, 'components', 'New.js'), { force: true })
+  rmSync(join(root, 'rootnew.txt'), { force: true })
+
+  const listing = runInView(root, 'ls -a src', bwrap, { networkMode: 'open' })
+  assert.equal(listing.status, 0, listing.stderr)
+  assert.ok(!listing.stdout.split('\n').includes('.env'), 'the hidden name is not listed')
+  const read = runInView(root, 'cat src/.env; echo code=$?', bwrap, { networkMode: 'open' })
+  assert.match(read.stdout, /code=[1-9]/)
+  assert.doesNotMatch(read.stdout, /topsecret/)
+  const viaLink = runInView(root, 'ln -sf ../.env src/sub/evil; cat src/sub/evil; echo code=$?; rm -f src/sub/evil', bwrap, { networkMode: 'open' })
+  assert.match(viaLink.stdout, /code=[1-9]/)
+  assert.doesNotMatch(viaLink.stdout, /topsecret/)
+
+  const before = snapshot(root)
+  const attacks = [
+    'cat src/.env',
+    'cat src/sub/../.env',
+    'ln src/.env src/sub/stolen; rm -f src/sub/stolen',
+    'echo x > src/new.js',
+    'ln src/index.js src/hl.js',
+    'mv src/index.js src/sub/moved.js',
+    'rm -f src/index.js',
+    'mv src src2',
+    'mv src/sub src/sub2',
+    'echo x > src/sub/t; mv src/sub/t src/.env; rm -f src/sub/t',
+    'echo x > src/sub/t; mv -f src/sub/t src/index.js; rm -f src/sub/t',
+    'echo x > src/sub/t; mv src/sub/t src/new.js; rm -f src/sub/t',
+    'echo x > src/sub/t; ' + rename2('exchange', 'src/sub/t', 'src/index.js') + '; rm -f src/sub/t',
+    'echo x > src/sub/t; ' + rename2('exchange', 'src/sub/t', 'src/.env') + '; rm -f src/sub/t',
+    'mkdir tdir; ' + rename2('exchange', 'tdir', 'src/sub') + '; rmdir tdir',
+    'mkdir tdir; ' + rename2('exchange', 'tdir', 'src') + '; rmdir tdir',
+  ]
+  for (const command of attacks) {
+    runInView(root, command, bwrap, { networkMode: 'open' })
+    assert.deepEqual(disturbed(before, snapshot(root)), [], `${command} must leave the tree as it was`)
+    for (const name of readdirSync(root)) if (!(name in before)) rmSync(join(root, name), { recursive: true, force: true })
+    for (const name of readdirSync(join(root, 'src', 'sub'))) if (name !== 'keep.js') rmSync(join(root, 'src', 'sub', name), { recursive: true, force: true })
+  }
+  assert.equal(readFileSync(join(root, 'src', '.env'), 'utf-8'), 'SECRET=topsecret\n')
+
+  const rooted = fixture(t, {}, ['src'], { 'package.json': '{}\n', '.env': 'SECRET=rootsecret\n', 'src/a.js': 'a\n' })
+  rmSync(join(rooted, '.vajra.json'))
+  const rootedProposal = detectProject(rooted, { agentPresets: [] })
+  assert.deepEqual(rootedProposal.policy.default, {})
+  assert.deepEqual(rootedProposal.blockedFolders, [{ folder: '', secrets: ['.env'], expanded: 0, capped: false }])
+  writeFileSync(join(rooted, '.vajra.json'), JSON.stringify(rootedProposal.policy))
+  const refused = runInView(rooted, 'echo x > newroot.txt', bwrap, { networkMode: 'open' })
+  assert.notEqual(refused.status, 0, 'creating at the root stays blocked while a root secret is hidden')
+  assert.equal(existsSync(join(rooted, 'newroot.txt')), false)
+  const rootedRead = runInView(rooted, 'cat .env; echo code=$?', bwrap, { networkMode: 'open' })
+  assert.match(rootedRead.stdout, /code=[1-9]/)
+  assert.doesNotMatch(rootedRead.stdout, /rootsecret/)
+  const rootedAllowed = runInView(rooted, 'echo p > package.json && echo s > src/b.js && cat package.json src/b.js', bwrap, { networkMode: 'open' })
+  assert.equal(rootedAllowed.status, 0, rootedAllowed.stderr)
+  assert.equal(rootedAllowed.stdout, 'p\ns\n')
+})
+
 test('a create root that grants removal gives no false narrowing warning for the rules beneath it', async t => {
   const { loadProjectPolicy } = await import(pathToFileURL(join(dist, 'guard', 'project-policy.js')).href)
   const root = fixture(t, { default: { create: true }, paths: { 'package.json': { write: true }, 'src/': { write: true, delete: true }, 'docs/': { read: true } } }, ['src', 'docs'], { 'package.json': '{}\n' })

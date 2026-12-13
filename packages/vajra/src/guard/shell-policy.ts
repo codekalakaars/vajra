@@ -1,9 +1,10 @@
-import { existsSync, realpathSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, delimiter, dirname, join } from 'node:path'
-import { resolveAgents } from './agents.js'
+import { resolveAgents, type AgentProfile } from './agents.js'
 import { findExecutable } from './launch.js'
 import { buildGuardPolicy, type GuardPolicy, type PathProbe } from './policy.js'
+import { realPathAnywhere } from '../session/opencode-state.js'
 
 function probe(path: string): PathProbe | null {
   try {
@@ -17,6 +18,21 @@ function probe(path: string): PathProbe | null {
 export interface ShellGuardPolicy extends GuardPolicy {
   viewAliases: { path: string; target: string }[]
   agentState: { name: string; paths: string[] }[]
+  // Folders the view rebuilds without the named files (see AgentProfile.concealed): `entries` are the names
+  // that stay, as they stood when the policy was built.
+  concealedDirs: { dir: string; writable: boolean; entries: string[] }[]
+  // Writable folders the view binds a Vajra-owned persistent folder at instead (see ConcealedFiles
+  // .redirectSource): `dir` is the folder's path in the shell, `source` the owned folder on this machine.
+  // The host folder at `dir` is not bound; Landlock grants `dir`, which resolves to the owned folder there.
+  redirectedDirs: { dir: string; source: string }[]
+}
+
+function concealedNames(dir: string, hide: (name: string) => boolean): string[] {
+  try {
+    return readdirSync(dir).filter(name => !hide(name))
+  } catch {
+    return []
+  }
 }
 
 export function buildShellGuardPolicy(projectDir: string, cacheDir: string, tmpDir: string, env: NodeJS.ProcessEnv, launcherDirs: readonly string[] = [], runtimeDirs: readonly string[] = [], command: readonly string[] | null = null, agent?: string, linkedGitPaths: readonly string[] = [], extraGrants: { read?: readonly string[]; write?: readonly string[] } = {}, linkedWritableGitPaths: readonly string[] = []): ShellGuardPolicy {
@@ -33,10 +49,36 @@ export function buildShellGuardPolicy(projectDir: string, cacheDir: string, tmpD
     .map(name => findExecutable(name, realPathValue))
     .filter((found): found is string => found !== null)
     .map(found => dirname(realpathSync(found)))
+  const concealedSpecs = (profile: AgentProfile) => profile.concealed?.({ home, env }) ?? []
+  const concealedDirs = profiles.flatMap(profile => concealedSpecs(profile)
+    .filter(spec => spec.redirectSource === undefined)
+    .map(spec => ({
+      dir: spec.dir,
+      writable: spec.writable,
+      hide: spec.hide,
+      entries: concealedNames(spec.dir, spec.hide),
+    })))
+  // A redirected folder gets no entry grants: it is bound whole, so the folder grant reaches everything
+  // under it (the rule belongs to the owned folder the bind resolves to), and the host folder contributes
+  // no entries at all.
+  const redirectedDirs = profiles.flatMap(profile => concealedSpecs(profile).flatMap(spec =>
+    spec.redirectSource === undefined ? [] : [{ dir: spec.dir, source: spec.redirectSource({ home, env }) }],
+  ))
+  // Each entry that stays gets its own grant beside its folder: inside the rebuilt folder it stands on its own
+  // bind mount, and a Landlock rule on the folder alone would not reach it (the rule belongs to the tmpfs the
+  // view puts there). The folder grant stays for creating new names in a writable folder.
   const policy = buildGuardPolicy({
     projectDir,
     home,
-    agents: profiles.map(profile => ({ name: profile.name, read: profile.read({ home, env }), write: profile.write({ home, env }), ...(profile.note ? { note: profile.note } : {}) })),
+    agents: profiles.map(profile => {
+      const own = concealedSpecs(profile).filter(spec => spec.redirectSource === undefined).map(spec => ({ writable: spec.writable, entries: concealedNames(spec.dir, spec.hide).map(name => join(spec.dir, name)) }))
+      return {
+        name: profile.name,
+        read: [...profile.read({ home, env }), ...own.filter(spec => !spec.writable).flatMap(spec => spec.entries)],
+        write: [...profile.write({ home, env }), ...own.filter(spec => spec.writable).flatMap(spec => spec.entries)],
+        ...(profile.note ? { note: profile.note } : {}),
+      }
+    }),
     path: pathValue,
     tmpDir,
     commandDir: executable && existsSync(executable) ? dirname(realpathSync(executable)) : null,
@@ -48,6 +90,19 @@ export function buildShellGuardPolicy(projectDir: string, cacheDir: string, tmpD
       return probe(path)
     },
   })
+  // A redirected folder's grant names its path in the shell even when the folder on this machine does not
+  // exist yet (the owned copy is made and mounted regardless, and inside the shell that path does exist).
+  // The owned folder itself is never granted at its own path: it is reachable only through the redirect.
+  for (const redirected of redirectedDirs) {
+    const dest = realPathAnywhere(redirected.dir)
+    // Like every grant above, never one inside the project: the policy file decides there, and
+    // session-launch refuses a redirected folder in the project outright rather than mount over it.
+    const project = realPathAnywhere(projectDir)
+    if (dest !== project && !dest.startsWith(`${project}/`) && !policy.readWrite.includes(dest)) policy.readWrite.push(dest)
+    const source = realPathAnywhere(redirected.source)
+    policy.readWrite = policy.readWrite.filter(path => path !== source)
+    policy.readExecute = policy.readExecute.filter(path => path !== source)
+  }
   // Grant traversal/listing of the private HOME tree only; the host HOME is never mounted and no host-home contents are granted.
   if (!policy.readExecute.includes(home)) policy.readExecute.push(home)
   // The view binds exactly these resolved paths read-only and Landlock grants exactly these, named by resolution, never by a home prefix.
@@ -81,9 +136,15 @@ export function buildShellGuardPolicy(projectDir: string, cacheDir: string, tmpD
       .map(path => probe(path))
       .filter((found): found is PathProbe => found !== null && found.real !== '/')
       .map(found => found.real)
+    // A redirected folder exists in the shell from the first moment, even before the host folder does.
+    for (const spec of concealedSpecs(profile)) {
+      if (spec.redirectSource === undefined) continue
+      const dest = realPathAnywhere(spec.dir)
+      if (!paths.includes(dest)) paths.push(dest)
+    }
     return { name: profile.name, paths: [...new Set(paths)] }
   })
-  return { ...policy, viewAliases, agentState }
+  return { ...policy, viewAliases, agentState, concealedDirs: concealedDirs.map(({ dir, writable, entries }) => ({ dir, writable, entries })), redirectedDirs }
 }
 
 // A grant that is or contains the private HOME/tmp must not become a bind over the private mount; Landlock keeps the rule, the view simply omits the path.

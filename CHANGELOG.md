@@ -16,9 +16,47 @@ are built and verified (see [docs/releasing.md](docs/releasing.md)) but no
 
 ### Added
 
+- **`vajra run --git commit` (and the same flag on the plain shell and the
+  agent commands) turns commit mode on for that run only.** Commit mode is
+  still off by default and still keeps config, hooks and the other protected
+  pieces read-only; the flag writes and trusts nothing, and a project file's
+  `"git": "commit"` still needs your consent (`vajra trust`) without it. The
+  dashboard shows such a session as allowing commits and refuses to switch it
+  to read-only, because the flag lasts until the session ends.
+- **Blocked commits now say so up front, and `vajra why` names the real fix.**
+  In a Git repository without commit mode the startup status block says Git is
+  read-only and commits are blocked, with how the developer can enable commit
+  mode, and the agent's notice says the same. `vajra why --op write .git`
+  (and the activity record's denial fix for a traced write there) previously
+  advised a `".git": { "write": true }` path entry, which the loader refuses;
+  both now name the top-level `"git": "commit"` setting (trusted with
+  `vajra trust`), the dashboard's Git mode, or `--git commit`, and protected
+  pieces such as config and hooks are sent outside the shell in both modes.
+
 - `vajra why` accepts `--op`, `--project` and `--session` for operation
   checks, another project's settings and recorded session context. Interactive
   launches from a subdirectory offer an enclosing project policy.
+
+- **The balanced default no longer silently locks a folder beside a secret,
+  and grants more ordinary source folders.** A hidden secret in a folder the
+  default would make writable (such as `src/.env`) used to remove the whole
+  folder with only its absence from the `writable:` line as a clue. Now the
+  folder's other existing files and subfolders are listed individually
+  instead (capped at 200 names at one level and 500 in all; beyond that the
+  folder stays read-only and says so), new names still cannot be created
+  directly in it, and the secret stays unreachable by reading, linking,
+  renaming or moving its folder, as the real-sandbox tests show. Startup
+  names the file that blocked a folder or root creation and what to do
+  (move the hidden name into a folder hidden as a whole, such as `secrets/`,
+  or remove it). The default also grants ordinary authored-source folder
+  names it previously missed (`components`, `hooks`, `utils`, `styles`,
+  `public`, `types`, `pages`, `routes`, `views`, `templates`, `static`,
+  `assets`, `stories`, `fixtures`, `mocks` and `util`) — never CI, container
+  or build configuration such as `.github/` — names the top-level folders
+  it still leaves read-only on one bounded startup line, and `vajra init`
+  at a terminal asks which of those to make writable before writing. See
+  [docs/cli.md](docs/cli.md#vajra-init) and
+  [docs/project-policy.md](docs/project-policy.md).
 
 - **The `vajra` command line tool** confining a shell or one command so an
   AI coding agent inside it cannot act outside a project policy: a
@@ -402,6 +440,68 @@ are built and verified (see [docs/releasing.md](docs/releasing.md)) but no
 
 ### Fixed
 
+- **OpenCode inside the sandbox can no longer attach to a background server
+  outside it.** OpenCode 2.5.1's client discovers the background service
+  from its registration files and runs its commands in that outside process —
+  verified before this fix with `--network open`, where a shell command typed
+  in the TUI created a file on the host — and for a new user its startup
+  failed on the read-only config folder ("Server process exited with code
+  1"). OpenCode now always runs with its own private server inside the
+  sandbox (`--standalone`, added on the subcommands that accept it, on direct
+  runs, in the shell, through the launcher relay and on restarts), its
+  service registration files are hidden in the view (including ones written
+  on the host during the session), the password environment variables are
+  removed, and `--server` is refused with a clear message instead of
+  connecting outside. A first run on a fresh home reaches the prompt, saved
+  conversations still list, and two sessions at once both start (their
+  state-directory creation no longer races). With `--network open` an outside
+  OpenCode server's port stays dialable but refuses callers without its
+  password, which is now unreadable inside; a local service with no
+  authentication at all remains reachable in open mode. See
+  [docs/threat-model.md](docs/threat-model.md) and [docs/agents.md](docs/agents.md).
+- **OpenCode inside the sandbox now keeps its state in Vajra's own persistent
+  copy, so it can save normally again.** Hiding the outside server's
+  registration files had rebuilt OpenCode's writable state folder on a tmpfs
+  with the staying files bound back, which broke the folder in two ways
+  (measured in a throwaway home): OpenCode's usual safe-save — write a new
+  file, rename it over the old one — failed, because the old file was a mount
+  point, and files OpenCode created new (`kv.json`, `model.json`,
+  `prompt-history.jsonl` for a new user) were silently lost when the session
+  ended. Masking individual files cannot fix that, because the host replaces
+  them by rename too. Now the host state folder is not mounted in the shell
+  at all: Vajra keeps a persistent copy under its own state directory
+  (mode 0700) and binds it writable at OpenCode's state path, seeded once on
+  first use from the host folder's ordinary files — never a registration,
+  lock or pty-handoff file, never through a symbolic link. Safe-save renames
+  work, new files survive the session in the copy, and no registration file
+  or password of an outside server can appear inside, including one started
+  mid-session. What is no longer shared follows from that: OpenCode's state
+  files (`kv.json`, `model.json`, prompt history and kin) are separate inside
+  and outside from the first seeding on — changes made inside stay in the
+  copy and never reach the outside OpenCode, and outside changes after
+  seeding do not enter — while saved conversations still list the same inside
+  as out, from the shared data folder as before. Two OpenCode sessions at
+  once share the one copy. The read-only config folder keeps its launch
+  snapshot: a settings file added on this machine during a session appears at
+  the next launch. Verified with the real binary in a throwaway home: a
+  mid-session outside server's registration stays invisible and answers 401
+  without its password, two sessions at once both reach the prompt, and the
+  restart tests reopen the same conversation. See
+  [docs/threat-model.md](docs/threat-model.md) and [docs/agents.md](docs/agents.md).
+- **A blocked file write is now named when the session ends.** The
+  end-of-session summary is built from the same record `vajra activity show`
+  reads, so a traced session that was denied file attempts says so on the
+  summary line — count and first paths, in the style of refused hosts — with
+  the deciding fix as its suggestion, even when the run went on to succeed.
+  The dashboard's Files tab likewise offers **Stage allow** beside a denied
+  attempt a rights change could allow: it stages the narrowest right with
+  the session for the existing review-and-save batch and writes nothing on
+  its own. Hidden paths, `.git`, `.vajra.json` and paths outside the project
+  are never offered, and the denials remain policy evaluations, not observed
+  kernel verdicts. Untraced sessions still record no file attempts, so they
+  show no denied count (not looked, not none); what seeing blocked writes
+  without `--trace` would take is set out in
+  [docs/activity-trace.md](docs/activity-trace.md#seeing-blocked-writes-without---trace).
 - **The dashboard's machine-resources figures now match the machine.** The
   **Details** button under the header opens a popup dialog (closed by
   **Esc**, a click on the backdrop or its **Close** button, and updated in

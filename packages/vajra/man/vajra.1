@@ -60,6 +60,10 @@ Do not install the per\-agent launcher shims; the agent argv is exactly what was
 This run only: open (no network restriction) or restricted (the default: only the agent's model API and the registries of what the project uses)
 Choices: open, restricted.
 .TP
+.B \-\-git <mode>
+This run only (the only accepted value is commit): let the command write under .git (add, commit, branch and similar); git configuration, hooks and other protected pieces stay read\-only, exactly as with "git": "commit" in .vajra.json
+Choices: commit.
+.TP
 .B \-\-allow\-loopback <port>
 Restricted network: let the shell reach this port on the host's 127.0.0.1, or [::1]:<port> for the host's ::1 (repeatable)
 .TP
@@ -588,6 +592,10 @@ Do not install the per\-agent launcher shims; the agent argv is exactly what was
 This run only: open (no network restriction) or restricted (the default: only the agent's model API and the registries of what the project uses)
 Choices: open, restricted.
 .TP
+.B \-\-git <mode>
+This run only (the only accepted value is commit): let the command write under .git (add, commit, branch and similar); git configuration, hooks and other protected pieces stay read\-only, exactly as with "git": "commit" in .vajra.json
+Choices: commit.
+.TP
 .B \-\-allow\-loopback <port>
 Restricted network: let the shell reach this port on the host's 127.0.0.1, or [::1]:<port> for the host's ::1 (repeatable)
 .TP
@@ -672,7 +680,7 @@ Run opencode confined to this project, with only opencode's own state
 Arguments:
 .TP
 .I [args...]
-Arguments for opencode, passed through unchanged
+Arguments for opencode, passed through except that it always runs with its own private server (\-\-standalone is added where accepted) and \-\-server, which would run it on a server outside the sandbox, is refused
 .PP
 Options:
 .TP
@@ -701,7 +709,7 @@ its install directory stays read\-only, so it cannot rewrite itself. ~/.claude.j
 .TP
 .B opencode
 Binary: opencode. Network presets: opencode\-go. Environment variable patterns kept in filtered mode: OPENCODE_*, XDG_*.
-its config directory is read\-only: an agent that could edit it could change its own permissions or add plugins
+its config directory is read\-only: an agent that could edit it could change its own permissions or add plugins. It always runs with its own private server inside the sandbox, and its background\-service registration files are hidden
 .TP
 .B codex
 Binary: codex. Network presets: openai, chatgpt. Environment variable patterns kept in filtered mode: OPENAI_*, CODEX_*.

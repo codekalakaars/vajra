@@ -58,6 +58,8 @@ Inside a session, three things are true at once. With the balanced default (the 
 
 Outside the project, the only writable places are the agent’s own state and that per-project tool cache (plus a private temporary directory). Your `network.allow` configuration, `grants` outside the project, and loopback forwarding options are the deliberate, named exceptions — see [Configuration](docs/configuration.md) and [Network policy](docs/network.md).
 
+With no `.vajra.json`, startup also says why a folder beside a hidden secret is read-only as a whole (its other existing paths are writable individually, but new names cannot be created directly in it), why a root secret stops creating files at the root, and which top-level folders the default leaves read-only — `vajra init` at a terminal asks which of those to allow.
+
 ## The project folder
 
 The project is the current directory, or the folder named with `--project <path>`. A project *inside* your home directory (such as `~/code/app`) is normal and needs no flag. The project itself is refused (exit 125) when it is:
@@ -293,7 +295,7 @@ Session options may also be given before `run` (`vajra --project ~/code/app run 
 | `--learn`, `--learn-write`, `--learn-network` | Learning runs: propose file rights from traced attempts, optionally write them, or record which hosts a program uses. Nothing is loosened by learning. See [Learn mode](docs/learn.md). |
 | `--max-processes`, `--max-disk`, `--max-memory`, `--max-cpu`, `--overload-grace`, `--no-overload-guard`, `--cgroup-dir`, `--no-cgroup` | Resource guardrails: polling stops and overload stages, plus optional kernel cgroup2 limits. See [Resource limits](docs/limits.md). |
 | `--trace`, `--trace-exec`, `--trace-reads`, `--no-trace` | What the activity record captures beyond file changes and hosts. See [Activity and tracing](docs/activity.md#tracing). |
-| `--allow-home-project`, `--allow-unscrubbed-git-config` | Deliberate exceptions: allow the project to be the home directory itself (with a warning), or show Git config unscrubbed so credentials in it become readable inside. |
+| `--allow-home-project`, `--allow-unscrubbed-git-config`, `--git commit` | Deliberate exceptions: allow the project to be the home directory itself (with a warning), show Git config unscrubbed so credentials in it become readable inside, or turn Git commit mode on for this run only (writes under `.git` allowed; config, hooks and protected pieces stay read-only; nothing is written or trusted). |
 
 There is no `vajra allow` command. Hosts are allowed with `vajra config set <agent> network.allow <host>:443`, live from the dashboard, or for one run with `--network open`.
 
@@ -353,6 +355,7 @@ Inspects the current project, prints the detected ecosystems, one row per propos
 
 - The proposal is checked with the same parser and view planner used at startup, so a proposal that could not start is refused before it is written.
 - Flags: `--print` (show only), `--yes` (write without asking; required with no terminal), `--force` (replace an existing `.vajra.json`), `--git commit` (the only accepted value: add commit mode), `--create-output-dirs` (create missing literal output folders of detected ecosystems, such as `dist` or `target`; nothing is created from a pattern).
+- At a terminal it names the top-level folders left read-only and asks which to make writable (by number or name) before asking to write; `--yes` and `--print` never ask. A folder holding a hidden secret stays read-only as a whole with its other existing paths listed individually, and startup under the default names the blocking file and the remedy.
 - Without `--force`, an existing file is kept and the differences are printed.
 - The file `vajra init` writes — filtered environment, restricted network — is recorded as trusted for the project.
 
@@ -553,6 +556,7 @@ On this page
 - **Overrides move the grant.** `CLAUDE_CONFIG_DIR` moves Claude’s config, and removes `~/.claude` and `~/.claude.json` from the grant. `CODEX_HOME` moves Codex’s state. `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME` and `XDG_CONFIG_HOME` move OpenCode’s data, state, cache and config directories respectively.
 - Set an override to an absolute path. A relative value is ignored for every override, so the default is used, and Vajra prints one line saying which variable it ignored and what it used instead, for example `vajra: ignoring relative CLAUDE_CONFIG_DIR; using ~/.claude`.
 - OpenCode’s config directory is read-only, so the agent cannot edit its own settings or add plugins. A Claude install directory is read-only, so it cannot rewrite itself. Codex applies a sandbox of its own, which stacks inside this one.
+- OpenCode always runs with its own private server inside the sandbox (`--standalone`, added on the subcommands that accept it): its background service runs outside, and a client that attached to it would run its commands there, outside the sandbox. Its registration files (`service.json` and its channel spellings, plus the handoff ticket) are hidden in the config and state folders, `OPENCODE_PASSWORD` and `OPENCODE_SERVER_PASSWORD` are removed from the environment, and a given `--server` is refused. Sessions saved outside still list inside, from the same data folder. See [Threat model](docs/threat-model.md).
 - Claude updates `~/.claude.json` in place (its lock and temporary files would otherwise land in the closed home directory), so run one Claude session at a time.
 
 ## Environment variables and the sandbox notice
@@ -576,7 +580,7 @@ In restricted network mode the notice also states the exact allowed `host:443` l
 The same launcher directory holds blockers for the commands an agent reaches for when a write is refused: `sudo`, `su`, `doas`, `mount` (except a read-only listing), `umount`, `fusermount`, `fusermount3`, `unshare`, `nsenter` and `chroot` answer with the notice and exit 1.
 
 - A command run by its full path, such as `/usr/bin/sudo`, gets the kernel’s own refusal instead.
-- `--no-notice` installs none of these shims, so the agent’s arguments are exactly what the caller passed.
+- `--no-notice` installs none of these shims, so the agent’s arguments are exactly what the caller passed — except a directly started OpenCode, which still gets its private server (and still refuses `--server`), because that is confinement, not a notice.
 - The notice is advice to the agent, not enforcement — the view, Landlock and seccomp are the enforcement.
 
 ## Direct commands vs the plain shell
@@ -593,7 +597,7 @@ vajra --agent claude,codex
 
 - Only that agent’s state, environment variables, launcher shims and default network hosts are granted; the other agents’ directories do not exist in the view at all, so one agent cannot read another’s login.
 - `vajra run --agent <name>` and a `vajra run` command whose own name is one of the three agents do the same.
-- Everything after the agent name (or after `--` on `run`) is passed to the agent unchanged, including its own options — so Vajra’s own flags must come *before* the agent name.
+- Everything after the agent name (or after `--` on `run`) is passed to the agent unchanged, including its own options — so Vajra’s own flags must come *before* the agent name. OpenCode is the one exception: it gets `--standalone` where it accepts it, and `--server` is refused (exit 125), because that would run it on a server outside the sandbox.
 
 The plain `vajra` shell is opened before an agent is chosen, so its scope is decided at startup.
 
@@ -627,7 +631,7 @@ When a session restarts (**Apply and restart shell**, or `vajra restart`), a kno
 | Agent | Restarted with |
 | --- | --- |
 | `claude` | `claude <kept options> --continue` |
-| `opencode` | `opencode <kept options> -s <session it printed as it closed>` |
+| `opencode` | `opencode <kept options> --standalone -s <session it printed as it closed>` |
 | `codex` | `codex resume <kept options> --last` |
 
 Anything else is not carried over, and the restart line names it: an unknown flag, a print-mode or one-shot placement flag, and a flag or value that turns the agent’s own checks off (for example `--dangerously-skip-permissions`) are dropped.
@@ -776,7 +780,7 @@ By default Git is **read-only**: the agent can inspect the repository while `.gi
 
 A config file the scrubber cannot parse refuses startup (125) naming the file; `--allow-unscrubbed-git-config` is the explicit way past that refusal, and it prints a warning because those credentials then become readable inside.
 
-`"git": "commit"` is an explicit opt-in, applied only for a trusted file (or your own configuration): the agent may write commits and move branches — in a linked worktree, any branch of the main repository — while config, hooks and pointer files stay read-only or absent.
+`"git": "commit"` is an explicit opt-in, applied only for a trusted file (or your own configuration): the agent may write commits and move branches — in a linked worktree, any branch of the main repository — while config, hooks and pointer files stay read-only or absent. `--git commit` on a session command (`vajra run --git commit -- …`, `vajra --git commit`, `vajra --git commit claude`) turns it on for that run only, writing and trusting nothing. When Git is read-only, the startup status block and the agent’s notice say commits are blocked, and `vajra why --op write .git` names these ways instead of a path entry, which the loader refuses for `.git`.
 
 Some hidden Git state (a new `commondir`, a rebase `exec` line) is detected after the fact rather than prevented, and reported at the next start.
 
@@ -1077,7 +1081,7 @@ vajra: session claude@api-server: 3 files changed (src/, README.md); 2 hosts ref
 vajra: suggestion: vajra config set default network.allow example.com:443
 ```
 
-Nothing is printed when nothing changed, nothing was refused and no file attempt was denied. Headless runs print nothing extra unless `--summary` is given.
+A traced session that was denied file attempts says so on the same line — count and first paths, with the deciding fix as a `vajra: suggestion:` line, even when the run went on to succeed. Nothing is printed when nothing changed, nothing was refused and no file attempt was denied. Headless runs print nothing extra unless `--summary` is given. An untraced session shows no denied count, which means not looked, not none.
 
 ## Tracing flags
 
@@ -1092,7 +1096,7 @@ Costs follow the notifications: about 0.2 ms per file write and roughly 0.2–1.
 
   - Denied attempts are recorded as attempts, each marked with Vajra’s *policy evaluation*: whether the view hides the path (it fails with `ENOENT`) or the policy gives no right for the operation, the deciding rule, and a one-line fix.
   - That evaluation is not the observed kernel verdict — the tracer stops at syscall entry and cannot learn Landlock’s answer — and nothing about it is printed while the agent runs.
-- `--trace-exec` records only commands, no file operations and no denied-file verdicts. Headless runs record nothing unless one of `--trace`, `--trace-exec` or `--trace-reads` is given.
+- `--trace-exec` records only commands, no file operations and no denied-file verdicts, so an untraced-for-files session cannot say which writes were blocked — not looked, not none. Seeing them by default would mean tracing writes by default (the cost above, on every interactive session), exact kernel verdicts via ptrace stops, or privileged audit/eBPF hooks; the repository’s tracing notes weigh those options. Headless runs record nothing unless one of `--trace`, `--trace-exec` or `--trace-reads` is given.
 - `--trace-reads` (with `--trace`; implies `--trace`) also records files read, each with its policy verdict — the expensive half of tracing (compilers and `git status` open thousands of files), so it is off by default.
 
 If tracing cannot start (an old kernel, a failed handshake), the session starts untraced with one stderr line and a `note` in the record; enforcement is unchanged either way.
@@ -1221,7 +1225,7 @@ Under the header, one quiet line shows the machine itself — memory, CPU, load,
 | **Timeline** | Everything in one list, newest first, with filters. |
 | **Overview** | State, command, network and notes. The rest is under *More details*. |
 | **Network** | **Rules** (applied against on disk, denials, add a host, mode switch), then **Traffic**: hosts reached and refused. |
-| **Files** | **File permissions** and Git access, then **Changes**: files changed, and denied attempts if the session was traced. |
+| **Files** | **File permissions** and Git access, then **Changes**: files changed, and denied attempts if the session was traced, with **Stage allow** on an attempt a rights change could allow. |
 | **Commands** | Commands run, grouped by program. |
 
 ## What you can do
@@ -1234,6 +1238,7 @@ Under the header, one quiet line shows the machine itself — memory, CPU, load,
 - **Stop session** — asks you to confirm, then stops it.
 - **Remove** (in the Earlier list) — deletes a finished session’s record, after a confirmation. **Remove all** on the Earlier heading deletes the earlier sessions shown in the current view (Agents or Commands; only those shown, when a filter is on). Running sessions cannot be removed.
 - **Allow now** — adds a refused host, with no restart.
+- **Stage allow** (Files tab) — stages the narrowest rights change that would allow one policy-denied file attempt, for the review panel. It saves nothing on its own. Hidden paths, `.git`, `.vajra.json` and paths outside the project are never offered; their fix text says what to do instead.
 - **Export Markdown** or **JSON** — downloads the session report.
 
 Editing appears only for a running session the dashboard can reach. Ended, stale, headless and unreachable sessions are read-only here, with the reason named in one line. Rule changes are sent to the selected session itself, which validates them; the dashboard never writes `.vajra.json` itself.
@@ -1295,6 +1300,7 @@ What is being protected: credentials and personal files in your home directory (
 | Attack | Layer that stops it |
 | --- | --- |
 | Reading `~/.ssh`, `~/.aws`, shell history, another project, or another agent’s login | Bubblewrap view (the paths do not exist inside) and Landlock. Running Vajra *in* the home directory itself is refused at startup (125) unless `--allow-home-project` is passed. |
+| Attaching to OpenCode’s background server running outside the sandbox, so its commands execute on the host | OpenCode always runs with its own private server inside (`--standalone`) on the subcommands that accept it, its registration files (`service.json` and kin) are hidden by the view’s folder rebuild — including ones written on the host during the session — its password environment variables are removed, and `--server` is refused. In open network mode the outside server’s port stays dialable but refuses callers without the now-hidden password; a local service with no authentication remains reachable. |
 | Writing, renaming or deleting a project path without the right; touching the policy file | Landlock rights from `.vajra.json`, with the view mounting existing names read-only where a `create` folder is granted. |
 | Listing or opening a path hidden with `"read": false` | The view rebuilds the folder without it — name and content are both absent. |
 | Tracing other processes, mounting, creating namespaces, `io_uring`, terminal injection, loading kernel code or BPF, netlink/packet/raw sockets, opening files by handle | The seccomp deny filter. |
@@ -1309,6 +1315,7 @@ What is being protected: credentials and personal files in your home directory (
 
 - **Allowed hosts are data channels.** Anything the agent can read can be sent to a host on the allowlist; the proxy cannot judge whether a request is appropriate, and CONNECT leaves TLS end-to-end. `--network open` shares the host network entirely.
 - **A multi-agent shell shares logins.** The plain `vajra` shell grants the installed agents by default, so one agent inside it can read another’s login. Use `vajra claude`, `vajra opencode` or `vajra codex` (one agent) when that matters.
+- **OpenCode inside always uses its own private server.** It never attaches to the background server OpenCode runs outside (whose commands would run there, unconfined), its registration files are hidden, and `--server` is refused. In `--network open` mode a passwordless local service is still reachable; passwords are what stay hidden.
 - **Secrets inside the project are readable** unless the policy hides them with `"read": false`; paths are read-only, not unreadable. Names, types and sizes inside granted directories are visible, and a pathname Unix socket inside a granted directory remains reachable — keep authority sockets out of granted trees.
 - **The environment can still pass secrets through** where the policy says passthrough — including a trusted project file that omits the `env` key (with a warning naming secret-looking variables, never values). The balanced default and `vajra init` proposals filter instead.
 - **Git commit mode widens trust.** The agent can move any branch (in a linked worktree, any branch of the main repository), and some hidden Git state — a new `commondir`, a rebase `exec` line — is detected after the fact rather than prevented. Git later runs on what commit mode leaves behind, outside the sandbox.

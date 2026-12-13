@@ -1,6 +1,7 @@
 import { accessSync, constants, existsSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
+import { activityRoot } from '../activity/log.js'
 
 // Each profile names only the agent's own state, never a shared parent: ~/.local, ~/.config and ~/.cache hold other programs' secrets.
 export interface AgentProfile {
@@ -14,6 +15,19 @@ export interface AgentProfile {
   env: readonly string[]
   note?: string
   setEnv?: Readonly<Record<string, string>>
+  // Files inside a granted folder that must not exist in the shell at all: the view rebuilds the folder without them, whatever appears there during the session.
+  concealed?: (env: AgentEnv) => readonly ConcealedFiles[]
+}
+
+export interface ConcealedFiles {
+  dir: string
+  writable: boolean
+  hide: (name: string) => boolean
+  // A writable folder the view binds this Vajra-owned persistent folder at instead of rebuilding the host
+  // folder on a tmpfs: the folder in the shell stays a real folder (safe-save renames work, new names
+  // persist across sessions), and the host folder is not mounted at all, so nothing written on this
+  // machine during the session can appear there. The host folder is read once, to seed the owned copy.
+  redirectSource?: (env: AgentEnv) => string
 }
 
 export type AgentName = 'claude' | 'opencode' | 'codex'
@@ -30,6 +44,28 @@ function overridden(e: AgentEnv, variable: string): string | null {
 
 function xdg(e: AgentEnv, variable: string, fallback: string): string {
   return overridden(e, variable) ?? join(e.home, fallback)
+}
+
+// OpenCode's own override for its config folder, which holds its background-service settings.
+function opencodeConfigDir(e: AgentEnv): string {
+  return overridden(e, 'OPENCODE_CONFIG_DIR') ?? join(xdg(e, 'XDG_CONFIG_HOME', '.config'), 'opencode')
+}
+
+// OpenCode's state folder as it exists on this machine: the sandbox never mounts it (see the profile's
+// redirectSource), but the guard without the view still has to refuse over the registration files in it.
+export function opencodeStateDir(e: AgentEnv): string {
+  return join(xdg(e, 'XDG_STATE_HOME', '.local/state'), 'opencode')
+}
+
+// The background service (OpenCode 2.5.1) keeps its port and password in the config folder's service.json and its
+// running server's address, pid and password in the state folder's service.json, with a service-<channel>.json
+// spelling on other channels, a legacy service-<hash>.json beside them, and a service.json.pty-handoff ticket
+// file next to the registration. Any of them would let the sandboxed client (or the agent by hand) attach to the
+// server outside, whose commands then run outside the sandbox, so none of them may exist in the shell.
+export const OPENCODE_SERVICE_FILE = /^service(?:-[^/]+)?\.json(?:\.pty-handoff(?:\.[^/]+)?)?$/
+
+export function isOpenCodeServiceFile(name: string): boolean {
+  return OPENCODE_SERVICE_FILE.test(name)
 }
 
 export interface IgnoredOverride {
@@ -50,6 +86,7 @@ export function relativeOverrideNotes(env: Readonly<Record<string, string | unde
   note('opencode', 'XDG_STATE_HOME', '~/.local/state/opencode')
   note('opencode', 'XDG_CACHE_HOME', '~/.cache/opencode')
   note('opencode', 'XDG_CONFIG_HOME', '~/.config/opencode')
+  note('opencode', 'OPENCODE_CONFIG_DIR', '~/.config/opencode')
   note('codex', 'CODEX_HOME', '~/.codex')
   return notes
 }
@@ -76,13 +113,27 @@ export const AGENTS: readonly AgentProfile[] = [
     commands: ['opencode'],
     write: e => [
       join(xdg(e, 'XDG_DATA_HOME', '.local/share'), 'opencode'),
-      join(xdg(e, 'XDG_STATE_HOME', '.local/state'), 'opencode'),
+      opencodeStateDir(e),
       join(xdg(e, 'XDG_CACHE_HOME', '.cache'), 'opencode'),
     ],
-    read: e => [join(xdg(e, 'XDG_CONFIG_HOME', '.config'), 'opencode')],
-    readDirs: e => [join(xdg(e, 'XDG_CONFIG_HOME', '.config'), 'opencode')],
+    read: e => [opencodeConfigDir(e)],
+    readDirs: e => [opencodeConfigDir(e)],
     env: ['OPENCODE_*', 'XDG_*'],
-    note: 'its config directory is read-only: an agent that could edit it could change its own permissions or add plugins',
+    note: 'its config directory is read-only: an agent that could edit it could change its own permissions or add plugins. It always runs with its own private server inside the sandbox, and its background-service registration files are hidden',
+    concealed: e => [
+      { dir: opencodeConfigDir(e), writable: false, hide: isOpenCodeServiceFile },
+      // The state folder is writable, and a tmpfs rebuild of it would make it a session-only snapshot:
+      // safe-save renames over the bound-back files fail, and new files vanish at the end. So the shell
+      // gets Vajra's own persistent copy at this path instead (session/opencode-state.ts), seeded once
+      // from the host folder without the registration files. The grant above names this same path, which
+      // is where Landlock sees the copy (view and kernel agree, as with the scrubbed git configs).
+      {
+        dir: opencodeStateDir(e),
+        writable: true,
+        hide: isOpenCodeServiceFile,
+        redirectSource: guest => join(dirname(activityRoot({ HOME: guest.home, XDG_STATE_HOME: guest.env.XDG_STATE_HOME } as NodeJS.ProcessEnv)), 'opencode-state'),
+      },
+    ],
   },
   {
     name: 'codex',

@@ -43,7 +43,11 @@ export function sessionSummaryLines(finished: FinishedActivity): string[] {
     parts.push(`${refused.length} host${refused.length === 1 ? '' : 's'} refused (${shown(refused.map(host => `${host.host}:${host.port}`))}${reason})`)
   }
   if (denied.length > 0) {
-    parts.push(`${deniedTotal} denied file attempt${deniedTotal === 1 ? '' : 's'} by policy evaluation (${shown(denied.map(entry => entry.path))})`)
+    // A recorded path is untrusted and usually absolute: show one inside the project in the same
+    // short form as a changed file, and let shown() bound and sanitize whatever remains.
+    const inProject = (path: string): string =>
+      finished.project && path.startsWith(`${finished.project}/`) ? path.slice(finished.project.length + 1) : path
+    parts.push(`${deniedTotal} denied file attempt${deniedTotal === 1 ? '' : 's'} by policy evaluation (${shown(denied.map(entry => inProject(entry.path)))})`)
   }
   if (limitHitPart !== null) parts.push(limitHitPart)
   parts.push('see vajra activity show last')
@@ -59,7 +63,13 @@ export function sessionSummaryLines(finished: FinishedActivity): string[] {
     if (picked?.command !== undefined && picked.command !== null) {
       lines.push(`vajra: suggestion: ${displaySafe(picked.command.split('\n')[0] ?? '')}`)
     }
-  } else if (denied.length > 0 && finished.exitCode !== 0) {
+  }
+  // A denied file attempt is named with its fix even when the run went on to succeed (a shell
+  // script's last command decides its exit code, so exit 0 says nothing about the earlier
+  // attempt), and alongside a network suggestion when both happened. The fix is advice recorded
+  // with the verdict: for a hidden or protected path it says to leave it or work outside the
+  // shell, never to allow it.
+  if (denied.length > 0) {
     const first = denied[0]!
     lines.push(`vajra: suggestion: ${displaySafe(first.fix.split('\n')[0] ?? '').slice(0, 240)}`)
   }
