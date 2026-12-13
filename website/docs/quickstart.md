@@ -15,13 +15,13 @@ On this page
 
 ## Install from a checkout
 
-The npm packages are built and checked, but **not published yet**: there is no `npm install -g` command today. Install placeholders for a future release live on the [Download](../download.html) page, filled from `assets/site-config.js`. From a checkout today:
+To use Vajra, install the release with `npm install -g @codekalakaars/vajra` (see the [Download](../download.html) page). To run your own build from a checkout instead:
 
 ```
 pnpm install:global
 ```
 
-That builds everything and installs a `vajra` launcher at `~/.local/bin/vajra` that runs the checkout. No root is needed, and rebuilding updates the installed command. You need Node 22 or later, pnpm and a Rust toolchain (for the native addon).
+That builds everything and installs a `vajra-local` launcher at `~/.local/bin/vajra-local` that runs the checkout, so it can sit beside an npm-installed `vajra` (both use the same state and configuration folders); run it as `vajra-local doctor`, `vajra-local claude` and so on. No root is needed, and rebuilding updates the installed command. You need Node 22 or later, pnpm and a Rust toolchain (for the native addon).
 
 ## Check the machine
 
@@ -130,4 +130,4 @@ Until you save one, the balanced policy applies in memory.
 
 After a session, `vajra activity show last` summarises the files it changed, the hosts it reached or was refused, and settings worth considering.
 
-> **Remove Vajra, later:** `vajra stop all` ends every session and `vajra ui --stop` ends the dashboard; then remove the command (`pnpm uninstall:global` from a checkout, or `npm uninstall -g` once published), delete any completion line you added, and delete Vajra’s state, configuration and cache directories. Per-project `.vajra.json` files are yours to keep or delete.
+> **Remove Vajra, later:** `vajra stop all` ends every session and `vajra ui --stop` ends the dashboard; then remove the command (`pnpm uninstall:global` from a checkout, or `npm uninstall -g @codekalakaars/vajra` for the npm install), delete any completion line you added, and delete Vajra’s state, configuration and cache directories. Per-project `.vajra.json` files are yours to keep or delete.

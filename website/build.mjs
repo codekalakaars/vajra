@@ -55,7 +55,7 @@ export function renderHeader(prefix, kind) {
 export function renderFooter(prefix) {
   return '<footer class="site-footer"><div class="container footer-inner">\n'
     + '<div><p><strong>Vajra</strong> — free software under the <span>Apache License 2.0</span>.</p>\n'
-    + '<p>Linux only. <a href="#" data-config-href="repositoryUrl">source repository</a> <span class="pill" data-placeholder="repositoryUrl">Placeholder</span></p></div>\n'
+    + '<p>Linux only. <a href="#" data-config-href="repositoryUrl">source repository</a></p></div>\n'
     + '<nav aria-label="Footer"><ul>\n'
     + '<li><a href="' + prefix + 'index.html">Home</a></li>\n'
     + '<li><a href="' + prefix + 'download.html">Download</a></li>\n'

@@ -1,4 +1,4 @@
-/* Vajra website placeholders. Fill these in one place when a release is published.
+/* Vajra website release values. Change them in one place for each release.
    An empty value keeps the visible PLACEHOLDER text already in the HTML.
    A pill with data-placeholder="key1,key2" is hidden automatically once every
    listed value here is filled in (see assets/site.js and README.md).
@@ -8,15 +8,12 @@
    assets/site-config.js from a deep missing URL. */
 window.VAJRA_SITE_CONFIG = {
   siteBasePath: "",
-  repositoryUrl: "",
-  changelogUrl: "",
-  version: "",
-  npmPackage: "",
-  installScriptUrl: "",
-  tarballX86_64Url: "",
-  tarballArm64Url: "",
-  tarballX86_64File: "",
-  tarballArm64File: "",
-  checksumsUrl: "",
-  sbomUrl: ""
+  repositoryUrl: "https://github.com/codekalakaars/vajra",
+  changelogUrl: "https://github.com/codekalakaars/vajra/blob/main/CHANGELOG.md",
+  releaseNotesUrl: "https://github.com/codekalakaars/vajra/releases/tag/v0.0.1",
+  version: "0.0.1",
+  npmPackageUrl: "https://www.npmjs.com/package/@codekalakaars/vajra",
+  npmPackage: "@codekalakaars/vajra",
+  checksumsUrl: "https://github.com/codekalakaars/vajra/releases/download/v0.0.1/SHA256SUMS",
+  sbomUrl: "https://github.com/codekalakaars/vajra/releases/download/v0.0.1/vajra-sbom.cyclonedx.json"
 };

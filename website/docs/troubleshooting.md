@@ -102,6 +102,4 @@ Only network additions: Allow takes effect on the next attempt with no restart. 
 
 ## Changelog
 
-Vajra’s first release is not published yet, so there is no changelog to link to. When one exists, fill `changelogUrl` in `assets/site-config.js` and this link follows it:
-
-[Changelog placeholder](#)
+[Changelog](#)

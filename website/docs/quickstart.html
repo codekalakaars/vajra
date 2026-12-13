@@ -55,9 +55,9 @@
 
 <nav class="on-this-page" aria-label="On this page"><p class="on-this-page-title">On this page</p><ul><li><a href="#install">Install from a checkout</a></li><li><a href="#doctor-first">Check the machine</a></li><li><a href="#first-run">First run</a></li><li><a href="#startup-lines">Reading the startup lines</a></li><li><a href="#refused-host">When a host is refused</a></li><li><a href="#save-policy">Save the policy, see what happened</a></li></ul></nav>
 <h2 id="install">Install from a checkout</h2>
-<p>The npm packages are built and checked, but <strong>not published yet</strong>: there is no <code>npm install -g</code> command today. Install placeholders for a future release live on the <a href="../download.html">Download</a> page, filled from <code>assets/site-config.js</code>. From a checkout today:</p>
+<p>To use Vajra, install the release with <code>npm install -g @codekalakaars/vajra</code> (see the <a href="../download.html">Download</a> page). To run your own build from a checkout instead:</p>
 <div class="codeblock"><pre><code>pnpm install:global</code></pre></div>
-<p>That builds everything and installs a <code>vajra</code> launcher at <code>~/.local/bin/vajra</code> that runs the checkout. No root is needed, and rebuilding updates the installed command. You need Node 22 or later, pnpm and a Rust toolchain (for the native addon).</p>
+<p>That builds everything and installs a <code>vajra-local</code> launcher at <code>~/.local/bin/vajra-local</code> that runs the checkout, so it can sit beside an npm-installed <code>vajra</code> (both use the same state and configuration folders); run it as <code>vajra-local doctor</code>, <code>vajra-local claude</code> and so on. No root is needed, and rebuilding updates the installed command. You need Node 22 or later, pnpm and a Rust toolchain (for the native addon).</p>
 
 <h2 id="doctor-first">Check the machine</h2>
 <div class="codeblock"><pre><code>vajra doctor</code></pre></div>
@@ -120,10 +120,10 @@ vajra activity show last</code></pre></div>
 <p><code>vajra init</code> inspects the project (ecosystems, likely writable folders, secrets to hide), shows the proposed <code>.vajra.json</code> with the reason for each right, and writes it only after you agree.</p>
 <p>Until you save one, the balanced policy applies in memory.</p>
 <p>After a session, <code>vajra activity show last</code> summarises the files it changed, the hosts it reached or was refused, and settings worth considering.</p>
-<div class="callout"><p><strong>Remove Vajra, later:</strong> <code>vajra stop all</code> ends every session and <code>vajra ui --stop</code> ends the dashboard; then remove the command (<code>pnpm uninstall:global</code> from a checkout, or <code>npm uninstall -g</code> once published), delete any completion line you added, and delete Vajra&rsquo;s state, configuration and cache directories. Per-project <code>.vajra.json</code> files are yours to keep or delete.</p></div>
+<div class="callout"><p><strong>Remove Vajra, later:</strong> <code>vajra stop all</code> ends every session and <code>vajra ui --stop</code> ends the dashboard; then remove the command (<code>pnpm uninstall:global</code> from a checkout, or <code>npm uninstall -g @codekalakaars/vajra</code> for the npm install), delete any completion line you added, and delete Vajra&rsquo;s state, configuration and cache directories. Per-project <code>.vajra.json</code> files are yours to keep or delete.</p></div>
 <nav class="prev-next" aria-label="Previous and next documentation pages"><a href="overview.html">← Overview and concepts</a><a href="commands.html">Commands →</a></nav></div></div></main><footer class="site-footer"><div class="container footer-inner">
 <div><p><strong>Vajra</strong> — free software under the <span>Apache License 2.0</span>.</p>
-<p>Linux only. <a href="#" data-config-href="repositoryUrl">source repository</a> <span class="pill" data-placeholder="repositoryUrl">Placeholder</span></p></div>
+<p>Linux only. <a href="#" data-config-href="repositoryUrl">source repository</a></p></div>
 <nav aria-label="Footer"><ul>
 <li><a href="../index.html">Home</a></li>
 <li><a href="../download.html">Download</a></li>

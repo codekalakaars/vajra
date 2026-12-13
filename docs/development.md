@@ -54,7 +54,7 @@ If your Node install has no Corepack, `npm install -g pnpm` also works.
 ### If the kernel is too old
 
 Vajra refuses to start below Landlock ABI 3 instead of running without the
-protection. `vajra doctor` (step 3) says exactly what is missing and, for the
+protection. `vajra-local doctor` (step 3) says exactly what is missing and, for the
 common distributions, how to get a newer kernel. A development machine on
 Ubuntu 22.04 needs its hardware-enablement kernel (6.5 or later). The reasons
 for the floor and the one deliberate escape hatch for testing are in
@@ -79,17 +79,24 @@ be edited by hand.
 
 ```bash
 pnpm install:global
-vajra doctor
+vajra-local doctor
 ```
 
-`pnpm install:global` puts a small `vajra` launcher at `~/.local/bin/vajra`
-that runs this checkout, so a later `pnpm build:all` updates the command.
-Nothing is copied and no root is needed. It will not replace a `vajra` it did
-not create; `pnpm uninstall:global` removes it. Make sure `~/.local/bin` is on
-your `PATH`.
+`pnpm install:global` puts a small `vajra-local` launcher at
+`~/.local/bin/vajra-local` that runs this checkout, so a later
+`pnpm build:all` updates the command. Nothing is copied and no root is
+needed. It is named `vajra-local` so it can sit beside an npm-installed
+`vajra` (both use the same state and configuration folders). It will not
+replace a `vajra` or `vajra-local` it did not create — an older `vajra`
+launcher it created in the same directory is removed instead, and an
+npm-installed copy is never removed — and `pnpm uninstall:global` removes the
+`vajra-local` launcher. Make sure `~/.local/bin` is on your `PATH`. One thing
+does not follow the rename: the shell completion scripts the command prints
+are written for the name `vajra`, so they complete an npm-installed `vajra`,
+not `vajra-local`.
 
-`vajra doctor` checks the kernel, Landlock, bubblewrap, the network namespace
-and your configuration, and runs a throwaway confined command. It exits 1 when
+`vajra-local doctor` checks the kernel, Landlock, bubblewrap, the network
+namespace and your configuration, and runs a throwaway confined command. It exits 1 when
 Vajra cannot run on this machine, with a cause and the exact fix per row.
 
 To run the checkout without installing the launcher:
@@ -101,10 +108,10 @@ node packages/vajra/dist/cli/index.js doctor
 ## 4. Ubuntu 24.04 and later: allow bubblewrap
 
 Ubuntu 24.04 can block unprivileged user namespaces with AppArmor, which makes
-bubblewrap fail. `vajra doctor` reports it as a bubblewrap problem and
+bubblewrap fail. `vajra-local doctor` reports it as a bubblewrap problem and
 
 ```bash
-vajra doctor --fix
+vajra-local doctor --fix
 ```
 
 shows the narrow AppArmor profile that allows only `bwrap`, asks before running
@@ -115,12 +122,12 @@ yes.
 
 ```bash
 mkdir /tmp/vajra-try && cd /tmp/vajra-try
-vajra run -- ls ~          # prints nothing from your real home: it is not visible inside
-vajra init                 # proposes a .vajra.json; written only after you say yes
-vajra activity show last   # what the session changed and which hosts it reached
+vajra-local run -- ls ~          # prints nothing from your real home: it is not visible inside
+vajra-local init                 # proposes a .vajra.json; written only after you say yes
+vajra-local activity show last   # what the session changed and which hosts it reached
 ```
 
-`vajra claude`, `vajra codex` and `vajra opencode` start those agents confined
+`vajra-local claude`, `vajra-local codex` and `vajra-local opencode` start those agents confined
 once they are installed and signed in. The [quick start](quickstart.md) covers
 the plain shell, restarts and the dashboard.
 
@@ -189,14 +196,14 @@ How a release is cut, signed and verified is in [releasing.md](releasing.md).
 | Symptom | Likely cause and fix |
 |---------|----------------------|
 | `Vajra supports Linux only` | Not a Linux host. Vajra has no other platform. |
-| The kernel is refused at start | Below Landlock ABI 3. Run `vajra doctor` for the fix for your distribution. |
+| The kernel is refused at start | Below Landlock ABI 3. Run `vajra-local doctor` for the fix for your distribution. |
 | bubblewrap "not installed" or a refused path | Install it from the distribution. Vajra resolves `bwrap` from trusted locations only, never from the project; see [support.md](support.md#which-bubblewrap-vajra-runs). `VAJRA_BWRAP=/path` pins one. |
-| `bwrap` cannot create a user namespace (Ubuntu 24.04) | `vajra doctor --fix` (step 4). |
+| `bwrap` cannot create a user namespace (Ubuntu 24.04) | `vajra-local doctor --fix` (step 4). |
 | Dashboard or control socket problems, or a "too long" path | Unix socket paths are limited to about 100 bytes. Keep `XDG_STATE_HOME` short. |
 | `pnpm build:all` fails in the Rust step | A missing compiler or an old Rust toolchain: `rustup update stable`, and install the C compiler from step 1. |
 | A test fails only under load | Rerun that file alone. If it passes, it is a timing sensitivity; if not, it is real. |
 | Unexplained failures after editing | You rebuilt while a suite was running, or tested a stale `dist/`. Build, then rerun. |
-| Something else | `vajra bugreport` writes a privacy-redacted Markdown bundle you can attach to an issue after reading it. |
+| Something else | `vajra-local bugreport` writes a privacy-redacted Markdown bundle you can attach to an issue after reading it. |
 
 ## Layout
 

@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
 <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0b141d">
-<title>Download Vajra — coming soon</title>
-<meta name="description" content="Download placeholders for Vajra. The first release is not published yet; install methods, version, checksums and SBOM are marked placeholders until then.">
+<title>Download Vajra</title>
+<meta name="description" content="Install Vajra 0.0.1, an experimental release, from npm or from source, with its checksums and SBOM.">
 <link rel="icon" href="assets/logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="assets/style.css">
 </head>
@@ -23,55 +23,34 @@
 <noscript><span class="noscript-note">Theme toggle and copy buttons need JavaScript; your system colour scheme is used and all text works without it.</span></noscript>
 </div></header>
 <main id="main" tabindex="-1"><div class="container">
-<p class="eyebrow">Download <span class="pill" data-placeholder="version">Coming soon</span></p>
+<p class="eyebrow">Download</p>
 <h1>Download Vajra</h1>
-<p class="lead">Vajra&rsquo;s first release is <strong>not published yet</strong>. This page is a placeholder: every command, version, checksum and link below is marked <span class="pill" data-placeholder="repositoryUrl,version,npmPackage,installScriptUrl,tarballX86_64Url,tarballArm64Url,tarballX86_64File,tarballArm64File,checksumsUrl,sbomUrl">Placeholder</span> and is filled from one small file, <code>assets/site-config.js</code>, when the release exists. Nothing here is a real download link yet, and no version number or hash has been invented.</p>
-<div class="callout warn"><p><strong>Until then:</strong> the documented way to try Vajra is from a source checkout — see <a href="docs/quickstart.html#install">Quickstart: install from a checkout</a>. That step needs Node 22 or later, pnpm and a Rust toolchain.</p></div>
+<p class="lead">Vajra <strong>0.0.1</strong> is the first release, and it is <strong>experimental</strong>. Install it from npm; it brings the prebuilt native addon for your machine, with no Rust toolchain or checkout needed.</p>
 
 <section aria-labelledby="methods">
-<h2 id="methods">Install methods <span class="pill" data-placeholder="repositoryUrl,npmPackage,installScriptUrl,tarballX86_64Url,tarballArm64Url,tarballX86_64File,tarballArm64File">Placeholder</span></h2>
+<h2 id="methods">Install methods</h2>
 <div class="grid">
 <div class="card download-card">
-<h3>npm, global install <span class="pill" data-placeholder="npmPackage">Placeholder</span></h3>
-<p>Planned command once the package is published. It will install the CLI and the prebuilt native addon for your machine, with no Rust toolchain or checkout needed.</p>
-<div class="codeblock"><pre><code>npm install -g <span data-config="npmPackage">&lt;package-name-placeholder&gt;</span></code></pre></div>
-<p class="placeholder-note">Package name to be filled in <code>site-config.js</code> (<code>npmPackage</code>).</p>
+<h3>npm, global install</h3>
+<p>The normal way to install, on Linux x86_64 or arm64.</p>
+<div class="codeblock"><pre><code>npm install -g @codekalakaars/vajra</code></pre></div>
+<p><a href="#" data-config-href="npmPackageUrl">The package on npm</a></p>
 </div>
 <div class="card download-card">
-<h3>Install script <span class="pill" data-placeholder="installScriptUrl">Placeholder</span></h3>
-<p>Planned one-line installer. Review any script before piping it to a shell, and verify the release as below once checksums are published.</p>
-<div class="codeblock"><pre><code>curl -fsSL <span data-config="installScriptUrl">&lt;install-script-url-placeholder&gt;</span> | sh</code></pre></div>
-<p class="placeholder-note">Script URL to be filled in <code>site-config.js</code> (<code>installScriptUrl</code>).</p>
-</div>
-<div class="card download-card">
-<h3>Tarball — x86_64 <span class="pill" data-placeholder="tarballX86_64Url,tarballX86_64File">Placeholder</span></h3>
-<p>Planned tarball for Linux x86_64 with glibc.</p>
-<div class="codeblock"><pre><code><span data-config="tarballX86_64File">&lt;tarball-x86_64-filename-placeholder&gt;</span></code></pre></div>
-<p><a href="#" data-config-href="tarballX86_64Url">Tarball download placeholder</a> <span class="pill" data-placeholder="tarballX86_64Url,tarballX86_64File">Placeholder</span></p>
-<p class="placeholder-note">Fill <code>tarballX86_64Url</code> and <code>tarballX86_64File</code> in <code>site-config.js</code>.</p>
-</div>
-<div class="card download-card">
-<h3>Tarball — arm64 <span class="pill" data-placeholder="tarballArm64Url,tarballArm64File">Placeholder</span></h3>
-<p>Planned tarball for Linux arm64 with glibc.</p>
-<div class="codeblock"><pre><code><span data-config="tarballArm64File">&lt;tarball-arm64-filename-placeholder&gt;</span></code></pre></div>
-<p><a href="#" data-config-href="tarballArm64Url">Tarball download placeholder</a> <span class="pill" data-placeholder="tarballArm64Url,tarballArm64File">Placeholder</span></p>
-<p class="placeholder-note">Fill <code>tarballArm64Url</code> and <code>tarballArm64File</code> in <code>site-config.js</code>.</p>
-</div>
-<div class="card download-card">
-<h3>From source <span class="pill" data-placeholder="repositoryUrl">Placeholder</span></h3>
-<p>Clone the repository, then use the checkout installer (<code>pnpm install:global</code> installs a <code>vajra</code> launcher at <code>~/.local/bin/vajra</code> that runs the checkout; no root needed). Building needs Node 22 or later, pnpm and a Rust toolchain.</p>
-<div class="codeblock"><pre><code>git clone <span data-config="repositoryUrl">&lt;repository-url-placeholder&gt;</span>
+<h3>From source</h3>
+<p>Clone the repository, then use the checkout installer. <code>pnpm install:global</code> installs a <code>vajra-local</code> launcher at <code>~/.local/bin/vajra-local</code> that runs the checkout, so it can sit beside an npm-installed <code>vajra</code>; no root needed. Building needs Node 22 or later, pnpm and a Rust toolchain.</p>
+<div class="codeblock"><pre><code>git clone https://github.com/codekalakaars/vajra
+cd vajra
 pnpm install:global</code></pre></div>
-<p class="placeholder-note">Repository URL to be filled in <code>site-config.js</code> (<code>repositoryUrl</code>). The footer &ldquo;source repository&rdquo; link uses the same value.</p>
 </div>
 <div class="card download-card">
-<h3>Release details <span class="pill" data-placeholder="version,checksumsUrl,sbomUrl">Placeholder</span></h3>
+<h3>Release details</h3>
 <dl class="facts">
-<dt>Version</dt><dd><span data-config="version">PLACEHOLDER — not published yet</span></dd>
-<dt>Checksums</dt><dd><a href="#" data-config-href="checksumsUrl">SHA256SUMS placeholder</a> <span class="pill" data-placeholder="checksumsUrl">Placeholder</span></dd>
-<dt>SBOM</dt><dd><a href="#" data-config-href="sbomUrl">SBOM placeholder</a> <span class="pill" data-placeholder="sbomUrl">Placeholder</span></dd>
+<dt>Version</dt><dd>0.0.1 (experimental)</dd>
+<dt>Release notes</dt><dd><a href="#" data-config-href="releaseNotesUrl">v0.0.1 on GitHub</a></dd>
+<dt>Checksums</dt><dd><a href="#" data-config-href="checksumsUrl">SHA256SUMS</a></dd>
+<dt>SBOM</dt><dd><a href="#" data-config-href="sbomUrl">CycloneDX SBOM</a></dd>
 </dl>
-<p class="placeholder-note">The packaging step already writes <code>SHA256SUMS</code> and a CycloneDX SBOM beside the tarballs, so a release can be verified after publication. Fill <code>version</code>, <code>checksumsUrl</code> and <code>sbomUrl</code> in <code>site-config.js</code>.</p>
 </div>
 </div>
 </section>
@@ -83,15 +62,12 @@ pnpm install:global</code></pre></div>
 </section>
 
 <section aria-labelledby="verify">
-<h2 id="verify">Verify your download <span class="pill" data-placeholder="checksumsUrl,sbomUrl">Placeholder</span></h2>
-<p>Written generically until a release exists — follow these steps with the published files:</p>
+<h2 id="verify">Verify your download</h2>
+<p>npm checks each package against the registry&rsquo;s own hash as it installs. To check a package yourself against the release checksums:</p>
 <ol class="steps">
-<li>Download the tarball for your architecture and the <code>SHA256SUMS</code> file from the same trusted release location.</li>
-<li>Do not fetch checksums from an untrusted mirror separate from the release.</li>
-<li>In the folder containing both files, check the sums, for example with <code>sha256sum -c SHA256SUMS</code>, and confirm the entry for your tarball reports <code>OK</code>.</li>
-<li>If the release publishes a signature, verify it with the published instructions and key before installing.</li>
-<li>Open the SBOM to inspect the files and dependencies shipped in the tarball.</li>
-<li>Install, then run the check below before starting an agent.</li>
+<li>Fetch the package file, for example with <code>npm pack @codekalakaars/vajra@0.0.1</code>, and download <code>SHA256SUMS</code> from the release above into the same folder.</li>
+<li>Check it with <code>sha256sum --ignore-missing -c SHA256SUMS</code> and confirm the line for your file reports <code>OK</code>.</li>
+<li>Open the SBOM to see the packages that make up the release.</li>
 </ol>
 </section>
 
@@ -103,7 +79,7 @@ pnpm install:global</code></pre></div>
 </section>
 </div></main><footer class="site-footer"><div class="container footer-inner">
 <div><p><strong>Vajra</strong> — free software under the <span>Apache License 2.0</span>.</p>
-<p>Linux only. <a href="#" data-config-href="repositoryUrl">source repository</a> <span class="pill" data-placeholder="repositoryUrl">Placeholder</span></p></div>
+<p>Linux only. <a href="#" data-config-href="repositoryUrl">source repository</a></p></div>
 <nav aria-label="Footer"><ul>
 <li><a href="index.html">Home</a></li>
 <li><a href="download.html">Download</a></li>
