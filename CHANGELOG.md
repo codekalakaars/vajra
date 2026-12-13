@@ -7,6 +7,22 @@ once the first release is published.
 
 ## [Unreleased]
 
+### Changed
+
+- **Installing from a checkout now installs `vajra-local`, not `vajra`.**
+  `pnpm install:global` still builds everything and writes its launcher to
+  `~/.local/bin/vajra-local` (or `<prefix>/vajra-local`), so the checkout
+  build can sit beside an npm-installed `vajra` instead of shadowing or
+  replacing it; both use the same state and configuration folders, and
+  nothing inside the program changed (run the checkout one as
+  `vajra-local doctor`, `vajra-local claude` and so on). On install, a
+  leftover `vajra` launcher this installer created in the target directory
+  is removed after a successful build; an npm or `pnpm -g` copy is no longer
+  uninstalled, and a `vajra` or `vajra-local` the installer did not create
+  (for example an npm symlink) is never removed or overwritten.
+  `pnpm uninstall:global` removes the `vajra-local` launcher and any such
+  leftover, and nothing else.
+
 ## [0.0.1] - 2026-12-13
 
 The first release, and an experimental one. Install it with

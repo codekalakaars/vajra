@@ -7,7 +7,7 @@
 <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0b141d">
 <title>Troubleshooting and FAQ — Vajra docs</title>
 <meta name="search-keywords" content="doctor requirements kernel Landlock bubblewrap VAJRA_BWRAP VAJRA_ALLOW_DEGRADED VAJRA_ALLOW_ROOT AppArmor user namespaces FAQ changelog exit code">
-<meta name="description" content="Requirements (kernel 6.2+, Landlock ABI 3, bubblewrap, Node 22), older-kernel refusal, AppArmor and user namespaces, bubblewrap resolution, common doctor findings, FAQ and the changelog placeholder.">
+<meta name="description" content="Requirements (kernel 6.2+, Landlock ABI 3, bubblewrap, Node 22), older-kernel refusal, AppArmor and user namespaces, bubblewrap resolution, common doctor findings, FAQ and the changelog.">
 <link rel="icon" href="../assets/logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../assets/style.css">
 <link rel="alternate" type="text/markdown" href="troubleshooting.md">
@@ -117,9 +117,8 @@
 <h3 id="faq-rights-change">Can rights change without restarting the session?</h3>
 <p>Only network additions: Allow takes effect on the next attempt with no restart. Removals and mode switches are written to <code>.vajra.json</code> but apply at <strong>Apply and restart shell</strong> (or <code>vajra restart</code>); rights and Git edits are staged in the dashboard and apply when the reviewed batch is saved and the shell restarts, which resumes the agent with its continue option.</p>
 
-<h2 id="changelog">Changelog <span class="pill" data-placeholder="changelogUrl">Placeholder</span></h2>
-<p>Vajra&rsquo;s first release is not published yet, so there is no changelog to link to. When one exists, fill <code>changelogUrl</code> in <code>assets/site-config.js</code> and this link follows it:</p>
-<p><a href="#" data-config-href="changelogUrl">Changelog placeholder</a> <span class="pill" data-placeholder="changelogUrl">Placeholder</span></p>
+<h2 id="changelog">Changelog</h2>
+<p><a href="#" data-config-href="changelogUrl">Changelog</a></p>
 <nav class="prev-next" aria-label="Previous and next documentation pages"><a href="threat-model.html">← Threat model and limits</a><a href="reference.html">Reference →</a></nav></div></div></main><footer class="site-footer"><div class="container footer-inner">
 <div><p><strong>Vajra</strong> — free software under the <span>Apache License 2.0</span>.</p>
 <p>Linux only. <a href="#" data-config-href="repositoryUrl">source repository</a> <span class="pill" data-placeholder="repositoryUrl">Placeholder</span></p></div>

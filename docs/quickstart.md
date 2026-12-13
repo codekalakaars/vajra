@@ -21,9 +21,13 @@ To install from a checkout instead, you also need pnpm and a Rust toolchain:
 pnpm install:global
 ```
 
-This builds everything and puts a `vajra` command at `~/.local/bin/vajra` that
-runs your checkout. No root is needed. It will not replace a `vajra` it did not
-create (it does remove older Vajra launchers). After changing the code, run
+This builds everything and puts a `vajra-local` command at
+`~/.local/bin/vajra-local` that runs your checkout, named so it can sit beside
+an npm-installed `vajra` (both use the same state and configuration folders);
+run it as `vajra-local doctor`, `vajra-local claude` and so on. No root is
+needed. It will not replace a `vajra` or `vajra-local` it did not create (it
+does remove an older `vajra` launcher it created in the same directory, and an
+npm-installed copy is never removed). After changing the code, run
 `pnpm build:all`.
 
 ## 2. Check your machine
@@ -168,9 +172,9 @@ Interactive sessions record commands and file writes (turn off with
 Only the last AppArmor step needs root.
 
 1. **Stop everything:** `vajra stop all`, then `vajra ui --stop`.
-2. **Remove the command:** `pnpm uninstall:global` for a checkout, or
-   `npm uninstall -g @codekalakaars/vajra` for a package install (add
-   `--prefix <dir>` if you used one).
+2. **Remove the command:** `pnpm uninstall:global` for a checkout (removes the
+   `vajra-local` launcher), or `npm uninstall -g @codekalakaars/vajra` for a
+   package install (add `--prefix <dir>` if you used one).
 3. **Remove shell completion**, if you added it: see
    [Shell completion](cli.md#shell-completion).
 4. **Delete state, configuration and caches:**

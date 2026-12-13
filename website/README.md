@@ -56,7 +56,7 @@ every generated file without weakening the `/*` security headers.
 
 ```
 index.html                  Home
-download.html               Download placeholders
+download.html               Install methods and release files
 404.html                    Not-found page (see deployment notes)
 docs/overview.html          Overview and concepts
 docs/quickstart.html        Quickstart
@@ -101,36 +101,25 @@ check.mjs                   Site checker (above)
 README.md                   This file
 ```
 
-## Fill the download placeholders
+## Release values
 
-Edit only `assets/site-config.js`. Every value starts empty; while a value is
-empty the pages show the visible `PLACEHOLDER` text already in the HTML.
-Fill in, when a release is published:
+The addresses of the current release live only in `assets/site-config.js`;
+`check.mjs` refuses an outside link written into the HTML. A link carries
+`data-config-href="key"` and `assets/site.js` fills it in.
 
 | Key | Used for |
 |-----|----------|
-| `repositoryUrl` | Footer "source repository" link and the from-source clone command |
-| `changelogUrl` | The changelog placeholder link in Troubleshooting |
-| `version` | Release version row on Download |
-| `npmPackage` | `npm install -g …` command on Download |
-| `installScriptUrl` | `curl -fsSL … \| sh` command on Download |
-| `tarballX86_64Url`, `tarballX86_64File` | x86_64 tarball link and filename |
-| `tarballArm64Url`, `tarballArm64File` | arm64 tarball link and filename |
-| `checksumsUrl` | `SHA256SUMS` link on Download |
-| `sbomUrl` | SBOM link on Download |
+| `repositoryUrl` | Footer "source repository" link |
+| `changelogUrl` | The changelog link in Troubleshooting |
+| `releaseNotesUrl`, `checksumsUrl`, `sbomUrl` | The release links on Download |
+| `npmPackageUrl` | The npm page link on Download |
+| `version`, `npmPackage` | The current version and package name |
 
-**Placeholder pills hide themselves.** Every visible `Placeholder` /
-`Coming soon` pill in the HTML carries a `data-placeholder` attribute listing
-the config keys it depends on, for example
-`data-placeholder="tarballX86_64Url,tarballX86_64File"` or
-`data-placeholder="repositoryUrl"`. `assets/site.js` hides a pill
-automatically once **all** values it depends on are filled in
-`assets/site-config.js` — so publishing a release edits only that one file,
-never the HTML. `check.mjs` verifies that every pill has the marker and
-names only real config keys.
+For a new release, update `assets/site-config.js`, the version written in
+`download.html`, then run `node build.mjs` and `node check.mjs`.
 
-No real version number, hash or download URL exists yet — do not invent one
-in the HTML; fill the config instead and re-run `node check.mjs`.
+A `Placeholder` pill, if one is added later, must carry a `data-placeholder`
+attribute naming config keys; `assets/site.js` hides it once all are filled.
 
 ## Agent-readable Markdown (llms.txt)
 

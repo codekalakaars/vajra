@@ -15,7 +15,7 @@ The complete Markdown text of every documentation page, in sidebar order, genera
 - [Learn mode](docs/learn.md): Learn mode: --learn and --learn-write propose .vajra.json file rights from traced attempts without loosening anything; --learn-network records the hosts a program uses.
 - [Dashboard](docs/dashboard.md): The dashboard over every session: what you see, what you can change, when it applies, and how it is protected.
 - [Threat model and limits](docs/threat-model.md): What Vajra stops, layer by layer, and honestly what it does not protect against: allowed hosts as data channels, shared agent logins, secrets in the project, commit mode, and polling overshoot.
-- [Troubleshooting and FAQ](docs/troubleshooting.md): Requirements (kernel 6.2+, Landlock ABI 3, bubblewrap, Node 22), older-kernel refusal, AppArmor and user namespaces, bubblewrap resolution, common doctor findings, FAQ and the changelog placeholder.
+- [Troubleshooting and FAQ](docs/troubleshooting.md): Requirements (kernel 6.2+, Landlock ABI 3, bubblewrap, Node 22), older-kernel refusal, AppArmor and user namespaces, bubblewrap resolution, common doctor findings, FAQ and the changelog.
 - [Reference](docs/reference.md): Short reference tables: exit codes and the commands they apply to, environment variables you can set (VAJRA_BWRAP, VAJRA_DASHBOARD, VAJRA_DASHBOARD_PORT, VAJRA_HEADLESS, VAJRA_ALLOW_DEGRADED, VAJRA_ALLOW_ROOT, XDG_CONFIG_HOME, XDG_STATE_HOME), files and directories Vajra reads or writes and who may change them, and an index of session flags.
 
 ---
@@ -102,13 +102,13 @@ On this page
 
 ## Install from a checkout
 
-The npm packages are built and checked, but **not published yet**: there is no `npm install -g` command today. Install placeholders for a future release live on the [Download](download.html) page, filled from `assets/site-config.js`. From a checkout today:
+To use Vajra, install the release with `npm install -g @codekalakaars/vajra` (see the [Download](download.html) page). To run your own build from a checkout instead:
 
 ```
 pnpm install:global
 ```
 
-That builds everything and installs a `vajra` launcher at `~/.local/bin/vajra` that runs the checkout. No root is needed, and rebuilding updates the installed command. You need Node 22 or later, pnpm and a Rust toolchain (for the native addon).
+That builds everything and installs a `vajra-local` launcher at `~/.local/bin/vajra-local` that runs the checkout, so it can sit beside an npm-installed `vajra` (both use the same state and configuration folders); run it as `vajra-local doctor`, `vajra-local claude` and so on. No root is needed, and rebuilding updates the installed command. You need Node 22 or later, pnpm and a Rust toolchain (for the native addon).
 
 ## Check the machine
 
@@ -217,7 +217,7 @@ Until you save one, the balanced policy applies in memory.
 
 After a session, `vajra activity show last` summarises the files it changed, the hosts it reached or was refused, and settings worth considering.
 
-> **Remove Vajra, later:** `vajra stop all` ends every session and `vajra ui --stop` ends the dashboard; then remove the command (`pnpm uninstall:global` from a checkout, or `npm uninstall -g` once published), delete any completion line you added, and delete Vajra’s state, configuration and cache directories. Per-project `.vajra.json` files are yours to keep or delete.
+> **Remove Vajra, later:** `vajra stop all` ends every session and `vajra ui --stop` ends the dashboard; then remove the command (`pnpm uninstall:global` from a checkout, or `npm uninstall -g @codekalakaars/vajra` for the npm install), delete any completion line you added, and delete Vajra’s state, configuration and cache directories. Per-project `.vajra.json` files are yours to keep or delete.
 
 ---
 
@@ -1432,9 +1432,7 @@ Only network additions: Allow takes effect on the next attempt with no restart. 
 
 ## Changelog
 
-Vajra’s first release is not published yet, so there is no changelog to link to. When one exists, fill `changelogUrl` in `assets/site-config.js` and this link follows it:
-
-[Changelog placeholder](#)
+[Changelog](#)
 
 ---
 

@@ -34,10 +34,12 @@ To install from a checkout instead:
 pnpm install:global
 ```
 
-That builds everything and installs a `vajra` launcher at
-`~/.local/bin/vajra` that runs the checkout (no root; rebuilding with
-`pnpm build:all` updates it). It needs Node 22 or later, pnpm and a Rust
-toolchain. The [one-page quick start](docs/quickstart.md) walks through
+That builds everything and installs a `vajra-local` launcher at
+`~/.local/bin/vajra-local` that runs the checkout (no root; rebuilding with
+`pnpm build:all` updates it), named so it can sit beside an npm-installed
+`vajra` — both use the same state and configuration folders, so run the
+checkout one as `vajra-local doctor`, `vajra-local claude` and so on. It
+needs Node 22 or later, pnpm and a Rust toolchain. The [one-page quick start](docs/quickstart.md) walks through
 install, `vajra doctor`, a first confined run and saving a policy, and
 [docs/development.md](docs/development.md) is the full setup guide for a
 checkout (tools per distribution, build, tests, checks).

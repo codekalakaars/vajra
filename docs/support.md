@@ -136,7 +136,8 @@ from `.vajra.json`, because accepting a weaker sandbox is your decision.
 
 `npm install -g @codekalakaars/vajra` needs only Node 22+ on Linux x86-64 or
 arm64 with glibc, and installs the matching native addon. From a checkout, use
-`pnpm install:global` (Node 22+, pnpm, Rust). Publishing is manual; see
+`pnpm install:global` (Node 22+, pnpm, Rust), which installs a `vajra-local`
+launcher beside any npm-installed `vajra`. Publishing is manual; see
 [releasing.md](releasing.md).
 
 | Checked | Result |

@@ -1,7 +1,9 @@
 # Set up Vajra from local code
 
-These steps build the code in this checkout and install it as the `vajra`
-command. To only use Vajra, run `npm install -g @codekalakaars/vajra` instead.
+These steps build the code in this checkout and install it as the
+`vajra-local` command, so it can sit beside an npm-installed `vajra` (both use
+the same state and configuration folders). To only use Vajra, run
+`npm install -g @codekalakaars/vajra` instead.
 
 For tests, pull request checks and troubleshooting, see the full guide in
 [docs/development.md](docs/development.md).
@@ -44,11 +46,13 @@ This one command:
 
 1. installs the dependencies (`pnpm install --frozen-lockfile`),
 2. builds the Rust addon and every TypeScript package (`pnpm build:all`),
-3. removes older `vajra` launchers on your `PATH`, and any copy installed with
-   `npm -g` or `pnpm -g`,
-4. writes a launcher at `~/.local/bin/vajra` that runs this checkout.
+3. removes an older `vajra` launcher it created in `~/.local/bin` (it would
+   shadow an npm-installed `vajra`); a copy installed with `npm -g` or
+   `pnpm -g` is never removed,
+4. writes a launcher at `~/.local/bin/vajra-local` that runs this checkout.
 
-It needs no `sudo`, and it will not replace a `vajra` command it did not create.
+It needs no `sudo`, and it will not replace a `vajra` or `vajra-local` command
+it did not create.
 If it says `~/.local/bin` is not on your `PATH`, add this line to your shell
 profile and open a new shell:
 
@@ -59,14 +63,14 @@ export PATH="$HOME/.local/bin:$PATH"
 ## 3. Check the machine
 
 ```bash
-vajra doctor
+vajra-local doctor
 ```
 
 It reports what is missing and how to fix it. On Ubuntu 24.04 and later,
 AppArmor can block bubblewrap. To fix that, run:
 
 ```bash
-vajra doctor --fix
+vajra-local doctor --fix
 ```
 
 It asks before running each command, some of which use `sudo`.
@@ -75,8 +79,8 @@ It asks before running each command, some of which use `sudo`.
 
 ```bash
 cd /path/to/your/project
-vajra            # a confined shell
-vajra claude     # or: vajra codex, vajra opencode
+vajra-local            # a confined shell
+vajra-local claude     # or: vajra-local codex, vajra-local opencode
 ```
 
 The agent must already be installed and signed in. The
@@ -88,7 +92,7 @@ The agent must already be installed and signed in. The
 pnpm build:all
 ```
 
-The installed `vajra` runs the built files in this checkout, so rebuilding
+The installed `vajra-local` runs the built files in this checkout, so rebuilding
 updates it. There is no need to install again unless you move the checkout.
 
 To run it without installing the launcher:
@@ -104,3 +108,7 @@ node packages/vajra/dist/cli/index.js doctor
 ```bash
 pnpm uninstall:global
 ```
+
+This removes the `vajra-local` launcher (and a leftover `vajra` launcher of
+this installer's, if one is still there) and nothing else: an npm-installed
+`vajra` stays.
