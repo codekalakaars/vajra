@@ -35,6 +35,10 @@ jobs:
           # Anything unclear (a new branch, a force push, a missing commit) counts as a code change: running too much is safe, running too little is not.
           code=true
           if [ "$EVENT" = "pull_request" ]; then base="$BASE_SHA"; else base="$BEFORE_SHA"; fi
+          # The first push of a new branch has no "before" commit. Compare with where the branch left staging (or main), so that push is filtered like its pull request.
+          if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ]; then
+            base=$(git merge-base "$HEAD_SHA" origin/staging 2>/dev/null || git merge-base "$HEAD_SHA" origin/main 2>/dev/null || true)
+          fi
           if [ -n "$base" ] && [ "$base" != "0000000000000000000000000000000000000000" ] && git cat-file -e "$base^{commit}" 2>/dev/null; then
             if files=$(git diff --name-only "$base" "$HEAD_SHA"); then
               echo "changed files:"; printf '%s\n' "$files"
