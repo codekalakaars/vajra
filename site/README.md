@@ -14,7 +14,7 @@ are generated from the same sources by Astro endpoints.
 | `/docs/<name>` | `src/pages/docs/[slug].astro` rendering `src/content/docs/<name>.html` through `src/layouts/DocsLayout.astro` |
 | `/docs/<name>.md`, `/llms.txt`, `/llms-full.txt`, `/robots.txt` | Endpoints in `src/pages/` (`docs/[slug].md.ts`, `llms.txt.ts`, `llms-full.txt.ts`, `robots.txt.ts`), generated from the article fragments by `src/lib/markdown.mjs` |
 | `/assets/search-index.js`, `/assets/site-config.js` | Endpoints in `src/pages/assets/`, generated from the page list/article fragments (`src/lib/search-index.mjs`) and from `src/config/site-config.mjs` |
-| `/assets/logo.svg`, `/favicon.svg`, `/_headers` | Hand-kept committed files in `public/` |
+| `/assets/logo.svg`, `/assets/og-card.png`, `/favicon.svg`, `/_headers` | Hand-kept committed files in `public/` |
 
 `site/` has its own `package.json`/`package-lock.json` and is deliberately
 outside the pnpm workspace: nothing here is part of the Vajra packages, and
@@ -40,6 +40,16 @@ the deployment needs only `npm` (Node ≥ 22, see `engines` in `package.json`).
   `rel="alternate"` Markdown link, `docsSkip` → the second skip link); the
   home page passes none of them and looks exactly as before. There is no
   theme toggle and no light theme: the site is dark only.
+- **Link previews come from the shared layout.** Every page's `<head>`
+  (`src/layouts/Layout.astro`) carries a canonical link plus Open Graph and
+  Twitter card tags (`twitter:card: summary_large_image`) with the page's
+  title and description and the shared 1200×630 card
+  `public/assets/og-card.png` (served at `/assets/og-card.png`). Crawlers
+  need absolute URLs, so `src/config/site-url.mjs` takes the origin from
+  `SITE_URL` (pin a custom domain) or `CF_PAGES_URL` (set automatically on
+  Cloudflare Pages builds); with neither (local builds, plain CI) the tags
+  fall back to root-relative URLs. Replace the card at the same path if the
+  design changes and keep it 1200×630 PNG.
 - **Docs styling** lives solely in `src/styles/docs.css`, imported by
   `DocsLayout` and `PageLayout` only. No docs styling lives anywhere else.
 - **Internal links are absolute and extensionless** (`/`, `/download`,
@@ -144,6 +154,10 @@ sources) checks the built `dist/` and fails if:
 - a docs, download or 404 page lacks `lang`, title, meta description, a
   `<main id="main">` landmark, exactly one `h1`, or a `<noscript>` note, or
   has unbalanced tags;
+- any page lacks its canonical link or matching Open Graph/Twitter card tags,
+  points `og:image` at a missing or non-1200×630 PNG, or uses URLs that
+  disagree with the configured origin (absolute when `SITE_URL` or
+  `CF_PAGES_URL` is set, root-relative otherwise);
 - `dist/assets/search-index.js` or any generated Markdown/llms file differs
   byte for byte from what the generators derive from
   `src/content/docs/*.html` + `src/data/pages.mjs`;
@@ -200,6 +214,7 @@ One Pages project, with these settings (point the existing project at
 | Build output directory | `dist` |
 | Production branch | `main` |
 | Environment variable | `NODE_VERSION` = `22` (Node ≥ 22 is required; CI uses 24) |
+| Environment variable (optional) | `SITE_URL` = your public origin, for example `https://vajra.example` — pins canonical and link-preview URLs to a custom domain; without it the build uses Cloudflare's `CF_PAGES_URL` automatically |
 
 Build watch paths (Settings → Builds & deployments → Build watch paths),
 one per line — just `site/*`:
@@ -210,8 +225,9 @@ site/*
 
 Every source the deployment reads lives under `site/`, so nothing outside
 it can stale the output. The build output directory is relative to the root
-directory, so it is entered as `dist`, not `site/dist`. No other environment
-variables or secrets are needed. `dist/` then contains every page, the
+directory, so it is entered as `dist`, not `site/dist`. No secrets are
+needed; `SITE_URL` is optional and only pins the public origin. `dist/` then
+contains every page, the
 Markdown/llms/robots files, the generated `assets/` scripts, the bundled
 `_astro/` styles/scripts/fonts and `_headers` — which Pages applies,
 including the custom 404 page and the text-file Content-Types. Pull-request
@@ -220,7 +236,8 @@ previews use the same settings.
 ## Layout
 
 ```
-astro.config.mjs            Astro config (no inlined styles/scripts; format: 'file')
+astro.config.mjs            Astro config (site origin from SITE_URL/CF_PAGES_URL,
+                            no inlined styles/scripts; format: 'file')
 package.json                Scripts: dev, build, check, preview
 package-lock.json           npm lockfile for `npm ci` (Cloudflare and CI use it)
 scripts/check.mjs           Post-build checker for the whole dist/ output (above)
@@ -229,12 +246,14 @@ src/data/pages.mjs          The one docs page list: order, labels, titles,
                             for llms.txt)
 src/content/docs/*.html     Article bodies, one fragment per docs page
 src/config/site-config.mjs  Release values (external links, version) — one place
+src/config/site-url.mjs     Public origin for canonical / social-preview URLs
 src/lib/docs-content.mjs    Loads the article fragments (build/dev time only)
 src/lib/search-index.mjs    Derives the search index from fragments + page list
 src/lib/markdown.mjs        Derives docs/*.md, llms.txt, llms-full.txt from fragments
 src/scripts/site.js         Bundled enhancement script (search, copy buttons,
                             mobile docs menu, config link filling; no theme toggle)
-src/layouts/Layout.astro    <head>/skip-link shell shared by every page
+src/layouts/Layout.astro    Shared <head> shell (canonical, Open Graph/Twitter
+                            tags, fonts) and skip links on every page
 src/layouts/DocsLayout.astro  Docs chrome: sidebar, article, prev/next (imports docs.css)
 src/layouts/PageLayout.astro  Download/404 chrome (imports docs.css)
 src/pages/index.astro       Home page
@@ -252,6 +271,7 @@ src/styles/global.css       Design tokens and home-page base styles
 src/styles/docs.css         All docs/download/404 styling (imported by the two layouts above)
 public/favicon.svg          Favicon (also served at assets/logo.svg, below)
 public/assets/logo.svg      Logo file at its old address
+public/assets/og-card.png   Committed 1200x630 link-preview card
 public/_headers             Security/cache/Content-Type headers (committed; above)
 DESIGN.md                   Design rules for the home page components
 README.md                   This file
