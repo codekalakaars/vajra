@@ -64,7 +64,7 @@ vajra init --yes</code></pre></div>
 <ul>
 <li>The proposal is checked with the same parser and view planner used at startup, so a proposal that could not start is refused before it is written.</li>
 <li>Flags: <code>--print</code> (show only), <code>--yes</code> (write without asking; required with no terminal), <code>--force</code> (replace an existing <code>.vajra.json</code>), <code>--git commit</code> (the only accepted value: add commit mode), <code>--create-output-dirs</code> (create missing literal output folders of detected ecosystems, such as <code>dist</code> or <code>target</code>; nothing is created from a pattern).</li>
-<li>At a terminal it names the top-level folders left read-only and asks which to make writable (by number or name) before asking to write; <code>--yes</code> and <code>--print</code> never ask. The proposal itself grants no write or delete; a folder holding a hidden secret cannot be made writable as a whole, and the proposal says why.</li>
+<li>At a terminal it names the top-level folders left read-only and asks which to make writable (by number or name) before asking to write; <code>--yes</code> and <code>--print</code> never ask. A folder holding a hidden secret stays read-only as a whole with its other existing paths listed individually, and startup under the default names the blocking file and the remedy.</li>
 <li>Without <code>--force</code>, an existing file is kept and the differences are printed.</li>
 <li>The file <code>vajra init</code> writes — filtered environment, restricted network — is recorded as trusted for the project.</li>
 </ul>
