@@ -28,6 +28,7 @@ prints a table. JSON output is unchanged either way.
 | `vajra why [--session <session>] [--project <dir>] [--op <operation>] [--agent <list>] [--network open\|restricted] [--json] <path\|host:port>` | Explain what an agent could do with a path or host, optionally for a running session or one operation |
 | `vajra config path\|show\|validate\|set\|unset` | See and change your own [configuration](user-config.md) |
 | `vajra activity list\|show\|suggest\|tail\|export\|prune` | See what past sessions did ([activity.md](activity.md)) |
+| `vajra session permissions [session] [--json]` | Show what one session was allowed to do (see [Session permissions](#session-permissions)) |
 | `vajra status [--json]` | List running sessions |
 | `vajra stop <session\|all> [--force]` | Stop sessions |
 | `vajra ui [--port <n>] [--open] [--new] [--stop] [--foreground]` | Run the [dashboard](dashboard.md) |
@@ -83,6 +84,15 @@ after `run` takes the value after `run`.
 | `--open` | Open the dashboard in a browser: start it if needed and open one tab for this command even if a tab is already watching, also under `VAJRA_DASHBOARD=0` or without a terminal. `--no-browser` still wins; `--headless` turns it off |
 | `--no-browser` | Open no browser tab at all (the dashboard still starts) |
 
+**Permissions for this session**
+
+| Option | Effect |
+|--------|--------|
+| `--allow-write <path>` | Let this session write to a path in the project (repeatable) |
+| `--allow-delete <path>` | Let this session delete in a path in the project (repeatable) |
+| `--deny-read <path>` | Hide a path in the project from this session (repeatable) |
+| `--permissions-from <session>` | Reuse another session's three grants above, from this project only |
+
 **Network**
 
 | Option | Effect |
@@ -119,6 +129,17 @@ after `run` takes the value after `run`.
 | `--learn-write` | With `--learn`, write those rights to `.vajra.json` |
 
 ### Option details
+
+**Session permissions.** `--allow-write`, `--allow-delete` and `--deny-read`
+give this one session a right that `.vajra.json` does not. Paths are relative
+to the project; a folder gets a trailing `/`. They go through the same checks
+as the file, so a right the kernel cannot express exactly (such as delete with
+no write) is refused at startup, never loosened. Nothing is written to
+`.vajra.json` and the next session starts without them. The result is recorded
+(see [Session permissions](#session-permissions)). `--permissions-from` takes
+only those three grants from an earlier session of the same project and adds
+the ones you type; the floor, your configuration and the network are worked
+out again, and a session from another project is refused.
 
 **Project.** Vajra refuses `$HOME`, a parent of it, `/`, and system directories
 (`/usr`, `/etc`, `/var`, `/bin`, `/sbin`, `/lib*`, `/opt`, `/proc`, `/sys`,
@@ -566,6 +587,24 @@ A session can be an id, a name, a unique prefix, or `last`.
 - `prune` defaults to 200 sessions, 30 days and 500 MiB, which also apply
   automatically at each start. It never removes a running session; `--dry-run`
   only lists.
+
+## Session permissions
+
+```
+vajra session permissions [id|name|last] [--json]
+```
+
+Shows what one session was allowed to do: the grants typed for it, the rules
+it started with, the network, the environment, the Git mode, what the shell
+could see, the kernel grants, and whether a project file needed your consent.
+Each start, each restart and each host added to a running session adds a
+revision for the same session, so the list shows how the permissions changed.
+A session from before this was recorded shows `unknown`.
+
+The records are in `vajra.db` in the private state directory (mode 0600, not
+visible in the shell). A session whose permissions cannot be recorded does not
+start. `vajra activity prune` removes a session's records with the session, and
+`vajra activity show` and `export` link to them.
 
 ## `vajra status` and `vajra stop`
 

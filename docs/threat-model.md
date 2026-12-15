@@ -41,6 +41,8 @@ Each table lists attacks, what stops them and the tests that show it (paths are 
 | Read or write another project | The view and Landlock | `test/view-invisible.test.mjs`<br>`test/guard.test.mjs` |
 | Read another agent's login | Per-agent profile | `test/run-command.test.mjs` |
 | Run commands outside the sandbox through OpenCode's background server | Private server always; its state folder not mounted (a Vajra-owned copy instead) and its registration files hidden in the config view; `--server` refused | `test/opencode-service.test.mjs` |
+| Read the record of what a session was allowed (`vajra.db`) | The state directory is not in the view; the file is created mode 0600 | `test/session-permissions.test.mjs` |
+| Carry a one-session grant into the next session | A grant is recorded with its session and is not written to `.vajra.json`; only `--permissions-from` in the same project reuses it | `test/session-permissions.test.mjs` |
 | Write, rename or delete without the right | Landlock and the view | `test/write-matrix.test.mjs`<br>`test/guard-project-policy.test.mjs`<br>`test/refer.test.mjs` |
 | Change or delete `.vajra.json` | The view and Landlock | `test/guard-project-policy.test.mjs`<br>`test/refer.test.mjs` |
 | Open a path hidden with `read: false` | The view removes it | `test/view-plan.test.mjs`<br>`test/view-launch.test.mjs`<br>`test/view-invisible.test.mjs` |

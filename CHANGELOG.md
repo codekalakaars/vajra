@@ -7,7 +7,24 @@ once the first release is published.
 
 ## [Unreleased]
 
+### Added
+
+- **Per-session permissions.** `--allow-write`, `--allow-delete` and
+  `--deny-read` give one session a right that `.vajra.json` does not, without
+  writing the file, and `--permissions-from <session>` reuses an earlier
+  session's three grants in the same project. What each session was allowed to
+  do is recorded in `vajra.db` in the private state directory (mode 0600, not
+  visible in the shell), with a new revision for each restart and each host
+  added to a running session. See it with
+  `vajra session permissions [session] [--json]`; `vajra activity show` links
+  to it and `vajra activity export` includes it. A session whose permissions
+  cannot be recorded does not start, and a right the kernel cannot express is
+  refused. `.vajra.json` is not removed.
+
 ### Changed
+
+- **Node 22.13 or later is required** (it was 22.0), for the built-in
+  `node:sqlite` that holds the permission records.
 
 - **Installing from a checkout now installs `vajra-local`, not `vajra`.**
   `pnpm install:global` still builds everything and writes its launcher to

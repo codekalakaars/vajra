@@ -15,7 +15,7 @@ Inside the project, rights come only from .vajra.json; with no policy file a bui
 .TP
 .B vajra [options]
 Confine a shell so an AI coding agent running inside it cannot go haywire
-Subcommands: doctor, why, config, init, activity, bugreport, status, stop, restart, undo, trust, ui, completion, manpage, run, claude, opencode, codex.
+Subcommands: doctor, why, config, init, activity, session, bugreport, status, stop, restart, undo, trust, ui, completion, manpage, run, claude, opencode, codex.
 .PP
 Options:
 .TP
@@ -52,6 +52,18 @@ Name this session (1 to 40 printable characters): shown in status, the activity 
 .B \-\-preset <name>
 In\-memory policy when the project has no .vajra.json: balanced (the vajra init proposal; the default with no .vajra.json) or review (read\-only)
 Choices: balanced, review.
+.TP
+.B \-\-allow\-write <path>
+This session only: also let the command write this project path (relative to the project root; repeatable). Recorded with the session's permissions
+.TP
+.B \-\-allow\-delete <path>
+This session only: also let the command delete inside this project folder (repeatable)
+.TP
+.B \-\-deny\-read <path>
+This session only: leave this project path out of the shell (repeatable)
+.TP
+.B \-\-permissions\-from <session>
+Also give the \-\-allow\-write, \-\-allow\-delete and \-\-deny\-read grants an earlier session of this project had (a session id, a session name or "last")
 .TP
 .B \-\-no\-notice
 Do not install the per\-agent launcher shims; the agent argv is exactly what was passed
@@ -392,6 +404,34 @@ Print what would be removed and remove nothing
 .TP
 .B \-h, \-\-help
 Print help for this command and exit.
+.SS vajra session
+.TP
+.B vajra session
+Show what a recorded session was allowed to do
+Subcommands: permissions.
+.PP
+Options:
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra session permissions
+.TP
+.B vajra session permissions [options] [session]
+Show the permissions in force in one session, each time they changed
+.PP
+Arguments:
+.TP
+.I [session]
+a session id or its name (either may be a unique prefix), or "last"
+Default: last.
+.PP
+Options:
+.TP
+.B \-\-json
+Print the records as JSON
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
 .SS vajra bugreport
 .TP
 .B vajra bugreport [options]
@@ -584,6 +624,18 @@ Name this session (1 to 40 printable characters): shown in status, the activity 
 .B \-\-preset <name>
 In\-memory policy when the project has no .vajra.json: balanced (the vajra init proposal; the default with no .vajra.json) or review (read\-only)
 Choices: balanced, review.
+.TP
+.B \-\-allow\-write <path>
+This session only: also let the command write this project path (relative to the project root; repeatable). Recorded with the session's permissions
+.TP
+.B \-\-allow\-delete <path>
+This session only: also let the command delete inside this project folder (repeatable)
+.TP
+.B \-\-deny\-read <path>
+This session only: leave this project path out of the shell (repeatable)
+.TP
+.B \-\-permissions\-from <session>
+Also give the \-\-allow\-write, \-\-allow\-delete and \-\-deny\-read grants an earlier session of this project had (a session id, a session name or "last")
 .TP
 .B \-\-no\-notice
 Do not install the per\-agent launcher shims; the agent argv is exactly what was passed

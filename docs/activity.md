@@ -77,6 +77,7 @@ Stable: keys may be added, never removed, renamed or retyped.
 | `commands` | `{total, programs: [{name, count}], lines}`, or `null` if not traced |
 | `fileOperations` | `{zone, byOp, notInView, denied}`, or `null`. Each denial is `{path, op, kind, rule, fix, count}`; `kind` is `hidden` or `refused` |
 | `notes` | Notes, in order |
+| `permissions` | The session's permission revisions, oldest first, or `"unknown"` for a session from before they were recorded |
 
 ## At the end of a session
 
@@ -164,9 +165,22 @@ running record is refused there too.
 
 ## Recording never stops a session
 
-If the record cannot be written, Vajra says
+If the activity record cannot be written, Vajra says
 `vajra: activity recording is off: …` and runs normally. A log stops at 200,000
 events.
+
+The one exception is the session's permissions record (`vajra.db`, see
+[Session permissions](cli.md#session-permissions)). It says what the session
+was allowed to do, so a session whose permissions cannot be recorded does not
+start.
+
+## The permissions a session had
+
+`vajra session permissions <session>` shows what a session was allowed to do,
+and `vajra activity show` links to it. `activity export` includes it as a
+`Permissions` section in the Markdown and a `permissions` key in the JSON (an
+array of revisions, or `"unknown"` for a session from before it was recorded).
+`prune` removes the rows with the session.
 
 ## The rules a session is running
 
