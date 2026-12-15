@@ -27,7 +27,6 @@ vajra run -- make test   # one command, confined</code></pre></div>
 <p>Scope it explicitly when that matters, for example <code>vajra --agent claude,codex</code>; the startup line names who is granted and who is not.</p>
 <p>A direct run (<code>vajra claude</code>) grants only that one agent and creates its missing state directories.</p>
 <p>If the project has no <code>.vajra.json</code>, nothing is written: the balanced policy that <code>vajra init</code> would save applies in memory for this run (filtered environment and restricted network included).</p>
-<p>That default is read-only: the agent can create new files in the project root, but cannot change or delete existing ones. Make folders writable in the <a href="/docs/dashboard">dashboard</a>, or choose them at <code>vajra init</code>. Installs and builds need their output folders and lockfiles writable too.</p>
 <p><code>--preset review</code> gives a read-only project instead.</p>
 <p>If a cloned project came with a <code>.vajra.json</code> that loosens those protections, it is not applied until you review and trust that exact file — see <a href="/docs/configuration#floor-and-trust">Configuration: the floor and <code>vajra trust</code></a>.</p>
 
@@ -35,7 +34,7 @@ vajra run -- make test   # one command, confined</code></pre></div>
 <p>A run prints labelled status lines on stderr, something like (wrapped to the terminal when there is one):</p>
 <div class="codeblock"><pre><code>vajra: project: /path/to/project
   policy: balanced (not saved; run vajra init to save it)
-  writable: none (read-only)
+  writable: package.json, src
   create in: .
   hidden: none
   env: filtered
