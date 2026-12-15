@@ -1,0 +1,136 @@
+---
+// FAQ: the questions that decide whether to try Vajra, answered from the
+// docs. Kept short; the linked pages carry the detail.
+---
+
+<section class="section faq" aria-labelledby="faq-heading">
+  <div class="wrap">
+    <p class="eyebrow">FAQ</p>
+    <h2 id="faq-heading">Questions, answered.</h2>
+    <p class="lede faq-lede">
+      The short answers, and where the detail lives.
+    </p>
+
+    <ul class="faq-list">
+      <li class="faq-item">
+        <h3>Is Vajra a virtual machine or a container?</h3>
+        <p>
+          Neither. It runs on the same kernel and user account, using a
+          bubblewrap filesystem view, Landlock file rules, a seccomp filter
+          and a private network namespace. That is enough to enforce the
+          boundary it promises — and it is also why kernel exploits and a
+          malicious developer are outside its scope.
+        </p>
+      </li>
+      <li class="faq-item">
+        <h3>Which systems does it run on?</h3>
+        <p>
+          Linux only: kernel 6.2 or later with Landlock, x86-64 or arm64
+          with glibc, Node 22.13+ and bubblewrap. There is no macOS,
+          Windows or musl build; on a system it cannot confine, Vajra
+          refuses to start rather than run unconfined.
+        </p>
+      </li>
+      <li class="faq-item">
+        <h3>Which agents can I run?</h3>
+        <p>
+          <code>vajra claude</code>, <code>vajra opencode</code> and
+          <code>vajra codex</code> each confine one agent and grant only
+          that agent's own state. The plain <code>vajra</code> shell
+          confines the installed agents together, and
+          <code>vajra run -- &lt;command&gt;</code> confines any command.
+        </p>
+      </li>
+      <li class="faq-item">
+        <h3>Do I need a <code>.vajra.json</code>?</h3>
+        <p>
+          No. Without one, a balanced policy applies in memory: the project
+          is read-only, and new files can be created in its root.
+          <code>vajra init</code> saves a policy, and the dashboard can save
+          one for a running session.
+        </p>
+      </li>
+      <li class="faq-item">
+        <h3>Can the agent still send my code somewhere?</h3>
+        <p>
+          To a host on the allowlist, yes — that is what an allowed host is.
+          The restricted default is small: the agent's model API and the
+          registries found in the project. Every other destination is
+          refused and named, and the activity record shows hosts reached and
+          refused. <code>--network open</code> removes that boundary
+          entirely.
+        </p>
+      </li>
+      <li class="faq-item">
+        <h3>Can it install packages?</h3>
+        <p>
+          Yes, for the registries of the ecosystems found in the project. A
+          registry outside that set is refused by name until you allow it,
+          or learn it once with <code>--learn-network</code>.
+        </p>
+      </li>
+      <li class="faq-item">
+        <h3>Can a cloned <code>.vajra.json</code> loosen my protections?</h3>
+        <p>
+          No. A project file that is looser than your configuration is
+          refused until you trust that exact file with
+          <code>vajra trust</code>. One changed byte and it asks again.
+        </p>
+      </li>
+      <li class="faq-item">
+        <h3>Can rights change without restarting the session?</h3>
+        <p>
+          Only network additions: Allow takes effect on the next attempt
+          with no restart. Removals and mode switches are written to
+          <code>.vajra.json</code> but apply when the session restarts,
+          which resumes the agent with its continue option.
+        </p>
+      </li>
+    </ul>
+
+    <p class="faq-more">
+      More, including troubleshooting:
+      <a href="/docs/troubleshooting#faq">Troubleshooting and FAQ</a>.
+    </p>
+  </div>
+</section>
+
+<style>
+  .faq-lede {
+    max-width: 34rem;
+  }
+
+  .faq-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: clamp(2rem, 5vw, 5rem);
+    margin-top: clamp(2.5rem, 5vw, 4rem);
+    border-top: 1px solid var(--line);
+  }
+  .faq-item {
+    padding-block: clamp(1.5rem, 3vw, 2.25rem);
+    border-bottom: 1px solid var(--line);
+  }
+  .faq-item h3 {
+    font-size: var(--step-1);
+    max-width: 28rem;
+  }
+  .faq-item p {
+    max-width: 34rem;
+    margin-top: 0.75rem;
+    color: var(--ink-2);
+  }
+
+  .faq-more {
+    margin-top: 2rem;
+    font-family: var(--font-mono);
+    font-size: var(--step--1);
+    color: var(--ink-2);
+  }
+
+  @media (max-width: 60rem) {
+    .faq-list {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>

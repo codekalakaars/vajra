@@ -1,20 +1,18 @@
 ---
 import Mark from './Mark.astro'
 
-// The balanced default (the policy `vajra init` proposes): source, test and
-// documentation folders and manifests are writable, detected secrets are
-// hidden, and everything else existing stays read-only.
+// The balanced default: everything that exists is read-only, new files can be
+// made in the project root, and detected secrets are hidden. The secrets here
+// are nested, because one at the root would also stop files being made there.
 const tree = [
-  { path: 'src/', status: 'writable' },
-  { path: 'tests/', status: 'writable' },
-  { path: 'docs/', status: 'writable' },
-  { path: 'package.json', status: 'writable' },
-  { path: 'README.md', status: 'writable' },
-  { path: 'node_modules/', status: 'writable' },
+  { path: 'src/', status: 'read-only' },
+  { path: 'tests/', status: 'read-only' },
+  { path: 'package.json', status: 'read-only' },
+  { path: 'README.md', status: 'read-only' },
   { path: '.git/', status: 'read-only' },
   { path: '.vajra.json', status: 'read-only' },
-  { path: '.env', status: 'hidden' },
-  { path: 'secrets/', status: 'hidden' },
+  { path: 'config/.env', status: 'hidden' },
+  { path: 'new files in the root', status: 'writable' },
 ]
 
 const hosts = [
@@ -34,11 +32,10 @@ const outside = [
 <section class="section boundary" aria-labelledby="boundary-heading">
   <div class="wrap">
     <p class="eyebrow">The boundary</p>
-    <h2 id="boundary-heading">What the agent can reach, and what does not exist.</h2>
+    <h2 id="boundary-heading">What the agent can reach, and what they cannot see.</h2>
     <p class="lede">
-      With no <code>.vajra.json</code>, the balanced default applies in memory — source and output
-      folders and manifests writable, detected secrets hidden, and everything else existing
-      read-only.
+      With no <code>.vajra.json</code>, the project is read-only: the agent can read it and create
+      new files in its root, and detected secrets are hidden. You choose what else it may change.
     </p>
 
     <div class="panel cut">

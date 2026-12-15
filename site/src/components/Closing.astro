@@ -5,11 +5,21 @@ import Mark from './Mark.astro'
 <section class="section closing" aria-labelledby="closing-title">
   <div class="wrap closing-inner">
     <Mark class="closing-mark" />
-    <h2 id="closing-title" class="closing-title">Give it the project. Not the machine.</h2>
-    <div class="install cut">
+    <h2 id="closing-title" class="closing-title">We believe agents should stay in their limits.</h2>
+    <p class="closing-belief">Vajra holds them there.</p>
+    <div class="install cut" data-install>
       <pre class="install-code"><code><span class="prompt" aria-hidden="true">$ </span>npm install -g @codekalakaars/vajra
 <span class="prompt" aria-hidden="true">$ </span>vajra doctor</code></pre>
-      <button type="button" class="copy-btn" data-copy hidden>Copy</button>
+      <button type="button" class="copy-btn" data-copy aria-label="Copy install commands" title="Copy install commands" hidden>
+        <svg class="copy-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" focusable="false">
+          <rect x="7.25" y="7.25" width="9" height="9"></rect>
+          <path d="M4.25 13V4.25h9"></path>
+        </svg>
+        <svg class="check-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" focusable="false">
+          <path d="M4 10.5 8 14.5 16 5.5"></path>
+        </svg>
+        <span class="copy-status" data-copy-status role="status" aria-live="polite"></span>
+      </button>
     </div>
     <p class="requirements">Linux 6.2+ · x86-64 or arm64 · Node 22+ · bubblewrap</p>
     <div class="closing-actions">
@@ -22,19 +32,41 @@ import Mark from './Mark.astro'
 <script>
   // Progressive enhancement only: the commands are readable without
   // JavaScript, and the button appears once copying is actually wired up.
-  const copyButton = document.querySelector('[data-copy]')
-  if (copyButton) {
-    copyButton.hidden = false
-    copyButton.addEventListener('click', async () => {
-      const text = 'npm install -g @codekalakaars/vajra\nvajra doctor'
+  // Scope to this section: the hero has its own install box and copy button,
+  // and an unscoped [data-copy] query would reveal and rebind that one.
+  const closing = document.querySelector('.closing')
+  const button = closing?.querySelector('[data-install] [data-copy]')
+  const status = button?.querySelector('[data-copy-status]')
+  const command = 'npm install -g @codekalakaars/vajra\nvajra doctor'
+
+  if (button) {
+    button.hidden = false
+    button.addEventListener('click', async () => {
+      let copied = true
       try {
-        await navigator.clipboard.writeText(text)
-        copyButton.textContent = 'Copied'
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(command)
+        } else {
+          const area = document.createElement('textarea')
+          area.value = command
+          area.setAttribute('readonly', '')
+          area.style.position = 'fixed'
+          area.style.opacity = '0'
+          document.body.appendChild(area)
+          area.select()
+          document.execCommand('copy')
+          area.remove()
+        }
       } catch {
-        copyButton.textContent = 'Copy failed'
+        copied = false
       }
+      // The icon becomes a check on success; the live region carries the
+      // result for screen readers, since an icon alone says nothing.
+      if (copied) button.classList.add('is-copied')
+      if (status) status.textContent = copied ? 'Copied' : 'Copy failed'
       window.setTimeout(() => {
-        copyButton.textContent = 'Copy'
+        button.classList.remove('is-copied')
+        if (status) status.textContent = ''
       }, 2000)
     })
   }
@@ -57,7 +89,12 @@ import Mark from './Mark.astro'
   }
   .closing-title {
     max-width: 38rem;
+    margin-bottom: 1.25rem;
+  }
+  .closing-belief {
+    max-width: 34rem;
     margin-bottom: 2.75rem;
+    color: var(--ink-2);
   }
   .install {
     display: flex;
@@ -84,16 +121,18 @@ import Mark from './Mark.astro'
     user-select: none;
   }
   .copy-btn {
+    position: relative;
     flex: none;
-    min-height: 2.75rem;
-    margin: 0.85rem 0.85rem 0 0;
-    padding: 0 1rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    align-self: center;
+    width: 2.25rem;
+    height: 2.25rem;
+    margin-right: 1rem;
     border: 1px solid var(--line-strong);
     background: transparent;
     color: var(--ink-2);
-    font: 500 var(--step--1)/1 var(--font-mono);
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
     cursor: pointer;
     transition: color 0.2s var(--ease), border-color 0.2s var(--ease);
   }
@@ -103,6 +142,33 @@ import Mark from './Mark.astro'
   .copy-btn:hover {
     color: var(--ink);
     border-color: var(--ink);
+  }
+  .copy-btn svg {
+    width: 0.95rem;
+    height: 0.95rem;
+  }
+  .copy-btn .check-icon {
+    display: none;
+  }
+  .copy-btn.is-copied {
+    color: var(--ink);
+    border-color: var(--ink);
+  }
+  .copy-btn.is-copied .copy-icon {
+    display: none;
+  }
+  .copy-btn.is-copied .check-icon {
+    display: block;
+  }
+  /* The result is announced without adding visible text to the icon. */
+  .copy-status {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
   .requirements {
     margin-top: 1.25rem;

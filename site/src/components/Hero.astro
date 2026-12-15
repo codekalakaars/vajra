@@ -7,17 +7,26 @@ import Mark from './Mark.astro'
     <div class="hero-copy">
       <p class="eyebrow hero-label">Security Layer for CLI Agents</p>
       <h1 id="hero-title" class="hero-title">
-        <span>Let the agent work.</span>
-        <span>Keep your machine yours.</span>
+        <span>We Have Trust Issues.</span>
+        <span class="hero-title-sub">Not With Humans. With Agents.</span>
       </h1>
       <p class="lede hero-lede">
-        Vajra runs your coding agent in a sandbox: it changes only what your
-        project allows, and the rest of your home directory is not there.
-        Version 0.0.1 is experimental.
+        We help you ensure your agents behave. Vajra confines Claude Code,
+        OpenCode and Codex to one project folder on Linux, with the boundary
+        enforced by the kernel. Version 0.0.1 is experimental.
       </p>
       <div class="install" data-install>
         <code data-install-command>npm install -g @codekalakaars/vajra</code>
-        <button type="button" class="copy-btn" data-copy hidden>Copy</button>
+        <button type="button" class="copy-btn" data-copy aria-label="Copy install command" title="Copy install command" hidden>
+          <svg class="copy-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" focusable="false">
+            <rect x="7.25" y="7.25" width="9" height="9"></rect>
+            <path d="M4.25 13V4.25h9"></path>
+          </svg>
+          <svg class="check-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" focusable="false">
+            <path d="M4 10.5 8 14.5 16 5.5"></path>
+          </svg>
+          <span class="copy-status" data-copy-status role="status" aria-live="polite"></span>
+        </button>
       </div>
       <div class="hero-actions">
         <a class="btn btn-solid" href="/docs/quickstart">Get started</a>
@@ -61,6 +70,14 @@ import Mark from './Mark.astro'
   /* Sized so each sentence stays on one line in its seven columns. */
   .hero-title { margin-bottom: 1.75rem; font-size: clamp(1.875rem, 0.5rem + 3.6vw, 3.4rem); }
   .hero-title span { display: block; }
+  .hero-title-sub {
+    margin-top: 0.65rem;
+    font-size: clamp(1rem, 0.55rem + 1.15vw, 1.6rem);
+    font-weight: 400;
+    letter-spacing: -0.01em;
+    line-height: 1.25;
+    color: var(--ink-2);
+  }
   .hero-lede { margin-top: 0; }
 
   .install {
@@ -80,15 +97,16 @@ import Mark from './Mark.astro'
     overflow-wrap: anywhere;
   }
   .copy-btn {
+    position: relative;
     flex: none;
-    min-height: 2.25rem;
-    padding: 0 0.85rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 2.25rem;
+    height: 2.25rem;
     border: 1px solid var(--line-strong);
     background: transparent;
     color: var(--ink-2);
-    font: 400 var(--step--1) / 1 var(--font-mono);
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
     cursor: pointer;
     transition: color 0.2s var(--ease), border-color 0.2s var(--ease);
   }
@@ -96,6 +114,21 @@ import Mark from './Mark.astro'
   /* The button is hidden until the script below reveals it; without
      JavaScript the command itself is still there to read and copy by hand. */
   .copy-btn[hidden] { display: none !important; }
+  .copy-btn svg { width: 0.95rem; height: 0.95rem; }
+  .copy-btn .check-icon { display: none; }
+  .copy-btn.is-copied { color: var(--ink); border-color: var(--ink); }
+  .copy-btn.is-copied .copy-icon { display: none; }
+  .copy-btn.is-copied .check-icon { display: block; }
+  /* The result is announced without adding visible text to the icon. */
+  .copy-status {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
 
   .hero-actions {
     display: flex;
@@ -147,8 +180,17 @@ import Mark from './Mark.astro'
   @media (max-width: 60rem) {
     .hero-grid { grid-template-columns: minmax(0, 1fr); }
     .hero-copy, .hero-visual { grid-column: 1 / -1; }
-    /* Mark above the copy, small: 9rem wide inside its rings. */
-    .hero-visual { order: -1; justify-content: flex-start; }
+    /* Mark directly above the install box, centred: 9rem wide inside its
+       rings. Centred, like the closing section's mark — a symmetrical
+       emblem at the left edge strands the rest of the row empty beside it.
+       display: contents on the copy column lets the visual take a grid row
+       between the lede and the install box, so the headline comes first on
+       mobile. The copy itself stays left-aligned, as on desktop. */
+    .hero-copy { display: contents; }
+    .hero-label, .hero-title, .hero-lede { order: 1; }
+    .hero-visual { order: 2; justify-content: center; }
+    .install { order: 3; }
+    .hero-actions { order: 4; }
     .hero-stage { width: min(13.6rem, 100%); }
     .install code { font-size: 0.72rem; }
     .hero-label { letter-spacing: 0.14em; }
@@ -156,13 +198,15 @@ import Mark from './Mark.astro'
 </style>
 
 <script>
-  const install = document.querySelector('[data-install]')
+  const install = document.querySelector('.hero [data-install]')
   const button = install?.querySelector('[data-copy]')
+  const status = button?.querySelector('[data-copy-status]')
   const command = install?.querySelector('[data-install-command]')?.textContent?.trim()
 
   if (install && button && command) {
     button.hidden = false
     button.addEventListener('click', async () => {
+      let copied = true
       try {
         if (navigator.clipboard?.writeText) {
           await navigator.clipboard.writeText(command)
@@ -177,11 +221,17 @@ import Mark from './Mark.astro'
           document.execCommand('copy')
           area.remove()
         }
-        button.textContent = 'Copied'
-        setTimeout(() => { button.textContent = 'Copy' }, 1800)
       } catch {
-        // Leave the command visible to copy by hand.
+        copied = false
       }
+      // The icon becomes a check on success; the live region carries the
+      // result for screen readers, since an icon alone says nothing.
+      if (copied) button.classList.add('is-copied')
+      if (status) status.textContent = copied ? 'Copied' : 'Copy failed'
+      setTimeout(() => {
+        button.classList.remove('is-copied')
+        if (status) status.textContent = ''
+      }, 2000)
     })
   }
 </script>
