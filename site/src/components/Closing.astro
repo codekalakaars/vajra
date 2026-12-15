@@ -6,6 +6,7 @@ import Mark from './Mark.astro'
   <div class="wrap closing-inner">
     <Mark class="closing-mark" />
     <h2 id="closing-title" class="closing-title">Give it the project. Not the machine.</h2>
+    <p class="closing-belief">We believe agents should stay within their limits. Vajra holds them there.</p>
     <div class="install cut">
       <pre class="install-code"><code><span class="prompt" aria-hidden="true">$ </span>npm install -g @codekalakaars/vajra
 <span class="prompt" aria-hidden="true">$ </span>vajra doctor</code></pre>
@@ -57,7 +58,12 @@ import Mark from './Mark.astro'
   }
   .closing-title {
     max-width: 38rem;
+    margin-bottom: 1.25rem;
+  }
+  .closing-belief {
+    max-width: 34rem;
     margin-bottom: 2.75rem;
+    color: var(--ink-2);
   }
   .install {
     display: flex;
