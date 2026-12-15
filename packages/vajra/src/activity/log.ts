@@ -1,3 +1,4 @@
+import { forgetPermissions } from '../session/permissions-db.js'
 import { accessSync, closeSync, constants, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, writeFileSync, writeSync, chmodSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import { StringDecoder } from 'node:string_decoder'
@@ -326,6 +327,7 @@ export function pruneActivity(root = activityRoot(), policy: RetentionPolicy = {
       failures.push({ id: candidate.id, dir: candidate.dir, message: error instanceof Error ? error.message : String(error) })
     }
   }
+  try { forgetPermissions(root, removed.map(candidate => candidate.id)) } catch {}
   const removedBytes = removed.reduce((sum, candidate) => sum + candidate.sizeBytes, 0)
   return {
     removed,
@@ -374,6 +376,7 @@ export function removeSessionRecord(id: string, root = activityRoot()): RemoveSe
   if (!removeSessionDir(dir)) {
     return { ok: false, reason: 'not-removable', message: `session ${id} could not be removed; left alone` }
   }
+  try { forgetPermissions(root, [id]) } catch {}
   return { ok: true, message: `Removed session ${id}.` }
 }
 

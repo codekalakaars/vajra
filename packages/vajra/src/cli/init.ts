@@ -83,11 +83,17 @@ export function initCommand(): Command {
           proposal.created.push(name)
         }
         if (proposal.created.length) {
+          // Asking for output folders to be created is asking for builds to write there.
+          const granted = [...proposal.created]
           const refreshed = detectProject(root)
           proposal.policy.paths = refreshed.policy.paths
           proposal.rows = refreshed.rows
+          for (const name of granted) {
+            proposal.policy.paths[`${name}/`] = { write: true, delete: true }
+            proposal.rows.push({ path: `${name}/`, rights: 'write: true, delete: true', why: 'Created by --create-output-dirs for build output.' })
+          }
           proposal.blockedFolders = refreshed.blockedFolders
-          proposal.readOnlyTopLevel = refreshed.readOnlyTopLevel
+          proposal.readOnlyTopLevel = refreshed.readOnlyTopLevel.filter(name => !granted.includes(name))
           proposal.risks.push(...refreshed.risks.filter(line => !proposal.risks.includes(line)))
           proposal.risks = proposal.risks.filter(line => !proposal.created.some(name => line.startsWith(`${name}/ does not exist`)))
         }

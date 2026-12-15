@@ -17,7 +17,7 @@ Run `vajra doctor`: it checks your machine and exits 1 if Vajra cannot run.
 | Area | What |
 |------|------|
 | Platform | Linux with glibc, x86-64 or arm64, kernel 6.2+ with Landlock enabled. x86-64 is the primary tested platform; arm64 has CI evidence |
-| Tools | `bubblewrap` (only 0.9.0 measured, no version floor), Node 22+; building also needs pnpm and Rust |
+| Tools | `bubblewrap` (only 0.9.0 measured, no version floor), Node 22.13+; building also needs pnpm and Rust |
 | Agents | Claude Code, OpenCode, Codex, with their measured [host lists](agent-hosts.md). Other hosts are allowed by adding `host:443` |
 | Ecosystems (measured) | Node (npm, pnpm; yarn and bun via the npm preset), Python pip, Go, Rust (`cargo fetch`), Maven and Gradle (Maven Central; the Gradle plugin portal is not proven enough), Composer, Deno, C/C++ with make or cmake. See [ecosystems.md](ecosystems.md) |
 | CLI | Every command in [cli.md](cli.md), `.vajra.json`, your configuration, the dashboard, restricted networking and loopback, read-only Git with opt-in commit mode, activity records, overload protection and disk caps |
@@ -134,9 +134,9 @@ from `.vajra.json`, because accepting a weaker sandbox is your decision.
 
 ## Installing without a build toolchain
 
-`npm install -g @codekalakaars/vajra` needs only Node 22+ on Linux x86-64 or
+`npm install -g @codekalakaars/vajra` needs only Node 22.13+ on Linux x86-64 or
 arm64 with glibc, and installs the matching native addon. From a checkout, use
-`pnpm install:global` (Node 22+, pnpm, Rust), which installs a `vajra-local`
+`pnpm install:global` (Node 22.13+, pnpm, Rust), which installs a `vajra-local`
 launcher beside any npm-installed `vajra`. Publishing is manual; see
 [releasing.md](releasing.md).
 

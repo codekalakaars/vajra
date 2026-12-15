@@ -197,7 +197,8 @@ test('a bad user config refuses startup with 125 before anything runs', { skip }
 
 test('precedence: agent preset beats default, the project file beats both, --preset beats the user preset', { skip }, t => {
   const fx = fixture(t)
-  const script = 'echo edited > src/note.txt 2>/dev/null && echo wrote || echo refused'
+  // Creating a new root file is what tells balanced from review.
+  const script = 'echo new > made.txt 2>/dev/null && echo wrote || echo refused'
   fx.writeConfig({
     version: 1,
     default: { preset: 'review' },
@@ -209,10 +210,10 @@ test('precedence: agent preset beats default, the project file beats both, --pre
   result = fx.run(['run', '--headless', '--agent', 'opencode', '--', 'sh', '-c', script])
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /wrote/)
-  writeFileSync(join(fx.project, 'src', 'note.txt'), 'before\n')
+  rmSync(join(fx.project, 'made.txt'), { force: true })
   result = fx.run(['run', '--headless', '--preset', 'balanced', '--agent', 'claude', '--', 'sh', '-c', script])
   assert.match(result.stdout, /wrote/)
-  writeFileSync(join(fx.project, 'src', 'note.txt'), 'before\n')
+  rmSync(join(fx.project, 'made.txt'), { force: true })
   fx.writeProject({ version: 1 })
   result = fx.run(['run', '--headless', '--agent', 'opencode', '--', 'sh', '-c', script])
   assert.match(result.stdout, /refused/)

@@ -2,6 +2,7 @@ import { configCommand } from './config.js'
 import { doctorCommand } from './doctor.js'
 import { initCommand } from './init.js'
 import { activityCommand } from './activity.js'
+import { sessionCommand } from './session-permissions.js'
 import { bugreportCommand } from './bugreport.js'
 import { whyCommand } from './why.js'
 import { completionCommand } from './completion.js'
@@ -26,6 +27,7 @@ Start here:
   vajra why src/app.ts         what a confined agent may do with a path, and which rule decided
   vajra why example.com:443    the same for a host
   vajra activity show last     what the last session changed and which hosts it reached
+  vajra session permissions    what the last session was allowed to do
   vajra bugreport              write a privacy-scrubbed support bundle to attach to a GitHub issue
 
 With no .vajra.json the balanced default applies: the project's source and output folders and
@@ -38,6 +40,7 @@ and the package registries the project uses. Docs: docs/quickstart.md in the Vaj
   program.addCommand(strict(configCommand()))
   program.addCommand(strict(initCommand()))
   program.addCommand(strict(activityCommand()))
+  program.addCommand(strict(sessionCommand()))
   program.addCommand(strict(bugreportCommand()))
   program.addCommand(strict(statusCommand()))
   program.addCommand(strict(stopCommand()))

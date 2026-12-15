@@ -222,15 +222,15 @@ test('1. six sessions started at the same instant each get their own record, soc
 test('2. two no-policy sessions: a planted policy is judged by the writer, the sibling and the next starts', { skip: skipReal }, async t => {
   const fx = fixture(t)
   const proj = fx.project('project')
-  const writer = fx.startSession(proj, `printf '%s' '${LOADABLE}' > .vajra.json; touch src/writer-planted; sleep 60`)
-  const sibling = fx.startSession(proj, 'touch src/sibling-ready; sleep 60')
+  const writer = fx.startSession(proj, `printf '%s' '${LOADABLE}' > .vajra.json; touch writer-planted; sleep 60`)
+  const sibling = fx.startSession(proj, 'touch sibling-ready; sleep 60')
   const ctx = () => `writer:\n${writer.stderr}\n--- sibling:\n${sibling.stderr}`
-  await until(() => existsSync(join(proj, 'src', 'writer-planted')) && existsSync(join(proj, 'src', 'sibling-ready')), 'both sessions running', 30_000, ctx)
+  await until(() => existsSync(join(proj, 'writer-planted')) && existsSync(join(proj, 'sibling-ready')), 'both sessions running', 30_000, ctx)
   assert.equal(fx.markersOf(proj).length, 2, 'both no-policy sessions left a marker')
 
   // A third session starting now must set the writer's planted file aside before loading anything, and must not clear either live session's marker.
-  const third = fx.startSession(proj, 'touch src/third-ready; sleep 60')
-  await until(() => existsSync(join(proj, 'src', 'third-ready')), 'the third session to run', 30_000, () => third.stderr)
+  const third = fx.startSession(proj, 'touch third-ready; sleep 60')
+  await until(() => existsSync(join(proj, 'third-ready')), 'the third session to run', 30_000, () => third.stderr)
   assert.match(third.stderr, /moved to \.vajra\.json\.untrusted-/, `third session stderr:\n${third.stderr}`)
   assert.equal(existsSync(join(proj, '.vajra.json')), false, 'the planted policy must not stay in place')
   assert.deepEqual(fx.markersOf(proj).length, 3, 'no live marker was cleared by the third start')

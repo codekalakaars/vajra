@@ -1237,7 +1237,7 @@ ${systemScript}
       },
       onToggle: function (entry, desired) { stageRights(forId, entry, desired); },
     });
-    line(into, 'Tick a box to stage a change. Nothing is saved yet: review the staged changes below, then save and restart, or discard them.', 'muted');
+    line(into, 'Tick a box to stage a change. Write already includes Create. Nothing is saved yet: review the staged changes below, then save and restart, or discard them.', 'muted');
     renderGitControl(into, detail);
     renderDraftReview(into, detail);
   }

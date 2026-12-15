@@ -9,7 +9,7 @@ Windows version.
 
 ## 1. Install
 
-You need Node 22 or later.
+You need Node 22.13 or later.
 
 ```bash
 npm install -g @codekalakaars/vajra
@@ -72,7 +72,7 @@ Vajra prints a short labelled status first (wrapped to your terminal; when stder
 ```text
 vajra: project: /path/to/project
   policy: balanced (not saved; run vajra init to save it)
-  writable: package.json, src
+  writable: none (read-only)
   create in: .
   hidden: none
   env: filtered
@@ -88,7 +88,11 @@ vajra: project: /path/to/project
 | `env: filtered` | Your exported tokens are not passed to the agent |
 | `network: restricted to …` | The only hosts it can reach |
 
-With no `.vajra.json`, the **balanced** policy applies and nothing is written.
+With no `.vajra.json`, the **balanced** policy applies and nothing is written:
+the agent can read the project and create new files in its root, but cannot
+change or delete existing files. Make folders writable in the dashboard, or
+choose them at `vajra init`. Installs and builds need their output folders and
+lockfiles writable too.
 `--preset review` makes the project read-only instead.
 
 A `.vajra.json` that came with a cloned project cannot loosen these defaults on

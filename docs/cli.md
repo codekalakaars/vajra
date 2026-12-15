@@ -339,36 +339,26 @@ with its reason, and the risks. Writes `.vajra.json` only after a yes.
 
 **What it proposes**
 
-- Source folders and the output folders of each ecosystem found
-  ([ecosystems.md](ecosystems.md)), including monorepo workspace members.
-  Source folders are the ordinary authored-source roots by name: `src`,
-  `lib`, `app`, `components`, `pages`, `routes`, `views`, `hooks`, `utils`,
-  `util`, `types`, `styles`, `templates`, `public`, `static`, `assets`,
-  `tests`, `test`, `docs`, `scripts`, `stories`, `fixtures` and `mocks` (and
-  the same names inside a workspace member). CI, container and build
-  configuration is never granted this way: `.github/`, config folders,
-  a `Dockerfile` and a `Makefile` stay read-only. Any other top-level folder
-  stays read-only too; the proposal names those folders, and at a terminal
-  `vajra init` asks which of them to make writable (by number or name)
-  before it asks to write. `--yes` and `--print` never ask.
+- **No write or delete anywhere.** Every existing file and folder is
+  read-only, and only the project root can create new names. At a terminal
+  `vajra init` lists the top-level folders and asks which to make writable
+  (by number or name) before it asks to write. `--yes` and `--print` never ask.
 - A restricted network with the presets of installed agents and the project's
   registries.
 - A filtered environment.
 - `.env` files (not the `.example` ones), `secrets/` folders and root
-  `*.pem`/`*.key` files hidden. A folder holding a hidden file stays
-  read-only as a whole, and its other existing files and subfolders are
-  proposed individually instead (up to 200 names at one level and 500 in
-  all), so a new name still cannot be created directly in it; a hidden file
-  at the root likewise stops creating new names at the root while it is
-  there. The proposal, and startup under the default, name the hidden file
-  and say to move it into a folder hidden as a whole (such as `secrets/`)
-  or remove it to allow the folder as a whole.
+  `*.pem`/`*.key` files hidden. A folder holding a hidden file cannot be made
+  writable as a whole, and a hidden file at the root stops new names being
+  created at the root while it is there. The proposal names the hidden file
+  and says to move it into a folder hidden as a whole (such as `secrets/`)
+  or remove it.
 
 Without `--force` an existing file is kept and the differences printed. The file
 it writes is trusted. With no terminal and no `--yes` it exits 1.
 
-`--create-output-dirs` creates only build folders (such as `dist` or `target`),
-never `node_modules`, `venv`, `vendor` or dot folders, and never through a link.
+`--create-output-dirs` creates only build folders (such as `dist` or `target`)
+and proposes write and delete for the ones it creates. It never creates
+`node_modules`, `venv`, `vendor` or dot folders, and never goes through a link.
 
 ## `vajra doctor`
 

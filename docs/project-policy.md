@@ -286,17 +286,10 @@ Cargo's output folder needs both rights:
 
 - The status lines list writable paths, create folders and hidden paths, one
   labelled line each. `--verbose` prints them as separate `vajra:` lines.
-- With no `.vajra.json`, the balanced default also says why: a folder holding
-  a hidden secret stays read-only as a whole, with its other existing files
-  and subfolders listed individually (so new names still cannot be created
-  directly in it; move the hidden name into a folder hidden as a whole, such
-  as `secrets/`, or remove it, to allow the folder as a whole), a hidden
-  secret at the root stops creating new names at the root, and the top-level
-  folders the default leaves read-only are named with how to allow them
-  (`vajra init` at a terminal asks which to make writable; the dashboard
-  also can). A folder with more than 200 names at one level, or more than
-  500 individually listed paths beside secrets in all, is not listed path by
-  path and stays read-only as a whole, which the startup line says too.
+- With no `.vajra.json`, the balanced default grants no write or delete
+  anywhere. Only the project root can create new names, and a hidden secret at
+  the root stops that too. Startup names the top-level folders that can be made
+  writable (`vajra init` at a terminal asks which; the dashboard also can).
 - `vajra why <path>` explains one path.
 - The [dashboard](dashboard.md) shows every file and folder, where each
   right comes from, and lets you change them.

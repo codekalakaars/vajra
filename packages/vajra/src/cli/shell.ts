@@ -20,6 +20,8 @@ import { setPanelBaseNetwork } from '../panel/rights.js'
 import { dedupeLoopbackEndpoints, inboundSocketName, startPublishedPort, type Forwarder, type LoopbackEndpoint } from '../network/forward.js'
 import { parentLoopbackPorts } from '../network/parent-loopback.js'
 import { currentActivityLog } from '../activity/session.js'
+import { activityRoot, findSession, newSessionId } from '../activity/log.js'
+import { noGrants, permissionsDbPath, readPermissions, recordPermissions, type PermissionRecord, type SessionGrants } from '../session/permissions-db.js'
 import { projectCacheDir } from '../session/caches.js'
 import { policyText, presetPolicyObject, rightsFor, savePolicy } from '../panel/rights.js'
 import { AGENTS } from '../guard/agents.js'
@@ -73,6 +75,8 @@ export interface SessionRunOptions {
   publishPorts?: number[]
   networkMode?: 'open' | 'restricted'
   gitMode?: 'commit'
+  grants?: SessionGrants
+  permissionsFrom?: string
   learnNetwork?: boolean
   learn?: boolean
   learnWrite?: boolean
@@ -134,6 +138,8 @@ interface Session {
   cgroup?: SessionLaunch['cgroup']
   cgroupUnavailable?: SessionLaunch['cgroupUnavailable']
   finished: Promise<Ended>
+  // Adds a revision to the permissions record; throws when it cannot be written.
+  recordNetwork: (hosts: readonly string[]) => void
   requestRestart: () => Promise<void>
   learnZones?: TraceZones
   learnTracing?: boolean
@@ -142,6 +148,20 @@ interface Session {
 type SessionRequest =
   | { kind: 'shell'; resume: string[] | null; agent?: string; allowUnscrubbedGitConfig?: boolean }
   | { kind: 'command'; command: string[]; agent?: string; allowUnscrubbedGitConfig?: boolean }
+
+// Used only when activity recording is off: the permissions record still needs one id for the whole run.
+let unrecordedSessionId: string | undefined
+
+// The grants an earlier session of this project was given by hand, added to the ones typed now. Only those
+// are reused: everything else is resolved again from today's policy, so reuse can never skip a floor.
+function reusedGrants(selector: string, projectRoot: string, typed: SessionGrants): SessionGrants {
+  const earlier = findSession(selector)
+  const record = readPermissions(activityRoot(), earlier.meta.id).at(-1)?.record
+  if (record === undefined) throw new Error(`vajra: --permissions-from ${displaySafe(selector)}: that session has no permissions record`)
+  if (record.project !== projectRoot) throw new Error(`vajra: --permissions-from ${displaySafe(selector)}: that session ran in ${displaySafe(record.project)}, not in this project`)
+  const merge = (a: readonly string[], b: readonly string[]): string[] => [...new Set([...a, ...b])]
+  return { allowWrite: merge(record.overrides.allowWrite, typed.allowWrite), allowDelete: merge(record.overrides.allowDelete, typed.allowDelete), denyRead: merge(record.overrides.denyRead, typed.denyRead) }
+}
 
 function resetTerminal(): void {
   if (!process.stdout.isTTY) return
@@ -179,6 +199,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
   const resolution = timingMeasure('policy-resolution', () => loadLaunchPolicy(projectRoot, {
     ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
     ...(options.gitMode !== undefined ? { gitCommit: true } : {}),
+    ...(options.grants !== undefined ? { grants: options.grants } : {}),
     ...(options.preset !== undefined ? { preset: options.preset } : {}),
     ...(request.kind === 'command' ? { command: request.command, ...(request.agent !== undefined ? { agent: request.agent } : {}) } : {}),
     ...(request.kind === 'shell' && request.agent !== undefined ? { agent: request.agent } : {}),
@@ -247,6 +268,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         ...(options.learn ? { learn: true } : {}),
         ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
         ...(options.gitMode !== undefined ? { gitCommit: true } : {}),
+        ...(options.grants !== undefined ? { grants: options.grants } : {}),
         ...(options.enclosingProject === true ? { enclosingProject: true } : {}),
         ...(loopbackPorts.length > 0 ? { loopbackPorts } : {}),
         ...(options.publishPorts !== undefined && options.publishPorts.length > 0 ? { publishPorts: options.publishPorts } : {}),
@@ -257,6 +279,26 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
       for (const line of launch.messages) process.stderr.write(displayLine(line))
       startRecording(projectRoot, request, options, resolution)
       recordCgroup(cgroupMetaForLaunch(launch, cgroupMode))
+      // Written before the command starts, and required: a session whose rights cannot be recorded does not run.
+      const sessionId = currentActivityLog()?.id ?? (unrecordedSessionId ??= newSessionId())
+      const permissions: PermissionRecord = {
+        ...launch.permissions,
+        project: projectRoot,
+        name: options.name ?? currentActivityLog()?.name ?? null,
+        agent: currentActivityLog()?.agent ?? knownAgent,
+        command: request.kind === 'command' ? redactArgv(request.command) : null,
+        overrides: { ...(options.grants ?? noGrants()), from: options.permissionsFrom ?? null, network: options.networkMode ?? null, git: options.gitMode ?? null },
+      }
+      const recordNetwork = (hosts: readonly string[]): void => {
+        permissions.network = { ...permissions.network, hosts: [...hosts] }
+        recordPermissions(activityRoot(), sessionId, permissions)
+      }
+      try {
+        recordPermissions(activityRoot(), sessionId, permissions)
+      } catch (error) {
+        launch.cleanup()
+        throw new Error(`vajra: this session's permissions cannot be recorded in ${permissionsDbPath(activityRoot())} (${error instanceof Error ? error.message : String(error)}); refusing to start`)
+      }
       if (launch.cgroupUnavailable !== undefined) {
         // Short on purpose: the full reason is in the session's cgroup record, which status and the Overview tab show.
         currentActivityLog()?.note('hard resource limits are off; Vajra’s own checks are still on (`vajra status` says why)')
@@ -372,7 +414,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         if (!(await waitGone(child.pid, 3000))) child.kill('SIGKILL')
       }
 
-      return { pid: child.pid ?? 0, request, applied, network: policy.network, ...(launch.refreshNotice === undefined ? {} : { refreshNotice: launch.refreshNotice }), overload: resolution.overload, resolvedLimits, ...(diskBaselineBytes !== undefined ? { diskBaselineBytes } : {}), freeAtStartBytes, startedAt: Date.now(), finished, requestRestart, ...(launch.traceZones !== undefined ? { learnZones: launch.traceZones } : {}), learnTracing: traceHandle !== null, ...(launch.cgroup === undefined ? {} : { cgroup: launch.cgroup }), ...(launch.cgroupUnavailable === undefined ? {} : { cgroupUnavailable: launch.cgroupUnavailable }) }
+      return { pid: child.pid ?? 0, request, applied, network: policy.network, ...(launch.refreshNotice === undefined ? {} : { refreshNotice: launch.refreshNotice }), overload: resolution.overload, resolvedLimits, ...(diskBaselineBytes !== undefined ? { diskBaselineBytes } : {}), freeAtStartBytes, startedAt: Date.now(), finished, requestRestart, recordNetwork, ...(launch.traceZones !== undefined ? { learnZones: launch.traceZones } : {}), learnTracing: traceHandle !== null, ...(launch.cgroup === undefined ? {} : { cgroup: launch.cgroup }), ...(launch.cgroupUnavailable === undefined ? {} : { cgroupUnavailable: launch.cgroupUnavailable }) }
     } catch (error) {
       await network.close()
       throw error
@@ -412,6 +454,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
     }
   }
   const projectRoot = resolved.projectRoot
+  if (options.permissionsFrom !== undefined) options = { ...options, grants: reusedGrants(options.permissionsFrom, projectRoot, options.grants ?? noGrants()) }
   if (resolved.allowedHomeProject) process.stderr.write(homeProjectWarning(projectRoot))
   if (stateInsideProject(projectRoot)) {
     throw new Error('the state directory is inside the project, where the confined shell could read Vajra\'s record and reach a session\'s control socket to allow its own hosts. Set XDG_STATE_HOME to a folder outside the project (the default, under your home, is fine)')
@@ -450,6 +493,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
       const next = loadLaunchPolicy(projectRoot, {
         ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
         ...(options.gitMode !== undefined ? { gitCommit: true } : {}),
+        ...(options.grants !== undefined ? { grants: options.grants } : {}),
         ...(options.preset !== undefined ? { preset: options.preset } : {}),
         ...(request.kind === 'command' ? { command: request.command, ...(request.agent !== undefined ? { agent: request.agent } : {}) } : {}),
       }).policy.network
@@ -490,6 +534,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
           const session = current
           const checked = checkChange()
           if (session === undefined || checked.report.kind !== 'live' || checked.pending === null) return false
+          try { session.recordNetwork([...checked.pending.effective]) } catch { return false }
           if (!network.addAllow(checked.report.added)) return false
           session.applied = checked.pendingText
           recordPolicyApplied(session.applied)
@@ -576,6 +621,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
           const asked = loadLaunchPolicy(projectRoot, {
             ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
             ...(options.gitMode !== undefined ? { gitCommit: true } : {}),
+            ...(options.grants !== undefined ? { grants: options.grants } : {}),
             ...(options.preset !== undefined ? { preset: options.preset } : {}),
             ...(next.kind === 'command' ? { command: next.command, ...(next.agent !== undefined ? { agent: next.agent } : {}) } : {}),
             ...(next.kind === 'shell' && next.agent !== undefined ? { agent: next.agent } : {}),
@@ -787,6 +833,7 @@ async function finishLearnRun(projectRoot: string, options: SessionRunOptions, r
       ...(options.preset !== undefined ? { preset: options.preset } : {}),
       ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
       ...(options.gitMode !== undefined ? { gitCommit: true } : {}),
+      ...(options.grants !== undefined ? { grants: options.grants } : {}),
       ...(request.kind === 'command' ? { command: request.command, ...(request.agent !== undefined ? { agent: request.agent } : {}) } : {}),
       ...(request.kind === 'shell' && request.agent !== undefined ? { agent: request.agent } : {}),
     })
@@ -874,6 +921,7 @@ function startRecording(projectRoot: string, request: SessionRequest, options: S
     const loaded = resolution ?? loadLaunchPolicy(projectRoot, {
       ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
       ...(options.gitMode !== undefined ? { gitCommit: true } : {}),
+      ...(options.grants !== undefined ? { grants: options.grants } : {}),
       ...(options.preset !== undefined ? { preset: options.preset } : {}),
       ...(request.kind === 'command' ? { command: request.command } : {}),
       ...(agent !== undefined ? { agent } : {}),

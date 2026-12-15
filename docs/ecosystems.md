@@ -28,14 +28,12 @@ telemetry. The one exception in form is Maven's
 
 ## What `vajra init` does with it
 
-- Proposes each detected ecosystem's existing output folders.
-- `--create-output-dirs` creates missing ones, but never `node_modules/`, `out/`,
+- Proposes no write rights: output folders are read-only until you make them
+  writable.
+- `--create-output-dirs` creates missing output folders and proposes write and
+  delete for those, but never `node_modules/`, `out/`,
   `venv/`, `vendor/` or dot folders. `cmake-build-*/` is matched against real
   folders and never created.
-- **Workspaces** (pnpm, `package.json`, Cargo, `go.work`, uv): each member's
-  source and output folders get write and delete. The member folder and its
-  manifest stay read-only, so one package cannot rewrite another's. At most 200
-  members; an unreadable manifest is reported, not guessed at.
 
 ## Ecosystems
 

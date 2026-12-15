@@ -30,6 +30,10 @@
 // - an entry in assets/search-index.js (the docs search results link to
 //   entry.url and entry.url#heading.id) does not resolve, or names a
 //   heading id that is not in its page;
+// - every page carries a canonical link and matching Open Graph / Twitter
+//   card tags (summary_large_image) pointing at the shared 1200x630 PNG card
+//   at /assets/og-card.png, with absolute URLs when SITE_URL/CF_PAGES_URL is
+//   configured and root-relative URLs otherwise;
 // - the checks ported from the old static site's checker still apply, over
 //   dist/: every docs page has a title, meta description, lang, a main
 //   landmark, exactly one h1 and (where JavaScript-only features are hidden)
@@ -53,6 +57,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DOCS_PAGES } from '../src/data/pages.mjs';
 import { SITE_CONFIG } from '../src/config/site-config.mjs';
+import { siteOrigin } from '../src/config/site-url.mjs';
 import { buildIndex, headingText, renderIndex } from '../src/lib/search-index.mjs';
 import { buildMarkdownFiles } from '../src/lib/markdown.mjs';
 
@@ -217,6 +222,9 @@ for (const pageFile of htmlPages) {
     if (m[1]) continue; // closing tag
     const tag = m[2].toLowerCase();
     const attrs = parseAttrs(m[3]);
+    // A canonical link names this page's own URL and is metadata, not a
+    // resource the browser fetches, so it may carry the absolute origin.
+    const canonicalLink = tag === 'link' && (attrs.get('rel') || '').toLowerCase().split(/\s+/).includes('canonical');
 
     // The deployment CSP allows only 'self' styles and scripts, with no
     // inline exception on any page (Astro extracts component styles and
@@ -241,7 +249,7 @@ for (const pageFile of htmlPages) {
       // on this host.
       const plainLink = (tag === 'a' || tag === 'area') && name === 'href';
       if (name === 'href' || name === 'src' || name === 'poster' || name === 'action' || name === 'background' || name === 'ping' || (name === 'data' && tag === 'object')) {
-        checkRef(tag, name, value, plainLink);
+        checkRef(tag, name, value, plainLink || (canonicalLink && name === 'href'));
       } else if (name === 'srcset' || name === 'imagesrcset') {
         checkSrcset(tag, name, value);
       }
@@ -402,6 +410,97 @@ for (const file of allFiles.filter((path) => path.endsWith('.css'))) {
       else if (open.pop() !== tag) { fail(`${rel}: </${tag}> does not match the open tag`); open.length = 0; break; }
     }
     if (open.length > 0) fail(`${rel}: never closed: ${open.join(', ')}`);
+  }
+
+  // Social previews: every built page carries its canonical URL and matching
+  // Open Graph / Twitter card tags; the shared card exists in dist as a
+  // 1200x630 PNG; and URLs are absolute under the configured origin when one
+  // is set (root-relative only for local builds without SITE_URL/CF_PAGES_URL).
+  {
+    const origin = siteOrigin();
+    const expectedWidth = 1200;
+    const expectedHeight = 630;
+    const cardPath = '/assets/og-card.png';
+    const decode = (text) => text.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (match, entity) => {
+      const key = entity.toLowerCase();
+      if (key === 'amp') return '&';
+      if (key === 'lt') return '<';
+      if (key === 'gt') return '>';
+      if (key === 'quot') return '"';
+      if (key === 'apos') return "'";
+      const code = key.startsWith('#x') ? parseInt(key.slice(2), 16) : parseInt(key.slice(1), 10);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : match;
+    });
+    const tagAttrs = (html, tag) => [...html.matchAll(new RegExp(`<${tag}\\b((?:"[^"]*"|'[^']*'|[^'">])*)>`, 'gi'))].map((m) => parseAttrs(m[1]));
+    const pngSizes = new Map();
+    const pngSize = (file) => {
+      if (pngSizes.has(file)) return pngSizes.get(file);
+      const buf = readFileSync(file);
+      const signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+      const size = buf.length >= 24 && signature.every((byte, i) => buf[i] === byte)
+        ? { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) }
+        : null;
+      pngSizes.set(file, size);
+      return size;
+    };
+    const requiredMetas = [
+      'og:type', 'og:site_name', 'og:locale', 'og:title', 'og:description', 'og:url',
+      'og:image', 'og:image:type', 'og:image:width', 'og:image:height', 'og:image:alt',
+      'twitter:card', 'twitter:title', 'twitter:description', 'twitter:image', 'twitter:image:alt',
+    ];
+    for (const pageFile of htmlPages) {
+      const rel = relToDist(pageFile);
+      const html = readFileSync(pageFile, 'utf8');
+      const metas = new Map();
+      for (const attrs of tagAttrs(html, 'meta')) {
+        const key = (attrs.get('name') || attrs.get('property') || '').trim().toLowerCase();
+        if (key) metas.set(key, (attrs.get('content') || '').trim());
+      }
+      for (const key of requiredMetas) {
+        if (!metas.get(key)) fail(`${rel}: missing non-empty <meta ${key.startsWith('og:') ? 'property' : 'name'}="${key}">`);
+      }
+      if ((metas.get('og:type') || '') !== 'website') fail(`${rel}: og:type must be website`);
+      if ((metas.get('og:site_name') || '') !== 'Vajra') fail(`${rel}: og:site_name must be Vajra`);
+      if ((metas.get('og:locale') || '') !== 'en_US') fail(`${rel}: og:locale must be en_US`);
+      if ((metas.get('twitter:card') || '') !== 'summary_large_image') fail(`${rel}: twitter:card must be summary_large_image`);
+      if ((metas.get('og:image:type') || '') !== 'image/png') fail(`${rel}: og:image:type must be image/png`);
+      for (const [og, twitter] of [['og:title', 'twitter:title'], ['og:description', 'twitter:description'], ['og:image', 'twitter:image'], ['og:image:alt', 'twitter:image:alt']]) {
+        if (metas.get(og) !== metas.get(twitter)) fail(`${rel}: ${og} and ${twitter} must match`);
+      }
+      if (metas.get('og:description') !== metas.get('description')) fail(`${rel}: og:description must match the meta description`);
+      const titleTag = html.match(/<title>([\s\S]*?)<\/title>/i);
+      if (titleTag && decode(metas.get('og:title') || '') !== decode(titleTag[1]).trim()) {
+        fail(`${rel}: og:title must match the page <title>`);
+      }
+      const route = rel === 'index.html' ? '/' : rel.endsWith('/index.html') ? '/' + rel.slice(0, -'index.html'.length) : '/' + rel.slice(0, -'.html'.length);
+      const expectedCanonical = origin ? origin + route : route;
+      const expectedImage = origin ? origin + cardPath : cardPath;
+      const canonicals = tagAttrs(html, 'link')
+        .filter((attrs) => (attrs.get('rel') || '').toLowerCase().split(/\s+/).includes('canonical'))
+        .map((attrs) => (attrs.get('href') || '').trim());
+      if (canonicals.length !== 1) fail(`${rel}: expected exactly one <link rel="canonical">, found ${canonicals.length}`);
+      else if (canonicals[0] !== expectedCanonical) fail(`${rel}: canonical link must be ${expectedCanonical}, found ${canonicals[0] || '(empty)'}`);
+      if (metas.get('og:url') !== expectedCanonical) fail(`${rel}: og:url must be ${expectedCanonical}, found ${metas.get('og:url') || '(missing)'}`);
+      if (metas.get('og:image') !== expectedImage) fail(`${rel}: og:image must be ${expectedImage}, found ${metas.get('og:image') || '(missing)'}`);
+      const imagePath = origin ? (metas.get('og:image') || '').startsWith(origin + '/') ? new URL(metas.get('og:image')).pathname : null : (metas.get('og:image') || '').startsWith('/') ? metas.get('og:image') : null;
+      if (!imagePath) fail(`${rel}: og:image must be ${origin ? origin + cardPath : cardPath}`);
+      else {
+        const imageFile = resolveLocal(imagePath);
+        if (!imageFile) fail(`${rel}: og:image ${metas.get('og:image')} does not exist in ${distDir}`);
+        else {
+          const size = pngSize(imageFile);
+          if (!size) fail(`${rel}: og:image ${imagePath} is not a PNG file`);
+          else {
+            if (size.width !== expectedWidth || size.height !== expectedHeight) {
+              fail(`${rel}: og:image ${imagePath} is ${size.width}x${size.height}, expected ${expectedWidth}x${expectedHeight}`);
+            }
+            if (Number(metas.get('og:image:width')) !== size.width || Number(metas.get('og:image:height')) !== size.height) {
+              fail(`${rel}: og:image:width/height must match the ${size.width}x${size.height} card`);
+            }
+          }
+        }
+      }
+    }
   }
 
   // Generated files in dist are exactly what the generators derive from the
@@ -666,4 +765,4 @@ if (problems.length) {
   for (const p of problems) console.error('  - ' + p);
   process.exit(1);
 }
-console.log(`check: OK — every page has no style="" attributes, no inline <script>/<style> and no requests to another host; all ${refsChecked} local link/asset reference(s) across ${htmlPages.length} HTML page(s) (plus Markdown, stylesheet and search-index references) exist in ${distDir}; docs sidebars, prev/next, search index, Markdown/llms files, robots.txt and _headers are in sync with src/.`);
+console.log(`check: OK — every page has no style="" attributes, no inline <script>/<style> and no requests to another host; all ${refsChecked} local link/asset reference(s) across ${htmlPages.length} HTML page(s) (plus Markdown, stylesheet and search-index references) exist in ${distDir}; docs sidebars, prev/next, search index, Markdown/llms files, robots.txt, _headers and social-preview tags are in sync with src/.`);

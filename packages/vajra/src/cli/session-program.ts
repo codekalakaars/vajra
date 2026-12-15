@@ -48,6 +48,10 @@ function agentChoiceOk(choice: string | undefined, usage: string): boolean {
 }
 
 export interface CliSessionOptions {
+  allowWrite?: string[]
+  allowDelete?: string[]
+  denyRead?: string[]
+  permissionsFrom?: string
   browser: boolean
   open?: boolean
   verbose?: boolean
@@ -82,6 +86,8 @@ export interface CliSessionOptions {
   traceReads?: boolean
 }
 
+const collect = (value: string, previous: string[] = []): string[] => [...previous, value]
+
 export function addSessionOptions<T extends Command>(command: T): T {
   return command
     .option('--verbose', 'Print the detailed startup lines instead of the quiet status lines')
@@ -92,6 +98,10 @@ export function addSessionOptions<T extends Command>(command: T): T {
       try { return parseSessionName(value) } catch (error) { throw new InvalidArgumentError(error instanceof Error ? error.message : String(error)) }
     }))
     .addOption(new Option('--preset <name>', 'In-memory policy when the project has no .vajra.json: balanced (the vajra init proposal; the default with no .vajra.json) or review (read-only)').choices(['balanced', 'review']))
+    .option('--allow-write <path>', 'This session only: also let the command write this project path (relative to the project root; repeatable). Recorded with the session\'s permissions', collect)
+    .option('--allow-delete <path>', 'This session only: also let the command delete inside this project folder (repeatable)', collect)
+    .option('--deny-read <path>', 'This session only: leave this project path out of the shell (repeatable)', collect)
+    .option('--permissions-from <session>', 'Also give the --allow-write, --allow-delete and --deny-read grants an earlier session of this project had (a session id, a session name or "last")')
     .option('--no-notice', 'Do not install the per-agent launcher shims; the agent argv is exactly what was passed')
     .addOption(new Option('--network <mode>', 'This run only: open (no network restriction) or restricted (the default: only the agent\'s model API and the registries of what the project uses)').choices(['open', 'restricted']))
     .addOption(new Option('--git <mode>', 'This run only (the only accepted value is commit): let the command write under .git (add, commit, branch and similar); git configuration, hooks and other protected pieces stay read-only, exactly as with "git": "commit" in .vajra.json').choices(['commit']))
@@ -156,6 +166,10 @@ export function sessionOptions(options: CliSessionOptions) {
     ...(options.name !== undefined ? { name: options.name } : {}),
     ...(options.preset !== undefined ? { preset: options.preset } : {}),
     ...(options.agent !== undefined ? { agent: options.agent } : {}),
+    ...(options.allowWrite !== undefined || options.allowDelete !== undefined || options.denyRead !== undefined
+      ? { grants: { allowWrite: options.allowWrite ?? [], allowDelete: options.allowDelete ?? [], denyRead: options.denyRead ?? [] } }
+      : {}),
+    ...(options.permissionsFrom !== undefined ? { permissionsFrom: options.permissionsFrom } : {}),
     ...(options.notice === false ? { noNotice: true } : {}),
     ...(options.allowHomeProject ? { allowHomeProject: true } : {}),
     ...(options.learnNetwork ? { learnNetwork: true } : {}),
@@ -200,6 +214,8 @@ const USAGES: Readonly<Record<string, string>> = {
   'activity export': 'Usage: vajra activity export <session> [--format md|json] [--output <file>] [--force]',
   'activity prune': 'Usage: vajra activity prune [--keep <n>] [--older-than <days>d] [--max-size <size>] [--dry-run]',
   bugreport: 'Usage: vajra bugreport [--session <session>] [--output <file>] [--json]',
+  session: 'Usage: vajra session permissions [id|name|last] [--json]',
+  'session permissions': 'Usage: vajra session permissions [id|name|last] [--json]',
   status: 'Usage: vajra status [--json]',
   stop: 'Usage: vajra stop <session|all> [--force]',
   restart: 'Usage: vajra restart [session]',
@@ -208,7 +224,7 @@ const USAGES: Readonly<Record<string, string>> = {
   manpage: 'Usage: vajra manpage',
 }
 
-const ANY_VALUE_OPTIONS = new Set(['--project', '--preset', '--network', '--allow-loopback', '--publish', '--max-processes', '--max-disk', '--max-memory', '--max-cpu', '--overload-grace', '--cgroup-dir', '--name', '--agent', '--format', '--output', '--keep', '--older-than', '--max-size', '--steps', '--port', '--git', '--session', '--op', '--operation'])
+const ANY_VALUE_OPTIONS = new Set(['--project', '--allow-write', '--allow-delete', '--deny-read', '--permissions-from', '--preset', '--network', '--allow-loopback', '--publish', '--max-processes', '--max-disk', '--max-memory', '--max-cpu', '--overload-grace', '--cgroup-dir', '--name', '--agent', '--format', '--output', '--keep', '--older-than', '--max-size', '--steps', '--port', '--git', '--session', '--op', '--operation'])
 
 export function usageFor(argv: string[]): string {
   const words: string[] = []
@@ -329,7 +345,7 @@ export function buildSessionProgram(): Command {
   return program
 }
 
-const VALUE_OPTIONS = new Set(['--project', '--preset', '--network', '--allow-loopback', '--publish', '--max-processes', '--max-disk', '--max-memory', '--max-cpu', '--overload-grace', '--cgroup-dir', '--name', '--agent', '--op', '--operation', '--session', '--git'])
+const VALUE_OPTIONS = new Set(['--project', '--allow-write', '--allow-delete', '--deny-read', '--permissions-from', '--preset', '--network', '--allow-loopback', '--publish', '--max-processes', '--max-disk', '--max-memory', '--max-cpu', '--overload-grace', '--cgroup-dir', '--name', '--agent', '--op', '--operation', '--session', '--git'])
 
 const SESSION_WORDS = new Set(['run', ...AGENTS.map(agent => agent.name)])
 

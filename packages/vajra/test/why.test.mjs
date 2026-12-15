@@ -208,7 +208,7 @@ test('with no .vajra.json the rule is named as the in-memory default, not as a f
   t.after(fx.cleanup)
   const result = fx.why('--json', 'src/a.js')
   const answer = JSON.parse(result.stdout)
-  assert.match(answer.rule, /^the balanced default's entry "src\/" \(no \.vajra\.json here; in memory, nothing written\)/)
+  assert.match(answer.rule, /^no \.vajra\.json here, so the balanced default policy \(in memory, nothing written\) gives readable/)
 })
 
 test('usage errors exit 125', t => {

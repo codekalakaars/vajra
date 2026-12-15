@@ -1,3 +1,6 @@
+import { dirname } from 'node:path'
+import { readPermissions, type PermissionRevision } from '../session/permissions-db.js'
+import { describePermissions } from '../session/permissions-text.js'
 import { chmodSync, lstatSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { changesBetween, loadBaseline, snapshotForBaseline } from './changes.js'
@@ -17,6 +20,7 @@ interface LoadedExport {
   events: ActivityEvent[]
   summary: Summary
   live: boolean
+  permissions: PermissionRevision[]
 }
 
 function usableEvents(events: readonly ActivityEvent[]): ActivityEvent[] {
@@ -46,7 +50,7 @@ export function loadForExport(selector: string, root?: string): LoadedExport {
     }
   }
   const redacted = events.map(event => (event.kind === 'exec' ? { ...event, argv: redactArgv(event.argv) } : event))
-  return { session, events: redacted, summary: summarize(redacted), live }
+  return { session, events: redacted, summary: summarize(redacted), live, permissions: readPermissions(dirname(session.dir), session.meta.id) }
 }
 
 export function policySource(policy: string): 'file' | 'preset' | 'unknown' {
@@ -149,6 +153,7 @@ export function exportObject(loaded: LoadedExport, now = Date.now()): Record<str
     commands: meta.sources.exec ? { total: summary.commands.total, programs: summary.commands.programs, lines: [...summary.commands.lines] } : null,
     fileOperations: meta.sources.files ? summary.attempts : null,
     notes: [...summary.notes],
+    permissions: loaded.permissions.length === 0 ? 'unknown' : loaded.permissions,
   }
 }
 
@@ -177,6 +182,14 @@ function renderMarkdown(loaded: LoadedExport, now = Date.now()): string {
   lines.push(`| Network | ${mdInline(meta.network)} |`)
   lines.push(`| Recorded | hosts ${yesNo(meta.sources.net)}; commands ${yesNo(meta.sources.exec)}; file operations ${yesNo(meta.sources.files)}; project changes ${yesNo(meta.sources.changes)} |`)
   lines.push('')
+
+  lines.push('## Permissions', '')
+  if (loaded.permissions.length === 0) lines.push('Unknown: nothing was recorded for this session.', '')
+  for (const { revision, recordedAt, record } of loaded.permissions) {
+    lines.push(`Revision ${revision}, from ${iso(recordedAt) ?? 'an unknown time'}:`, '')
+    for (const line of describePermissions(record, text => text)) lines.push(`- ${mdInline(line)}`)
+    lines.push('')
+  }
 
   const { created, modified, deleted } = summary.changes
   const changeCount = created.length + modified.length + deleted.length

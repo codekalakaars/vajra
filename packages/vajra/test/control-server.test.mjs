@@ -72,7 +72,7 @@ test('changing a right writes the file, and it shows as waiting to be applied', 
   assert.equal(res.status, 200)
   const saved = JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf-8'))
   assert.deepEqual(saved.env, { mode: 'filtered' })
-  assert.deepEqual(saved.paths, { 'src/': { write: true, delete: true }, 'secret.txt': { write: true } })
+  assert.deepEqual(saved.paths, { 'secret.txt': { write: true } }, 'the default grants nothing of its own')
   const status = await (await call('/api/status')).json()
   assert.equal(status.pending, true)
   assert.equal(status.agent, 'claude')

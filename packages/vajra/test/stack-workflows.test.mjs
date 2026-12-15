@@ -9,6 +9,7 @@ import { pathToFileURL } from 'node:url'
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { probeBubblewrap, probeNetworkNamespace } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
+const { detectProject } = await import(pathToFileURL(join(dist, 'cli', 'init-proposal.js')).href)
 
 const e2eEnabled = process.env.VAJRA_E2E_NETWORK === '1'
 const networkSkip = e2eEnabled
@@ -153,11 +154,15 @@ function commitInitial(project) {
 
 function runWorkflowCase(t, name, setup, stack) {
   const { home, project, tmp, extraPath } = tempFixture(t, `vajra-stack-${name}-`, setup)
-  assert.equal(existsSync(join(project, '.vajra.json')), false, 'the case must run with no .vajra.json: the balanced default is the policy under test')
   const headBefore = commitInitial(project)
+  // The default is read-only, so the developer first makes the stack's folders writable.
+  const { policy } = detectProject(project, { agentPresets: [] })
+  for (const folder of stack.writable) if (existsSync(join(project, folder))) policy.paths[`${folder}/`] = { write: true, delete: true }
+  for (const file of stack.writableFiles ?? []) policy.paths[file] = { write: true }
+  write(project, '.vajra.json', JSON.stringify(policy))
   const result = runVajra(project, home, tmp, workflowScript(stack), extraPath ?? stack.extraPath?.(home) ?? null)
   const diag = diagnostic(result)
-  assert.equal(result.status, 0, `the ${name} workflow failed under the default policy\n${diag}`)
+  assert.equal(result.status, 0, `the ${name} workflow failed with its folders made writable\n${diag}`)
   for (const marker of ['ENV_FILTERED', 'SECRET_HIDDEN:.env', 'SECRET_HIDDEN:secret.key', 'GIT_DIFF_OK', 'GIT_ADD_REFUSED_CLEAN', 'GIT_COMMIT_REFUSED_CLEAN', 'WORKFLOW_OK']) {
     assert.ok(result.stdout.includes(marker), `missing marker ${marker}\n${diag}`)
   }
@@ -172,6 +177,7 @@ function runWorkflowCase(t, name, setup, stack) {
 
 function nodeStack() {
   return {
+    writable: ['src', 'test', 'dist', 'node_modules'],
     test: 'npm test',
     edit: "sed -i 's/a+b/a + b/' src/math.js && grep -q 'a + b' src/math.js",
     newfile: "printf 'module.exports = { extra: () => 42 };\\n' > src/extra.js && test -f src/extra.js",
@@ -187,7 +193,7 @@ function nodeStack() {
   }
 }
 
-test('node: test, edit, test, new file and build output succeed under the default policy', {
+test('node: test, edit, test, new file and build output succeed once its folders are writable', {
   skip: viewSkip || (!npmExe ? 'npm is not installed' : false),
   timeout: 600_000,
 }, t => {
@@ -217,6 +223,7 @@ function pythonStack() {
   const runner = pytestExe ? '.venv/bin/python -m pytest -q tests/test_math.py' : '.venv/bin/python -m unittest discover -s tests'
   const createVenv = `${pythonExe} -m venv --system-site-packages .venv`
   return {
+    writable: ['src', 'tests', '.venv', 'dist', '.pytest_cache'],
     test: `{ test -x .venv/bin/python || ${createVenv}; } && PYTHONPATH=src ${runner}`,
     edit: "sed -i 's/return a+b/return a + b/' src/appmath/__init__.py && grep -q 'a + b' src/appmath/__init__.py",
     newfile: "printf 'def extra():\\n    return 42\\n' > src/appmath/extra.py && test -f src/appmath/extra.py",
@@ -233,7 +240,7 @@ function pythonStack() {
   }
 }
 
-test('python: venv, test, edit, test, new file and bytecode output succeed under the default policy', {
+test('python: venv, test, edit, test, new file and bytecode output succeed once its folders are writable', {
   skip: viewSkip || (!pythonExe ? 'python is not installed' : false),
   timeout: 600_000,
 }, t => {
@@ -249,6 +256,7 @@ test('python: venv, test, edit, test, new file and bytecode output succeed under
 
 function goStack() {
   return {
+    writable: ['pkg', 'cmd', 'bin'],
     test: 'GOTOOLCHAIN=local GOFLAGS=-mod=mod go test ./...',
     edit: "sed -i 's/return a+b/return a + b/' pkg/math/math.go && grep -q 'a + b' pkg/math/math.go",
     newfile: "printf 'package math\\n\\nfunc Extra() int { return 42 }\\n' > pkg/math/extra.go && test -f pkg/math/extra.go",
@@ -261,7 +269,7 @@ function goStack() {
   }
 }
 
-test('go: test, edit, test, new file and go build output succeed under the default policy', {
+test('go: test, edit, test, new file and go build output succeed once its folders are writable', {
   skip: viewSkip || (!goExe ? 'go is not installed' : false),
   timeout: 600_000,
 }, t => {
@@ -276,6 +284,9 @@ test('go: test, edit, test, new file and go build output succeed under the defau
 
 function rustStack() {
   return {
+    writable: ['src', 'target'],
+    // cargo rewrites its lockfile in place.
+    writableFiles: ['Cargo.lock'],
     test: 'cargo test --offline',
     edit: "sed -i 's/a+b/a + b/' src/lib.rs && grep -q 'a + b' src/lib.rs",
     newfile: "printf 'pub fn extra() -> i32 { 42 }\\n' > src/extra.rs && test -f src/extra.rs",
@@ -288,7 +299,7 @@ function rustStack() {
   }
 }
 
-test('rust: cargo test, edit, test, new file and cargo build output succeed under the default policy', {
+test('rust: cargo test, edit, test, new file and cargo build output succeed once its folders are writable', {
   skip: viewSkip || (!cargoExe ? 'cargo is not installed' : false),
   timeout: 600_000,
 }, t => {

@@ -15,7 +15,7 @@ enforced, Vajra refuses to start rather than run a weaker sandbox.
 ## Install
 
 Vajra 0.0.1 is experimental. It needs Linux on x86_64 or arm64 with glibc,
-Node 22 or later and bubblewrap:
+Node 22.13 or later and bubblewrap:
 
 ```bash
 npm install -g @codekalakaars/vajra
@@ -39,7 +39,7 @@ That builds everything and installs a `vajra-local` launcher at
 `pnpm build:all` updates it), named so it can sit beside an npm-installed
 `vajra` — both use the same state and configuration folders, so run the
 checkout one as `vajra-local doctor`, `vajra-local claude` and so on. It
-needs Node 22 or later, pnpm and a Rust toolchain. The [one-page quick start](docs/quickstart.md) walks through
+needs Node 22.13 or later, pnpm and a Rust toolchain. The [one-page quick start](docs/quickstart.md) walks through
 install, `vajra doctor`, a first confined run and saving a policy, and
 [docs/development.md](docs/development.md) is the full setup guide for a
 checkout (tools per distribution, build, tests, checks).
@@ -53,7 +53,7 @@ checkout (tools per distribution, build, tests, checks).
   (`vajra doctor` probes it; on Ubuntu 24.04 and later you may need the
   narrow AppArmor profile that `vajra doctor --fix` offers — see the
   [quick start](docs/quickstart.md)).
-- **Node 22 or later** to run the command. Building from source additionally
+- **Node 22.13 or later** to run the command. Building from source additionally
   needs pnpm and a Rust toolchain.
 - **Linux only (x86_64 and arm64)**, with glibc. There is no Windows or
   musl build: on those the command refuses to start rather than run
@@ -71,8 +71,10 @@ vajra run -- make test      # one command, confined
 
 Good to know:
 
-- **No policy file needed.** A balanced policy applies in memory. Run
-  `vajra init` to save it.
+- **No policy file needed.** A balanced policy applies in memory: the project
+  is read-only, except that new files can be created in its root. Make folders
+  writable in the dashboard, or choose them at `vajra init`, which saves the
+  policy.
 - **A cloned `.vajra.json` cannot loosen those protections** until you trust
   that exact file (`vajra trust`).
 - **A dashboard opens** when you start a session in a terminal. Configure,

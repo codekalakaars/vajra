@@ -1,3 +1,4 @@
+import { readPermissions } from '../session/permissions-db.js'
 import { Command, InvalidArgumentError, Option } from 'commander'
 import { closeSync, fstatSync, lstatSync, openSync, readSync } from 'node:fs'
 import { briefSafe, displaySafe } from './display.js'
@@ -114,6 +115,7 @@ function printShow(loaded: Loaded): void {
   out(`  name ${sessionDisplayName(meta) ?? '-'} · agent ${meta.agent ?? 'none chosen'} · project ${meta.project}`)
   out(`  started ${ago(Date.now() - meta.startedAt)} ago, ${duration(session)} long · policy ${meta.policy} · network ${meta.network}`)
   out(`  recorded: ${recorded(session)}`)
+  out(`  permissions: ${readPermissions(activityRoot(), meta.id).length === 0 ? 'unknown' : `vajra session permissions ${meta.id}`}`)
   for (const note of summary.notes) out(`  note: ${note}`)
 
   if (meta.sources.exec) {

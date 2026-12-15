@@ -7,13 +7,13 @@ import Mark from './Mark.astro'
     <div class="hero-copy">
       <p class="eyebrow hero-label">Security Layer for CLI Agents</p>
       <h1 id="hero-title" class="hero-title">
-        <span>Let the agent work.</span>
-        <span>Keep your machine yours.</span>
+        <span>We have trust issues.</span>
+        <span class="hero-title-sub">Not with humans. With agents.</span>
       </h1>
       <p class="lede hero-lede">
-        Vajra runs your coding agent in a sandbox: it changes only what your
-        project allows, and the rest of your home directory is not there.
-        Version 0.0.1 is experimental.
+        We help you ensure your agents behave. Vajra confines Claude Code,
+        OpenCode and Codex to one project folder on Linux, with the boundary
+        enforced by the kernel. Version 0.0.1 is experimental.
       </p>
       <div class="install" data-install>
         <code data-install-command>npm install -g @codekalakaars/vajra</code>
@@ -61,6 +61,14 @@ import Mark from './Mark.astro'
   /* Sized so each sentence stays on one line in its seven columns. */
   .hero-title { margin-bottom: 1.75rem; font-size: clamp(1.875rem, 0.5rem + 3.6vw, 3.4rem); }
   .hero-title span { display: block; }
+  .hero-title-sub {
+    margin-top: 0.65rem;
+    font-size: clamp(1rem, 0.55rem + 1.15vw, 1.6rem);
+    font-weight: 400;
+    letter-spacing: -0.01em;
+    line-height: 1.25;
+    color: var(--ink-2);
+  }
   .hero-lede { margin-top: 0; }
 
   .install {
@@ -147,8 +155,17 @@ import Mark from './Mark.astro'
   @media (max-width: 60rem) {
     .hero-grid { grid-template-columns: minmax(0, 1fr); }
     .hero-copy, .hero-visual { grid-column: 1 / -1; }
-    /* Mark above the copy, small: 9rem wide inside its rings. */
-    .hero-visual { order: -1; justify-content: flex-start; }
+    /* Mark directly above the install box, centred: 9rem wide inside its
+       rings. Centred, like the closing section's mark — a symmetrical
+       emblem at the left edge strands the rest of the row empty beside it.
+       display: contents on the copy column lets the visual take a grid row
+       between the lede and the install box, so the headline comes first on
+       mobile. The copy itself stays left-aligned, as on desktop. */
+    .hero-copy { display: contents; }
+    .hero-label, .hero-title, .hero-lede { order: 1; }
+    .hero-visual { order: 2; justify-content: center; }
+    .install { order: 3; }
+    .hero-actions { order: 4; }
     .hero-stage { width: min(13.6rem, 100%); }
     .install code { font-size: 0.72rem; }
     .hero-label { letter-spacing: 0.14em; }

@@ -1,9 +1,10 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ALLOW_DEGRADED, ALLOW_ROOT, currentCapabilities, judgeEnforcement } from '../guard/enforcement.js'
 import { buildShellGuardPolicy, existingShellGrantPaths } from '../guard/shell-policy.js'
+import { hasGrants, type PermissionRecord, type SessionGrants } from '../session/permissions-db.js'
 import { loadProjectPolicy, parsePolicyText, POLICY_FILE, type ProjectPolicy } from '../guard/project-policy.js'
 import { builtinNetworkPolicy, floorProject, type FloorResult, type LooseKey } from '../guard/project-floor.js'
 import { canonicalProject, hashPolicyBytes, isPolicyTrusted, noteCleanText } from '../guard/project-trust.js'
@@ -77,6 +78,8 @@ export interface SessionLaunch {
   refreshNotice?: (allow: readonly string[]) => void
   // Where the OpenCode launcher relay notes the session id OpenCode printed as it closed: a file in this session's own tmp folder, which cleanup removes with it. Read before cleanup, never kept.
   opencodeSessionCapture?: string
+  // What this launch grants, for the permissions record; the caller adds who and what was run.
+  permissions: Omit<PermissionRecord, 'project' | 'name' | 'agent' | 'command' | 'overrides'>
 }
 
 export interface SessionLaunchOptions {
@@ -99,6 +102,7 @@ export interface SessionLaunchOptions {
   publishPorts?: readonly number[]
   networkMode?: 'open' | 'restricted'
   gitCommit?: boolean
+  grants?: SessionGrants
   // A passed-in resolution is used only when its recorded inputs match this call's preset, command, agent and network mode; anything else resolves fresh, so a resolution can never be reused across a policy edit or a different command.
   resolution?: LaunchPolicyResolution
   cgroup?: { mode: CgroupMode; parentDir?: string; limits: CgroupLimits }
@@ -153,8 +157,8 @@ export interface ProjectConsent {
   line: string | null
 }
 
-function resolutionInputsKey(options: { preset?: 'balanced' | 'review'; command?: readonly string[]; agent?: string; networkMode?: 'open' | 'restricted'; gitCommit?: boolean }): string {
-  return JSON.stringify([options.preset ?? null, options.command ?? null, options.agent ?? null, options.networkMode ?? null, options.gitCommit === true])
+function resolutionInputsKey(options: { preset?: 'balanced' | 'review'; command?: readonly string[]; agent?: string; networkMode?: 'open' | 'restricted'; gitCommit?: boolean; grants?: SessionGrants }): string {
+  return JSON.stringify([options.preset ?? null, options.command ?? null, options.agent ?? null, options.networkMode ?? null, options.gitCommit === true, options.grants ?? null])
 }
 
 interface DetectionReuse {
@@ -172,7 +176,7 @@ const sameOverload = (a: OverloadSettings, b: OverloadSettings): boolean =>
 const sameLimits = (a: LimitsSettings, b: LimitsSettings): boolean =>
   a.maxDiskBytes === b.maxDiskBytes && a.maxProcesses === b.maxProcesses
 
-export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balanced' | 'review'; command?: readonly string[]; agent?: string; networkMode?: 'open' | 'restricted'; gitCommit?: boolean; detected?: DetectionReuse } = {}): LaunchPolicyResolution {
+export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balanced' | 'review'; command?: readonly string[]; agent?: string; networkMode?: 'open' | 'restricted'; gitCommit?: boolean; grants?: SessionGrants; detected?: DetectionReuse } = {}): LaunchPolicyResolution {
   const direct = options.command !== undefined && options.command.length > 0
 
   const rawHome = process.env.HOME ?? homedir()
@@ -338,6 +342,16 @@ export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balan
     innerOverride = mergedTop
   }
 
+  // --allow-write, --allow-delete and --deny-read are the developer's own typed choice for this session, like --git commit. They go through the same loader, so a rule the kernel cannot express is refused here too.
+  if (options.grants !== undefined && hasGrants(options.grants)) {
+    const rules = (keys: readonly string[]): string[] => keys.map(key => {
+      const full = resolve(projectRoot, key)
+      return !key.endsWith('/') && isDirectory(full) ? `${key}/` : key
+    })
+    policy = loadProjectPolicy(projectRoot, { write: rules(options.grants.allowWrite), delete: rules(options.grants.allowDelete), denyRead: rules(options.grants.denyRead) }, new Set(), innerOverride ?? baseTop)
+    innerOverride = JSON.parse(policy.json) as unknown
+  }
+
   // The inner guard is handed the policy the outer process judged, not told to read the file again: a file changed between the consent check and the guard's own read (a git pull elsewhere) would otherwise be applied without consent. An argument is limited to about 128 KiB, so a larger file is the one case left to be read again, which the view pins read-only.
   if (!changed && basePolicy.fromFile && innerOverride === undefined) {
     const handed = JSON.stringify(baseTop)
@@ -373,7 +387,7 @@ export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balan
 
   const standingNetwork = options.networkMode === undefined
     ? policy.network
-    : loadLaunchPolicy(projectRoot, { ...(options.preset !== undefined ? { preset: options.preset } : {}), ...(options.command !== undefined ? { command: options.command } : {}), ...(options.agent !== undefined ? { agent: options.agent } : {}), ...(options.gitCommit !== undefined ? { gitCommit: options.gitCommit } : {}), detected: { proposal: ecosystems, done: detectionDone, presets: detectedPresets } }).policy.network
+    : loadLaunchPolicy(projectRoot, { ...(options.preset !== undefined ? { preset: options.preset } : {}), ...(options.command !== undefined ? { command: options.command } : {}), ...(options.agent !== undefined ? { agent: options.agent } : {}), ...(options.gitCommit !== undefined ? { gitCommit: options.gitCommit } : {}), ...(options.grants !== undefined ? { grants: options.grants } : {}), detected: { proposal: ecosystems, done: detectionDone, presets: detectedPresets } }).policy.network
 
   const diskRank = (bytes: number): number => (bytes === 0 ? Infinity : bytes)
   const limitSources: LaunchPolicyResolution['limitSources'] = {
@@ -427,6 +441,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     ...(options.agent !== undefined ? { agent: options.agent } : {}),
     ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
     ...(options.gitCommit !== undefined ? { gitCommit: options.gitCommit } : {}),
+    ...(options.grants !== undefined ? { grants: options.grants } : {}),
   }
   const resolution = options.resolution !== undefined && options.resolution.resolutionKey === resolutionInputsKey(launchOptions)
     ? options.resolution
@@ -682,15 +697,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     const secrets = boundedSecretNames(blocked.secrets, 3)
     const several = blocked.secrets.length > 1
     const moveHelp = `Move the hidden name${several ? 's' : ''} into a folder hidden as a whole (such as secrets/), or remove ${several ? 'them' : 'it'}`
-    if (blocked.folder === '') {
-      messages.push(...proseLines(`vajra: warning: new files cannot be created at the project root because hidden ${secrets} ${several ? 'are' : 'is'} there; existing root files and folders keep their usual rights. ${moveHelp}, to allow creating files at the root again.`, outputWidth).map(line => `${line}\n`))
-    } else if (blocked.expanded > 0) {
-      messages.push(...proseLines(`vajra: warning: ${blocked.folder}/ stays read-only as a whole because it holds hidden ${secrets}; ${blocked.expanded} existing path${blocked.expanded === 1 ? '' : 's'} inside it ${blocked.expanded === 1 ? 'is' : 'are'} writable individually, but new names cannot be created directly in ${blocked.folder}/. Move the hidden name${several ? 's' : ''} out of ${blocked.folder}/ into a folder hidden as a whole (such as secrets/), or remove ${several ? 'them' : 'it'}, to allow ${blocked.folder}/ as a whole.`, outputWidth).map(line => `${line}\n`))
-    } else if (blocked.capped) {
-      messages.push(...proseLines(`vajra: warning: ${blocked.folder}/ stays read-only because it holds hidden ${secrets}; it has too many names to list the others individually, and new names cannot be created directly in ${blocked.folder}/. Move the hidden name${several ? 's' : ''} out of ${blocked.folder}/ into a folder hidden as a whole (such as secrets/), or remove ${several ? 'them' : 'it'}, to allow ${blocked.folder}/ as a whole.`, outputWidth).map(line => `${line}\n`))
-    } else {
-      messages.push(...proseLines(`vajra: warning: ${blocked.folder}/ stays read-only because it holds hidden ${secrets}, so new names cannot be created directly in ${blocked.folder}/. Move the hidden name${several ? 's' : ''} out of ${blocked.folder}/ into a folder hidden as a whole (such as secrets/), or remove ${several ? 'them' : 'it'}, to allow ${blocked.folder}/ as a whole.`, outputWidth).map(line => `${line}\n`))
-    }
+    messages.push(...proseLines(`vajra: warning: new files cannot be created at the project root because hidden ${secrets} ${several ? 'are' : 'is'} there. ${moveHelp}, to allow creating files at the root again.`, outputWidth).map(line => `${line}\n`))
   }
   if (resolution.readOnlyTopLevel.length > 0) {
     const shown = resolution.readOnlyTopLevel.slice(0, 8).map(name => `${name}/`)
@@ -882,6 +889,19 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     args,
     env: shellEnv,
     view,
+    permissions: {
+      policySource: policy.fromFile ? POLICY_FILE : effectivePreset,
+      rules: JSON.parse(policy.json) as unknown,
+      network: learning
+        ? { mode: 'learning', hosts: ['*:443'] }
+        : { mode: policy.network.mode, hosts: restricted ? [...(options.network?.allow ?? [])] : [] },
+      env: { mode: policy.env.mode, allow: [...policy.env.allow], deny: [...policy.env.deny] },
+      git: policy.git,
+      view: { writable: [...view.writable], creatable: [...view.creatable], hidden: [...view.hidden] },
+      kernel: { project: policy.kernel, readOnly: [...grants.readOnly], readWrite: [...grants.readWrite], cache: cacheDir, tmp: tmpDir },
+      ignored: resolution.floorLines.map(line => line.trim()),
+      consent: { trusted: resolution.consent.trusted, fileHash: resolution.consent.fileHash, looser: resolution.consent.loose.map(item => item.key) },
+    },
     gitAudit,
     gitConfigScrubbed: [...view.gitConfigScrubbed, ...globalScrubMounts],
     ...(traceSocket === undefined ? {} : {
