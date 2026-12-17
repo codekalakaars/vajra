@@ -156,7 +156,9 @@ test('a session whose permissions cannot be recorded does not start', { skip }, 
   const run = fx.run([], 'echo ran')
   assert.notEqual(run.status, 0)
   assert.doesNotMatch(run.stdout, /ran/)
-  assert.match(run.stderr, /permissions cannot be recorded/)
+  // The stored defaults live in the same file, so an unusable file is refused as soon as they are read, before the rights could be recorded.
+  assert.match(run.stderr, /stored defaults for this project cannot be read|permissions cannot be recorded/)
+  assert.match(run.stderr, /is not a regular file/)
 })
 
 test('revisions add up, an old session reads as unknown, and pruning removes the rows', t => {

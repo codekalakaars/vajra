@@ -15,7 +15,7 @@ Vajra confines the current directory by default. The balanced preset leaves exis
 .TP
 .B vajra [options]
 Confine a shell so an AI coding agent running inside it cannot go haywire
-Subcommands: doctor, why, config, init, activity, session, bugreport, status, stop, restart, undo, trust, ui, completion, manpage, run, claude, opencode, codex.
+Subcommands: doctor, why, config, settings, init, activity, session, bugreport, status, stop, restart, undo, trust, ui, completion, manpage, run, claude, opencode, codex.
 .PP
 Options:
 .TP
@@ -244,7 +244,7 @@ Arguments:
 default, claude, opencode or codex
 .TP
 .I <key>
-one of preset, network.mode, network.preset, network.allow, env.mode, env.allow, env.deny, grants.read, grants.write, overload.maxMemory, overload.maxCpu, overload.graceSeconds, overload.enabled, limits.maxDisk, limits.maxProcesses
+one of preset, git, tracing, clipboardImages, network.mode, network.preset, network.allow, env.mode, env.allow, env.deny, grants.read, grants.write, overload.maxMemory, overload.maxCpu, overload.graceSeconds, overload.enabled, limits.maxDisk, limits.maxProcesses
 .TP
 .I <value>
 the value; preset/allow entries are added to, not replaced
@@ -264,12 +264,95 @@ Arguments:
 default, claude, opencode or codex
 .TP
 .I <key>
-one of preset, network.mode, network.preset, network.allow, env.mode, env.allow, env.deny, grants.read, grants.write, overload.maxMemory, overload.maxCpu, overload.graceSeconds, overload.enabled, limits.maxDisk, limits.maxProcesses, git
+one of preset, git, tracing, clipboardImages, network.mode, network.preset, network.allow, env.mode, env.allow, env.deny, grants.read, grants.write, overload.maxMemory, overload.maxCpu, overload.graceSeconds, overload.enabled, limits.maxDisk, limits.maxProcesses
 .TP
 .I [value]
 for list keys, the entry to remove; omit to remove the whole list
 .PP
 Options:
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra settings
+.TP
+.B vajra settings
+See and change the defaults new sessions start with: for one project, or for every project
+Subcommands: list, set, clear, history.
+.PP
+Options:
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra settings list
+.TP
+.B vajra settings list [options]
+Show each setting, its value for new sessions and where that value comes from
+.PP
+Options:
+.TP
+.B \-\-project <dir>
+the project to show (default: the current directory)
+.TP
+.B \-\-agent <name>
+show the global default for this agent: claude, opencode or codex
+.TP
+.B \-\-json
+machine\-readable output
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra settings set
+.TP
+.B vajra settings set [options] <setting> <value>
+Set a default for new sessions in a project (the default) or in every project (\-\-global). Settings: network, git, env, tracing, overloadGuard, clipboardImages
+.PP
+Arguments:
+.TP
+.I <setting>
+the name of the setting
+.TP
+.I <value>
+its value: one of the values `vajra settings list` shows (on and off for the switches)
+.PP
+Options:
+.TP
+.B \-\-project <dir>
+the project (default: the current directory)
+.TP
+.B \-\-global
+set it for every project, in the user configuration
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra settings clear
+.TP
+.B vajra settings clear [options] <setting>
+Remove a default, so new sessions fall back to the layer below it
+.PP
+Arguments:
+.TP
+.I <setting>
+the name of the setting
+.PP
+Options:
+.TP
+.B \-\-project <dir>
+the project (default: the current directory)
+.TP
+.B \-\-global
+clear the global default
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra settings history
+.TP
+.B vajra settings history [options]
+Show every change to the stored defaults of a project, oldest first
+.PP
+Options:
+.TP
+.B \-\-project <dir>
+the project (default: the current directory)
 .TP
 .B \-h, \-\-help
 Print help for this command and exit.

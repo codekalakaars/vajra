@@ -1,4 +1,5 @@
 import { configCommand } from './config.js'
+import { settingsCommand } from './settings.js'
 import { doctorCommand } from './doctor.js'
 import { initCommand } from './init.js'
 import { activityCommand } from './activity.js'
@@ -28,6 +29,7 @@ Start here:
   vajra why example.com:443    the same for a host
   vajra activity show last     what the last session changed and which hosts it reached
   vajra session permissions    what the last session was allowed to do
+  vajra settings               the defaults new sessions start with, and where each comes from (set them per project or globally)
   vajra bugreport              write a privacy-scrubbed support bundle to attach to a GitHub issue
 
 A checkout .vajra.json is not read at launch. The balanced preset protects existing project files
@@ -42,6 +44,7 @@ Docs: docs/quickstart.md in the Vajra repository.`)
   program.addCommand(strict(doctorCommand()))
   program.addCommand(strict(whyCommand()))
   program.addCommand(strict(configCommand()))
+  program.addCommand(strict(settingsCommand()))
   program.addCommand(strict(initCommand()))
   program.addCommand(strict(activityCommand()))
   program.addCommand(strict(sessionCommand()))

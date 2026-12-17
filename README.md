@@ -182,6 +182,8 @@ that proves it, and the residual risks — is in
   ignored.
 - [Your configuration](docs/user-config.md) — per-agent settings outside
   every project (`vajra config`).
+- [Session settings](docs/settings.md) — defaults for new sessions, global and
+  per project, and one session's own choices in the dashboard (`vajra settings`).
 - [Agents](docs/agents.md) and [measured agent hosts](docs/agent-hosts.md)
   — what each profile grants and reaches.
 - [Network policy](docs/network-policy.md), [ecosystems](docs/ecosystems.md),

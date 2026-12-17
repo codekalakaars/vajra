@@ -34,6 +34,7 @@ const LAZY_COMMANDS: Readonly<Record<string, () => Promise<ReturnType<typeof imp
   doctor: async () => (await import('./doctor.js')).doctorCommand(),
   why: async () => (await import('./why.js')).whyCommand(),
   config: async () => (await import('./config.js')).configCommand(),
+  settings: async () => (await import('./settings.js')).settingsCommand(),
   init: async () => (await import('./init.js')).initCommand(),
   activity: async () => (await import('./activity.js')).activityCommand(),
   bugreport: async () => (await import('./bugreport.js')).bugreportCommand(),

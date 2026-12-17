@@ -52,6 +52,8 @@ shell cannot see it (tested). No file is fine: the built-in defaults apply.
 | `git` | | `"commit"` or `"read-only"` ([git-access.md](git-access.md)) |
 | `overload` | [overload](project-policy.md#the-overload-key) | |
 | `limits` | [limits](project-policy.md#the-limits-key) | |
+| `tracing` | | `"off"`, `"exec"`, `"full"` or `"reads"`: what a session records (a [session setting](settings.md)); `--trace` and the other recording flags beat it for one run |
+| `clipboardImages` | | `true` or `false`: whether a session can be handed an image you copy ([settings.md](settings.md#clipboardimages)); `--no-clipboard-images` beats it for one run |
 
 `default` applies to every launch; an agent's section overrides it field by field
 (lists are combined). A plain shell, `--agent all` or `--agent none` uses only
@@ -135,7 +137,7 @@ vajra config unset <agent|default> <key> [value]
 `show` marks each line `agents.claude`, `default` or `built-in`, lists your added
 hosts separately, and never prints a variable's value.
 
-**Keys for `set`:** `preset`, `network.mode`, `network.preset`, `network.allow`,
+**Keys for `set`:** `preset`, `git`, `tracing`, `clipboardImages`, `network.mode`, `network.preset`, `network.allow`,
 `env.mode`, `env.allow`, `env.deny`, `grants.read`, `grants.write`,
 `overload.maxMemory`, `overload.maxCpu`, `overload.graceSeconds`,
 `overload.enabled`, `limits.maxDisk`, `limits.maxProcesses`. List keys add.
@@ -144,7 +146,8 @@ hosts separately, and never prints a variable's value.
   `filtered`.
 - Each write is checked first, then written atomically with mode 0600, never
   through a link. A bad edit leaves the old file untouched.
-- `git` can be unset but not set: commit mode is hand-written on purpose.
+- `git` can be set to `read-only` and unset, but not set to `commit`: commit mode is hand-written on purpose, and the dashboard and `vajra settings` refuse it as a default too.
+- `tracing` (`off`, `exec`, `full`, `reads`) and `clipboardImages` (`true`, `false`) are two of the [session settings](settings.md) that can have a global default; `vajra settings set <setting> <value> --global` writes the same keys.
 
 ```bash
 vajra config unset claude network.allow registry.npmjs.org:443

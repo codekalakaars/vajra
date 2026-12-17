@@ -7,6 +7,7 @@ import { parseNetworkPolicy, type NetworkPolicy } from './network-policy.js'
 import { parseEnvPolicy, type EnvMode, type EnvPolicy } from './env-policy.js'
 import { parseOverloadPolicy, type OverloadSettings } from './overload-policy.js'
 import { parseLimitsPolicy, type LimitsSettings } from './limits-policy.js'
+import { parseSettingValue, SettingsError } from '../settings/registry.js'
 
 export { floorLimits } from './limits-policy.js'
 export { floorOverload } from './overload-policy.js'
@@ -18,7 +19,7 @@ export { PolicyFileError }
 export const USER_CONFIG_AGENTS: readonly AgentName[] = AGENTS.map(agent => agent.name)
 
 const TOP_KEYS = new Set(['version', 'default', 'agents'])
-const SETTING_KEYS = new Set(['preset', 'network', 'env', 'grants', 'git', 'overload', 'limits'])
+const SETTING_KEYS = new Set(['preset', 'network', 'env', 'grants', 'git', 'overload', 'limits', 'tracing', 'clipboardImages'])
 const GRANT_KEYS = new Set(['read', 'write'])
 
 const SYSTEM_DIRS = ['/usr', '/etc', '/var', '/bin', '/sbin', '/opt', '/proc', '/sys', '/dev', '/run', '/tmp']
@@ -54,6 +55,8 @@ export interface UserSettings {
   grants: UserGrants
   overload?: OverloadSettings
   limits?: LimitsSettings
+  tracing?: 'off' | 'exec' | 'full' | 'reads'
+  clipboardImages?: boolean
   specified: boolean
 }
 
@@ -82,6 +85,10 @@ export interface EffectiveUserSettings {
   overloadSources?: { maxMemory?: string; maxCpu?: string; graceSeconds?: string; enabled?: string }
   limits?: LimitsSettings
   limitsSources?: { maxDisk?: string; maxProcesses?: string }
+  tracing?: 'off' | 'exec' | 'full' | 'reads'
+  tracingSource?: string
+  clipboardImages?: boolean
+  clipboardImagesSource?: string
   defaultContributed: boolean
   agentContributed: boolean
 }
@@ -152,7 +159,7 @@ const emptySettings = (): UserSettings => ({
 function parseSettings(value: unknown, path: string, where: string, home: string): UserSettings {
   const record = plainObject(value, path, where)
   for (const key of Object.keys(record)) {
-    if (!SETTING_KEYS.has(key)) fail(path, `unknown key "${key}" in ${where}; known keys are preset, network, env, grants, git, overload, limits`)
+    if (!SETTING_KEYS.has(key)) fail(path, `unknown key "${key}" in ${where}; known keys are preset, network, env, grants, git, overload, limits, tracing, clipboardImages`)
   }
   const out = emptySettings()
   out.specified = Object.keys(record).length > 0
@@ -190,6 +197,19 @@ function parseSettings(value: unknown, path: string, where: string, home: string
   }
   if (record.limits !== undefined) {
     out.limits = parseLimitsPolicy(record.limits, path, `${where}.limits`)
+  }
+  for (const key of ['tracing', 'clipboardImages'] as const) {
+    if (record[key] === undefined) continue
+    if (key === 'clipboardImages' && typeof record[key] !== 'boolean') fail(path, `${where}.clipboardImages must be true or false, not ${describeValue(record[key])}`)
+    try {
+      // The one registry decides what each setting accepts, so the file, `vajra config set` and the dashboard cannot disagree.
+      const value = parseSettingValue(key, record[key])
+      if (key === 'tracing') out.tracing = value as NonNullable<UserSettings['tracing']>
+      else out.clipboardImages = value as boolean
+    } catch (error) {
+      if (error instanceof SettingsError) fail(path, `${where}.${key}: ${error.message}, not ${describeValue(record[key])}`)
+      throw error
+    }
   }
   out.grants = parseGrants(record.grants, path, `${where}.grants`, home)
   return out
@@ -250,6 +270,8 @@ function mergeSettings(base: UserSettings, over: UserSettings | undefined): User
           ...(over.limits?.maxDiskBytes !== undefined ? { maxDisk: over.limits.maxDisk, maxDiskBytes: over.limits.maxDiskBytes } : {}),
           ...(over.limits?.maxProcesses !== undefined ? { maxProcesses: over.limits.maxProcesses } : {}),
         },
+    tracing: over.tracing ?? base.tracing,
+    clipboardImages: over.clipboardImages ?? base.clipboardImages,
     specified: base.specified || over.specified,
   }
 }
@@ -397,6 +419,14 @@ export function effectiveUserSettings(config: UserConfig, agent: AgentName | nul
       maxDisk: source(over?.limits?.maxDiskBytes !== undefined, base.limits?.maxDiskBytes !== undefined),
       maxProcesses: source(over?.limits?.maxProcesses !== undefined, base.limits?.maxProcesses !== undefined),
     }
+  }
+  if (merged.tracing !== undefined) {
+    out.tracing = merged.tracing
+    out.tracingSource = source(over?.tracing !== undefined, base.tracing !== undefined)
+  }
+  if (merged.clipboardImages !== undefined) {
+    out.clipboardImages = merged.clipboardImages
+    out.clipboardImagesSource = source(over?.clipboardImages !== undefined, base.clipboardImages !== undefined)
   }
   return out
 }

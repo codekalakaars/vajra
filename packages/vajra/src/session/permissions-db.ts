@@ -30,6 +30,8 @@ export interface PermissionRecord {
   view: { writable: string[]; creatable: string[]; hidden: string[] }
   kernel: { project: unknown; readOnly: string[]; readWrite: string[]; cache: string; tmp: string }
   ignored: string[]
+  // Every setting's value and the layer that decided it, at the moment this revision took effect (absent in records made before settings existed).
+  settings?: Record<string, { value: string | boolean; source: string }>
   consent: { trusted: boolean; fileHash: string | null; looser: string[] }
 }
 
@@ -43,6 +45,10 @@ export const noGrants = (): SessionGrants => ({ allowWrite: [], allowDelete: [],
 
 export function hasGrants(grants: SessionGrants): boolean {
   return grants.allowWrite.length + grants.allowDelete.length + grants.denyRead.length > 0
+}
+
+export function dbPresent(activityDir: string): boolean {
+  return present(permissionsDbPath(activityDir))
 }
 
 export function permissionsDbPath(activityDir: string): string {
@@ -73,7 +79,8 @@ function present(path: string): boolean {
   return true
 }
 
-function withDb<T>(activityDir: string, fn: (db: DatabaseSync) => T): T {
+// Shared with the project defaults (settings-db.ts): one file, one set of permissions, one place that refuses a link or a non-file.
+export function withDb<T>(activityDir: string, fn: (db: DatabaseSync) => T): T {
   const path = permissionsDbPath(activityDir)
   if (!present(path)) {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
@@ -99,7 +106,16 @@ function withDb<T>(activityDir: string, fn: (db: DatabaseSync) => T): T {
         ended_at INTEGER NOT NULL,
         outcome TEXT NOT NULL,
         exit_code INTEGER
-      )`)
+      );
+      -- Defaults stored for a project (see settings-db.ts). Rows are only added: a cleared default is a row with no value.
+      CREATE TABLE IF NOT EXISTS project_settings (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        project TEXT NOT NULL,
+        name TEXT NOT NULL,
+        value TEXT,
+        recorded_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS project_settings_by_project ON project_settings (project, name, seq)`)
     return fn(db)
   } finally {
     db.close()

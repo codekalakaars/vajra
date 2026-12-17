@@ -9,6 +9,8 @@ import { boundPanelActivity, boundPanelOverload, loadRunningActivity, runningBlo
 import { modeConfirmation, networkAllowTop, networkModeTop, offerableTargets, saveNetworkAllow, saveNetworkMode, summariseDenials } from './network.js'
 import { blockedFileAllow, cleanGitMode, cleanRelative, draftBeforeRights, draftBeforeRightsTop, draftConflict, draftTopWith, gitTopWith, listFolder, loadPanelPolicy, loadPolicyTop, policyProblem, policyText, readPanelPolicyObject, RightsError, rightsTopWith, sameRights, saveDraftChanges, saveGitMode, saveRights, validateDraftRights, validateDraftRightsTop, type DraftRightsChange, type GitMode, type PanelPreset, type Rights, type SessionPolicyStore } from './rights.js'
 import type { ProjectPolicy } from '../guard/project-policy.js'
+import { checkSettingName, parseSettingValue, settingDef, SettingsError, type SettingName, type SettingValue } from '../settings/registry.js'
+import type { SettingsView } from './settings.js'
 
 // A session's rule changes only through this private Unix socket, which the dashboard reaches after
 // verifying the session's process. The socket file's permissions (0600, in a 0700 state directory the
@@ -43,6 +45,17 @@ export interface ControlServerOptions {
   network?: () => PanelNetwork | null
   activity?: () => PanelActivity
   overload?: () => PanelOverload | null
+  // The session's own settings (see settings/registry.ts): the shell supplies how they are read and changed, and this server only validates what arrives and answers. Without it the routes answer 404.
+  settings?: SettingsPort
+}
+
+export interface SettingsPort {
+  view: () => SettingsView
+  // Throws SettingsError for a refusal the person should read. Returns whether the change took effect live or waits for the restart.
+  set: (name: SettingName, value: SettingValue) => 'live' | 'restart'
+  clear: (name: SettingName) => 'live' | 'restart'
+  // True while this session holds its own value for a setting another door also edits (the Git and network mode controls): that door is refused until the value is cleared, so two controls never disagree about one setting.
+  overridden: (name: SettingName) => boolean
 }
 
 export interface ControlServer {
@@ -176,6 +189,10 @@ export async function startControlServer(options: ControlServerOptions): Promise
     }
   }
 
+  function refuseWhileOverridden(name: SettingName): void {
+    if (options.settings?.overridden(name) === true) throw new RightsError(`${settingDef(name).label} is set for this session in the Settings tab, which wins over this control. Clear it there first`)
+  }
+
   // Saving "read-only" would change the file and leave the shell able to commit, so it is refused
   // with the reason rather than accepted and ignored.
   function refuseReadOnlyUnderFlag(mode: unknown): void {
@@ -258,6 +275,7 @@ export async function startControlServer(options: ControlServerOptions): Promise
       if (req.method === 'POST' && url.pathname === '/api/git') {
         const body = await readJson(req)
         refuseReadOnlyUnderFlag(body.git)
+        refuseWhileOverridden('git')
         if (store !== undefined) store.replace(gitTopWith(store.get(), body.git))
         else saveGitMode(options.projectRoot, body.git, options.preset)
         return send(res, 200, { ok: true })
@@ -297,6 +315,7 @@ export async function startControlServer(options: ControlServerOptions): Promise
         const body = await readJson(req)
         const mode = cleanGitMode(body.git)
         refuseReadOnlyUnderFlag(mode)
+        refuseWhileOverridden('git')
         const currentGit = loadedNow().git
         if (mode === currentGit) {
           if (draft !== null) draft.git = null
@@ -384,6 +403,7 @@ export async function startControlServer(options: ControlServerOptions): Promise
       if (req.method === 'POST' && url.pathname === '/api/network/mode') {
         const body = await readJson(req)
         // A mode change is never live: it lands in the pending policy and applies on restart.
+        refuseWhileOverridden('network')
         let network: NetworkPolicy
         if (store !== undefined) {
           const result = networkModeTop(store.get(), body.mode, body.confirm)
@@ -394,6 +414,26 @@ export async function startControlServer(options: ControlServerOptions): Promise
         }
         return send(res, 200, { ok: true, network })
       }
+      if (req.method === 'GET' && url.pathname === '/api/settings') {
+        if (options.settings === undefined) return send(res, 404, { error: 'this session has no settings to show' })
+        return send(res, 200, options.settings.view())
+      }
+      if (req.method === 'POST' && url.pathname === '/api/settings') {
+        if (options.settings === undefined) return send(res, 404, { error: 'this session has no settings to change' })
+        const body = await readJson(req)
+        // Unknown names, values outside the registry's list and unconfirmed loosening are all refused here, before the shell is asked to change anything.
+        const name = checkSettingName(body.name)
+        let how: 'live' | 'restart'
+        if (body.value === null) {
+          how = options.settings.clear(name)
+        } else {
+          const value = parseSettingValue(name, body.value)
+          const sentence = settingDef(name).loosens(value)
+          if (sentence !== null && body.confirm !== sentence) throw new RightsError(`this choice was not confirmed. The confirmation text is: ${sentence}`)
+          how = options.settings.set(name, value)
+        }
+        return send(res, 200, { ok: true, live: how === 'live', restarted: false, ...options.settings.view() })
+      }
       if (req.method === 'POST' && url.pathname === '/api/apply') {
         await readJson(req)
         const problem = problemNow()
@@ -402,7 +442,7 @@ export async function startControlServer(options: ControlServerOptions): Promise
       }
       return send(res, 404, { error: 'not found' })
     } catch (error) {
-      if (error instanceof RightsError || error instanceof PolicyFileError) return send(res, 400, { error: error.message })
+      if (error instanceof RightsError || error instanceof PolicyFileError || error instanceof SettingsError) return send(res, 400, { error: error.message })
       return send(res, 500, { error: 'internal error' })
     }
   }

@@ -28,12 +28,29 @@ once the first release is published.
   show` and `vajra activity export`. Vajra refuses to start a session whose
   permissions cannot be recorded or enforced.
 
+- **Session settings and defaults.** The dashboard has a **Settings** tab for
+  the selected session: network mode, Git access, environment, recording,
+  overload protection and clipboard images, each with its value, the layer that decided it and whether a
+  change needs a restart. A new session starts from built-in, then your
+  configuration (global default), then a project default, then the flags typed
+  for the run; a choice made for one session in the Settings tab beats them all
+  and can be cleared to fall back. Project defaults are kept in `vajra.db`, not
+  the checkout; set them with the tab or `vajra settings set|clear|list|history`,
+  and global ones with the tab, `vajra settings set --global` or `vajra config
+  set` (`config.json` gained `tracing` and `clipboardImages`). Loosening values
+  need a confirmation, Git commit mode cannot be a default, and each permissions
+  revision now records every setting and its source. See
+  [docs/settings.md](docs/settings.md).
+
 ### Changed
 
 - **A checkout no longer supplies the launch policy.** Sessions start in the
   current directory by default and use session settings. Dashboard changes
   apply to the selected session and its restarts. To use an existing policy for
   a run, review it and pass `--policy .vajra.json` explicitly.
+
+- `vajra config set default git read-only` now works (it only accepted `unset`);
+  `commit` is still refused, as are commit-mode defaults everywhere.
 
 - **Node 22.13 or later is required** (it was 22.0), for the built-in
   `node:sqlite` that holds the permission records.

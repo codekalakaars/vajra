@@ -27,6 +27,7 @@ prints a table. JSON output is unchanged either way.
 | `vajra doctor` | Check whether this machine can run Vajra |
 | `vajra why [--session <session>] [--project <dir>] [--op <operation>] [--agent <list>] [--network open\|restricted] [--json] <path\|host:port>` | Explain what an agent could do with a path or host, optionally for a running session or one operation |
 | `vajra config path\|show\|validate\|set\|unset` | See and change your own [configuration](user-config.md) |
+| `vajra settings list\|set\|clear\|history` | See and change the [defaults](settings.md) new sessions start with, for one project or for every project |
 | `vajra activity list\|show\|suggest\|tail\|export\|prune` | See what past sessions did ([activity.md](activity.md)) |
 | `vajra session permissions [session] [--json]` | Show what one session was allowed to do (see [Session permissions](#session-permissions)) |
 | `vajra status [--json]` | List running sessions |
@@ -620,15 +621,43 @@ The only command that writes your configuration
 | `validate` | Exit 0 if valid or absent, else 125 with the reason |
 | `set`, `unset` | Change one key or list entry |
 
-**Keys:** `preset`, `network.mode`, `network.preset`, `network.allow`,
+**Keys:** `preset`, `git`, `tracing`, `clipboardImages`, `network.mode`, `network.preset`, `network.allow`,
 `env.mode`, `env.allow`, `env.deny`, `grants.read`, `grants.write`,
 `overload.maxMemory`, `overload.maxCpu`, `overload.graceSeconds`,
 `overload.enabled`, `limits.maxDisk`, `limits.maxProcesses`.
 
-`network.allow` adds to the default hosts; see
+`git` accepts only `read-only` here (commit mode is never a stored default). `network.allow` adds to the default hosts; see
 [how it adds](user-config.md#your-networkallow-adds-to-the-default). Writes are
 atomic and validated first. An unknown agent or key, or a bad value, exits 125
 and changes nothing.
+
+## `vajra settings`
+
+```
+vajra settings [list] [--project <dir>] [--agent <name>] [--json]
+vajra settings set <setting> <value> [--project <dir> | --global]
+vajra settings clear <setting> [--project <dir> | --global]
+vajra settings history [--project <dir>]
+```
+
+The defaults a new session starts with, and where each comes from. The
+settings are `network`, `git`, `env`, `tracing`, `overloadGuard` and
+`clipboardImages`; the order is built-in, global default, project default, then
+the flags typed for the run, then a choice made for one session in the dashboard
+([settings.md](settings.md)).
+
+| Subcommand | Does |
+|------------|------|
+| `list` | Each setting's value for new sessions in the project (the current directory's, or `--project`), with the layer that decides it and whether a change applies live or on restart. `--agent` shows the global default for that agent; `--json` prints it for scripts |
+| `set` | Store a default for the project, or with `--global` for every project (the same key `vajra config set` writes). A value that loosens prints a warning |
+| `clear` | Remove a default, so new sessions fall back to the layer below it |
+| `history` | Every change to the project's stored defaults, oldest first |
+
+Project defaults are rows in `vajra.db` in the private state directory, not a
+file in the checkout. A bad name or value, a project and `--global` together, or
+Git commit mode as a default exits 125 and changes nothing. A running session
+keeps what it has until it restarts; it shows the change as pending in the
+dashboard's Settings tab.
 
 ## `vajra activity`
 
@@ -700,7 +729,7 @@ none`.
 The records are append-only rows in the SQLite database `vajra.db` in the
 private state directory (mode 0600, not visible in the shell). Every start, each dashboard restart and each host added
 to a running session appends a revision for the same session, so the list
-shows how the permissions changed; a session from before this was recorded
+shows how the permissions changed (each revision also lists every setting that was not its built-in value, with the layer that decided it); a session from before this was recorded
 shows `unknown`. A session whose permissions cannot be recorded does not start.
 `vajra activity prune` removes a session's records with the session (and
 permission-only rows too), and `vajra activity show` and `export` link to them.

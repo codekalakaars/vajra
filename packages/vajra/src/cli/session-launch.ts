@@ -36,6 +36,10 @@ import { ScrubbedConfigStore, type ScrubbedConfigMount } from '../view/scrubbed-
 import { traceSocketpair } from '@codekalakaars/vajra-sandbox'
 import type { TraceZones } from '../activity/trace.js'
 import { cleanSessionName, defaultSessionName } from '../activity/name.js'
+import { activityRoot } from '../activity/log.js'
+import { readProjectDefaults } from '../session/settings-db.js'
+import { resolveSettings, SETTINGS, SOURCE_TEXT, settingText, type ResolvedSettings, type SettingValues } from '../settings/registry.js'
+import { cliSettingValues, globalSettingValues } from '../settings/layers.js'
 import { currentActivityLog } from '../activity/session.js'
 import { CLIP_DIR, startBroker, type Broker } from '../session/clipboard.js'
 import { cpuMaxValue, parsePidsEvents, resolveSessionCgroup, SANDBOX_CGROUP_DIR, type CgroupLimits, type CgroupMode, type CreatedCgroup } from '../session/cgroup.js'
@@ -108,6 +112,7 @@ export interface SessionLaunchOptions {
   networkMode?: 'open' | 'restricted'
   gitCommit?: boolean
   grants?: SessionGrants
+  settings?: LaunchPolicyOptions['settings']
   // A passed-in resolution is used only when its recorded inputs match this call's preset, command, agent and network mode; anything else resolves fresh, so a resolution can never be reused across a policy edit or a different command.
   resolution?: LaunchPolicyResolution
   cgroup?: { mode: CgroupMode; parentDir?: string; limits: CgroupLimits }
@@ -147,6 +152,10 @@ export interface LaunchPolicyResolution {
   userConfig: UserConfig | null
   grantRead: string[]
   grantWrite: string[]
+  // Every registered setting's value and the layer that decided it for this resolution (see settings/registry.ts).
+  settings: ResolvedSettings
+  // Lines about stored project defaults that could not be used, for the startup output.
+  settingsNotes: string[]
   resolutionKey: string
   // Only for the no-file balanced default: why a folder or root creation is blocked, and which top-level
   // folders it leaves read-only, so startup can name both instead of leaving them to be inferred.
@@ -172,8 +181,8 @@ export interface ProjectConsent {
   line: string | null
 }
 
-function resolutionInputsKey(options: { preset?: 'balanced' | 'review'; command?: readonly string[]; agent?: string; networkMode?: 'open' | 'restricted'; gitCommit?: boolean; grants?: SessionGrants; sessionPolicy?: Record<string, unknown>; sessionPolicySource?: SessionPolicySource; sessionPolicyHash?: string }): string {
-  return JSON.stringify([options.preset ?? null, options.command ?? null, options.agent ?? null, options.networkMode ?? null, options.gitCommit === true, options.grants ?? null, options.sessionPolicy === undefined ? null : [options.sessionPolicySource ?? 'imported', hashPolicyBytes(JSON.stringify(options.sessionPolicy)), options.sessionPolicyHash ?? null]])
+function resolutionInputsKey(options: { preset?: 'balanced' | 'review'; command?: readonly string[]; agent?: string; networkMode?: 'open' | 'restricted'; gitCommit?: boolean; grants?: SessionGrants; settings?: LaunchPolicyOptions['settings']; sessionPolicy?: Record<string, unknown>; sessionPolicySource?: SessionPolicySource; sessionPolicyHash?: string }): string {
+  return JSON.stringify([options.settings === undefined ? null : [options.settings.session ?? null, options.settings.cli ?? null, options.settings.project ?? null, options.settings.headless === true], options.preset ?? null, options.command ?? null, options.agent ?? null, options.networkMode ?? null, options.gitCommit === true, options.grants ?? null, options.sessionPolicy === undefined ? null : [options.sessionPolicySource ?? 'imported', hashPolicyBytes(JSON.stringify(options.sessionPolicy)), options.sessionPolicyHash ?? null]])
 }
 
 interface DetectionReuse {
@@ -200,6 +209,8 @@ export interface LaunchPolicyOptions {
   networkMode?: 'open' | 'restricted'
   gitCommit?: boolean
   grants?: SessionGrants
+  // Per-session settings (see settings/registry.ts). `session` is what the dashboard's Settings tab set for this one session and wins over everything, flags included; `cli` carries the recording and overload flags typed for this run (--network and --git arrive as networkMode and gitCommit); `project` is for tests, since the stored project defaults are otherwise read from the state directory here.
+  settings?: { session?: SettingValues; cli?: { trace?: boolean; traceExecOnly?: boolean; traceReads?: boolean; overloadEnabled?: boolean; clipboardImages?: boolean }; project?: SettingValues; headless?: boolean }
   // The policy the developer chose for this session: read with readSessionPolicy (--policy) or built by the dashboard. It replaces the preset as the base, is applied as given (naming it is the consent), and is never floored by the user configuration; keys it leaves out still take the configuration's and the built-in defaults.
   sessionPolicy?: Record<string, unknown>
   sessionPolicySource?: SessionPolicySource
@@ -254,6 +265,16 @@ const networkJson = (network: ProjectPolicy['network']): Record<string, unknown>
   ...(network.allow.length > 0 ? { allow: [...network.allow] } : {}),
 })
 
+// An env policy with the mode replaced and the lists kept where the mode allows them: the loader refuses an allow list beside passthrough, so a switch to passthrough drops it and a switch back starts with none.
+function envWith(base: { mode?: string; allow?: readonly string[]; deny?: readonly string[] } | undefined, mode: 'filtered' | 'passthrough' | undefined): Record<string, unknown> {
+  const chosen: 'filtered' | 'passthrough' = mode ?? (base?.mode === 'passthrough' ? 'passthrough' : 'filtered')
+  return {
+    mode: chosen,
+    ...(chosen === 'filtered' && (base?.allow?.length ?? 0) > 0 ? { allow: [...(base?.allow ?? [])] } : {}),
+    ...((base?.deny?.length ?? 0) > 0 ? { deny: [...(base?.deny ?? [])] } : {}),
+  }
+}
+
 export function loadLaunchPolicy(projectRoot: string, options: LaunchPolicyOptions = {}): LaunchPolicyResolution {
   const direct = options.command !== undefined && options.command.length > 0
 
@@ -278,6 +299,17 @@ export function loadLaunchPolicy(projectRoot: string, options: LaunchPolicyOptio
       resolvedAgents: chosen.map(profile => profile.name),
     })
   }
+
+  // The defaults stored for this project sit between the global (user configuration) values and what is typed for a run. They are read from the state directory the shell cannot see, never from the checkout.
+  let projectDefaults: { values: SettingValues; ignored: string[] }
+  try {
+    projectDefaults = options.settings?.project !== undefined ? { values: options.settings.project, ignored: [] } : readProjectDefaults(activityRoot(process.env), projectRoot)
+  } catch (error) {
+    // Starting without them could run looser or tighter than the developer chose, so an unreadable store is a refusal, not a silent fallback to the built-in values.
+    throw new Error(`vajra: the stored defaults for this project cannot be read (${error instanceof Error ? error.message : String(error)}); refusing to start rather than run with settings you did not choose`)
+  }
+  const projectValues = projectDefaults.values
+  const sessionValues = options.settings?.session ?? {}
 
   // A .vajra.json in the project is an ordinary file here: it is never looked for, read or hashed. The only policy besides the in-memory default is one the developer handed in.
   const given = options.sessionPolicy
@@ -325,14 +357,14 @@ export function loadLaunchPolicy(projectRoot: string, options: LaunchPolicyOptio
   let overloadGuardNote: string | null = null
   // With no policy handed in, the preset's own network, env, overload, limits and git are floored by the user configuration exactly as before (the configuration's network replaces the detected one). A handed-in policy states what it states: only keys it leaves out are filled in.
   const floorAll = !hasSessionPolicy
-  if (floorAll || standing.network === undefined) standing.network = userNetwork ?? defaultNet()
-  if ((floorAll || standing.env === undefined) && user?.env !== undefined) {
-    const filled = user.env
-    standing.env = {
-      mode: filled.mode,
-      ...(filled.allow.length > 0 ? { allow: [...filled.allow] } : {}),
-      ...(filled.deny.length > 0 ? { deny: [...filled.deny] } : {}),
-    }
+  if (floorAll || standing.network === undefined) {
+    standing.network = userNetwork ?? defaultNet()
+    // The project's own default replaces the global one; a handed-in policy that states a network is never touched.
+    if (projectValues.network === 'open') standing.network = { mode: 'open' }
+    else if (projectValues.network === 'restricted' && (standing.network as { mode?: unknown }).mode === 'open') standing.network = defaultNet()
+  }
+  if ((floorAll || standing.env === undefined) && (user?.env !== undefined || projectValues.env !== undefined)) {
+    standing.env = envWith(user?.env, projectValues.env === 'filtered' || projectValues.env === 'passthrough' ? projectValues.env : undefined)
   }
   // A policy that says nothing about env must not quietly hand the shell every host secret: the omitted key takes the balanced default (filtered), and only an explicit "mode": "passthrough" loosens it. Network above is filled the same way.
   if (hasSessionPolicy && standing.env === undefined) standing.env = { mode: 'filtered' }
@@ -352,7 +384,12 @@ export function loadLaunchPolicy(projectRoot: string, options: LaunchPolicyOptio
     const json = limitsSettingsJson(floorLimits(written.limits, user?.limits).effective)
     if (Object.keys(json).length > 0) standing.limits = json
   }
-  if ((floorAll || standing.git === undefined) && user?.git === 'commit') standing.git = 'commit'
+  if (floorAll || standing.git === undefined) {
+    const defaultGit = projectValues.git ?? user?.git
+    if (defaultGit === 'commit') standing.git = 'commit'
+    // A project default of read-only beats a global commit, so it is written down rather than left to the built-in.
+    else if (user?.git === 'commit') standing.git = 'read-only'
+  }
   const base = loadProjectPolicy(projectRoot, {}, new Set(), standing)
 
   // What was typed for this run only: --network, --git commit and the path grants. They go through the same loader, so a rule the kernel cannot express is refused here too, and none of them is part of the standing policy the dashboard edits.
@@ -360,6 +397,11 @@ export function loadLaunchPolicy(projectRoot: string, options: LaunchPolicyOptio
   if (cliNetwork !== undefined) effective.network = cliNetwork
   else if (options.networkMode === 'restricted' && base.network.mode === 'open') effective.network = standardRestricted()
   if (options.gitCommit === true) effective.git = 'commit'
+  // What the Settings tab set for this session is applied last, so it beats a flag typed for the run as well as every default.
+  if (sessionValues.network === 'open') effective.network = { mode: 'open' }
+  else if (sessionValues.network === 'restricted' && (effective.network as { mode?: unknown } | undefined)?.mode === 'open') effective.network = standardRestricted()
+  if (sessionValues.git === 'commit' || sessionValues.git === 'read-only') effective.git = sessionValues.git
+  if (sessionValues.env === 'filtered' || sessionValues.env === 'passthrough') effective.env = envWith(effective.env as Record<string, unknown> | undefined, sessionValues.env)
   const grantRules = (keys: readonly string[]): string[] => keys.map(key => {
     const full = resolve(projectRoot, key)
     return !key.endsWith('/') && isDirectory(full) ? `${key}/` : key
@@ -391,7 +433,21 @@ export function loadLaunchPolicy(projectRoot: string, options: LaunchPolicyOptio
     ? (user.agentContributed && agentName !== null ? agentName : 'default')
     : null
   const defaultBalanced = !hasSessionPolicy && effectivePreset === 'balanced'
+  const global = globalSettingValues(user)
+  const settings = resolveSettings({
+    global: global.values,
+    globalFrom: global.from,
+    project: projectValues,
+    cli: cliSettingValues({ ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}), ...(options.gitCommit === true ? { gitCommit: true } : {}), ...(options.settings?.cli ?? {}) }),
+    session: sessionValues,
+    // The three that a handed-in policy can state: what the launch really uses, so a value that came from the policy is named as such.
+    actual: { network: policy.network.mode, git: policy.git, env: policy.env.mode },
+    // The review preset has no env section, which the loader reads as the whole environment; a headless run records nothing unless asked.
+    builtIn: { env: !hasSessionPolicy && effectivePreset === 'review' ? 'passthrough' : 'filtered', tracing: options.settings?.headless === true ? 'off' : 'exec' },
+  })
   return {
+    settings,
+    settingsNotes: projectDefaults.ignored.map(note => `vajra: warning: a stored project default was ignored: ${displaySafe(note)}\n`),
     policy,
     chosen,
     direct,
@@ -431,6 +487,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
     ...(options.gitCommit !== undefined ? { gitCommit: options.gitCommit } : {}),
     ...(options.grants !== undefined ? { grants: options.grants } : {}),
+    ...(options.settings !== undefined ? { settings: options.settings } : {}),
     ...(options.sessionPolicy !== undefined ? { sessionPolicy: options.sessionPolicy, ...(options.sessionPolicySource !== undefined ? { sessionPolicySource: options.sessionPolicySource } : {}), ...(options.sessionPolicyHash !== undefined ? { sessionPolicyHash: options.sessionPolicyHash } : {}) } : {}),
   }
   const resolution = options.resolution !== undefined && options.resolution.resolutionKey === resolutionInputsKey(launchOptions)
@@ -534,7 +591,8 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   const shims = mkdtempSync(join(outerTmpdir(), 'vajra-shims-'))
   chmodSync(shims, 0o700)
   // The clipboard broker: a private socket and folder for images the developer copies, reached from the shell only through shims and mounted read-only. It lives and dies with this launch, so a restart gets a fresh one and the old folder is removed with the old launch.
-  const clipboardOn = options.clipboardImages !== false && options.headless !== true
+  // The setting decides (--no-clipboard-images is its flag, a default or the Settings tab can turn it off too).
+  const clipboardOn = resolution.settings.clipboardImages.value !== false && options.clipboardImages !== false && options.headless !== true
   const broker: Broker | null = clipboardOn
     ? startBroker({
       parent: outerTmpdir(),
@@ -684,6 +742,14 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   if (presetIgnored) messages.push(`vajra: --preset ${options.preset} ignored because a session policy is in force; the policy wins\n`)
   if (resolution.userPresetIgnored) messages.push('vajra: preset from your configuration ignored because a session policy is in force; the policy wins\n')
   messages.push(...resolution.floorLines)
+  messages.push(...resolution.settingsNotes)
+  // A default (or a Settings-tab choice) that loosens something is said at the start, with where it came from, so it is never a surprise: a flag typed for the run already prints its own warning.
+  for (const def of SETTINGS) {
+    const chosen = resolution.settings[def.name]
+    if (chosen.source !== 'global' && chosen.source !== 'project' && chosen.source !== 'session') continue
+    if (def.loosens(chosen.value) === null) continue
+    messages.push(`vajra: warning: ${def.label.toLowerCase()} is ${settingText(chosen.value)}, set by the ${SOURCE_TEXT[chosen.source]}${chosen.source === 'global' && chosen.globalFrom !== undefined ? ` (${displaySafe(chosen.globalFrom)})` : ''}; vajra settings shows each one\n`)
+  }
   if (resolution.policySource === 'default' && effectivePreset === 'balanced') messages.push(options.preset === undefined && resolution.user?.preset === undefined
     ? 'vajra: the balanced default policy applies in memory and nothing was written; pass --preset review for a read-only project, or --policy <file> to import a saved policy\n'
     : options.preset !== undefined
@@ -916,6 +982,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
       view: { writable: [...view.writable], creatable: [...view.creatable], hidden: [...view.hidden] },
       kernel: { project: policy.kernel, readOnly: [...grants.readOnly], readWrite: [...grants.readWrite], cache: cacheDir, tmp: tmpDir },
       ignored: resolution.floorLines.map(line => line.trim()),
+      settings: Object.fromEntries(SETTINGS.map(def => [def.name, { value: resolution.settings[def.name].value, source: resolution.settings[def.name].source }])),
       consent: { trusted: resolution.consent.trusted, fileHash: resolution.consent.fileHash, looser: resolution.consent.loose.map(item => item.key) },
     },
     gitAudit,

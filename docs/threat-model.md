@@ -424,6 +424,10 @@ used at launch still refuses rules the kernel cannot express.
 | Carry disabled agent checks across a restart | Dropped | `test/session-resume-hardening.test.mjs` |
 | Leak a credential on the restart line or record | Dropped or redacted | `test/session-resume-hardening.test.mjs`<br>`test/activity-log.test.mjs` |
 | Forge an OpenCode session id in its closing lines | Strict shape, one argv word, closing output only | `test/session-resume.test.mjs`<br>`test/pty-shell.test.mjs`<br>`test/session-notice.test.mjs` |
+| Read or change the stored defaults (project defaults, your configuration) from the shell | Not in the view (the state and configuration directories) and refused as grants | `test/settings-session.test.mjs`<br>`test/session-permissions.test.mjs` |
+| Set a setting that does not exist, or a value outside its list, through the dashboard or a session's control socket | A closed registry checked by the dashboard and again by the session and the stores; a session's answer is rebuilt from the registry's own words | `test/settings-control.test.mjs`<br>`test/ui-control-forward.test.mjs`<br>`test/settings-registry.test.mjs` |
+| Loosen confinement (open network, Git commit, the whole environment, no overload protection) through a settings change or a default without meaning to | The exact confirmation sentence is required for a session value and for a default; Git commit mode is never a stored default; a default that loosens is named at the start; every revision records each setting's value and layer | `test/settings-control.test.mjs`<br>`test/ui-control-forward.test.mjs`<br>`test/settings-defaults.test.mjs`<br>`test/settings-session.test.mjs` |
+| Let a default (or an unusable stored row) silently change what a session runs with | Rows the registry refuses are ignored with a warning; an unreadable store refuses the start; a choice the next start would refuse is refused when made | `test/settings-defaults.test.mjs`<br>`test/session-permissions.test.mjs`<br>`test/settings-session.test.mjs` |
 | Make a one-run open network permanent | First edit starts from the standing network | `test/panel-base-network.test.mjs` |
 | Keep running after the parent is gone | Torn down | `test/lifecycle.test.mjs` |
 | Make `vajra stop` signal another process | Verified process only | `test/status.test.mjs`<br>`test/ui.test.mjs` |
@@ -529,6 +533,17 @@ used at launch still refuses rules the kernel cannot express.
 - residual: a program that prints a well-formed fake closing line at the moment OpenCode closes can still steer the restart to another conversation in the agent's own granted state, which it could already read; it cannot become a flag, a command, or a path outside that state
 
 *Tests:* `packages/vajra/test/session-resume.test.mjs` (hostile and look-alike ids refused from the capture, the launch selector and the capture file; the printed id winning over the launch `-s`), `packages/vajra/test/pty-shell.test.mjs` (`restart resumes opencode in the session it printed as it closed`, through a real terminal, directly and from the shell), `packages/vajra/test/session-notice.test.mjs` (the relay's fallback to starting OpenCode directly without a terminal)
+
+**Read or change the defaults, or loosen a session through the Settings tab, without meaning to**
+
+- project defaults are rows in `vajra.db` and global defaults are keys in `config.json`; neither directory is in the confined view and a user-config grant covering either is refused, so the shell can read, write or delete neither (a real shell tries all three);
+- a setting reaches a running session only through its private control socket and the dashboard's authentication; the name and value are checked against one registry by the dashboard route, again by the session, and again by the stores, and the dashboard rebuilds the session's answer from its own registry text, so neither a page nor a session can add a setting, a value or a sentence;
+- a value that loosens (`network` open, `git` commit, `env` passthrough, overload protection off) is refused unless the request carries its exact sentence, for one session and for a default alike; Git commit mode is refused as a stored default;
+- a project default is written for the project of the named session, never a typed path;
+- a stored row the registry would refuse is ignored with a warning, an unreadable store refuses the start, and a choice the next start would refuse (Git commit mode with no `.git`) is refused when made and not kept;
+- a default that loosens is named at the start with the layer it came from, and each permissions revision records every setting's value and layer.
+
+*Tests:* `packages/vajra/test/settings-session.test.mjs` (a real shell cannot read, write or delete either store; layers decide a real shell's environment; a refused choice is not kept; the restart records the session as the source), `packages/vajra/test/settings-control.test.mjs`, `packages/vajra/test/ui-control-forward.test.mjs`, `packages/vajra/test/settings-defaults.test.mjs`, `packages/vajra/test/settings-launch.test.mjs`, `packages/vajra/test/settings-registry.test.mjs`
 
 **Turn a one-run `--network open` into the project's network through a dashboard save's first edit**
 

@@ -54,6 +54,9 @@ import { homeProjectWarning, resolveProject } from './project-root.js'
 import { availableParallelism } from 'node:os'
 import { cgroupLimitHitText, defaultProcessCapTasks, type CgroupLimits, type CgroupMode } from '../session/cgroup.js'
 import { displaySafe } from './display.js'
+import { createSessionSettings, type SessionSettings } from '../session/settings-state.js'
+import { settingDef, SETTINGS, settingText, SettingsError, type ResolvedSettings, type SettingName, type SettingValue } from '../settings/registry.js'
+import { settingsView } from '../panel/settings.js'
 
 export interface SessionRunOptions {
   browser?: boolean
@@ -95,9 +98,11 @@ export interface SessionRunOptions {
 
 export type TraceMode = 'off' | 'exec' | 'full' | 'reads'
 
-export function traceModeFor(options: SessionRunOptions, headless: boolean): TraceMode {
+// `resolved` is the Recording setting after every layer (flags included) has been applied; without it only the flags and the interactive default are known, which is all a caller outside a session needs.
+export function traceModeFor(options: SessionRunOptions, headless: boolean, resolved?: string): TraceMode {
   // A learning run is its trace: reads included, even headless and even over --no-trace — learning with no trace would learn nothing while claiming to.
   if (options.learn === true) return 'reads'
+  if (resolved === 'off' || resolved === 'exec' || resolved === 'full' || resolved === 'reads') return resolved
   if (options.traceReads === true) return 'reads'
   if (options.trace === true) return 'full'
   if (options.traceExecOnly === true) return 'exec'
@@ -147,6 +152,21 @@ function sessionPolicyOptions(state: SessionPolicyState | undefined): Pick<Launc
   }
 }
 
+// What this run's flags and the session's own Settings-tab choices contribute to a resolution (see LaunchPolicyOptions.settings). The flags that are not policy words (recording, overload) travel here; --network and --git travel as they always did.
+function settingsInputFor(options: SessionRunOptions, headless: boolean, session: SessionSettings | undefined): NonNullable<LaunchPolicyOptions['settings']> {
+  return {
+    headless,
+    session: session?.values() ?? {},
+    cli: {
+      ...(options.trace !== undefined ? { trace: options.trace } : {}),
+      ...(options.traceExecOnly === true ? { traceExecOnly: true } : {}),
+      ...(options.traceReads === true ? { traceReads: true } : {}),
+      ...(options.overload?.enabled !== undefined ? { overloadEnabled: options.overload.enabled } : {}),
+      ...(options.clipboardImages === false ? { clipboardImages: false } : {}),
+    },
+  }
+}
+
 const PARENT_GONE_GRACE_MS = 5000
 
 export function isHeadless(flag: boolean | undefined): boolean {
@@ -176,6 +196,8 @@ interface Session {
   applied: string
   network: NetworkPolicy
   overload: OverloadSettings
+  // Every setting as this segment started with it: what the Settings tab compares a pending value against.
+  settings: ResolvedSettings
   resolvedLimits: ResolvedLimits
   diskBaselineBytes?: number
   freeAtStartBytes?: number
@@ -186,6 +208,8 @@ interface Session {
   finished: Promise<Ended>
   // Adds a revision to the permissions record; throws when it cannot be written.
   recordNetwork: (policy: NetworkPolicy) => void
+  // Adds a revision for a setting that took effect with no restart.
+  recordSettings: (settings: ResolvedSettings) => void
   requestRestart: () => Promise<void>
   learnZones?: TraceZones
   learnTracing?: boolean
@@ -241,10 +265,12 @@ function recordDecision(decision: { host: string; port: number; kind: 'allowed' 
   recordNet({ host: decision.host, port: decision.port, outcome: decision.kind, reason: decision.reason })
 }
 
-function startSession(projectRoot: string, bwrap: string, request: SessionRequest, network: NetworkSessionManager, options: SessionRunOptions & { headless: boolean; workingDir: string; learnCollector?: LearnCollector; policyState: SessionPolicyState; permissionsRun: PermissionsRunState }): Promise<Session> {
+function startSession(projectRoot: string, bwrap: string, request: SessionRequest, network: NetworkSessionManager, options: SessionRunOptions & { headless: boolean; workingDir: string; learnCollector?: LearnCollector; policyState: SessionPolicyState; permissionsRun: PermissionsRunState; settingsState: SessionSettings }): Promise<Session> {
   const policyState = options.policyState
   const policyInput = sessionPolicyOptions(policyState)
+  const settingsInput = settingsInputFor(options, options.headless, options.settingsState)
   const resolution = timingMeasure('policy-resolution', () => loadLaunchPolicy(projectRoot, {
+    settings: settingsInput,
     ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
     ...(options.gitMode !== undefined ? { gitCommit: true } : {}),
     ...(options.grants !== undefined ? { grants: options.grants } : {}),
@@ -298,11 +324,11 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
       } else {
         await network.close()
       }
-      const traceMode = traceModeFor(options, options.headless)
+      const traceMode = traceModeFor(options, options.headless, resolution.settings.tracing.value as string)
       // The cgroup must exist (and be configured) before prepareLaunch builds the view that binds it.
       // With no developer process limit, the kernel gets the built-in default process cap — bounded in the kernel from the first fork, where the polling overload thresholds are the slower backstop.
       const cgroupMode: CgroupMode = options.cgroupMode ?? (options.cgroupDir !== undefined ? 'explicit' : 'auto')
-      const overloadOn = (options.overload?.enabled ?? resolution.overload.enabled) !== false
+      const overloadOn = resolution.settings.overloadGuard.value !== false
       const kernelMaxProcesses = resolvedLimits.maxProcessesDisabled
         ? undefined
         : resolvedLimits.maxProcesses ?? (cgroupMode === 'off' ? undefined : defaultProcessCapTasks(availableParallelism()))
@@ -315,6 +341,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
       }
       const launch = timingMeasure('prepare-launch', () => prepareLaunch(projectRoot, bwrap, request.kind === 'shell' ? request.resume : null, {
         resolution,
+        settings: settingsInput,
         ...(request.kind === 'command' ? { command: request.command } : {}),
         ...(request.kind === 'command' && request.agent !== undefined ? { agent: request.agent } : {}),
         ...(request.kind === 'shell' && request.agent !== undefined ? { agent: request.agent } : {}),
@@ -341,6 +368,13 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
       }))
       for (const line of launch.messages) process.stderr.write(displayLine(line))
       if (options.permissionsRun.id === null || currentActivityLog() !== null) startRecording(projectRoot, request, options, resolution)
+      // A restart can turn recording on that the first start left off (the Settings tab changes it). The record's sources only ever widen: events already recorded stay visible when a later restart records less.
+      const recordedLog = currentActivityLog()
+      if (recordedLog !== null) {
+        const wantExec = traceMode !== 'off'
+        const wantFiles = traceMode === 'full' || traceMode === 'reads'
+        if ((wantExec && !recordedLog.sources.exec) || (wantFiles && !recordedLog.sources.files)) recordedLog.setSources({ exec: recordedLog.sources.exec || wantExec, files: recordedLog.sources.files || wantFiles })
+      }
       recordCgroup(cgroupMetaForLaunch(launch, cgroupMode))
       // Written before the command starts, and required: a session whose rights cannot be recorded does not run.
       const sessionId = options.permissionsRun.id ?? currentActivityLog()?.id ?? newSessionId()
@@ -359,6 +393,13 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
           policySource: 'dashboard',
           rules: { ...(permissions.rules as Record<string, unknown>), network: rule },
           network: { ...permissions.network, hosts: [...policy.effective] },
+        })
+      }
+      const recordSettings = (resolved: ResolvedSettings): void => {
+        recordPermissions(activityRoot(), sessionId, {
+          ...permissions,
+          policySource: 'dashboard',
+          settings: Object.fromEntries(SETTINGS.map(def => [def.name, { value: resolved[def.name].value, source: resolved[def.name].source }])),
         })
       }
       try {
@@ -491,7 +532,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         if (!(await waitGone(child.pid, 3000))) child.kill('SIGKILL')
       }
 
-      return { pid: child.pid ?? 0, request, applied, network: policy.network, ...(launch.refreshNotice === undefined ? {} : { refreshNotice: launch.refreshNotice }), overload: resolution.overload, resolvedLimits, ...(diskBaselineBytes !== undefined ? { diskBaselineBytes } : {}), freeAtStartBytes, startedAt: Date.now(), finished, requestRestart, recordNetwork, ...(launch.traceZones !== undefined ? { learnZones: launch.traceZones } : {}), learnTracing: traceHandle !== null, ...(launch.cgroup === undefined ? {} : { cgroup: launch.cgroup }), ...(launch.cgroupUnavailable === undefined ? {} : { cgroupUnavailable: launch.cgroupUnavailable }) }
+      return { pid: child.pid ?? 0, request, applied, network: policy.network, ...(launch.refreshNotice === undefined ? {} : { refreshNotice: launch.refreshNotice }), overload: resolution.overload, resolvedLimits, ...(diskBaselineBytes !== undefined ? { diskBaselineBytes } : {}), freeAtStartBytes, startedAt: Date.now(), finished, requestRestart, recordNetwork, recordSettings, settings: resolution.settings, ...(launch.traceZones !== undefined ? { learnZones: launch.traceZones } : {}), learnTracing: traceHandle !== null, ...(launch.cgroup === undefined ? {} : { cgroup: launch.cgroup }), ...(launch.cgroupUnavailable === undefined ? {} : { cgroupUnavailable: launch.cgroupUnavailable }) }
     } catch (error) {
       await network.close()
       throw error
@@ -541,6 +582,8 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
     ...(request.allowUnscrubbedGitConfig ? { allowUnscrubbedGitConfig: true } : {}),
   })
   const permissionsRun: PermissionsRunState = { id: null, spawned: false }
+  // What the Settings tab sets for this session, kept here across every restart of it.
+  const settingsState = createSessionSettings()
 
   // First of all, before a proxy, a cache or a state directory exists: a kernel that enforces Landlock only partly is a refusal unless the developer opted in by name.
   const enforcement = timingMeasure('enforcement', () => judgeEnforcement(currentCapabilities(), process.env))
@@ -565,20 +608,34 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
   let controlsReady = false
   const network = new NetworkSessionManager()
   process.once('exit', () => network.closeSync())
+  // The resolution the next start would use: the pending policy, the stored defaults, this run's flags and the session's own settings, read again now.
+  const resolveNow = (request: SessionRequest): LaunchPolicyResolution => loadLaunchPolicy(projectRoot, {
+    ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
+    ...(options.gitMode !== undefined ? { gitCommit: true } : {}),
+    ...(options.grants !== undefined ? { grants: options.grants } : {}),
+    ...(options.preset !== undefined ? { preset: options.preset } : {}),
+    ...(request.kind === 'command' ? { command: request.command, ...(request.agent !== undefined ? { agent: request.agent } : {}) } : {}),
+    ...(request.kind === 'shell' && request.agent !== undefined ? { agent: request.agent } : {}),
+    settings: settingsInputFor(options, headless, settingsState),
+    ...sessionPolicyOptions(policyState),
+  })
+  // Names a setting whose pending value differs from what the running shell has, for the restart reasons. A setting whose own change is already named by the policy comparison (the network mode, Git access, the environment) is not named twice.
+  const settingChanges = (applied: ResolvedSettings, pending: ResolvedSettings, already: readonly string[]): string[] => {
+    const covered: Partial<Record<SettingName, RegExp>> = { network: /network mode/, git: /git access/, env: /environment/ }
+    const out: string[] = []
+    for (const def of SETTINGS) {
+      if (!def.wired || applied[def.name].value === pending[def.name].value) continue
+      if (already.some(reason => covered[def.name]?.test(reason) === true)) continue
+      out.push(`${def.label.toLowerCase()} changed (${settingText(applied[def.name].value)} to ${settingText(pending[def.name].value)})`)
+    }
+    return out
+  }
   const checkChange = (): { report: ChangeReport; pending: NetworkPolicy | null; pendingText: string } => {
     const session = current
     if (session === undefined) return { report: { kind: 'restart', reasons: ['no session is running'], added: [] }, pending: null, pendingText: '' }
     try {
-      const request = session.request
-      const next = loadLaunchPolicy(projectRoot, {
-        ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
-        ...(options.gitMode !== undefined ? { gitCommit: true } : {}),
-        ...(options.grants !== undefined ? { grants: options.grants } : {}),
-        ...(options.preset !== undefined ? { preset: options.preset } : {}),
-        ...(request.kind === 'command' ? { command: request.command, ...(request.agent !== undefined ? { agent: request.agent } : {}) } : {}),
-        ...(request.kind === 'shell' && request.agent !== undefined ? { agent: request.agent } : {}),
-        ...sessionPolicyOptions(policyState),
-      }).policy.network
+      const nextResolution = resolveNow(session.request)
+      const next = nextResolution.policy.network
       const pendingText = policyState.store.text()
       const report = classifyChange({
         appliedText: session.applied,
@@ -590,10 +647,56 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
         pendingNetwork: next,
         liveAllowed: options.learnNetwork !== true,
       })
+      // The settings that are fixed as a shell starts (all of those wired today) turn a change into a restart, with the reason named.
+      const changed = settingChanges(session.settings, nextResolution.settings, report.reasons)
+      if (changed.length > 0) return { report: { kind: 'restart', reasons: [...report.reasons, ...changed], added: report.added }, pending: next, pendingText }
       return { report, pending: next, pendingText }
     } catch {
       return { report: { kind: 'restart', reasons: ['the policy could not be resolved'], added: [] }, pending: null, pendingText: '' }
     }
+  }
+
+  // The Settings tab's reads and writes. A change that needs a restart waits in memory (and shows as pending) until one applies it and records the revision; one that can be live is applied and recorded at once.
+  const settingsPort: import('../panel/control-server.js').SettingsPort = {
+    view: () => {
+      const session = current
+      if (session === undefined) throw new SettingsError('the session is not running')
+      return settingsView(resolveNow(session.request).settings, session.settings, name => settingsState.has(name))
+    },
+    set: (name, value) => {
+      const before = settingsState.values()[name]
+      settingsState.set(name, value)
+      keepOnlyIfUsable(name, before)
+      return afterSettingChange(name, value)
+    },
+    clear: name => {
+      const before = settingsState.values()[name]
+      settingsState.clear(name)
+      keepOnlyIfUsable(name, before)
+      return afterSettingChange(name, undefined)
+    },
+    overridden: name => settingsState.has(name),
+  }
+  // A choice the next start would refuse (Git commit mode in a folder that has no .git, say) is put back and refused here with the loader's own reason, so an unusable value is never kept to fail a restart later.
+  const keepOnlyIfUsable = (name: SettingName, before: SettingValue | undefined): void => {
+    const session = current
+    if (session === undefined) return
+    try {
+      resolveNow(session.request)
+    } catch (error) {
+      if (before === undefined) settingsState.clear(name)
+      else settingsState.set(name, before)
+      throw new SettingsError(error instanceof Error ? error.message : 'the session cannot use that value')
+    }
+  }
+  const afterSettingChange = (name: SettingName, value: SettingValue | undefined): 'live' | 'restart' => {
+    const session = current
+    if (session === undefined || settingDef(name).apply !== 'live' || !settingsState.tryLive(name, value ?? resolveNow(session.request).settings[name].value)) return 'restart'
+    // The handler took it: the running session now has the value, so it is recorded as a revision and is no longer pending.
+    const resolved = resolveNow(session.request).settings
+    try { session.recordSettings(resolved) } catch { return 'restart' }
+    session.settings = { ...session.settings, [name]: resolved[name] }
+    return 'live'
   }
 
   let control: Awaited<ReturnType<(typeof import('../panel/control-server.js'))['startControlServer']>> | null = null
@@ -608,6 +711,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
       return await (await import('../panel/control-server.js')).startControlServer({
         projectRoot,
         sessionPolicyStore: policyState.store,
+        settings: settingsPort,
         controlSocket: socket,
         ...(options.preset !== undefined ? { preset: options.preset } : {}),
         appliedPolicy: () => current?.applied ?? '',
@@ -711,7 +815,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
           stopWatchingDashboard = watchDashboard({ browser })
         }
       }
-      current = await startSession(projectRoot, bubblewrap.path, next, network, { ...options, headless, workingDir: resolved.workingDir, policyState, permissionsRun, ...(learnCollector !== null ? { learnCollector } : {}) })
+      current = await startSession(projectRoot, bubblewrap.path, next, network, { ...options, headless, workingDir: resolved.workingDir, policyState, permissionsRun, settingsState, ...(learnCollector !== null ? { learnCollector } : {}) })
       controlsReady = true
       learnSessionStarted = true
       control ??= await startControlOnce()
@@ -786,7 +890,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
           }
         },
       })
-      const stopOverload = (options.overload?.enabled ?? current.overload.enabled) === false ? () => {} : startOverloadGuard({
+      const stopOverload = current.settings.overloadGuard.value === false ? () => {} : startOverloadGuard({
         rootPid: current.pid,
         limits: {
           ...(current.overload.maxMemoryBytes !== undefined ? { maxMemoryBytes: current.overload.maxMemoryBytes } : {}),
@@ -989,7 +1093,7 @@ function startRecording(projectRoot: string, request: SessionRequest, options: S
   let allowlistSize: number | null = null
   let named: string | null = null
   let walkScope: ReturnType<typeof changeScopeForPolicy>
-  const traceMode = traceModeFor(options, isHeadless(options.headless))
+  const traceMode = traceModeFor(options, isHeadless(options.headless), resolution?.settings.tracing.value as string | undefined)
   try {
     const agent = request.kind === 'command' ? request.agent : undefined
     const loaded = resolution ?? loadLaunchPolicy(projectRoot, {
