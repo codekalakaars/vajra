@@ -9,6 +9,17 @@ once the first release is published.
 
 ### Added
 
+- **Pasting an image into a session.** Copy an image (a screenshot, or from a
+  browser) and Ctrl+V in Claude Code works inside Vajra: the shell's `xclip`
+  and `wl-paste` are answered by a small private broker in the outer process,
+  which reads your clipboard for a PNG or JPEG only (it lists the types first
+  and never asks for text) and checks the bytes before handing them over. For
+  Codex, OpenCode and other agents, `vajra-paste` saves a copy in a read-only
+  per-session folder and prints its path, and the notice tells the agent to
+  use it. On by default; `--no-clipboard-images` turns it off for a run. Each
+  image given is noted in `vajra activity show`, the setting is in
+  `vajra session permissions`, and the folder is removed when the session ends.
+  Needs `xclip` (X11) or `wl-clipboard` (Wayland) on the host.
 - **Per-session permissions.** Use `--allow-write`, `--allow-delete` and
   `--deny-read` to set rights for one session. `--permissions-from <session>`
   reuses those explicit grants in the same project. Vajra records permission

@@ -25,6 +25,8 @@ export interface PermissionRecord {
   network: { mode: string; hosts: string[]; loopback?: string[]; published?: number[] }
   env: { mode: string; allow: string[]; deny: string[] }
   git: string
+  // Whether this session could be handed an image the developer copied. Absent in rows recorded before the setting existed.
+  clipboard?: { images: boolean }
   view: { writable: string[]; creatable: string[]; hidden: string[] }
   kernel: { project: unknown; readOnly: string[]; readWrite: string[]; cache: string; tmp: string }
   ignored: string[]

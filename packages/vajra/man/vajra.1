@@ -133,6 +133,9 @@ Do not record commands or file operations: turn off the recording an interactive
 .B \-\-trace\-exec
 Record only which commands the session runs (no file operations and no denied\-file verdicts); off for headless runs unless asked
 .TP
+.B \-\-no\-clipboard\-images
+Do not let this session receive an image you copy (on by default: Ctrl+V in Claude Code, and vajra\-paste for other agents)
+.TP
 .B \-\-trace\-reads
 With \-\-trace, also record files read (much more output; implies \-\-trace)
 .TP
@@ -710,6 +713,9 @@ Do not record commands or file operations: turn off the recording an interactive
 .TP
 .B \-\-trace\-exec
 Record only which commands the session runs (no file operations and no denied\-file verdicts); off for headless runs unless asked
+.TP
+.B \-\-no\-clipboard\-images
+Do not let this session receive an image you copy (on by default: Ctrl+V in Claude Code, and vajra\-paste for other agents)
 .TP
 .B \-\-trace\-reads
 With \-\-trace, also record files read (much more output; implies \-\-trace)

@@ -1,6 +1,7 @@
 import { chmodSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { OPENCODE_NO_STANDALONE_SUBCOMMANDS, OPENCODE_VALUE_FLAGS } from '../guard/opencode-args.js'
+import { CLIP_CLIENT_SOURCE } from './clipboard-client.js'
 
 export const SHIM_DIR = '/tmp/vajra-shims'
 
@@ -16,6 +17,8 @@ export interface NoticeInput {
   nestedGitScan?: boolean
   network?: { mode: 'open' | 'restricted'; allow: readonly string[] }
   agents?: readonly string[]
+  // Present when the session can receive an image the developer copied; node is the interpreter the shims run.
+  clipboard?: { node: string }
 }
 
 function word(path: string): string {
@@ -59,6 +62,11 @@ export function buildNotice(input: NoticeInput): string {
     ...(input.nestedGitScan ? ['- Git metadata in repositories found in writable folders was protected at shell startup. Repositories created later need a shell restart to be protected.'] : []),
     '- Everything else is read-only.',
     ...networkNotice(input.network),
+    ...(input.clipboard !== undefined ? [
+      '',
+      'Images:',
+      '- If the user says they copied, pasted or took a screenshot of an image, run `vajra-paste`. It prints the path of a copy of the image they copied; read that file. It fails when nothing is copied, and then you should ask the user to copy the image again.',
+    ] : []),
     '',
     'If a command fails with "Read-only file system" or "Permission denied" on a path in the project, or a path you expected is missing, that is this policy working. It is not a broken disk, mount or permission. `mount` showing a read-only drive is part of the same policy.',
     '',
@@ -559,6 +567,19 @@ export function writeNotice(dir: string, input: NoticeInput): void {
   for (const [name, script] of Object.entries(scripts)) {
     const file = join(dir, name)
     writeFileSync(file, script)
+    chmodSync(file, 0o555)
+  }
+  if (input.clipboard !== undefined) writeClipboardShims(dir, input.clipboard.node)
+}
+
+// `xclip` and `wl-paste` are what agents run to read a clipboard image; here they ask this session's broker instead of a display, and hand every other use to the real tool. `vajra-paste` is the same request by name, for agents that do not run those tools.
+export function writeClipboardShims(dir: string, node: string): void {
+  writeFileSync(join(dir, 'clip-client.mjs'), CLIP_CLIENT_SOURCE, { mode: 0o444 })
+  const quoted = `'${node.replace(/'/g, `'\\''`)}'`
+  const run = (tool: string) => `${HEADER}exec ${quoted} "$(dirname "$0")/clip-client.mjs" ${tool} "$@"\n`
+  for (const [name, tool] of [['xclip', 'xclip'], ['wl-paste', 'wl-paste'], ['vajra-paste', 'save']] as const) {
+    const file = join(dir, name)
+    writeFileSync(file, run(tool))
     chmodSync(file, 0o555)
   }
 }
