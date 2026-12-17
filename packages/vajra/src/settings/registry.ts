@@ -26,11 +26,13 @@ export interface SettingDef {
   // The values a person can pick. Booleans are written on and off in text and true and false in JSON.
   values: readonly SettingValue[]
   builtIn: SettingValue
-  // 'live' means a running session can take the change with no restart when the session has a handler for it; without
-  // one the change waits for the restart like any other. Nothing wired today is live: the file and Git rights are laid
-  // down once (Landlock cannot change for a running process), the network mode needs a different namespace, and tracing,
-  // overload and the environment are set up as the shell starts.
+  // 'live' means a running session can take a change with no restart *when it is able to*: the session has a handler for the
+  // setting (SessionSettings.onLive) and the handler says the whole effect is now in place, otherwise the change waits for the
+  // restart like any other. The rest are fixed as the shell starts (Landlock cannot change for a running process, mounts are laid
+  // down once, the network mode needs a different namespace, and the recording filter is installed at launch).
   apply: 'live' | 'restart'
+  // For a live setting: what is live and what is not, in a sentence the Settings tab shows.
+  liveNote?: string
   // Where each layer keeps this setting, for the docs and the error messages.
   storage: { global: string; project: string; cli: string | null }
   // False for a setting whose effect has not landed in this build: it can be stored, shown and reviewed, and a session
@@ -106,7 +108,8 @@ export const SETTINGS: readonly SettingDef[] = [
     type: 'boolean',
     values: [true, false],
     builtIn: true,
-    apply: 'restart',
+    apply: 'live',
+    liveNote: 'Starts and stops now. Memory and CPU limits already given to the kernel as the session started (--max-memory, --max-cpu) stay until a restart, so a change that would leave one behind, or needs one that was never made, waits for the restart.',
     storage: { global: 'default.overload.enabled (or agents.<agent>.overload.enabled)', project: 'vajra.db project_settings', cli: '--no-overload-guard' },
     wired: true,
     loosens: value => (value === false ? 'Turn overload protection off: a runaway process in this session would no longer be stopped before it starves the machine.' : null),
@@ -119,8 +122,9 @@ export const SETTINGS: readonly SettingDef[] = [
     type: 'boolean',
     values: [true, false],
     builtIn: true,
-    // The broker is made (or not) as the launch is built and its folder is mounted into the view, so a change waits for the restart.
-    apply: 'restart',
+    // The broker is made (or not) as the launch is built and its folder is mounted into the view. Off is live (the broker answers "turned off" from the next paste); on is live while this session still has its broker, and otherwise waits for the restart that builds one.
+    apply: 'live',
+    liveNote: 'Off applies now. On applies now while this session still has its clipboard broker; a session that started with images off needs a restart to get one.',
     storage: { global: 'default.clipboardImages (or agents.<agent>.clipboardImages)', project: 'vajra.db project_settings', cli: null },
     wired: true,
     loosens: () => null,

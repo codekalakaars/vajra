@@ -261,11 +261,15 @@ decided it (**built-in**, **global default**, **project default**, **typed for
 this run** or **this session**; **the session policy** when a `--policy` file or
 earlier rights edits state it), and the chain of every layer's value, such as
 `Now commit — built-in read-only → global read-only → this session commit`.
-Each row says whether a change applies live or on restart. Nothing wired today is
-live: a change waits, the row says `Waiting for a restart: the running shell has
-…`, the banner names the reason (`recording changed (exec to off)`), and **Apply
-and restart shell** — in the tab, and beside the session's actions — uses the
-ordinary restart flow and its receipt message. The order of the layers, where
+Each row says whether a change applies now or on restart. **Clipboard images**
+and **Overload protection** apply now when the session can take the change
+(images off, or on again while the session still has its broker; overload
+protection on or off unless a memory or CPU limit was given to the kernel as it
+started), and the page says `Applied … now, with no restart.`; every other
+change, and a live one the session cannot take, waits: the row says `Waiting for
+a restart: the running shell has …`, the banner names the reason (`recording
+changed (exec to off)`), and **Apply and restart shell** — in the tab, and beside
+the session's actions — uses the ordinary restart flow and its receipt message. The order of the layers, where
 each is kept and the security reasoning are in [settings.md](settings.md).
 
 The row at the top picks what a choice edits: **This session** (the default),

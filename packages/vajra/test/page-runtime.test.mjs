@@ -1978,7 +1978,7 @@ function settingRow(name, overrides = {}) {
     network: { label: 'Network', description: 'restricted reaches only the agent model API; open shares the host network.', type: 'enum', values: ['restricted', 'open'], builtIn: 'restricted', confirms: { open: OPEN_SENTENCE } },
     git: { label: 'Git access', description: 'read-only keeps .git unwritable; commit lets the agent write commits.', type: 'enum', values: ['read-only', 'commit'], builtIn: 'read-only', confirms: { commit: COMMIT_SENTENCE }, notDefault: { commit: 'commit mode is chosen for one session, never stored as a default' } },
     tracing: { label: 'Recording', description: 'off records nothing; exec records commands.', type: 'enum', values: ['off', 'exec', 'full', 'reads'], builtIn: 'exec', confirms: {} },
-    clipboardImages: { label: 'Clipboard images', description: 'lets the agent receive a pasted image.', type: 'boolean', values: [true, false], builtIn: true, confirms: {}, wired: false, apply: 'live', note: 'The clipboard image broker is not in this build yet, so this value is stored and shown but nothing acts on it. It defaults to on.' },
+    clipboardImages: { label: 'Clipboard images', description: 'lets the agent receive a pasted image.', type: 'boolean', values: [true, false], builtIn: true, confirms: {}, wired: false, apply: 'live', liveNote: 'Off applies now. On applies now while this session still has its clipboard broker; a session that started with images off needs a restart to get one.', note: 'The clipboard image broker is not in this build yet, so this value is stored and shown but nothing acts on it. It defaults to on.' },
   }
   const def = defs[name]
   const value = overrides.value ?? def.builtIn
@@ -2000,6 +2000,7 @@ function settingRow(name, overrides = {}) {
     applied: value,
     pendingRestart: false,
     apply: def.apply ?? 'restart',
+    liveNote: def.liveNote ?? null,
     wired: def.wired ?? true,
     note: def.note ?? null,
   }
@@ -2036,7 +2037,8 @@ test('dashboard: the Settings tab lists each setting with its value, where the v
   assert.match(text, /global default \(agents\.claude\)/)
   assert.match(text, /built-in/)
   assert.match(text, /applies on restart/)
-  assert.match(text, /applies live/)
+  assert.match(text, /applies now when it can/)
+  assert.match(text, /Off applies now\./, 'what is live and what is not is spelled out for a live setting')
   assert.match(text, /Now commit \u2014 built-in read-only \u2192 this session commit/, 'the chain of layers is spelled out')
   assert.match(text, /Waiting for a restart: the running shell has read-only\./)
   assert.match(text, /The clipboard image broker is not in this build yet/, 'a placeholder says nothing acts on it')
@@ -2183,4 +2185,13 @@ test('dashboard: nothing from a settings answer is ever put in the page as HTML'
   const visit = el => { for (const child of el.childNodes) if (child._isElement) { if (child.tagName === 'IMG') elements += 1; visit(child) } }
   visit(h.document.body)
   assert.equal(elements, 0, 'and never built into an element')
+})
+
+test('dashboard: a change the session applied live says so, and nothing waits for a restart', async () => {
+  const h = await openSettings({ posts: { settings: (id, call) => (call.method === 'POST' ? { ok: true, live: true, ...settingsAnswer([settingRow('clipboardImages', { value: false, source: 'session', sourceText: 'this session', overridden: true, applied: false, wired: true, note: null })]) } : settingsAnswer([settingRow('clipboardImages', { wired: true, note: null })])) } })
+  h.change(selectFor(h, 'Clipboard images for this session only'), 'false')
+  await h.flush()
+  assert.deepEqual(settingsPosts(h).map(call => call.body), [{ name: 'clipboardImages', value: false }])
+  assert.match(h.textOf('banner-text'), /Applied clipboard images off now, with no restart\./)
+  assert.equal(h.buttons('Apply and restart shell').length, 0)
 })

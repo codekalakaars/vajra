@@ -34,6 +34,7 @@ export interface SettingRow {
   applied: SettingValue
   pendingRestart: boolean
   apply: 'live' | 'restart'
+  liveNote: string | null
   wired: boolean
   note: string | null
 }
@@ -66,6 +67,7 @@ export function settingsView(next: ResolvedSettings, applied: ResolvedSettings |
       // A setting nothing acts on yet is stored and recorded but never asks for a restart.
       pendingRestart: def.wired && running !== now.value,
       apply: def.apply,
+      liveNote: def.liveNote ?? null,
       wired: def.wired,
       note: def.placeholderNote ?? null,
     }

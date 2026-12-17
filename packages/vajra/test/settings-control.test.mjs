@@ -120,14 +120,10 @@ test('a choice that loosens confinement needs its own confirmation sentence, exa
 test('a setting that can change live is applied live only when something registered to take it, and the answer says so', async t => {
   const { call, state, rows } = await panel(t)
   const first = await (await call('/api/settings', { name: 'clipboardImages', value: false })).json()
-  assert.equal(first.live, false, 'declared restart: it waits for the restart')
+  assert.equal(first.live, false, 'declared live but nothing registered to take it: it waits for the restart')
   assert.equal((await rows()).clipboardImages.pendingRestart, true)
-  // Nothing wired is live today, so a row is declared live here to see the path a future handler would use.
-  const def = settingDef('clipboardImages')
-  def.apply = 'live'
-  t.after(() => { def.apply = 'restart' })
   const unregistered = await (await call('/api/settings', { name: 'clipboardImages', value: true })).json()
-  assert.equal(unregistered.live, false, 'declared live but nothing registered to take it: it waits for a restart')
+  assert.equal(unregistered.live, false)
   const taken = []
   state.onLive('clipboardImages', value => { taken.push(value); return true })
   const second = await (await call('/api/settings', { name: 'clipboardImages', value: true })).json()

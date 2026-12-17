@@ -39,8 +39,8 @@ choice made for this session in the Settings tab beats it.
 | `git` | `read-only`, `commit` | `read-only` | restart | `default.git` (`read-only` only) | `--git commit` |
 | `env` | `filtered`, `passthrough` | `filtered` (`passthrough` under `--preset review`) | restart | `default.env.mode` | none |
 | `tracing` | `off`, `exec`, `full`, `reads` | `exec` (`off` when headless) | restart | `default.tracing` | `--trace`, `--trace-exec`, `--trace-reads`, `--no-trace` |
-| `overloadGuard` | `on`, `off` | `on` | restart | `default.overload.enabled` | `--no-overload-guard` |
-| `clipboardImages` | `on`, `off` | `on` | restart | `default.clipboardImages` | `--no-clipboard-images` |
+| `overloadGuard` | `on`, `off` | `on` | live when it can | `default.overload.enabled` | `--no-overload-guard` |
+| `clipboardImages` | `on`, `off` | `on` | live when it can | `default.clipboardImages` | `--no-clipboard-images` |
 
 The table lives in `packages/vajra/src/settings/registry.ts` and nothing else
 lists the settings: the launch, the dashboard, `vajra settings`, `vajra config`
@@ -54,29 +54,42 @@ different layers.
 
 ### Live or restart
 
-Each row says whether a change reaches a running session with no restart.
-**Nothing wired today is live.** File and Git rights are laid down once
-(Landlock cannot change for a running process and mounts are fixed), the network
-mode needs a different namespace, and recording, overload protection and the
-environment are set up as the shell starts. A change waits as **pending**: the
-Settings tab shows `Waiting for a restart: the running shell has …`, the session
-reports a restart as needed with the reason (`recording changed (exec to off)`),
-and **Apply and restart shell** uses the same restart flow as every other rule
-change, with the same receipt message that ends when the restart is over.
+Each row says whether a change reaches a running session with no restart. Two
+settings can, **when the session is able to**; the rest are fixed as the shell
+starts (File and Git rights are laid down once because Landlock cannot change for
+a running process and mounts are fixed, the network mode needs a different
+namespace, the environment is built at launch, and the recording filter is
+installed at launch).
 
-A row declared `live` (none is today) only changes live when something registers a handler for
-it (`SessionSettings.onLive`, in `packages/vajra/src/session/settings-state.ts`);
-with none it waits for a restart like the rest. The handler returns whether it
-took the value, and a live change is recorded as a permissions revision at once.
+| Setting | Live | Waits for the restart |
+|---------|------|-----------------------|
+| `clipboardImages` | **Off**: the broker answers "turned off" from the next paste. **On** again while this session still has its broker | **On** in a session that started with images off (or headless): there is no broker or mounted folder to switch on, so a restart builds one |
+| `overloadGuard` | **Off** and **on**: the polling guard stops or starts at once | A change that would leave a memory or CPU limit behind: limits given to the kernel as the session started (`--max-memory`, `--max-cpu`, in its cgroup) stay until a restart, and a guard that started off has no cgroup to give them to |
+
+A handler (`SessionSettings.onLive`, in
+`packages/vajra/src/session/settings-state.ts`) returns true only when the
+running session now has the *whole* effect of the value; otherwise the change
+waits as **pending**, so nothing is ever reported as applied that is not. A live
+change is applied at once, noted in the activity record and recorded as a
+permissions revision; the revision's `clipboard.images` says whether the session
+can now be handed an image. Turning overload protection off live still needs its
+confirmation sentence.
+
+A change that waits shows `Waiting for a restart: the running shell has …` in the
+Settings tab, the session reports a restart as needed with the reason (`recording
+changed (exec to off)`), and **Apply and restart shell** uses the same restart
+flow as every other rule change, with the same receipt message that ends when the
+restart is over. A restart also applies any live-capable choice that could not be
+taken live.
 
 ### `clipboardImages`
 
 Whether the shell can be handed an image you copy (the clipboard broker, see
 [cli.md](cli.md)). The broker is made as the launch is built and its folder is
-mounted into the view, so turning it on or off waits for the restart.
-`--no-clipboard-images` is its flag; a default or a choice in the Settings tab
-can turn it off too. A headless run never gets a broker, whatever the setting
-says.
+mounted into the view. `--no-clipboard-images` is its flag; a default or a
+choice in the Settings tab can turn it off too (a choice in the tab beats the
+flag, so it can also turn images on in a session started with the flag, at the
+next restart). A headless run never gets a broker, whatever the setting says.
 
 ## Where each layer is kept
 

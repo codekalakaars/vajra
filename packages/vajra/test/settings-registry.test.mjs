@@ -120,7 +120,7 @@ test('the global layer is read from the user configuration merge, with the secti
   assert.equal('env' in values, false, 'an env section with no mode of its own is not a value for the env mode')
 })
 
-test('the session\'s settings are checked again on the way in, survive for the run, and a live handler is used only when one is registered', t => {
+test('the session\'s settings are checked again on the way in, survive for the run, and a live handler is used only when one is registered', () => {
   const state = createSessionSettings()
   assert.deepEqual(state.values(), {})
   state.set('tracing', 'off')
@@ -132,11 +132,12 @@ test('the session\'s settings are checked again on the way in, survive for the r
   assert.equal(state.has('tracing'), false)
 
   assert.equal(state.tryLive('clipboardImages', false), false, 'no handler: the change waits for a restart')
+  assert.equal(settingDef('clipboardImages').apply, 'live')
+  assert.equal(settingDef('overloadGuard').apply, 'live')
+  assert.deepEqual(SETTINGS.filter(def => def.apply === 'live').map(def => def.name), ['overloadGuard', 'clipboardImages'], 'the rest are fixed as the shell starts')
+  assert.ok(settingDef('clipboardImages').liveNote && settingDef('overloadGuard').liveNote)
   assert.throws(() => state.onLive('tracing', () => true), /not a live setting/)
-  // Nothing wired is live today; a row declared live is what a handler may register for.
-  const def = settingDef('clipboardImages')
-  def.apply = 'live'
-  t.after(() => { def.apply = 'restart' })
+  // Only a setting declared live can take a handler.
   const seen = []
   state.onLive('clipboardImages', value => { seen.push(value); return true })
   assert.equal(state.tryLive('clipboardImages', false), true)
