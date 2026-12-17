@@ -36,8 +36,8 @@ export const DOCS_PAGES = [
     slug: "configuration",
     label: "Configuration",
     title: "Configuration — Vajra docs",
-    description: "The project policy .vajra.json, your user config.json, the precedence floor and vajra trust, grants, environment scrubbing and Git mode.",
-    keywords: "config.json .vajra.json preset env grants git commit scrubbed trust floor XDG_CONFIG_HOME caches output folders ecosystems",
+    description: "Session policy files passed with --policy, your user config.json, precedence and legacy trust, grants, environment scrubbing, Git mode, ecosystems and caches.",
+    keywords: "config.json .vajra.json --policy policy file preset env grants git commit scrubbed legacy trust precedence XDG_CONFIG_HOME caches output folders ecosystems",
   },
   {
     slug: "network",
@@ -64,14 +64,14 @@ export const DOCS_PAGES = [
     slug: "learn",
     label: "Learn mode",
     title: "Learn mode — Vajra docs",
-    description: "Learn mode: --learn and --learn-write propose .vajra.json file rights from traced attempts without loosening anything; --learn-network records the hosts a program uses.",
-    keywords: "learn learn-write learn-network tracing proposed rights exit code",
+    description: "Learn mode: --learn and --learn-write propose file rights in the policy-file grammar from traced attempts without loosening anything; --learn-network records the hosts a program uses.",
+    keywords: "learn learn-write learn-network tracing proposed rights policy file exit code",
   },
   {
     slug: "dashboard",
     label: "Dashboard",
     title: "Dashboard — Vajra docs",
-    description: "The dashboard over every session: what you see, what you can change, when it applies, and how it is protected.",
+    description: "The dashboard over every session: what you see, how the selected session\u2019s pending rules change on restart or live host addition, permissions revisions, and how it is protected.",
     keywords: "dashboard ui Allow Apply restart stop token headless rules",
   },
   {

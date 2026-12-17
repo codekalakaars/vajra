@@ -4,7 +4,7 @@
 
 <nav class="on-this-page" aria-label="On this page"><p class="on-this-page-title">On this page</p><ul><li><a href="#restricted-default">Restricted by default</a></li><li><a href="#presets">Presets and the allowlist</a></li><li><a href="#ecosystem-presets">Ecosystem presets in the default list</a></li><li><a href="#open-mode">Open mode</a></li><li><a href="#live-allow">Live Allow</a></li><li><a href="#loopback">Loopback options</a></li></ul></nav>
 <h2 id="restricted-default">Restricted by default</h2>
-<p>Nothing needs configuring. When no file, configuration or <code>--network</code> flag says otherwise, a session is restricted to:</p>
+<p>Nothing needs configuring. When no configuration, policy file or <code>--network</code> flag says otherwise, a session is restricted to:</p>
 <ul>
 <li>the agent&rsquo;s own preset — <code>anthropic</code> for Claude, <code>openai</code> and <code>chatgpt</code> for Codex, <code>opencode-go</code> for OpenCode (a plain shell grants every installed agent&rsquo;s preset; <code>--agent none</code> gets none); and</li>
 <li>the registry preset of each ecosystem found at the project root (for example <code>npm</code> for a Node project, <code>pypi</code>, <code>crates</code>, <code>go</code>, <code>maven</code>, <code>gradle</code>, <code>nuget</code>).</li>
@@ -33,7 +33,7 @@ approved hostname:443</code></pre></div>
 <p>Where the list comes from, in short: <code>--network open|restricted</code> on the command line replaces every other source for that run (and comes from the command line only).</p>
 <ul>
 <li>Your configuration&rsquo;s <code>network.allow</code> <strong>adds</strong> to the default list; an explicit <code>network.presets</code> list of your own defines the base instead.</li>
-<li>A project file that names its own <code>network</code> states that project&rsquo;s <strong>complete</strong> list, intersected with your effective list as the floor — a host you allowed everywhere reaches such a project only when it is also in its <code>.vajra.json</code>.</li>
+<li>A policy passed with <code>--policy &lt;path&gt;</code> that states <code>network</code> uses that key&rsquo;s complete list as given for the session (omitting <code>network</code> takes your configuration&rsquo;s/default result). A checkout <code>.vajra.json</code> is never read at launch, so its <code>network</code> key never applies.</li>
 <li><code>vajra config show</code> prints the built-in hosts, your added hosts, and the resulting list;</li>
 <li><code>vajra why &lt;host&gt;:443</code> shows the result without starting anything.</li>
 </ul>
@@ -57,18 +57,18 @@ approved hostname:443</code></pre></div>
 <li>Caches and output folders for these ecosystems are covered in <a href="/docs/configuration#ecosystems-caches">Configuration</a>.</li>
 </ul>
 <h2 id="open-mode">Open mode</h2>
-<p>Only an explicit <code>&quot;mode&quot;: &quot;open&quot;</code> (in your own configuration, in a trusted project file, or <code>--network open</code> for one run) shares the host network, printing <code>network: NOT restricted</code>.</p>
+<p>Only an explicit <code>&quot;mode&quot;: &quot;open&quot;</code> (in your own configuration, in a policy file passed with <code>--policy</code>, or <code>--network open</code> for one run) shares the host network, printing <code>network: NOT restricted</code>.</p>
 <p>In open mode the shell shares host abstract Unix sockets (the X11 server, and on many desktops the D-Bus session bus) below Linux 6.12;</p>
 <p>Landlock scoping on ABI 6 and later closes that gap, and a restricted network closes it on every kernel.</p>
 
 <h2 id="live-allow">Live Allow</h2>
 <p>When a host is refused, Vajra names it — <code>vajra: network denied example.com:443 (not in the allowlist)</code> — and prints how to allow it.</p>
 <p>On a terminal where a known agent is drawing the screen, those lines are not printed over it: refusals are recorded and shown live in the dashboard instead, and named again in the session-end summary (<code>vajra status</code> lists refused hosts with reasons from any terminal).</p>
-<p>Pressing <strong>Allow now</strong> in the dashboard adds exactly that <code>host:443</code> to the running proxy and saves it in <code>.vajra.json</code>.</p>
+<p>Pressing <strong>Allow now</strong> in the dashboard adds exactly that <code>host:443</code> to the selected session&rsquo;s pending rules and running proxy, and appends a permissions revision for that session; no checkout file is written.</p>
 <ul>
 <li>It works on the agent&rsquo;s next attempt, with no restart.</li>
 <li>The shell cannot extend its own allowlist: the proxy&rsquo;s allow operation is a method only the host process holds, and CONNECT requests from inside cannot add an entry. Only additions are live.</li>
-<li>Removing a host and switching modes wait for <strong>Apply and restart shell</strong>. Rights and Git changes wait for the dashboard&rsquo;s staged batch to be saved and restarted (<strong>Save changes and restart shell</strong>); environment changes apply at the next restart.</li>
+<li>Removing a host and switching modes wait for <strong>Apply and restart shell</strong> (or <code>vajra restart</code>). Rights and Git changes wait for the dashboard&rsquo;s staged batch to be saved and restarted (<strong>Save changes and restart shell</strong>). Neither the dashboard nor a session writes <code>.vajra.json</code>.</li>
 </ul>
 <div class="callout warn"><p><strong>An allowed host is a data channel.</strong> The agent can send any readable project data to every allowed API. The proxy sees the requested name, resolved address and timing — CONNECT leaves TLS end-to-end — but cannot judge whether a request is appropriate.</p></div>
 

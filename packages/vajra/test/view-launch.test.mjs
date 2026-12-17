@@ -1,12 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { runInView } from './support/run-in-view.mjs'
-import { trustPolicyFile } from './support/trust.mjs'
 import { controlCall } from './support/control-socket.mjs'
 
 const dist = join(import.meta.dirname, '..', 'dist')
@@ -76,13 +75,33 @@ test('vajra: a hidden name is gone, writes land only where allowed, and the shel
     'cat secret.txt 2>/dev/null || echo no-secret',
     'exit',
   ].join('\n') + '\n'
-  const result = spawnSync(process.execPath, [join(dist, 'cli', 'index.js'), '--no-browser'], { cwd: root, input: script, encoding: 'utf-8', env: homeEnv(root) })
+  const result = spawnSync(process.execPath, [join(dist, 'cli', 'index.js'), '--no-browser', '--policy', '.vajra.json'], { cwd: root, input: script, encoding: 'utf-8', env: homeEnv(root) })
 
   assert.match(result.stdout, /wrote-src/)
   assert.match(result.stdout, /blocked-a/)
   assert.match(result.stdout, /no-secret/)
   assert.doesNotMatch(result.stdout, /secret\.txt/, 'the name is not even listed')
   assert.equal(spawnSync('cat', [join(root, 'src', 'new.txt')], { encoding: 'utf-8' }).stdout, 'made\n', 'the write reached the real project')
+})
+
+test('vajra: without --policy the shell ignores a .vajra.json and keeps balanced root creation', { skip }, (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-e2e-ignored-')))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  mkdirSync(join(root, 'src'))
+  writeFileSync(join(root, 'a.txt'), 'inside\n')
+  writeFileSync(join(root, '.vajra.json'), JSON.stringify({ version: 1, default: { create: true }, paths: { 'src/': { write: true } } }))
+  const script = [
+    'echo made > src/new.txt 2>/dev/null || echo blocked-src',
+    'echo n > new.txt 2>/dev/null || echo blocked-create',
+    'cat a.txt',
+    'exit',
+  ].join('\n') + '\n'
+  const result = spawnSync(process.execPath, [join(dist, 'cli', 'index.js'), '--no-browser'], { cwd: root, input: script, encoding: 'utf-8', env: homeEnv(root) })
+  assert.match(result.stdout, /blocked-src/, `${result.stdout}${result.stderr}`)
+  assert.doesNotMatch(result.stdout, /blocked-create/)
+  assert.match(result.stdout, /inside/, 'the project is still readable')
+  assert.equal(existsSync(join(root, 'src', 'new.txt')), false)
+  assert.equal(existsSync(join(root, 'new.txt')), true)
 })
 
 test('vajra: hidden root and nested paths stay absent while new writable files can be read back', { skip }, t => {
@@ -164,7 +183,7 @@ test('vajra: every agent can write its own state directory, and no other place i
 })
 
 import { spawn } from 'node:child_process'
-import { chmodSync, existsSync, readFileSync } from 'node:fs'
+import { chmodSync, readFileSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
 
 const hasScript = spawnSync('sh', ['-c', 'command -v script']).status === 0
@@ -180,8 +199,7 @@ test('vajra: changing a rule and applying it restarts the shell and resumes the 
   chmodSync(join(root, 'bin', 'claude'), 0o755)
 
   const env = homeEnv(root, { PATH: `${join(root, 'bin')}:${process.env.PATH}` })
-  trustPolicyFile(root, env)
-  const vajra = spawn('script', ['-qec', `node ${join(dist, 'cli', 'index.js')} --verbose --no-browser`, '/dev/null'], { cwd: root, env, stdio: ['pipe', 'pipe', 'pipe'] })
+  const vajra = spawn('script', ['-qec', `node ${join(dist, 'cli', 'index.js')} --verbose --no-browser --policy .vajra.json`, '/dev/null'], { cwd: root, env, stdio: ['pipe', 'pipe', 'pipe'] })
   t.after(() => vajra.kill('SIGKILL'))
   let output = ''
   vajra.stdout.on('data', chunk => { output += chunk })
@@ -259,11 +277,10 @@ test('vajra: an agent started in the shell with options is restarted with those 
   chmodSync(join(root, 'bin', 'claude'), 0o755)
 
   const env = homeEnv(root, { PATH: `${join(root, 'bin')}:${process.env.PATH}` })
-  trustPolicyFile(root, env)
   delete env.DISPLAY
   delete env.WAYLAND_DISPLAY
   delete env.XAUTHORITY
-  const vajra = spawn('script', ['-qec', `node ${join(dist, 'cli', 'index.js')} --verbose --no-browser`, '/dev/null'], { cwd: root, env, stdio: ['pipe', 'pipe', 'pipe'] })
+  const vajra = spawn('script', ['-qec', `node ${join(dist, 'cli', 'index.js')} --verbose --no-browser --policy .vajra.json`, '/dev/null'], { cwd: root, env, stdio: ['pipe', 'pipe', 'pipe'] })
   t.after(() => vajra.kill('SIGKILL'))
   let output = ''
   vajra.stdout.on('data', chunk => { output += chunk })
@@ -326,7 +343,7 @@ test('vajra: inside the shell the notice is there for the agent to read, and can
     'mount | head -1 | cut -c1-5',
     'exit',
   ].join('\n') + '\n'
-  const result = spawnSync(process.execPath, [join(dist, 'cli', 'index.js'), '--no-browser'], { cwd: root, input: script, encoding: 'utf-8', env: homeEnv(root) })
+  const result = spawnSync(process.execPath, [join(dist, 'cli', 'index.js'), '--no-browser', '--policy', '.vajra.json'], { cwd: root, input: script, encoding: 'utf-8', env: homeEnv(root) })
   assert.match(result.stdout, /vajra: that command is not available in this sandbox/, 'sudo says why instead of a sudo configuration error')
   assert.doesNotMatch(result.stdout, /no new privileges/)
   assert.match(result.stdout, /env:1:\/tmp\/vajra-shims\/notice\.md/)
@@ -358,7 +375,7 @@ test('vajra: create lets the shell make new files in the root and a folder, and 
     'echo x >> .git 2>/dev/null || echo blocked-git',
     'exit',
   ].join('\n') + '\n'
-  const result = spawnSync(process.execPath, [join(dist, 'cli', 'index.js'), '--no-browser'], { cwd: root, input: script, encoding: 'utf-8', env: homeEnv(root) })
+  const result = spawnSync(process.execPath, [join(dist, 'cli', 'index.js'), '--no-browser', '--policy', '.vajra.json'], { cwd: root, input: script, encoding: 'utf-8', env: homeEnv(root) })
   for (const line of ['made-root', 'made-folder', 'made-src', 'blocked-docs', 'blocked-a', 'blocked-old', 'blocked-policy', 'kept-a']) assert.match(result.stdout, new RegExp(line), `${line}\n${result.stdout}${result.stderr}`)
   assert.equal(spawnSync('cat', [join(root, 'new.txt')], { encoding: 'utf-8' }).stdout, 'n\n', 'the new file reached the real project')
   assert.equal(spawnSync('cat', [join(root, 'a.txt')], { encoding: 'utf-8' }).stdout, 'inside\n')

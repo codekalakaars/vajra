@@ -53,7 +53,8 @@ const START: FilePermissions = { read: true, write: false, edit: false, delete: 
 
 export function loadProjectPolicy(projectDir: string, changes: PolicyChanges = {}, absent: ReadonlySet<string> = new Set(), policyOverride?: unknown): ProjectPolicy {
   const file = join(projectDir, POLICY_FILE)
-  const fromFile = existsSync(file)
+  // A handed-in policy is the whole policy: the file beside it is neither read nor probed, so its presence can never change what a session reports about where its rules came from.
+  const fromFile = policyOverride === undefined && existsSync(file)
   const top = policyOverride === undefined ? (fromFile ? readPolicyFile(file) : { version: 1 }) : object(policyOverride, POLICY_FILE, TOP_KEYS)
   const network = parseNetworkPolicy(top.network)
   const env = parseEnvPolicy(top.env)

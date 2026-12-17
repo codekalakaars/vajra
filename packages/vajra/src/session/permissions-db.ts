@@ -19,9 +19,10 @@ export interface PermissionRecord {
   agent: string | null
   command: string[] | null
   policySource: string
+  userConfig?: string
   overrides: SessionGrants & { from: string | null; network: string | null; git: string | null }
   rules: unknown
-  network: { mode: string; hosts: string[] }
+  network: { mode: string; hosts: string[]; loopback?: string[]; published?: number[] }
   env: { mode: string; allow: string[]; deny: string[] }
   git: string
   view: { writable: string[]; creatable: string[]; hidden: string[] }
@@ -89,6 +90,13 @@ function withDb<T>(activityDir: string, fn: (db: DatabaseSync) => T): T {
         recorded_at INTEGER NOT NULL,
         record TEXT NOT NULL,
         PRIMARY KEY (session_id, revision)
+      );
+      -- One row per session saying how it ended. A separate table, so a vajra.db made before it existed still opens.
+      CREATE TABLE IF NOT EXISTS session_permission_ends (
+        session_id TEXT PRIMARY KEY,
+        ended_at INTEGER NOT NULL,
+        outcome TEXT NOT NULL,
+        exit_code INTEGER
       )`)
     return fn(db)
   } finally {
@@ -99,8 +107,9 @@ function withDb<T>(activityDir: string, fn: (db: DatabaseSync) => T): T {
 export function recordPermissions(activityDir: string, sessionId: string, record: PermissionRecord, now = Date.now()): void {
   withDb(activityDir, db => {
     // One statement, so two writers can never pick the same revision number.
+    // recorded_at never goes back past an earlier revision of the same session (a clock step), so revisions read in time order.
     db.prepare(`INSERT INTO session_permissions (session_id, revision, recorded_at, record)
-      SELECT ?, COALESCE(MAX(revision), 0) + 1, ?, ? FROM session_permissions WHERE session_id = ?`)
+      SELECT ?, COALESCE(MAX(revision), 0) + 1, MAX(?, COALESCE(MAX(recorded_at), 0)), ? FROM session_permissions WHERE session_id = ?`)
       .run(sessionId, now, JSON.stringify(record), sessionId)
   })
 }
@@ -116,6 +125,82 @@ export function forgetPermissions(activityDir: string, sessionIds: readonly stri
   if (sessionIds.length === 0 || !present(permissionsDbPath(activityDir))) return
   withDb(activityDir, db => {
     const remove = db.prepare('DELETE FROM session_permissions WHERE session_id = ?')
-    for (const id of sessionIds) remove.run(id)
+    const removeEnd = db.prepare('DELETE FROM session_permission_ends WHERE session_id = ?')
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      for (const id of sessionIds) {
+        remove.run(id)
+        removeEnd.run(id)
+      }
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+  })
+}
+
+// How a session ended. 'not-started' means the rights were recorded but the command never ran (the sandbox
+// refused or setup failed), so they were never in force and must not be shown as if they had been.
+export interface PermissionEnd {
+  endedAt: number
+  outcome: 'ended' | 'not-started'
+  exitCode: number | null
+}
+
+// The activity log cannot supply an end for an audit-only session. Use at least the last revision's
+// timestamp in case the clock moved backwards while the run was active.
+export function finishPermissions(activityDir: string, sessionId: string, end: { outcome?: PermissionEnd['outcome']; exitCode?: number | null }, now = Date.now()): void {
+  withDb(activityDir, db => {
+    db.prepare(`INSERT OR REPLACE INTO session_permission_ends (session_id, ended_at, outcome, exit_code)
+      SELECT ?, MAX(?, MAX(recorded_at)), ?, ? FROM session_permissions WHERE session_id = ? HAVING COUNT(*) > 0`)
+      .run(sessionId, now, end.outcome ?? 'ended', end.exitCode ?? null, sessionId)
+  })
+}
+
+export function readPermissionEnd(activityDir: string, sessionId: string): PermissionEnd | null {
+  if (!present(permissionsDbPath(activityDir))) return null
+  return withDb(activityDir, db => {
+    const row = db.prepare('SELECT ended_at, outcome, exit_code FROM session_permission_ends WHERE session_id = ?').get(sessionId)
+    if (row === undefined) return null
+    return { endedAt: Number(row.ended_at), outcome: row.outcome === 'not-started' ? 'not-started' : 'ended', exitCode: row.exit_code === null ? null : Number(row.exit_code) }
+  })
+}
+
+export interface RecordedSession {
+  id: string
+  firstRecordedAt: number
+  lastRecordedAt: number
+  revisions: number
+  // The latest revision's own fields, so a session can be found without its activity record.
+  name: string | null
+  project: string | null
+  agent: string | null
+  end: PermissionEnd | null
+}
+
+export function listRecordedSessions(activityDir: string): RecordedSession[] {
+  if (!present(permissionsDbPath(activityDir))) return []
+  return withDb(activityDir, db => {
+    const ends = new Map<string, PermissionEnd>()
+    for (const row of db.prepare('SELECT session_id, ended_at, outcome, exit_code FROM session_permission_ends').all()) {
+      ends.set(String(row.session_id), { endedAt: Number(row.ended_at), outcome: row.outcome === 'not-started' ? 'not-started' : 'ended', exitCode: row.exit_code === null ? null : Number(row.exit_code) })
+    }
+    const sessions: RecordedSession[] = []
+    for (const row of db.prepare(`SELECT session_id, MIN(recorded_at) AS first_at, MAX(recorded_at) AS last_at, COUNT(*) AS n, MAX(revision) AS latest
+      FROM session_permissions GROUP BY session_id`).all()) {
+      const id = String(row.session_id)
+      let latest: Partial<PermissionRecord> = {}
+      try {
+        const value = db.prepare('SELECT record FROM session_permissions WHERE session_id = ? AND revision = ?').get(id, Number(row.latest))
+        if (value !== undefined) {
+          const parsed: unknown = JSON.parse(String(value.record))
+          if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) latest = parsed as Partial<PermissionRecord>
+        }
+      } catch {}
+      const text = (value: unknown): string | null => (typeof value === 'string' && value !== '' ? value : null)
+      sessions.push({ id, firstRecordedAt: Number(row.first_at), lastRecordedAt: Number(row.last_at), revisions: Number(row.n), name: text(latest.name), project: text(latest.project), agent: text(latest.agent), end: ends.get(id) ?? null })
+    }
+    return sessions
   })
 }

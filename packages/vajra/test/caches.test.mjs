@@ -23,7 +23,7 @@ import { runInView } from './support/run-in-view.mjs'
 
 const dist = join(import.meta.dirname, '..', 'dist')
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
-const { prepareLaunch } = await import(pathToFileURL(join(dist, 'cli', 'session-launch.js')).href)
+const { prepareLaunch, readSessionPolicy } = await import(pathToFileURL(join(dist, 'cli', 'session-launch.js')).href)
 const { cacheEnvironment, ensureProjectCache, projectCacheDir, ProjectCacheError } = await import(
   pathToFileURL(join(dist, 'session', 'caches.js')).href
 )
@@ -222,7 +222,7 @@ test('the launch summary names the project cache', t => {
   process.env.HOME = home
   let launch
   try {
-    launch = prepareLaunch(project, bwrap, null, { networkMode: 'open', verbose: true })
+    launch = prepareLaunch(project, bwrap, null, { networkMode: 'open', verbose: true, sessionPolicy: readSessionPolicy(join(project, '.vajra.json')), sessionPolicySource: 'imported' })
     const expected = `vajra: tool caches for this project: ${projectCacheDir(project, home)}`
     assert.ok(launch.messages.includes(`${expected}\n`), launch.messages.join(''))
   } finally {

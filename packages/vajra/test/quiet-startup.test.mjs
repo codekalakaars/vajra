@@ -12,7 +12,6 @@ const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
 const { currentCapabilities } = await import(pathToFileURL(join(dist, 'guard', 'enforcement.js')).href)
-const { loadProjectPolicy } = await import(pathToFileURL(join(dist, 'guard', 'project-policy.js')).href)
 const { controlSocketPath } = await import(pathToFileURL(join(dist, 'session', 'control.js')).href)
 const { readDashboardRecord } = await import(pathToFileURL(join(dist, 'ui', 'server.js')).href)
 const view = probeBubblewrap()
@@ -84,7 +83,7 @@ test('default interactive run: labelled status lines only, no token URL', { skip
   // Piped stderr has no terminal width to wrap to, so each label is one stable line.
   assert.deepEqual(result.stderr.trim().split('\n'), [
     `vajra: project: ${fx.project}`,
-    '  policy: balanced (not saved; run vajra init to save it)',
+    '  policy: balanced (in memory, not saved)',
     '  writable: none (read-only)',
     '  hidden: .env',
     '  env: filtered',
@@ -112,7 +111,7 @@ test('a project with many writable folders: labelled lines, grouped shared paren
     version: 1,
     paths: { ...Object.fromEntries(writable.map(rel => [`${rel}/`, { write: true }])), '.env': { read: false } },
   }))
-  const result = fx.run(['run', '--agent', 'none', '--', 'true'])
+  const result = fx.run(['run', '--policy', '.vajra.json', '--agent', 'none', '--', 'true'])
   assert.equal(result.status, 0, result.stderr)
   // Paths sharing a parent are grouped once, exactly, and every other path is spelled out: nothing is dropped.
   assert.match(result.stderr, /^ {2}writable: .*packages\/one\/\{node_modules, src, test\}/m)
@@ -120,7 +119,7 @@ test('a project with many writable folders: labelled lines, grouped shared paren
   assert.match(result.stderr, /^ {2}writable: .*node_modules, .*target/m)
   assert.doesNotMatch(result.stderr, /\.\.\.|more paths/, 'no writable path is hidden behind an ellipsis')
   assert.match(result.stderr, /^vajra: project: /m)
-  assert.match(result.stderr, /^ {2}policy: \.vajra\.json$/m)
+  assert.match(result.stderr, /^ {2}policy: imported \(sha256 [0-9a-f]{12}\)$/m)
   assert.match(result.stderr, /^ {2}hidden: \.env$/m)
   assert.match(result.stderr, /^ {2}network: restricted to /m)
   // The dependency-folder warning is one sentence followed by its folders, not one sentence per folder.
@@ -155,7 +154,7 @@ test('--verbose prints the detailed startup lines the quiet default folds away',
   assert.doesNotMatch(result.stderr, /#token=/, 'even verbose startup prints no token address')
   assert.match(result.stderr, new RegExp(`^vajra: run on ${fx.project.replaceAll('/', '\\/')}$`, 'm'))
   assert.match(result.stderr, /^vajra: agent state granted: none$/m)
-  assert.match(result.stderr, /^vajra: no \.vajra\.json here, so the balanced default policy applies in memory and nothing was written/m)
+  assert.match(result.stderr, /^vajra: the balanced default policy applies in memory and nothing was written; pass --preset review for a read-only project, or --policy <file> to import a saved policy/m)
   assert.match(result.stderr, /^vajra: hidden: \.env$/m)
   assert.match(result.stderr, /vajra: warning: new files cannot be created at the project root because hidden \.env is there/)
   assert.doesNotMatch(result.stderr, /^vajra: writable: /m, 'nothing is writable by default')
@@ -286,7 +285,7 @@ test('session --open with no browser to open still starts the dashboard and says
   assert.equal(readDashboardRecord(fx.env), null, 'the dashboard was left running')
 })
 
-test('with no .vajra.json the control socket starts from the balanced policy, and a restart keeps it plus the edit', { skip }, async t => {
+test('the control socket starts from the balanced policy, and a restart keeps it plus the edit without writing any project file', { skip }, async t => {
   const fx = fixture(t)
   rmSync(join(fx.project, '.env'))
   // Nested, so it stays hidden without taking root create away.
@@ -324,20 +323,15 @@ while :; do sleep 1; done
 
   const edit = await api('/api/rights', { path: 'src/note.txt', isDir: false, read: false, write: false, delete: false })
   assert.equal(edit.status, 200, await edit.clone().text().catch(() => ''))
-  const saved = JSON.parse(readFileSync(join(fx.project, '.vajra.json'), 'utf-8'))
-  assert.deepEqual(saved.env, { mode: 'filtered' }, 'the first edit writes the balanced env, not passthrough')
-  assert.deepEqual(saved.default, { create: true })
-  assert.equal(saved.paths['src/'], undefined)
-  assert.equal(saved.paths['package.json'], undefined)
-  assert.deepEqual(saved.paths['src/.env'], { read: false })
-  assert.deepEqual(saved.paths['src/note.txt'], { read: false }, 'plus the edit itself')
+  assert.equal(existsSync(join(fx.project, '.vajra.json')), false, 'a dashboard edit belongs to this session and is never saved into the project')
+  const edited = await (await api('/api/list?path=src')).json()
+  assert.equal(edited.entries.find(entry => entry.name === 'note.txt').rights.read, false, 'plus the edit itself')
+  assert.equal(edited.entries.find(entry => entry.name === '.env').rights.read, false, 'the balanced hidden rule stays')
 
   assert.equal((await api('/api/apply', {})).status, 202)
   const ended = await new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal })))
   assert.equal(ended.code, 0, output)
   assert.match(output, /rules changed, restarting the command/)
   assert.equal(readFileSync(join(fx.project, 'result.txt'), 'utf-8'), 'restarted\nhidden\n')
-  const restarted = loadProjectPolicy(fx.project)
-  assert.deepEqual(restarted.env, { mode: 'filtered', allow: [], deny: [] })
-  assert.equal(restarted.config.files['src/'], undefined)
+  assert.equal(existsSync(join(fx.project, '.vajra.json')), false, 'the restart wrote no file either')
 })

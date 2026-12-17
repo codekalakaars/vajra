@@ -16,7 +16,7 @@ New here? Read the [quick start](quickstart.md).
 
 | Page | Read it to |
 |------|------------|
-| [Project policy](project-policy.md) | Write `.vajra.json` |
+| [Session policy](project-policy.md) | Read or write a policy file for `--policy` |
 | [Your configuration](user-config.md) | Set per-agent defaults for every project |
 | [Learn mode](learn.md) | Build file rights from what a run tried to do |
 | [Network policy](network-policy.md) | Understand the allowlist and the proxy |

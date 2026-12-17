@@ -437,7 +437,7 @@ export function validateGrantsForSession(effective: EffectiveUserSettings, conte
   const cacheRoot = resolvedOrGiven(join(context.home, '.cache', 'vajra'))
   // Resolved, not spelled: a config path reaching its directory through a symlink must still match the real directory a stored grant names, or the comparison quietly passes over the very directory it guards.
   const configDir = resolvedOrGiven(resolve(path, '..'))
-  const activityDir = resolvedOrGiven(activityRoot(context.env))
+  const stateDir = resolvedOrGiven(resolve(activityRoot(context.env), '..'))
   const resolved = new Set(context.resolvedAgents)
   const otherState: { name: AgentName; path: string }[] = []
   const ownReadOnly = new Set<string>()
@@ -455,13 +455,13 @@ export function validateGrantsForSession(effective: EffectiveUserSettings, conte
     // Re-resolved at session time: a component swapped for a symlink since the grant was parsed must be judged by where it points now.
     const grantPath = resolvedOrGiven(grant.path)
     if (overlapsByInode(grantPath, project)) {
-      fail(path, `${where} overlaps the project ${project}; rights inside the project come only from .vajra.json`)
+      fail(path, `${where} overlaps the project ${project}; rights inside the project come from the session policy`)
     }
     if (overlapsByInode(grantPath, configDir)) {
       fail(path, `${where} covers the configuration directory; the configuration file itself is never visible inside a session`)
     }
-    if (overlapsByInode(grantPath, activityDir)) {
-      fail(path, `${where} covers the activity records under ${activityDir}; an agent must not read or rewrite its own record`)
+    if (overlapsByInode(grantPath, stateDir)) {
+      fail(path, `${where} covers Vajra's private state under ${stateDir}; a user-config grant cannot expose permission records or control sockets`)
     }
     if (overlapsByInode(grantPath, cacheRoot)) {
       fail(path, `${where} covers Vajra's per-project caches under ${cacheRoot}; another project's cache must stay unreachable`)

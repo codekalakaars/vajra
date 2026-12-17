@@ -1,6 +1,6 @@
 <p><a href="/">← Back to Vajra home</a></p>
 <h1>Overview and concepts</h1>
-<p class="lead">Vajra is a Linux command-line tool that confines a shell so an AI coding agent running inside it cannot act outside one project folder. It runs a shell, one agent, or one command inside several layers at once — and if a layer cannot be enforced, it refuses to start rather than run a weaker sandbox.</p>
+<p class="lead">Vajra is a Linux command-line tool that confines a shell so an AI coding agent running inside it cannot act outside one project folder. It runs a shell, one agent, or one command inside several layers at once — and if a layer cannot be enforced, it refuses to start rather than run a weaker sandbox. A checkout <code>.vajra.json</code> is never read at launch: rights come from an in-memory preset, your configuration, per-session options, or a policy file you pass explicitly with <code>--policy &lt;path&gt;</code>.</p>
 
 <nav class="on-this-page" aria-label="On this page"><p class="on-this-page-title">On this page</p><ul><li><a href="#layers">The layers</a></li><li><a href="#hidden-readonly-writable">Hidden, read-only and writable</a></li><li><a href="#project-folder">The project folder</a></li><li><a href="#no-weaker-fallback">If a layer cannot be enforced</a></li></ul></nav>
 <h2 id="layers">The layers</h2>
@@ -9,26 +9,26 @@
 <thead><tr><th scope="col">Layer</th><th scope="col">What it does</th></tr></thead>
 <tbody>
 <tr><td><strong>Filesystem view</strong> (bubblewrap)</td><td>Builds the only filesystem the session can see, from allowlisted paths. Paths the policy hides with <code>&quot;read&quot;: false</code> are removed entirely, including their names. Host sockets under <code>/run</code> are not mounted.</td></tr>
-<tr><td><strong>Landlock rules</strong></td><td>Kernel rules built from <code>.vajra.json</code>: read, write, delete and create rights inside the project. Landlock grants add up and cannot be narrowed below a granted folder, so a policy that asks for that is refused at startup, never loosened.</td></tr>
+<tr><td><strong>Landlock rules</strong></td><td>Kernel rules built from the session policy: read, write, delete and create rights inside the project. Landlock grants add up and cannot be narrowed below a granted folder, so a policy that asks for that is refused at startup, never loosened.</td></tr>
 <tr><td><strong>Seccomp filter</strong></td><td>Refuses escape system calls — for example <code>ptrace</code>, mount/unshare/<code>setns</code>, <code>io_uring</code> setup, terminal injection (<code>TIOCSTI</code>), loading kernel code or BPF, and netlink/packet/raw sockets.</td></tr>
 <tr><td><strong>Restricted network</strong></td><td>A private network namespace with no direct route out. Traffic reaches only exact <code>host:443</code> entries through a host egress proxy that resolves names itself, rejects loopback/private answers, and pins a checked address.</td></tr>
 <tr><td><strong>Resource limits</strong></td><td>Polling overload protection (warn, stop the heaviest branch, stop the session), a disk-growth cap on by default, an optional process limit, and kernel cgroup2 limits automatically where the machine delegates a cgroup2 parent.</td></tr>
 <tr><td><strong>Activity record</strong></td><td>A private record outside the sandbox: files changed, hosts reached or refused, and — depending on tracing flags — commands run and file attempts the policy evaluation denied, each with its deciding rule.</td></tr>
 </tbody></table></div>
-<p>Two supporting pieces sit around the layers: the <code>vajra ui</code> dashboard, where a refused host can be allowed live and rights can be edited for the next start, and a <strong>policy floor</strong> so a cloned project&rsquo;s <code>.vajra.json</code> cannot loosen your network, environment, resource or Git protections until you trust that exact file.</p>
+<p>Two supporting pieces sit around the layers: the <code>vajra ui</code> dashboard, where a refused host can be allowed live and the selected running session&rsquo;s rights, network and Git access can be changed (each change recorded as a permissions revision), and the <strong>session policy</strong> selection: the preset and your configuration apply in memory, while a policy file applies only when you pass it with <code>--policy &lt;path&gt;</code> for one session. Neither the dashboard nor a session writes a checkout file.</p>
 
 <h2 id="hidden-readonly-writable">Hidden, read-only and writable</h2>
-<p>Inside a session, three things are true at once. With the balanced default (the in-memory policy used when a project has no <code>.vajra.json</code>):</p>
+<p>Inside a session, three things are true at once. Under the balanced default (the in-memory policy, with nothing read from the project):</p>
 <div class="table-wrap"><table>
 <thead><tr><th scope="col">Hidden — does not exist in the view</th><th scope="col">Read-only — visible, cannot be changed</th><th scope="col">Writable — changeable as granted</th></tr></thead>
 <tbody>
 <tr><td>The rest of your home directory, including <code>~/.ssh</code> and other projects; the other agents&rsquo; state in a direct run; detected <code>.env</code> files and other <code>&quot;read&quot;: false</code> paths; Vajra&rsquo;s own config, state and activity record.</td><td>Project files and folders the policy does not grant write or delete rights to; the policy file itself; system paths such as <code>/usr</code>; Git metadata in the default read-only mode (shown through credential-scrubbed config).</td><td>Project paths granted <code>write</code>/<code>delete</code>, and folders granted <code>create</code> for new names; the chosen agent&rsquo;s own state; a private per-project package cache outside the project.</td></tr>
 </tbody></table></div>
 <p>Outside the project, the only writable places are the agent&rsquo;s own state and that per-project tool cache (plus a private temporary directory). Your <code>network.allow</code> configuration, <code>grants</code> outside the project, and loopback forwarding options are the deliberate, named exceptions — see <a href="/docs/configuration">Configuration</a> and <a href="/docs/network">Network policy</a>.</p>
-<p>With no <code>.vajra.json</code>, no existing file can be changed or deleted: only the project root can create new names, and a hidden secret there stops that too. Startup names the top-level folders that can be made writable; <code>vajra init</code> at a terminal asks which of those to allow.</p>
+<p>Under the balanced default no existing file can be changed or deleted: only the project root can create new names, and a hidden secret directly in the root stops that too. <code>--preset review</code> grants no create either. Startup warns about the top-level folders left read-only; give a running session more in the dashboard, or pass a reviewed policy file with <code>--policy &lt;path&gt;</code> for one run.</p>
 
 <h2 id="project-folder">The project folder</h2>
-<p>The project is the current directory, or the folder named with <code>--project &lt;path&gt;</code>. A project <em>inside</em> your home directory (such as <code>~/code/app</code>) is normal and needs no flag. The project itself is refused (exit 125) when it is:</p>
+<p>The project is the current directory, or the folder named with <code>--project &lt;path&gt;</code>; an enclosing <code>.vajra.json</code> neither moves the project nor widens it. A project <em>inside</em> your home directory (such as <code>~/code/app</code>) is normal and needs no flag. The project itself is refused (exit 125) when it is:</p>
 <ul>
 <li>your home directory, a parent of it, or <code>/</code>;</li>
 <li>a system directory — <code>/usr</code>, <code>/etc</code>, <code>/var</code>, <code>/bin</code>, <code>/sbin</code>, <code>/lib*</code>, <code>/opt</code>, <code>/proc</code>, <code>/sys</code>, <code>/dev</code>, <code>/run</code>, or <code>/tmp</code> itself.</li>

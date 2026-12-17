@@ -5,7 +5,6 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { trustPolicyFile } from './support/trust.mjs'
 
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
@@ -38,7 +37,6 @@ function fixture(t) {
   chmodSync(join(bin, 'claude'), 0o755)
   const env = { ...process.env, HOME: home, XDG_STATE_HOME: join(root, 'state'), XDG_CONFIG_HOME: '', XDG_CACHE_HOME: '', XDG_DATA_HOME: '', XDG_RUNTIME_DIR: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', PATH: `${bin}:${process.env.PATH}`, DISPLAY: '', WAYLAND_DISPLAY: '', XAUTHORITY: '', TERM: 'xterm', VAJRA_DASHBOARD: '0' }
   delete env.VAJRA_HEADLESS
-  trustPolicyFile(project, env)
   mkdirSync(join(home, '.claude'), { recursive: true })
   const onTty = command => spawnSync('script', ['-qefc', command, '/dev/null'], { cwd: project, env, encoding: 'utf-8', timeout: 90_000 })
   const piped = args => spawnSync(process.execPath, [cli, ...args], { cwd: project, env, encoding: 'utf-8', timeout: 90_000 })
@@ -47,7 +45,7 @@ function fixture(t) {
 
 test('on a terminal, a known agent is not interrupted by denial lines, and the summary still names the host', { skip }, t => {
   const fx = fixture(t)
-  const result = fx.onTty(`${process.execPath} ${cli} claude`)
+  const result = fx.onTty(`${process.execPath} ${cli} claude --policy .vajra.json`)
   assert.equal(result.status, 0, result.stdout + result.stderr)
   const out = result.stdout
   assert.doesNotMatch(out, /vajra: network denied/, 'no denial line was printed while the agent ran')
@@ -57,14 +55,14 @@ test('on a terminal, a known agent is not interrupted by denial lines, and the s
 
 test('without a terminal the denial line is printed as before', { skip }, t => {
   const fx = fixture(t)
-  const result = fx.piped(['claude'])
+  const result = fx.piped(['claude', '--policy', '.vajra.json'])
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stderr, /vajra: network denied refused\.test:443/)
 })
 
 test('a plain command that is not an agent still prints denials on a terminal', { skip }, t => {
   const fx = fixture(t)
-  const result = fx.onTty(`${process.execPath} ${cli} run --agent none -- node ask.cjs`)
+  const result = fx.onTty(`${process.execPath} ${cli} run --policy .vajra.json --agent none -- node ask.cjs`)
   assert.equal(result.status, 0, result.stdout + result.stderr)
   assert.match(result.stdout, /vajra: network denied refused\.test:443/)
 })

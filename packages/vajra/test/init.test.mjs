@@ -141,7 +141,7 @@ test('--print and non-TTY without --yes never write; --force replaces and --crea
   const root = project(t)
   const help = invoke(root, ['--help'])
   assert.equal(help.status, 0)
-  for (const option of ['--yes', '--print', '--force', '--git <mode>', '--create-output-dirs']) assert.ok(help.stdout.includes(option))
+  for (const option of ['--yes', '--print', '--json', '--force', '--git <mode>', '--create-output-dirs']) assert.ok(help.stdout.includes(option))
   writeFileSync(join(root, 'package.json'), '{}')
   const printed = invoke(root, ['--print'])
   assert.equal(printed.status, 0, printed.stderr)
@@ -156,6 +156,7 @@ test('--print and non-TTY without --yes never write; --force replaces and --crea
   assert.equal(existsSync(join(root, '.vajra.json')), false)
   const created = invoke(root, ['--yes', '--create-output-dirs'])
   assert.equal(created.status, 0, created.stderr)
+  assert.match(created.stdout, /Wrote \.vajra\.json \(a compatibility export; a checkout \.vajra\.json is not read at launch/)
   assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf8')).env, { mode: 'filtered' })
   assert.deepEqual(detectProject(root).policy.env, { mode: 'filtered' })
   assert.ok(existsSync(join(root, 'dist')))
@@ -168,6 +169,34 @@ test('--print and non-TTY without --yes never write; --force replaces and --crea
   const replaced = invoke(root, ['--yes', '--force'])
   assert.equal(replaced.status, 0, replaced.stderr)
   assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf8')).paths, {})
+})
+
+test('--json exports the proposal body alone without writing, and refuses --yes or --print', t => {
+  const root = project(t)
+  writeFileSync(join(root, 'package.json'), '{}')
+  const exported = invoke(root, ['--json'])
+  assert.equal(exported.status, 0, exported.stderr)
+  assert.equal(existsSync(join(root, '.vajra.json')), false)
+  const body = JSON.parse(exported.stdout)
+  assert.equal(body.version, 1)
+  assert.deepEqual(body.env, { mode: 'filtered' })
+  assert.equal(body.network.mode, 'restricted')
+  const loaded = loadProjectPolicy(root, {}, new Set(), body)
+  assert.doesNotThrow(() => planView(root, loaded.config, loaded.create, undefined, loaded.git))
+
+  const withDirs = invoke(root, ['--json', '--create-output-dirs'])
+  assert.equal(withDirs.status, 0, withDirs.stderr)
+  assert.doesNotThrow(() => JSON.parse(withDirs.stdout))
+  assert.equal(existsSync(join(root, 'dist')), false, '--json never creates output folders')
+  assert.equal(existsSync(join(root, '.vajra.json')), false)
+
+  for (const args of [['--json', '--yes'], ['--json', '--print']]) {
+    const bad = invoke(root, args)
+    assert.equal(bad.status, 125, `${args.join(' ')}\n${bad.stdout}${bad.stderr}`)
+    assert.match(bad.stderr, /--json cannot be combined/)
+    assert.equal(bad.stdout, '')
+    assert.equal(existsSync(join(root, '.vajra.json')), false)
+  }
 })
 
 test('the changes list against an existing file includes the network key, and a bad --git value exits 125', t => {

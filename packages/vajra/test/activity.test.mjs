@@ -34,7 +34,7 @@ test('a real session records its project changes, and activity show lists them',
   const fx = fixture(t)
   // The default is read-only, so the session is given src/ to change files in.
   writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'src/': { write: true, delete: true } } }))
-  const run = fx.vajra(['run', '--no-browser', '--headless', '--network', 'open', '--agent', 'none', '--', 'sh', '-c', 'echo new > src/new.js; echo more >> src/a.js; rm src/gone.js'])
+  const run = fx.vajra(['run', '--no-browser', '--headless', '--policy', '.vajra.json', '--network', 'open', '--agent', 'none', '--', 'sh', '-c', 'echo new > src/new.js; echo more >> src/a.js; rm src/gone.js'])
   assert.equal(run.status, 0, run.stderr)
   const shown = fx.vajra(['activity', 'show', 'last'])
   assert.equal(shown.status, 0, shown.stderr)

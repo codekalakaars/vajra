@@ -9,19 +9,20 @@ once the first release is published.
 
 ### Added
 
-- **Per-session permissions.** `--allow-write`, `--allow-delete` and
-  `--deny-read` give one session a right that `.vajra.json` does not, without
-  writing the file, and `--permissions-from <session>` reuses an earlier
-  session's three grants in the same project. What each session was allowed to
-  do is recorded in `vajra.db` in the private state directory (mode 0600, not
-  visible in the shell), with a new revision for each restart and each host
-  added to a running session. See it with
-  `vajra session permissions [session] [--json]`; `vajra activity show` links
-  to it and `vajra activity export` includes it. A session whose permissions
-  cannot be recorded does not start, and a right the kernel cannot express is
-  refused. `.vajra.json` is not removed.
+- **Per-session permissions.** Use `--allow-write`, `--allow-delete` and
+  `--deny-read` to set rights for one session. `--permissions-from <session>`
+  reuses those explicit grants in the same project. Vajra records permission
+  revisions in the private state database `vajra.db`. Inspect them with
+  `vajra session permissions [session] [--json]` or through `vajra activity
+  show` and `vajra activity export`. Vajra refuses to start a session whose
+  permissions cannot be recorded or enforced.
 
 ### Changed
+
+- **A checkout no longer supplies the launch policy.** Sessions start in the
+  current directory by default and use session settings. Dashboard changes
+  apply to the selected session and its restarts. To use an existing policy for
+  a run, review it and pass `--policy .vajra.json` explicitly.
 
 - **Node 22.13 or later is required** (it was 22.0), for the built-in
   `node:sqlite` that holds the permission records.

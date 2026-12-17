@@ -66,66 +66,73 @@ test('an unreadable project or a malformed record is unknown, never a throw', t 
   assert.equal(policyDriftOf({}), null)
 })
 
-test('a real session records its rules; status and the dashboard say when the file moves on, and restart clears it', async t => {
+test('a .vajra.json edited on disk changes nothing for a running session; a change through one session\'s own control socket adds a permissions revision to that session only', async t => {
   const { spawn, spawnSync } = await import('node:child_process')
   const { existsSync, readFileSync, realpathSync: real } = await import('node:fs')
   const { setTimeout: delay } = await import('node:timers/promises')
   const { probeBubblewrap, probeNetworkNamespace } = await import(pathToFileURL(join(import.meta.dirname, '..', 'dist', 'view', 'launch.js')).href)
+  const { controlSocketPath } = await import(pathToFileURL(join(import.meta.dirname, '..', 'dist', 'session', 'control.js')).href)
+  const { controlCall } = await import('./support/control-socket.mjs')
   const view = probeBubblewrap()
   const netns = view.path === null ? { works: false } : probeNetworkNamespace(view.path)
   if (!(view.works && netns.works)) return t.skip('no bubblewrap or network namespace here')
   const cli = join(import.meta.dirname, '..', 'dist', 'cli', 'index.js')
   const root = real(mkdtempSync(join(tmpdir(), 'vajra-drift-real-')))
-  const projectDir = join(root, 'project')
-  mkdirSync(join(projectDir, 'src'), { recursive: true })
-  mkdirSync(join(projectDir, 'docs'))
-  writeFileSync(join(projectDir, 'package.json'), '{}\n')
-  const policy = { version: 1, default: { create: true }, env: { mode: 'filtered' }, network: { mode: 'restricted', allow: ['first.example:443'] }, paths: { 'src/': { write: true, delete: true } } }
-  writeFileSync(join(projectDir, '.vajra.json'), JSON.stringify(policy))
   const env = { ...process.env, HOME: join(root, 'home'), XDG_STATE_HOME: join(root, 'state'), XDG_CONFIG_HOME: '', XDG_CACHE_HOME: '', XDG_DATA_HOME: '', XDG_RUNTIME_DIR: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', DISPLAY: '', WAYLAND_DISPLAY: '', XAUTHORITY: '' }
   mkdirSync(env.HOME, { recursive: true })
   delete env.VAJRA_HEADLESS
-  const child = spawn(process.execPath, [cli, 'run', '--agent', 'none', '--', 'sh', '-c', 'echo x >> src/runs; sleep 60'], { cwd: projectDir, env, stdio: 'ignore' })
+  const children = []
+  const sessions = ['a', 'b'].map(name => {
+    const dir = join(root, name)
+    mkdirSync(join(dir, 'src'), { recursive: true })
+    mkdirSync(join(dir, 'docs'))
+    writeFileSync(join(dir, 'package.json'), '{}\n')
+    // A legacy file beside the project: a normal launch never reads it.
+    writeFileSync(join(dir, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'docs/': { write: true } } }))
+    children.push(spawn(process.execPath, [cli, 'run', '--agent', 'none', '--allow-write', 'src', '--', 'sh', '-c', 'echo x >> src/runs; sleep 60'], { cwd: dir, env, stdio: 'ignore' }))
+    return { name, dir }
+  })
   t.after(async () => {
-    try { child.kill('SIGKILL') } catch {}
+    for (const child of children) { try { child.kill('SIGKILL') } catch {} }
     const deadline = Date.now() + 10_000
-    while (Date.now() < deadline && child.exitCode === null && child.signalCode === null) await delay(25)
+    while (Date.now() < deadline && children.some(child => child.exitCode === null && child.signalCode === null)) await delay(25)
     await removeTree(root)
   })
-  const vajra = args => spawnSync(process.execPath, [cli, ...args], { cwd: projectDir, env, encoding: 'utf-8', timeout: 60_000 })
-  const runs = () => (existsSync(join(projectDir, 'src', 'runs')) ? readFileSync(join(projectDir, 'src', 'runs'), 'utf-8').split('\n').filter(Boolean).length : 0)
+  const vajra = (args, cwd = root) => spawnSync(process.execPath, [cli, ...args], { cwd, env, encoding: 'utf-8', timeout: 60_000 })
+  const runs = dir => (existsSync(join(dir, 'src', 'runs')) ? readFileSync(join(dir, 'src', 'runs'), 'utf-8').split('\n').filter(Boolean).length : 0)
   const until = async (predicate, what) => { for (let i = 0; i < 300; i++) { if (await predicate()) return; await delay(50) } assert.fail(`timed out waiting for ${what}`) }
-  const status = () => JSON.parse(vajra(['status', '--json']).stdout).sessions[0]
+  const listed = dir => JSON.parse(vajra(['status', '--json']).stdout).sessions.find(session => session.project === dir)
+  const audit = id => JSON.parse(vajra(['session', 'permissions', id, '--json']).stdout).permissions
+  const revisions = id => audit(id).length
 
-  await until(() => runs() === 1, 'the first start')
-  await until(() => status()?.rulesChanged === false, 'the session to record its rules')
+  for (const { dir } of sessions) await until(() => runs(dir) === 1 && listed(dir)?.state === 'running', `the session in ${dir} to start`)
+  const [a, b] = sessions.map(({ dir }) => ({ dir, ...listed(dir) }))
+  assert.notEqual(a.id, b.id)
+  const before = { a: revisions(a.id), b: revisions(b.id) }
+  assert.ok(before.a >= 1 && before.b >= 1, 'every session recorded its permissions at start')
 
-  writeFileSync(join(projectDir, '.vajra.json'), JSON.stringify({ ...policy, paths: { ...policy.paths, 'docs/': { write: true } } }))
-  assert.equal(status().rulesChanged, true)
-  assert.match(vajra(['status']).stdout, /RULES/)
-  assert.match(vajra(['status']).stdout, /changed/)
+  // Editing the file on disk is not a way to change a running session, and nothing flags it as pending.
+  writeFileSync(join(a.dir, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'docs/': { write: true, delete: true } } }))
+  assert.notEqual(listed(a.dir).rulesChanged, true, 'a file edit is not a rules change for the session')
+  assert.equal(revisions(a.id), before.a)
+  assert.equal(revisions(b.id), before.b)
 
-  const ui = spawn(process.execPath, [cli, 'ui', '--foreground'], { cwd: projectDir, env, stdio: ['ignore', 'ignore', 'pipe'] })
-  t.after(() => ui.kill('SIGKILL'))
-  let uiErr = ''
-  ui.stderr.on('data', chunk => { uiErr += chunk })
-  await until(() => /vajra: dashboard: http:\/\/127\.0\.0\.1:\d+\/#/.test(uiErr), 'the dashboard address')
-  const [, port, token] = /vajra: dashboard: http:\/\/127\.0\.0\.1:(\d+)\/#([A-Za-z0-9_-]+)/.exec(uiErr)
-  const api = async (path, body) => {
-    const res = await fetch(`http://127.0.0.1:${port}${path}`, { method: body === undefined ? 'GET' : 'POST', headers: { Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
-    return { status: res.status, body: await res.json() }
-  }
-  const listed = (await api('/api/sessions')).body.sessions[0]
-  assert.equal(listed.rulesChanged, true, 'the dashboard list says the rules changed')
-  const restarted = await api(`/api/sessions/${encodeURIComponent(listed.id)}/restart`, {})
-  assert.equal(restarted.status, 200, JSON.stringify(restarted.body))
-  await until(() => runs() === 2, 'the restart asked for from the dashboard')
-  await until(async () => (await api('/api/sessions')).body.sessions[0]?.rulesChanged === false, 'the dashboard to show the rules current again')
-  assert.equal((await api('/api/sessions/no-such-session/restart', {})).status, 404)
+  const socket = controlSocketPath(a.pid, env)
+  await until(() => existsSync(socket), 'the control socket of the first session')
+  const api = (path, body) => controlCall(socket, path, body ? { method: 'POST', body } : {})
+  const allowed = await api('/api/network/allow', { host: 'new.example:443' })
+  assert.equal(allowed.status, 200)
+  assert.equal((await allowed.json()).live, true)
+  assert.equal(runs(a.dir), 1, 'a live host addition does not restart the command')
+  assert.equal(revisions(a.id), before.a + 1)
+  assert.ok(audit(a.id).at(-1).record.network.hosts.includes('new.example:443'))
+  assert.equal(revisions(b.id), before.b)
 
-  writeFileSync(join(projectDir, '.vajra.json'), JSON.stringify({ ...policy, paths: { ...policy.paths, 'docs/': { write: true, delete: true } } }))
-  assert.equal(status().rulesChanged, true)
-  assert.equal(vajra(['restart']).status, 0)
-  await until(() => runs() === 3, 'the restarted command')
-  await until(() => status()?.rulesChanged === false, 'the record to catch up after the restart')
+  assert.equal((await api('/api/rights', { path: 'docs/', isDir: true, read: true, write: true, delete: false })).status, 200)
+  assert.equal((await api('/api/apply', {})).status, 202)
+  await until(() => runs(a.dir) === 2, 'the restart of the targeted session')
+  await until(() => revisions(a.id) === before.a + 2, 'the targeted session to record a revision')
+  assert.ok(audit(a.id).at(-1).record.view.writable.includes('docs'))
+  assert.equal(revisions(b.id), before.b, 'the other session\'s record is untouched')
+  assert.equal(runs(b.dir), 1, 'and the other session was not restarted')
 })

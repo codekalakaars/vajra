@@ -4,10 +4,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { trustPolicyFile } from './support/trust.mjs'
 
 const dist = join(import.meta.dirname, '..', 'dist')
-const { loadLaunchPolicy } = await import(pathToFileURL(join(dist, 'cli', 'session-launch.js')).href)
+const { loadLaunchPolicy, readSessionPolicy } = await import(pathToFileURL(join(dist, 'cli', 'session-launch.js')).href)
 const { saveGitMode, setPanelBaseNetwork } = await import(pathToFileURL(join(dist, 'panel', 'rights.js')).href)
 
 function fixture(t) {
@@ -27,8 +26,9 @@ function fixture(t) {
     saveGitMode(project, 'read-only')
     return JSON.parse(readFileSync(join(project, '.vajra.json'), 'utf-8')).network
   }
-  const trust = () => trustPolicyFile(project, { ...process.env })
-  return { project, config, firstEdit, trust }
+  // A deliberately supplied file: the project's .vajra.json reaches the launch only through this explicit import.
+  const imported = () => ({ sessionPolicy: readSessionPolicy(join(project, '.vajra.json')), sessionPolicySource: 'imported' })
+  return { project, config, firstEdit, imported }
 }
 
 test('a first edit through the control socket after --network open writes the standing default, not the open network of this run', t => {
@@ -46,8 +46,7 @@ test('with no --network the first edit writes exactly the running network', t =>
 test('--network restricted does not make the page write the default over a project that chose open in its own file', t => {
   const fx = fixture(t)
   writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, network: { mode: 'open' } }))
-  fx.trust()
-  const resolution = loadLaunchPolicy(fx.project, { command: ['claude'], agent: 'claude', networkMode: 'restricted' })
+  const resolution = loadLaunchPolicy(fx.project, { command: ['claude'], agent: 'claude', networkMode: 'restricted', ...fx.imported() })
   assert.equal(resolution.policy.network.mode, 'restricted', 'this run is closed')
   assert.equal(resolution.standingNetwork.mode, 'open', 'the file still says what it said')
 })
@@ -64,22 +63,23 @@ test('--network open replaces the user\'s restricted setting for this run, with 
   const fx = fixture(t)
   mkdirSync(join(fx.config, 'vajra'), { recursive: true, mode: 0o700 })
   writeFileSync(join(fx.config, 'vajra', 'config.json'), JSON.stringify({ version: 1, agents: { claude: { network: { mode: 'restricted', allow: ['mine.example:443'] } } } }), { mode: 0o600 })
-  const run = () => loadLaunchPolicy(fx.project, { command: ['claude'], agent: 'claude', networkMode: 'open' })
+  const run = (extra = {}) => loadLaunchPolicy(fx.project, { command: ['claude'], agent: 'claude', networkMode: 'open', ...extra })
   assert.equal(run().policy.network.mode, 'open', 'no project file')
-  assert.deepEqual(run().floorLines, [])
+  assert.deepEqual(run().floorLines ?? [], [])
   writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1 }))
-  assert.equal(run().policy.network.mode, 'open', 'a project file with no network key')
+  assert.equal(run(fx.imported()).policy.network.mode, 'open', 'an imported project file with no network key')
   writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, env: { mode: 'filtered' }, network: { mode: 'open' } }))
-  assert.equal(run().policy.network.mode, 'open', 'a project file that says open')
-  assert.deepEqual(run().floorLines, [], 'and no line claims the project\'s network was ignored, since the flag decided')
-  assert.equal(loadLaunchPolicy(fx.project, { command: ['claude'], agent: 'claude' }).policy.network.mode, 'restricted')
+  assert.equal(run(fx.imported()).policy.network.mode, 'open', 'an imported project file that says open')
+  assert.deepEqual(run(fx.imported()).floorLines ?? [], [], 'and no line claims the project\'s network was ignored, since the flag decided')
+  assert.equal(run().policy.network.mode, 'open', 'a normal launch ignores the file, and the flag decided')
+  assert.equal(loadLaunchPolicy(fx.project, { command: ['claude'], agent: 'claude' }).policy.network.mode, 'restricted', 'a normal launch with no flag ignores the file that says open')
 })
 
 test('on a project file with no network key, the page adds a host to the network the shell is really running, not to an empty list', async t => {
   const { saveNetworkAllow, saveNetworkMode, modeConfirmation } = await import(pathToFileURL(join(dist, 'panel', 'network.js')).href)
   const fx = fixture(t)
   writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1 }))
-  setPanelBaseNetwork(loadLaunchPolicy(fx.project, { command: ['claude'], agent: 'claude' }).standingNetwork)
+  setPanelBaseNetwork(loadLaunchPolicy(fx.project, { command: ['claude'], agent: 'claude', ...fx.imported() }).standingNetwork)
   saveNetworkAllow(fx.project, 'extra.example:443')
   const written = JSON.parse(readFileSync(join(fx.project, '.vajra.json'), 'utf-8')).network
   assert.deepEqual(written, { mode: 'restricted', presets: ['anthropic', 'npm'], allow: ['extra.example:443'] }, 'the default presets are kept, so the agent keeps its model API')

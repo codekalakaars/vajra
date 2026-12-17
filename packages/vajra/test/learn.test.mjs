@@ -236,7 +236,8 @@ function learnFixture(t) {
 
 test('a real --learn run proposes the build and cache folders, reports ~/.ssh touched, writes nothing', { skip }, t => {
   const fx = learnFixture(t)
-  const run = fx.vajra(['run', '--no-browser', '--headless', '--network', 'open', '--learn', '--agent', 'none', '--', 'sh', '-c', fx.script])
+  // The checkout file is never read on its own: name it with --policy to run under its src/ write rule.
+  const run = fx.vajra(['run', '--no-browser', '--headless', '--policy', '.vajra.json', '--network', 'open', '--learn', '--agent', 'none', '--', 'sh', '-c', fx.script])
   assert.equal(run.status, 0, run.stderr)
   assert.match(run.stderr, /warning: LEARNING RUN \(--learn\)/)
   assert.match(run.stderr, /LEARNING RUN \(--learn\) ended/)
@@ -257,7 +258,7 @@ test('a real --learn run proposes the build and cache folders, reports ~/.ssh to
 
 test('a real --learn --learn-write run writes the proposals, works next run, and vajra undo reverts', { skip }, t => {
   const fx = learnFixture(t)
-  const run = fx.vajra(['run', '--no-browser', '--headless', '--network', 'open', '--learn', '--learn-write', '--agent', 'none', '--', 'sh', '-c', fx.script])
+  const run = fx.vajra(['run', '--no-browser', '--headless', '--policy', '.vajra.json', '--network', 'open', '--learn', '--learn-write', '--agent', 'none', '--', 'sh', '-c', fx.script])
   assert.equal(run.status, 0, run.stderr)
   assert.match(run.stderr, /wrote the proposed rights to \.vajra\.json/)
   const written = JSON.parse(readFileSync(join(fx.project, '.vajra.json'), 'utf-8'))
@@ -265,7 +266,7 @@ test('a real --learn --learn-write run writes the proposals, works next run, and
   assert.deepEqual(written.paths['.cache/'], { write: true })
   assert.deepEqual(written.paths['build/'], { write: true })
   assert.deepEqual(written.paths['src/'], { write: true })
-  const after = fx.vajra(['run', '--no-browser', '--headless', '--network', 'open', '--agent', 'none', '--', 'sh', '-c', 'echo made > dist/new.txt; rm dist/old.txt'])
+  const after = fx.vajra(['run', '--no-browser', '--headless', '--policy', '.vajra.json', '--network', 'open', '--agent', 'none', '--', 'sh', '-c', 'echo made > dist/new.txt; rm dist/old.txt'])
   assert.equal(after.status, 0, after.stderr)
   assert.equal(readFileSync(join(fx.project, 'dist', 'new.txt'), 'utf-8'), 'made\n')
   assert.equal(existsSync(join(fx.project, 'dist', 'old.txt')), false)
@@ -274,10 +275,13 @@ test('a real --learn --learn-write run writes the proposals, works next run, and
   assert.equal(readFileSync(join(fx.project, '.vajra.json'), 'utf-8'), fx.policyText)
 })
 
-test('enabling learn from a project file refuses the run itself', { skip }, t => {
+test('a checkout .vajra.json with learn is ignored; naming it with --policy refuses the run', { skip }, t => {
   const fx = learnFixture(t)
   writeFileSync(join(fx.project, '.vajra.json'), `${JSON.stringify({ version: 1, learn: true })}\n`)
-  const run = fx.vajra(['run', '--no-browser', '--headless', '--network', 'open', '--learn', '--agent', 'none', '--', 'true'])
-  assert.equal(run.status, 125)
-  assert.match(run.stderr, /unknown key "learn"/)
+  const ignored = fx.vajra(['run', '--no-browser', '--headless', '--network', 'open', '--agent', 'none', '--', 'true'])
+  assert.equal(ignored.status, 0, ignored.stderr)
+  assert.doesNotMatch(ignored.stderr, /unknown key "learn"/)
+  const named = fx.vajra(['run', '--no-browser', '--headless', '--policy', '.vajra.json', '--network', 'open', '--learn', '--agent', 'none', '--', 'true'])
+  assert.equal(named.status, 125)
+  assert.match(named.stderr, /unknown key "learn"/)
 })

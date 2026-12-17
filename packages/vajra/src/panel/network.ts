@@ -41,10 +41,13 @@ function networkOf(top: Record<string, unknown>): unknown {
   return top.network === undefined ? panelBaseNetwork() : top.network
 }
 
-export function saveNetworkAllow(projectRoot: string, rawEntry: unknown, preset: PanelPreset | undefined = undefined): NetworkPolicy {
+// The same two edits worked out against a pending top instead of the file, for the per-session
+// store: the caller replaces the store's policy with the returned top (which validates it), and
+// a live allow addition is then applied to the running proxy by the session, with its durable
+// permissions record, exactly as the file save below was applied before.
+export function networkAllowTop(top: Record<string, unknown>, rawEntry: unknown): { top: Record<string, unknown>; network: NetworkPolicy } {
   if (typeof rawEntry !== 'string') throw new RightsError('"host" must be a string')
   const entry = rawEntry
-  const top = readTop(projectRoot, preset)
   const current = parseNetworkPolicy(networkOf(top))
   if (current.mode !== 'restricted') {
     throw new RightsError('the network is open, so there is no allowlist to add to. Switch the mode to restricted first')
@@ -52,17 +55,15 @@ export function saveNetworkAllow(projectRoot: string, rawEntry: unknown, preset:
   if (current.allow.includes(entry)) throw new RightsError(`${JSON.stringify(entry)} is already in the allowlist`)
   parseNetworkPolicy({ mode: 'restricted', allow: [entry] })
   const nextNetwork = networkObject('restricted', current.presets, [...current.allow, entry])
-  writePolicyFile(projectRoot, { ...top, version: 1, network: nextNetwork }, preset)
-  return parseNetworkPolicy(nextNetwork)
+  return { top: { ...top, version: 1, network: nextNetwork }, network: parseNetworkPolicy(nextNetwork) }
 }
 
-export function saveNetworkMode(projectRoot: string, rawMode: unknown, confirmation: unknown, preset: PanelPreset | undefined = undefined): NetworkPolicy {
+export function networkModeTop(top: Record<string, unknown>, rawMode: unknown, confirmation: unknown): { top: Record<string, unknown>; network: NetworkPolicy } {
   if (rawMode !== 'open' && rawMode !== 'restricted') throw new RightsError('"mode" must be "open" or "restricted"')
   const mode: NetworkMode = rawMode
   const expected = modeConfirmation(mode)
   if (confirmation !== expected) throw new RightsError(`the mode change was not confirmed. The confirmation text is: ${expected}`)
 
-  const top = readTop(projectRoot, preset)
   let presets: string[] = []
   let allow: string[] = []
   try {
@@ -72,8 +73,19 @@ export function saveNetworkMode(projectRoot: string, rawMode: unknown, confirmat
   } catch {
   }
   const nextNetwork = mode === 'restricted' ? networkObject(mode, presets, allow) : { mode: 'open' }
-  writePolicyFile(projectRoot, { ...top, version: 1, network: nextNetwork }, preset)
-  return parseNetworkPolicy(nextNetwork)
+  return { top: { ...top, version: 1, network: nextNetwork }, network: parseNetworkPolicy(nextNetwork) }
+}
+
+export function saveNetworkAllow(projectRoot: string, rawEntry: unknown, preset: PanelPreset | undefined = undefined): NetworkPolicy {
+  const result = networkAllowTop(readTop(projectRoot, preset), rawEntry)
+  writePolicyFile(projectRoot, result.top, preset)
+  return result.network
+}
+
+export function saveNetworkMode(projectRoot: string, rawMode: unknown, confirmation: unknown, preset: PanelPreset | undefined = undefined): NetworkPolicy {
+  const result = networkModeTop(readTop(projectRoot, preset), rawMode, confirmation)
+  writePolicyFile(projectRoot, result.top, preset)
+  return result.network
 }
 
 export function offerableTargets(denials: readonly NetworkDenial[]): Set<string> {

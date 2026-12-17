@@ -396,8 +396,8 @@ ${systemScript}
   }
 
   // The session's staged (unsaved) file and Git changes, from its status answer: held by the
-  // session, never written to .vajra.json until the reviewed batch is saved. Null when there is
-  // no batch (or the answer predates staging, from an older session).
+  // session, entering its pending policy only when the reviewed batch is saved. Null when there
+  // is no batch (or the answer predates staging, from an older session).
   function draftOf(status) {
     if (!status || !status.draft) return null;
     var draft = status.draft;
@@ -795,8 +795,8 @@ ${systemScript}
     into.appendChild(wrap);
   }
 
-  // Restart a running session from here: the same verified signal as vajra restart. It reads the rules on disk again
-  // and resumes the agent. A headless session has no restart loop, so it gets no button. Alongside it, the
+  // Restart a running session from here: the same verified signal as vajra restart. It resumes the agent
+  // under this session's pending rules. A headless session has no restart loop, so it gets no button. Alongside it, the
   // session's own pending change (from its control socket) gets its Apply: a live network change applies
   // with no restart, any other pending change applies and restarts through the socket, saying why first.
   // While file or Git changes are staged (unsaved), neither button is offered: the one way to restart
@@ -831,10 +831,10 @@ ${systemScript}
           pollSessions();
         }, function (error) { if (forId !== selectedId) return; show(error.message, true); pollDetail(); });
       };
-      button.title = 'Reads the rules on disk again and resumes the agent.';
+      button.title = 'Resumes the agent under this session\u2019s pending rules.';
       wrap.appendChild(button);
       into.appendChild(wrap);
-      if (session.rulesChanged) into.appendChild(el('span', 'muted', 'The rules on disk differ from the ones this session started with.'));
+      if (session.rulesChanged) into.appendChild(el('span', 'muted', 'This session\u2019s pending rules differ from the ones it is running with.'));
     }
     var change = status && status.change;
     // What the session itself says the change needs, and what the restart would end (text only: process names come from the shell).
@@ -1062,10 +1062,10 @@ ${systemScript}
   }
 
   // One rights tick, bound to the session it was rendered for: it stages the change with the
-  // session (nothing is written to .vajra.json yet; the review panel in the Files tab is where the
+  // session (nothing enters its pending policy yet; the review panel in the Files tab is where the
   // batch is saved or discarded). What was ticked is kept as pending until the session answers, so
   // a poll re-render in between cannot untick it; a refused tick is dropped and the tree goes back
-  // to what the session holds, staged or on disk.
+  // to what the session holds, staged or pending.
   function stageRights(forId, entry, desired) {
     controlPendingRights[entry.path] = { read: desired.read, write: desired.write, delete: desired.delete, create: desired.create };
     if (lastDetail) renderDetail(lastDetail);
@@ -1125,9 +1125,10 @@ ${systemScript}
 
   // The review of everything staged in the Files tab, before any of it is saved: each right that
   // would change (allowed/not allowed, before and after), the Git change, why a restart is needed,
-  // and the restart preview (what resumes, what ends). Saving writes the whole batch to
-  // .vajra.json at once and restarts the shell, applying anything already saved too; discarding
-  // forgets the batch and leaves the file unchanged. The one save action is labelled for both.
+  // and the restart preview (what resumes, what ends). Saving puts the whole batch into this
+  // session's pending policy at once and restarts the shell, applying anything already pending
+  // too; discarding forgets the batch and leaves the pending policy unchanged. The one save
+  // action is labelled for both.
   function renderDraftReview(into, detail) {
     var forId = detail.session.id;
     var status = controlSessionId === forId ? controlStatus : null;
@@ -1137,7 +1138,7 @@ ${systemScript}
     var editsInFlight = Object.keys(controlPendingRights).length > 0 || controlPendingGit !== null;
     box.id = 'draft-review';
     box.appendChild(el('h3', 'subhead', 'Unsaved changes \\u2014 review before saving'));
-    line(box, 'These changes are held by this session only. They have not been written to .vajra.json, and the running shell is unchanged.', 'muted');
+    line(box, 'These changes are held by this session only. They are not yet in its pending rules, and the running shell is unchanged.', 'muted');
     (draft.rights || []).forEach(function (entry) {
       var label = entry.path === '' ? '(project root)' : entry.path + (entry.isDir ? '/' : '');
       var diffs = [];
@@ -1155,11 +1156,11 @@ ${systemScript}
     var explanation = ctlChangeDetail({ reasons: draft.reasons || [] }, status.preview);
     if (explanation) line(box, explanation);
     if (!status.preview) line(box, 'The restart preview is not available for this session, so what resumes and what ends cannot be shown here.', 'muted');
-    if (status.change && status.change.kind === 'restart') line(box, 'Saving and restarting also applies the changes already saved in .vajra.json.', 'muted');
+    if (status.change && status.change.kind === 'restart') line(box, 'Saving and restarting also applies the changes already in this session\u2019s pending rules.', 'muted');
     if (draft.conflict) line(box, draft.conflict, 'muted');
     var row = el('div', 'draft-actions');
     if (confirmDiscardDraft) {
-      row.appendChild(el('span', '', 'Discard all unsaved file and Git changes? .vajra.json will not change.'));
+      row.appendChild(el('span', '', 'Discard all unsaved file and Git changes? This session\u2019s pending rules will not change.'));
       var yes = el('button', 'confirm', 'Yes, discard them');
       yes.type = 'button';
       yes.disabled = savingDraft || editsInFlight;
@@ -1168,7 +1169,7 @@ ${systemScript}
         api('/api/sessions/' + encodeURIComponent(forId) + '/control/draft/discard', {}).then(function () {
           if (forId !== selectedId) return;
           confirmDiscardDraft = false;
-          show('Discarded the unsaved changes. .vajra.json was not changed.', false);
+          show('Discarded the unsaved changes. This session\u2019s pending rules were not changed.', false);
           pollDetail();
         }, function (error) { if (forId !== selectedId) return; show(error.message, true); pollDetail(); });
       };
@@ -1181,7 +1182,7 @@ ${systemScript}
       var save = el('button', '', 'Save changes and restart shell');
       save.type = 'button';
       save.disabled = savingDraft || editsInFlight || !!draft.conflict;
-      save.title = draft.conflict ? 'Saving is refused until the unsaved changes are discarded: ' + draft.conflict : 'Writes the reviewed changes to .vajra.json together, then restarts the shell.';
+      save.title = draft.conflict ? 'Saving is refused until the unsaved changes are discarded: ' + draft.conflict : 'Puts the reviewed changes into this session\u2019s pending rules together, then restarts the shell.';
       save.onclick = function () {
         if (savingDraft || Object.keys(controlPendingRights).length > 0 || controlPendingGit !== null) return;
         savingDraft = true;
@@ -1275,8 +1276,8 @@ ${systemScript}
     }
   }
 
-  // Network, upper half: the rules themselves, applied against on disk, exactly as the session
-  // shows them. The mode switch asks with the session's own confirmation text (the session compares
+  // Network, upper half: the rules themselves, applied against this session's pending rules,
+  // exactly as the session shows them. The mode switch asks with the session's confirmation text (the session compares
   // the same text back), and the add box's half-typed host lives in a variable, so the poll rebuild
   // neither loses it nor moves focus away from it while it is being typed.
   function renderNetworkRules(into, detail) {
@@ -1287,26 +1288,26 @@ ${systemScript}
     var data = controlNetwork;
     var applied = data.applied, pending = data.pending;
     var modeText = applied ? 'Applied: ' + applied.mode : 'No shell is running yet';
-    if (pending && (!applied || pending.mode !== applied.mode)) modeText += ' \\u00b7 on disk: ' + pending.mode;
+    if (pending && (!applied || pending.mode !== applied.mode)) modeText += ' \\u00b7 pending: ' + pending.mode;
     line(into, modeText);
     var appliedBox = el('div');
     var pendingBox = el('div');
     into.appendChild(appliedBox);
     into.appendChild(pendingBox);
     if (applied && pending && ctlSameNetwork(applied, pending)) {
-      ctlRenderNetworkList(appliedBox, 'Running shell and on disk (the same rules)', applied, 'same', null, controlEffectiveOpen);
+      ctlRenderNetworkList(appliedBox, 'Running shell and pending rules (the same rules)', applied, 'same', null, controlEffectiveOpen);
       if (data.problem) ctlLine(pendingBox, 'The rules cannot be used: ' + data.problem, 'muted');
     } else {
       ctlRenderNetworkList(appliedBox, 'Applied to the running shell', applied, 'applied', null, controlEffectiveOpen);
-      ctlRenderNetworkList(pendingBox, 'On disk (takes effect after Apply and restart shell)', pending, 'pending', applied, controlEffectiveOpen);
+      ctlRenderNetworkList(pendingBox, 'Pending for this session (takes effect after Apply and restart shell)', pending, 'pending', applied, controlEffectiveOpen);
       if (data.problem) ctlLine(pendingBox, 'The rules cannot be used: ' + data.problem, 'muted');
     }
     renderControlDenials(into, detail, data.denials || []);
-    var diskMode = pending ? pending.mode : applied ? applied.mode : 'open';
-    var toggle = el('button', '', diskMode === 'restricted' ? 'Switch to open networking' : 'Switch to restricted networking');
+    var pendingMode = pending ? pending.mode : applied ? applied.mode : 'open';
+    var toggle = el('button', '', pendingMode === 'restricted' ? 'Switch to open networking' : 'Switch to restricted networking');
     toggle.type = 'button';
     toggle.onclick = function () {
-      var next = diskMode === 'restricted' ? 'open' : 'restricted';
+      var next = pendingMode === 'restricted' ? 'open' : 'restricted';
       var text = data.confirm && data.confirm[next];
       // The session compares the same text, so the consequence has to be on screen and approved.
       if (!text || !window.confirm(text)) return;
@@ -1327,7 +1328,7 @@ ${systemScript}
     input.value = controlAddHostDraft;
     input.placeholder = 'host.example:443';
     input.setAttribute('aria-label', 'Add a host');
-    input.disabled = diskMode !== 'restricted';
+    input.disabled = pendingMode !== 'restricted';
     input.oninput = function () {
       controlAddHostDraft = input.value;
       detailFocusKind = 'addhost';
@@ -1336,7 +1337,7 @@ ${systemScript}
     restoreFilterFocus(input, 'addhost');
     var addButton = el('button', '', 'Add host');
     addButton.type = 'button';
-    addButton.disabled = diskMode !== 'restricted';
+    addButton.disabled = pendingMode !== 'restricted';
     addButton.onclick = function () {
       var host = controlAddHostDraft.trim();
       if (!host) return;

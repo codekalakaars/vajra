@@ -98,8 +98,8 @@ test('security: grants cannot cover the config directory under a symlinked spell
   }
   const grant = path => ({ grantsRead: [{ path, source: 'default' }], grantsWrite: [] })
   assert.throws(() => validateGrantsForSession(grant(realConfigDir), context), /configuration directory/)
-  assert.throws(() => validateGrantsForSession(grant(activityDir), context), /activity/)
-  assert.throws(() => validateGrantsForSession(grant(join(home, '.local', 'state', 'vajra')), context), /activity/)
+  assert.throws(() => validateGrantsForSession(grant(activityDir), context), /private state/)
+  assert.throws(() => validateGrantsForSession(grant(join(home, '.local', 'state', 'vajra')), context), /private state/)
   const shared = join(root, 'shared')
   mkdirSync(shared, { recursive: true })
   validateGrantsForSession(grant(shared), context)

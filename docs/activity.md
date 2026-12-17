@@ -68,7 +68,7 @@ Stable: keys may be added, never removed, renamed or retyped.
 | `session.command` | Words, redacted; `null` for a plain shell or old record |
 | `session.startedAt`, `.endedAt` | ISO-8601; `endedAt` is `null` while running |
 | `session.durationMs`, `.exitCode`, `.running` | Duration, exit code or `null`, still alive |
-| `session.policy`, `.policySource` | Policy line; `file`, `preset` or `unknown` |
+| `session.policy`, `.policySource` | Policy line and its class: `preset` (`balanced`/`review`), `session` (`imported` or `dashboard`), `file` (a legacy session), or `unknown`. The full rules snapshot and source are in `permissions` |
 | `session.network` | `open`, `restricted` or `learning` |
 | `session.sources` | `{net, exec, files, changes}`: what was recording |
 | `session.liveChanges` | Changes were computed now |
@@ -160,6 +160,8 @@ remove a finished session's record one at a time (or all shown at once); a
 running record is refused there too.
 
 - A **running** session is never removed (so it can push past the limits).
+- Permission-only sessions (no activity record) follow the same age and count
+  limits on their `vajra.db` rows.
 - Age counts from when a session ended.
 - Only real session folders are removed; links are unlinked, not followed.
 
@@ -180,10 +182,18 @@ start.
 and `vajra activity show` links to it. `activity export` includes it as a
 `Permissions` section in the Markdown and a `permissions` key in the JSON (an
 array of revisions, or `"unknown"` for a session from before it was recorded).
-`prune` removes the rows with the session.
+Each revision records the policy source (preset, imported file with its SHA-256,
+or dashboard), the rules snapshot, grants, network, environment, Git mode, view
+and kernel grants, and when it was in force. `prune` removes the rows with the
+session; permission-only sessions with no activity record are pruned under the
+same limits.
 
 ## The rules a session is running
 
-A hash of the policy file at start is kept (and updated on restart or a live
-network change), so `vajra status` and the dashboard can say the rules changed.
-The file's text is never stored.
+Current sessions keep append-only permissions revisions in the SQLite database `vajra.db`: one at
+start, a new one on each dashboard restart under changed rules, and a new one
+when a host is added live. `vajra status` shows `recorded` for such a session,
+and `vajra why --session` answers from its latest recorded snapshot. Editing or
+creating a checkout `.vajra.json` does not change them. An older session with
+no recorded permissions falls back to comparing `.vajra.json` with the hash it
+started with (`changed` or `current` in `vajra status`).

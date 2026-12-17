@@ -20,9 +20,8 @@ committing is something you opt into.
 | `remote add`, `push -u`, upstream setup, `submodule add`, `worktree add` | Fail | Fail |
 | `.git/config`, hooks, attributes, alternates | Read-only | Read-only |
 
-A project's `.vajra.json` cannot switch commit mode on by itself: it applies
-only for a file you [trusted](user-config.md#your-consent-to-one-file).
-Everything here was tested on Linux with Git 2.43.0, through the real
+A checkout `.vajra.json` is never read at launch, so it cannot switch commit
+mode on. Everything here was tested on Linux with Git 2.43.0, through the real
 bubblewrap, Landlock and seccomp stack.
 
 ### Turning commit mode on
@@ -30,12 +29,14 @@ bubblewrap, Landlock and seccomp stack.
 Only the developer can, and only three ways reach it (path rules naming
 `.git` or anything inside it are refused):
 
-- the dashboard's Git mode (`vajra ui`), saved into `.vajra.json`;
-- the top-level `"git": "commit"` in `.vajra.json`, which applies only for a
-  file you trusted with `vajra trust` (or wrote yourself);
+- the dashboard's Git mode (`vajra ui`), staged and applied to the selected
+  running session's pending rules; applying it restarts that session and
+  appends a permissions revision (no checkout file is written);
+- the top-level `"git": "commit"` in a policy file passed with
+  `--policy <path>` for one session, or in your own configuration;
 - `--git commit` on a session command (`vajra run --git commit -- ...`,
   `vajra --git commit`, `vajra --git commit claude`), for that run only:
-  nothing is written or trusted, and the protections above still apply.
+  nothing is written, and the protections above still apply.
 
 When Git is read-only, Vajra says so before the session starts (the startup
 status block and, for an agent, its sandbox notice name the blocked writes),

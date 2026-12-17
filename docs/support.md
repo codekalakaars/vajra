@@ -20,7 +20,7 @@ Run `vajra doctor`: it checks your machine and exits 1 if Vajra cannot run.
 | Tools | `bubblewrap` (only 0.9.0 measured, no version floor), Node 22.13+; building also needs pnpm and Rust |
 | Agents | Claude Code, OpenCode, Codex, with their measured [host lists](agent-hosts.md). Other hosts are allowed by adding `host:443` |
 | Ecosystems (measured) | Node (npm, pnpm; yarn and bun via the npm preset), Python pip, Go, Rust (`cargo fetch`), Maven and Gradle (Maven Central; the Gradle plugin portal is not proven enough), Composer, Deno, C/C++ with make or cmake. See [ecosystems.md](ecosystems.md) |
-| CLI | Every command in [cli.md](cli.md), `.vajra.json`, your configuration, the dashboard, restricted networking and loopback, read-only Git with opt-in commit mode, activity records, overload protection and disk caps |
+| CLI | Every command in [cli.md](cli.md), explicit policy files (`--policy`), your configuration, the dashboard, restricted networking and loopback, read-only Git with opt-in commit mode, activity and permissions records, overload protection and disk caps |
 
 ### Experimental
 
@@ -129,8 +129,8 @@ A kernel with no Landlock is always refused. Tested in
 
 `VAJRA_ALLOW_DEGRADED=1` (exactly `1`) runs on a partly capable kernel, with a
 `DEGRADED SANDBOX` warning. On ABI 2 and below files can be truncated; on ABI 1
-moves are also unrestricted. The view and seccomp still apply. It cannot be set
-from `.vajra.json`, because accepting a weaker sandbox is your decision.
+moves are also unrestricted. The view and seccomp still apply. It is not a
+policy key, because accepting a weaker sandbox is your decision.
 
 ## Installing without a build toolchain
 
@@ -158,16 +158,17 @@ quick start.
 
 | File | Written by | If the version is unknown |
 |------|------------|---------------------------|
-| `<project>/.vajra.json` | `init`, dashboard, `undo` | Refused; unknown keys too |
+| `<project>/.vajra.json` | Compatibility exports: `init --yes`, `undo`, legacy `--learn-write` (never read at launch) | Refused when passed with `--policy`; unknown keys too |
 | `<config>/config.json` | `config set` | Refused |
+| `<state>/vajra.db` | Outer `vajra`: append-only session permission revisions and end records | Existing rows are kept; a database made before a table existed still opens |
 | `<state>/activity/<session>/meta.json` | Each session | Skipped in listings |
 | `…/events.jsonl` | Tracer, proxy | Unknown event kinds ignored |
 | `…/baseline.json` | Session start | Not compared against |
 | `<state>/ui.json` | `vajra ui` | Ignored |
 | `<state>/control/<pid>.sock` | A running session | A socket; removed at end |
 | `<state>/guardrails/<pid>.json` | A session with a disk cap | Not counted in the total |
-| `<state>/policy-history/…` | Dashboard edits | Loaded by the real loader; rolled back if it cannot start |
-| `<state>/policy-trust/…` | Sessions without a policy file | Read as empty (the safe side) |
+| `<state>/policy-history/…` | Legacy compatibility file writes (`init`, `--learn-write`, `undo`) | Loaded by the real loader; rolled back if it cannot start |
+| `<state>/policy-trust/…` | Legacy `vajra trust` records | Read as empty (the safe side); never authorises a launch |
 | `<state>/opencode-state/` | First OpenCode session | The sandbox's own persistent copy of OpenCode's state folder, seeded once from the host folder (never its registration, lock or handoff files, never through a link); the shell sees it at OpenCode's usual state path, and the host folder is not mounted. Deleting it reseeds from the host folder at the next OpenCode session |
 | `<state>/opencode-state.seeded` | The seeding above | Empty marker: the copy exists. A version that does not know it reseeds nothing and mounts the folder as it finds it |
 | Session cgroup folders | Kernel limits | Removed when the session ends |

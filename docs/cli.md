@@ -23,7 +23,7 @@ prints a table. JSON output is unchanged either way.
 | `vajra` | Open a confined shell in this project |
 | `vajra claude`, `vajra opencode`, `vajra codex` | Start that agent, confined, with only its own state |
 | `vajra run -- <command> [args...]` | Run one command confined |
-| `vajra init` | Propose a project policy, and write `.vajra.json` if you agree |
+| `vajra init` | Propose a policy; print (`--print`) or export (`--json`) it, or explicitly write a compatibility `.vajra.json` (`--yes`) |
 | `vajra doctor` | Check whether this machine can run Vajra |
 | `vajra why [--session <session>] [--project <dir>] [--op <operation>] [--agent <list>] [--network open\|restricted] [--json] <path\|host:port>` | Explain what an agent could do with a path or host, optionally for a running session or one operation |
 | `vajra config path\|show\|validate\|set\|unset` | See and change your own [configuration](user-config.md) |
@@ -32,9 +32,9 @@ prints a table. JSON output is unchanged either way.
 | `vajra status [--json]` | List running sessions |
 | `vajra stop <session\|all> [--force]` | Stop sessions |
 | `vajra ui [--port <n>] [--open] [--new] [--stop] [--foreground]` | Run the [dashboard](dashboard.md) |
-| `vajra restart [session]` | Restart a session with the rules now on disk |
-| `vajra undo [--list] [--steps <n>] [--yes]` | Restore an earlier `.vajra.json` |
-| `vajra trust` | Review and accept a `.vajra.json` that loosens the defaults |
+| `vajra restart [session]` | Restart a session with its pending rules and resume its agent |
+| `vajra undo [--list] [--steps <n>] [--yes]` | Restore an earlier compatibility `.vajra.json` from a legacy file write (file management; sessions and the dashboard never write it) |
+| `vajra trust` | Manage the legacy trust record for a checkout `.vajra.json` (never read at launch, so never used to authorise one) |
 | `vajra bugreport` | Write a support report |
 | `vajra completion <bash\|zsh\|fish>` | Print a shell completion script |
 
@@ -65,10 +65,10 @@ after `run` takes the value after `run`.
 
 | Option | Effect |
 |--------|--------|
-| `--project <path>` | Project root, instead of the current directory. From a subdirectory, interactive sessions offer the nearest enclosing policy. Headless and noninteractive sessions use the current directory unless this option is given. |
+| `--project <path>` | Project root, instead of the current directory (the default). A checkout `.vajra.json` in either place is not read. |
 | `--name <label>` | Session name (1 to 40 printable characters) |
 | `--agent <list>` | Which agents' state to grant: names, `all` or `none` |
-| `--preset <balanced\|review>` | Policy to use when there is no `.vajra.json` |
+| `--preset <balanced\|review>` | In-memory policy for this run: `balanced` (the default) or `review` (read-only); cannot be combined with `--policy` |
 | `--allow-home-project` | Accept `$HOME` itself as the project |
 | `--allow-unscrubbed-git-config` | Show git config with its credentials |
 | `--git commit` | This run only: allow writes under `.git` (add, commit, branch); config, hooks and protected pieces stay read-only. The only accepted value |
@@ -92,6 +92,7 @@ after `run` takes the value after `run`.
 | `--allow-delete <path>` | Let this session delete in a path in the project (repeatable) |
 | `--deny-read <path>` | Hide a path in the project from this session (repeatable) |
 | `--permissions-from <session>` | Reuse another session's three grants above, from this project only |
+| `--policy <path>` | Apply this policy file for one session only: a regular file (not a link) of at most 1 MiB, read once as a snapshot. Passing the flag is your consent; the file's keys apply as given (no floor, no trust prompt, no historical record), keys it omits fall back to your configuration and the defaults, and the source and SHA-256 are recorded with the session. Cannot be combined with `--preset` |
 
 **Network**
 
@@ -126,20 +127,38 @@ after `run` takes the value after `run`.
 | `--trace-reads` | Also record file reads (implies `--trace`) |
 | `--no-trace` | Record neither |
 | `--learn` | Run as usual, then propose file rights |
-| `--learn-write` | With `--learn`, write those rights to `.vajra.json` |
+| `--learn-write` | With `--learn`, write those rights to a compatibility `.vajra.json` (legacy export; not read at launch) |
 
 ### Option details
 
-**Session permissions.** `--allow-write`, `--allow-delete` and `--deny-read`
-give this one session a right that `.vajra.json` does not. Paths are relative
-to the project; a folder gets a trailing `/`. They go through the same checks
-as the file, so a right the kernel cannot express exactly (such as delete with
-no write) is refused at startup, never loosened. Nothing is written to
-`.vajra.json` and the next session starts without them. The result is recorded
-(see [Session permissions](#session-permissions)). `--permissions-from` takes
+**Session permissions.** A checkout `.vajra.json` is never read at launch.
+`--allow-write`, `--allow-delete` and `--deny-read` give this one session a
+right on top of the preset/configuration policy. Paths are relative to the
+project; a folder gets a trailing `/`. They go through the same checks as a
+policy file, so a right the kernel cannot express exactly (such as delete with
+no write) is refused at startup, never loosened. Nothing is written to any
+checkout file and the next session starts without them. The result is recorded
+(see [Session permissions](#session-permissions)); each start, dashboard restart
+and live host addition appends a revision. `--permissions-from` takes
 only those three grants from an earlier session of the same project and adds
-the ones you type; the floor, your configuration and the network are worked
-out again, and a session from another project is refused.
+the ones you type; your configuration and the network are worked out again,
+and a session from another project is refused.
+
+**Policy file for one run.** `--policy <path>` applies a named policy file
+(for example a reviewed `.vajra.json` you saved out of a checkout, or
+`vajra init --json` output) to this session only, and `--policy` cannot be
+combined with `--preset` (exit 125). The path is relative to the host's current
+directory; it must be a regular file, not a symbolic link, of at most 1 MiB.
+It is read once, validated like any session policy, and passed as one snapshot
+to both the outer view and the inner guard, so a later edit on disk changes
+nothing for this session, including on a restart. Naming it on the command
+line is the consent — there is no trust prompt and no historical trust record
+is consulted. Its stated keys are applied as given (your configuration does not
+floor them); keys it omits fall back to your configuration and the built-in
+defaults. The source, the file's SHA-256 and the snapshot's rules are recorded
+with the session's permissions, so `vajra session permissions` and
+`vajra why --session` can name and explain them. A rule the kernel cannot
+express exactly is refused at startup, never loosened.
 
 **Project.** Vajra refuses `$HOME`, a parent of it, `/`, and system directories
 (`/usr`, `/etc`, `/var`, `/bin`, `/sbin`, `/lib*`, `/opt`, `/proc`, `/sys`,
@@ -152,9 +171,15 @@ starts in the current directory if it is inside the project.
 **Name.** Shown in `vajra status`, activity records and the shell prompt, and
 accepted wherever a session id is. Default: `<agent-or-shell>@<folder>`.
 
-**Preset.** `balanced` is what `vajra init --yes` would write and is the
-default; `review` is read-only. Nothing is written. A project's `.vajra.json`
-wins. An explicit `--preset` beats your configuration's `preset`.
+**Preset.** `balanced` is the default in-memory policy: the `vajra init`
+proposal (filtered environment, restricted network, detected secrets hidden,
+no write or delete anywhere, and create at the project root unless a hidden
+secret sits directly in that root). `review` is read-only, including no root
+create; it has no `env` key, so without an `env` setting in your configuration
+it passes your environment through (with the warning naming secret-looking
+variables). Nothing is written, and a checkout `.vajra.json` never wins over
+it. An explicit `--preset` beats your configuration's `preset` for that run,
+and cannot be combined with `--policy`.
 
 **Git config.** By default credentials (URL userinfo, auth headers,
 secret-named keys, inline helpers) are removed from the copy the shell sees. A
@@ -162,13 +187,14 @@ config file that cannot be parsed refuses the start (125) unless you pass the
 flag. See [git-access.md](git-access.md).
 
 **Git commit mode.** `--git commit` turns commit mode on for this run only,
-whatever `.vajra.json` or your configuration says; nothing is written and
-nothing is trusted. It is the developer's own typed choice, like
+whatever a policy file passed with `--policy` or your configuration says;
+nothing is written. It is the developer's own typed choice, like
 `--network open`. Config, hooks and the other protected pieces stay read-only,
-and the same startup refusals apply as with `"git": "commit"` in a file (for
-example, no `.git` directory refuses the start). The saved ways to allow
-commits are the dashboard's Git mode and the top-level `"git": "commit"` in
-`.vajra.json`, which a project file needs your consent (`vajra trust`) for.
+and the same startup refusals apply as with `"git": "commit"` in a policy file
+(for example, no `.git` directory refuses the start). The other ways to allow
+commits are a `"git": "commit"` in a file you pass with `--policy <path>` for
+one run, and the dashboard's Git mode, which restarts the running session
+with it. A checkout `.vajra.json`'s `"git"` key alone does nothing.
 See [git-access.md](git-access.md).
 
 **Headless.** Stdout carries only the command's output. SIGINT, SIGTERM and
@@ -184,8 +210,10 @@ cannot be opened, the session says to run `vajra ui` for the address.
 `--no-browser` wins over `--open`.
 
 **Network.** `restricted` allows only the agent's model API and the registries
-of what the project uses. `open` shares the host network and warns. Comes from
-the command line only. See [network-policy.md](network-policy.md).
+of what the project uses. `open` shares the host network and warns. The flag
+beats the session policy for that run; otherwise the preset (or your
+configuration, or an imported policy's `network` key) decides. See
+[network-policy.md](network-policy.md).
 
 - `--learn-network` keeps the other proxy checks: port 443 only, no IP literals,
   no private addresses. It is not a restricted network.
@@ -205,8 +233,12 @@ overshoot.
 - There is no polling process limit unless you set one; `0` turns limits off.
 - Where a delegated cgroup2 parent exists, kernel limits apply automatically.
   With `--cgroup-dir`, a parent that cannot apply them refuses the start (125).
-- A flag beats your configuration and `.vajra.json`; a project may tighten your
-  limits, never loosen them.
+- A limit flag beats everything for that run. Your configuration overrides
+  the preset's limits; where it sets none, the built-in defaults apply. A
+  policy file passed with `--policy` supplies the keys it states as given and
+  takes omitted keys from your configuration and the defaults; its
+  `overload.enabled: false` is still ignored unless you disabled the guard
+  yourself.
 
 Details: [overload.md](overload.md) and
 [project-policy.md](project-policy.md#the-limits-key).
@@ -218,8 +250,9 @@ tracing costs about 0.2 ms per file write. See
 [activity-trace.md](activity-trace.md).
 
 **Learn mode** loosens nothing, and reports secret and outside-project paths
-without proposing them. `vajra undo` reverts what `--learn-write` wrote. See
-[learn.md](learn.md).
+without proposing them. `--learn-write` writes a compatibility `.vajra.json`,
+which is not read at launch; pass it with `--policy` for one run. `vajra undo`
+reverts what it wrote (legacy file management). See [learn.md](learn.md).
 
 **Notice.** Without `--no-notice`, Vajra's launchers tell Claude, OpenCode and
 Codex they are sandboxed; an instruction you pass yourself is left alone.
@@ -269,7 +302,7 @@ own variables. Values are never printed.
 | Mode | What passes |
 |------|-------------|
 | Filtered (balanced default) | A base set, the granted agents' variables, and what `allow` names |
-| Passthrough (a file that omits `env`) | Everything except `deny`; secret-looking names are warned about |
+| Passthrough (a policy that omits `env`, including `--preset review` with no configured `env`) | Everything except `deny`; secret-looking names are warned about |
 
 ### The dashboard at a terminal (`VAJRA_DASHBOARD`, `VAJRA_DASHBOARD_PORT`)
 
@@ -348,12 +381,18 @@ The exit code is the command's own, except:
 ## `vajra init`
 
 Inspects the project and prints the detected ecosystems, each proposed right
-with its reason, and the risks. Writes `.vajra.json` only after a yes.
+with its reason, and the risks. The preferred outputs write nothing:
+`--print` shows the proposal and `--json` prints it as a policy-file body you
+can save and pass for one run with `--policy <path>`. `--print` and `--json`
+each cannot be combined with `--yes` or with each other (exit 125). Writing
+`.vajra.json` is an explicit compatibility step only (after a yes, or `--yes`
+without asking): a checkout `.vajra.json` is not read at launch.
 
 | Option | Effect |
 |--------|--------|
 | `--print` | Show the proposal, write nothing |
-| `--yes` | Write without asking (required with no terminal) |
+| `--json` | Print the proposal as JSON, write nothing |
+| `--yes` | Write `.vajra.json` without asking (required with no terminal) |
 | `--force` | Replace an existing `.vajra.json` |
 | `--git commit` | Allow commits (the only accepted value) |
 | `--create-output-dirs` | Create missing build output folders |
@@ -361,9 +400,11 @@ with its reason, and the risks. Writes `.vajra.json` only after a yes.
 **What it proposes**
 
 - **No write or delete anywhere.** Every existing file and folder is
-  read-only, and only the project root can create new names. At a terminal
-  `vajra init` lists the top-level folders and asks which to make writable
-  (by number or name) before it asks to write. `--yes` and `--print` never ask.
+  read-only, and only the project root can create new names. When a hidden
+  secret sits directly in the root (such as `.env` or a root `*.pem`/`*.key`),
+  root create is disabled too and startup says so. At a terminal `vajra init`
+  lists the top-level folders and asks which to make writable (by number or
+  name) before it asks to write. `--yes`, `--print` and `--json` never ask.
 - A restricted network with the presets of installed agents and the project's
   registries.
 - A filtered environment.
@@ -374,12 +415,15 @@ with its reason, and the risks. Writes `.vajra.json` only after a yes.
   and says to move it into a folder hidden as a whole (such as `secrets/`)
   or remove it.
 
-Without `--force` an existing file is kept and the differences printed. The file
-it writes is trusted. With no terminal and no `--yes` it exits 1.
+Without `--force` an existing file is kept and the differences printed; the
+file it writes is a compatibility export, not a launch input. With no
+terminal and no `--yes` (and no `--print` or `--json`) it exits 1.
 
 `--create-output-dirs` creates only build folders (such as `dist` or `target`)
-and proposes write and delete for the ones it creates. It never creates
-`node_modules`, `venv`, `vendor` or dot folders, and never goes through a link.
+and adds write and delete for the ones it creates. With `--print` it lists
+what would be created and writes nothing; `--json` prints the proposal alone.
+It never creates `node_modules`, `venv`, `vendor` or dot folders, and never
+goes through a link.
 
 ## `vajra doctor`
 
@@ -412,7 +456,7 @@ A row is `ok`, `problem` (✘, with the cause and fix) or `info` (ℹ).
 | Overload guard, Cgroups | Which limits apply |
 | claude, opencode, codex | Installed, version, state folder |
 | Plain shell | Which agents `vajra` would grant |
-| Project file | Keys ignored until you trust them |
+| Project file | Not reported: a checkout `.vajra.json` here is never read at launch |
 | Activity, Dashboard | State folders are private; socket path fits |
 
 It changes nothing, makes no outside network call, and never runs an agent or
@@ -457,10 +501,11 @@ vajra bugreport [--session <session>] [--output <file>] [--json]
 ```
 
 Writes one Markdown file (mode 0600, never overwriting) to attach to an issue.
-It holds system details, the doctor rows, the effective policy and limits, and
-one session (the last, or `--session`). Paths, user and host names and secrets
-are replaced, and no file contents are included. **Read it before sharing it.**
-It starts no session, and notes anything it could not gather.
+It holds system details, the doctor rows, a fresh launch's policy source and
+limits, and one session (the last, or `--session`) with its recorded permission
+revisions. Paths, user and host names and secrets are replaced, and no file
+contents are included. **Read it before sharing it.** It starts no session,
+and notes anything it could not gather.
 
 | Exit code | Meaning |
 |-----------|---------|
@@ -475,7 +520,9 @@ vajra why [--session <session>] [--project <dir>] [--op <operation>] [--agent <l
 vajra why [--session <session>] [--project <dir>] [--op <operation>] [--agent <list>] [--network open|restricted] [--json] <host>:<port>
 ```
 
-Answers without starting a session, using the same policy a real start would.
+Answers without starting a session, using the same policy a real start would
+(the current directory or `--project`, the preset and your configuration; a
+checkout `.vajra.json` is not read).
 
 - **A path:** whether it is visible, readable and writable, and which rule
   decided. Answers for paths outside the project are wrong in two cases: with a
@@ -487,41 +534,48 @@ Answers without starting a session, using the same policy a real start would.
   host. The verdict evaluates Vajra's policy. Ordinary filesystem permissions,
   executable file format and other operating-system checks still apply.
   Exit 0 then means that operation is allowed by the policy; a refusal prints the
-  deciding rule and a `fix:` line saying what to change (which `.vajra.json`
-  entry or configuration grant would allow it), plus the `vajra why` command
-  to re-check afterwards. A file operation on a host, or `connect` on a path,
-  is a usage error. For a path under `.git` the fix never names a path entry
-  (the loader refuses those): it names git commit mode — the top-level
-  `"git": "commit"` in `.vajra.json` (trusted with `vajra trust`), the
-  dashboard's Git mode, or `--git commit` for a run — except for protected
-  pieces such as config and hooks, which stay read-only in both modes.
+  deciding rule and a `fix:` line saying what to change, plus the `vajra why`
+  command to re-check afterwards. A fresh-launch fix names the session policy
+  options (`--allow-write`, `--allow-delete` or `--deny-read`,
+  `--permissions-from`, a policy file passed with `--policy`, or a dashboard
+  draft restarted into a running session) or a configuration grant outside the
+  project. A file operation on a host, or `connect` on a path, is a usage
+  error. For a path under `.git` the fix never names a path entry (the loader
+  refuses those): it names git commit mode — the dashboard's Git mode,
+  `--git commit` for a run, or a policy file with `"git": "commit"` passed
+  with `--policy` — except for protected pieces such as config and hooks,
+  which stay read-only in both modes.
 - **`--project <dir>`:** answer offline for that project instead of the
   current directory, from anywhere. Relative targets are read in that project
   (or in the current subdirectory of it).
 - **`--session <session>`:** answer for a named running session (an id, its
   name, or a unique prefix, as in `vajra status`) instead of a fresh launch,
-  from any directory. The session's own project is used, with the agent,
-  preset and network mode its record kept. The answer also says when the
-  record does not contain the full applied policy, so path and restricted
-  network verdicts are reported as unknown for the session (exit 1). The
-  displayed rules are estimates based on current settings, which can differ
-  from the session's actual settings. The answer also reports whether the
-  policy file has changed since the session started when a hash is available.
-  A learning session (`--learn-network`) allows every host on port 443
-  only. An ended or stale session is refused: its record keeps a hash of the
-  rules it started with, not the rules, so they cannot be reconstructed —
-  use `--project` for an offline answer instead. `--session` cannot be
-  combined with `--agent` or `--network`; `--project` with it must name the
-  session's own project.
+  from any directory. The session's own project is used. For a session with a
+  recorded permissions snapshot (current sessions), the answer is computed
+  from that validated snapshot and its recorded network allowlist and kernel
+  grants, not from current settings or any checkout file; it reports the
+  revision it used. An older session recorded without a full policy falls
+  back to an estimate from current settings, reports path and restricted
+  network verdicts it cannot confirm as unknown (exit 1), and says so. If a
+  recorded snapshot no longer validates against the project (a named path was
+  removed or changed type), the answer falls back to an estimate with a note.
+  The answer also reports whether `.vajra.json` on disk changed since the
+  session started when a hash is available, without using it. A learning
+  session (`--learn-network`) allows every host on port 443 only. An ended or
+  stale session is refused: use `--project` for a fresh-launch answer, or
+  `vajra session permissions <session>` for what that session was allowed.
+  `--session` cannot be combined with `--agent` or `--network`; `--project`
+  with it must name the session's own project.
 
 Without `--op` and `--session` the answer is unchanged: exit 0 means allowed
 or visible (for a path, readable), and `--json` gives the same answer with
 the same stable keys. With either option, `--json` adds `operation`,
 `deletable` and `fix` for a path (`operation` and `fix` for a host), and a
 `session` object (id, pid, project, recorded agent and whether it is certain,
-recorded network mode and policy label, whether the rules changed, and
-notes) plus `uncertain: true` when a verdict could not be confirmed for the
-named session.
+recorded network mode and policy label, revision and whether recorded rules
+were used, whether the checkout file changed, and notes) plus
+`uncertain: true` when a verdict could not be confirmed for the named
+session.
 
 | Exit code | Meaning |
 |-----------|---------|
@@ -529,8 +583,8 @@ named session.
 | 1 | Refused or hidden, an unknown, ended or stale `--session`, or a verdict that cannot be confirmed for the named session |
 | 125 | Usage error, or a policy a start would refuse |
 
-If `.vajra.json` has looser keys you have not trusted, the answer leaves them
-out and says so.
+A checkout `.vajra.json` is not read, so it changes no answer. The legacy
+`vajra trust` record is not consulted either.
 
 ## `vajra config`
 
@@ -585,8 +639,9 @@ A session can be an id, a name, a unique prefix, or `last`.
 - `export` redacts command lines. `--output` writes mode 0600 and needs
   `--force` to overwrite.
 - `prune` defaults to 200 sessions, 30 days and 500 MiB, which also apply
-  automatically at each start. It never removes a running session; `--dry-run`
-  only lists.
+  automatically at each start. It also removes permission-only sessions that
+  have no activity record under the same limits. It never removes a running
+  session; `--dry-run` only lists.
 
 ## Session permissions
 
@@ -595,16 +650,21 @@ vajra session permissions [id|name|last] [--json]
 ```
 
 Shows what one session was allowed to do: the grants typed for it, the rules
-it started with, the network, the environment, the Git mode, what the shell
-could see, the kernel grants, and whether a project file needed your consent.
-Each start, each restart and each host added to a running session adds a
-revision for the same session, so the list shows how the permissions changed.
-A session from before this was recorded shows `unknown`.
+snapshot it started with, the policy source, the network, the environment, the
+Git mode, what the shell could see, the kernel grants and any ignored entries.
+Each revision lists when it was in force (from its timestamp until the next
+revision or the session's end), and a session that never started says its
+revisions were not in force. A session whose activity recording was off is
+still found when it has permissions rows; its header says `activity record:
+none`.
 
-The records are in `vajra.db` in the private state directory (mode 0600, not
-visible in the shell). A session whose permissions cannot be recorded does not
-start. `vajra activity prune` removes a session's records with the session, and
-`vajra activity show` and `export` link to them.
+The records are append-only rows in the SQLite database `vajra.db` in the
+private state directory (mode 0600, not visible in the shell). Every start, each dashboard restart and each host added
+to a running session appends a revision for the same session, so the list
+shows how the permissions changed; a session from before this was recorded
+shows `unknown`. A session whose permissions cannot be recorded does not start.
+`vajra activity prune` removes a session's records with the session (and
+permission-only rows too), and `vajra activity show` and `export` link to them.
 
 ## `vajra status` and `vajra stop`
 
@@ -613,19 +673,26 @@ vajra status [--json]
 vajra stop <session|all> [--force]
 ```
 
-`status` lists running sessions (id, name, state, pid, age, agent, project,
-network) as an aligned table; on a terminal too narrow for every column,
-each session prints as a labelled block instead. `stale` means its process
-is gone. Under the table it shows:
+`status` lists running sessions (id, name, state, rules, load, pid, age,
+started, agent, project, network, headless, command) as an aligned table; on a
+terminal too narrow for every column, each session prints as a labelled block
+instead. `stale` means its process is gone. Under the table it shows, for each
+session:
 
-- **refused hosts**, with the reason;
+- its **permissions** revision count, when any were recorded, with the
+  `vajra session permissions <id>` hint;
 - whether **kernel limits** are active;
-- any `.vajra.json` keys ignored until trusted;
-- the **dashboard** address, without its token.
+- **refused hosts**, with the reason.
 
-The `RULES` column says `changed` when `.vajra.json` differs from what the
-session started with. `--json` prints
-`{"sessions": [...], "dashboard": {"running", "port"}}`.
+It also reports the **dashboard** address without its token. A checkout
+`.vajra.json` is not read, so status does not report its keys as ignored or
+awaiting trust.
+
+The `RULES` column says `recorded` for a session with recorded permissions
+revisions: its active rules are its latest revision, so a checkout file
+changing says nothing about it. A session from before permissions recording
+falls back to `changed` or `current` by comparing `.vajra.json` with its start.
+`--json` prints `{"sessions": [...], "dashboard": {"running", "port"}}`.
 
 `stop` sends SIGTERM and waits up to 10 s; `--force` then sends SIGKILL. It
 signals a process only after checking it is still that same `vajra` session, so
@@ -669,10 +736,15 @@ address and exits 0. A terminal session also starts one by itself.
 vajra restart [session]
 ```
 
-Rereads `.vajra.json` and resumes the agent, keeping the same session. Without
-an argument it picks the one running session in this project. If there is none,
-it looks for a session in the nearest enclosing project with a policy file.
-Headless sessions cannot be restarted.
+Asks a running session to restart under its pending rules (the session's own
+in-memory policy, including any dashboard edits, not a checkout file) and
+resumes the agent, keeping the same session. A policy imported with `--policy`
+is not re-read from disk: the snapshot it started with stays in use. Without an
+argument it picks the one running session in this project; if there is none, it
+chooses the nearest containing active session project from recorded session
+metadata (never by looking for a legacy `.vajra.json` file) and uses that
+session's pending policy. If several match, it lists their ids and refuses
+until you name one. Headless sessions cannot be restarted.
 
 | Exit code | Meaning |
 |-----------|---------|
@@ -686,7 +758,11 @@ Headless sessions cannot be restarted.
 vajra undo [--list] [--steps <n>] [--yes]
 ```
 
-Edits made in the dashboard keep the last 20 versions of `.vajra.json`.
+Legacy file management: restores an earlier compatibility `.vajra.json`. A
+previous file text is saved when `vajra init` writes over an existing
+`.vajra.json` or `--learn-write` replaces one (newest 20 copies, where the
+shell cannot see them). Neither the dashboard nor a session writes
+`.vajra.json`, so they create no copies. A hand edit keeps no copy either.
 
 | Option | Effect |
 |--------|--------|
@@ -695,7 +771,8 @@ Edits made in the dashboard keep the last 20 versions of `.vajra.json`.
 | `--yes` | Do not ask (required with no terminal) |
 
 The current file is saved first, so an undo can be undone. A copy that could no
-longer start is refused. A running session is not changed until you restart it.
+longer start is refused. A running session is not changed by an undo; pass the
+restored file with `--policy <path>` for one run.
 
 | Exit code | Meaning |
 |-----------|---------|
@@ -711,33 +788,38 @@ vajra trust --revoke [--project <dir>]
 vajra trust --list
 ```
 
-A cloned `.vajra.json` cannot loosen Vajra's protections by itself. These apply
-only after you trust the file: an open network or extra hosts, passing the
-environment through, commit mode, and higher or disabled limits
-([full list](user-config.md#precedence-and-the-floor)).
+Legacy file-management record for a checkout `.vajra.json`. A checkout
+`.vajra.json` is never read at launch, whatever this record says, so trust
+authorises no session and changes no running or future launch. Use
+`--policy <path>` to apply a policy file for one run (naming it is the consent,
+with no prompt and no historical record), or edit a running session in the
+dashboard.
 
-- `vajra trust` lists those keys and asks
-  `Apply these for this project? [y/N]`.
-- A yes covers that exact file. Any change asks again.
-- `--yes` accepts without asking. With no terminal and no `--yes`, nothing is
-  trusted.
-- `--revoke` removes trust; `--list` shows trusted projects.
-
-`vajra`, `vajra <agent>` and `vajra run` ask the same question on a terminal.
-Elsewhere the looser keys are ignored, with one line saying so. `vajra init` and
-saves made through the dashboard (over a session's control socket) are trusted; a file the agent writes never is.
+- `vajra trust` compares the project's `.vajra.json` with your configuration
+  and the built-in defaults (for the named `--agent` list, or a plain shell),
+  prints any keys that would ask for more — an open network or extra hosts,
+  passing the environment through, commit mode, raised limits — and asks
+  `Apply these for this project? [y/N]` before recording the file's SHA-256.
+- A record covers that exact file; editing the file supersedes it.
+- `--yes` records without asking. With no terminal and no `--yes`, nothing is
+  recorded and it exits 1.
+- `--revoke` removes the record; `--list` shows projects with one.
 
 | Exit code | Meaning |
 |-----------|---------|
-| 0 | Trusted, revoked, listed, nothing to trust, or declined |
+| 0 | Recorded, revoked, listed, nothing to record, or declined |
 | 1 | Refused |
 | 125 | Usage error, or a policy a start would refuse |
 
 ## Restarting after a policy change
 
 Rules change while Vajra runs only in the [dashboard](dashboard.md), for the
-selected session, through its private control socket. **Apply
-and restart shell** starts a new shell from the new file and resumes the agent:
+selected session, through its private control socket. **Save changes and
+restart shell** starts a new shell under that session's updated pending rules
+and resumes the agent; **Apply and restart shell** does the same for a change
+already in the pending rules; a live host addition applies at once without a
+restart and appends its own permissions revision. Each application is appended
+as a revision for that session:
 
 | Agent | Restarted with |
 |-------|----------------|

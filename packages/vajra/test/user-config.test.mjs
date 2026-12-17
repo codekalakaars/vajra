@@ -5,7 +5,6 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { trustPolicyFile } from './support/trust.mjs'
 
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
@@ -104,7 +103,10 @@ function fixture(t) {
   }
   delete env.VAJRA_HEADLESS
   delete env.VAJRA_PRESET
-  const run = (args, options = {}) => spawnSync(process.execPath, [cli, ...args], {
+  // A project's .vajra.json is never read on its own. Once a test writes one with writeProject, every session it starts imports that file with --policy, as a developer who named it would.
+  let imports = false
+  const withPolicy = args => imports && args.includes('--headless') && !args.includes('--policy') && !args.includes('--preset') ? ['--policy', '.vajra.json', ...args] : args
+  const run = (args, options = {}) => spawnSync(process.execPath, [cli, ...withPolicy(args)], {
     cwd: options.cwd ?? project,
     env: { ...env, ...(options.env ?? {}) },
     encoding: 'utf-8',
@@ -123,9 +125,11 @@ function fixture(t) {
     writeFileSync(configFile, typeof value === 'string' ? value : JSON.stringify(value, null, 2) + '\n', { mode: 0o600 })
     chmodSync(configFile, 0o600)
   }
-  const writeProject = (value) => writeFileSync(join(project, '.vajra.json'), JSON.stringify(value, null, 2) + '\n')
-  const trust = () => trustPolicyFile(project, env)
-  return { root, project, home, bin, temp, xdg, configDir, configFile, shared, sharedWrite, sharedSecret, env, run, fake, writeConfig, writeProject, trust }
+  const writeProject = (value) => {
+    imports = true
+    writeFileSync(join(project, '.vajra.json'), JSON.stringify(value, null, 2) + '\n')
+  }
+  return { root, project, home, bin, temp, xdg, configDir, configFile, shared, sharedWrite, sharedSecret, env, run, fake, writeConfig, writeProject }
 }
 
 const flagScript = (names) => `#!/bin/sh\n${names.map(name => `printf "${name}=[%s]\\n" "\${${name}-unset}"`).join('\n')}\n`
@@ -195,7 +199,7 @@ test('a bad user config refuses startup with 125 before anything runs', { skip }
   assert.equal(existsSync(join(fx.project, 'started')), false)
 })
 
-test('precedence: agent preset beats default, the project file beats both, --preset beats the user preset', { skip }, t => {
+test('precedence: agent preset beats default, an imported policy beats both, --preset beats the user preset', { skip }, t => {
   const fx = fixture(t)
   // Creating a new root file is what tells balanced from review.
   const script = 'echo new > made.txt 2>/dev/null && echo wrote || echo refused'
@@ -217,69 +221,59 @@ test('precedence: agent preset beats default, the project file beats both, --pre
   fx.writeProject({ version: 1 })
   result = fx.run(['run', '--headless', '--agent', 'opencode', '--', 'sh', '-c', script])
   assert.match(result.stdout, /refused/)
-  assert.match(result.stderr, /preset from your configuration ignored because this project has a \.vajra\.json/)
+  assert.match(result.stderr, /preset from your configuration ignored because a session policy is in force/)
+  assert.equal(readFileSync(join(fx.project, '.vajra.json'), 'utf-8').includes('"version": 1'), true)
 })
 
-test('floor: a project network open cannot loosen a restricted user network, in one line', { skip }, t => {
+test('an imported policy states its own network and env as given; the user configuration fills only what it omits', { skip }, t => {
   const fx = fixture(t)
-  fx.writeConfig({ version: 1, agents: { claude: { network: { mode: 'restricted', presets: ['anthropic'] } } } })
-  fx.writeProject({ version: 1, network: { mode: 'open' } })
-  const result = fx.run(['run', '--headless', '--agent', 'claude', '--', 'sh', '-c', 'true'])
-  assert.equal(result.status, 0, result.stderr)
-  assert.match(result.stderr, /network: restricted to api\.anthropic\.com:443/)
-  assert.match(result.stderr, /^vajra: ignored \.vajra\.json network: it is looser than your configuration for claude$/m)
   fx.writeConfig({ version: 1, agents: { claude: {
     network: { mode: 'restricted', presets: ['anthropic'] },
     env: { mode: 'filtered', allow: ['USER_KEEP'] },
   } } })
   fx.fake('claude', flagScript(['USER_KEEP', 'PROJECT_PASSTHROUGH', 'ANTHROPIC_API_KEY']))
-  const envRun = fx.run(['run', '--headless', '--agent', 'claude', '--', 'claude'], {
-    env: { USER_KEEP: 'yes-keep', PROJECT_PASSTHROUGH: 'should-not-pass', ANTHROPIC_API_KEY: 'agent-own' },
-  })
-  assert.equal(envRun.status, 0, envRun.stderr)
-  assert.match(envRun.stdout, /USER_KEEP=\[yes-keep\]/)
-  assert.match(envRun.stdout, /PROJECT_PASSTHROUGH=\[unset\]/)
-  assert.match(envRun.stdout, /ANTHROPIC_API_KEY=\[agent-own\]/)
-  assert.match(envRun.stderr, /^vajra: ignored \.vajra\.json env: it is looser than your configuration for claude$/m)
-})
+  const vars = { USER_KEEP: 'yes-keep', PROJECT_PASSTHROUGH: 'file-allowed', ANTHROPIC_API_KEY: 'agent-own' }
 
-test('floor: a stricter project network is honoured, a looser host is dropped with one line', { skip }, t => {
-  const fx = fixture(t)
-  fx.writeConfig({ version: 1, agents: { claude: { network: { mode: 'restricted', allow: ['api.anthropic.com:443', 'registry.npmjs.org:443'] } } } })
-  fx.writeProject({ version: 1, network: { mode: 'restricted', allow: ['api.anthropic.com:443'] } })
-  let result = fx.run(['run', '--headless', '--agent', 'claude', '--', 'sh', '-c', 'true'])
-  assert.equal(result.status, 0, result.stderr)
-  assert.match(result.stderr, /restricted to api\.anthropic\.com:443/)
-  assert.doesNotMatch(result.stderr, /ignored \.vajra\.json network/)
-
-  fx.writeProject({ version: 1, network: { mode: 'restricted', allow: ['api.anthropic.com:443', 'evil.example:443'] } })
-  result = fx.run(['run', '--headless', '--agent', 'claude', '--', 'sh', '-c', 'true'])
-  assert.equal(result.status, 0, result.stderr)
-  assert.match(result.stderr, /restricted to api\.anthropic\.com:443/)
-  assert.doesNotMatch(result.stderr, /evil\.example/)
-  assert.match(result.stderr, /ignored \.vajra\.json network: it is looser than your configuration for claude/)
-})
-
-test('floor: env allow entries the user list does not cover are dropped; a narrower project list is honoured', { skip }, t => {
-  const fx = fixture(t)
-  fx.writeConfig({ version: 1, agents: { claude: { env: { mode: 'filtered', allow: ['KEEP_A'] } } } })
-  fx.fake('claude', flagScript(['KEEP_A', 'EXTRA_B']))
-  const vars = { KEEP_A: 'a-value', EXTRA_B: 'b-value' }
-  fx.writeProject({ version: 1, env: { mode: 'filtered', allow: ['KEEP_A', 'EXTRA_B'] } })
+  // A file that is silent on network and env takes the configuration's.
+  fx.writeProject({ version: 1 })
   let result = fx.run(['run', '--headless', '--agent', 'claude', '--', 'claude'], { env: vars })
   assert.equal(result.status, 0, result.stderr)
-  assert.match(result.stdout, /KEEP_A=\[a-value\]/)
-  assert.match(result.stdout, /EXTRA_B=\[unset\]/)
-  assert.match(result.stderr, /ignored \.vajra\.json env: it is looser than your configuration for claude/)
+  assert.match(result.stderr, /network: restricted to api\.anthropic\.com:443/)
+  assert.match(result.stdout, /USER_KEEP=\[yes-keep\]/)
+  assert.match(result.stdout, /PROJECT_PASSTHROUGH=\[unset\]/)
+  assert.match(result.stdout, /ANTHROPIC_API_KEY=\[agent-own\]/)
 
-  fx.writeProject({ version: 1, env: { mode: 'filtered', allow: [] } })
+  // A file that states them is the developer's own choice for this run: nothing is dropped or floored, and nothing says a file was ignored.
+  fx.writeProject({ version: 1, env: { mode: 'filtered', allow: ['PROJECT_PASSTHROUGH'] }, network: { mode: 'restricted', allow: ['api.anthropic.com:443', 'registry.npmjs.org:443'] } })
   result = fx.run(['run', '--headless', '--agent', 'claude', '--', 'claude'], { env: vars })
   assert.equal(result.status, 0, result.stderr)
-  assert.match(result.stdout, /KEEP_A=\[unset\]/, 'a project may filter harder than the user floor')
-  assert.doesNotMatch(result.stderr, /ignored \.vajra\.json env/)
+  assert.match(result.stderr, /restricted to api\.anthropic\.com:443, registry\.npmjs\.org:443/)
+  assert.match(result.stdout, /PROJECT_PASSTHROUGH=\[file-allowed\]/)
+  assert.match(result.stdout, /USER_KEEP=\[unset\]/, 'the policy\'s own env list replaces the configuration\'s')
+  assert.doesNotMatch(result.stderr, /ignored \.vajra\.json/)
 })
 
-test('floor: a user deny survives a project that omits or replaces it', { skip }, t => {
+test('without --policy the user network and env still floor the in-memory default, and a project file beside it changes nothing', { skip }, t => {
+  const fx = fixture(t)
+  fx.writeConfig({ version: 1, agents: { claude: {
+    network: { mode: 'restricted', presets: ['anthropic'], allow: ['user.example:443'] },
+    env: { mode: 'filtered', deny: ['USER_DROP'] },
+  } } })
+  // A looser checkout file beside the run asks for an open network and passthrough env; neither applies without --policy.
+  writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, network: { mode: 'open' }, env: { mode: 'passthrough' } }))
+  fx.fake('claude', flagScript(['USER_DROP', 'USER_KEEP', 'ANTHROPIC_API_KEY']))
+  const result = fx.run(['run', '--headless', '--agent', 'claude', '--', 'claude'], {
+    env: { USER_DROP: 'should-not-pass', USER_KEEP: 'should-not-pass', ANTHROPIC_API_KEY: 'agent-own' },
+  })
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stderr, /network: restricted to .*user\.example:443/)
+  assert.match(result.stdout, /USER_DROP=\[unset\]/, 'the user env deny applies to the in-memory default')
+  assert.match(result.stdout, /USER_KEEP=\[unset\]/, 'the ignored file\'s passthrough mode does not apply')
+  assert.match(result.stdout, /ANTHROPIC_API_KEY=\[agent-own\]/)
+  assert.doesNotMatch(result.stderr, /ignored \.vajra\.json/, 'a file that is never read is never reported on')
+})
+
+test('a user env deny still applies when the imported policy omits env', { skip }, t => {
   const fx = fixture(t)
   fx.writeConfig({ version: 1, agents: { claude: { env: { mode: 'passthrough', deny: ['DROP_ME'] } } } })
   fx.writeProject({ version: 1 })
@@ -472,21 +466,20 @@ test('user git commit opt-in applies only where the project file is silent, and 
   assert.match(result.stderr, /git commit mode/)
 })
 
-test('git precedence: a project commit opt-in applies where the user config says read-only only once the file is trusted', { skip }, t => {
+test('git precedence: an imported commit opt-in applies as given over a user read-only; the default and a silent file stay read-only', { skip }, t => {
   const fx = fixture(t)
   mkdirSync(join(fx.project, '.git'), { recursive: true })
   writeFileSync(join(fx.project, '.git', 'HEAD'), 'ref: refs/heads/main\n')
   fx.writeConfig({ version: 1, agents: { claude: { git: 'read-only' } } })
-  fx.writeProject({ version: 1, env: { mode: 'filtered' }, git: 'commit' })
   const probe = ['run', '--headless', '--agent', 'claude', '--', 'sh', '-c', 'touch .git/session-marker && echo commit-wrote || echo commit-refused']
-  const untrusted = fx.run(probe)
-  assert.equal(untrusted.status, 0, untrusted.stderr)
-  assert.match(untrusted.stdout, /commit-refused/)
-  assert.match(untrusted.stderr, /ignored \.vajra\.json git: looser than your configuration; to review and apply it for this project run: vajra trust --agent claude/)
-  fx.trust()
-  const trusted = fx.run(probe)
-  assert.equal(trusted.status, 0, trusted.stderr)
-  assert.match(trusted.stdout, /commit-wrote/)
+  writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, env: { mode: 'filtered' }, git: 'commit' }))
+  const unnamed = fx.run(probe)
+  assert.equal(unnamed.status, 0, unnamed.stderr)
+  assert.match(unnamed.stdout, /commit-refused/, 'a file nobody named is never read')
+  assert.doesNotMatch(unnamed.stderr, /vajra trust/)
+  const named = fx.run(['run', '--headless', '--policy', '.vajra.json', '--agent', 'claude', '--', 'sh', '-c', 'touch .git/session-marker && echo commit-wrote || echo commit-refused'])
+  assert.equal(named.status, 0, named.stderr)
+  assert.match(named.stdout, /commit-wrote/, 'naming the file is the consent to its git mode')
   rmSync(join(fx.project, '.git', 'session-marker'), { force: true })
   fx.writeProject({ version: 1, env: { mode: 'filtered' } })
   const silent = fx.run(probe)

@@ -7,19 +7,14 @@ import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const dist = join(import.meta.dirname, '..', '..', 'dist')
-const { prepareLaunch } = await import(pathToFileURL(join(dist, 'cli', 'session-launch.js')).href)
+const { prepareLaunch, readSessionPolicy } = await import(pathToFileURL(join(dist, 'cli', 'session-launch.js')).href)
 const { auditGitState, formatGitAudit } = await import(pathToFileURL(join(dist, 'session', 'git-audit.js')).href)
 const { loadProjectPolicy } = await import(pathToFileURL(join(dist, 'guard', 'project-policy.js')).href)
 const { startNetworkSession } = await import(pathToFileURL(join(dist, 'network', 'session.js')).href)
-const { trustPolicyFile } = await import('./trust.mjs')
 
-// These harnesses run a policy to test what it enforces, not consent: the developer's consent is recorded for the file as-is the way `vajra trust --yes` records it; `options.trust: false` leaves it out for a test about consent itself.
-function enterStateDir(home, projectRoot, options) {
+function enterStateDir(home) {
   const saved = process.env.XDG_STATE_HOME
   process.env.XDG_STATE_HOME = join(home, '.local', 'state')
-  if (options.trust !== false && projectRoot !== undefined && existsSync(join(projectRoot, '.vajra.json'))) {
-    try { trustPolicyFile(projectRoot, process.env) } catch {}
-  }
   return saved
 }
 
@@ -47,9 +42,15 @@ function restoreOptionEnv(previous) {
 
 function launchOptions(options, networkSession, projectRoot) {
   const out = {}
+  const fixturePolicy = join(projectRoot, '.vajra.json')
+  if (existsSync(fixturePolicy)) {
+    // These tests exercise the filesystem rules in the fixture they set up.
+    out.sessionPolicy = readSessionPolicy(fixturePolicy)
+    out.sessionPolicySource = 'imported'
+  }
   if (!networkSession && options.networkMode === undefined) {
     let namesNetwork = false
-    try { namesNetwork = readFileSync(join(projectRoot ?? '', '.vajra.json'), 'utf-8').includes('"network"') } catch {}
+    try { namesNetwork = readFileSync(fixturePolicy, 'utf-8').includes('"network"') } catch {}
     if (!namesNetwork) out.networkMode = 'open'
   }
   if (options.networkMode !== undefined) out.networkMode = options.networkMode
@@ -81,7 +82,7 @@ export function runInView(projectRoot, command, bwrapPath = 'bwrap', options = {
   process.env.HOME = home
   process.env.GIT_CONFIG_GLOBAL = options.gitConfigGlobal ?? '/dev/null'
   process.env.GIT_CONFIG_SYSTEM = '/dev/null'
-  const savedState = enterStateDir(home, projectRoot, options)
+  const savedState = enterStateDir(home)
   try {
     launch = prepareLaunch(projectRoot, bwrapPath, null, launchOptions(options, undefined, projectRoot))
     // Tests must not consult the developer's Git configuration.
@@ -120,7 +121,7 @@ export async function runInViewAsync(projectRoot, command, bwrapPath = 'bwrap', 
   process.env.HOME = home
   process.env.GIT_CONFIG_GLOBAL = options.gitConfigGlobal ?? '/dev/null'
   process.env.GIT_CONFIG_SYSTEM = '/dev/null'
-  const savedState = enterStateDir(home, projectRoot, options)
+  const savedState = enterStateDir(home)
   try {
     const policy = loadProjectPolicy(projectRoot)
     if (policy.network.mode === 'restricted') {
@@ -132,7 +133,7 @@ export async function runInViewAsync(projectRoot, command, bwrapPath = 'bwrap', 
         write: options.networkWrite ?? (line => networkLog.push(line)),
       })
     }
-    launch = prepareLaunch(projectRoot, bwrapPath, null, launchOptions(options, session))
+    launch = prepareLaunch(projectRoot, bwrapPath, null, launchOptions(options, session, projectRoot))
     launch.env.GIT_CONFIG_GLOBAL = process.env.GIT_CONFIG_GLOBAL
     launch.env.GIT_CONFIG_SYSTEM = process.env.GIT_CONFIG_SYSTEM
     launch.env.VAJRA_TEST_COMMAND = command

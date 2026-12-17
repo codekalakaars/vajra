@@ -318,7 +318,8 @@ function fixture(t) {
   }
 
   function spawnRun(projectDir, args) {
-    const child = spawn(process.execPath, [cli, 'run', '--no-browser', '--headless', ...args], { cwd: projectDir, env })
+    // The fixture writes its limits and folder rights to .vajra.json; importing it explicitly is the consent.
+    const child = spawn(process.execPath, [cli, 'run', '--no-browser', '--headless', '--policy', '.vajra.json', ...args], { cwd: projectDir, env })
     let stdout = ''
     let stderr = ''
     child.stdout.on('data', chunk => { stdout += String(chunk) })

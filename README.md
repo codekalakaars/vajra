@@ -8,9 +8,11 @@ asking it to behave.
 
 Vajra starts the shell, one agent, or one command inside three layers — a
 bubblewrap view containing only allowlisted paths, Landlock rules from the
-project policy (`.vajra.json`), and a seccomp filter closing escape system
-calls — with the network restricted by default. If a layer cannot be
-enforced, Vajra refuses to start rather than run a weaker sandbox.
+session policy, and a seccomp filter closing escape system calls — with the
+network restricted by default. A policy file inside a checkout
+(`.vajra.json`) is **never read at launch**: a cloned repository cannot
+configure your session. If a layer cannot be enforced, Vajra refuses to
+start rather than run a weaker sandbox.
 
 ## Install
 
@@ -40,7 +42,7 @@ That builds everything and installs a `vajra-local` launcher at
 `vajra` — both use the same state and configuration folders, so run the
 checkout one as `vajra-local doctor`, `vajra-local claude` and so on. It
 needs Node 22.13 or later, pnpm and a Rust toolchain. The [one-page quick start](docs/quickstart.md) walks through
-install, `vajra doctor`, a first confined run and saving a policy, and
+install, `vajra doctor`, a first confined run and proposing a policy, and
 [docs/development.md](docs/development.md) is the full setup guide for a
 checkout (tools per distribution, build, tests, checks).
 
@@ -71,12 +73,21 @@ vajra run -- make test      # one command, confined
 
 Good to know:
 
-- **No policy file needed.** A balanced policy applies in memory: the project
-  is read-only, except that new files can be created in its root. Make folders
-  writable in the dashboard, or choose them at `vajra init`, which saves the
-  policy.
-- **A cloned `.vajra.json` cannot loosen those protections** until you trust
-  that exact file (`vajra trust`).
+- **No policy file needed, and a checkout one does not count.** Only the
+  current directory is confined, under the balanced preset (or your
+  configuration) in memory: it is read-only, except that new files can be
+  created in its root (unless a hidden secret sits directly there). Give one session more with `--allow-write`,
+  `--allow-delete` or `--deny-read`, reuse an earlier session's grants with
+  `--permissions-from <session>`, or apply a policy file for that run alone
+  with `--policy <path>` (passing the flag is the consent; the source and
+  its hash are recorded with the session). `vajra init` prints or exports a
+  proposal (`--print`, `--json`); writing a `.vajra.json` is an explicit
+  compatibility step only.
+- **Dashboard edits stay inside the session.** Drafts apply in the same
+  session — rights and Git changes restart it, a network allow addition
+  applies live — and every start, restart and live host addition appends a
+  permissions revision (`vajra session permissions`). Neither the dashboard
+  nor a session writes a checkout file.
 - **A dashboard opens** when you start a session in a terminal. Configure,
   restart or stop your sessions there; it is the only web page. With
   `VAJRA_DASHBOARD=0` no dashboard is started for you, but the session still
@@ -128,9 +139,9 @@ Read this before trusting Vajra with an agent you do not trust:
   state changes made inside stay in the copy), and `--server` is refused. In
   `--network open` mode a passwordless local service is still reachable;
   passwords are what stay hidden.
-- **Secrets inside the project are readable** unless the policy hides them
-  with `"read": false`; paths are read-only, not unreadable. A project
-  policy file that omits the `env` key also passes your exported
+- **Secrets inside the project are readable** unless the session policy
+  hides them with `"read": false`; paths are read-only, not unreadable. A
+  session policy that omits the `env` key also passes your exported
   environment through unchanged (with a warning naming secret-looking
   variables).
 - **Names and metadata inside granted directories are visible**, and a
@@ -166,7 +177,9 @@ that proves it, and the residual risks — is in
 - [Command reference](docs/cli.md) — every command, flag and exit code.
 - [Supported systems](docs/support.md) — the 0.0.1 support promise:
   kernel, architecture, agents and ecosystems.
-- [Project policy](docs/project-policy.md) — the `.vajra.json` format.
+- [Session policy](docs/project-policy.md) — the policy-file format you can
+  pass for one run with `--policy`, and why a checkout `.vajra.json` is
+  ignored.
 - [Your configuration](docs/user-config.md) — per-agent settings outside
   every project (`vajra config`).
 - [Agents](docs/agents.md) and [measured agent hosts](docs/agent-hosts.md)

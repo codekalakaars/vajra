@@ -1,8 +1,7 @@
 import { Command, InvalidArgumentError } from 'commander'
-import { activityRoot, findSession } from '../activity/log.js'
-import { sessionDisplayName } from '../activity/name.js'
-import { readPermissions, type PermissionRevision } from '../session/permissions-db.js'
-import { describePermissions } from '../session/permissions-text.js'
+import { activityRoot } from '../activity/log.js'
+import { loadSessionPermissions } from '../session/permissions-select.js'
+import { describePermissions, describeSessionHeader, revisionWindows } from '../session/permissions-text.js'
 import { briefSafe, displaySafe } from './display.js'
 import { printWrapped } from './format.js'
 
@@ -13,20 +12,33 @@ function out(line: string): void {
 }
 
 function show(selector: string, json: boolean): void {
-  const session = findSession(selector)
-  const revisions: PermissionRevision[] = readPermissions(activityRoot(), session.meta.id)
+  const { session, revisions } = loadSessionPermissions(selector, activityRoot())
+  const windows = revisionWindows(revisions, session)
   if (json) {
-    console.log(JSON.stringify({ id: session.meta.id, name: sessionDisplayName(session.meta), permissions: revisions.length === 0 ? 'unknown' : revisions }, null, 2))
+    console.log(JSON.stringify({
+      id: session.id,
+      name: session.name,
+      project: session.project,
+      startedAt: session.startedAt,
+      endedAt: session.endedAt,
+      exitCode: session.exitCode,
+      started: session.end !== 'not-started',
+      activityRecord: session.hasActivity,
+      permissions: revisions.length === 0 ? 'unknown' : revisions.map((row, index) => ({ ...row, inForce: windows[index]?.inForce, until: windows[index]?.until, note: windows[index]?.note })),
+    }, null, 2))
     return
   }
-  out(`Session ${session.meta.id}  (${displaySafe(sessionDisplayName(session.meta) ?? '-')})`)
+  out(`Session ${session.id}  (${displaySafe(session.name ?? '-')})`)
+  for (const line of describeSessionHeader(session, displaySafe)) out(`  ${line}`)
   if (revisions.length === 0) {
     out('  permissions: unknown (nothing was recorded for this session)')
     return
   }
-  for (const { revision, recordedAt, record } of revisions) {
+  for (const [index, { revision, recordedAt, record }] of revisions.entries()) {
+    const window = windows[index] as ReturnType<typeof revisionWindows>[number]
     out('')
-    out(`Revision ${revision}${revision === revisions.length ? ' (latest)' : ''}, from ${new Date(recordedAt).toISOString()}`)
+    out(`Revision ${revision}${revision === revisions.length ? ' (latest)' : ''}, from ${new Date(recordedAt).toISOString()}${window.until === null ? '' : ` until ${new Date(window.until).toISOString()}`}`)
+    if (window.note !== null) out(`  note: ${window.note}`)
     for (const line of describePermissions(record, displaySafe)) out(`  ${line}`)
   }
 }

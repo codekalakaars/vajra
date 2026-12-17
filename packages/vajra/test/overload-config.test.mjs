@@ -34,14 +34,20 @@ function fixture(t) {
   delete env.WAYLAND_DISPLAY
   delete env.XAUTHORITY
   delete env.VAJRA_HEADLESS
-  const run = (args, timeout = 90_000) => spawnSync(process.execPath, [cli, ...args], { cwd: project, env, encoding: 'utf-8', timeout })
+  // A project's .vajra.json is never read on its own: once a test writes one with writeProject, its sessions import it with --policy, as a developer who named the file would.
+  let imports = false
+  const withPolicy = args => imports && args.includes('--headless') && !args.includes('--policy') ? ['--policy', '.vajra.json', ...args] : args
+  const run = (args, timeout = 90_000) => spawnSync(process.execPath, [cli, ...withPolicy(args)], { cwd: project, env, encoding: 'utf-8', timeout })
   const writeConfig = (value) => {
     mkdirSync(configDir, { recursive: true, mode: 0o700 })
     chmodSync(configDir, 0o700)
     writeFileSync(configFile, typeof value === 'string' ? value : JSON.stringify(value, null, 2) + '\n', { mode: 0o600 })
     chmodSync(configFile, 0o600)
   }
-  const writeProject = (value) => writeFileSync(join(project, '.vajra.json'), JSON.stringify(value, null, 2) + '\n')
+  const writeProject = (value) => {
+    imports = true
+    writeFileSync(join(project, '.vajra.json'), JSON.stringify(value, null, 2) + '\n')
+  }
   return { root, project, home, xdg, configDir, configFile, env, run, writeConfig, writeProject }
 }
 
@@ -164,17 +170,39 @@ test('the doctor overload row: ok with the effective defaults and their source, 
   assert.equal(off.data.enabled, false)
 })
 
-test('the user floor beats a loosening .vajra.json overload in a real session', { skip }, t => {
+test('an imported policy\'s overload limits apply as given, but it cannot switch the guard off', { skip }, t => {
   const fx = fixture(t)
-  fx.writeConfig({ version: 1, default: { overload: { maxMemory: '100M', graceSeconds: 2, enabled: true } } })
-  fx.writeProject({ version: 1, overload: { maxMemory: '4G', graceSeconds: 600, enabled: false } })
+  fx.writeConfig({ version: 1, default: { overload: { maxMemory: '4G', graceSeconds: 600, enabled: true } } })
+  fx.writeProject({ version: 1, overload: { maxMemory: '100M', graceSeconds: 2, enabled: false } })
   // --no-cgroup pins the polling path: an automatic kernel memory.max would OOM-kill the hog first.
   const result = fx.run(['run', '--headless', '--no-cgroup', '--agent', 'none', '--', 'sh', '-c', 'node hog.cjs & wait; echo still-here'])
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /still-here/, 'the shell was spared')
-  assert.match(result.stderr, /ignored \.vajra\.json overload/)
-  assert.match(result.stderr, /overload: the session uses \d+ MiB of memory, against a limit of 100 MiB/)
+  assert.match(result.stderr, /overload\.enabled: false in the session policy was ignored/)
+  assert.match(result.stderr, /overload: the session uses \d+ MiB of memory, against a limit of 100 MiB/, 'the imported tighter limit applies as given')
   assert.match(result.stderr, /stopped node hog\.cjs/)
+})
+
+test('an imported policy that omits overload takes the user configuration\'s, which a project file beside it cannot change', { skip }, t => {
+  const fx = fixture(t)
+  fx.writeConfig({ version: 1, default: { overload: { maxMemory: '100M', graceSeconds: 2, enabled: true } } })
+  fx.writeProject({ version: 1 })
+  const result = fx.run(['run', '--headless', '--no-cgroup', '--agent', 'none', '--', 'sh', '-c', 'node hog.cjs & wait; echo still-here'])
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /still-here/)
+  assert.match(result.stderr, /against a limit of 100 MiB/)
+  assert.doesNotMatch(result.stderr, /was ignored/)
+})
+
+test('with no --policy a loosening .vajra.json overload is never read, and the user configuration holds', { skip }, t => {
+  const fx = fixture(t)
+  fx.writeConfig({ version: 1, default: { overload: { maxMemory: '100M', graceSeconds: 2, enabled: true } } })
+  writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, overload: { maxMemory: '4G', graceSeconds: 600, enabled: false } }))
+  const result = fx.run(['run', '--headless', '--no-cgroup', '--agent', 'none', '--', 'sh', '-c', 'node hog.cjs & wait; echo still-here'])
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /still-here/)
+  assert.match(result.stderr, /against a limit of 100 MiB/)
+  assert.doesNotMatch(result.stderr, /ignored \.vajra\.json/)
 })
 
 test('a flag wins over the user configuration overload limits', { skip }, t => {

@@ -35,6 +35,7 @@ const VALUE_FLAGS = new Set([
   '--overload-grace', '--cgroup-dir', '--port',
   '--format', '--output', '--keep', '--max-size',
   '--older-than', '--steps', '--git', '--session',
+  '--policy', '--allow-write', '--allow-delete', '--deny-read', '--permissions-from',
 ])
 
 const utf8 = 'utf-8'

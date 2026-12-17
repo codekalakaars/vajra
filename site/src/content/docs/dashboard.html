@@ -21,25 +21,25 @@ vajra ui --foreground   # serve from this terminal until Ctrl-C</code></pre></di
 <div class="table-wrap"><table><thead><tr><th scope="col">Tab</th><th scope="col">What is in it</th></tr></thead><tbody>
 <tr><td><strong>Timeline</strong></td><td>Everything in one list, newest first, with filters.</td></tr>
 <tr><td><strong>Overview</strong></td><td>State, command, network and notes. The rest is under <em>More details</em>.</td></tr>
-<tr><td><strong>Network</strong></td><td><strong>Rules</strong> (applied against on disk, denials, add a host, mode switch), then <strong>Traffic</strong>: hosts reached and refused.</td></tr>
+<tr><td><strong>Network</strong></td><td><strong>Rules</strong> (applied against this session&rsquo;s pending rules, denials, add a host, mode switch), then <strong>Traffic</strong>: hosts reached and refused.</td></tr>
 <tr><td><strong>Files</strong></td><td><strong>File permissions</strong> and Git access, then <strong>Changes</strong>: files changed, and denied attempts if the session was traced, with <strong>Stage allow</strong> on an attempt a rights change could allow.</td></tr>
 <tr><td><strong>Commands</strong></td><td>Commands run, grouped by program.</td></tr>
 </tbody></table></div>
 
 <h2 id="actions">What you can do</h2>
 <ul>
-<li><strong>File permissions and Git access</strong> (Files tab) &mdash; tick rights or choose the Git mode for the selected running session. These are staged, not saved: a review panel lists them with the restart preview, and nothing reaches <code>.vajra.json</code> until you save.</li>
-<li><strong>Network rules</strong> (Network tab) &mdash; allow a refused host or add one (works at once), or switch open/restricted after the session&rsquo;s own confirmation (applied on restart).</li>
-<li><strong>Save changes and restart shell</strong> &mdash; in the Files tab&rsquo;s review panel while changes are staged: writes the reviewed batch together, then restarts. <strong>Discard unsaved changes</strong> beside it forgets the batch and leaves the file unchanged.</li>
-<li><strong>Apply and restart shell</strong> &mdash; shown when a change already saved needs a restart, with its reasons and preview; a live host change instead gets <strong>Apply the network change now</strong>, with no restart. Neither is offered while changes are only staged.</li>
-<li><strong>Restart session</strong> &mdash; rereads <code>.vajra.json</code> and resumes the agent.</li>
+<li><strong>File permissions and Git access</strong> (Files tab) &mdash; tick rights or choose the Git mode for the selected running session. These are staged, not applied: a review panel lists them with the restart preview, and nothing enters the session&rsquo;s pending rules until you save.</li>
+<li><strong>Network rules</strong> (Network tab) &mdash; allow a refused host or add one (works at once, live, and appends a permissions revision), or switch open/restricted after the session&rsquo;s own confirmation (applied on restart).</li>
+<li><strong>Save changes and restart shell</strong> &mdash; in the Files tab&rsquo;s review panel while changes are staged: puts the reviewed batch into this session&rsquo;s pending rules together, then restarts. <strong>Discard unsaved changes</strong> beside it forgets the batch and leaves the pending rules unchanged.</li>
+<li><strong>Apply and restart shell</strong> &mdash; shown when a change already in this session&rsquo;s pending rules needs a restart, with its reasons and preview; a live host change instead gets <strong>Apply the network change now</strong>, with no restart. Neither is offered while changes are only staged.</li>
+<li><strong>Restart session</strong> &mdash; restarts under this session&rsquo;s pending rules and resumes the agent.</li>
 <li><strong>Stop session</strong> &mdash; asks you to confirm, then stops it.</li>
 <li><strong>Remove</strong> (in the Earlier list) &mdash; deletes a finished session&rsquo;s record, after a confirmation. <strong>Remove all</strong> on the Earlier heading deletes the earlier sessions shown in the current view (Agents or Commands; only those shown, when a filter is on). Running sessions cannot be removed.</li>
-<li><strong>Allow now</strong> &mdash; adds a refused host, with no restart.</li>
+<li><strong>Allow now</strong> &mdash; adds a refused host to the selected session&rsquo;s pending rules and running proxy, with no restart, appending a permissions revision.</li>
 <li><strong>Stage allow</strong> (Files tab) &mdash; stages the narrowest rights change that would allow one policy-denied file attempt, for the review panel. It saves nothing on its own. Hidden paths, <code>.git</code>, <code>.vajra.json</code> and paths outside the project are never offered; their fix text says what to do instead.</li>
 <li><strong>Export Markdown</strong> or <strong>JSON</strong> &mdash; downloads the session report.</li>
 </ul>
-<p>Editing appears only for a running session the dashboard can reach. Ended, stale, headless and unreachable sessions are read-only here, with the reason named in one line. Rule changes are sent to the selected session itself, which validates them; the dashboard never writes <code>.vajra.json</code> itself.</p>
+<p>Editing appears only for a running session the dashboard can reach. Ended, stale, headless and unreachable sessions are read-only here, with the reason named in one line. Rule changes are sent to the selected session itself, which validates them; neither the dashboard nor a session writes <code>.vajra.json</code> or any other checkout file.</p>
 
 <h2 id="automatic">Automatic start and ports</h2>
 <ul>
@@ -62,7 +62,7 @@ vajra ui --foreground   # serve from this terminal until Ctrl-C</code></pre></di
 <tr><td>Remove a host, or switch open and restricted network</td><td>After restart</td></tr>
 <tr><td>Git access</td><td>Staged with the file rights; saved and restarted with them</td></tr>
 </tbody></table></div>
-<p>Staged file and Git changes are held by the session and written nowhere until you save the reviewed batch, which is checked first: a file that could not start is refused and the old text put back. If <code>.vajra.json</code> was edited outside the dashboard meanwhile, saving a batch whose rules moved is refused until it is discarded and made again. <code>vajra undo</code> restores an earlier version.</p>
+<p>Staged file and Git changes are held by the session and applied nowhere until you save the reviewed batch, which is validated first: a policy the shell could not start from is refused and the old pending rules stay in place. If the session&rsquo;s pending rules changed around the batch meanwhile, saving is refused until it is discarded and made again. No checkout file is written; every start, dashboard restart under changed rules and live host addition appends a permissions revision in <code>vajra.db</code>, readable with <code>vajra session permissions</code>.</p>
 <p>Before a restart the page tells you which agent will be resumed, with what command, and which other processes, such as a dev server, will end and not be resumed. From a terminal, <code>vajra restart</code> does the same.</p>
 
 <h2 id="security">Security</h2>

@@ -134,15 +134,15 @@ paths, processes, command lines, environment or mount table.
 
 | Action | What it does |
 |--------|--------------|
-| **File permissions** (Files tab) | Tick Read, Write, Delete or Create for a path. Ticks and the Git mode below are *staged* with the session, not saved: review them, then save or discard the batch. |
+| **File permissions** (Files tab) | Tick Read, Write, Delete or Create for a path. Ticks and the Git mode below are *staged* with the session, not yet in its pending rules: review them, then save or discard the batch. |
 | **Git access** (Files tab) | Read-only or commit mode, staged with the file rights until the batch is saved. |
-| **Network rules** (Network tab) | The mode applied to the running shell against the one on disk, recent denials with **Allow**, adding a host, and switching open/restricted (asked with the session's own confirmation text). Allowing works at once; removing a host or switching mode waits for a restart. |
-| **Save changes and restart shell** | In the Files tab's review panel, while changes are staged: lists every staged right and the Git change, why a restart is needed, and the preview (what resumes, what ends), then writes the batch to `.vajra.json` together and restarts. **Discard unsaved changes** beside it forgets the batch without touching the file. |
-| **Apply and restart shell** | Shown when a change already saved to disk needs a restart, with the reasons and the restart preview (what resumes, what ends). **Apply the network change now** is shown instead when only a live host change is pending. Neither is offered while file or Git changes are merely staged. |
-| **Restart session** | Restarts it so it reads `.vajra.json` again and resumes the agent. The button reads **Restart to apply the new rules** when the file has changed. |
+| **Network rules** (Network tab) | The mode applied to the running shell against this session's pending rules, recent denials with **Allow**, adding a host, and switching open/restricted (asked with the session's own confirmation text). Allowing works at once and records a permissions revision; removing a host or switching mode waits for a restart. |
+| **Save changes and restart shell** | In the Files tab's review panel, while changes are staged: lists every staged right and the Git change, why a restart is needed, and the preview (what resumes, what ends), then puts the batch into this session's pending rules together and restarts. **Discard unsaved changes** beside it forgets the batch and leaves the pending rules unchanged. |
+| **Apply and restart shell** | Shown when a change already in this session's pending rules needs a restart, with the reasons and the restart preview (what resumes, what ends). **Apply the network change now** is shown instead when only a live host change is pending. Neither is offered while file or Git changes are merely staged. |
+| **Restart session** | Restarts it under this session's pending rules and resumes the agent. The button reads **Restart to apply the new rules** when the pending rules differ from the running shell. |
 | **Stop session** | Asks you to confirm, then stops it, as `vajra stop` does. |
 | **Remove** (Earlier list) | Deletes that finished session's record, after asking you to confirm. Running sessions have no Remove. **Remove all** on the Earlier heading deletes the earlier sessions shown in the current view (Agents or Commands); with a search or status filter on, only those shown. |
-| **Allow now** (Network tab) | Adds a refused host to this project's `.vajra.json`. It works on the agent's next attempt, with no restart. |
+| **Allow now** (Network tab) | Adds a refused host to the selected session's pending rules and running proxy. It works on the agent's next attempt, with no restart, and is recorded as a new permissions revision. |
 | **Stage allow** (Files tab) | Stages the narrowest rights change that would allow one policy-denied file attempt — the file's own write right, create on its folder, delete on its folder, the project root's create, or write on a dependency folder — with the session, for the review panel. It saves nothing: saving the batch and restarting is still your explicit choice. Hidden paths, `.git`, `.vajra.json` and paths outside the project are never offered; their line keeps the fix text saying what to do instead. The denials are policy evaluations, not observed kernel verdicts. |
 | **Copy** (Network tab) | Copies the `vajra config set <agent> network.allow <host>:443` command, which allows the host in every project. |
 | **Export Markdown / JSON** | Downloads the same report `vajra activity export` writes. |
@@ -151,8 +151,8 @@ Changing rules here talks to the selected session itself, over the private
 control socket described under [API](#api), and only after the dashboard has
 verified that session's process. The session validates every change itself;
 the dashboard sends only the fields each change needs and refuses anything
-misshapen before sending. It never writes `.vajra.json` itself, and it cannot
-change the environment.
+misshapen before sending. Neither the dashboard nor a session writes
+`.vajra.json` or any other checkout file, and it cannot change the environment.
 
 Editing controls appear only for a running session the dashboard can actually
 reach. An ended or stale session, a **headless** session (which has no control
@@ -166,37 +166,40 @@ is never offered to another. A staged batch is held by the session itself, not
 the page, so it also survives a page reload and switching away and back; it
 dies with the session, unsaved, if the session ends first.
 
-Above the tabs, a running session's overload and a policy file that cannot be
-used are bannered on every tab.
+Above the tabs, a running session's overload and a pending policy that cannot
+be used are bannered on every tab.
 
 ### Changing a running session's rules
 
-Network changes are saved to the session's `.vajra.json` when made (allowing a
-host takes effect live besides). File rights and the Git mode are not: ticking
-a box or choosing a Git mode *stages* the change with the session, in memory
-only. Nothing reaches `.vajra.json` — and the running shell is unchanged —
-until you review the batch and choose **Save changes and restart shell**, or
-discard it. Ticking a right back to what is on disk unstages that one change;
-**Discard unsaved changes** (which asks first) forgets the whole batch. While
-a batch is staged, the plain **Restart session** and **Apply and restart
-shell** buttons are not offered, so no restart can quietly leave the batch
-behind; a notice on the other tabs points to the review panel in the Files
-tab instead. The panel lists each staged path with every right that would
-change (allowed or not, before and after) and the Git change, followed by the
-restart preview described below. Saving writes the whole batch to the file in
-one checked write and restarts the shell, which also applies anything already
-saved there (a network mode switch, say). With no file yet, the first save
-starts from the policy the session is running (the balanced default, or
-`--preset review`) and creates the file. Edits made while the shell is still
-starting are refused with "try again in a moment".
+Each session holds its own pending policy in memory: the preset it started
+with, an imported `--policy` snapshot, or the dashboard's earlier edits. Nothing
+the dashboard does touches a checkout file or another session. Adding or
+allowing a host updates this session's pending rules and takes effect live on
+the running proxy, recorded as a new permissions revision. File rights and the
+Git mode are not applied live: ticking a box or choosing a Git mode *stages*
+the change with the session, in memory only. Nothing enters the pending rules —
+and the running shell is unchanged — until you review the batch and choose
+**Save changes and restart shell**, or discard it. Ticking a right back to what
+the pending policy has unstages that one change; **Discard unsaved changes**
+(which asks first) forgets the whole batch. While a batch is staged, the plain
+**Restart session** and **Apply and restart shell** buttons are not offered, so
+no restart can quietly leave the batch behind; a notice on the other tabs
+points to the review panel in the Files tab instead. The panel lists each
+staged path with every right that would change (allowed or not, before and
+after) and the Git change, followed by the restart preview described below.
+Saving validates the whole batch against the session's current pending policy,
+replaces the pending policy, and restarts the shell, which also applies
+anything already pending there (a network mode switch, say). With no earlier
+edit the pending policy is the one the session started with (the balanced
+default, `review`, or an imported `--policy` file). Edits made while the shell
+is still starting are refused with "try again in a moment".
 
-If `.vajra.json` is edited outside the dashboard while a batch is staged, the
-panel says which affected rule or inherited default moved and **Save changes and restart shell** is refused
-until the batch is discarded and made again against the file as it is now;
-saving checks for outside changes to the affected rules and their ancestors. An
-outside edit elsewhere in the file (a host allowed live, for instance) does
-not block the save: the batch is applied onto the file as it stands, keeping
-that edit.
+If the session's pending rules changed around a staged batch (another save
+touched an affected rule or inherited default, or the Git mode changed),
+the panel says which affected rule moved and **Save changes and restart shell**
+is refused until the batch is discarded and made again. An unrelated pending
+edit (a host allowed live, for instance) does not block the save: the batch is
+applied onto the pending policy as it stands, keeping that edit.
 
 In **File permissions** there is one row per file and folder, and the
 **Source** column says where the rights come from: a rule, the folder above,
@@ -211,15 +214,15 @@ does not apply is disabled: Delete and Create on a file, and Create on
 
 For **Network**, the page shows the mode, presets and your `allow` entries,
 with the resulting effective list behind a collapsed heading. When the
-running shell and the file on disk agree, the rules are shown once; when they
-differ, the on-disk list names only the fields that changed. Refused hosts
-are listed with the reason, count and last time, and **Allow** adds exactly
-that `host:443` for a valid lowercase DNS name on port 443: the agent's next
-attempt works, with no restart. The add box accepts one such entry; an
-invalid one is refused and the file is left unchanged. Only additions are
-live — removing a host or switching mode waits for a restart, because an open
-connection is not cut quietly and a running shell cannot move into or out of
-its network namespace — and a host added while a restart is already pending
+running shell and this session's pending rules agree, the rules are shown once;
+when they differ, the pending list names only the fields that changed. Refused
+hosts are listed with the reason, count and last time, and **Allow** adds
+exactly that `host:443` for a valid lowercase DNS name on port 443: the agent's
+next attempt works, with no restart. The add box accepts one such entry; an
+invalid one is refused and the pending rules are left unchanged. Only additions
+are live — removing a host or switching mode waits for a restart, because an
+open connection is not cut quietly and a running shell cannot move into or out
+of its network namespace — and a host added while a restart is already pending
 waits for that restart too. Switching to open mode clears `presets` and
 `allow`, which open mode does not accept.
 
@@ -228,23 +231,22 @@ changed, git access changed, a host was removed), which agent is **resumed**
 and with what command (options that look like secrets are named, never
 shown), and which other processes **end and are not resumed**, such as a dev
 server. For a staged batch it is in the Files tab's review panel, before
-anything is saved; for a change already on disk it is in the banner above the
-tabs, beside **Apply and restart shell**. From a terminal, `vajra restart [session]` does the same. A headless
-session cannot be restarted. For OpenCode the preview cannot show the
+anything is saved; for a change already pending it is in the banner above the
+tabs, beside **Apply and restart shell**. From a terminal, `vajra restart [session]`
+restarts under the session's pending rules. A headless session cannot be
+restarted. For OpenCode the preview cannot show the
 session the restart will name: that is the id OpenCode prints as it closes,
 noted by its launcher relay before the restart is rebuilt — and if none was
 printed, the restart line says it opens without continuing one (see
 [`vajra restart`](cli.md#restarting-after-a-policy-change)).
 
-A save you make here is recorded as **trusted** for the project (see
-[`vajra trust`](cli.md#vajra-trust)), if it replaces no file, a trusted file,
-or a file no looser than the defaults; looser settings from a cloned file you
-never trusted stay ignored. The file is written atomically, then checked like
-at startup: if it could not start, the old text is put back and the page says
-why. The previous text is saved first, keeping 20 copies under
-`$XDG_STATE_HOME/vajra/policy-history/<project>/` (else `~/.local/state/…`),
-which the shell cannot see; if saving the copy fails you get a warning and
-the edit still applies. Restore a copy with `vajra undo`.
+Every applied change is recorded as an append-only permissions revision for
+this session in the SQLite database `vajra.db` (mode `0600` in the private
+state directory, out of the shell's reach): the session start, each restart under changed rules, and
+each live host addition. `vajra session permissions` shows each revision, its
+rule source and when it was in force. No `.vajra.json` is written, so there is
+no dashboard copy to restore with `vajra undo` (that command remains for legacy
+compatibility files written by `vajra init` or `--learn-write`).
 
 ## Automatic start
 
@@ -355,22 +357,22 @@ login route set, and the derived secret it returned, sent as
 | `GET /api/sessions/<id>` | One session's detail. |
 | `GET /api/sessions/<id>/export?format=md\|json` | The export (`md` by default; another format is 400). |
 | `GET /api/sessions/<id>/control` | What a pending change needs, and refused hosts. |
-| `GET /api/sessions/<id>/control/status` | The session's status: pending change and preview, staged (unsaved) file and Git changes with any conflict against edits made outside the dashboard, Git mode, problem, overload. |
-| `GET /api/sessions/<id>/control/network` | Applied and on-disk network rules, recent denials, and the mode confirmation texts. |
+| `GET /api/sessions/<id>/control/status` | The session's status: pending change and preview, staged (unsaved) file and Git changes with any conflict against changes in the session's pending policy, Git mode, problem, overload. |
+| `GET /api/sessions/<id>/control/network` | Applied network rules, this session's pending rules, recent denials, and the mode confirmation texts. |
 | `GET /api/sessions/<id>/control/activity` | The running session's bounded activity answer, including blocked file attempts (`blockedFiles`, each marked offerable only when a staged rights change could allow it). |
 | `GET /api/sessions/<id>/control/list?path=<rel>` | One folder's entries with their rights, for the permissions tree. Only `path` is taken from the query. |
 | `POST /api/sessions/<id>/control/draft/rights` | Body as for `/rights` below; stages the change with the session and writes nothing. The page uses this one. |
 | `POST /api/sessions/<id>/control/draft/allow-denied` | Body `{"path": "<recorded path>", "op": "<operation>"}`; stages the narrowest rights change that would allow that recorded, policy-denied attempt and writes nothing. The session re-checks its own record and refuses hidden, protected and outside-project paths. |
 | `POST /api/sessions/<id>/control/draft/git` | Body `{"git": "read-only"}` or `{"git": "commit"}`; stages the Git change with the batch. |
-| `POST /api/sessions/<id>/control/draft/discard` | Forgets the staged batch; `.vajra.json` is untouched. |
-| `POST /api/sessions/<id>/control/draft/save` | Writes the staged batch to `.vajra.json` in one checked write, then restarts like `/apply`; 409 (the batch stays staged) if a rule it touches changed on disk meanwhile. |
-| `POST /api/sessions/<id>/control/rights` | Body `{"path": "<rel>", "isDir": bool, "read": bool, "write": bool, "delete": bool, "create": bool}`; the session judges the path and the rights, and saves at once. Kept for callers that save directly; the page stages instead. |
-| `POST /api/sessions/<id>/control/git` | Body `{"git": "read-only"}` or `{"git": "commit"}`; saves at once, like `/rights`. |
-| `POST /api/sessions/<id>/control/network/allow` | Body `{"host": "<host>:443"}`; adds a host, live when nothing else is pending. |
+| `POST /api/sessions/<id>/control/draft/discard` | Forgets the staged batch; the session's pending rules are untouched. |
+| `POST /api/sessions/<id>/control/draft/save` | Validates the whole staged batch, replaces this session's pending policy, then restarts like `/apply`; 409 (the batch stays staged) if a rule it touches changed in the pending policy meanwhile. |
+| `POST /api/sessions/<id>/control/rights` | Body `{"path": "<rel>", "isDir": bool, "read": bool, "write": bool, "delete": bool, "create": bool}`; the session judges the path and the rights, and replaces its pending policy at once. Kept for callers that save directly; the page stages instead. |
+| `POST /api/sessions/<id>/control/git` | Body `{"git": "read-only"}` or `{"git": "commit"}`; replaces the pending Git mode at once, like `/rights`. |
+| `POST /api/sessions/<id>/control/network/allow` | Body `{"host": "<host>:443"}`; adds a host to the pending policy and applies it live when nothing else is pending, recording a revision. |
 | `POST /api/sessions/<id>/control/network/allow-denied` | Body `{"host": "<host>:443"}`; only a host that was refused. `POST .../control/allow` is the same call. |
-| `POST /api/sessions/<id>/control/network/mode` | Body `{"mode": "open"\|"restricted", "confirm": "<the session's text>"}`. |
-| `POST /api/sessions/<id>/control/apply` | Applies the pending change, restarting if needed. |
-| `POST /api/sessions/<id>/restart` | Restarts the session; 409 if it cannot. |
+| `POST /api/sessions/<id>/control/network/mode` | Body `{"mode": "open"\|"restricted", "confirm": "<the session's text>"}`; updates the pending mode for the next restart. |
+| `POST /api/sessions/<id>/control/apply` | Applies the pending change, restarting if needed and recording a revision. |
+| `POST /api/sessions/<id>/restart` | Restarts the session under its pending rules; 409 if it cannot. |
 | `POST /api/sessions/<id>/stop` | Stops it. `{"force": true}` adds SIGKILL after the wait. 409 if it cannot. |
 | `POST /api/sessions/<id>/remove` | Deletes that finished session's record. 409 if it is still running; 404 if unknown. |
 | `GET /api/system` | Aggregated machine figures for the strip and its Details popup: memory, swap, CPU, load, uptime and each relevant disk's used/free/reserved/size, percent, plain name and roles. No paths or process details, and it takes no input. |

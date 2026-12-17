@@ -37,6 +37,6 @@ vajra --no-overload-guard run -- true</code></pre></div>
 </ul>
 
 <h2 id="precedence-limits">Precedence</h2>
-<p>A flag wins over both files field by field, for that run.</p>
-<p>Your configuration (<code>$XDG_CONFIG_HOME/vajra/config.json</code>, else <code>~/.config/vajra/config.json</code>; <code>overload.*</code>, <code>limits.*</code>) floors the project file&rsquo;s <code>overload</code> and <code>limits</code> keys: a project may tighten a limit, never loosen it — and a project file may never turn overload protection off, trusted or not (<code>&quot;enabled&quot;: false</code> there is ignored with one stderr line). See <a href="/docs/configuration#floor-and-trust">Configuration</a>.</p>
+<p>A flag wins for that run field by field.</p>
+<p>Without <code>--policy</code>, your configuration (<code>$XDG_CONFIG_HOME/vajra/config.json</code>, else <code>~/.config/vajra/config.json</code>; <code>overload.*</code>, <code>limits.*</code>) overrides the preset&rsquo;s limits; where it sets none, the built-in defaults apply. A policy file passed with <code>--policy &lt;path&gt;</code> supplies the keys it states as given, with omitted keys from your configuration and the defaults; its <code>&quot;enabled&quot;: false</code> is still ignored unless you turned the guard off yourself (<code>--no-overload-guard</code> or your configuration). A checkout <code>.vajra.json</code> is never read at launch. See <a href="/docs/configuration#floor-and-trust">Configuration</a>.</p>
 <p><code>vajra doctor</code>&rsquo;s Overload guard row shows the effective values and where each came from.</p>

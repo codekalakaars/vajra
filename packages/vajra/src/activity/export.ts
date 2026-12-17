@@ -53,8 +53,9 @@ export function loadForExport(selector: string, root?: string): LoadedExport {
   return { session, events: redacted, summary: summarize(redacted), live, permissions: readPermissions(dirname(session.dir), session.meta.id) }
 }
 
-export function policySource(policy: string): 'file' | 'preset' | 'unknown' {
+export function policySource(policy: string): 'file' | 'preset' | 'session' | 'unknown' {
   if (policy === 'balanced' || policy === 'review') return 'preset'
+  if (policy === 'imported' || policy === 'dashboard') return 'session'
   if (policy === '.vajra.json' || policy.endsWith('.vajra.json') || policy.includes('/')) return 'file'
   return 'unknown'
 }
@@ -110,7 +111,7 @@ interface ExportSession {
   exitCode: number | null
   running: boolean
   policy: string
-  policySource: 'file' | 'preset' | 'unknown'
+  policySource: ReturnType<typeof policySource>
   network: string
   sources: StoredSession['meta']['sources']
   liveChanges: boolean

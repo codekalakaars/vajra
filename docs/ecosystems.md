@@ -166,12 +166,12 @@ prints the refused hosts; a host the tool really needs goes in the table above a
 - Not yet: nuget (a .NET first-run problem in the sandbox, unrelated to hosts),
   rubygems, pub, hex and hackage (tools not installed).
 
-### Default-policy stack workflows
+### Policy-file stack workflows
 
 [`stack-workflows.test.mjs`](../packages/vajra/test/stack-workflows.test.mjs)
-proves a new user can work in a Node, Python, Go or Rust project with **no
-`.vajra.json`**: test, edit, add a file, build, `git diff`, with host secrets
-filtered and `.env` unreadable. Output folders must exist before start.
+exercises tested Node, Python, Go and Rust project setups with a session policy
+file: test, edit, add a file, build and `git diff`, with host secrets filtered
+and `.env` unreadable. Output folders must exist before start.
 
 Gaps it found, fixed in the table: Go needed `GOTMPDIR` (the sandbox `/tmp` cannot
 execute) and `GOPATH`; pytest needed `.pytest_cache/`.

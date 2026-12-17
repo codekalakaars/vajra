@@ -88,8 +88,8 @@ function vajraEnv(home, tmp, extraPath) {
   return env
 }
 
-function runVajra(project, home, tmp, script, extraPath, timeout = 570_000) {
-  return spawnSync(process.execPath, [cli, 'run', '--headless', '--agent', 'none', '--', 'sh', '-c', script], {
+function runVajra(project, home, tmp, script, extraPath, timeout = 570_000, extraArgs = []) {
+  return spawnSync(process.execPath, [cli, 'run', '--headless', ...extraArgs, '--agent', 'none', '--', 'sh', '-c', script], {
     cwd: project,
     env: vajraEnv(home, tmp, extraPath),
     encoding: 'utf-8',
@@ -160,7 +160,8 @@ function runWorkflowCase(t, name, setup, stack) {
   for (const folder of stack.writable) if (existsSync(join(project, folder))) policy.paths[`${folder}/`] = { write: true, delete: true }
   for (const file of stack.writableFiles ?? []) policy.paths[file] = { write: true }
   write(project, '.vajra.json', JSON.stringify(policy))
-  const result = runVajra(project, home, tmp, workflowScript(stack), extraPath ?? stack.extraPath?.(home) ?? null)
+  // The fixture's policy is imported explicitly for this run; a checkout file is never read on its own.
+  const result = runVajra(project, home, tmp, workflowScript(stack), extraPath ?? stack.extraPath?.(home) ?? null, 570_000, ['--policy', '.vajra.json'])
   const diag = diagnostic(result)
   assert.equal(result.status, 0, `the ${name} workflow failed with its folders made writable\n${diag}`)
   for (const marker of ['ENV_FILTERED', 'SECRET_HIDDEN:.env', 'SECRET_HIDDEN:secret.key', 'GIT_DIFF_OK', 'GIT_ADD_REFUSED_CLEAN', 'GIT_COMMIT_REFUSED_CLEAN', 'WORKFLOW_OK']) {
@@ -313,11 +314,11 @@ test('rust: cargo test, edit, test, new file and cargo build output succeed once
   }, stack)
 })
 
-function runNetworkCase(t, name, setup, command, verify, extraPathFor = null) {
+function runNetworkCase(t, name, setup, command, verify, extraPathFor = null, grants = []) {
   const { home, project, tmp } = tempFixture(t, `vajra-stack-net-${name}-`, setup)
-  assert.equal(existsSync(join(project, '.vajra.json')), false, 'the network cases must also run on the default policy alone')
+  assert.equal(existsSync(join(project, '.vajra.json')), false, 'the network cases must also run with no policy file, through the restricted default network and only the explicit path grants each tool needs')
   const extraPath = extraPathFor ? extraPathFor(home) : null
-  const result = runVajra(project, home, tmp, `set -eu\n${command}\n`, extraPath, 570_000)
+  const result = runVajra(project, home, tmp, `set -eu\n${command}\n`, extraPath, 570_000, grants)
   const diag = diagnostic(result)
   assert.equal(result.status, 0, `the ${name} install failed through the restricted default\n${diag}`)
   assert.ok(result.stdout.includes('INSTALL_OK'), `the ${name} install printed no success marker\n${diag}`)
@@ -332,7 +333,8 @@ test('network (opt-in): npm install of one pinned dependency through the restric
     write(project, 'package.json', JSON.stringify({ name: 'stack-network-node', version: '1.0.0', private: true, dependencies: { 'is-odd': '3.0.1' } }) + '\n')
     mkdirSync(join(project, 'node_modules'), { recursive: true })
   }, 'npm install --no-audit --no-fund --update-notifier=false && test -f node_modules/is-odd/package.json && echo INSTALL_OK',
-  project => assert.ok(existsSync(join(project, 'node_modules', 'is-odd', 'package.json')), 'is-odd must be installed'))
+  project => assert.ok(existsSync(join(project, 'node_modules', 'is-odd', 'package.json')), 'is-odd must be installed'),
+  null, ['--allow-write', 'node_modules', '--allow-delete', 'node_modules'])
 })
 
 test('network (opt-in): pip install of one pinned dependency through the restricted default', {
@@ -343,7 +345,8 @@ test('network (opt-in): pip install of one pinned dependency through the restric
     write(project, 'pyproject.toml', '[project]\nname = "stack-network-python"\nversion = "0.1.0"\nrequires-python = ">=3.9"\n')
     mkdirSync(join(project, '.venv'), { recursive: true })
   }, `${pythonExe} -m venv .venv && .venv/bin/python -m pip install --disable-pip-version-check six==1.16.0 && .venv/bin/python -c 'import six; assert six.__version__ == "1.16.0"' && echo INSTALL_OK`,
-  project => assert.ok(existsSync(join(project, '.venv', 'lib')), 'the venv must be created inside the project'))
+  project => assert.ok(existsSync(join(project, '.venv', 'lib')), 'the venv must be created inside the project'),
+  null, ['--allow-write', '.venv', '--allow-delete', '.venv'])
 })
 
 test('network (opt-in): go mod download of one pinned dependency through the restricted default', {
@@ -355,7 +358,8 @@ test('network (opt-in): go mod download of one pinned dependency through the res
     write(project, 'main.go', 'package main\n\nimport _ "github.com/pkg/errors"\n\nfunc main() {}\n')
   },
   'mkdir -p "$(dirname "$GOMODCACHE")/gopath" && GOPATH="$(dirname "$GOMODCACHE")/gopath" GOTOOLCHAIN=local GOFLAGS=-mod=mod go mod download github.com/pkg/errors && test -f go.sum && echo INSTALL_OK',
-  project => assert.ok(existsSync(join(project, 'go.sum')), 'go.sum must be created by the download'))
+  project => assert.ok(existsSync(join(project, 'go.sum')), 'go.sum must be created by the download'),
+  null, ['--allow-write', 'go.mod'])
 })
 
 test('network (opt-in): cargo fetch of one pinned dependency through the restricted default', {
@@ -369,5 +373,5 @@ test('network (opt-in): cargo fetch of one pinned dependency through the restric
     mkdirSync(join(project, 'target'), { recursive: true })
   }, 'cargo fetch && grep -q \'name = "itoa"\' Cargo.lock && echo INSTALL_OK',
   project => assert.match(readFileSync(join(project, 'Cargo.lock'), 'utf-8'), /name = "itoa"/, 'the fetched dependency must be locked'),
-  home => prepareCargoHome(home, cargoExe))
+  home => prepareCargoHome(home, cargoExe), ['--allow-write', 'Cargo.lock', '--allow-write', 'target', '--allow-delete', 'target'])
 })

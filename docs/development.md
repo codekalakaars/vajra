@@ -123,7 +123,7 @@ yes.
 ```bash
 mkdir /tmp/vajra-try && cd /tmp/vajra-try
 vajra-local run -- ls ~          # prints nothing from your real home: it is not visible inside
-vajra-local init                 # proposes a .vajra.json; written only after you say yes
+vajra-local init --print         # shows a proposed policy (--json exports it; --yes writes a compatibility .vajra.json)
 vajra-local activity show last   # what the session changed and which hosts it reached
 ```
 

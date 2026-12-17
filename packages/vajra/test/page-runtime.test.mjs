@@ -395,7 +395,7 @@ test('dashboard: rulesChanged and overload show in the list, the header, the ove
   assert.match(h.textOf('session-list'), /overload: critical/)
   const restart = h.button('Restart to apply the new rules')
   assert.ok(restart)
-  assert.match(h.visibleText(), /The rules on disk differ/)
+  assert.match(h.visibleText(), /pending rules differ from the ones it is running with/)
   await clickTab(h, 'Overview')
   assert.match(h.visibleText(), /Overload critical: the host has no memory left/)
 })
@@ -1579,7 +1579,7 @@ test('dashboard: staged changes are reviewed with the restart preview, saved wit
   assert.equal(tabButton(h, 'Files').className, 'tab active')
 
   assert.match(h.textOf('draft-review'), /Unsaved changes \u2014 review before saving/)
-  assert.match(h.textOf('draft-review'), /not been written to \.vajra\.json/)
+  assert.match(h.textOf('draft-review'), /not yet in its pending rules, and the running shell is unchanged/)
   assert.match(h.textOf('draft-review'), /a\.txt \u2014 Write: not allowed \u2192 allowed/)
   assert.match(h.textOf('draft-review'), /Git access: Read only \u2192 Allow commits/)
   assert.match(h.textOf('draft-review'), /Why a restart: rights changed \(a path rule\); git access changed\./)
@@ -1613,20 +1613,20 @@ test('dashboard: staged changes are reviewed with the restart preview, saved wit
   assert.ok(!discardBoot.harness.fetchCalls.some(c => c.url.endsWith('/control/draft/save')), 'discarding never saved')
   assert.ok(!discardBoot.harness.fetchCalls.some(c => c.url.endsWith('/control/draft/rights') || c.url.endsWith('/control/draft/git')), 'the discard re-saved nothing')
 
-  // A batch the file on disk has moved away from cannot be saved until it is discarded.
+  // A batch that conflicts with the session's pending rules must be discarded before saving.
   const conflicted = bootDashboard({
     sessions: [uiSummary('sess-1')],
     details: { 'sess-1': uiDetail() },
-    control: { 'sess-1': uiControl({ draft: { ...draft, conflict: 'The rights for a.txt changed in .vajra.json since these unsaved changes were made.' } }) },
+    control: { 'sess-1': uiControl({ draft: { ...draft, conflict: 'The rights for a.txt changed in this session\'s pending policy since these unsaved changes were made.' } }) },
   })
   await conflicted.harness.flush()
   await clickTab(conflicted.harness, 'Files')
-  assert.match(conflicted.harness.textOf('draft-review'), /changed in \.vajra\.json since these unsaved changes/)
+  assert.match(conflicted.harness.textOf('draft-review'), /changed in this session's pending policy since these unsaved changes/)
   assert.equal(conflicted.harness.button('Save changes and restart shell').disabled, true, 'saving is refused while the batch conflicts')
   assert.equal(conflicted.harness.button('Discard unsaved changes').disabled, false, 'discarding stays available')
 })
 
-test('dashboard: the Network tab shows applied against on-disk rules, confirms a mode switch with the server text, adds a host and allows a denial', async () => {
+test('dashboard: the Network tab shows applied and pending rules, confirms mode changes and adds hosts', async () => {
   const policy = (allow, effective) => ({ mode: 'restricted', presets: ['npm'], allow, effective })
   const control = {
     'sess-1': uiControl({
@@ -1642,7 +1642,7 @@ test('dashboard: the Network tab shows applied against on-disk rules, confirms a
   await declined.harness.flush()
   await clickTab(declined.harness, 'Network')
   assert.match(declined.harness.visibleText(), /Applied: restricted/)
-  assert.match(declined.harness.visibleText(), /On disk \(takes effect after Apply and restart shell\)/)
+  assert.match(declined.harness.visibleText(), /Pending for this session \(takes effect after Apply and restart shell\)/)
   assert.match(declined.harness.visibleText(), /Recent denials from the running shell/)
   assert.match(declined.harness.visibleText(), /not a valid host:443 denial, so it cannot be allowed here/)
   declined.harness.click(declined.harness.button('Switch to open networking'))
@@ -1679,7 +1679,7 @@ test('dashboard: the Network tab shows applied against on-disk rules, confirms a
   const same = bootDashboard({ sessions: [uiSummary('sess-1')], details: { 'sess-1': uiDetail() } })
   await same.harness.flush()
   await clickTab(same.harness, 'Network')
-  assert.match(same.harness.visibleText(), /Running shell and on disk \(the same rules\)/, 'identical rules are shown once')
+  assert.match(same.harness.visibleText(), /Running shell and pending rules \(the same rules\)/, 'identical rules are shown once')
 })
 
 test('dashboard: a pending restart explains itself and applies through the control socket, with overload and problem banners', async () => {

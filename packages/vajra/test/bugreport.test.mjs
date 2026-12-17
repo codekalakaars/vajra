@@ -193,7 +193,7 @@ test('a real run with no session and no state directory writes the bundle, mode 
   const file = lines[0].slice('Wrote '.length)
   assert.equal(statSync(file).mode & 0o777, 0o600)
   const content = readFileSync(file, 'utf-8')
-  for (const expected of ['# Vajra bug report', 'Vajra version:', 'Node version:', 'Kernel:', 'Distro (os-release ID/VERSION_ID):', 'Architecture:', 'Landlock ABI:', 'Bubblewrap version:', 'cgroup v2 delegation:', '## Doctor', '`restricted-network`', 'skipped here', '## Policy and limits', 'Effective policy source:', 'Disk growth limit:', 'Session process limit:', '## Session', 'no session has been recorded yet']) {
+  for (const expected of ['# Vajra bug report', 'Vajra version:', 'Node version:', 'Kernel:', 'Distro (os-release ID/VERSION_ID):', 'Architecture:', 'Landlock ABI:', 'Bubblewrap version:', 'cgroup v2 delegation:', '## Doctor', '`restricted-network`', 'skipped here', '## Policy and limits', 'Fresh-launch policy source:', 'Disk growth limit:', 'Session process limit:', '## Session', 'no session has been recorded yet']) {
     assert.ok(content.includes(expected), `bundle is missing ${expected}`)
   }
   for (const sentinel of sentinelsOf(fx)) {
@@ -221,9 +221,9 @@ test('a real run naming the last session scrubs every planted sentinel and start
   assert.match(content, /bad\.example\.com/)
   assert.match(content, /\| Exit code \| 3 \|/)
   assert.match(content, /denied by policy evaluation/)
-  assert.match(content, /Effective policy source: `\.vajra\.json`/)
-  assert.match(content, /Disk growth limit: .* \(source: project\)/)
-  assert.match(content, /Session process limit: 123 \(source: project\)/)
+  assert.match(content, /Fresh-launch policy source: the balanced preset/)
+  assert.match(content, /Disk growth limit: .* \(source: built-in defaults\)/)
+  assert.doesNotMatch(content, /Session process limit: 123/)
   assert.match(content, /Keys written in/)
   assert.equal(fx.sessionCount(), 1, 'bugreport must not start a session')
 })

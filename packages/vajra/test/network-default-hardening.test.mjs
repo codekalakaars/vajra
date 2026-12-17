@@ -5,11 +5,10 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { trustPolicyFile } from './support/trust.mjs'
 
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
-const { loadLaunchPolicy } = await import(pathToFileURL(join(dist, 'cli', 'session-launch.js')).href)
+const { loadLaunchPolicy, readSessionPolicy } = await import(pathToFileURL(join(dist, 'cli', 'session-launch.js')).href)
 const { NETWORK_PRESETS, parseNetworkPolicy } = await import(pathToFileURL(join(dist, 'guard', 'network-policy.js')).href)
 const { resolveAgents, UnknownAgentError } = await import(pathToFileURL(join(dist, 'guard', 'agents.js')).href)
 
@@ -25,8 +24,13 @@ function fixture(t, files = { 'package.json': '{}\n' }) {
   Object.assign(process.env, { HOME: home, XDG_CONFIG_HOME: config, XDG_STATE_HOME: join(root, 'state') })
   t.after(() => { for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value } })
   const resolve = options => loadLaunchPolicy(project, options).policy.network
-  const trust = () => trustPolicyFile(project, { ...process.env })
-  return { root, project, home, config, resolve, trust }
+  // A policy file reaches a session only when the developer names it, so the fixture hands one in the way --policy does.
+  const named = (policy, options) => {
+    const file = join(root, 'named-policy.json')
+    writeFileSync(file, JSON.stringify(policy))
+    return resolve({ ...options, sessionPolicy: readSessionPolicy(file), sessionPolicySource: 'imported' })
+  }
+  return { root, project, home, config, resolve, named }
 }
 
 const everyPresetHost = new Set(Object.values(NETWORK_PRESETS).flat())
@@ -87,16 +91,14 @@ test('the default is never widened by the environment', t => {
   assert.equal(fx.resolve({ command: ['claude'], agent: 'claude' }).mode, 'restricted')
 })
 
-test('--preset review and a file with no network key keep the default; an empty network object is the project saying open, and says so', t => {
+test('--preset review and a named file with no network key keep the default; an empty network object is the file saying open, and says so', t => {
   const fx = fixture(t)
   const expected = ['api.anthropic.com:443', 'platform.claude.com:443', 'registry.npmjs.org:443']
   assert.deepEqual(fx.resolve({ command: ['claude'], agent: 'claude', preset: 'review' }).effective, expected)
-  writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1 }))
-  assert.deepEqual(fx.resolve({ command: ['claude'], agent: 'claude', preset: 'review' }).effective, expected)
+  assert.deepEqual(fx.named({ version: 1 }, { command: ['claude'], agent: 'claude', preset: 'review' }).effective, expected)
   writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, network: {} }))
-  assert.equal(fx.resolve({ command: ['claude'], agent: 'claude' }).mode, 'restricted', 'an open network the developer has not trusted is not applied')
-  fx.trust()
-  assert.equal(fx.resolve({ command: ['claude'], agent: 'claude' }).mode, 'open')
-  const run = spawnSync('node', [cli, 'run', '--no-browser', '--headless', '--agent', 'none', '--', 'true'], { cwd: fx.project, env: { ...process.env, DISPLAY: '', WAYLAND_DISPLAY: '', XDG_STATE_HOME: join(fx.root, 'state'), XDG_RUNTIME_DIR: '' }, encoding: 'utf-8', timeout: 60_000 })
+  assert.equal(fx.resolve({ command: ['claude'], agent: 'claude' }).mode, 'restricted', 'the same file in the checkout, not named, is not read')
+  assert.equal(fx.named({ version: 1, network: {} }, { command: ['claude'], agent: 'claude' }).mode, 'open')
+  const run = spawnSync('node', [cli, 'run', '--no-browser', '--headless', '--policy', '.vajra.json', '--agent', 'none', '--', 'true'], { cwd: fx.project, env: { ...process.env, DISPLAY: '', WAYLAND_DISPLAY: '', XDG_STATE_HOME: join(fx.root, 'state'), XDG_RUNTIME_DIR: '' }, encoding: 'utf-8', timeout: 60_000 })
   assert.match(run.stderr, /network: open/, 'the line a developer reads says it')
 })

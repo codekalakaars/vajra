@@ -171,7 +171,9 @@ function makeFixture(t) {
     XDG_DATA_HOME: '', XDG_STATE_HOME: '', XDG_CACHE_HOME: '', XDG_CONFIG_HOME: '', XDG_RUNTIME_DIR: '',
     GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', DISPLAY: '', WAYLAND_DISPLAY: '',
   }
-  const run = (args, options = {}) => spawnSync(process.execPath, [cli, ...args], {
+  // The fixture writes its `out/` rule to .vajra.json; each launch imports that file explicitly.
+  const withPolicy = args => ['--policy', '.vajra.json', ...args]
+  const run = (args, options = {}) => spawnSync(process.execPath, [cli, ...withPolicy(args)], {
     cwd: project,
     env: { ...env, ...(options.env ?? {}) },
     encoding: 'utf-8',
@@ -282,7 +284,7 @@ test('a registration file written on the host during the session never appears i
     'echo made-inside > "$HOME/.local/state/opencode/made-inside.json" && echo made-inside-ok',
     'if [ -e "$HOME/.local/state/opencode/service.json" ]; then echo STATE-APPEARED-AGAIN; else echo state-still-hidden-again; fi',
   ].join('\n')
-  const child = spawn(process.execPath, [cli, 'run', '--no-browser', '--agent', 'opencode', '--', 'sh', '-c', script], { cwd: fx.project, env: fx.env, stdio: ['ignore', 'pipe', 'pipe'] })
+  const child = spawn(process.execPath, [cli, 'run', '--policy', '.vajra.json', '--no-browser', '--agent', 'opencode', '--', 'sh', '-c', script], { cwd: fx.project, env: fx.env, stdio: ['ignore', 'pipe', 'pipe'] })
   let output = ''
   child.stdout.on('data', chunk => { output += chunk })
   child.stderr.on('data', chunk => { output += chunk })

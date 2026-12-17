@@ -1,6 +1,6 @@
 import { policyDriftOf } from '../session/drift.js'
 import { Command } from 'commander'
-import { findSession, listSessions, readEvents, type StoredSession } from '../activity/log.js'
+import { activityRoot, findSession, listSessions, readEvents, type StoredSession } from '../activity/log.js'
 import { sessionDisplayName } from '../activity/name.js'
 import { redactArgv, redactEmbeddedSecrets } from '../activity/events.js'
 import { safe } from '../activity/sanitize.js'
@@ -10,6 +10,13 @@ import { briefSafe } from './display.js'
 import { formatTable, printWrapped, terminalWidth, visibleLength } from './format.js'
 import { processLive, stopSession } from './session-control.js'
 import { runningDashboard } from '../ui/server.js'
+import { readPermissions } from '../session/permissions-db.js'
+
+// Revisions recorded for one session, or none when it predates permissions records (or the db cannot be
+// read): status then falls back to the older checkout-drift signal for that session.
+function recordedRevisionCount(session: StoredSession): number {
+  try { return readPermissions(activityRoot(), session.meta.id).length } catch { return 0 }
+}
 
 const STATUS_USAGE = 'Usage: vajra status [--json]'
 const STOP_USAGE = 'Usage: vajra stop <session|all> [--force]'
@@ -107,7 +114,9 @@ function viewOf(session: StoredSession, now: number): StatusView {
     allowlistSize: typeof meta.allowlistSize === 'number' && Number.isInteger(meta.allowlistSize) && meta.allowlistSize >= 0 ? meta.allowlistSize : null,
     pid: Number.isInteger(meta.pid) && meta.pid > 0 ? meta.pid : null,
     headless: typeof meta.headless === 'boolean' ? meta.headless : null,
-    rulesChanged: session.running && processLive(meta.pid) ? policyDriftOf(meta) : null,
+    // A checkout .vajra.json drifting says nothing about a session whose rules are recorded: its active
+    // policy is the latest recorded revision. Only a session with no snapshot falls back to drift.
+    rulesChanged: session.running && processLive(meta.pid) ? (recordedRevisionCount(session) > 0 ? false : policyDriftOf(meta)) : null,
     overload: meta.overload !== undefined && (meta.overload.level === 'warning' || meta.overload.level === 'critical') ? { level: meta.overload.level, why: safe(String(meta.overload.why ?? '')) } : null,
     refusedHosts: [],
     cgroup: cgroupViewOf(meta.cgroup),
@@ -147,13 +156,16 @@ async function printStatus(json: boolean): Promise<void> {
   if (views.length === 0) {
     out('No confined sessions are running.')
   } else {
+    const revisionCounts = sessions.map(recordedRevisionCount)
     const cellsOf = (view: StatusView): string[] => {
       const network = view.network === null ? '-' : view.allowlistSize !== null ? `${view.network} allowlist=${view.allowlistSize}` : view.network
+      const at = views.indexOf(view)
+      const recorded = at >= 0 && (revisionCounts[at] ?? 0) > 0
       return [
         view.id,
         view.name ?? '-',
         view.state,
-        view.rulesChanged === null ? '-' : view.rulesChanged ? 'changed' : 'current',
+        recorded ? 'recorded' : view.rulesChanged === null ? '-' : view.rulesChanged ? 'changed' : 'current',
         view.overload === null ? 'ok' : view.overload.level,
         view.pid === null ? '-' : String(view.pid),
         view.age,
@@ -185,8 +197,10 @@ async function printStatus(json: boolean): Promise<void> {
         out(`  command: ${cells[12]}`)
       }
     }
-    for (const view of views) {
+    for (const [index, view] of views.entries()) {
       const label = view.name ?? view.id
+      const revisions = revisionCounts[index] ?? 0
+      if (revisions > 0) out(`permissions ${label}: ${revisions} recorded revision${revisions === 1 ? '' : 's'} in force history (vajra session permissions ${view.id})`)
       if (view.cgroup !== null) {
         out(view.cgroup.active
           ? `kernel limits ${label}: active (${view.cgroup.mode}${view.cgroup.maxProcesses !== null ? `, pids.max ${view.cgroup.maxProcesses}` : ''})${view.cgroup.path !== null ? ` at ${view.cgroup.path}` : ''}`
@@ -201,7 +215,7 @@ async function printStatus(json: boolean): Promise<void> {
   }
   const { untrustedLooseKeys } = await import('./consent.js')
   const ignored = await untrustedLooseKeys()
-  if (ignored !== null) out(`project: .vajra.json keys ignored until trusted: ${ignored.keys.join(', ')} (review and apply them with: vajra trust)`)
+  if (ignored !== null) out(`project: a checkout .vajra.json here would loosen ${ignored.keys.join(', ')}; it is not read at launch and changes no running session (its trust record is legacy file management only — use --policy <path> for one run, or the dashboard)`)
   out(running === null ? 'dashboard: not running (start it with vajra ui)' : `dashboard: http://127.0.0.1:${running.port}/ (vajra ui)`)
 }
 

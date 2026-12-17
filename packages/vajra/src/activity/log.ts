@@ -261,6 +261,10 @@ export function listSessions(root = activityRoot()): StoredSession[] {
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code
     if (code === 'ENOENT') return []
+    if (code === 'ENOTDIR') {
+      // A disabled activity leaf has no logs. A broken state ancestor is still a configuration error.
+      try { if (lstatSync(root).isFile()) return [] } catch {}
+    }
     throw new Error(`the activity directory ${root} cannot be read (${error instanceof Error ? error.message : String(error)}); check XDG_STATE_HOME and the directory's permissions`)
   }
   const sessions: StoredSession[] = []

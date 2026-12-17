@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -6,11 +6,10 @@ import { ALLOW_DEGRADED, ALLOW_ROOT, currentCapabilities, judgeEnforcement } fro
 import { buildShellGuardPolicy, existingShellGrantPaths } from '../guard/shell-policy.js'
 import { hasGrants, type PermissionRecord, type SessionGrants } from '../session/permissions-db.js'
 import { loadProjectPolicy, parsePolicyText, POLICY_FILE, type ProjectPolicy } from '../guard/project-policy.js'
-import { builtinNetworkPolicy, floorProject, type FloorResult, type LooseKey } from '../guard/project-floor.js'
-import { canonicalProject, hashPolicyBytes, isPolicyTrusted, noteCleanText } from '../guard/project-trust.js'
+import type { LooseKey } from '../guard/project-floor.js'
+import { canonicalProject, hashPolicyBytes } from '../guard/project-trust.js'
 import { readPolicyBytes } from '../guard/policy-trust.js'
-import { defaultDiskCapBytes, freeDiskBytes } from '../session/guardrails.js'
-import { effectiveUserSettings, floorEnv, floorNetwork, loadUserConfig, userConfigPath, validateGrantsForSession, type EffectiveUserSettings, type UserConfig } from '../guard/user-config.js'
+import { effectiveUserSettings, loadUserConfig, userConfigPath, validateGrantsForSession, type EffectiveUserSettings, type UserConfig } from '../guard/user-config.js'
 import { floorOverload, overloadSettingsJson, type OverloadSettings } from '../guard/overload-policy.js'
 import { floorLimits, limitsSettingsJson, processLimitRank, type LimitSource, type LimitsSettings } from '../guard/limits-policy.js'
 import { detectEcosystemPresets, detectProject, type InitProposal } from './init-proposal.js'
@@ -28,7 +27,7 @@ import { ensureVajraOpencodeState, realPathAnywhere } from '../session/opencode-
 import { auditGitStateAgainstPrevious, formatGitAudit, readGitAuditSnapshot, snapshotGitState, writeGitAuditSnapshot, type GitAuditSnapshot } from '../session/git-audit.js'
 import { OPENCODE_CAPTURE_FILE, SHIM_DIR, refreshNotice, writeNotice, type NoticeInput } from '../session/notice.js'
 import type { NetworkSession } from '../network/session.js'
-import { dedupeLoopbackEndpoints, type LoopbackEndpoint } from '../network/forward.js'
+import { dedupeLoopbackEndpoints, loopbackEndpointText, type LoopbackEndpoint } from '../network/forward.js'
 import { bubblewrapArgs, SANDBOX_EGRESS_SOCKET } from '../view/launch.js'
 import { BWRAP_ENV, resolveBwrapForLaunch } from '../view/bwrap-resolution.js'
 import { detectLinkedWorktree, LinkedWorktreeError } from '../view/linked-worktree.js'
@@ -94,8 +93,12 @@ export interface SessionLaunchOptions {
   verbose?: boolean
   noNotice?: boolean
   workingDir?: string
-  // The project was found by walking up from workingDir to its .vajra.json: the startup lines say so, and name --project . as the way to confine only workingDir.
-  enclosingProject?: boolean
+  // The session policy the developer chose for this run (--policy, or the dashboard's edits): the active policy in place of the preset, handed to the inner guard as this exact object. See LaunchPolicyOptions.
+  sessionPolicy?: Record<string, unknown>
+  sessionPolicySource?: SessionPolicySource
+  sessionPolicyHash?: string
+  // Where an imported policy came from, for the startup line only (never read, never part of what a resolution is reused for).
+  sessionPolicyOrigin?: string
   /** Bind git config files unscrubbed: credentials in them become readable in the shell. */
   allowUnscrubbedGitConfig?: boolean
   loopbackPorts?: readonly LoopbackEndpoint[]
@@ -116,11 +119,19 @@ export interface LaunchPolicyResolution {
   chosen: ReturnType<typeof resolveAgents>
   direct: boolean
   home: string
+  // Always false: a project's .vajra.json is never an active policy, so nothing here reports on one. Kept for callers that still ask.
   hasPolicyFile: boolean
+  // Where the active rules came from: the in-memory preset, a policy the developer imported with --policy, or the dashboard's edits.
+  policySource: 'default' | SessionPolicySource
+  // SHA-256 of the handed-in policy (null for the default): of the imported file's own bytes when they are known, else of the snapshot's JSON. Recorded with the session's permissions.
+  policyHash: string | null
   cliPresetIgnored: boolean
   effectivePreset: 'balanced' | 'review'
   userPresetIgnored: boolean
-  innerOverride: unknown
+  // The exact effective policy (standing policy plus this run's flags and grants), always set: the inner guard is handed this object and never reads a file.
+  innerOverride: Record<string, unknown>
+  // The effective defaults, configuration and edits without anything typed for one run (--network, --git, --allow-write, --allow-delete, --deny-read): the base the dashboard edits and saves.
+  standingPolicy: Record<string, unknown>
   standingNetwork: ProjectPolicy['network']
   floorLines: string[]
   consent: ProjectConsent
@@ -157,8 +168,8 @@ export interface ProjectConsent {
   line: string | null
 }
 
-function resolutionInputsKey(options: { preset?: 'balanced' | 'review'; command?: readonly string[]; agent?: string; networkMode?: 'open' | 'restricted'; gitCommit?: boolean; grants?: SessionGrants }): string {
-  return JSON.stringify([options.preset ?? null, options.command ?? null, options.agent ?? null, options.networkMode ?? null, options.gitCommit === true, options.grants ?? null])
+function resolutionInputsKey(options: { preset?: 'balanced' | 'review'; command?: readonly string[]; agent?: string; networkMode?: 'open' | 'restricted'; gitCommit?: boolean; grants?: SessionGrants; sessionPolicy?: Record<string, unknown>; sessionPolicySource?: SessionPolicySource; sessionPolicyHash?: string }): string {
+  return JSON.stringify([options.preset ?? null, options.command ?? null, options.agent ?? null, options.networkMode ?? null, options.gitCommit === true, options.grants ?? null, options.sessionPolicy === undefined ? null : [options.sessionPolicySource ?? 'imported', hashPolicyBytes(JSON.stringify(options.sessionPolicy)), options.sessionPolicyHash ?? null]])
 }
 
 interface DetectionReuse {
@@ -176,7 +187,70 @@ const sameOverload = (a: OverloadSettings, b: OverloadSettings): boolean =>
 const sameLimits = (a: LimitsSettings, b: LimitsSettings): boolean =>
   a.maxDiskBytes === b.maxDiskBytes && a.maxProcesses === b.maxProcesses
 
-export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balanced' | 'review'; command?: readonly string[]; agent?: string; networkMode?: 'open' | 'restricted'; gitCommit?: boolean; grants?: SessionGrants; detected?: DetectionReuse } = {}): LaunchPolicyResolution {
+export type SessionPolicySource = 'imported' | 'dashboard'
+
+export interface LaunchPolicyOptions {
+  preset?: 'balanced' | 'review'
+  command?: readonly string[]
+  agent?: string
+  networkMode?: 'open' | 'restricted'
+  gitCommit?: boolean
+  grants?: SessionGrants
+  // The policy the developer chose for this session: read with readSessionPolicy (--policy) or built by the dashboard. It replaces the preset as the base, is applied as given (naming it is the consent), and is never floored by the user configuration; keys it leaves out still take the configuration's and the built-in defaults.
+  sessionPolicy?: Record<string, unknown>
+  sessionPolicySource?: SessionPolicySource
+  // SHA-256 of the file's own bytes for an imported policy (importedPolicyHash(snapshot)), kept for provenance; without it the hash is of the snapshot's JSON. Ignored for any other source.
+  sessionPolicyHash?: string
+  detected?: DetectionReuse
+}
+
+// One argv word is limited to 128 KiB by the kernel; the effective policy rides in one, so a larger one is refused up front instead of failing as an obscure exec error.
+export const MAX_HANDED_POLICY_BYTES = 100_000
+
+const MAX_SESSION_POLICY_FILE_BYTES = 1024 * 1024
+
+// The one place a policy file is read for a session, and only for a path the developer typed (--policy): one snapshot, validated here, that the outer view and the inner guard are then both handed, so nothing is read a second time. The path is relative to the host's current directory; a link, a pipe, a directory or a file over 1 MiB is refused, never followed.
+export function readSessionPolicy(path: string): Record<string, unknown> {
+  if (path.trim() === '') throw new Error('--policy needs a file path, not an empty string')
+  const file = resolve(path)
+  const shown = displaySafe(path)
+  let kind: 'missing' | 'link' | 'other' | 'file'
+  try {
+    const info = lstatSync(file)
+    kind = info.isSymbolicLink() ? 'link' : info.isFile() ? 'file' : 'other'
+  } catch (error) {
+    kind = (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'other'
+  }
+  if (kind === 'missing') throw new Error(`--policy ${shown}: no such file`)
+  if (kind === 'link') throw new Error(`--policy ${shown}: is a symbolic link; name the file it points to`)
+  if (kind === 'other') throw new Error(`--policy ${shown}: is not a regular file that can be read`)
+  const bytes = readPolicyBytes(file)
+  if (bytes === null) throw new Error(`--policy ${shown}: cannot be read as a regular file of at most ${MAX_SESSION_POLICY_FILE_BYTES / 1024 / 1024} MiB`)
+  let top: Record<string, unknown>
+  try {
+    top = parsePolicyText(bytes.toString('utf-8'))
+  } catch (error) {
+    throw new Error(`--policy ${shown}: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  FILE_HASHES.set(top, hashPolicyBytes(bytes))
+  return top
+}
+
+// The hash of the bytes a snapshot was read from, for provenance: kept beside the object (not in it) so readSessionPolicy still returns the plain policy. A copy of the object has no entry, so a caller that copies it passes the hash along itself (sessionPolicyHash).
+const FILE_HASHES = new WeakMap<object, string>()
+export function importedPolicyHash(snapshot: Record<string, unknown>): string | undefined {
+  return FILE_HASHES.get(snapshot)
+}
+
+const clonePlain = (value: Record<string, unknown>): Record<string, unknown> => JSON.parse(JSON.stringify(value)) as Record<string, unknown>
+
+const networkJson = (network: ProjectPolicy['network']): Record<string, unknown> => ({
+  mode: network.mode,
+  ...(network.presets.length > 0 ? { presets: [...network.presets] } : {}),
+  ...(network.allow.length > 0 ? { allow: [...network.allow] } : {}),
+})
+
+export function loadLaunchPolicy(projectRoot: string, options: LaunchPolicyOptions = {}): LaunchPolicyResolution {
   const direct = options.command !== undefined && options.command.length > 0
 
   const rawHome = process.env.HOME ?? homedir()
@@ -201,9 +275,15 @@ export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balan
     })
   }
 
-  const hasPolicyFile = existsSync(join(projectRoot, POLICY_FILE))
-  const cliPresetIgnored = options.preset !== undefined && hasPolicyFile
-  const userPresetIgnored = options.preset === undefined && user?.preset !== undefined && hasPolicyFile
+  // A .vajra.json in the project is an ordinary file here: it is never looked for, read or hashed. The only policy besides the in-memory default is one the developer handed in.
+  const given = options.sessionPolicy
+  if (given !== undefined && (typeof given !== 'object' || given === null || Array.isArray(given))) throw new Error('vajra: the session policy must be an object')
+  const policySource: LaunchPolicyResolution['policySource'] = given === undefined ? 'default' : options.sessionPolicySource ?? 'imported'
+  const fileHash = policySource === 'imported' ? (options.sessionPolicyHash !== undefined && /^[0-9a-f]{64}$/.test(options.sessionPolicyHash) ? options.sessionPolicyHash : given === undefined ? undefined : FILE_HASHES.get(given)) : undefined
+  const policyHash = given === undefined ? null : fileHash ?? hashPolicyBytes(JSON.stringify(given))
+  const hasSessionPolicy = given !== undefined
+  const cliPresetIgnored = options.preset !== undefined && hasSessionPolicy
+  const userPresetIgnored = options.preset === undefined && user?.preset !== undefined && hasSessionPolicy
   const effectivePreset: 'balanced' | 'review' = options.preset ?? user?.preset ?? 'balanced'
   const agentPresets = chosen.flatMap(profile => [...profile.networkPresets])
   let ecosystems: InitProposal | null = options.detected?.proposal ?? null
@@ -230,193 +310,98 @@ export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balan
   const userEffective = effectiveUserNetwork(user?.network, () => defaultNet().presets)
   const userNetwork = userEffective === undefined ? undefined : { mode: userEffective.mode, ...(userEffective.presets.length > 0 ? { presets: [...userEffective.presets] } : {}), ...(userEffective.allow.length > 0 ? { allow: [...userEffective.allow] } : {}) }
   const cliNetwork = options.networkMode === 'open' ? { mode: 'open' } : undefined
-  let presetPolicy: Record<string, unknown> | undefined
-  if (!hasPolicyFile) {
-    presetPolicy = JSON.parse(JSON.stringify(effectivePreset === 'balanced' ? (fullDetection()?.policy ?? { version: 1 }) : { version: 1 })) as Record<string, unknown>
-    presetPolicy.network = cliNetwork ?? userNetwork ?? defaultNet()
-  }
-  const policyPath = join(projectRoot, POLICY_FILE)
-  const fileBytes = hasPolicyFile ? readPolicyBytes(policyPath) : null
-  const fileTop = fileBytes !== null ? parsePolicyText(fileBytes.toString('utf-8')) : undefined
-  const basePolicy = loadProjectPolicy(projectRoot, {}, new Set(), presetPolicy ?? fileTop)
+  const standardRestricted = (): Record<string, unknown> => (userNetwork?.mode === 'restricted' ? userNetwork : defaultNet()) as unknown as Record<string, unknown>
 
-  let policy = basePolicy
-  let innerOverride: unknown = presetPolicy
-  const floorLines: string[] = []
-  let networkOverride: Record<string, unknown> | undefined
-  if (cliNetwork !== undefined && hasPolicyFile) networkOverride = cliNetwork
-  else if (hasPolicyFile && !basePolicy.networkExplicit && userNetwork === undefined) networkOverride = defaultNet() as unknown as Record<string, unknown>
-  else if (options.networkMode === 'restricted' && basePolicy.network.mode === 'open') networkOverride = (userNetwork?.mode === 'restricted' ? userNetwork : defaultNet()) as unknown as Record<string, unknown>
-
-  const baseTop: Record<string, unknown> = basePolicy.fromFile
-    ? (fileTop !== undefined ? parsePolicyText(fileBytes?.toString('utf-8') ?? '') : JSON.parse(readFileSync(policyPath, 'utf-8')) as Record<string, unknown>)
-    : JSON.parse(JSON.stringify(presetPolicy ?? { version: 1 })) as Record<string, unknown>
-  const projectGitGiven = basePolicy.fromFile && baseTop.git !== undefined
-
-  const projectReal = canonicalProject(projectRoot)
-  const fileHash = fileBytes === null ? null : hashPolicyBytes(fileBytes)
-  const trusted = basePolicy.fromFile && isPolicyTrusted(projectReal, fileHash)
-  const floorResult: FloorResult | null = basePolicy.fromFile
-    ? floorProject({
-        project: {
-          network: basePolicy.network,
-          networkExplicit: basePolicy.networkExplicit && options.networkMode === undefined,
-          env: basePolicy.env,
-          envExplicit: baseTop.env !== undefined,
-          overload: basePolicy.overload,
-          limits: basePolicy.limits,
-          git: basePolicy.git,
-        },
-        user: user === null ? null : { ...(userEffective !== undefined ? { network: userEffective } : {}), ...(user.env !== undefined ? { env: user.env } : {}), ...(user.overload !== undefined ? { overload: user.overload } : {}), ...(user.limits !== undefined ? { limits: user.limits } : {}), ...(user.git !== undefined ? { git: user.git } : {}) },
-        builtinNetwork: () => builtinNetworkPolicy(defaultNet().presets),
-        defaultDiskCapBytes: () => defaultDiskCapBytes(freeDiskBytes(projectRoot)),
-      })
-    : null
-
-  let networkEffective: ProjectPolicy['network'] = basePolicy.network
-  let envEffective: ProjectPolicy['env'] = basePolicy.env
-  let overloadEffective: OverloadSettings = basePolicy.overload
-  let limitsEffective: LimitsSettings = basePolicy.limits
-  let effectiveGit: ProjectPolicy['git'] = projectGitGiven ? basePolicy.git : (user?.git ?? basePolicy.git)
-  if (floorResult !== null) {
-    if (trusted) {
-      overloadEffective = floorResult.asWritten.overload
-      limitsEffective = floorResult.asWritten.limits
-    } else {
-      networkEffective = floorResult.network.effective
-      envEffective = floorResult.env.effective
-      overloadEffective = floorResult.overload.effective
-      limitsEffective = floorResult.limits.effective
-      if (projectGitGiven) effectiveGit = floorResult.git.effective
+  // The standing policy: what this session has apart from anything typed for one run. It starts from the chosen policy (or the preset) and fills only the keys that policy leaves out from the configuration and the built-in defaults; a key it states is never changed.
+  const standing: Record<string, unknown> = hasSessionPolicy
+    ? clonePlain(given)
+    : clonePlain(effectivePreset === 'balanced' ? (fullDetection()?.policy ?? { version: 1 }) : { version: 1 })
+  // Validated as the loader would, so a refused rule stops here with its own message, and the parsed pieces below start from what was written.
+  const written = loadProjectPolicy(projectRoot, {}, new Set(), standing)
+  let overloadGuardNote: string | null = null
+  // With no policy handed in, the preset's own network, env, overload, limits and git are floored by the user configuration exactly as before (the configuration's network replaces the detected one). A handed-in policy states what it states: only keys it leaves out are filled in.
+  const floorAll = !hasSessionPolicy
+  if (floorAll || standing.network === undefined) standing.network = userNetwork ?? defaultNet()
+  if ((floorAll || standing.env === undefined) && user?.env !== undefined) {
+    const filled = user.env
+    standing.env = {
+      mode: filled.mode,
+      ...(filled.allow.length > 0 ? { allow: [...filled.allow] } : {}),
+      ...(filled.deny.length > 0 ? { deny: [...filled.deny] } : {}),
     }
-  } else {
-    const networkFloor = user?.network !== undefined && basePolicy.networkExplicit && cliNetwork === undefined
-      ? floorNetwork(basePolicy.network, userEffective)
-      : { effective: basePolicy.network, ignored: false }
-    networkEffective = networkFloor.effective
-    if (user?.env !== undefined) envEffective = floorEnv(basePolicy.env, user.env).effective
-    overloadEffective = floorOverload(basePolicy.overload, user?.overload).effective
-    limitsEffective = floorLimits(basePolicy.limits, user?.limits).effective
   }
-  // --git commit is the developer's own typed choice for this run only, like --network open: it overrides the file and the configuration floor for this run, writes and trusts nothing, and still goes through the loader's commit-mode checks and the view's read-only pins below.
-  if (options.gitCommit === true) effectiveGit = 'commit'
-  const overloadChanged = !sameOverload(overloadEffective, basePolicy.overload)
-  const limitsChanged = !sameLimits(limitsEffective, basePolicy.limits)
-  const networkChanged = !sameNetwork(networkEffective, basePolicy.network)
-  const envChanged = !sameEnv(envEffective, basePolicy.env)
-  const changed = networkOverride !== undefined || (user?.network !== undefined && !basePolicy.networkExplicit) || networkChanged || envChanged || effectiveGit !== basePolicy.git || overloadChanged || limitsChanged
-  if (changed) {
-    // Re-load through the same loader with the merged object, so kernel rights (commit mode's .git grant above all) are exactly what a file saying this would start with, and the inner guard gets the same object instead of re-reading a looser file inside the view.
-    const mergedTop: Record<string, unknown> = { ...baseTop }
-    if (networkOverride !== undefined) {
-      mergedTop.network = networkOverride
-    } else if (basePolicy.networkExplicit && (user?.network !== undefined || networkChanged)) {
-      mergedTop.network = {
-        mode: networkEffective.mode,
-        ...(networkEffective.presets.length > 0 ? { presets: [...networkEffective.presets] } : {}),
-        ...(networkEffective.allow.length > 0 ? { allow: [...networkEffective.allow] } : {}),
-      }
-    } else if (user?.network !== undefined && !basePolicy.networkExplicit) {
-      mergedTop.network = userNetwork
-    }
-    if (user?.env !== undefined || envChanged) {
-      mergedTop.env = {
-        mode: envEffective.mode,
-        ...(envEffective.allow.length > 0 ? { allow: [...envEffective.allow] } : {}),
-        ...(envEffective.deny.length > 0 ? { deny: [...envEffective.deny] } : {}),
-      }
-    }
-    if (overloadChanged) {
-      const overloadJson = overloadSettingsJson(overloadEffective)
-      if (Object.keys(overloadJson).length > 0) mergedTop.overload = overloadJson
-      else delete mergedTop.overload
-    }
-    if (limitsChanged) {
-      const limitsJson = limitsSettingsJson(limitsEffective)
-      if (Object.keys(limitsJson).length > 0) mergedTop.limits = limitsJson
-      else delete mergedTop.limits
-    }
-    if (effectiveGit === 'commit') mergedTop.git = 'commit'
-    else delete mergedTop.git
-    policy = loadProjectPolicy(projectRoot, {}, new Set(), mergedTop)
-    innerOverride = mergedTop
+  // A policy that says nothing about env must not quietly hand the shell every host secret: the omitted key takes the balanced default (filtered), and only an explicit "mode": "passthrough" loosens it. Network above is filled the same way.
+  if (hasSessionPolicy && standing.env === undefined) standing.env = { mode: 'filtered' }
+  if (floorAll || standing.overload === undefined) {
+    const json = overloadSettingsJson(floorOverload(written.overload, user?.overload).effective)
+    if (Object.keys(json).length > 0) standing.overload = json
+  } else if (written.overload.enabled === false && user?.overload?.enabled !== false) {
+    // A policy file or dashboard edit cannot turn overload protection off, as before: only --no-overload-guard or the developer's own configuration can. The rest of its overload settings stand.
+    const kept = { ...written.overload }
+    delete kept.enabled
+    const json = overloadSettingsJson(kept)
+    if (Object.keys(json).length > 0) standing.overload = json
+    else delete standing.overload
+    overloadGuardNote = 'vajra: warning: overload.enabled: false in the session policy was ignored: only --no-overload-guard or your own configuration turns overload protection off\n'
   }
+  if (floorAll || standing.limits === undefined) {
+    const json = limitsSettingsJson(floorLimits(written.limits, user?.limits).effective)
+    if (Object.keys(json).length > 0) standing.limits = json
+  }
+  if ((floorAll || standing.git === undefined) && user?.git === 'commit') standing.git = 'commit'
+  const base = loadProjectPolicy(projectRoot, {}, new Set(), standing)
 
-  // --allow-write, --allow-delete and --deny-read are the developer's own typed choice for this session, like --git commit. They go through the same loader, so a rule the kernel cannot express is refused here too.
-  if (options.grants !== undefined && hasGrants(options.grants)) {
-    const rules = (keys: readonly string[]): string[] => keys.map(key => {
-      const full = resolve(projectRoot, key)
-      return !key.endsWith('/') && isDirectory(full) ? `${key}/` : key
-    })
-    policy = loadProjectPolicy(projectRoot, { write: rules(options.grants.allowWrite), delete: rules(options.grants.allowDelete), denyRead: rules(options.grants.denyRead) }, new Set(), innerOverride ?? baseTop)
-    innerOverride = JSON.parse(policy.json) as unknown
-  }
+  // What was typed for this run only: --network, --git commit and the path grants. They go through the same loader, so a rule the kernel cannot express is refused here too, and none of them is part of the standing policy the dashboard edits.
+  const effective: Record<string, unknown> = clonePlain(standing)
+  if (cliNetwork !== undefined) effective.network = cliNetwork
+  else if (options.networkMode === 'restricted' && base.network.mode === 'open') effective.network = standardRestricted()
+  if (options.gitCommit === true) effective.git = 'commit'
+  const grantRules = (keys: readonly string[]): string[] => keys.map(key => {
+    const full = resolve(projectRoot, key)
+    return !key.endsWith('/') && isDirectory(full) ? `${key}/` : key
+  })
+  const grants = options.grants !== undefined && hasGrants(options.grants)
+    ? { write: grantRules(options.grants.allowWrite), delete: grantRules(options.grants.allowDelete), denyRead: grantRules(options.grants.denyRead) }
+    : {}
+  const policy = loadProjectPolicy(projectRoot, grants, new Set(), effective)
+  // The exact object the inner guard is handed: what the outer process judged, serialised from the loaded policy so grants are in it, never a path to read again.
+  const innerOverride = JSON.parse(policy.json) as Record<string, unknown>
 
-  // The inner guard is handed the policy the outer process judged, not told to read the file again: a file changed between the consent check and the guard's own read (a git pull elsewhere) would otherwise be applied without consent. An argument is limited to about 128 KiB, so a larger file is the one case left to be read again, which the view pins read-only.
-  if (!changed && basePolicy.fromFile && innerOverride === undefined) {
-    const handed = JSON.stringify(baseTop)
-    if (handed.length < 100_000) innerOverride = baseTop
-  }
-  // A --git commit run has already answered for the git key, so it is not listed as dropped or put to the developer again; every other looser key keeps its consent step.
-  const looseKeys = floorResult === null ? [] : options.gitCommit === true ? floorResult.loose.filter(item => item.key !== 'git') : floorResult.loose
-  const dropped = floorResult !== null && !trusted && looseKeys.length > 0
-  const guardOff = floorResult?.guardOff === true
   const trustCommand = trustCommandFor(projectRoot, agentName)
-  let consentLine: string | null = null
-  if (basePolicy.fromFile && floorResult !== null) {
-    const who = agentName !== null ? `your configuration for ${agentName}` : 'your default configuration'
-    if (!trusted) {
-      for (const key of ['network', 'env'] as const) {
-        if (floorResult.loose.some(item => item.key === key && item.userFloor)) floorLines.push(`vajra: ignored .vajra.json ${key}: it is looser than ${who}\n`)
-      }
-    }
-    if (floorResult.guardOff || (!trusted && floorResult.loose.some(item => item.key === 'overload' && item.userFloor))) {
-      floorLines.push(user?.overload !== undefined
-        ? `vajra: ignored .vajra.json overload: it is looser than ${who}\n`
-        : 'vajra: ignored .vajra.json overload: a project file cannot turn off overload protection\n')
-    }
-    if (!trusted && floorResult.loose.some(item => item.key === 'limits' && item.userFloor)) floorLines.push(`vajra: ignored .vajra.json limits: it is looser than ${who}\n`)
-    if (dropped) {
-      const names = looseKeys.map(item => item.key).join(', ')
-      consentLine = `vajra: ignored .vajra.json ${names}: looser than ${looseKeys.every(item => item.userFloor) ? 'your configuration' : 'the built-in defaults'}; to review and apply ${looseKeys.length === 1 ? 'it' : 'them'} for this project run: ${trustCommand}\n`
-      floorLines.push(consentLine)
-    }
-  }
-  if (floorResult !== null && floorResult.loose.length === 0 && fileHash !== null) noteCleanText(projectReal, fileHash)
-  const consent: ProjectConsent = { project: projectReal, fileHash, trusted, loose: looseKeys, dropped, guardOff, trustCommand, line: consentLine }
-
-  const standingNetwork = options.networkMode === undefined
-    ? policy.network
-    : loadLaunchPolicy(projectRoot, { ...(options.preset !== undefined ? { preset: options.preset } : {}), ...(options.command !== undefined ? { command: options.command } : {}), ...(options.agent !== undefined ? { agent: options.agent } : {}), ...(options.gitCommit !== undefined ? { gitCommit: options.gitCommit } : {}), ...(options.grants !== undefined ? { grants: options.grants } : {}), detected: { proposal: ecosystems, done: detectionDone, presets: detectedPresets } }).policy.network
+  const consent: ProjectConsent = { project: canonicalProject(projectRoot), fileHash: policyHash, trusted: hasSessionPolicy, loose: [], dropped: false, guardOff: false, trustCommand, line: null }
 
   const diskRank = (bytes: number): number => (bytes === 0 ? Infinity : bytes)
   const limitSources: LaunchPolicyResolution['limitSources'] = {
     maxDisk: policy.limits.maxDiskBytes === undefined
       ? 'built-in defaults'
-      : user?.limits?.maxDiskBytes !== undefined && policy.limits.maxDiskBytes === user.limits.maxDiskBytes && (basePolicy.limits.maxDiskBytes === undefined || diskRank(user.limits.maxDiskBytes) <= diskRank(basePolicy.limits.maxDiskBytes))
+      : user?.limits?.maxDiskBytes !== undefined && policy.limits.maxDiskBytes === user.limits.maxDiskBytes && (written.limits.maxDiskBytes === undefined || diskRank(user.limits.maxDiskBytes) <= diskRank(written.limits.maxDiskBytes))
         ? 'user config'
         : 'project',
     maxProcesses: policy.limits.maxProcesses === undefined
       ? 'built-in defaults'
-      : user?.limits?.maxProcesses !== undefined && policy.limits.maxProcesses === user.limits.maxProcesses && (basePolicy.limits.maxProcesses === undefined || processLimitRank(user.limits.maxProcesses) <= processLimitRank(basePolicy.limits.maxProcesses))
+      : user?.limits?.maxProcesses !== undefined && policy.limits.maxProcesses === user.limits.maxProcesses && (written.limits.maxProcesses === undefined || processLimitRank(user.limits.maxProcesses) <= processLimitRank(written.limits.maxProcesses))
         ? 'user config'
         : 'project',
   }
   const configName = userConfig !== null && user !== null && (user.agentContributed || user.defaultContributed)
     ? (user.agentContributed && agentName !== null ? agentName : 'default')
     : null
+  const defaultBalanced = !hasSessionPolicy && effectivePreset === 'balanced'
   return {
     policy,
     chosen,
     direct,
     home,
-    hasPolicyFile,
+    hasPolicyFile: false,
+    policySource,
+    policyHash,
     cliPresetIgnored,
     effectivePreset,
     userPresetIgnored,
     innerOverride,
-    standingNetwork,
-    floorLines,
+    standingPolicy: standing,
+    standingNetwork: base.network,
+    floorLines: overloadGuardNote === null ? [] : [overloadGuardNote],
     consent,
     overload: policy.overload,
     limits: policy.limits,
@@ -427,8 +412,8 @@ export function loadLaunchPolicy(projectRoot: string, options: { preset?: 'balan
     grantRead: user?.grantsRead.map(grant => grant.path) ?? [],
     grantWrite: user?.grantsWrite.map(grant => grant.path) ?? [],
     resolutionKey: resolutionInputsKey(options),
-    blockedFolders: !hasPolicyFile && effectivePreset === 'balanced' ? ecosystems?.blockedFolders ?? [] : [],
-    readOnlyTopLevel: !hasPolicyFile && effectivePreset === 'balanced' ? ecosystems?.readOnlyTopLevel ?? [] : [],
+    blockedFolders: defaultBalanced ? ecosystems?.blockedFolders ?? [] : [],
+    readOnlyTopLevel: defaultBalanced ? ecosystems?.readOnlyTopLevel ?? [] : [],
   }
 }
 
@@ -442,11 +427,17 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
     ...(options.gitCommit !== undefined ? { gitCommit: options.gitCommit } : {}),
     ...(options.grants !== undefined ? { grants: options.grants } : {}),
+    ...(options.sessionPolicy !== undefined ? { sessionPolicy: options.sessionPolicy, ...(options.sessionPolicySource !== undefined ? { sessionPolicySource: options.sessionPolicySource } : {}), ...(options.sessionPolicyHash !== undefined ? { sessionPolicyHash: options.sessionPolicyHash } : {}) } : {}),
   }
   const resolution = options.resolution !== undefined && options.resolution.resolutionKey === resolutionInputsKey(launchOptions)
     ? options.resolution
     : loadLaunchPolicy(projectRoot, launchOptions)
   const policy = resolution.policy
+  // The effective policy travels as one argv word (never a file the shell could read or a second read of anything on disk); the kernel caps a word at 128 KiB, so a larger policy is refused here, before anything is created, with a reason rather than a bare exec failure.
+  const handedPolicy = JSON.stringify(resolution.innerOverride)
+  if (Buffer.byteLength(handedPolicy) > MAX_HANDED_POLICY_BYTES) {
+    throw new Error(`vajra: the effective policy is ${Buffer.byteLength(handedPolicy)} bytes, more than the ${MAX_HANDED_POLICY_BYTES} bytes that can be handed to the confined shell; remove path rules (a folder rule covers what is inside it) and start again`)
+  }
   const presetIgnored = resolution.cliPresetIgnored
   const effectivePreset = resolution.effectivePreset
   const home = resolution.home
@@ -651,7 +642,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   }
   // The session name as data for the inner guard's prompt (an argv word, never shell code), and the inner guard escapes it for PS1.
   const effectiveSessionName = cleanSessionName(options.sessionName) ?? defaultSessionName(direct ? (chosen.length === 1 ? chosen[0]?.name ?? null : null) : null, projectRoot)
-  const inner = [nodeBinary, join(dirname(fileURLToPath(import.meta.url)), 'shell-inner.js'), projectRoot, JSON.stringify(view.hidden), JSON.stringify(resume ?? []), cacheDir, tmpDir, JSON.stringify(grantPolicy), restricted ? SANDBOX_EGRESS_SOCKET : '', JSON.stringify(learning ? ['*:443'] : restricted ? [...(options.network?.allow ?? [])] : []), JSON.stringify(direct ? launchCommand ?? [] : []), resolution.innerOverride === undefined ? '' : JSON.stringify(resolution.innerOverride), workingDir, options.headless ? '1' : '', quiet ? '1' : '', traceSocket === undefined ? '' : '3', options.traceReads === true ? '1' : '', JSON.stringify(restricted ? [...loopbackPorts] : []), JSON.stringify(inbound === undefined ? [] : inbound.ports), JSON.stringify(effectiveSessionName), options.traceExecOnly === true ? '1' : '', policy.fromFile ? '1' : '']
+  const inner = [nodeBinary, join(dirname(fileURLToPath(import.meta.url)), 'shell-inner.js'), projectRoot, JSON.stringify(view.hidden), JSON.stringify(resume ?? []), cacheDir, tmpDir, JSON.stringify(grantPolicy), restricted ? SANDBOX_EGRESS_SOCKET : '', JSON.stringify(learning ? ['*:443'] : restricted ? [...(options.network?.allow ?? [])] : []), JSON.stringify(direct ? launchCommand ?? [] : []), handedPolicy, workingDir, options.headless ? '1' : '', quiet ? '1' : '', traceSocket === undefined ? '' : '3', options.traceReads === true ? '1' : '', JSON.stringify(restricted ? [...loopbackPorts] : []), JSON.stringify(inbound === undefined ? [] : inbound.ports), JSON.stringify(effectiveSessionName), options.traceExecOnly === true ? '1' : '', '']
   const grantedNames = AGENTS.filter(agent => grantPolicy.agentState.some(state => state.name === agent.name)).map(agent => agent.name)
   const everyAgent = grantedNames.length === AGENTS.length
   const messages: string[] = createdStateMessage(madeState.created, home, outputWidth).map(line => `${line}\n`)
@@ -660,10 +651,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     if (resolved.has(note.agent)) messages.push(`${note.message}\n`)
   }
   messages.push(direct ? `vajra: run on ${projectRoot}\n` : `vajra: shell on ${projectRoot}\n`)
-  // The project boundary is named whenever the command starts below the project root, so a launch from a subdirectory never looks like a launch of the subdirectory alone.
-  if (options.enclosingProject === true && workingDir !== projectRoot) {
-    messages.push(`vajra: enclosing project: ${projectRoot} (.vajra.json above ${workingDir}); working directory kept: ${workingDir}. Pass --project . to confine only the current folder\n`)
-  } else if (workingDir !== projectRoot && workingDir.startsWith(`${projectRoot}/`)) {
+  if (workingDir !== projectRoot && workingDir.startsWith(`${projectRoot}/`)) {
     messages.push(`vajra: working directory: ${workingDir} (inside the project at ${projectRoot})\n`)
   }
   messages.push(...agentStateMessage(grantPolicy.agentState, home, everyAgent, outputWidth).map(line => `${line}\n`))
@@ -677,17 +665,19 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
       ? `vajra: warning: this ${direct ? 'command' : 'shell'} grants every agent's state, so one agent can read another agent's login; start one agent directly with: vajra claude\n`
       : `vajra: warning: this ${direct ? 'command' : 'shell'} grants the state of ${grantedNames.join(', ')}, so one agent can read another agent's login; start one agent directly with: vajra claude\n`)
   }
-  if (presetIgnored) messages.push(`vajra: --preset ${options.preset} ignored because this project has a ${POLICY_FILE}; the project's own policy wins\n`)
-  if (resolution.userPresetIgnored) messages.push(`vajra: preset from your configuration ignored because this project has a ${POLICY_FILE}; the project's own policy wins\n`)
+  const sourceShown = resolution.policySource === 'dashboard' ? 'the dashboard\'s policy for this session' : `the policy you imported${options.sessionPolicyOrigin !== undefined ? ` from ${displaySafe(options.sessionPolicyOrigin)}` : ''} (sha256 ${(resolution.policyHash ?? '').slice(0, 12)})`
+  if (resolution.policySource !== 'default') messages.push(`vajra: ${sourceShown} applies as given for this run; no project file is read\n`)
+  if (presetIgnored) messages.push(`vajra: --preset ${options.preset} ignored because a session policy is in force; the policy wins\n`)
+  if (resolution.userPresetIgnored) messages.push('vajra: preset from your configuration ignored because a session policy is in force; the policy wins\n')
   messages.push(...resolution.floorLines)
-  if (!policy.fromFile && effectivePreset === 'balanced') messages.push(options.preset === undefined && resolution.user?.preset === undefined
-    ? 'vajra: no .vajra.json here, so the balanced default policy applies in memory and nothing was written; pass --preset review for a read-only project\n'
+  if (resolution.policySource === 'default' && effectivePreset === 'balanced') messages.push(options.preset === undefined && resolution.user?.preset === undefined
+    ? 'vajra: the balanced default policy applies in memory and nothing was written; pass --preset review for a read-only project, or --policy <file> to import a saved policy\n'
     : options.preset !== undefined
-      ? 'vajra: no .vajra.json here, so the --preset balanced policy applies in memory and nothing was written\n'
-      : 'vajra: no .vajra.json here, so the balanced policy from your configuration applies in memory and nothing was written\n')
-  else if (!policy.fromFile) messages.push(options.preset === undefined && resolution.user?.preset === 'review'
-    ? 'vajra: no .vajra.json here, so the review policy from your configuration applies in memory and nothing was written. Add rules in the dashboard (vajra ui), or see docs/project-policy.md\n'
-    : 'vajra: no .vajra.json here, so the project is read-only (--preset review). Add rules in the dashboard (vajra ui), or see docs/project-policy.md\n')
+      ? 'vajra: the --preset balanced policy applies in memory and nothing was written\n'
+      : 'vajra: the balanced policy from your configuration applies in memory and nothing was written\n')
+  else if (resolution.policySource === 'default') messages.push(options.preset === undefined && resolution.user?.preset === 'review'
+    ? 'vajra: the review policy from your configuration applies in memory and nothing was written. Add rules in the dashboard (vajra ui), or import a saved policy with --policy <file>; see docs/project-policy.md\n'
+    : 'vajra: the project is read-only (--preset review). Add rules in the dashboard (vajra ui), or import a saved policy with --policy <file>; see docs/project-policy.md\n')
   if (view.hidden.length > 0) messages.push(...listLines('vajra: hidden:', view.hidden, outputWidth, { compact: true }).map(line => `${line}\n`))
   if (view.writable.length > 0) messages.push(...listLines('vajra: writable:', view.writable, outputWidth, { compact: true }).map(line => `${line}\n`))
   // Said as warnings so the quiet status keeps them: a missing writable folder or a missing create right is
@@ -706,8 +696,8 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   }
   if (policy.git === 'commit') messages.push('vajra: git commit mode is on; git configuration changes and worktree/submodule setup commands are blocked by policy. Ask the developer to run them outside this shell.\n')
   if (linkedWorktree && policy.git === 'commit') messages.push(`vajra: linked worktree commit mode: this worktree's admin directory and the common objects, refs and logs/refs at ${linkedWorktree.commonDir} are writable, so any branch of the main repository can be moved; its config is shown scrubbed of credentials, and config, hooks, packed-refs and the pointer files stay read-only or absent.\n`)
-  else if (linkedWorktree) messages.push(`vajra: linked worktree: read-only git metadata at ${linkedWorktree.commonDir} (its config is shown scrubbed of credentials); git commands that write under .git will fail unless the developer enables git commit mode for this project (the dashboard's Git mode, "git": "commit" in .vajra.json trusted with vajra trust, or --git commit for this run).\n`)
-  else if (hasGitMetadata && policy.git !== 'commit') messages.push('vajra: git is read-only: git add, commit, branch and other commands that write under .git will fail. The developer can enable git commit mode (the dashboard\'s Git mode, "git": "commit" in .vajra.json trusted with vajra trust, or --git commit for this run).\n')
+  else if (linkedWorktree) messages.push(`vajra: linked worktree: read-only git metadata at ${linkedWorktree.commonDir} (its config is shown scrubbed of credentials); git commands that write under .git will fail unless the developer enables git commit mode for this project (the dashboard's Git mode or --git commit for this run).\n`)
+  else if (hasGitMetadata && policy.git !== 'commit') messages.push('vajra: git is read-only: git add, commit, branch and other commands that write under .git will fail. The developer can enable git commit mode (the dashboard\'s Git mode or --git commit for this run).\n')
   const scrubLine = scrubStore.summaryLine()
   if (scrubLine) messages.push(scrubLine)
   const scrubWarning = scrubStore.warningLine()
@@ -747,11 +737,13 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   let quietStatusCount = 0
   if (quiet) {
     // One labelled line per fact (wrapped to the terminal when there is one), instead of every fact joined into a single line that runs off the screen on a large project. No path or host is dropped: long lists wrap, and shared parents are compacted by compactPaths.
-    const policyShown = policy.fromFile
-      ? POLICY_FILE
-      : effectivePreset === 'balanced'
-        ? 'balanced (not saved; run vajra init to save it)'
-        : 'review (read-only, not saved)'
+    const policyShown = resolution.policySource === 'imported'
+      ? `imported (sha256 ${(resolution.policyHash ?? '').slice(0, 12)})`
+      : resolution.policySource === 'dashboard'
+        ? 'dashboard (this session)'
+        : effectivePreset === 'balanced'
+          ? 'balanced (in memory, not saved)'
+          : 'review (read-only, in memory, not saved)'
     const statusLines: string[] = []
     if (options.headless) {
       statusLines.push('vajra: headless:')
@@ -762,7 +754,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     statusLines.push(...listLines('  writable:', view.writable.length > 0 ? view.writable : ['none (read-only)'], outputWidth, { compact: true }))
     if (view.creatable.length > 0) statusLines.push(...listLines('  create in:', view.creatable, outputWidth, { compact: true }))
     statusLines.push(...listLines('  hidden:', view.hidden.length > 0 ? view.hidden : ['none'], outputWidth, { compact: true }))
-    if (hasGitMetadata && policy.git !== 'commit') statusLines.push(...labelledLines('  git:', 'read-only (commits blocked; developer: dashboard Git mode, "git": "commit" + vajra trust, or --git commit)', outputWidth))
+    if (hasGitMetadata && policy.git !== 'commit') statusLines.push(...labelledLines('  git:', 'read-only (commits blocked; developer: dashboard Git mode or --git commit)', outputWidth))
     if (!options.headless) statusLines.push(...labelledLines('  env:', policy.env.mode, outputWidth))
     if (learning) {
       statusLines.push(...labelledLines('  network:', 'learning (every host on 443 allowed and logged)', outputWidth))
@@ -782,9 +774,9 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
       if (line.startsWith('vajra:')) {
         keeping = line.includes('warning:')
           || line.includes('ignoring relative')
-          || line.includes('ignored because this project has a')
-          || line.includes('ignored .vajra.json')
-          || line.startsWith('vajra: enclosing project:')
+          || line.includes('ignored because a session policy')
+          || line.includes('was ignored:')
+          || line.includes('applies as given for this run')
           || line.startsWith('vajra: working directory:')
           || keptEnvFirstLines.has(line)
           || auditMessages.includes(line)
@@ -890,11 +882,15 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     env: shellEnv,
     view,
     permissions: {
-      policySource: policy.fromFile ? POLICY_FILE : effectivePreset,
+      policySource: resolution.policySource === 'imported' ? `imported (sha256 ${(resolution.policyHash ?? '').slice(0, 12)})` : resolution.policySource === 'dashboard' ? 'dashboard' : effectivePreset,
+      ...(resolution.configName === null ? {} : { userConfig: resolution.configName }),
       rules: JSON.parse(policy.json) as unknown,
-      network: learning
-        ? { mode: 'learning', hosts: ['*:443'] }
-        : { mode: policy.network.mode, hosts: restricted ? [...(options.network?.allow ?? [])] : [] },
+      network: {
+        mode: learning ? 'learning' : policy.network.mode,
+        hosts: learning ? ['*:443'] : restricted ? [...(options.network?.allow ?? [])] : [],
+        loopback: loopbackPorts.map(loopbackEndpointText),
+        published: inbound?.ports ?? [],
+      },
       env: { mode: policy.env.mode, allow: [...policy.env.allow], deny: [...policy.env.deny] },
       git: policy.git,
       view: { writable: [...view.writable], creatable: [...view.creatable], hidden: [...view.hidden] },
@@ -923,8 +919,10 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
           creatable: view.creatable,
           files: policy.config.files ?? {},
           defaultRights: policy.config.default,
-          fromFile: policy.fromFile,
+          fromFile: false,
           preset: resolution.effectivePreset,
+          sessionPolicyLabel: resolution.policySource === 'imported' ? 'the imported session policy'
+            : resolution.policySource === 'dashboard' ? 'the dashboard policy' : `the ${resolution.effectivePreset} session policy`,
           git: policy.git,
           policyFile: join(projectRoot, POLICY_FILE),
           readOnlyGrants: grants.readOnly,
