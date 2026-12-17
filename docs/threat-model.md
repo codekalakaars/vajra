@@ -284,7 +284,8 @@ Each table lists attacks, what stops them and the tests that show it (paths are 
 | Reach files through `io_uring` | seccomp | `test/guard.test.mjs` |
 | Read the host clipboard (text, passwords) through the clipboard broker | The broker lists types first and fetches only a PNG or JPEG, checks the bytes as an image, caps the size, and never requests a text type | `test/clipboard-broker.test.mjs` |
 | Get another session's pasted images, or change them | A private per-session folder, mounted read-only into that shell only, removed when the session ends | `test/clipboard-broker.test.mjs` |
-| Read an image you copied while a session with clipboard images on runs | **Not stopped**, by design: the session can ask for it whenever it likes. Each image given is noted in the activity record; `--no-clipboard-images` turns it off | `test/clipboard-broker.test.mjs` |
+| Collect images you copy while you are away from the terminal | The broker serves a request only if the terminal had input within about ten seconds (the device's access time), and refuses when there is no terminal; refusals are noted in the activity record | `test/clipboard-broker.test.mjs` |
+| Read an image you copied while you are at the keyboard, in a session with clipboard images on | **Not stopped**, by design: the session can ask for it while you type, and any terminal input counts. Each image given is noted in the activity record; `--no-clipboard-images` turns it off | `test/clipboard-broker.test.mjs` |
 | Type into your terminal (`TIOCSTI`) | seccomp | `test/guard.test.mjs` |
 | Read process memory, use keyrings, mount API, set clock | seccomp | `test/guard.test.mjs` |
 | Netlink, packet or raw sockets | seccomp | `test/guard.test.mjs` |

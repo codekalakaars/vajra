@@ -65,7 +65,7 @@ export function buildNotice(input: NoticeInput): string {
     ...(input.clipboard !== undefined ? [
       '',
       'Images:',
-      '- If the user says they copied, pasted or took a screenshot of an image, run `vajra-paste`. It prints the path of a copy of the image they copied; read that file. It fails when nothing is copied, and then you should ask the user to copy the image again.',
+      '- If the user says they copied, pasted or took a screenshot of an image, run `vajra-paste`. It prints the path of a copy of the image they copied; read that file. It fails when nothing is copied, or when the user has not typed for a few seconds, and then you should ask the user to copy the image and tell you again.',
     ] : []),
     '',
     'If a command fails with "Read-only file system" or "Permission denied" on a path in the project, or a path you expected is missing, that is this policy working. It is not a broken disk, mount or permission. `mount` showing a read-only drive is part of the same policy.',

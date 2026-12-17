@@ -39,7 +39,7 @@ import { procStartTime, waitGone } from '../platform/processes.js'
 import { auditGitState, formatGitAudit } from '../session/git-audit.js'
 import { probeBubblewrap, requireNetworkNamespace } from '../view/launch.js'
 import { POLICY_FILE } from '../guard/project-policy.js'
-import { importedPolicyHash, loadLaunchPolicy, prepareLaunch, readSessionPolicy, type LaunchPolicyOptions, type LaunchPolicyResolution, type SessionLaunch, type SessionPolicySource } from './session-launch.js'
+import { importedPolicyHash, loadLaunchPolicy, prepareLaunch, readSessionPolicy, startClipboardBroker, type LaunchPolicyOptions, type LaunchPolicyResolution, type SessionLaunch, type SessionPolicySource } from './session-launch.js'
 import { timingMark, timingMeasure, timingMeasureAsync } from '../timing.js'
 import { classifyChange, type ChangeReport } from '../session/change.js'
 import { startOverloadGuard } from '../session/overload-guard.js'
@@ -89,6 +89,7 @@ export interface SessionRunOptions {
   traceExecOnly?: boolean
   traceReads?: boolean
   clipboardImages?: boolean
+  clipboardBroker?: import('../session/clipboard.js').Broker
   cgroupDir?: string
   cgroupMode?: CgroupMode
 }
@@ -330,7 +331,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
         ...(options.gitMode !== undefined ? { gitCommit: true } : {}),
         ...(options.grants !== undefined ? { grants: options.grants } : {}),
-        ...(options.clipboardImages === false ? { clipboardImages: false } : {}),
+        ...(options.clipboardBroker !== undefined ? { clipboardBroker: options.clipboardBroker } : {}),
         ...policyInput,
         ...(policyState?.source === 'imported' && options.policy !== undefined ? { sessionPolicyOrigin: options.policy } : {}),
         ...(loopbackPorts.length > 0 ? { loopbackPorts } : {}),
@@ -690,6 +691,8 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
 
   let lastCode: number | null = null
   let dashboardAttempted = false
+  // Made once, closed with the run: a restart keeps the same folder, so a path the agent was given still works.
+  const clipboardBroker = options.clipboardImages !== false && !headless ? startClipboardBroker() : undefined
   let stopWatchingDashboard: (() => void) | null = null
   try {
     let next: SessionRequest = request
@@ -711,7 +714,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
           stopWatchingDashboard = watchDashboard({ browser })
         }
       }
-      current = await startSession(projectRoot, bubblewrap.path, next, network, { ...options, headless, workingDir: resolved.workingDir, policyState, permissionsRun, ...(learnCollector !== null ? { learnCollector } : {}) })
+      current = await startSession(projectRoot, bubblewrap.path, next, network, { ...options, headless, ...(clipboardBroker === undefined ? {} : { clipboardBroker }), workingDir: resolved.workingDir, policyState, permissionsRun, ...(learnCollector !== null ? { learnCollector } : {}) })
       controlsReady = true
       learnSessionStarted = true
       control ??= await startControlOnce()
@@ -842,6 +845,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
     process.removeListener('SIGUSR2', onRestartRequest)
     if (parentWatch !== null) clearInterval(parentWatch)
     stopWatchingDashboard?.()
+    clipboardBroker?.close()
     await network.close()
     if (control !== null) await control.close()
     resetTerminal()

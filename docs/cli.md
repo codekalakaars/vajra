@@ -671,10 +671,19 @@ clipboard itself. Instead each interactive session runs a small private broker:
 - Only a PNG or JPEG is ever read, up to 20 MiB, and only after its type is listed
   first. Text on the clipboard is never requested, so a copied password is not
   touched. The data is checked as an image before it is handed over.
+- A request is served only while you are at the keyboard: the broker looks at the
+  access time of the terminal the session runs in, which the kernel updates when
+  input is read, and refuses if there has been none for about ten seconds (or
+  there is no terminal). A real paste always passes, because the keystroke
+  itself refreshes it. This keeps an agent that runs while you are away from
+  collecting images you copy later. It counts any input to the terminal, not
+  only your typing, and it narrows the exposure without removing it.
 - One real read answers every request made within two seconds.
+- The broker and its folder last for the whole run, so a restart keeps the images
+  saved before it, and a path the agent was given still works.
 - Each image the session is given is noted in `vajra activity show`, and
   `vajra session permissions` shows whether the setting was on.
-- The folder is private to the session and removed when it ends.
+- The folder is private to the session and removed when the run ends, not at a restart.
 - `--no-clipboard-images` turns it off for a run. A headless run never has it.
 
 You need `xclip` (X11) or `wl-clipboard` (Wayland) installed on the host; with

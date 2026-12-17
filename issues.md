@@ -1,47 +1,20 @@
 # Issues
 
-## Copy-paste of images is not working
+## Image paste: built, but not yet checked in real agents
 
-**Status:** Open
+**Status:** Open (verification)
 
-**What happens**
+The clipboard broker is on `staging` (docs/cli.md, "Pasting an image"), with the
+typing check and restart-proof folder on the branch `feat/clipboard-typing-check`.
+It is tested with a fake `xclip` and a real terminal, not with the agents.
 
-Pasting an image from the host clipboard into the Vajra shell does not work.
-Text pastes fine, but an image is not delivered, so tools and agents inside the
-sandbox cannot receive a screenshot or any other copied image.
-
-**Expected**
-
-Images copied on the host should be usable inside the session, the same way
-text pasted into the terminal is.
-
-**Why it fails**
-
-Reading the clipboard is not a file read. On Linux it means connecting to the
-host process that owns the selection: the X11 server, the Wayland compositor,
-or the D-Bus session. Vajra removes all of those channels:
-
-- `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS` and `SSH_AUTH_SOCK` are stripped
-  from the environment (`packages/vajra/src/cli/shell-inner.ts`).
-- The bubblewrap view mounts only the project, the named grants and a private
-  tmp — the X11 and Wayland sockets are never mounted
-  (`packages/vajra/src/view/plan.ts`).
-- `~/.Xauthority` is under home, which is not mounted.
-- On Landlock ABI 6 (Linux 6.12+), abstract Unix sockets for X11 and D-Bus made
-  outside the sandbox are scoped out
-  (`packages/vajra/src/cli/doctor-checks.ts`, proven in
-  `packages/vajra/test/abstract-socket.test.mjs`).
-
-Text paste still works because the terminal emulator does the paste on the host
-and writes the bytes into the pty. Images need a clipboard data channel, which
-has no equivalent.
-
-**Possible direction**
-
-Provide a supported way to move binary clipboard content into the session — for
-example a host-side command that writes the image to a file in the project, or a
-deliberate, narrowly scoped clipboard bridge — rather than granting the display
-server wholesale.
+- Try it with a screenshot in Claude Code (Ctrl+V), Codex and OpenCode (say "look
+  at the image I copied"), and report what each does.
+- Warp (the terminal in use here) sends the raw Ctrl+V byte for only one of Ctrl+V
+  and Ctrl+Shift+V; find out which, because Claude Code's image paste needs the byte.
+- Wayland (`wl-paste`) is covered only by unit tests; it needs a real Wayland session.
+- Codex reads X11 directly, so it only works through `vajra-paste`; check that
+  the notice is enough to make it use it.
 
 ## The permissions and `--policy` work is on `staging`, not on `main`
 
@@ -146,23 +119,3 @@ is the first one that needs a home, and more will follow.
 Everything in `AGENTS.md` about the dashboard stays true: loopback only, signed
 cookie plus derived header secret, Host and Origin checks, the private control
 socket, no TCP listener for control, and file names shown as text.
-
-## Clipboard images: only serve them while the developer is typing
-
-**Status:** Open (planned follow-up to the clipboard broker)
-
-**What is missing**
-
-With clipboard images on (the default), a session can ask for the image you
-copied at any time, including while you are away from the keyboard. The broker
-should refuse a request when the terminal has had no input for about ten
-seconds, so an unattended agent cannot collect images you copy later.
-
-**To verify first**
-
-The signal would be the access time of the terminal device the session runs on.
-Linux updates a terminal's access time only in coarse steps (about eight
-seconds), so check that it is reliable enough before building on it, on the
-real terminal emulators in use. If it is not, fall back to a looser rule or to
-asking in the dashboard. The setting and its source belong in the dashboard
-settings panel entry above.
