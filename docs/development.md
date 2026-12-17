@@ -131,6 +131,28 @@ vajra-local activity show last   # what the session changed and which hosts it r
 once they are installed and signed in. The [quick start](quickstart.md) covers
 the plain shell, restarts and the dashboard.
 
+### Working on this repository inside Vajra
+
+A checkout's `.vajra.json` configures nothing, so the rights for working on Vajra
+with an agent are given for the session. This grants write and delete on the
+source, tests and build folders of the three packages and on `site/`, and
+leaves everything else, such as `docs/` and the root files, read-only:
+
+```bash
+rights=()
+for dir in packages/native/{src,test,node_modules,.turbo,target} \
+           packages/sandbox/{src,test,node_modules,dist,.turbo} \
+           packages/vajra/{src,test,scripts,node_modules,dist,.turbo} site; do
+  rights+=(--allow-write "$dir" --allow-delete "$dir")
+done
+vajra-local claude "${rights[@]}"
+```
+
+Add a folder to the list when a task needs it, or change rights for a running
+session from the dashboard. Nothing is written to the repository, and the next
+session starts without these rights. `vajra-local session permissions last`
+shows what the session was given.
+
 ## 6. Run the tests
 
 Tests import from `dist/`, so build first and never rebuild while a suite is
