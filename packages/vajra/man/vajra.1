@@ -9,13 +9,13 @@
 .fi
 .SH DESCRIPTION
 Vajra confines a shell so an AI coding agent running inside it cannot act outside a policy. With no command, vajra opens an interactive shell confined to the current project. vajra run runs one command confined, with only its own agent state, and inherits its stdin, stdout and stderr unchanged, so stdout carries exactly the command's output and Vajra's own messages go to stderr only. vajra <agent> is shorthand for vajra run \-\-agent <agent> \-\- <binary>, and everything after the agent name is passed to the agent unchanged; Vajra's own flags go before the agent name, or before \-\- on vajra run.
-Inside the project, rights come only from .vajra.json; with no policy file a built\-in balanced or review (read\-only) preset is used in memory. Balanced is read\-only except its source folders, output folders and manifests such as package.json, which are writable, plus create at the root. Rules the kernel cannot express exactly are refused at startup, never loosened, and a guard that cannot be enforced refuses to run rather than degrading silently (unless VAJRA_ALLOW_DEGRADED=1 is set knowingly).
+Vajra confines the current directory by default. The balanced preset leaves existing project files and folders read\-only, hides detected secrets, and allows new names at the root unless a hidden name blocks it. Use \-\-allow\-write, \-\-allow\-delete or \-\-deny\-read to change the rights for one session. Use \-\-permissions\-from to reuse explicit grants from a session in the same project. Review an existing policy before selecting it with \-\-policy <path> for a run. Dashboard changes stay within the selected session and apply on restart, except eligible network additions that apply live. See the permissions history with vajra session permissions. Vajra refuses policies the kernel cannot express exactly.
 .SH COMMANDS
 .SS vajra
 .TP
 .B vajra [options]
 Confine a shell so an AI coding agent running inside it cannot go haywire
-Subcommands: doctor, why, config, init, activity, bugreport, status, stop, restart, undo, trust, ui, completion, manpage, run, claude, opencode, codex.
+Subcommands: doctor, why, config, init, activity, session, bugreport, status, stop, restart, undo, trust, ui, completion, manpage, run, claude, opencode, codex.
 .PP
 Options:
 .TP
@@ -44,14 +44,29 @@ No dashboard or browser, no restart loop; a short status summary on stderr, and 
 Print the short session\-end summary (files changed, hosts refused) even when headless; interactive runs print it by default
 .TP
 .B \-\-project <path>
-Project root instead of the current directory (from a subdirectory, Vajra offers the enclosing project on a terminal; pass \-\-project to choose it explicitly)
+Project root instead of the current directory. Without it the project is the current directory exactly: no folder above it is searched
 .TP
 .B \-\-name <label>
 Name this session (1 to 40 printable characters): shown in status, the activity record and the shell prompt, and accepted by stop and activity show in place of the id; without it the name is derived as <agent\-or\-shell>@<project folder>
 .TP
 .B \-\-preset <name>
-In\-memory policy when the project has no .vajra.json: balanced (the vajra init proposal; the default with no .vajra.json) or review (read\-only)
+The in\-memory policy: balanced (the vajra init proposal; the default) or review (read\-only). Nothing is read from or written to the project; cannot be combined with \-\-policy
 Choices: balanced, review.
+.TP
+.B \-\-policy <file>
+This run only: use the rights in this saved policy file (for example .vajra.json) instead of the in\-memory preset. The file is read once when the session starts, as a regular file (not a link), checked, and applied as given: naming it is your consent, so review it first. A .vajra.json in the project is never read unless you name it here
+.TP
+.B \-\-allow\-write <path>
+This session only: also let the command write this project path (relative to the project root; repeatable). Recorded with the session's permissions
+.TP
+.B \-\-allow\-delete <path>
+This session only: also let the command delete inside this project folder (repeatable)
+.TP
+.B \-\-deny\-read <path>
+This session only: leave this project path out of the shell (repeatable)
+.TP
+.B \-\-permissions\-from <session>
+Also give the \-\-allow\-write, \-\-allow\-delete and \-\-deny\-read grants an earlier session of this project had (a session id, a session name or "last")
 .TP
 .B \-\-no\-notice
 Do not install the per\-agent launcher shims; the agent argv is exactly what was passed
@@ -61,7 +76,7 @@ This run only: open (no network restriction) or restricted (the default: only th
 Choices: open, restricted.
 .TP
 .B \-\-git <mode>
-This run only (the only accepted value is commit): let the command write under .git (add, commit, branch and similar); git configuration, hooks and other protected pieces stay read\-only, exactly as with "git": "commit" in .vajra.json
+This run only (the only accepted value is commit): let the command write under .git (add, commit, branch and similar); git configuration, hooks and other protected pieces stay read\-only
 Choices: commit.
 .TP
 .B \-\-allow\-loopback <port>
@@ -154,7 +169,7 @@ A path (relative to the project working directory, absolute, or ~/...) or a host
 Options:
 .TP
 .B \-\-session <session>
-Answer for this running session (a session id, its name, or a unique prefix, as in vajra status) instead of a fresh launch: its own project, and the agent, preset and network mode its record kept. Says when the record does not keep something, or the rules on disk have changed since it started
+Answer for this running session (a session id, its name, or a unique prefix, as in vajra status) instead of a fresh launch: its own project, answered from its recorded rules snapshot when one was kept (falling back to an estimate from current settings for older records). Says which it used, and when the record does not keep something
 .TP
 .B \-\-project <path>
 Project root for an offline answer, instead of the current directory (with \-\-session it must name that session's project)
@@ -258,15 +273,18 @@ Print help for this command and exit.
 .SS vajra init
 .TP
 .B vajra init [options]
-Propose and optionally write a project policy
+Propose a policy for this project from what it contains; print or export it, or (explicitly) write a compatibility .vajra.json
 .PP
 Options:
 .TP
 .B \-\-yes
-Write without asking (required when there is no terminal)
+Write .vajra.json without asking (required when there is no terminal); a compatibility export only, since a checkout .vajra.json is not read at launch
 .TP
 .B \-\-print
 Print the proposal without writing
+.TP
+.B \-\-json
+Print the proposal as JSON (a policy file body) without writing; pass that JSON to a one\-run launch with \-\-policy <path>
 .TP
 .B \-\-force
 Replace an existing .vajra.json
@@ -392,10 +410,38 @@ Print what would be removed and remove nothing
 .TP
 .B \-h, \-\-help
 Print help for this command and exit.
+.SS vajra session
+.TP
+.B vajra session
+Show what a recorded session was allowed to do
+Subcommands: permissions.
+.PP
+Options:
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra session permissions
+.TP
+.B vajra session permissions [options] [session]
+Show the permissions in force in one session, each time they changed
+.PP
+Arguments:
+.TP
+.I [session]
+a session id or its name (either may be a unique prefix), or "last"
+Default: last.
+.PP
+Options:
+.TP
+.B \-\-json
+Print the records as JSON
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
 .SS vajra bugreport
 .TP
 .B vajra bugreport [options]
-Write a privacy\-scrubbed Markdown bug report (versions, doctor rows, effective policy and limits, and one sanitised session summary) to a private file to attach to a GitHub issue
+Write a privacy\-scrubbed Markdown bug report (versions, doctor rows, fresh\-launch policy source and limits, and one sanitised session summary with its recorded revisions) to a private file to attach to a GitHub issue
 .PP
 Options:
 .TP
@@ -442,12 +488,12 @@ Print help for this command and exit.
 .SS vajra restart
 .TP
 .B vajra restart [session]
-Ask a running confined session to restart now, picking up the rules on disk and resuming its agent
+Ask a running confined session to restart with its pending policy and resume its agent
 .PP
 Arguments:
 .TP
 .I [session]
-a session id or unique prefix; omitted means the one running session in this project or in the enclosing project above this folder
+a session id or name; omitted means the one running session in the nearest project containing this folder
 .PP
 Options:
 .TP
@@ -474,7 +520,7 @@ Print help for this command and exit.
 .SS vajra trust
 .TP
 .B vajra trust [options]
-Review and trust this project's .vajra.json when it asks for more than the built\-in protections allow, or revoke or list that trust
+Manage the legacy trust record for a project's .vajra.json (listed, reviewed or revoked here; never used to authorise a launch, because a checkout .vajra.json is not read at launch)
 .PP
 Options:
 .TP
@@ -576,14 +622,29 @@ No dashboard or browser, no restart loop; a short status summary on stderr, and 
 Print the short session\-end summary (files changed, hosts refused) even when headless; interactive runs print it by default
 .TP
 .B \-\-project <path>
-Project root instead of the current directory (from a subdirectory, Vajra offers the enclosing project on a terminal; pass \-\-project to choose it explicitly)
+Project root instead of the current directory. Without it the project is the current directory exactly: no folder above it is searched
 .TP
 .B \-\-name <label>
 Name this session (1 to 40 printable characters): shown in status, the activity record and the shell prompt, and accepted by stop and activity show in place of the id; without it the name is derived as <agent\-or\-shell>@<project folder>
 .TP
 .B \-\-preset <name>
-In\-memory policy when the project has no .vajra.json: balanced (the vajra init proposal; the default with no .vajra.json) or review (read\-only)
+The in\-memory policy: balanced (the vajra init proposal; the default) or review (read\-only). Nothing is read from or written to the project; cannot be combined with \-\-policy
 Choices: balanced, review.
+.TP
+.B \-\-policy <file>
+This run only: use the rights in this saved policy file (for example .vajra.json) instead of the in\-memory preset. The file is read once when the session starts, as a regular file (not a link), checked, and applied as given: naming it is your consent, so review it first. A .vajra.json in the project is never read unless you name it here
+.TP
+.B \-\-allow\-write <path>
+This session only: also let the command write this project path (relative to the project root; repeatable). Recorded with the session's permissions
+.TP
+.B \-\-allow\-delete <path>
+This session only: also let the command delete inside this project folder (repeatable)
+.TP
+.B \-\-deny\-read <path>
+This session only: leave this project path out of the shell (repeatable)
+.TP
+.B \-\-permissions\-from <session>
+Also give the \-\-allow\-write, \-\-allow\-delete and \-\-deny\-read grants an earlier session of this project had (a session id, a session name or "last")
 .TP
 .B \-\-no\-notice
 Do not install the per\-agent launcher shims; the agent argv is exactly what was passed
@@ -593,7 +654,7 @@ This run only: open (no network restriction) or restricted (the default: only th
 Choices: open, restricted.
 .TP
 .B \-\-git <mode>
-This run only (the only accepted value is commit): let the command write under .git (add, commit, branch and similar); git configuration, hooks and other protected pieces stay read\-only, exactly as with "git": "commit" in .vajra.json
+This run only (the only accepted value is commit): let the command write under .git (add, commit, branch and similar); git configuration, hooks and other protected pieces stay read\-only
 Choices: commit.
 .TP
 .B \-\-allow\-loopback <port>
@@ -755,7 +816,7 @@ When set to 1, run anyway on a kernel whose Landlock ABI is older than ABI 3 (Li
 An absolute path pinning the one bubblewrap program to use, validated exactly like every resolved candidate (never inside the project, owned by root or by you, not group/world\-writable, no ancestor directory writable by others) and read only from the environment of the outer vajra process, never from .vajra.json or any project file and never passed into the confined shell. When unset, bubblewrap is resolved from the system locations (/usr/bin, /bin, /usr/local/bin, /run/current\-system/sw/bin, /usr/sbin, /home/linuxbrew/.linuxbrew/bin) and then PATH, with those same refusals; a refused pin refuses the launch (125) instead of falling back.
 .TP
 .B VAJRA_PRESET
-Not read. A preset never comes from the environment: use \-\-preset on the command line, or the preset key in your user configuration. A project .vajra.json always wins over both.
+Not read. A preset never comes from the environment: use \-\-preset on the command line, or the preset key in your user configuration. A checkout .vajra.json is not read at launch at all; a policy file applies for one run only when passed with \-\-policy <path>.
 .TP
 .B XDG_CONFIG_HOME
 When set to an absolute path, the user configuration is $XDG_CONFIG_HOME/vajra/config.json; otherwise ~/.config/vajra/config.json. A relative value is ignored.
@@ -765,12 +826,12 @@ When set to an absolute path, session activity records are kept under $XDG_STATE
 .SH FILES
 .TP
 .I <project>/.vajra.json
-The project policy: the rights a confined shell has inside this project. Written by vajra init, or by saving rules in the dashboard (vajra ui). Stays read\-only and undeletable inside the shell.
+A checkout policy file. It is NOT read at launch and confers no rights: a session's policy comes from the preset and your configuration, per\-run grants (\-\-allow\-write, \-\-allow\-delete, \-\-deny\-read, \-\-permissions\-from), a policy file passed explicitly with \-\-policy <path> for that one run, and dashboard drafts for a running session. The file may be written only by explicit compatibility tools (vajra init \-\-yes, vajra undo); sessions and the dashboard never write it. It stays read\-only and undeletable inside the shell.
 .TP
 .I $XDG_CONFIG_HOME/vajra/config.json (else ~/.config/vajra/config.json)
-Your user\-level configuration: per\-agent preset, network, environment and grants, acting as a floor over a project .vajra.json. See vajra config.
+Your user\-level configuration: per\-agent preset, network, environment and grants, applied under the preset and any \-\-policy file for the run. See vajra config.
 .TP
 .I $XDG_STATE_HOME/vajra/activity (else ~/.local/state/vajra/activity)
-The session activity record, private to you (directories mode 0700, files mode 0600) and unreachable from the confined shell. See vajra activity.
+The session activity record, private to you (directories mode 0700, files mode 0600) and unreachable from the confined shell. Its sibling vajra.db keeps each session's recorded permission revisions. See vajra activity and vajra session permissions.
 .SH SEE ALSO
 Documentation in this repository, by path relative to the repository root: docs/cli.md, docs/project\-policy.md, docs/user\-config.md, docs/activity.md, docs/agents.md, docs/quickstart.md, docs/support.md, docs/threat\-model.md.

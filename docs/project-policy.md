@@ -1,8 +1,10 @@
-# The project policy: `.vajra.json`
+# Session policy files
 
-`.vajra.json` in your project root says what the confined command may read,
-write and delete there. `vajra init` proposes one for you; `vajra init --print`
-shows it without writing.
+A policy file says what a confined command may read, write and delete inside
+one project. Pass it explicitly for one session with `--policy <path>`;
+`vajra init` proposes one (`--print` shows it, `--json` prints it as a
+policy-file body to save). A checkout `.vajra.json` in the project is **never
+read at launch** — a cloned repository cannot configure your session.
 
 **On this page:** [The format](#the-format) · [Rights](#what-each-right-means) ·
 [`network`](#the-network-key-enforced-when-restricted) · [`env`](#the-env-key) ·
@@ -47,31 +49,36 @@ shows it without writing.
   depth, `read`, `write`, `delete`), nothing inside them.
 - Unknown keys, and values other than `true` or `false`, are errors.
 
-**Commit mode** lets Git update the project's `.git`. It applies only from a
-file you trusted, because Git later runs what the agent leaves there, outside
-the sandbox. `.git` must be a real folder in the project or a validated linked
-worktree. In a worktree it also makes the shared objects and refs writable, so
-**any branch can be moved**. See [git-access.md](git-access.md).
+**Commit mode** lets Git update the project's `.git`. Because Git later runs
+what the agent leaves there outside the sandbox, turn it on only for a policy
+you have reviewed: `--git commit` for one run, the dashboard's Git mode, your
+own configuration, or a policy file you pass with `--policy`. A checkout
+`.vajra.json`'s `"git"` key does nothing because that file is never read.
+`.git` must be a real folder in the project or a validated linked worktree. In a
+worktree commit mode also makes the shared objects and refs writable, so **any
+branch can be moved**. See [git-access.md](git-access.md).
 
-### A project file cannot loosen your protections
+### Precedence and explicit imports
 
-A cloned repository ships its own `.vajra.json`, so it must not be able to
-switch protections off.
+A launch uses the **preset** (`balanced` by default, or `review`; `--preset`
+beats your configuration's `preset`) filled in from your
+[configuration](user-config.md), unless you pass a policy file with `--policy`.
+There is no implicit checkout file and no sticky trust.
 
-- For `network`, `env`, `overload`, `limits` and `git`, there is a **floor**:
-  your [configuration](user-config.md) where you set the key, otherwise the
-  built-in balanced default.
-- The file may always be **stricter**.
-- A **looser** part applies only if you trusted this exact file (`vajra trust`,
-  or yes at the prompt). Otherwise it is ignored:
-  `vajra: ignored .vajra.json network, env: looser than the built-in defaults; …: vajra trust`
-- `paths` and `default` are the project's to decide, and are not floored.
-- A file with **no `env` key** passes your environment through, which is looser
-  than the default, so it needs your consent too.
-
-For each setting, this file comes first, then your configuration, then the
-built-in default, within the floor above. Exact definitions of "looser" are in
-[user-config.md](user-config.md#precedence-and-the-floor).
+- `--policy <path>` applies that policy **as given** for the session: passing
+  the flag is your consent, with no trust prompt and no historical record
+  consulted. Its stated keys are not floored by your configuration; keys it
+  omits fall back to your configuration and the built-in defaults.
+- `--policy` cannot be combined with `--preset` (exit 125).
+- The path is relative to the host's current directory. It must be a regular
+  file, not a symbolic link, of at most 1 MiB. It is read once into a snapshot
+  shared by the outer view and inner guard; editing it on disk afterwards
+  changes nothing for that session, including on a restart.
+- The source, the file's SHA-256 and the snapshot's rules are recorded as an
+  append-only permissions revision in `vajra.db`. `vajra session permissions` and
+  `vajra why --session` can name and explain them.
+- Exact definitions of defaults and configuration floors are in
+  [user-config.md](user-config.md#precedence-and-the-floor).
 
 ## What each right means
 
@@ -101,8 +108,10 @@ that would leave one behind.
 
 ## The `network` key (enforced when `restricted`)
 
-Omit it and the network is **restricted** to the agent's model API and your
-project's package registries.
+Omit it from a preset and the network is **restricted** to the agent's model
+API and your project's package registries (your configuration can adjust the
+list). A policy passed with `--policy` that omits `network` takes the same
+configuration/default result.
 
 ```json
 {
@@ -117,7 +126,7 @@ project's package registries.
 
 | Field | Value |
 |-------|-------|
-| `mode` | `"restricted"` or `"open"`. `open` needs your consent, and cannot have `presets` or `allow` |
+| `mode` | `"restricted"` or `"open"`. `open` needs your explicit choice and cannot have `presets` or `allow` |
 | `presets` | Named host groups: agents (`anthropic`, `openai`, `chatgpt`, `opencode-go`) and ecosystems (`npm`, `pypi`, `crates`, …) |
 | `allow` | Exact `host:443` entries |
 
@@ -131,8 +140,9 @@ exactly what is enforced.
 
 - An empty restricted list is allowed: no hosts at all.
 - Tools that ignore the proxy variables get no network.
-- **While running**, adding a host in the dashboard works at
-  once. Removing one, or switching mode, waits for a restart.
+- **While running**, adding a host in the dashboard applies at once and is
+  recorded as a new permissions revision. Removing one, or switching mode,
+  waits for a restart.
 
 ## The `env` key
 
@@ -151,7 +161,7 @@ Controls which of your environment variables the shell gets.
 
 | Field | Value |
 |-------|-------|
-| `mode` | `"filtered"`, or `"passthrough"` (the default when the key is omitted) |
+| `mode` | `"filtered"`, or `"passthrough"`. A policy you import with `--policy` that leaves `env` out is filtered; only an explicit `"passthrough"` lets host variables in |
 | `allow` | Extra names to keep. Filtered mode only |
 | `deny` | Names to remove, in either mode. **Deny wins** |
 
@@ -159,9 +169,14 @@ A name is letters, digits and `_`, case sensitive, optionally ending in one `*`
 as a prefix wildcard. A bare `*`, a `*` elsewhere, duplicates and unknown keys
 are refused (exit 125).
 
-**Passthrough** gives the shell your environment minus `deny`, and needs your
-consent. `vajra init`, and the default with no file, use **filtered**, which
-keeps only:
+**Passthrough** gives the shell your environment minus `deny`, with a warning
+naming secret-looking variables (never their values). `vajra init` and the
+balanced preset use **filtered**. `--preset review` has no `env` key, so it uses
+your configuration's `env` when set and otherwise passes your environment
+through; set `env.mode` to `filtered` in your configuration to filter review
+runs too.
+
+Filtered mode keeps only:
 
 1. A base set: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TERM`, `COLORTERM`,
    `LANG`, `LANGUAGE`, `LC_*`, `TZ`, `PWD`, `HOSTNAME`, `SHLVL`, `NO_COLOR`,
@@ -192,7 +207,7 @@ This only decides what is warned about, never what is kept.
 
 ## The `overload` key
 
-This project's limits for [overload protection](overload.md).
+This session's limits for [overload protection](overload.md).
 
 ```json
 {
@@ -208,8 +223,11 @@ This project's limits for [overload protection](overload.md).
 | `graceSeconds` | 1 to 3600 (default 60) |
 | `enabled` | `true` or `false` |
 
-The file may tighten your limits. Raising one needs your consent, and
-`"enabled": false` is **always ignored**: only you can turn the guard off.
+Your configuration overrides the preset's `overload` keys; where it sets none,
+the built-in defaults apply. A policy passed with `--policy` states its own
+`overload` keys as given (omitted keys come from your configuration and
+defaults), but `"enabled": false` is still ignored unless you turned overload
+protection off yourself (your configuration or `--no-overload-guard`).
 
 ## The `limits` key
 
@@ -228,14 +246,16 @@ Hard caps that stop the session at once
 | `maxDisk` | A size, or `"0"` for no cap | Half the free space at start, at least 1 GiB |
 | `maxProcesses` | 1 or more, or `0` for no limit | No polling limit |
 
-The file may tighten these. A larger value, or `0`, needs your consent. A
-command-line flag beats both files.
+Your configuration overrides the preset's `limits`; where it sets none, the
+built-in defaults apply. A policy passed with `--policy` states its own `limits`
+as given and takes omitted keys from your configuration and defaults. A
+command-line flag beats everything for that run.
 
 ## Why the policy is limited
 
 Linux Landlock enforces the rules, and its grants **add up**: a right on a
 folder applies to everything below, and a deeper rule cannot take it back. So
-Vajra refuses to start rather than run looser than your file says.
+Vajra refuses to start rather than run looser than your policy says.
 
 | Refused | Why | Do instead |
 |---------|-----|------------|
@@ -248,6 +268,10 @@ Vajra refuses to start rather than run looser than your file says.
 
 The `create` right at the root also relies on the view, which mounts every
 existing name read-only, so a `create` rule refuses to run without the view.
+A hidden secret directly in the root (such as `.env` or a root `*.pem`/`*.key`)
+is why the balanced default proposal leaves root create off; move it into a
+folder hidden as a whole (such as `secrets/`) or remove it to allow new root
+names.
 
 **Extra protections**
 
@@ -284,39 +308,34 @@ Cargo's output folder needs both rights:
 
 ## Reading the rights
 
-- The status lines list writable paths, create folders and hidden paths, one
-  labelled line each. `--verbose` prints them as separate `vajra:` lines.
-- With no `.vajra.json`, the balanced default also says why: a folder holding
-  a hidden secret stays read-only as a whole, with its other existing files
-  and subfolders listed individually (so new names still cannot be created
-  directly in it; move the hidden name into a folder hidden as a whole, such
-  as `secrets/`, or remove it, to allow the folder as a whole), a hidden
-  secret at the root stops creating new names at the root, and the top-level
-  folders the default leaves read-only are named with how to allow them
-  (`vajra init` at a terminal asks which to make writable; the dashboard
-  also can). A folder with more than 200 names at one level, or more than
-  500 individually listed paths beside secrets in all, is not listed path by
-  path and stays read-only as a whole, which the startup line says too.
-- `vajra why <path>` explains one path.
-- The [dashboard](dashboard.md) shows every file and folder, where each
-  right comes from, and lets you change them.
+- The status lines list the policy source, writable paths, create folders and
+  hidden paths, one labelled line each. `--verbose` prints them as separate
+  `vajra:` lines.
+- Under the balanced default no write or delete is granted anywhere. Only the
+  project root can create new names, and a hidden secret at the root stops that
+  too. `--preset review` grants no create either.
+- `vajra why <path>` explains one path for a fresh launch, and
+  `vajra why --session <id>` answers from a running session's recorded rules
+  snapshot (older records fall back to an estimate).
+- The [dashboard](dashboard.md) shows every file and folder of the selected
+  running session, where each right comes from, and lets you change its
+  pending policy; the session records each change as a new permissions revision.
+  No checkout file is written.
 
-## A policy file the command wrote
+## A checkout policy file the command wrote
 
-With no `.vajra.json`, the command can create files in the root, including a
-`.vajra.json`. That must not become your next policy. So a file that appears
-during a session, and that Vajra did not write, is moved to
-`.vajra.json.untrusted-<time>`, at the end of the session or before the next. If
-you wrote it yourself, review it and rename it back.
+A `.vajra.json` in a project is an ordinary file as far as launches are
+concerned: Vajra does not read it, move it aside or watch for one, and no
+session, dashboard or trust record makes it apply. If the root allows creating
+new names, a confined command can create such a file, but it has no effect on
+any launch unless a developer reviews it and passes its path with
+`--policy <path>`. A link, folder, pipe or oversized file at that path is
+ignored by a normal launch and refused by `--policy`.
 
-Trust is separate:
-
-- Consent is stored in Vajra's state folder, which the shell cannot see.
-- It covers the exact bytes of the file (SHA-256). Any change asks again.
-- A file the agent wrote is never trusted.
-- Saving from the dashboard or `vajra undo` trusts the new text only if the
-  old text was trusted, asked for nothing looser than the defaults, or did not
-  exist.
+The legacy `vajra trust` command still records the SHA-256 of an exact
+`.vajra.json` for the project under `$XDG_STATE_HOME/vajra/project-trust/`, and
+`vajra trust --revoke` removes that record, but the record is file management
+only and authorises no launch. `vajra trust --list` shows recorded projects.
 
 ## Learning new rights (`--learn`)
 
@@ -327,18 +346,20 @@ vajra run --learn -- <command>
 Runs under your current policy, loosening nothing, and then proposes rules for
 what was attempted, with evidence. Secrets, hidden paths, `.git`, the policy
 file, the root and your home directory are reported but never proposed. Nothing
-is written unless you agree or pass `--learn-write`. See [learn.md](learn.md).
+is written unless you agree or pass `--learn-write`, which writes a
+compatibility `.vajra.json` (not read at launch). See [learn.md](learn.md).
 
-## Undoing a change
+## Undoing a compatibility file write
 
-Each save from the dashboard (and `vajra init --force`) keeps the previous
-text, up to 20 copies, where the shell cannot see them. A hand edit keeps no
-copy.
+`vajra init` writing over an existing `.vajra.json` and `--learn-write` keep
+the previous text, up to 20 copies, where the shell cannot see them. Neither the
+dashboard nor a session writes `.vajra.json`, so they create no copies. A hand
+edit keeps no copy.
 
 ```bash
 vajra undo --list    # the copies, and what each would change
 vajra undo           # restore the last one
-vajra restart        # apply it to a running session
+vajra run --policy .vajra.json -- <command>   # use the restored file for one run
 ```
 
 See [cli.md](cli.md#vajra-undo).

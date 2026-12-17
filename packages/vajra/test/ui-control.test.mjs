@@ -6,7 +6,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
-import { trustPolicyFile } from './support/trust.mjs'
 
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
@@ -45,7 +44,6 @@ async function setup(t) {
   const env = { ...process.env, HOME: home, XDG_STATE_HOME: join(root, 'state'), XDG_CONFIG_HOME: '', XDG_CACHE_HOME: '', XDG_DATA_HOME: '', XDG_RUNTIME_DIR: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', DISPLAY: '', WAYLAND_DISPLAY: '', XAUTHORITY: '' }
   delete env.VAJRA_HEADLESS
   delete env.VAJRA_DASHBOARD
-  trustPolicyFile(project, env)
   const children = []
   t.after(async () => { for (const child of children) child.kill('SIGKILL'); await delay(200); rmSync(root, { recursive: true, force: true }) })
   const until = async (predicate, what, ms = 15_000) => { for (let waited = 0; waited < ms; waited += 50) { if (await predicate()) return; await delay(50) } assert.fail(`timed out waiting for ${what}`) }
@@ -54,7 +52,7 @@ async function setup(t) {
 
   // VAJRA_DASHBOARD=0: no dashboard is started for this session, yet its control socket must
   // still answer once `vajra ui` is run by hand below, or the dashboard could not edit it.
-  const session = spawn(process.execPath, [cli, 'run', '--agent', 'none', '--name', 'ctl', '--', 'node', 'asker.mjs'], { cwd: project, env: { ...env, VAJRA_DASHBOARD: '0' }, stdio: ['ignore', 'pipe', 'pipe'] })
+  const session = spawn(process.execPath, [cli, 'run', '--policy', '.vajra.json', '--agent', 'none', '--name', 'ctl', '--', 'node', 'asker.mjs'], { cwd: project, env: { ...env, VAJRA_DASHBOARD: '0' }, stdio: ['ignore', 'pipe', 'pipe'] })
   children.push(session)
   let sessionErr = ''
   session.stderr.on('data', chunk => { sessionErr += chunk })
@@ -72,7 +70,7 @@ async function setup(t) {
   await until(() => last().startsWith('HTTP/1.1 403'), `the first refusal\n${sessionErr}`)
   let id
   await until(async () => { id = (await api('/api/sessions')).body.sessions[0]?.id; return Boolean(id) }, 'the session in the dashboard')
-  return { project, policy, until, last, runs, api, id, sessionErr: () => sessionErr, session, state: join(root, 'state') }
+  return { project, policy, env, until, last, runs, api, id, sessionErr: () => sessionErr, session, state: join(root, 'state') }
 }
 
 test('the dashboard sees what a session was refused, allows it at once, and the session is let through', { skip }, async t => {
@@ -90,12 +88,26 @@ test('the dashboard sees what a session was refused, allows it at once, and the 
   await s.until(() => s.last().startsWith('HTTP/1.1 502'), `the session to be let through (last: ${s.last()})`)
   assert.equal(s.runs(), 1, 'no restart: the program ran once')
   assert.equal(s.session.exitCode, null)
-  assert.deepEqual(JSON.parse(readFileSync(join(s.project, '.vajra.json'), 'utf-8')).network.allow, ['first.example:443', 'later.test:443'])
+  // The allow is this session's own: the policy file it was started from is not rewritten, and the edit is recorded with the session instead.
+  assert.deepEqual(JSON.parse(readFileSync(join(s.project, '.vajra.json'), 'utf-8')).network.allow, ['first.example:443'])
+  const recorded = JSON.parse(spawnSync(process.execPath, [cli, 'session', 'permissions', 'ctl', '--json'], { cwd: s.project, env: s.env, encoding: 'utf-8' }).stdout).permissions
+  assert.ok(recorded.at(-1).record.network.hosts.includes('later.test:443'), JSON.stringify(recorded.map(row => row.record.network)))
+})
+
+test('a checkout policy file that changes while the session runs is never read: only the dashboard edits it', { skip }, async t => {
+  const s = await setup(t)
+  writeFileSync(join(s.project, '.vajra.json'), JSON.stringify({ ...s.policy, network: { mode: 'open' }, paths: { ...s.policy.paths, 'docs/': { write: true } } }))
+  await delay(1500)
+  const view = (await s.api(`/api/sessions/${s.id}/control`)).body
+  assert.equal(view.change.kind, 'none', JSON.stringify(view.change))
+  assert.equal(s.runs(), 1, 'no restart')
+  assert.match(s.last(), /^HTTP\/1\.1 403/, 'the session still has its own restricted network')
 })
 
 test('the dashboard applies a pending restart through the socket, and only for what the session would refuse or accept', { skip }, async t => {
   const s = await setup(t)
-  writeFileSync(join(s.project, '.vajra.json'), JSON.stringify({ ...s.policy, paths: { ...s.policy.paths, 'docs/': { write: true } } }))
+  const edit = await s.api(`/api/sessions/${s.id}/control/rights`, { path: 'docs/', isDir: true, read: true, write: true, delete: false })
+  assert.equal(edit.status, 200, JSON.stringify(edit.body))
   await s.until(async () => (await s.api(`/api/sessions/${s.id}/control`)).body.change?.kind === 'restart', 'the pending change to be seen')
   const view = (await s.api(`/api/sessions/${s.id}/control`)).body
   assert.match(view.change.reasons.join(' '), /rights changed/)
@@ -152,7 +164,6 @@ test('from inside the shell, the control socket does not exist and the dashboard
   writeFileSync(join(project, '.vajra.json'), policyText)
   const env = { ...process.env, HOME: home, XDG_STATE_HOME: state, XDG_CONFIG_HOME: '', XDG_CACHE_HOME: '', XDG_DATA_HOME: '', XDG_RUNTIME_DIR: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', DISPLAY: '', WAYLAND_DISPLAY: '', XAUTHORITY: '' }
   delete env.VAJRA_HEADLESS
-  trustPolicyFile(project, env)
   const children = []
   t.after(async () => { for (const child of children) child.kill('SIGKILL'); await delay(200); rmSync(root, { recursive: true, force: true }) })
   const until = async (predicate, what, ms = 20_000) => { for (let waited = 0; waited < ms; waited += 50) { if (await predicate()) return; await delay(50) } assert.fail(`timed out waiting for ${what}`) }
@@ -165,7 +176,7 @@ test('from inside the shell, the control socket does not exist and the dashboard
   const [, port] = /vajra: dashboard: http:\/\/127\.0\.0\.1:(\d+)\/#/.exec(uiErr)
 
   const controlDir = join(state, 'vajra', 'control')
-  const session = spawn(process.execPath, [cli, 'run', '--agent', 'none', '--network', 'open', '--name', 'probe', '--', 'node', 'probe.mjs', controlDir, port], { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] })
+  const session = spawn(process.execPath, [cli, 'run', '--policy', '.vajra.json', '--agent', 'none', '--network', 'open', '--name', 'probe', '--', 'node', 'probe.mjs', controlDir, port], { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] })
   children.push(session)
   let sessionErr = ''
   session.stderr.on('data', chunk => { sessionErr += chunk })

@@ -5,7 +5,6 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync
 import { tmpdir, release } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { trustPolicyFile } from './support/trust.mjs'
 
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
@@ -28,13 +27,12 @@ function world(t) {
   mkdirSync(join(project, 'box'), { recursive: true })
   writeFileSync(join(project, 'box', 'a.txt'), 'hello\n')
   writeFileSync(join(project, 'ro.txt'), 'pinned\n')
-  writeFileSync(join(project, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'box/': { write: true, delete: true } } }))
+  writeFileSync(join(project, '.vajra.json'), JSON.stringify({ version: 1, env: { mode: 'passthrough' }, paths: { 'box/': { write: true, delete: true } } }))
   return { root, home, project }
 }
 
 function run({ home, project }, args, envExtra = {}, script = 'echo hi; ls') {
   const env = { ...process.env, HOME: home, ...envExtra }
-  trustPolicyFile(project, env)
   delete env.DISPLAY
   delete env.WAYLAND_DISPLAY
   delete env.XAUTHORITY
@@ -42,7 +40,7 @@ function run({ home, project }, args, envExtra = {}, script = 'echo hi; ls') {
   delete env.VAJRA_TEST_COMMAND
   if (envExtra.VAJRA_HEADLESS !== undefined) env.VAJRA_HEADLESS = envExtra.VAJRA_HEADLESS
   if (envExtra.VAJRA_TEST_TRACE_FAIL === undefined) delete env.VAJRA_TEST_TRACE_FAIL
-  return spawnSync(process.execPath, [cli, 'run', ...args, '--agent', 'none', '--', 'sh', '-c', script], {
+  return spawnSync(process.execPath, [cli, 'run', '--policy', '.vajra.json', ...args, '--agent', 'none', '--', 'sh', '-c', script], {
     cwd: project,
     encoding: 'utf-8',
     env,

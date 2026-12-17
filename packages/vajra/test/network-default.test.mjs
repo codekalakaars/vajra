@@ -5,12 +5,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { trustPolicyFile } from './support/trust.mjs'
 
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { defaultNetwork } = await import(pathToFileURL(join(dist, 'guard', 'default-network.js')).href)
-const { loadLaunchPolicy } = await import(pathToFileURL(join(dist, 'cli', 'session-launch.js')).href)
+const { loadLaunchPolicy, readSessionPolicy } = await import(pathToFileURL(join(dist, 'cli', 'session-launch.js')).href)
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
 const view = probeBubblewrap()
 const skip = view.works ? false : `bubblewrap cannot build the view here: ${view.detail}`
@@ -24,7 +23,6 @@ function fixture(t, files = { 'package.json': '{}\n' }) {
   for (const dir of [project, home, config]) mkdirSync(dir, { recursive: true })
   for (const [name, content] of Object.entries(files)) writeFileSync(join(project, name), content)
   const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: config, XDG_STATE_HOME: join(root, 'state'), XDG_RUNTIME_DIR: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', DISPLAY: '', WAYLAND_DISPLAY: '' }
-  const trust = () => trustPolicyFile(project, { ...env })
   const resolve = (options = {}) => {
     const saved = { ...process.env }
     Object.assign(process.env, { HOME: home, XDG_CONFIG_HOME: config, XDG_STATE_HOME: join(root, 'state') })
@@ -33,9 +31,15 @@ function fixture(t, files = { 'package.json': '{}\n' }) {
       Object.assign(process.env, saved)
     }
   }
+  // The one way a policy file reaches a session: the developer names it (--policy), so it is read once and handed in as the session's own policy.
+  const named = (policy, options = {}) => {
+    const file = join(root, 'named-policy.json')
+    writeFileSync(file, JSON.stringify(policy))
+    return resolve({ ...options, sessionPolicy: readSessionPolicy(file), sessionPolicySource: 'imported' })
+  }
   const run = (args, extra = {}) => spawnSync(process.execPath, [cli, 'run', '--no-browser', '--headless', ...args], { cwd: project, env: { ...env, ...extra }, encoding: 'utf-8', timeout: 60_000 })
   const writeConfig = object => { mkdirSync(join(config, 'vajra'), { recursive: true, mode: 0o700 }); writeFileSync(join(config, 'vajra', 'config.json'), JSON.stringify(object), { mode: 0o600 }) }
-  return { root, project, home, config, env, resolve, run, writeConfig, trust }
+  return { root, project, home, config, env, resolve, run, writeConfig, named }
 }
 
 test('the default names an agent preset and ecosystem presets, once each, and refuses a name that is not a preset', () => {
@@ -67,41 +71,40 @@ test('a project with nothing recognisable gets no registry, only the agent', t =
   assert.deepEqual(fx.resolve({ command: ['true'], agent: 'none' }).effective, [])
 })
 
-test('a project file with no network key gets the default; one that says so keeps what it says', t => {
+test('a checkout .vajra.json is not read at all: only the default applies, whatever the file says', t => {
   const fx = fixture(t)
-  writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1 }))
-  assert.equal(fx.resolve({ command: ['claude'], agent: 'claude' }).mode, 'restricted')
-  assert.deepEqual(fx.resolve({ command: ['claude'], agent: 'claude' }).effective, ['api.anthropic.com:443', 'platform.claude.com:443', 'registry.npmjs.org:443'])
+  const expected = ['api.anthropic.com:443', 'platform.claude.com:443', 'registry.npmjs.org:443']
   writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, network: { mode: 'open' } }))
-  assert.equal(fx.resolve({ command: ['claude'], agent: 'claude' }).mode, 'restricted', 'an open network the developer has not trusted is not applied')
-  fx.trust()
-  assert.equal(fx.resolve({ command: ['claude'], agent: 'claude' }).mode, 'open', 'a project that chose an open network, and was trusted, is not overridden')
+  assert.deepEqual(fx.resolve({ command: ['claude'], agent: 'claude' }).effective, expected)
   writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, network: { mode: 'restricted', allow: ['only.example:443'] } }))
-  fx.trust()
-  assert.deepEqual(fx.resolve({ command: ['claude'], agent: 'claude' }).effective, ['only.example:443'], 'an explicit allowlist is exactly that, with no agent preset added behind it')
+  assert.deepEqual(fx.resolve({ command: ['claude'], agent: 'claude' }).effective, expected)
 })
 
-test('--network open and --network restricted are this run only and beat the file and the default', t => {
+test('a policy file the developer names: no network key gets the default; one that says so keeps what it says', t => {
+  const fx = fixture(t)
+  const claude = { command: ['claude'], agent: 'claude' }
+  assert.deepEqual(fx.named({ version: 1 }, claude).effective, ['api.anthropic.com:443', 'platform.claude.com:443', 'registry.npmjs.org:443'])
+  assert.equal(fx.named({ version: 1, network: { mode: 'open' } }, claude).mode, 'open', 'naming the file is the consent, so a project that chose an open network is not overridden')
+  assert.deepEqual(fx.named({ version: 1, network: { mode: 'restricted', allow: ['only.example:443'] } }, claude).effective, ['only.example:443'], 'an explicit allowlist is exactly that, with no agent preset added behind it')
+})
+
+test('--network open and --network restricted are this run only and beat the named file and the default', t => {
   const fx = fixture(t)
   assert.equal(fx.resolve({ command: ['claude'], agent: 'claude', networkMode: 'open' }).mode, 'open')
-  writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, network: { mode: 'restricted', allow: ['only.example:443'] } }))
-  assert.equal(fx.resolve({ command: ['claude'], agent: 'claude', networkMode: 'open' }).mode, 'open')
-  writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, network: { mode: 'open' } }))
-  const closed = fx.resolve({ command: ['claude'], agent: 'claude', networkMode: 'restricted' })
+  assert.equal(fx.named({ version: 1, network: { mode: 'restricted', allow: ['only.example:443'] } }, { command: ['claude'], agent: 'claude', networkMode: 'open' }).mode, 'open')
+  const closed = fx.named({ version: 1, network: { mode: 'open' } }, { command: ['claude'], agent: 'claude', networkMode: 'restricted' })
   assert.equal(closed.mode, 'restricted')
   assert.deepEqual(closed.effective, ['api.anthropic.com:443', 'platform.claude.com:443', 'registry.npmjs.org:443'])
 })
 
-test('the user\'s network.allow adds to the default (an explicit open still opens), and still floors a project file', t => {
+test('the user\'s network settings shape the default (an explicit open still opens), and a named file states its own network', t => {
   const fx = fixture(t)
   fx.writeConfig({ version: 1, default: { network: { mode: 'open' } } })
-  assert.equal(fx.resolve({ command: ['claude'], agent: 'claude' }).mode, 'open', 'a developer who chose open gets open without a project file')
-  writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1 }))
-  assert.equal(fx.resolve({ command: ['claude'], agent: 'claude' }).mode, 'open', 'and for a file that took no position')
+  assert.equal(fx.resolve({ command: ['claude'], agent: 'claude' }).mode, 'open', 'a developer who chose open gets open with nothing else named')
+  assert.equal(fx.named({ version: 1 }, { command: ['claude'], agent: 'claude' }).mode, 'open', 'and for a named file that took no position')
   fx.writeConfig({ version: 1, agents: { claude: { network: { mode: 'restricted', allow: ['mine.example:443'] } } } })
   assert.deepEqual(fx.resolve({ command: ['claude'], agent: 'claude' }).effective, ['api.anthropic.com:443', 'mine.example:443', 'platform.claude.com:443', 'registry.npmjs.org:443'])
-  writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, network: { mode: 'open' } }))
-  assert.equal(fx.resolve({ command: ['claude'], agent: 'claude' }).mode, 'restricted', 'a project cannot open what the user restricted')
+  assert.deepEqual(fx.named({ version: 1 }, { command: ['claude'], agent: 'claude' }).effective, ['api.anthropic.com:443', 'mine.example:443', 'platform.claude.com:443', 'registry.npmjs.org:443'], 'a named file with no network key is filled from the configuration')
 })
 
 test('a real run is restricted with no setting at all: direct connections fail, the proxy refuses other hosts, and the first refusal says how to allow one', { skip }, t => {

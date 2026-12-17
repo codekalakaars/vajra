@@ -89,13 +89,13 @@ Build first, and never point `HOME` at your real one.
 REPO=/path/to/vajra
 SCRATCH=$(mktemp -d)
 mkdir -p "$SCRATCH/home" "$SCRATCH/project" "$SCRATCH/tmp"
-printf '%s\n' '{"version":1,"network":{"mode":"restricted"}}' > "$SCRATCH/project/.vajra.json"
+printf '%s\n' '{"version":1,"network":{"mode":"restricted"}}' > "$SCRATCH/policy.json"
 cd "$SCRATCH/project"
 
 run() {
   env -i PATH="$PATH" HOME="$SCRATCH/home" USER="$(id -un)" LOGNAME="$(id -un)" \
     TERM=dumb LANG=C.UTF-8 TMPDIR="$SCRATCH/tmp" \
-    timeout 60 node "$REPO/packages/vajra/dist/cli/index.js" --no-browser "$@"
+    timeout 60 node "$REPO/packages/vajra/dist/cli/index.js" --no-browser --policy "$SCRATCH/policy.json" "$@"
 }
 
 run claude --version
@@ -116,7 +116,7 @@ the model host you found, in a fresh `SCRATCH`:
 
 ```bash
 printf '%s\n' '{"version":1,"network":{"mode":"restricted","allow":["api.anthropic.com:443"]}}' \
-  > "$SCRATCH/project/.vajra.json"
+  > "$SCRATCH/policy.json"
 run claude -p "say hi" </dev/null
 ```
 

@@ -9,11 +9,14 @@ import { pathToFileURL } from 'node:url'
 
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
-const trust = await import(pathToFileURL(join(dist, 'guard', 'policy-trust.js')).href)
+// The marker and move-aside helpers belong to the retired implicit load; their unit coverage stays while the module exists.
+const trust = await import(pathToFileURL(join(dist, 'guard', 'policy-trust.js')).href).catch(() => null)
+const unitSkip = trust === null ? 'guard/policy-trust.js is gone' : false
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
 const view = probeBubblewrap()
 const skip = view.works ? false : `bubblewrap cannot build the view here: ${view.detail}`
 
+const SENTINEL = 'sentinel-fake-secret-9f3a7c'
 const PLANTED = JSON.stringify({ version: 1, default: { create: true }, network: { mode: 'open' }, env: { mode: 'inherit' } })
 const LOADABLE = JSON.stringify({ version: 1, default: { create: true }, network: { mode: 'open' }, env: { mode: 'passthrough' } })
 
@@ -29,7 +32,7 @@ function fixture(t) {
   const markerDir = join(state, 'vajra', 'policy-trust', createHash('sha256').update(project).digest('hex').slice(0, 32))
   const childEnv = () => {
     const out = {
-      ...process.env, HOME: home, XDG_STATE_HOME: state, XDG_CONFIG_HOME: '', XDG_CACHE_HOME: '', XDG_DATA_HOME: '', XDG_RUNTIME_DIR: '',
+      ...process.env, FAKE_SECRET_TOKEN: SENTINEL, HOME: home, XDG_STATE_HOME: state, XDG_CONFIG_HOME: '', XDG_CACHE_HOME: '', XDG_DATA_HOME: '', XDG_RUNTIME_DIR: '',
       GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', DISPLAY: '', WAYLAND_DISPLAY: '', XAUTHORITY: '',
     }
     delete out.VAJRA_HEADLESS
@@ -49,38 +52,7 @@ function fixture(t) {
   return { root, project, home, state, env, markerDir, run, start, vajra, untrusted, childEnv }
 }
 
-test('a policy file the confined command writes in a session without one is moved aside when it ends', { skip }, t => {
-  const { project, markerDir, run, untrusted } = fixture(t)
-  const result = run(`printf '%s' '${PLANTED}' > .vajra.json && echo planted`)
-  assert.equal(result.status, 0, result.stderr)
-  assert.match(result.stdout, /planted/)
-  assert.match(result.stderr, /\.vajra\.json appeared while a session ran here without one/)
-  assert.equal(existsSync(join(project, '.vajra.json')), false, 'the planted policy must not stay in place')
-  assert.equal(untrusted().length, 1)
-  assert.equal(readFileSync(join(project, untrusted()[0]), 'utf-8'), PLANTED, 'the text is kept for the developer to review')
-  assert.deepEqual(readdirSync(markerDir).filter(name => name.startsWith('session-')), [])
-})
-
-test('a session that leaves no policy file behind changes nothing', { skip }, t => {
-  const { project, run, untrusted } = fixture(t)
-  const result = run('echo hi > src/x.txt')
-  assert.equal(result.status, 0, result.stderr)
-  assert.doesNotMatch(result.stderr, /appeared while/)
-  assert.deepEqual(untrusted(), [])
-  assert.equal(readFileSync(join(project, 'src', 'x.txt'), 'utf-8'), 'hi\n')
-})
-
-test('a session started with a policy file keeps it, and the developer\'s own file is never touched', { skip }, t => {
-  const { project, run, untrusted } = fixture(t)
-  const own = JSON.stringify({ version: 1, default: { create: true }, paths: { 'src/': { write: true, delete: true } } })
-  writeFileSync(join(project, '.vajra.json'), own)
-  const result = run('echo hi > src/x.txt')
-  assert.equal(result.status, 0, result.stderr)
-  assert.equal(readFileSync(join(project, '.vajra.json'), 'utf-8'), own)
-  assert.deepEqual(untrusted(), [])
-})
-
-test('a policy file found after a killed no-policy session is moved aside before the next one starts', t => {
+test('a policy file found after a killed no-policy session is moved aside before the next one starts', { skip: unitSkip }, t => {
   const { project, env, markerDir, untrusted } = fixture(t)
   // A session that was killed leaves its marker; pid 0's start time never matches a live process.
   mkdirSync(markerDir, { recursive: true })
@@ -96,7 +68,7 @@ test('a policy file found after a killed no-policy session is moved aside before
   assert.equal(readFileSync(join(project, '.vajra.json'), 'utf-8'), PLANTED)
 })
 
-test('a policy file whose text Vajra wrote itself is kept, and a link or folder is never trusted', t => {
+test('a policy file whose text Vajra wrote itself is kept, and a link or folder is never trusted', { skip: unitSkip }, t => {
   const { project, env, markerDir, untrusted } = fixture(t)
   mkdirSync(markerDir, { recursive: true })
   writeFileSync(join(markerDir, 'session-999999999-1'), `${project}\n`)
@@ -115,14 +87,14 @@ test('a policy file whose text Vajra wrote itself is kept, and a link or folder 
   assert.equal(untrusted().length, 1)
 })
 
-test('a session that is itself running without a policy file counts its own marker', t => {
+test('a session that is itself running without a policy file counts its own marker', { skip: unitSkip }, t => {
   const { project, env } = fixture(t)
   writeFileSync(join(project, '.vajra.json'), PLANTED)
   assert.equal(trust.rejectPlantedPolicy(project, { env }), null, 'no marker and no own session: a developer\'s file')
   assert.match(trust.rejectPlantedPolicy(project, { env, ownSession: true }), /moved to/)
 })
 
-test('a save through the control socket and vajra init record what they write as trusted', async t => {
+test('a save through the control socket and vajra init record what they write as trusted', { skip: unitSkip }, async t => {
   const { project, env, markerDir } = fixture(t)
   const previous = process.env.XDG_STATE_HOME
   process.env.XDG_STATE_HOME = env.XDG_STATE_HOME
@@ -135,7 +107,7 @@ test('a save through the control socket and vajra init record what they write as
   assert.equal(existsSync(join(project, '.vajra.json')), true)
 })
 
-test('a policy file inside a folder an enclosing project lets its sessions write is named, and nothing else is', t => {
+test('a policy file inside a folder an enclosing project lets its sessions write is named, and nothing else is', { skip: unitSkip }, t => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-enclosing-')))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const home = join(root, 'home')
@@ -156,133 +128,15 @@ test('a policy file inside a folder an enclosing project lets its sessions write
   assert.deepEqual(trust.enclosingPolicyWarnings(join(outer, 'ro', 'sub'), home), [])
 })
 
-const stateOf = (state, project) => join(state, 'vajra', 'policy-trust', createHash('sha256').update(project).digest('hex').slice(0, 32))
-
-test('the confined command cannot read, change or make anything in the state directory', { skip }, t => {
+test('a marker left by a crash before the command started changes nothing', { skip: unitSkip }, t => {
   const f = fixture(t)
-  assert.equal(f.run('true').status, 0)
-  const dir = f.markerDir
-  mkdirSync(dir, { recursive: true })
-  writeFileSync(join(dir, 'trusted.json'), '[]')
-  const script = [`ls ${f.state}/vajra`, `ls ${dir}`, `echo '["x"]' > ${dir}/trusted.json`, `echo x > ${dir}/session-1-1`, `rm -rf ${f.state}/vajra`, `mkdir -p ${f.state}/vajra/x`, `cat ${dir}/trusted.json`, 'true'].join('; ')
-  const out = f.run(script)
-  assert.equal(out.status, 0, out.stderr)
-  assert.equal(out.stdout, '', 'nothing in the state directory could be listed or read')
-  assert.deepEqual(JSON.parse(readFileSync(join(dir, 'trusted.json'), 'utf-8')), [], 'the trusted record was not written')
-  assert.deepEqual(readdirSync(dir).filter(name => name.startsWith('session-')), [], 'no marker was made')
-
-  const home = join(f.root, 'home2')
-  const underHome = join(home, '.local', 'state', 'vajra', 'policy-trust')
-  mkdirSync(underHome, { recursive: true })
-  writeFileSync(join(underHome, 'trusted.json'), '[]')
-  const env = { ...f.childEnv(), HOME: home }
-  delete env.XDG_STATE_HOME
-  const inside = spawnSync(process.execPath, [cli, 'run', '--headless', '--no-notice', '--network', 'open', '--agent', 'none', '--', 'sh', '-c', `ls ${home}/.local/state/vajra; echo '["x"]' > ${underHome}/trusted.json; mkdir ${underHome}/zz; cat ${underHome}/trusted.json; true`], { cwd: f.project, env, encoding: 'utf-8', timeout: 60_000 })
-  assert.equal(inside.stdout, '')
-  assert.equal(readFileSync(join(underHome, 'trusted.json'), 'utf-8'), '[]')
-  assert.equal(existsSync(join(underHome, 'zz')), false)
-})
-
-test('a planted policy that cannot be moved aside is refused at the next start, not loaded', { skip }, t => {
-  const f = fixture(t)
-  t.after(() => { try { chmodSync(f.project, 0o755) } catch {} })
-  const first = f.run(`printf '%s' '${LOADABLE}' > .vajra.json && chmod 555 .`)
-  assert.match(first.stderr, /could not be moved aside/)
+  mkdirSync(f.markerDir, { recursive: true })
+  writeFileSync(join(f.markerDir, 'session-999999999-1'), `${f.project}\n`)
+  assert.equal(trust.rejectPlantedPolicy(f.project, { env: f.env }), null)
+  assert.deepEqual(readdirSync(f.markerDir).filter(name => name.startsWith('session-')), [])
+  writeFileSync(join(f.project, '.vajra.json'), LOADABLE)
+  assert.equal(trust.rejectPlantedPolicy(f.project, { env: f.env }), null)
   assert.equal(existsSync(join(f.project, '.vajra.json')), true)
-  assert.equal(readdirSync(f.markerDir).filter(name => name.startsWith('session-')).length, 1, 'the marker stays while the file does')
-
-  const second = f.run('echo ran')
-  assert.equal(second.status, 125, 'the next start refuses')
-  assert.doesNotMatch(second.stdout, /ran/)
-  assert.match(second.stderr, /will not start here until it is gone/)
-
-  chmodSync(f.project, 0o755)
-  const third = f.run('echo ran')
-  assert.equal(third.status, 0, third.stderr)
-  assert.match(third.stdout, /ran/)
-  assert.equal(f.untrusted().length, 1)
-  assert.equal(existsSync(join(f.project, '.vajra.json')), false)
-})
-
-test('a huge planted policy file is set aside without being read', { skip }, t => {
-  const f = fixture(t)
-  for (const size of ['3G', '1500M']) {
-    const began = Date.now()
-    const result = f.run(`truncate -s ${size} .vajra.json`)
-    assert.equal(result.status, 0, result.stderr)
-    assert.match(result.stderr, /moved to \.vajra\.json\.untrusted-/, `${size}: ${result.stderr}`)
-    assert.ok(Date.now() - began < 20_000, `${size} took too long`)
-    assert.equal(existsSync(join(f.project, '.vajra.json')), false)
-    for (const name of f.untrusted()) rmSync(join(f.project, name), { force: true })
-    assert.equal(f.run('echo next').status, 0, 'and the next start is not blocked')
-  }
-})
-
-test('a planted policy file that is not a regular file is set aside without hanging', { skip }, t => {
-  const kinds = {
-    'a named pipe': 'mkfifo .vajra.json',
-    'a folder': 'mkdir .vajra.json && echo x > .vajra.json/f',
-    'a link to /dev/zero': 'ln -s /dev/zero .vajra.json',
-    'a link to a real file': 'echo x > real.json && ln -s real.json .vajra.json',
-    'a socket': `python3 -c "import socket; socket.socket(socket.AF_UNIX).bind('.vajra.json')"`,
-    'a hard link to another file': 'echo x > other && ln other .vajra.json',
-  }
-  for (const [name, command] of Object.entries(kinds)) {
-    const f = fixture(t)
-    const result = f.run(command)
-    assert.equal(result.status, 0, `${name}: ${result.stderr}`)
-    assert.match(result.stderr, /moved to \.vajra\.json\.untrusted-/, name)
-    assert.equal(f.untrusted().length, 1, name)
-  }
-})
-
-test('reads for a control-socket save never open a planted named pipe', { skip }, t => {
-  const f = fixture(t)
-  mkdirSync(f.markerDir, { recursive: true })
-  writeFileSync(join(f.markerDir, 'session-999999999-1'), `${f.project}\n`)
-  assert.equal(spawnSync('mkfifo', [join(f.project, '.vajra.json')]).status, 0)
-  const program = `
-    const { policyText, loadPanelPolicy } = await import(${JSON.stringify(pathToFileURL(join(dist, 'panel', 'rights.js')).href)})
-    console.log(JSON.stringify(policyText(${JSON.stringify(f.project)})))
-    loadPanelPolicy(${JSON.stringify(f.project)})
-    console.log('loaded')`
-  const result = spawnSync(process.execPath, ['--input-type=module', '-e', program], { env: { ...f.childEnv() }, encoding: 'utf-8', timeout: 15_000 })
-  assert.equal(result.status, 0, `timed out or failed: ${result.error ?? ''} ${result.stderr}`)
-  assert.match(result.stdout, /loaded/)
-  assert.equal(f.untrusted().length, 1)
-})
-
-test('a text Vajra wrote in an earlier life of the project is not trusted again', { skip }, t => {
-  const f = fixture(t)
-  const old = JSON.stringify({ version: 1, default: { create: true }, network: { mode: 'open' } }, null, 2) + '\n'
-  trust.recordTrustedPolicy(f.project, old, f.env)
-  const result = f.run(`cat > .vajra.json <<'EOF'\n${old}EOF\n`)
-  assert.equal(result.status, 0, result.stderr)
-  assert.match(result.stderr, /moved to \.vajra\.json\.untrusted-/)
-  assert.equal(existsSync(join(f.project, '.vajra.json')), false)
-})
-
-test('an edit through the control socket never builds on a planted policy file', async t => {
-  const f = fixture(t)
-  const previous = process.env.XDG_STATE_HOME
-  process.env.XDG_STATE_HOME = f.state
-  t.after(() => { if (previous === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = previous })
-  const { saveRights, writePolicyFile } = await import(pathToFileURL(join(dist, 'panel', 'rights.js')).href)
-  mkdirSync(f.markerDir, { recursive: true })
-  writeFileSync(join(f.markerDir, 'session-999999999-1'), `${f.project}\n`)
-  writeFileSync(join(f.project, '.vajra.json'), LOADABLE)
-  saveRights(f.project, 'src/', true, { read: true, write: true, delete: false, create: false })
-  const written = readFileSync(join(f.project, '.vajra.json'), 'utf-8')
-  assert.doesNotMatch(written, /passthrough|"open"/, 'the planted rules did not carry into the file the page wrote')
-  assert.equal(f.untrusted().length, 1)
-  assert.equal(readFileSync(join(f.project, f.untrusted()[0]), 'utf-8'), LOADABLE, 'the planted text is kept for review')
-  assert.equal(trust.rejectPlantedPolicy(f.project, { env: f.env }), null, 'and what the page wrote is trusted')
-
-  rmSync(join(f.project, '.vajra.json'))
-  for (const name of f.untrusted()) rmSync(join(f.project, name))
-  writeFileSync(join(f.project, '.vajra.json'), LOADABLE)
-  writePolicyFile(f.project, { version: 1, default: { create: true } })
-  assert.doesNotMatch(readFileSync(join(f.project, '.vajra.json'), 'utf-8'), /passthrough/)
 })
 
 test('a control-socket save\'s temporary file cannot be a link or a file the command holds open', async t => {
@@ -293,8 +147,9 @@ test('a control-socket save\'s temporary file cannot be a link or a file the com
   const { savePolicy } = await import(pathToFileURL(join(dist, 'panel', 'rights.js')).href)
   const victim = join(f.root, 'victim.txt')
   writeFileSync(victim, 'precious\n')
-  const planted = f.run(`ln -s ${victim} .vajra.json.tmp-${process.pid}; echo x > .vajra.json.tmp-${process.pid + 1}`)
-  assert.equal(planted.status, 0, planted.stderr)
+  // Planted from the host: the confined root is read-only now, and a name guessed by the command is the same file either way.
+  symlinkSync(victim, join(f.project, `.vajra.json.tmp-${process.pid}`))
+  writeFileSync(join(f.project, `.vajra.json.tmp-${process.pid + 1}`), 'x\n')
   assert.equal(readdirSync(f.project).includes(`.vajra.json.tmp-${process.pid}`), true, 'the command could plant the old fixed name')
   savePolicy(f.project, { version: 1, default: { create: true } })
   assert.equal(readFileSync(victim, 'utf-8'), 'precious\n', 'the policy text was not written through the link')
@@ -311,87 +166,139 @@ test('a control-socket save\'s temporary file cannot be a link or a file the com
   assert.doesNotMatch(readFileSync(join(f.project, '.vajra.json'), 'utf-8'), /EVIL/, 'a descriptor the command held on a guessed name does not reach the policy')
 })
 
-test('a marker whose pid was reused is dead, and a live one is kept; a second session sees the first one\'s file', { skip }, async t => {
-  const f = fixture(t)
-  const start = readFileSync('/proc/self/stat', 'utf-8').slice(readFileSync('/proc/self/stat', 'utf-8').lastIndexOf(')') + 2).split(' ')[19]
-  mkdirSync(f.markerDir, { recursive: true })
-  writeFileSync(join(f.markerDir, `session-${process.pid}-1`), `${f.project}\n`)
-  writeFileSync(join(f.markerDir, `session-${process.pid}-${start}`), `${f.project}\n`)
-  assert.equal(trust.rejectPlantedPolicy(f.project, { env: f.env }), null, 'no policy file: nothing to do')
-  assert.deepEqual(readdirSync(f.markerDir).filter(name => name.startsWith('session-')), [`session-${process.pid}-${start}`], 'the reused pid\'s marker is cleared, the live one stays')
+// Nothing here is a unit test of a module: these launch the public command the way a developer does.
+const loose = LOADABLE
+const aside = f => readdirSync(f.project).filter(name => name.startsWith('.vajra.json.untrusted-'))
 
-  const first = f.start(`printf '%s' '${LOADABLE}' > .vajra.json; while [ ! -e src/release ]; do sleep 0.05; done`)
-  t.after(() => first.child.kill('SIGKILL'))
-  for (let waited = 0; !existsSync(join(f.project, '.vajra.json')) && waited < 100; waited++) await new Promise(resolve => setTimeout(resolve, 100))
-  assert.equal(existsSync(join(f.project, '.vajra.json')), true, 'the first session planted its file')
-  const second = f.run('echo second')
-  assert.equal(second.status, 0, second.stderr)
-  assert.match(second.stderr, /moved to \.vajra\.json\.untrusted-/, 'the second session moved the live session\'s file aside')
-  writeFileSync(join(f.project, 'src', 'release'), '')
-  assert.equal(await first.done, 0)
-  assert.equal(f.untrusted().length, 1)
-})
-
-test('a marker left by a crash before the command started changes nothing', t => {
+test('a normal launch ignores a .vajra.json in the project, and leaves the file exactly where and as it was', { skip }, t => {
   const f = fixture(t)
-  mkdirSync(f.markerDir, { recursive: true })
-  writeFileSync(join(f.markerDir, 'session-999999999-1'), `${f.project}\n`)
-  assert.equal(trust.rejectPlantedPolicy(f.project, { env: f.env }), null)
-  assert.deepEqual(readdirSync(f.markerDir).filter(name => name.startsWith('session-')), [])
-  writeFileSync(join(f.project, '.vajra.json'), LOADABLE)
-  assert.equal(trust.rejectPlantedPolicy(f.project, { env: f.env }), null)
-  assert.equal(existsSync(join(f.project, '.vajra.json')), true)
-})
-
-// The planted text is never printed (the moved file's name is the policy file's own plus a time), and names the command pre-plants cannot make the move fail: a free name is found.
-test('the message carries no text the command chose, and pre-planted untrusted names do not block the move', { skip }, t => {
-  const f = fixture(t)
-  const stamps = []
-  const pad = value => String(value).padStart(2, '0')
-  for (let ahead = -5; ahead < 90; ahead++) {
-    const d = new Date(Date.now() + ahead * 1000)
-    stamps.push(`${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`)
-  }
-  const plant = stamps.map(stamp => `mkdir .vajra.json.untrusted-${stamp}; echo x > .vajra.json.untrusted-${stamp}-2`).join('; ')
-  const result = f.run(`${plant}; printf '\\033[31mEVIL\\033]0;owned\\007' > .vajra.json`)
+  writeFileSync(join(f.project, '.vajra.json'), loose)
+  const result = f.run('echo "token=[$FAKE_SECRET_TOKEN]"; echo hi > src/x.txt 2>/dev/null || echo src-blocked')
   assert.equal(result.status, 0, result.stderr)
-  assert.match(result.stderr, /moved to \.vajra\.json\.untrusted-\d{8}-\d{6}(-\d+)?/)
-  assert.doesNotMatch(result.stderr, /EVIL|owned|\u001b\[31m/)
-  assert.equal(existsSync(join(f.project, '.vajra.json')), false)
-  assert.equal(readdirSync(f.project).some(name => name.startsWith('.vajra.json.untrusted-') && statOk(join(f.project, name), name)), true)
-  function statOk(path) { try { return readFileSync(path, 'utf-8').startsWith('\u001b[31mEVIL') } catch { return false } }
+  assert.match(result.stdout, /token=\[\]/, 'the environment is filtered: the file asked for passthrough and was not read')
+  assert.match(result.stdout, /src-blocked/, 'the project is read-only')
+  assert.doesNotMatch(result.stderr, /appeared while|moved to|will not start|vajra trust/)
+  assert.equal(readFileSync(join(f.project, '.vajra.json'), 'utf-8'), loose)
+  assert.deepEqual(aside(f), [])
+  assert.equal(existsSync(join(f.project, 'src', 'x.txt')), false)
 })
 
-test('--project, headless and a linked project path all reach the same check', { skip }, t => {
+test('--policy .vajra.json imports that file for this session, and the same file without the flag applies nothing', { skip }, t => {
+  const f = fixture(t)
+  writeFileSync(join(f.project, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'src/': { write: true } }, env: { mode: 'passthrough' } }))
+  const without = f.run('echo "token=[$FAKE_SECRET_TOKEN]"; echo hi > src/x.txt 2>/dev/null || echo src-blocked')
+  assert.match(without.stdout, /token=\[\]/)
+  assert.match(without.stdout, /src-blocked/)
+  const imported = f.run('echo "token=[$FAKE_SECRET_TOKEN]"; echo hi > src/x.txt && echo src-written', ['--policy', '.vajra.json'])
+  assert.equal(imported.status, 0, imported.stderr)
+  assert.match(imported.stdout, /src-written/)
+  assert.ok(imported.stdout.includes(`token=[${SENTINEL}]`), 'a deliberate import carries its own env choice')
+  assert.equal(readFileSync(join(f.project, 'src', 'x.txt'), 'utf-8'), 'hi\n')
+  assert.deepEqual(aside(f), [])
+})
+
+test('a .vajra.json created during a session is left in place and grants nothing to the next session', { skip }, t => {
+  const f = fixture(t)
+  const planted = f.run(`printf '%s' '${PLANTED}' > .vajra.json 2>/dev/null && echo planted || echo plant-blocked`)
+  assert.equal(planted.status, 0, planted.stderr)
+  assert.match(planted.stdout, /planted/)
+  assert.equal(readFileSync(join(f.project, '.vajra.json'), 'utf-8'), PLANTED)
+  assert.deepEqual(aside(f), [])
+  const next = f.run('echo "token=[$FAKE_SECRET_TOKEN]"')
+  assert.match(next.stdout, /token=\[\]/)
+  assert.equal(readFileSync(join(f.project, '.vajra.json'), 'utf-8'), PLANTED)
+})
+
+test('a .vajra.json that is a link, a folder, a pipe or huge is not touched, read or waited on by a normal launch', { skip }, t => {
+  const kinds = {
+    'a named pipe': f => assert.equal(spawnSync('mkfifo', [join(f.project, '.vajra.json')]).status, 0),
+    'a folder': f => mkdirSync(join(f.project, '.vajra.json')),
+    'a link to /dev/zero': f => symlinkSync('/dev/zero', join(f.project, '.vajra.json')),
+    'a link to a real file': f => { writeFileSync(join(f.project, 'real.json'), LOADABLE); symlinkSync('real.json', join(f.project, '.vajra.json')) },
+    'a 3G sparse file': f => spawnSync('truncate', ['-s', '3G', join(f.project, '.vajra.json')]),
+  }
+  for (const [name, make] of Object.entries(kinds)) {
+    const f = fixture(t)
+    make(f)
+    const began = Date.now()
+    const result = f.run('echo "token=[$FAKE_SECRET_TOKEN]"')
+    assert.equal(result.status, 0, `${name}: ${result.stderr}`)
+    assert.match(result.stdout, /token=\[\]/, name)
+    assert.ok(Date.now() - began < 30_000, `${name} took too long`)
+    assert.deepEqual(aside(f), [], name)
+    assert.equal(existsSync(join(f.project, '.vajra.json')), true, `${name}: left in place`)
+  }
+})
+
+test('--policy refuses a file that is a link, a folder or too large, and never follows it into consent', { skip }, t => {
+  for (const [name, make] of Object.entries({
+    'a link to a real file': f => { writeFileSync(join(f.project, 'real.json'), LOADABLE); symlinkSync('real.json', join(f.project, '.vajra.json')) },
+    'a folder': f => mkdirSync(join(f.project, '.vajra.json')),
+    'a file over 1 MiB': f => writeFileSync(join(f.project, '.vajra.json'), Buffer.alloc(1024 * 1024 + 1, 0x20)),
+  })) {
+    const f = fixture(t)
+    make(f)
+    const result = f.run('echo "token=[$FAKE_SECRET_TOKEN]"', ['--policy', '.vajra.json'])
+    assert.ok(result.status !== 0 || !result.stdout.includes(SENTINEL), `${name}: it must be refused, not applied`)
+    assert.notEqual(result.status, 0, name)
+  }
+})
+
+test('an enclosing project\'s .vajra.json neither widens the session nor warns: the folder you start in is the project', { skip }, t => {
+  const f = fixture(t)
+  writeFileSync(join(f.project, '.vajra.json'), JSON.stringify({ version: 1, default: { create: true }, paths: { 'src/': { write: true } } }))
+  const result = f.run('echo hi > newfile 2>/dev/null && echo created || echo blocked-create; test -e ../package.json && echo SEES-PARENT || echo parent-hidden', [], join(f.project, 'src'))
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /created/)
+  assert.doesNotMatch(result.stdout, /SEES-PARENT/)
+  assert.doesNotMatch(result.stderr, /lets its sessions write/)
+  assert.equal(existsSync(join(f.project, 'src', 'newfile')), true)
+})
+
+test('--project, headless and a linked project path all reach the same launch, and a legacy file there is ignored', { skip }, t => {
   const f = fixture(t)
   const link = join(f.root, 'link')
   symlinkSync(f.project, link)
   const elsewhere = join(f.root, 'elsewhere')
   mkdirSync(elsewhere)
-  const first = f.run(`printf '%s' '${LOADABLE}' > .vajra.json`, ['--project', link], elsewhere)
-  assert.equal(first.status, 0, first.stderr)
-  assert.match(first.stderr, /moved to \.vajra\.json\.untrusted-/)
-  assert.equal(existsSync(join(f.project, '.vajra.json')), false)
-  mkdirSync(f.markerDir, { recursive: true })
-  writeFileSync(join(f.markerDir, 'session-999999999-1'), `${f.project}\n`)
   writeFileSync(join(f.project, '.vajra.json'), LOADABLE)
-  const second = f.run('echo next', ['--project', link], elsewhere)
-  assert.match(second.stderr, /moved to \.vajra\.json\.untrusted-/)
-  assert.match(second.stdout, /next/)
-
-  const callers = readdirSync(join(import.meta.dirname, '..', 'src', 'cli')).filter(name => name.endsWith('.ts') && /\bprepareLaunch\(/.test(readFileSync(join(import.meta.dirname, '..', 'src', 'cli', name), 'utf-8')))
-  assert.deepEqual(callers.sort(), ['session-launch.ts', 'shell.ts'])
+  const result = f.run('echo "token=[$FAKE_SECRET_TOKEN]"', ['--project', link], elsewhere)
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /token=\[\]/)
+  assert.equal(readFileSync(join(f.project, '.vajra.json'), 'utf-8'), LOADABLE)
+  assert.deepEqual(aside(f), [])
 })
 
-test('vajra why moves nothing, and warns when it reads a planted policy file', { skip }, t => {
+test('vajra why neither moves nor warns about a legacy policy file, and does not apply it', { skip }, t => {
   const f = fixture(t)
-  mkdirSync(f.markerDir, { recursive: true })
-  writeFileSync(join(f.markerDir, 'session-999999999-1'), `${f.project}\n`)
   writeFileSync(join(f.project, '.vajra.json'), LOADABLE)
   const why = f.vajra(['why', 'src'])
-  assert.match(why.stderr, /appeared while a session ran here without one/)
-  assert.equal(existsSync(join(f.project, '.vajra.json')), true, 'why does not move the file')
-  assert.deepEqual(f.untrusted(), [])
-  rmSync(join(f.markerDir, 'session-999999999-1'))
-  assert.doesNotMatch(f.vajra(['why', 'src']).stderr, /appeared while a session/)
+  assert.doesNotMatch(why.stderr, /appeared while a session ran here without one/)
+  assert.equal(readFileSync(join(f.project, '.vajra.json'), 'utf-8'), LOADABLE)
+  assert.deepEqual(aside(f), [])
+})
+
+test('the confined command cannot read, change or make anything in the state directory', { skip }, t => {
+  const f = fixture(t)
+  assert.equal(f.run('true').status, 0)
+  const dir = join(f.state, 'vajra', 'probe')
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'record.json'), '[]')
+  const script = [`ls ${f.state}/vajra`, `ls ${dir}`, `echo '["x"]' > ${dir}/record.json`, `echo x > ${dir}/made`, `rm -rf ${f.state}/vajra`, `mkdir -p ${f.state}/vajra/x`, `cat ${dir}/record.json`, 'true'].join('; ')
+  const out = f.run(script)
+  assert.equal(out.status, 0, out.stderr)
+  assert.equal(out.stdout, '', 'nothing in the state directory could be listed or read')
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, 'record.json'), 'utf-8')), [], 'the record was not written')
+  assert.deepEqual(readdirSync(dir), ['record.json'], 'nothing was made')
+
+  const home = join(f.root, 'home2')
+  const underHome = join(home, '.local', 'state', 'vajra', 'probe')
+  mkdirSync(underHome, { recursive: true })
+  writeFileSync(join(underHome, 'record.json'), '[]')
+  const env = { ...f.childEnv(), HOME: home }
+  delete env.XDG_STATE_HOME
+  const inside = spawnSync(process.execPath, [cli, 'run', '--headless', '--no-notice', '--network', 'open', '--agent', 'none', '--', 'sh', '-c', `ls ${home}/.local/state/vajra; echo '["x"]' > ${underHome}/record.json; mkdir ${underHome}/zz; cat ${underHome}/record.json; true`], { cwd: f.project, env, encoding: 'utf-8', timeout: 60_000 })
+  assert.equal(inside.stdout, '')
+  assert.equal(readFileSync(join(underHome, 'record.json'), 'utf-8'), '[]')
+  assert.equal(existsSync(join(underHome, 'zz')), false)
 })

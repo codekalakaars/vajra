@@ -47,7 +47,7 @@ test('detects Node, Rust, Go, Python and informational Makefile fixtures; each p
   }
 })
 
-test('hides root secrets and removes writable parent rights when a hidden name is inside it', t => {
+test('hides root and nested secrets; a folder holding one is not offered as writable', t => {
   const root = project(t)
   mkdirSync(join(root, 'src'))
   writeFileSync(join(root, 'src', '.env'), 'secret')
@@ -58,78 +58,27 @@ test('hides root secrets and removes writable parent rights when a hidden name i
   assert.deepEqual(proposal.policy.paths['src/.env'], { read: false })
   assert.deepEqual(proposal.policy.paths['id.key'], { read: false })
   assert.equal(proposal.policy.paths['.env.example'], undefined)
-  assert.ok(proposal.risks.some(line => line.includes('stays read-only because it contains hidden')))
+  assert.ok(!proposal.readOnlyTopLevel.includes('src'))
+  assert.ok(proposal.risks.some(line => line.startsWith('src/ cannot be made writable as a whole while it holds hidden src/.env')))
   writeFileSync(join(root, '.vajra.json'), JSON.stringify(proposal.policy))
   const loaded = loadProjectPolicy(root)
   assert.deepEqual(planView(root, loaded.config, loaded.create).hidden.sort(), ['id.key', 'src/.env'])
 })
 
-test('a secret in a writable folder lists the other existing paths individually and says why', t => {
+test('the default makes no file or folder writable; only the project root can create', t => {
   const root = project(t)
-  mkdirSync(join(root, 'src', 'sub'), { recursive: true })
+  const names = ['src', 'tests', 'docs', 'node_modules', 'dist', '.github', 'custom', 'vault', '.git']
+  for (const name of names) mkdirSync(join(root, name), { recursive: true })
   writeFileSync(join(root, 'package.json'), '{}')
-  writeFileSync(join(root, 'src', 'index.js'), 'old\n')
-  writeFileSync(join(root, 'src', 'sub', 'keep.js'), 'keep\n')
-  writeFileSync(join(root, 'src', '.env'), 'secret')
-  const proposal = detectProject(root)
-  assert.equal(proposal.policy.paths['src/'], undefined)
-  assert.deepEqual(proposal.policy.paths['src/index.js'], { write: true })
-  assert.deepEqual(proposal.policy.paths['src/sub/'], { write: true, delete: true })
-  assert.deepEqual(proposal.policy.paths['src/.env'], { read: false })
-  assert.deepEqual(proposal.blockedFolders, [{ folder: 'src', secrets: ['src/.env'], expanded: 2, capped: false }])
-  assert.ok(proposal.risks.some(line => line.includes('src/ stays read-only as a whole because it contains hidden src/.env') && line.includes('new names cannot be created directly in src/') && line.includes('Move the hidden name out of src/')))
-  assertPlannable(root, proposal)
-})
-
-test('a deeper secret lists paths beside it individually without granting its parent folder', t => {
-  const root = project(t)
-  mkdirSync(join(root, 'src', 'sub'), { recursive: true })
-  mkdirSync(join(root, 'src', 'other'), { recursive: true })
-  writeFileSync(join(root, 'package.json'), '{}')
-  writeFileSync(join(root, 'src', 'top.js'), 'top\n')
-  writeFileSync(join(root, 'src', 'sub', 'ok.js'), 'ok\n')
-  writeFileSync(join(root, 'src', 'sub', '.env'), 'secret')
-  writeFileSync(join(root, 'src', 'other', 'deep.js'), 'deep\n')
-  const proposal = detectProject(root)
-  assert.equal(proposal.policy.paths['src/'], undefined)
-  assert.equal(proposal.policy.paths['src/sub/'], undefined)
-  assert.deepEqual(proposal.policy.paths['src/sub/ok.js'], { write: true })
-  assert.deepEqual(proposal.policy.paths['src/other/'], { write: true, delete: true })
-  assert.deepEqual(proposal.policy.paths['src/top.js'], { write: true })
-  assert.deepEqual(proposal.blockedFolders, [{ folder: 'src', secrets: ['src/sub/.env'], expanded: 3, capped: false }])
-  assertPlannable(root, proposal)
-  const loaded = loadProjectPolicy(root)
-  assert.deepEqual(planView(root, loaded.config, loaded.create).hidden.sort(), ['src/sub/.env'])
-})
-
-test('a folder with too many names for individual listing stays read-only as a whole and says so', t => {
-  const root = project(t)
-  mkdirSync(join(root, 'src'))
-  writeFileSync(join(root, 'package.json'), '{}')
-  writeFileSync(join(root, 'src', '.env'), 'secret')
-  for (let index = 0; index < 201; index++) writeFileSync(join(root, 'src', `f${index}.js`), 'x\n')
-  const proposal = detectProject(root)
-  assert.equal(proposal.policy.paths['src/'], undefined)
-  assert.equal(Object.keys(proposal.policy.paths).filter(path => path.startsWith('src/f')).length, 0)
-  assert.deepEqual(proposal.blockedFolders, [{ folder: 'src', secrets: ['src/.env'], expanded: 0, capped: true }])
-  assert.ok(proposal.risks.some(line => line.includes('too many names to list the others individually')))
-  assertPlannable(root, proposal)
-})
-
-test('ordinary source folders are writable, CI and build folders stay read-only and are named', t => {
-  const root = project(t)
-  const source = ['components', 'hooks', 'utils', 'util', 'styles', 'public', 'types', 'pages', 'routes', 'views', 'templates', 'static', 'assets', 'stories', 'fixtures', 'mocks']
-  for (const name of [...source, '.github', 'config', 'infra', 'deploy', 'custom', 'vault', '.git']) mkdirSync(join(root, name), { recursive: true })
-  writeFileSync(join(root, 'package.json'), '{}')
+  writeFileSync(join(root, 'README.md'), 'read\n')
   writeFileSync(join(root, 'vault', '.env'), 'secret')
   const proposal = detectProject(root)
-  for (const name of source) assert.deepEqual(proposal.policy.paths[`${name}/`], { write: true, delete: true }, name)
-  for (const name of ['.github', 'config', 'infra', 'deploy', 'custom', 'vault']) assert.equal(proposal.policy.paths[`${name}/`], undefined, name)
-  assert.deepEqual(proposal.policy.paths['vault/.env'], { read: false })
-  for (const name of ['.github', 'config', 'custom', 'deploy', 'infra']) assert.ok(proposal.readOnlyTopLevel.includes(name), name)
+  assert.deepEqual(proposal.policy.paths, { 'vault/.env': { read: false } })
+  assert.deepEqual(proposal.policy.default, { create: true })
+  for (const name of ['src', 'tests', 'docs', '.github', 'custom']) assert.ok(proposal.readOnlyTopLevel.includes(name), name)
   assert.ok(!proposal.readOnlyTopLevel.includes('vault'), 'a folder holding a secret is not offered whole')
   assert.ok(!proposal.readOnlyTopLevel.includes('.git'))
-  assert.ok(!proposal.readOnlyTopLevel.includes('components'))
+  assert.ok(proposal.risks.some(line => line.startsWith('Every existing file and folder is read-only')))
   assertPlannable(root, proposal)
 })
 
@@ -174,6 +123,7 @@ test('at a terminal vajra init lets the developer choose read-only folders to ma
   await pty.waitFor(() => pty.output().includes('Make any of these folders writable?'), 'the folder choice')
   assert.match(pty.output(), /1\. other\//)
   assert.match(pty.output(), /2\. plain\//)
+  assert.match(pty.output(), /3\. src\//)
   pty.write('9\r')
   await pty.waitFor(() => pty.output().includes('Enter numbers from the list'), 'a rejected choice is asked again')
   pty.write('2\r')
@@ -184,14 +134,14 @@ test('at a terminal vajra init lets the developer choose read-only folders to ma
   const policy = JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf8'))
   assert.deepEqual(policy.paths['plain/'], { write: true, delete: true })
   assert.equal(policy.paths['other/'], undefined)
-  assert.deepEqual(policy.paths['src/'], { write: true, delete: true })
+  assert.equal(policy.paths['src/'], undefined)
 })
 
 test('--print and non-TTY without --yes never write; --force replaces and --create-output-dirs is explicit', t => {
   const root = project(t)
   const help = invoke(root, ['--help'])
   assert.equal(help.status, 0)
-  for (const option of ['--yes', '--print', '--force', '--git <mode>', '--create-output-dirs']) assert.ok(help.stdout.includes(option))
+  for (const option of ['--yes', '--print', '--json', '--force', '--git <mode>', '--create-output-dirs']) assert.ok(help.stdout.includes(option))
   writeFileSync(join(root, 'package.json'), '{}')
   const printed = invoke(root, ['--print'])
   assert.equal(printed.status, 0, printed.stderr)
@@ -206,6 +156,7 @@ test('--print and non-TTY without --yes never write; --force replaces and --crea
   assert.equal(existsSync(join(root, '.vajra.json')), false)
   const created = invoke(root, ['--yes', '--create-output-dirs'])
   assert.equal(created.status, 0, created.stderr)
+  assert.match(created.stdout, /Wrote \.vajra\.json \(a compatibility export; a checkout \.vajra\.json is not read at launch/)
   assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf8')).env, { mode: 'filtered' })
   assert.deepEqual(detectProject(root).policy.env, { mode: 'filtered' })
   assert.ok(existsSync(join(root, 'dist')))
@@ -217,7 +168,35 @@ test('--print and non-TTY without --yes never write; --force replaces and --crea
   assert.match(kept.stdout, /Changes relative to existing .vajra.json/)
   const replaced = invoke(root, ['--yes', '--force'])
   assert.equal(replaced.status, 0, replaced.stderr)
-  assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf8')).paths['package.json'], { write: true })
+  assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf8')).paths, {})
+})
+
+test('--json exports the proposal body alone without writing, and refuses --yes or --print', t => {
+  const root = project(t)
+  writeFileSync(join(root, 'package.json'), '{}')
+  const exported = invoke(root, ['--json'])
+  assert.equal(exported.status, 0, exported.stderr)
+  assert.equal(existsSync(join(root, '.vajra.json')), false)
+  const body = JSON.parse(exported.stdout)
+  assert.equal(body.version, 1)
+  assert.deepEqual(body.env, { mode: 'filtered' })
+  assert.equal(body.network.mode, 'restricted')
+  const loaded = loadProjectPolicy(root, {}, new Set(), body)
+  assert.doesNotThrow(() => planView(root, loaded.config, loaded.create, undefined, loaded.git))
+
+  const withDirs = invoke(root, ['--json', '--create-output-dirs'])
+  assert.equal(withDirs.status, 0, withDirs.stderr)
+  assert.doesNotThrow(() => JSON.parse(withDirs.stdout))
+  assert.equal(existsSync(join(root, 'dist')), false, '--json never creates output folders')
+  assert.equal(existsSync(join(root, '.vajra.json')), false)
+
+  for (const args of [['--json', '--yes'], ['--json', '--print']]) {
+    const bad = invoke(root, args)
+    assert.equal(bad.status, 125, `${args.join(' ')}\n${bad.stdout}${bad.stderr}`)
+    assert.match(bad.stderr, /--json cannot be combined/)
+    assert.equal(bad.stdout, '')
+    assert.equal(existsSync(join(root, '.vajra.json')), false)
+  }
 })
 
 test('the changes list against an existing file includes the network key, and a bad --git value exits 125', t => {
@@ -235,9 +214,9 @@ test('the changes list against an existing file includes the network key, and a 
 
 test('init policies support Node, Rust and Python edit/build steps through the full stack', { skip: (() => { const view = probeBubblewrap(); return view.works ? false : `bubblewrap cannot build the view here: ${view.detail}` })() }, t => {
   const fixtures = [
-    { name: 'node', files: [['package.json', JSON.stringify({ scripts: { build: 'echo built > dist/out.txt' } })], ['config/.env', 'secret']], dirs: ['src', 'config'], args: ['--create-output-dirs'], command: 'npm run build', output: 'dist/out.txt', check: 'test ! -e config/.env && test ! -w .vajra.json && test ! -w .git/config' },
-    { name: 'rust', files: [['Cargo.toml', '[package]\nname="tiny"\nversion="0.1.0"\nedition="2021"\n'], ['Cargo.lock', 'version = 4\n\n[[package]]\nname = "tiny"\nversion = "0.1.0"\n'], ['src/main.rs', 'fn main() {}\n'], ['config/.env', 'secret']], dirs: ['src', 'config', 'target/debug'], args: ['--create-output-dirs'], command: 'cargo build --locked --offline', output: 'target/debug/tiny', check: 'test ! -e config/.env && test ! -w .vajra.json && test ! -w .git/config' },
-    { name: 'python', files: [['main.py', 'open("__pycache__/written", "w").write("ok")\n'], ['pyproject.toml', '[project]\nname="tiny"\nversion="0.1.0"\n'], ['config/.env', 'secret']], dirs: ['__pycache__', 'config'], args: ['--create-output-dirs'], command: 'python3 main.py', output: '__pycache__/written', check: 'test ! -e config/.env && test ! -w .vajra.json && test ! -w .git/config' },
+    { name: 'node', files: [['package.json', JSON.stringify({ scripts: { build: 'echo built > dist/out.txt' } })], ['config/.env', 'secret']], dirs: ['src', 'config'], args: ['--create-output-dirs'], writable: 'dist', command: 'npm run build', output: 'dist/out.txt', check: 'test ! -e config/.env && test ! -w .vajra.json && test ! -w .git/config' },
+    { name: 'rust', files: [['Cargo.toml', '[package]\nname="tiny"\nversion="0.1.0"\nedition="2021"\n'], ['Cargo.lock', 'version = 4\n\n[[package]]\nname = "tiny"\nversion = "0.1.0"\n'], ['src/main.rs', 'fn main() {}\n'], ['config/.env', 'secret']], dirs: ['src', 'config', 'target/debug'], args: ['--create-output-dirs'], writable: 'target', command: 'cargo build --locked --offline', output: 'target/debug/tiny', check: 'test ! -e config/.env && test ! -w .vajra.json && test ! -w .git/config' },
+    { name: 'python', files: [['main.py', 'open("__pycache__/written", "w").write("ok")\n'], ['pyproject.toml', '[project]\nname="tiny"\nversion="0.1.0"\n'], ['config/.env', 'secret']], dirs: ['__pycache__', 'config'], args: ['--create-output-dirs'], writable: '__pycache__', command: 'python3 main.py', output: '__pycache__/written', check: 'test ! -e config/.env && test ! -w .vajra.json && test ! -w .git/config' },
   ]
   for (const item of fixtures) {
     const root = project(t)
@@ -259,7 +238,9 @@ test('init policies support Node, Rust and Python edit/build steps through the f
       assert.equal(existsSync(join(root, 'venv')), false)
     }
     assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf8')).paths['config/.env'], { read: false })
-    if (item.name === 'rust') assert.deepEqual(JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf8')).paths['target/'], { write: true, delete: true })
+    const written = JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf8'))
+    written.paths[`${item.writable}/`] = { write: true, delete: true }
+    writeFileSync(join(root, '.vajra.json'), JSON.stringify(written))
     const previousPath = process.env.PATH
     if (rust?.cargoBin) process.env.PATH = `${rust.cargoBin}:${previousPath ?? ''}`
     let result
@@ -298,7 +279,7 @@ test('init follows the ecosystem table for every ecosystem', t => {
     assert.deepEqual(proposal.ecosystems, [ecosystem.label], ecosystem.id)
     assert.deepEqual(proposal.detectedEcosystems.map(item => item.id), [ecosystem.id], ecosystem.id)
     for (const name of literalOutputs(ecosystem)) {
-      assert.deepEqual(proposal.policy.paths[`${name}/`], { write: true, delete: true }, `${ecosystem.id}: ${name}/`)
+      assert.equal(proposal.policy.paths[`${name}/`], undefined, `${ecosystem.id}: ${name}/`)
     }
     assert.ok(Object.keys(proposal.policy.paths).every(path => !path.includes('*')), ecosystem.id)
     assert.equal(proposal.policy.network.mode, 'restricted', ecosystem.id)
@@ -316,9 +297,7 @@ test('init lists every ecosystem in a monorepo root', t => {
   for (const name of ['dist', 'bin', 'obj', 'build']) mkdirSync(join(root, name))
   const proposal = detectProject(root)
   assert.deepEqual(proposal.ecosystems, ['Node.js', 'Go', '.NET'])
-  assert.deepEqual(proposal.policy.paths['bin/'], { write: true, delete: true })
-  assert.deepEqual(proposal.policy.paths['obj/'], { write: true, delete: true })
-  assert.deepEqual(proposal.policy.paths['dist/'], { write: true, delete: true })
+  assert.deepEqual(proposal.policy.paths, {})
   assertPlannable(root, proposal)
 })
 
@@ -344,28 +323,9 @@ test('a root secret plus a detected ecosystem keeps the secret rules', t => {
   assert.deepEqual(proposal.policy.paths['src/.env'], { read: false })
   assert.equal(proposal.policy.paths['src/'], undefined)
   assert.deepEqual(proposal.policy.default, {})
-  assert.ok(proposal.risks.some(line => line.includes('Root create is disabled because a hidden secret is at the project root')))
-  assert.deepEqual(proposal.policy.paths['dist/'], { write: true, delete: true })
+  assert.ok(proposal.risks.some(line => line.includes('root create is disabled because a hidden secret is at the project root')))
+  assert.equal(proposal.policy.paths['dist/'], undefined)
   assertPlannable(root, proposal)
-})
-
-test('glob outputs expand to existing folders and otherwise get a clear note', t => {
-  const root = project(t)
-  writeFileSync(join(root, 'CMakeLists.txt'), '')
-  mkdirSync(join(root, 'build'))
-  mkdirSync(join(root, 'cmake-build-debug'))
-  const matched = detectProject(root)
-  assert.deepEqual(matched.policy.paths['cmake-build-debug/'], { write: true, delete: true })
-  assert.ok(Object.keys(matched.policy.paths).every(path => !path.includes('*')))
-  assertPlannable(root, matched)
-
-  const bare = project(t)
-  writeFileSync(join(bare, 'CMakeLists.txt'), '')
-  const unmatched = detectProject(bare)
-  assert.ok(Object.keys(unmatched.policy.paths).every(path => !path.includes('*')))
-  assert.ok(unmatched.risks.some(line => line.includes('cmake-build-*/') && line.includes('glob pattern') && line.includes('will not create')))
-  assert.ok(!unmatched.risks.some(line => line.startsWith('cmake-build-*/ does not exist')))
-  assertPlannable(bare, unmatched)
 })
 
 test('--create-output-dirs creates literal table outputs only, never from a glob', t => {

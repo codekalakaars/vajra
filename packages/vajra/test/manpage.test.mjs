@@ -115,14 +115,13 @@ test('groff renders the page with no warnings, when groff or man is installed', 
   assert.ok(result.stdout.includes('vajra'), 'rendered page should mention vajra')
 })
 
-test('the balanced default is not called plain read-write, and the top-level help names its writable manifests and root create', t => {
+test('the balanced default is not called plain read-write, and the top-level help names read-only files and root creation', t => {
   const page = plain(renderManpage(buildProgram()))
   assert.ok(!page.includes('balanced (read-write)'), 'man page calls the balanced preset read-write')
-  assert.match(page, /balanced[^\n]*read-only[^\n]*source folders/)
-  assert.match(page, /manifest/)
+  assert.match(page, /balanced[^\n]*read-only[^\n]*new names at the root/)
   const help = vajra(t, ['--help'])
   assert.equal(help.status, 0, help.stderr)
-  assert.match(help.stdout, /package\.json|manifests/)
+  assert.match(help.stdout.replace(/\s+/g, ' '), /existing project files and folders as read-only/)
   assert.match(help.stdout, /create new names|can create/)
   assert.ok(!/the rest is read-only/.test(help.stdout), 'top-level help says everything but the source folders is read-only')
 })

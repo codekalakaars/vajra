@@ -4,7 +4,6 @@ import { findSession, listSessions } from '../activity/log.js'
 import { safe } from '../activity/sanitize.js'
 import { briefSafe } from './display.js'
 import { printWrapped } from './format.js'
-import { findEnclosingProject } from './project-root.js'
 import { processLive, restartSession } from './session-control.js'
 
 const USAGE = 'Usage: vajra restart [session]'
@@ -20,9 +19,9 @@ function here(): string {
 
 export function restartCommand(): Command {
   return new Command('restart')
-    .description('Ask a running confined session to restart now, picking up the rules on disk and resuming its agent')
+    .description('Ask a running confined session to restart with its pending policy and resume its agent')
     .allowExcessArguments(false)
-    .argument('[session]', 'a session id or unique prefix; omitted means the one running session in this project or in the enclosing project above this folder')
+    .argument('[session]', 'a session id or name; omitted means the one running session in the nearest project containing this folder')
     .addHelpText('after', `\n${USAGE}\n\nExit codes: 0 restart requested, 1 unknown, stale, headless, several candidates or refused, 125 usage error.\n`)
     .action((id: string | undefined) => {
       if (id !== undefined && id.trim() === '') {
@@ -40,13 +39,10 @@ export function restartCommand(): Command {
       }
       const cwd = here()
       const live = listSessions().filter(session => session.meta.endedAt === undefined && processLive(session.meta.pid, session.meta.procStartTime))
-      // A session whose project is this folder itself wins over the enclosing project's: the nearest boundary governs, exactly as it does when a session is started from a subdirectory of nested projects.
-      const exact = live.filter(session => session.meta.project === cwd)
-      const enclosing = exact.length === 0 ? findEnclosingProject(cwd) : undefined
-      const running = exact.length > 0 ? exact : live.filter(session => session.meta.project === enclosing)
-      if (running.length === 0) return fail(enclosing !== undefined
-        ? `no running session in this project or its enclosing project ${enclosing}; start one with \`vajra\`, or name a session id (see \`vajra status\`)`
-        : 'no running session in this project; start one with `vajra`, or name a session id (see `vajra status`)')
+      const containing = live.filter(({ meta }) => cwd === meta.project || cwd.startsWith(`${meta.project}/`))
+      const nearest = containing.reduce((best, { meta }) => Math.max(best, meta.project.length), 0)
+      const running = containing.filter(({ meta }) => meta.project.length === nearest)
+      if (running.length === 0) return fail('no running session in this project; start one with `vajra`, or name a session id (see `vajra status`)')
       if (running.length > 1) return fail(`more than one running session in this project: ${running.map(session => session.meta.id).join(', ')}; name one`)
       const result = restartSession(running[0] as (typeof running)[number])
       if (result.ok) printWrapped(safe(result.message), process.stdout)

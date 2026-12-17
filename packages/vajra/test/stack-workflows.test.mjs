@@ -9,6 +9,7 @@ import { pathToFileURL } from 'node:url'
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { probeBubblewrap, probeNetworkNamespace } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
+const { detectProject } = await import(pathToFileURL(join(dist, 'cli', 'init-proposal.js')).href)
 
 const e2eEnabled = process.env.VAJRA_E2E_NETWORK === '1'
 const networkSkip = e2eEnabled
@@ -87,8 +88,8 @@ function vajraEnv(home, tmp, extraPath) {
   return env
 }
 
-function runVajra(project, home, tmp, script, extraPath, timeout = 570_000) {
-  return spawnSync(process.execPath, [cli, 'run', '--headless', '--agent', 'none', '--', 'sh', '-c', script], {
+function runVajra(project, home, tmp, script, extraPath, timeout = 570_000, extraArgs = []) {
+  return spawnSync(process.execPath, [cli, 'run', '--headless', ...extraArgs, '--agent', 'none', '--', 'sh', '-c', script], {
     cwd: project,
     env: vajraEnv(home, tmp, extraPath),
     encoding: 'utf-8',
@@ -153,11 +154,16 @@ function commitInitial(project) {
 
 function runWorkflowCase(t, name, setup, stack) {
   const { home, project, tmp, extraPath } = tempFixture(t, `vajra-stack-${name}-`, setup)
-  assert.equal(existsSync(join(project, '.vajra.json')), false, 'the case must run with no .vajra.json: the balanced default is the policy under test')
   const headBefore = commitInitial(project)
-  const result = runVajra(project, home, tmp, workflowScript(stack), extraPath ?? stack.extraPath?.(home) ?? null)
+  // The default is read-only, so the developer first makes the stack's folders writable.
+  const { policy } = detectProject(project, { agentPresets: [] })
+  for (const folder of stack.writable) if (existsSync(join(project, folder))) policy.paths[`${folder}/`] = { write: true, delete: true }
+  for (const file of stack.writableFiles ?? []) policy.paths[file] = { write: true }
+  write(project, '.vajra.json', JSON.stringify(policy))
+  // The fixture's policy is imported explicitly for this run; a checkout file is never read on its own.
+  const result = runVajra(project, home, tmp, workflowScript(stack), extraPath ?? stack.extraPath?.(home) ?? null, 570_000, ['--policy', '.vajra.json'])
   const diag = diagnostic(result)
-  assert.equal(result.status, 0, `the ${name} workflow failed under the default policy\n${diag}`)
+  assert.equal(result.status, 0, `the ${name} workflow failed with its folders made writable\n${diag}`)
   for (const marker of ['ENV_FILTERED', 'SECRET_HIDDEN:.env', 'SECRET_HIDDEN:secret.key', 'GIT_DIFF_OK', 'GIT_ADD_REFUSED_CLEAN', 'GIT_COMMIT_REFUSED_CLEAN', 'WORKFLOW_OK']) {
     assert.ok(result.stdout.includes(marker), `missing marker ${marker}\n${diag}`)
   }
@@ -172,6 +178,7 @@ function runWorkflowCase(t, name, setup, stack) {
 
 function nodeStack() {
   return {
+    writable: ['src', 'test', 'dist', 'node_modules'],
     test: 'npm test',
     edit: "sed -i 's/a+b/a + b/' src/math.js && grep -q 'a + b' src/math.js",
     newfile: "printf 'module.exports = { extra: () => 42 };\\n' > src/extra.js && test -f src/extra.js",
@@ -187,7 +194,7 @@ function nodeStack() {
   }
 }
 
-test('node: test, edit, test, new file and build output succeed under the default policy', {
+test('node: test, edit, test, new file and build output succeed once its folders are writable', {
   skip: viewSkip || (!npmExe ? 'npm is not installed' : false),
   timeout: 600_000,
 }, t => {
@@ -217,6 +224,7 @@ function pythonStack() {
   const runner = pytestExe ? '.venv/bin/python -m pytest -q tests/test_math.py' : '.venv/bin/python -m unittest discover -s tests'
   const createVenv = `${pythonExe} -m venv --system-site-packages .venv`
   return {
+    writable: ['src', 'tests', '.venv', 'dist', '.pytest_cache'],
     test: `{ test -x .venv/bin/python || ${createVenv}; } && PYTHONPATH=src ${runner}`,
     edit: "sed -i 's/return a+b/return a + b/' src/appmath/__init__.py && grep -q 'a + b' src/appmath/__init__.py",
     newfile: "printf 'def extra():\\n    return 42\\n' > src/appmath/extra.py && test -f src/appmath/extra.py",
@@ -233,7 +241,7 @@ function pythonStack() {
   }
 }
 
-test('python: venv, test, edit, test, new file and bytecode output succeed under the default policy', {
+test('python: venv, test, edit, test, new file and bytecode output succeed once its folders are writable', {
   skip: viewSkip || (!pythonExe ? 'python is not installed' : false),
   timeout: 600_000,
 }, t => {
@@ -249,6 +257,7 @@ test('python: venv, test, edit, test, new file and bytecode output succeed under
 
 function goStack() {
   return {
+    writable: ['pkg', 'cmd', 'bin'],
     test: 'GOTOOLCHAIN=local GOFLAGS=-mod=mod go test ./...',
     edit: "sed -i 's/return a+b/return a + b/' pkg/math/math.go && grep -q 'a + b' pkg/math/math.go",
     newfile: "printf 'package math\\n\\nfunc Extra() int { return 42 }\\n' > pkg/math/extra.go && test -f pkg/math/extra.go",
@@ -261,7 +270,7 @@ function goStack() {
   }
 }
 
-test('go: test, edit, test, new file and go build output succeed under the default policy', {
+test('go: test, edit, test, new file and go build output succeed once its folders are writable', {
   skip: viewSkip || (!goExe ? 'go is not installed' : false),
   timeout: 600_000,
 }, t => {
@@ -276,6 +285,9 @@ test('go: test, edit, test, new file and go build output succeed under the defau
 
 function rustStack() {
   return {
+    writable: ['src', 'target'],
+    // cargo rewrites its lockfile in place.
+    writableFiles: ['Cargo.lock'],
     test: 'cargo test --offline',
     edit: "sed -i 's/a+b/a + b/' src/lib.rs && grep -q 'a + b' src/lib.rs",
     newfile: "printf 'pub fn extra() -> i32 { 42 }\\n' > src/extra.rs && test -f src/extra.rs",
@@ -288,7 +300,7 @@ function rustStack() {
   }
 }
 
-test('rust: cargo test, edit, test, new file and cargo build output succeed under the default policy', {
+test('rust: cargo test, edit, test, new file and cargo build output succeed once its folders are writable', {
   skip: viewSkip || (!cargoExe ? 'cargo is not installed' : false),
   timeout: 600_000,
 }, t => {
@@ -302,11 +314,11 @@ test('rust: cargo test, edit, test, new file and cargo build output succeed unde
   }, stack)
 })
 
-function runNetworkCase(t, name, setup, command, verify, extraPathFor = null) {
+function runNetworkCase(t, name, setup, command, verify, extraPathFor = null, grants = []) {
   const { home, project, tmp } = tempFixture(t, `vajra-stack-net-${name}-`, setup)
-  assert.equal(existsSync(join(project, '.vajra.json')), false, 'the network cases must also run on the default policy alone')
+  assert.equal(existsSync(join(project, '.vajra.json')), false, 'the network cases must also run with no policy file, through the restricted default network and only the explicit path grants each tool needs')
   const extraPath = extraPathFor ? extraPathFor(home) : null
-  const result = runVajra(project, home, tmp, `set -eu\n${command}\n`, extraPath, 570_000)
+  const result = runVajra(project, home, tmp, `set -eu\n${command}\n`, extraPath, 570_000, grants)
   const diag = diagnostic(result)
   assert.equal(result.status, 0, `the ${name} install failed through the restricted default\n${diag}`)
   assert.ok(result.stdout.includes('INSTALL_OK'), `the ${name} install printed no success marker\n${diag}`)
@@ -321,7 +333,8 @@ test('network (opt-in): npm install of one pinned dependency through the restric
     write(project, 'package.json', JSON.stringify({ name: 'stack-network-node', version: '1.0.0', private: true, dependencies: { 'is-odd': '3.0.1' } }) + '\n')
     mkdirSync(join(project, 'node_modules'), { recursive: true })
   }, 'npm install --no-audit --no-fund --update-notifier=false && test -f node_modules/is-odd/package.json && echo INSTALL_OK',
-  project => assert.ok(existsSync(join(project, 'node_modules', 'is-odd', 'package.json')), 'is-odd must be installed'))
+  project => assert.ok(existsSync(join(project, 'node_modules', 'is-odd', 'package.json')), 'is-odd must be installed'),
+  null, ['--allow-write', 'node_modules', '--allow-delete', 'node_modules'])
 })
 
 test('network (opt-in): pip install of one pinned dependency through the restricted default', {
@@ -332,7 +345,8 @@ test('network (opt-in): pip install of one pinned dependency through the restric
     write(project, 'pyproject.toml', '[project]\nname = "stack-network-python"\nversion = "0.1.0"\nrequires-python = ">=3.9"\n')
     mkdirSync(join(project, '.venv'), { recursive: true })
   }, `${pythonExe} -m venv .venv && .venv/bin/python -m pip install --disable-pip-version-check six==1.16.0 && .venv/bin/python -c 'import six; assert six.__version__ == "1.16.0"' && echo INSTALL_OK`,
-  project => assert.ok(existsSync(join(project, '.venv', 'lib')), 'the venv must be created inside the project'))
+  project => assert.ok(existsSync(join(project, '.venv', 'lib')), 'the venv must be created inside the project'),
+  null, ['--allow-write', '.venv', '--allow-delete', '.venv'])
 })
 
 test('network (opt-in): go mod download of one pinned dependency through the restricted default', {
@@ -344,7 +358,8 @@ test('network (opt-in): go mod download of one pinned dependency through the res
     write(project, 'main.go', 'package main\n\nimport _ "github.com/pkg/errors"\n\nfunc main() {}\n')
   },
   'mkdir -p "$(dirname "$GOMODCACHE")/gopath" && GOPATH="$(dirname "$GOMODCACHE")/gopath" GOTOOLCHAIN=local GOFLAGS=-mod=mod go mod download github.com/pkg/errors && test -f go.sum && echo INSTALL_OK',
-  project => assert.ok(existsSync(join(project, 'go.sum')), 'go.sum must be created by the download'))
+  project => assert.ok(existsSync(join(project, 'go.sum')), 'go.sum must be created by the download'),
+  null, ['--allow-write', 'go.mod'])
 })
 
 test('network (opt-in): cargo fetch of one pinned dependency through the restricted default', {
@@ -358,5 +373,5 @@ test('network (opt-in): cargo fetch of one pinned dependency through the restric
     mkdirSync(join(project, 'target'), { recursive: true })
   }, 'cargo fetch && grep -q \'name = "itoa"\' Cargo.lock && echo INSTALL_OK',
   project => assert.match(readFileSync(join(project, 'Cargo.lock'), 'utf-8'), /name = "itoa"/, 'the fetched dependency must be locked'),
-  home => prepareCargoHome(home, cargoExe))
+  home => prepareCargoHome(home, cargoExe), ['--allow-write', 'Cargo.lock', '--allow-write', 'target', '--allow-delete', 'target'])
 })

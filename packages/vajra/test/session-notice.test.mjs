@@ -61,12 +61,12 @@ test('commit mode notice sends Git configuration changes to the developer outsid
 test('read-only git is named plainly in the notice, and only when the project has git without commit mode', () => {
   const text = buildNotice({ writable: ['src'], hidden: [], gitReadOnly: true })
   assert.match(text, /Git is read-only in this sandbox: git add, commit, branch and other commands that write under \.git will fail/)
-  assert.match(text, /Only the developer can enable git commit mode \(in the dashboard, with "git": "commit" in \.vajra\.json trusted with vajra trust, or --git commit for a run\)/)
+  assert.match(text, /Only the developer can enable git commit mode \(in the dashboard or with --git commit for a run\)/)
   assert.match(text, /ask them instead of trying to work around it/)
 
   const linked = buildNotice({ writable: ['src'], hidden: [], gitReadOnly: true, gitLinkedWorktree: true })
   assert.match(linked, /linked git worktree\. Read-only git commands .* work, but anything that writes under \.git .* is refused/)
-  assert.match(linked, /Only the developer can enable git commit mode for this project \(the dashboard's Git mode, "git": "commit" trusted with vajra trust, or --git commit for a run\)/)
+  assert.match(linked, /Only the developer can enable git commit mode for this project \(in the dashboard or with --git commit for a run\)/)
   assert.doesNotMatch(linked, /Git is read-only in this sandbox:/, 'the linked wording is kept, not duplicated')
 
   for (const input of [

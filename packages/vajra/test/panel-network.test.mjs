@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { connect } from 'node:net'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -9,6 +9,7 @@ import { controlCall } from './support/control-socket.mjs'
 
 const dist = join(import.meta.dirname, '..', 'dist')
 const { startControlServer } = await import(pathToFileURL(join(dist, 'panel', 'control-server.js')).href)
+const { createSessionPolicyStore, presetPolicyObject } = await import(pathToFileURL(join(dist, 'panel', 'rights.js')).href)
 const { loadProjectPolicy, PolicyFileError } = await import(pathToFileURL(join(dist, 'guard', 'project-policy.js')).href)
 const { parseNetworkPolicy } = await import(pathToFileURL(join(dist, 'guard', 'network-policy.js')).href)
 const { modeConfirmation, offerableTargets, saveNetworkAllow, summariseDenials } = await import(pathToFileURL(join(dist, 'panel', 'network.js')).href)
@@ -20,16 +21,18 @@ const restrictedPolicy = {
   network: { mode: 'restricted', presets: ['anthropic'], allow: ['allowed.example:443'] },
 }
 
-async function panel(t, { policy, applied = null, denials = [] } = {}) {
+async function panel(t, { policy, applied = null, denials = [], inMemory = false } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-net-panel-')))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   mkdirSync(join(root, 'src'))
   writeFileSync(join(root, 'a.txt'), 'x\n')
   if (policy !== undefined) writeFileSync(join(root, '.vajra.json'), JSON.stringify(policy))
+  const store = inMemory ? createSessionPolicyStore(root, presetPolicyObject(root)) : undefined
   const socket = join(root, 'control.sock')
   const server = await startControlServer({
     projectRoot: root,
     controlSocket: socket,
+    ...(store === undefined ? {} : { sessionPolicyStore: store }),
     appliedPolicy: () => '',
     agent: () => 'claude',
     onApply: () => {},
@@ -37,7 +40,7 @@ async function panel(t, { policy, applied = null, denials = [] } = {}) {
   })
   t.after(async () => { await server.close() })
   const call = (path, options = {}) => controlCall(socket, path, options)
-  return { root, server, socket, call, file: join(root, '.vajra.json') }
+  return { root, server, socket, call, file: join(root, '.vajra.json'), store }
 }
 
 const readFile = path => readFileSync(path, 'utf-8')
@@ -272,19 +275,21 @@ test('the mode switch needs the exact confirmation text and changes only the net
   assert.deepEqual(loadProjectPolicy(root).network.effective, [])
 })
 
-test('a mode change creates .vajra.json when the project has none, starting from the balanced policy actually running', async (t) => {
-  const { call, root } = await panel(t)
+test('a mode change starts from the session policy and saves nothing to the project', async (t) => {
+  const { call, root, file, store } = await panel(t, { inMemory: true })
   const res = await call('/api/network/mode', { method: 'POST', body: { mode: 'restricted', confirm: modeConfirmation('restricted') } })
   assert.equal(res.status, 200)
-  assert.deepEqual(JSON.parse(readFile(join(root, '.vajra.json'))), {
+  assert.equal(existsSync(file), false)
+  assert.deepEqual(store.get(), {
     version: 1,
     default: { create: true },
     env: { mode: 'filtered' },
-    paths: { 'src/': { write: true, delete: true } },
+    paths: {},
     network: { mode: 'restricted' },
   })
-  assert.deepEqual(loadProjectPolicy(root).network, { mode: 'restricted', presets: [], allow: [], effective: [] })
-  assert.deepEqual(loadProjectPolicy(root).env, { mode: 'filtered', allow: [], deny: [] })
+  const loaded = loadProjectPolicy(root, {}, new Set(), store.get())
+  assert.deepEqual(loaded.network, { mode: 'restricted', presets: [], allow: [], effective: [] })
+  assert.deepEqual(loaded.env, { mode: 'filtered', allow: [], deny: [] })
 })
 
 test('a mode change that would leave an unusable policy is rolled back', async (t) => {

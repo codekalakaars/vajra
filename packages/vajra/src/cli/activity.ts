@@ -1,3 +1,4 @@
+import { readPermissions } from '../session/permissions-db.js'
 import { Command, InvalidArgumentError, Option } from 'commander'
 import { closeSync, fstatSync, lstatSync, openSync, readSync } from 'node:fs'
 import { briefSafe, displaySafe } from './display.js'
@@ -5,6 +6,7 @@ import { formatTable, printWrapped, terminalWidth, visibleLength } from './forma
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { activityRoot, findSession, listSessions, pruneActivity, readEvents, type StoredSession } from '../activity/log.js'
+import { pruneAuditOnly } from '../session/permissions-select.js'
 import { formatSize, parseAgeDays, parseKeepCount, parseRetentionSize, type RetentionPolicy } from '../activity/retention.js'
 import { changesBetween, loadBaseline, snapshotForBaseline } from '../activity/changes.js'
 import { summarize, suggest, type Summary } from '../activity/summary.js'
@@ -114,6 +116,8 @@ function printShow(loaded: Loaded): void {
   out(`  name ${sessionDisplayName(meta) ?? '-'} · agent ${meta.agent ?? 'none chosen'} · project ${meta.project}`)
   out(`  started ${ago(Date.now() - meta.startedAt)} ago, ${duration(session)} long · policy ${meta.policy} · network ${meta.network}`)
   out(`  recorded: ${recorded(session)}`)
+  const permissionRevisions = readPermissions(activityRoot(), meta.id)
+  out(`  permissions: ${permissionRevisions.length === 0 ? 'unknown' : `${permissionRevisions.length} recorded revision${permissionRevisions.length === 1 ? '' : 's'} (latest ${permissionRevisions[permissionRevisions.length - 1]?.revision ?? '?'}); see vajra session permissions ${meta.id}`}`)
   for (const note of summary.notes) out(`  note: ${note}`)
 
   if (meta.sources.exec) {
@@ -244,10 +248,16 @@ function printPrune(options: PruneOptions): void {
     ...(options.maxSize !== undefined ? { maxSizeBytes: options.maxSize } : {}),
     ...(options.dryRun !== undefined ? { dryRun: options.dryRun } : {}),
   }
-  const result = pruneActivity(activityRoot(), policy)
+  const root = activityRoot()
+  const result = pruneActivity(root, policy)
+  const permissionsOnly = pruneAuditOnly(root, policy)
+  if (permissionsOnly.length > 0) {
+    out(`${result.dryRun ? 'Dry run: would remove' : 'Removed'} ${permissionsOnly.length} permission-only session${permissionsOnly.length === 1 ? '' : 's'}`)
+    for (const id of permissionsOnly) out(`  ${id}`)
+  }
   const freed = result.totalBytesBefore - result.totalBytesAfter
   if (result.removed.length === 0 && result.failures.length === 0) {
-    out(`Nothing to prune: ${result.kept} session${result.kept === 1 ? '' : 's'} kept, ${formatSize(result.totalBytesBefore)} (${result.totalBytesBefore} bytes) in total`)
+    if (permissionsOnly.length === 0) out(`Nothing to prune: ${result.kept} session${result.kept === 1 ? '' : 's'} kept, ${formatSize(result.totalBytesBefore)} (${result.totalBytesBefore} bytes) in total`)
     return
   }
   out(result.dryRun

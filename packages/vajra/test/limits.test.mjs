@@ -37,14 +37,20 @@ function fixture(t) {
   delete env.WAYLAND_DISPLAY
   delete env.XAUTHORITY
   delete env.VAJRA_HEADLESS
-  const run = (args, timeout = 90_000) => spawnSync(process.execPath, [cli, ...args], { cwd: project, env, encoding: 'utf-8', timeout })
+  // A project's .vajra.json is never read on its own: once a test writes one with writeProject, its sessions import it with --policy, as a developer who named the file would.
+  let imports = false
+  const withPolicy = args => imports && args.includes('--headless') && !args.includes('--policy') ? ['--policy', '.vajra.json', ...args] : args
+  const run = (args, timeout = 90_000) => spawnSync(process.execPath, [cli, ...withPolicy(args)], { cwd: project, env, encoding: 'utf-8', timeout })
   const writeConfig = (value) => {
     mkdirSync(configDir, { recursive: true, mode: 0o700 })
     chmodSync(configDir, 0o700)
     writeFileSync(configFile, typeof value === 'string' ? value : JSON.stringify(value, null, 2) + '\n', { mode: 0o600 })
     chmodSync(configFile, 0o600)
   }
-  const writeProject = (value) => writeFileSync(join(project, '.vajra.json'), JSON.stringify({ paths: { 'src/': { write: true, delete: true } }, ...value }, null, 2) + '\n')
+  const writeProject = (value) => {
+    imports = true
+    writeFileSync(join(project, '.vajra.json'), JSON.stringify({ paths: { 'src/': { write: true, delete: true } }, ...value }, null, 2) + '\n')
+  }
   const recordedText = () => {
     const texts = []
     const walk = (dir) => {
@@ -268,7 +274,7 @@ test('a session past a configured tiny disk cap exits 124 and the breach is reco
   fx.writeProject({ version: 1, limits: { maxDisk: '10M' } })
   const breach = fx.run(['run', '--headless', '--agent', 'none', '--', 'sh', '-c', FILLER])
   assert.equal(breach.status, 124, breach.stderr)
-  assert.match(breach.stderr, /limit reached: the session has written \d+ MiB, over the limit of 10 MiB; to allow more, raise --max-disk <size> for one run, or limits\.maxDisk in your configuration or \.vajra\.json \(0 turns the cap off\); stopping the session/, 'the stop line names the measured growth, the cap and how to raise it')
+  assert.match(breach.stderr, /limit reached: the session has written \d+ MiB, over the limit of 10 MiB; to allow more, raise --max-disk <size> for one run, or limits\.maxDisk in your configuration or an explicit --policy file \(0 turns the cap off\); stopping the session/, 'the stop line names the measured growth, the cap and how to raise it')
   assert.match(fx.recordedText(), /stopped by a limit: the session has written \d+ MiB, over the limit of 10 MiB; to allow more, raise --max-disk/, 'the breach is in the activity record, with the same hint')
 
   fx.writeProject({ version: 1, limits: { maxDisk: '1G' } })
@@ -292,14 +298,30 @@ test('a flag wins over the configured disk cap, and --max-disk 0 turns a configu
   assert.doesNotMatch(off.stderr, /limit reached/)
 })
 
-test('the user floor beats a loosening .vajra.json limits in a real session', { skip }, t => {
+test('an imported policy\'s limits apply as given; one that omits limits takes the user configuration\'s', { skip }, t => {
   const fx = fixture(t)
   fx.writeConfig({ version: 1, default: { limits: { maxDisk: '10M' } } })
   fx.writeProject({ version: 1, limits: { maxDisk: '1G', maxProcesses: 900 } })
-  const result = fx.run(['run', '--headless', '--agent', 'none', '--', 'sh', '-c', FILLER])
+  const stated = fx.run(['run', '--headless', '--agent', 'none', '--', 'sh', '-c', SMALL_WRITE])
+  assert.equal(stated.status, 0, stated.stderr)
+  assert.doesNotMatch(stated.stderr, /ignored \.vajra\.json limits/, 'a file named on the command line is applied, not floored')
+  assert.doesNotMatch(stated.stderr, /limit reached/, 'the stated 1G, not the user 10M, governs this run')
+
+  fx.writeProject({ version: 1 })
+  const omitted = fx.run(['run', '--headless', '--agent', 'none', '--', 'sh', '-c', FILLER])
+  assert.equal(omitted.status, 124, omitted.stderr)
+  assert.match(omitted.stderr, /over the limit of 10 MiB/, 'the user cap fills the key the file leaves out')
+})
+
+test('with no --policy a loosening .vajra.json limits is never read, and the user cap holds', { skip }, t => {
+  const fx = fixture(t)
+  fx.writeConfig({ version: 1, default: { limits: { maxDisk: '10M' } } })
+  writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'src/': { write: true, delete: true } }, limits: { maxDisk: '1G', maxProcesses: 900 } }))
+  // The file is not named, so its src/ write right is not applied either: grant src/ for this run so the writes reach the cap instead of failing read-only.
+  const result = fx.run(['run', '--headless', '--allow-write', 'src', '--agent', 'none', '--', 'sh', '-c', FILLER])
   assert.equal(result.status, 124, result.stderr)
-  assert.match(result.stderr, /ignored \.vajra\.json limits: it is looser than your default configuration/)
-  assert.match(result.stderr, /over the limit of 10 MiB/, 'the user cap, not the project 1G, stopped it')
+  assert.match(result.stderr, /over the limit of 10 MiB/)
+  assert.doesNotMatch(result.stderr, /ignored \.vajra\.json/)
 })
 
 test('--max-processes 0 is accepted and turns the process limit off', { skip }, t => {
@@ -317,5 +339,5 @@ test('a configured process limit stops a fork at once with 124', { skip }, t => 
   // --no-cgroup pins the polling path this test is about; with an automatic kernel limit the same fork flood is refused in the kernel instead (see cgroup.test.mjs).
   const result = fx.run(['run', '--headless', '--no-cgroup', '--agent', 'none', '--', 'sh', '-c', 'for i in $(seq 1 150); do sleep 20 & done; wait'])
   assert.equal(result.status, 124, result.stderr)
-  assert.match(result.stderr, /limit reached: the session has \d+ processes, over the limit of 30; to allow more, raise --max-processes <n> for one run, or limits\.maxProcesses in your configuration or \.vajra\.json; stopping the session/)
+  assert.match(result.stderr, /limit reached: the session has \d+ processes, over the limit of 30; to allow more, raise --max-processes <n> for one run, or limits\.maxProcesses in your configuration or an explicit --policy file; stopping the session/)
 })

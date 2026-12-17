@@ -9,7 +9,6 @@ import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { spawnPty, ptyAvailable } from './support/pty.mjs'
-import { trustPolicyFile } from './support/trust.mjs'
 import { removeTree } from './support/remove-tree.mjs'
 
 const dist = join(import.meta.dirname, '..', 'dist')
@@ -71,7 +70,6 @@ async function fixture(t) {
   const run = join(root, 'run')
   for (const dir of [project, home, bin, state, run]) mkdirSync(dir, { recursive: true })
   chmodSync(run, 0o700)
-  writeFileSync(join(project, '.vajra.json'), JSON.stringify({ version: 1, network: { mode: 'open' } }))
   // The desktop opener, replaced by one that only writes down what it was asked to open.
   const opened = join(root, 'opened')
   writeFileSync(join(bin, 'xdg-open'), `#!/bin/sh\necho "$1" >> '${opened}'\n`)
@@ -92,7 +90,6 @@ async function fixture(t) {
     VAJRA_DASHBOARD: '1',
     VAJRA_DASHBOARD_PORT: String(await freePort()),
   }
-  trustPolicyFile(project, env)
   t.after(async () => {
     const deadline = Date.now() + 10_000
     while (related(root).length > 0 && Date.now() < deadline) {
@@ -112,7 +109,7 @@ function start(t, fx, args) {
 }
 
 async function session(t, fx, args = []) {
-  const pty = start(t, fx, ['run', ...args, '--agent', 'none', '--', 'true'])
+  const pty = start(t, fx, ['run', '--network', 'open', ...args, '--agent', 'none', '--', 'true'])
   const ended = await pty.waitExit(60_000)
   assert.equal(ended.code, 0, pty.output())
   return pty.output()
@@ -271,7 +268,7 @@ test('vajra ui --open opens the browser in every path: foreground, background st
 
 test('a crashed dashboard is restarted while a session runs; a stopped one is left stopped', { skip }, async t => {
   const fx = await fixture(t)
-  const pty = start(t, fx, ['run', '--agent', 'none', '--', 'sleep', '90'])
+  const pty = start(t, fx, ['run', '--network', 'open', '--agent', 'none', '--', 'sleep', '90'])
   await pty.ready
   await pty.waitFor(() => fx.record(), 'the dashboard record', 30_000)
   const first = fx.record()

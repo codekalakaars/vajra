@@ -123,7 +123,7 @@ export function cgroupLimitHitText(limits: { maxProcesses: number; source: 'user
   const where = limits.source === 'user'
     ? 'your --max-processes / limits.maxProcesses limit'
     : 'the built-in auto default (raise it with --max-processes <n> or limits.maxProcesses)'
-  return `kernel process limit hit: forks inside the session failed with EAGAIN at pids.max ${limits.maxProcesses} (${where}); the kernel refuses new tasks there but does not stop the session; to allow more, raise --max-processes <n> for one run or limits.maxProcesses in your configuration or .vajra.json (0 disables the kernel process limit)`
+  return `kernel process limit hit: forks inside the session failed with EAGAIN at pids.max ${limits.maxProcesses} (${where}); the kernel refuses new tasks there but does not stop the session; to allow more, raise --max-processes <n> for one run or limits.maxProcesses in your configuration or an explicit --policy file (0 disables the kernel process limit)`
 }
 
 export interface CgroupProbe {

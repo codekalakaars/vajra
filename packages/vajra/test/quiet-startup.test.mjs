@@ -12,7 +12,6 @@ const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
 const { currentCapabilities } = await import(pathToFileURL(join(dist, 'guard', 'enforcement.js')).href)
-const { loadProjectPolicy } = await import(pathToFileURL(join(dist, 'guard', 'project-policy.js')).href)
 const { controlSocketPath } = await import(pathToFileURL(join(dist, 'session', 'control.js')).href)
 const { readDashboardRecord } = await import(pathToFileURL(join(dist, 'ui', 'server.js')).href)
 const view = probeBubblewrap()
@@ -80,16 +79,17 @@ test('default interactive run: labelled status lines only, no token URL', { skip
   assert.equal(result.status, 0, result.stderr)
   assert.equal(result.stdout, 'ran-out\n')
   const lines = fx.vajraLines(result.stderr)
-  assert.equal(lines.length, 2, result.stderr)
+  assert.equal(lines.length, 3, result.stderr)
   // Piped stderr has no terminal width to wrap to, so each label is one stable line.
   assert.deepEqual(result.stderr.trim().split('\n'), [
     `vajra: project: ${fx.project}`,
-    '  policy: balanced (not saved; run vajra init to save it)',
-    '  writable: package.json, src',
+    '  policy: balanced (in memory, not saved)',
+    '  writable: none (read-only)',
     '  hidden: .env',
     '  env: filtered',
     '  network: restricted to registry.npmjs.org:443',
-    'vajra: warning: new files cannot be created at the project root because hidden .env is there; existing root files and folders keep their usual rights. Move the hidden name into a folder hidden as a whole (such as secrets/), or remove it, to allow creating files at the root again.',
+    'vajra: warning: new files cannot be created at the project root because hidden .env is there. Move the hidden name into a folder hidden as a whole (such as secrets/), or remove it, to allow creating files at the root again.',
+    'vajra: warning: read-only folders in the default policy: src/. Run vajra init to choose folders to make writable, or allow them in the dashboard (vajra ui).',
   ])
   assert.doesNotMatch(result.stderr, /tool caches|run on|agent state granted|Type exit|network: NOT restricted|env: filtered; kept/)
   assert.doesNotMatch(result.stderr, /#token=/, 'no session token address is printed at any start')
@@ -98,7 +98,7 @@ test('default interactive run: labelled status lines only, no token URL', { skip
   const shell = fx.run(['--agent', 'all'], { input: 'echo from-shell\nexit\n' })
   assert.equal(shell.status, 0, shell.stderr)
   assert.match(shell.stdout, /from-shell/)
-  assert.equal(fx.vajraLines(shell.stderr).length, 3, shell.stderr)
+  assert.equal(fx.vajraLines(shell.stderr).length, 4, shell.stderr)
   assert.match(shell.stderr, /vajra: warning: this shell grants every agent's state/)
   assert.doesNotMatch(shell.stderr, /Type exit to leave|#token=/)
 })
@@ -111,7 +111,7 @@ test('a project with many writable folders: labelled lines, grouped shared paren
     version: 1,
     paths: { ...Object.fromEntries(writable.map(rel => [`${rel}/`, { write: true }])), '.env': { read: false } },
   }))
-  const result = fx.run(['run', '--agent', 'none', '--', 'true'])
+  const result = fx.run(['run', '--policy', '.vajra.json', '--agent', 'none', '--', 'true'])
   assert.equal(result.status, 0, result.stderr)
   // Paths sharing a parent are grouped once, exactly, and every other path is spelled out: nothing is dropped.
   assert.match(result.stderr, /^ {2}writable: .*packages\/one\/\{node_modules, src, test\}/m)
@@ -119,7 +119,7 @@ test('a project with many writable folders: labelled lines, grouped shared paren
   assert.match(result.stderr, /^ {2}writable: .*node_modules, .*target/m)
   assert.doesNotMatch(result.stderr, /\.\.\.|more paths/, 'no writable path is hidden behind an ellipsis')
   assert.match(result.stderr, /^vajra: project: /m)
-  assert.match(result.stderr, /^ {2}policy: \.vajra\.json$/m)
+  assert.match(result.stderr, /^ {2}policy: imported \(sha256 [0-9a-f]{12}\)$/m)
   assert.match(result.stderr, /^ {2}hidden: \.env$/m)
   assert.match(result.stderr, /^ {2}network: restricted to /m)
   // The dependency-folder warning is one sentence followed by its folders, not one sentence per folder.
@@ -130,7 +130,7 @@ test('a project with many writable folders: labelled lines, grouped shared paren
   assert.match(result.stderr, /target\//)
 })
 
-test('the quiet status names a secret-blocked folder, blocked root creation, and the read-only folders left', { skip }, t => {
+test('the quiet status names blocked root creation and the folders that can be made writable', { skip }, t => {
   const fx = fixture(t)
   mkdirSync(join(fx.project, 'src', 'sub'), { recursive: true })
   mkdirSync(join(fx.project, 'components'))
@@ -140,12 +140,11 @@ test('the quiet status names a secret-blocked folder, blocked root creation, and
   writeFileSync(join(fx.project, 'src', '.env'), 'SECRET=sentinel-not-real\n')
   const result = fx.run(['run', '--agent', 'none', '--', 'sh', '-c', 'true'])
   assert.equal(result.status, 0, result.stderr)
-  assert.match(result.stderr, /^ {2}writable: .*components.*src\/\{index\.js, note\.txt, sub\}/m, result.stderr)
+  assert.match(result.stderr, /^ {2}writable: none \(read-only\)$/m, result.stderr)
   assert.match(result.stderr, /^ {2}hidden: \.env, src\/\.env$/m)
-  assert.match(result.stderr, /vajra: warning: src\/ stays read-only as a whole because it holds hidden src\/\.env; 3 existing paths inside it are writable individually, but new names cannot be created directly in src\/\. Move the hidden name out of src\/ into a folder hidden as a whole \(such as secrets\/\), or remove it, to allow src\/ as a whole\./)
   assert.match(result.stderr, /vajra: warning: new files cannot be created at the project root because hidden \.env is there/)
-  assert.match(result.stderr, /vajra: warning: read-only folders in the default policy: custom\/\. Run vajra init to choose folders to make writable, or allow them in the dashboard \(vajra ui\)\./)
-  assert.doesNotMatch(result.stderr, /read-only folders in the default policy: [^\n]*components/)
+  // src/ holds a secret, so it is not offered as a folder to make writable.
+  assert.match(result.stderr, /vajra: warning: read-only folders in the default policy: components\/, custom\/\. Run vajra init to choose folders to make writable, or allow them in the dashboard \(vajra ui\)\./)
 })
 
 test('--verbose prints the detailed startup lines the quiet default folds away', { skip }, t => {
@@ -155,10 +154,10 @@ test('--verbose prints the detailed startup lines the quiet default folds away',
   assert.doesNotMatch(result.stderr, /#token=/, 'even verbose startup prints no token address')
   assert.match(result.stderr, new RegExp(`^vajra: run on ${fx.project.replaceAll('/', '\\/')}$`, 'm'))
   assert.match(result.stderr, /^vajra: agent state granted: none$/m)
-  assert.match(result.stderr, /^vajra: no \.vajra\.json here, so the balanced default policy applies in memory and nothing was written/m)
+  assert.match(result.stderr, /^vajra: the balanced default policy applies in memory and nothing was written; pass --preset review for a read-only project, or --policy <file> to import a saved policy/m)
   assert.match(result.stderr, /^vajra: hidden: \.env$/m)
   assert.match(result.stderr, /vajra: warning: new files cannot be created at the project root because hidden \.env is there/)
-  assert.match(result.stderr, /^vajra: writable: package\.json, src$/m)
+  assert.doesNotMatch(result.stderr, /^vajra: writable: /m, 'nothing is writable by default')
   assert.match(result.stderr, /^vajra: tool caches for this project: .+[/\\]project-[0-9a-f]+$/m)
   assert.match(result.stderr, /^vajra: env: filtered; kept \d+ of \d+ variables$/m)
   assert.match(result.stderr, /^vajra: network: restricted to registry\.npmjs\.org:443$/m)
@@ -286,15 +285,18 @@ test('session --open with no browser to open still starts the dashboard and says
   assert.equal(readDashboardRecord(fx.env), null, 'the dashboard was left running')
 })
 
-test('with no .vajra.json the control socket starts from the balanced policy, and a restart keeps it plus the edit', { skip }, async t => {
+test('the control socket starts from the balanced policy, and a restart keeps it plus the edit without writing any project file', { skip }, async t => {
   const fx = fixture(t)
+  rmSync(join(fx.project, '.env'))
+  // Nested, so it stays hidden without taking root create away.
+  writeFileSync(join(fx.project, 'src', '.env'), 'SECRET=sentinel-not-real\n')
   fx.fake('looper', `#!/bin/sh
-if [ -e src/first-started ]; then
-  echo wrote-src > src/result.txt
-  if cat a.txt >/dev/null 2>&1; then echo visible >> src/result.txt; else echo hidden >> src/result.txt; fi
+if [ -e first-started ]; then
+  echo restarted > result.txt
+  if cat src/note.txt >/dev/null 2>&1; then echo visible >> result.txt; else echo hidden >> result.txt; fi
   exit 0
 fi
-echo first > src/first-started
+echo first > first-started
 while :; do sleep 1; done
 `)
   const child = spawn(process.execPath, [cli, 'run', '--agent', 'none', '--', 'looper'], { cwd: fx.project, env: fx.env, stdio: ['ignore', 'pipe', 'pipe'] })
@@ -309,30 +311,27 @@ while :; do sleep 1; done
   while (!existsSync(socket) && Date.now() < addressDeadline) await delay(200)
   assert.ok(existsSync(socket), `no control socket for the session:\n${output}`)
   const api = (path, body) => controlCall(socket, path, body ? { method: 'POST', body } : {})
-  assert.ok(await waitFor(() => existsSync(join(fx.project, 'src', 'first-started'))), output)
+  assert.ok(await waitFor(() => existsSync(join(fx.project, 'first-started'))), output)
 
   const listing = await (await api('/api/list?path=')).json()
+  const inSrc = await (await api('/api/list?path=src')).json()
   const byName = Object.fromEntries(listing.entries.map(entry => [entry.name, entry]))
-  assert.equal(byName.src.rights.write, true)
-  assert.equal(byName['package.json'].rights.write, true)
-  assert.equal(byName['.env'].rights.read, false)
-  assert.equal(byName['a.txt'].rights.read, true)
+  assert.equal(byName.src.rights.write, false)
+  assert.equal(byName['package.json'].rights.write, false)
+  assert.equal(inSrc.entries.find(entry => entry.name === '.env').rights.read, false)
+  assert.equal(inSrc.entries.find(entry => entry.name === 'note.txt').rights.read, true)
 
-  const edit = await api('/api/rights', { path: 'a.txt', isDir: false, read: false, write: false, delete: false })
+  const edit = await api('/api/rights', { path: 'src/note.txt', isDir: false, read: false, write: false, delete: false })
   assert.equal(edit.status, 200, await edit.clone().text().catch(() => ''))
-  const saved = JSON.parse(readFileSync(join(fx.project, '.vajra.json'), 'utf-8'))
-  assert.deepEqual(saved.env, { mode: 'filtered' }, 'the first edit writes the balanced env, not passthrough')
-  assert.deepEqual(saved.paths['src/'], { write: true, delete: true })
-  assert.deepEqual(saved.paths['package.json'], { write: true })
-  assert.deepEqual(saved.paths['.env'], { read: false })
-  assert.deepEqual(saved.paths['a.txt'], { read: false }, 'plus the edit itself')
+  assert.equal(existsSync(join(fx.project, '.vajra.json')), false, 'a dashboard edit belongs to this session and is never saved into the project')
+  const edited = await (await api('/api/list?path=src')).json()
+  assert.equal(edited.entries.find(entry => entry.name === 'note.txt').rights.read, false, 'plus the edit itself')
+  assert.equal(edited.entries.find(entry => entry.name === '.env').rights.read, false, 'the balanced hidden rule stays')
 
   assert.equal((await api('/api/apply', {})).status, 202)
   const ended = await new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal })))
   assert.equal(ended.code, 0, output)
   assert.match(output, /rules changed, restarting the command/)
-  assert.equal(readFileSync(join(fx.project, 'src', 'result.txt'), 'utf-8'), 'wrote-src\nhidden\n')
-  const restarted = loadProjectPolicy(fx.project)
-  assert.deepEqual(restarted.env, { mode: 'filtered', allow: [], deny: [] })
-  assert.equal(restarted.config.files['src/']?.write, true)
+  assert.equal(readFileSync(join(fx.project, 'result.txt'), 'utf-8'), 'restarted\nhidden\n')
+  assert.equal(existsSync(join(fx.project, '.vajra.json')), false, 'the restart wrote no file either')
 })

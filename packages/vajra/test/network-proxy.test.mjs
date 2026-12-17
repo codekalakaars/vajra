@@ -268,7 +268,7 @@ test('exact host policy: unlisted names, subdomains and other ports are refused'
   const { socketPath } = await proxy(t)
   const unlisted = replyOf(await exchange(socketPath, 'CONNECT other.example:443 HTTP/1.1\r\n\r\n'))
   assert.equal(unlisted.status, 403)
-  assert.equal(unlisted.body, 'Denied other.example:443; add it to the network allowlist in .vajra.json to permit it.\n')
+  assert.equal(unlisted.body, "Denied other.example:443; add it to this session's network allowlist in the dashboard (vajra ui).\n")
 
   const subdomain = replyOf(await exchange(socketPath, 'CONNECT api.example.com:443 HTTP/1.1\r\n\r\n'))
   assert.equal(subdomain.status, 403)
@@ -649,7 +649,7 @@ test('decisions are reported without console output', async t => {
     port: 443,
     allowed: false,
     kind: 'denied',
-    reason: 'Denied other.example:443; add it to the network allowlist in .vajra.json to permit it.',
+    reason: "Denied other.example:443; add it to this session's network allowlist in the dashboard (vajra ui).",
   }])
 })
 

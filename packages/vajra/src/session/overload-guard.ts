@@ -97,8 +97,8 @@ export interface OverloadGuardOptions {
 
 function stopHint(id: string): string {
   switch (id) {
-    case 'session-memory': return 'raise --max-memory <size>, or overload.maxMemory in your configuration or .vajra.json'
-    case 'session-cpu': return 'raise --max-cpu <cores>, or overload.maxCpu in your configuration or .vajra.json'
+    case 'session-memory': return 'raise --max-memory <size>, or overload.maxMemory in your configuration or an explicit --policy file'
+    case 'session-cpu': return 'raise --max-cpu <cores>, or overload.maxCpu in your configuration or an explicit --policy file'
     default: return 'these machine-wide thresholds cannot be raised; turn overload protection off with --no-overload-guard, or overload.enabled: false in your configuration'
   }
 }

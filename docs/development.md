@@ -11,7 +11,7 @@ this page is the full walk-through.
 |------|-----|-------|
 | Linux (x86-64 or arm64) with kernel 6.2 or later | Landlock ABI 3 is the floor; older kernels are refused (see [support.md](support.md#landlock-abi-and-kernels)) | `uname -r` |
 | bubblewrap | Builds the filesystem view the confined shell sees | `bwrap --version` |
-| Node.js 22 or later | Runs the CLI and the tests | `node --version` |
+| Node.js 22.13 or later | Runs the CLI and the tests | `node --version` |
 | pnpm | The workspace package manager | `pnpm --version` |
 | A stable Rust toolchain | The sandbox core (Landlock, seccomp, command execution) is a Rust addon built during `pnpm build:all` | `cargo --version` |
 | A C compiler and `make` | Needed by the Rust build for the native addon | `cc --version` |
@@ -41,7 +41,7 @@ shell or `source ~/.cargo/env`):
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 ```
 
-Node.js 22 or later from your preferred manager (nvm, fnm, the distribution's
+Node.js 22.13 or later from your preferred manager (nvm, fnm, the distribution's
 packages, or [nodejs.org](https://nodejs.org/)), then pnpm. The repository pins
 its pnpm version in the root `package.json`; Corepack picks it up:
 
@@ -123,13 +123,35 @@ yes.
 ```bash
 mkdir /tmp/vajra-try && cd /tmp/vajra-try
 vajra-local run -- ls ~          # prints nothing from your real home: it is not visible inside
-vajra-local init                 # proposes a .vajra.json; written only after you say yes
+vajra-local init --print         # shows a proposed policy (--json exports it; --yes writes a compatibility .vajra.json)
 vajra-local activity show last   # what the session changed and which hosts it reached
 ```
 
 `vajra-local claude`, `vajra-local codex` and `vajra-local opencode` start those agents confined
 once they are installed and signed in. The [quick start](quickstart.md) covers
 the plain shell, restarts and the dashboard.
+
+### Working on this repository inside Vajra
+
+A checkout's `.vajra.json` configures nothing, so the rights for working on Vajra
+with an agent are given for the session. This grants write and delete on the
+source, tests and build folders of the three packages and on `site/`, and
+leaves everything else, such as `docs/` and the root files, read-only:
+
+```bash
+rights=()
+for dir in packages/native/{src,test,node_modules,.turbo,target} \
+           packages/sandbox/{src,test,node_modules,dist,.turbo} \
+           packages/vajra/{src,test,scripts,node_modules,dist,.turbo} site; do
+  rights+=(--allow-write "$dir" --allow-delete "$dir")
+done
+vajra-local claude "${rights[@]}"
+```
+
+Add a folder to the list when a task needs it, or change rights for a running
+session from the dashboard. Nothing is written to the repository, and the next
+session starts without these rights. `vajra-local session permissions last`
+shows what the session was given.
 
 ## 6. Run the tests
 

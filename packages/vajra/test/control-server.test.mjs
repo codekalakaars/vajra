@@ -72,7 +72,7 @@ test('changing a right writes the file, and it shows as waiting to be applied', 
   assert.equal(res.status, 200)
   const saved = JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf-8'))
   assert.deepEqual(saved.env, { mode: 'filtered' })
-  assert.deepEqual(saved.paths, { 'src/': { write: true, delete: true }, 'secret.txt': { write: true } })
+  assert.deepEqual(saved.paths, { 'secret.txt': { write: true } }, 'the default grants nothing of its own')
   const status = await (await call('/api/status')).json()
   assert.equal(status.pending, true)
   assert.equal(status.agent, 'claude')
@@ -224,7 +224,7 @@ test('a concurrent edit to a staged rule refuses the save and keeps the batch; a
   // Someone else edits the same rule on disk in the meantime.
   writeFileSync(join(root, '.vajra.json'), JSON.stringify({ ...policy, paths: { 'src/': { write: true }, 'secret.txt': { read: false } } }))
   const clashed = await (await call('/api/status')).json()
-  assert.match(clashed.draft.conflict, /rights for secret\.txt changed in \.vajra\.json since/)
+  assert.match(clashed.draft.conflict, /rights for secret\.txt changed .* since/)
   const refused = await call('/api/draft/save', { method: 'POST', body: {} })
   assert.equal(refused.status, 409)
   assert.match((await refused.json()).error, /Saving is refused/)

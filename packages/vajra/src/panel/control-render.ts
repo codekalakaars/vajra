@@ -113,8 +113,12 @@ export const CONTROL_RENDER_JS: string = String.raw`
     // re-renders from the last fetched list does not untick it under their hands.
     var shown = (opts.pending && opts.pending[entry.path]) || entry.rights;
     var r = ctlCheckbox(entry, 'read', shown), w = ctlCheckbox(entry, 'write', shown), d = ctlCheckbox(entry, 'delete', shown), c = ctlCheckbox(entry, 'create', shown);
-    // Write already includes create, so the two are not both asked for.
-    function sync() { c.box.disabled = !!entry.locked || !!entry.createLocked || !entry.isDir || w.box.checked; if (w.box.checked) c.box.checked = false; }
+    // Write already includes create, so on a folder with write the box shows ticked and locked; an empty
+    // one reads as "cannot create here". It is never sent along with write.
+    function sync() {
+      c.box.disabled = !!entry.locked || !!entry.createLocked || !entry.isDir || w.box.checked;
+      if (entry.isDir && w.box.checked) { c.box.checked = true; c.box.title = entry.locked || 'Write already includes Create'; }
+    }
     sync();
     if (opts.inFlight && opts.inFlight[entry.path]) {
       [r, w, d, c].forEach(function (item) { item.box.disabled = true; });
@@ -126,11 +130,13 @@ export const CONTROL_RENDER_JS: string = String.raw`
       item.box.onchange = function () {
         // Rights depend on each other: a hidden path cannot be written, and a delete or a write needs the one before it.
         if (!r.box.checked) { w.box.checked = false; d.box.checked = false; c.box.checked = false; }
+        // Unticking write takes delete with it, or delete would tick write straight back.
+        if (item === w && !w.box.checked) { d.box.checked = false; c.box.checked = false; }
         if (d.box.checked) { w.box.checked = true; r.box.checked = true; }
         if (w.box.checked) r.box.checked = true;
         if (c.box.checked) r.box.checked = true;
         sync();
-        opts.onToggle(entry, { read: r.box.checked, write: w.box.checked, delete: d.box.checked, create: c.box.checked });
+        opts.onToggle(entry, { read: r.box.checked, write: w.box.checked, delete: d.box.checked, create: c.box.checked && !w.box.checked });
       };
     });
     [name, r.cell, w.cell, d.cell, c.cell, tag].forEach(function (node) { line.appendChild(node); });

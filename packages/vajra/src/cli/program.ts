@@ -2,6 +2,7 @@ import { configCommand } from './config.js'
 import { doctorCommand } from './doctor.js'
 import { initCommand } from './init.js'
 import { activityCommand } from './activity.js'
+import { sessionCommand } from './session-permissions.js'
 import { bugreportCommand } from './bugreport.js'
 import { whyCommand } from './why.js'
 import { completionCommand } from './completion.js'
@@ -21,23 +22,29 @@ export function buildProgram() {
 Start here:
   vajra doctor                 check this machine can confine an agent
   vajra claude                 run Claude confined to this folder (also opencode, codex)
-  vajra init                   propose a .vajra.json for this project, from what it contains
-  vajra trust                  review and trust a cloned project's .vajra.json when it asks for more than the defaults
+  vajra init                   propose a policy for this project and print or export it (--print, --json; --yes also writes a compatibility .vajra.json)
+  vajra trust                  manage the legacy trust record for a cloned project's .vajra.json (never used to authorise a launch)
   vajra why src/app.ts         what a confined agent may do with a path, and which rule decided
   vajra why example.com:443    the same for a host
   vajra activity show last     what the last session changed and which hosts it reached
+  vajra session permissions    what the last session was allowed to do
   vajra bugreport              write a privacy-scrubbed support bundle to attach to a GitHub issue
 
-With no .vajra.json the balanced default applies: the project's source and output folders and
-its manifests (package.json and the like) are writable, the root can create new names, existing
-files elsewhere are read-only unless listed, and the network reaches only the agent's model API
-and the package registries the project uses. Docs: docs/quickstart.md in the Vajra repository.`)
+A checkout .vajra.json is not read at launch. The balanced preset protects existing project files
+and folders as read-only and can create new names at the project root when no hidden name blocks
+it. The restricted network reaches the agent's model API and the package registries the project
+uses. For one session, grant rights with --allow-write, --allow-delete or
+--deny-read, reuse an earlier session's grants with --permissions-from, or apply a policy file
+with --policy <path>. Dashboard drafts apply inside the same session (rights and Git changes
+restart it; a network allow addition applies live) and touch no checkout file.
+Docs: docs/quickstart.md in the Vajra repository.`)
 
   program.addCommand(strict(doctorCommand()))
   program.addCommand(strict(whyCommand()))
   program.addCommand(strict(configCommand()))
   program.addCommand(strict(initCommand()))
   program.addCommand(strict(activityCommand()))
+  program.addCommand(strict(sessionCommand()))
   program.addCommand(strict(bugreportCommand()))
   program.addCommand(strict(statusCommand()))
   program.addCommand(strict(stopCommand()))

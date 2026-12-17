@@ -1,9 +1,10 @@
 <p><a href="/">← Back to Vajra home</a></p>
 <h1>Configuration</h1>
-<p class="lead">Two files decide a session, and they belong to different owners: your own per-agent configuration outside every project, and the project&rsquo;s <code>.vajra.json</code> inside it. A floor made of your settings — or the built-in defaults where you set none — stops the project file from loosening the protections that decide what leaves the machine.</p>
+<p class="lead">Two pieces decide a session&rsquo;s policy: your own per-agent configuration outside every project, and the session policy &mdash; the built-in preset (or your configuration) applied in memory, or a policy file you pass explicitly with <code>--policy &lt;path&gt;</code>. A checkout <code>.vajra.json</code> is never read at launch.</p>
 
-<nav class="on-this-page" aria-label="On this page"><p class="on-this-page-title">On this page</p><ul><li><a href="#project-policy">The project policy: .vajra.json</a></li><li><a href="#user-config">Your configuration: config.json</a></li><li><a href="#floor-and-trust">Precedence, the floor, and vajra trust</a></li><li><a href="#grants">Grants outside the project</a></li><li><a href="#env-scrubbing">Environment scrubbing</a></li><li><a href="#git-mode">Git mode</a></li><li><a href="#ecosystems-caches">Ecosystems, caches and output folders</a></li></ul></nav>
-<h2 id="project-policy">The project policy: <code>.vajra.json</code></h2>
+<nav class="on-this-page" aria-label="On this page"><p class="on-this-page-title">On this page</p><ul><li><a href="#project-policy">The session policy file</a></li><li><a href="#user-config">Your configuration: config.json</a></li><li><a href="#floor-and-trust">Precedence, imports, and legacy trust</a></li><li><a href="#grants">Grants outside the project</a></li><li><a href="#env-scrubbing">Environment scrubbing</a></li><li><a href="#git-mode">Git mode</a></li><li><a href="#ecosystems-caches">Ecosystems, caches and output folders</a></li></ul></nav>
+<h2 id="project-policy">The session policy file</h2>
+<p>A policy file is JSON in the same format as your configuration&rsquo;s sections. Pass it for one session with <code>--policy &lt;path&gt;</code>; <code>vajra init --print</code> shows a proposal and <code>vajra init --json</code> prints one as a policy-file body to save. A checkout <code>.vajra.json</code> is an ordinary file and is not read, moved or trusted by any launch; pass it explicitly if you have reviewed it.</p>
 <div class="codeblock"><pre><code>{
   &quot;version&quot;: 1,
   &quot;git&quot;: &quot;commit&quot;,
@@ -17,10 +18,11 @@
   }
 }</code></pre></div>
 <ul>
-<li><code>version</code> must be <code>1</code>. Unknown keys and non-boolean rights are refusals; startup exits 125 naming the file and key.</li>
+<li><code>version</code> must be <code>1</code>. Unknown keys and non-boolean rights are refusals; <code>--policy</code> exits 125 naming the file and key.</li>
 <li><code>default</code> sets rights for the whole project (omitted fields: <code>read: true</code>, <code>write: false</code>, <code>delete: false</code>). <code>paths</code> maps project-relative paths to rights: a key ending in <code>/</code> is a folder covering everything beneath it; without the slash it is a file. The longest matching key wins.</li>
 <li>A named path must exist when the command starts, match what is on disk, and not be a symbolic link. <code>node_modules/</code> and <code>target/</code> take one uniform folder rule (read/write/delete, never create) at any depth; rules inside them are refused.</li>
-<li>Without a file, nothing is written: an in-memory policy applies instead (<code>balanced</code> by default, <code>--preset review</code> for read-only).</li>
+<li><code>--policy &lt;path&gt;</code> must name a regular file, not a symbolic link, of at most 1 MiB. It is read once as one snapshot shared by the outer view and inner guard, so editing it on disk afterwards changes nothing for that session, including on a restart. Passing the flag is your consent: there is no trust prompt and no historical record is consulted. Its stated keys apply as given (not floored by your configuration); keys it omits fall back to your configuration and the built-in defaults. <code>--policy</code> cannot be combined with <code>--preset</code>.</li>
+<li>Without <code>--policy</code>, nothing is written: an in-memory preset applies instead. <code>--preset balanced</code> is the default (<code>vajra init</code>&rsquo;s proposal: filtered environment, restricted network, detected secrets hidden, no write or delete, root create unless a hidden secret sits directly in the root); <code>--preset review</code> is completely read-only, including no root create.</li>
 </ul>
 <h3 id="rights">What each right means</h3>
 <div class="table-wrap"><table><thead><tr><th scope="col">Right</th><th scope="col">On a folder</th><th scope="col">On a file</th></tr></thead><tbody><tr><td><code>read</code></td><td>List the folder and open what is in it</td><td>Open the file</td></tr><tr><td><code>write</code></td><td>Create and change files and folders in it, and rewrite files already there</td><td>Change the file</td></tr><tr><td><code>delete</code></td><td>Remove entries inside it, including nested ones (not the folder itself)</td><td>Not allowed on its own — put <code>delete</code> on the folder</td></tr><tr><td><code>create</code></td><td>Make new files and folders directly in it and change the ones made this session; existing names stay read-only. Not inherited.</td><td>Not for files</td></tr></tbody></table></div>
@@ -32,7 +34,7 @@
 <p>One file of your own, outside every project — <code>$XDG_CONFIG_HOME/vajra/config.json</code> when that variable is an absolute path, else <code>~/.config/vajra/config.json</code>.</p>
 <ul>
 <li>Only the outer <code>vajra</code> process reads it; the confined shell cannot see it, and no grant may name it.</li>
-<li>A missing file is not an error: the built-in defaults apply, including as the floor below.</li>
+<li>A missing file is not an error: the built-in defaults apply.</li>
 <li>An invalid file, a link, or a file writable by group or other is refused at startup (125) — <code>vajra config validate</code> runs the same checks without starting anything.</li>
 </ul>
 <div class="codeblock"><pre><code>{
@@ -48,37 +50,35 @@
     }
   }
 }</code></pre></div>
-<p>Each section (<code>default</code>, plus one per agent: <code>claude</code>, <code>opencode</code>, <code>codex</code>) may set: <code>preset</code> (<code>balanced</code>/<code>review</code>, used only with no project file), <code>network</code>, <code>env</code>, <code>grants</code>, <code>git</code>, <code>overload</code> and <code>limits</code> — in the same shapes as the project file.</p>
+<p>Each section (<code>default</code>, plus one per agent: <code>claude</code>, <code>opencode</code>, <code>codex</code>) may set: <code>preset</code> (<code>balanced</code>/<code>review</code>, used unless <code>--policy</code> is passed; an explicit <code>--preset</code> beats it for one run), <code>network</code>, <code>env</code>, <code>grants</code>, <code>git</code>, <code>overload</code> and <code>limits</code> — in the same shapes as a policy file.</p>
 <ul>
-<li>Where you set no value, the built-in balanced default applies.</li>
+<li>Where you set no value, the built-in balanced default applies. <code>--preset review</code> without an <code>env</code> setting here uses a passthrough environment, with a warning naming secret-looking variables; <code>vajra config set &lt;agent&gt; env.mode filtered</code> filters it.</li>
 <li>Manage the file with <code>vajra config path|show|validate|set|unset</code>; writes are atomic, validated before replacing, and keep unrelated content.</li>
 <li><code>git</code> can be unset but not set — commit mode is a hand-written opt-in.</li>
 </ul>
 
-<h2 id="floor-and-trust">Precedence, the floor, and <code>vajra trust</code></h2>
-<p>Per setting, the order is: the project&rsquo;s <code>.vajra.json</code>, then your <code>agents.&lt;name&gt;</code> section, then your <code>default</code> section, then the built-in balanced default. (For the preset choice only, an explicit <code>--preset</code> sits above your file and below a project file, for that run only.)</p>
-<p>Five keys are the exception, and the exception is the point.</p>
-<p>For <strong><code>network</code>, <code>env</code>, <code>overload</code>, <code>limits</code> and <code>git</code></strong>, your configuration — or the built-in default where you set none — is a <strong>floor</strong>: a project file may make them stricter, but a looser part is dropped with one stderr line naming the key, unless you trusted that exact file for this project.</p>
-<p>Rights <em>inside</em> the project (<code>paths</code>, <code>default</code>) are not floored; they are the project&rsquo;s to state.</p>
-<div class="table-wrap"><table><thead><tr><th scope="col">Key</th><th scope="col">Looser than the floor means</th></tr></thead><tbody><tr><td><code>network</code></td><td><code>open</code> instead of restricted, or any effective host outside the floor&rsquo;s resulting list. Only the extra hosts are dropped; a narrower list is honoured.</td></tr><tr><td><code>env</code></td><td><code>passthrough</code> instead of filtered — including a file that omits <code>env</code> — an <code>allow</code> pattern the floor does not cover, or a dropped <code>deny</code> (your deny always survives).</td></tr><tr><td><code>overload</code></td><td>A larger memory/CPU limit or a longer grace than yours (built-in grace 60s where you set none). <code>&quot;enabled&quot;: false</code> in a project file is never applied, trusted or not.</td></tr><tr><td><code>limits</code></td><td>A larger disk cap or process limit than yours, or switching either off (<code>&quot;maxDisk&quot;: &quot;0&quot;</code>, <code>&quot;maxProcesses&quot;: 0</code>) against a finite floor.</td></tr><tr><td><code>git</code></td><td><code>&quot;git&quot;: &quot;commit&quot;</code> where the floor is read-only.</td></tr></tbody></table></div>
-<p>On a terminal, <code>vajra</code> lists each looser key in one plain line and asks <code>Apply these for this project? [y/N]</code> before starting; a yes records trust.</p>
-<ul>
-<li>Without a terminal, with <code>--headless</code>, or inside a wrapper, nothing is asked: the looser keys are dropped with one line naming <code>vajra trust</code>.</li>
-<li><code>vajra trust</code> shows the same keys and records your yes (<code>--revoke</code> takes it back, <code>--list</code> lists trusted projects).</li>
-<li>Consent is the SHA-256 of the file&rsquo;s exact bytes stored under the project&rsquo;s real path outside the project — any one-byte change revokes it, and a file the confined command wrote is never trusted. Files <code>vajra init</code> writes ask for nothing.</li>
-</ul>
+<h2 id="floor-and-trust">Precedence, imports, and legacy trust</h2>
+<p>Without <code>--policy</code>, settings come from the chosen preset (<code>balanced</code>, unless your configuration or <code>--preset</code> selects <code>review</code>), then your <code>agents.&lt;name&gt;</code> section, then your <code>default</code> section, then the built-in defaults. For <code>network</code>, <code>env</code>, <code>overload</code>, <code>limits</code> and <code>git</code>, your configuration overrides the preset; where you set nothing, the built-in default applies. There is no checkout policy file to floor.</p>
+<p>A policy file passed with <code>--policy &lt;path&gt;</code> is applied as given for that session: its stated keys are not floored by your configuration, and keys it omits fall back to your configuration and the built-in defaults. That also means a file that omits <code>env</code> passes your environment through if your configuration does not set <code>env</code>, and a file that says <code>network: open</code> or <code>git: commit</code> applies those terms for the session — review it first, since naming it is the consent. <code>--network</code>, <code>--git commit</code> and the path-grant flags override for that run.</p>
+<div class="table-wrap"><table><thead><tr><th scope="col">Source</th><th scope="col">What it does</th></tr></thead><tbody>
+<tr><td><code>--policy &lt;path&gt;</code></td><td>One session, as given (omitted keys from configuration/defaults); no trust prompt; source and SHA-256 recorded in the session&rsquo;s permission revisions. Cannot combine with <code>--preset</code>.</td></tr>
+<tr><td><code>--preset balanced|review</code></td><td>One in-memory preset, over your configuration&rsquo;s <code>preset</code>; nothing written.</td></tr>
+<tr><td>Your configuration</td><td>Per-agent and default settings; applies with the preset and fills keys a <code>--policy</code> file omits.</td></tr>
+<tr><td>Dashboard edits</td><td>Only the selected running session&rsquo;s pending rules; rights/Git restart it, a network allow addition applies live; each change appends a permissions revision. No checkout file.</td></tr>
+<tr><td>Legacy <code>vajra trust</code></td><td>Records the SHA-256 of a checkout <code>.vajra.json</code> for file management only; it authorises nothing because that file is never read at launch. Use <code>--policy &lt;path&gt;</code> or the dashboard instead.</td></tr>
+</tbody></table></div>
 <div class="callout"><p><strong>When your configuration contributed</strong> to a session, the startup line ends with <code>config: &lt;agent&gt;</code> (or <code>config: default</code>).</p></div>
 
 <h2 id="grants">Grants outside the project</h2>
 <p><code>grants</code> in your configuration (<code>{ &quot;read&quot;: [...], &quot;write&quot;: [...] }</code>, named with <code>vajra config set &lt;agent&gt; grants.read|grants.write &lt;path&gt;</code>) are the only way to widen access beyond the project and the agent profiles.</p>
 <ul>
 <li>Each path must be absolute, contain no <code>..</code>, already exist, and is enforced after resolving symlinks.</li>
-<li>Refused, with the reason: <code>/</code>, the home directory or a parent of it, a system directory, a path inside or overlapping the project, a path inside <em>another</em> agent&rsquo;s state, a write grant over a directory a profile deliberately keeps read-only, the configuration directory, the activity records, and the per-project caches.</li>
+<li>Refused, with the reason: <code>/</code>, the home directory or a parent of it, a system directory, a path inside or overlapping the project (rights inside it come from the session policy), a path inside <em>another</em> agent&rsquo;s state, a write grant over a directory a profile deliberately keeps read-only, the configuration directory, Vajra&rsquo;s private state (including <code>vajra.db</code> permission records and control sockets) and the per-project caches.</li>
 <li>Checks compare device and inode as well as spelling, so a bind mount cannot disguise a refused path.</li>
 </ul>
 
 <h2 id="env-scrubbing">Environment scrubbing</h2>
-<p>The <code>env</code> key is <code>{ &quot;mode&quot;: &quot;passthrough&quot;|&quot;filtered&quot;, &quot;allow&quot;: [...], &quot;deny&quot;: [...] }</code>. The balanced default and every <code>vajra init</code> proposal use <code>filtered</code>, so a fresh project filters by default. In filtered mode the confined environment holds only:</p>
+<p>The <code>env</code> key is <code>{ &quot;mode&quot;: &quot;passthrough&quot;|&quot;filtered&quot;, &quot;allow&quot;: [...], &quot;deny&quot;: [...] }</code>. The balanced default and every <code>vajra init</code> proposal use <code>filtered</code>, so a fresh balanced session filters by default. In filtered mode the confined environment holds only:</p>
 <ul>
 <li>the <strong>base set</strong> (such as <code>PATH</code>, <code>HOME</code>, <code>TERM</code>, <code>LANG</code>, <code>EDITOR</code>, and every <code>LC_*</code>);</li>
 <li><strong>Vajra&rsquo;s own variables</strong> with the values Vajra computed (proxy variables, cache variables, private <code>TMPDIR</code>), which a developer-supplied value cannot impersonate and <code>deny</code> can never remove;</li>
@@ -86,15 +86,15 @@
 <li>names matching <code>allow</code> (exact names, or a prefix wildcard such as <code>AWS_*</code>).</li>
 </ul>
 <p><code>deny</code> wins over all three sources in either mode.</p>
-<p>Passthrough mode passes your environment through minus <code>deny</code> — and because a project file that omits <code>env</code> means passthrough, such a file needs your trust before it applies (see the floor above).</p>
+<p>Passthrough mode passes your environment through minus <code>deny</code>, with a warning naming secret-looking variables (never values). A policy file that omits <code>env</code> also means passthrough unless your configuration sets <code>env</code>; <code>--preset review</code> does too. Set <code>env.mode: filtered</code> in your configuration to filter those runs.</p>
 <p>Vajra never prints a variable&rsquo;s value: warnings name variables only, such as <code>vajra: env: passing through 2 secret-looking variables: MY_TOKEN, NPM_TOKEN (values are not shown); see docs/project-policy.md to filter them</code>, or <code>vajra: env: filtered; kept K of M variables</code>.</p>
 
 <h2 id="git-mode">Git mode</h2>
 <p>By default Git is <strong>read-only</strong>: the agent can inspect the repository while <code>.git</code> stays read-only, and the Git config it sees is a scrubbed copy with credentials removed (URL userinfo, auth headers, secret-named keys, inline credential helpers) — otherwise a token in <code>.git/config</code> or <code>~/.gitconfig</code> would simply be readable.</p>
 <p>A config file the scrubber cannot parse refuses startup (125) naming the file; <code>--allow-unscrubbed-git-config</code> is the explicit way past that refusal, and it prints a warning because those credentials then become readable inside.</p>
-<p><code>&quot;git&quot;: &quot;commit&quot;</code> is an explicit opt-in, applied only for a trusted file (or your own configuration): the agent may write commits and move branches — in a linked worktree, any branch of the main repository — while config, hooks and pointer files stay read-only or absent. <code>--git commit</code> on a session command (<code>vajra run --git commit -- …</code>, <code>vajra --git commit</code>, <code>vajra --git commit claude</code>) turns it on for that run only, writing and trusting nothing. When Git is read-only, the startup status block and the agent&rsquo;s notice say commits are blocked, and <code>vajra why --op write .git</code> names these ways instead of a path entry, which the loader refuses for <code>.git</code>.</p>
+<p><code>&quot;git&quot;: &quot;commit&quot;</code> is an explicit opt-in: use <code>--git commit</code> on a session command (<code>vajra run --git commit -- …</code>, <code>vajra --git commit</code>, <code>vajra --git commit claude</code>) for that run only, the dashboard&rsquo;s Git mode for the selected session (staged and applied on restart), <code>&quot;git&quot;: &quot;commit&quot;</code> in your own configuration, or in a policy file you pass with <code>--policy &lt;path&gt;</code>. A checkout <code>.vajra.json</code>&rsquo;s <code>&quot;git&quot;</code> key does nothing because it is never read. The agent may then write commits and move branches — in a linked worktree, any branch of the main repository — while config, hooks and pointer files stay read-only or absent. When Git is read-only, the startup status block and the agent&rsquo;s notice say commits are blocked, and <code>vajra why --op write .git</code> names these ways instead of a path entry, which the loader refuses for <code>.git</code>.</p>
 <p>Some hidden Git state (a new <code>commondir</code>, a rebase <code>exec</code> line) is detected after the fact rather than prevented, and reported at the next start.</p>
-<p><code>vajra init --git commit</code> adds the key and records the file as trusted, because you asked for it.</p>
+<p><code>vajra init --git commit</code> adds the key to its proposal (a compatibility export if written with <code>--yes</code>, or JSON for <code>--policy</code>), not to a launch by itself.</p>
 <p>What that means in practice:</p>
 <ul>
 <li>Hooks, Git config (including <code>core.hooksPath</code> and files config includes), and related metadata stay read-only or absent in both modes, so the agent cannot plant a hook or config that runs when you later run Git outside the sandbox. The same protection covers submodule metadata and, for a linked worktree, only the validated pieces belonging to that worktree are bound — read-write in commit mode only for the pieces Git needs to commit.</li>
@@ -105,14 +105,14 @@
 </ul></li>
 <li>Configuring a remote or its tracking branch, and registering a submodule, write Git config and so fail in the sandbox in both modes; ordinary commits and branch creation do not.</li>
 </ul>
-<div class="callout"><p><strong>Policy files the agent writes:</strong> a <code>.vajra.json</code> that appears during a session that started without one is moved aside to <code>.vajra.json.untrusted-&lt;time&gt;</code> with a message, whether the session ends first or the next start finds it. Review it yourself before renaming it back.</p></div>
+<div class="callout"><p><strong>Policy files the agent writes:</strong> a <code>.vajra.json</code> is never read at launch and is not moved aside or applied later, even if the confined command creates one where root create allows it. Review any such file yourself and pass it with <code>--policy &lt;path&gt;</code> only if you accept its terms.</p></div>
 
 <h2 id="ecosystems-caches">Ecosystems, caches and output folders</h2>
 <p>One ecosystem table drives detection, the <code>vajra init</code> proposal, tool caches, output folders, registry presets and read-only toolchain homes (such as <code>.nvm</code>, <code>.pyenv</code> or <code>.rustup</code>, granted only when a <code>bin</code> or <code>shims</code> directory inside one is on <code>PATH</code>).</p>
 <p>A project is recognised by its detection files at the root — real files only, never a symbolic link — and a monorepo root can declare several ecosystems at once. Registry presets are covered in <a href="/docs/network#ecosystem-presets">Network policy</a>.</p>
 <h3 id="output-folders">Output folders</h3>
-<p>Existing output folders of a detected ecosystem (for example <code>dist/</code> or <code>target/</code>) get <code>write</code> and <code>delete</code> in the <code>vajra init</code> proposal.</p>
-<p><code>vajra init --create-output-dirs</code> also creates missing literal output folders; nothing is ever created from a pattern — the one glob output, <code>cmake-build-*/</code>, is expanded only against folders already at the root.</p>
+<p>The <code>vajra init</code> proposal grants no write or delete anywhere: existing output folders of a detected ecosystem (for example <code>dist/</code> or <code>target/</code>) are read-only until you make them writable in the dashboard or in a policy file you pass with <code>--policy</code>.</p>
+<p><code>vajra init --create-output-dirs</code> also creates missing literal output folders in a writing run and adds write and delete for the ones it creates; with <code>--print</code> it lists what would be created and writes nothing, and with <code>--json</code> it creates nothing. Nothing is ever created from a pattern — the one glob output, <code>cmake-build-*/</code>, is expanded only against folders already at the root.</p>
 <p>A folder rule lets a tool remove entries inside the folder, including nested entries, but not the folder itself: a tool that removes and recreates its output folder needs <code>delete</code> on a disposable parent, or should clear the folder&rsquo;s contents in place.</p>
 <h3 id="caches">Per-project tool caches</h3>
 <p>Package managers cannot write their usual caches under your home directory inside a session, so each project gets its own private cache at <code>~/.cache/vajra/projects/&lt;project&gt;-&lt;hash&gt;/</code> (mode <code>0700</code>, created before the shell starts), and Vajra points the tools at it inside the shell — for example npm, pip, Cargo and Go build and module caches through their usual environment variables.</p>
@@ -122,3 +122,4 @@
 <li>Caches are deliberately never shared between projects, the rest of <code>~/.cache</code> stays denied, and <code>HOME</code> and <code>XDG_CACHE_HOME</code> never move, so an agent&rsquo;s own state does not move either.</li>
 <li>One special case: when <code>~/.rustup</code> exists it is granted read-only so the rustup proxy can run, while <code>~/.cargo</code> is not granted (its credentials stay outside) and Cargo&rsquo;s writable home is the per-project cache.</li>
 </ul>
+<p><a href="/">← Back to Vajra home</a></p>

@@ -8,7 +8,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
-import { trustPolicyFile } from './support/trust.mjs'
 
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
@@ -76,12 +75,14 @@ function fixture(t) {
   })
   const activityDir = join(state, 'vajra', 'activity')
   const controlDir = join(state, 'vajra', 'control')
+  const withPolicy = new Set()
   const project = (name, policy) => {
     const dir = join(root, name)
     mkdirSync(join(dir, 'src'), { recursive: true })
     mkdirSync(join(dir, 'docs'), { recursive: true })
     writeFileSync(join(dir, 'package.json'), '{}\n')
-    if (policy !== undefined) { writeFileSync(join(dir, '.vajra.json'), JSON.stringify(policy)); trustPolicyFile(dir, env) }
+    // A fixture policy is handed to its sessions with --policy, the only way a policy file is read; a project without one starts on the default.
+    if (policy !== undefined) { writeFileSync(join(dir, '.vajra.json'), JSON.stringify(policy)); withPolicy.add(dir) }
     return dir
   }
   const vajraSync = (args, cwd) => spawnSync(process.execPath, [cli, ...args], { cwd, env, encoding: 'utf-8', timeout: 120_000 })
@@ -91,7 +92,7 @@ function fixture(t) {
     return JSON.parse(result.stdout)
   }
   const startSession = (proj, script, { name, extra = [] } = {}) => {
-    const child = track(spawn(process.execPath, [cli, 'run', '--agent', 'none', ...(name !== undefined ? ['--name', name] : []), ...extra, '--', 'sh', '-c', script], {
+    const child = track(spawn(process.execPath, [cli, 'run', ...(withPolicy.has(proj) ? ['--policy', '.vajra.json'] : []), '--agent', 'none', ...(name !== undefined ? ['--name', name] : []), ...extra, '--', 'sh', '-c', script], {
       cwd: proj, env, stdio: ['ignore', 'pipe', 'pipe'],
     }))
     const session = { child, pid: child.pid, stdout: '', stderr: '' }
@@ -139,9 +140,6 @@ function fixture(t) {
     req.end()
   })
   const markerDirOf = proj => join(state, 'vajra', 'policy-trust', createHash('sha256').update(realpathSync(proj)).digest('hex').slice(0, 32))
-  const markersOf = proj => {
-    try { return readdirSync(markerDirOf(proj)).filter(name => name.startsWith('session-')).sort() } catch { return [] }
-  }
   const tempFilesUnder = dir => {
     const found = []
     const walk = path => {
@@ -155,7 +153,7 @@ function fixture(t) {
     walk(dir)
     return found
   }
-  return { root, home, state, env, project, vajraSync, statusJson, startSession, startUi, socketCall, track, activityDir, controlDir, markersOf, markerDirOf, tempFilesUnder }
+  return { root, home, state, env, project, vajraSync, statusJson, startSession, startUi, socketCall, track, activityDir, controlDir, markerDirOf, tempFilesUnder }
 }
 
 function fakeRecord(fx, id, meta) {
@@ -219,64 +217,38 @@ test('1. six sessions started at the same instant each get their own record, soc
   assert.deepEqual(fx.tempFilesUnder(fx.state), [], 'temporary files were left in the state directory')
 })
 
-test('2. two no-policy sessions: a planted policy is judged by the writer, the sibling and the next starts', { skip: skipReal }, async t => {
+test('2. no-policy sessions: a policy planted by one session is never read by its sibling, the next start or a restart', { skip: skipReal }, async t => {
   const fx = fixture(t)
   const proj = fx.project('project')
-  const writer = fx.startSession(proj, `printf '%s' '${LOADABLE}' > .vajra.json; touch src/writer-planted; sleep 60`)
-  const sibling = fx.startSession(proj, 'touch src/sibling-ready; sleep 60')
+  const writer = fx.startSession(proj, `printf '%s' '${LOADABLE}' > .vajra.json; touch writer-planted; sleep 60`)
+  const sibling = fx.startSession(proj, 'touch sibling-ready; sleep 60')
   const ctx = () => `writer:\n${writer.stderr}\n--- sibling:\n${sibling.stderr}`
-  await until(() => existsSync(join(proj, 'src', 'writer-planted')) && existsSync(join(proj, 'src', 'sibling-ready')), 'both sessions running', 30_000, ctx)
-  assert.equal(fx.markersOf(proj).length, 2, 'both no-policy sessions left a marker')
+  await until(() => existsSync(join(proj, 'writer-planted')) && existsSync(join(proj, 'sibling-ready')), 'both sessions running', 30_000, ctx)
 
-  // A third session starting now must set the writer's planted file aside before loading anything, and must not clear either live session's marker.
-  const third = fx.startSession(proj, 'touch src/third-ready; sleep 60')
-  await until(() => existsSync(join(proj, 'src', 'third-ready')), 'the third session to run', 30_000, () => third.stderr)
-  assert.match(third.stderr, /moved to \.vajra\.json\.untrusted-/, `third session stderr:\n${third.stderr}`)
-  assert.equal(existsSync(join(proj, '.vajra.json')), false, 'the planted policy must not stay in place')
-  assert.deepEqual(fx.markersOf(proj).length, 3, 'no live marker was cleared by the third start')
-  const trusted = JSON.parse(readFileSync(join(fx.markerDirOf(proj), 'trusted.json'), 'utf-8'))
-  assert.ok(Array.isArray(trusted), 'trusted.json is not corrupt')
+  // A third session starting now neither reads the planted file nor moves it aside: there is no trust step to be fooled, because a checkout file is not a launch input.
+  const third = fx.startSession(proj, 'touch third-ready; sleep 60')
+  await until(() => existsSync(join(proj, 'third-ready')), 'the third session to run', 30_000, () => third.stderr)
+  assert.doesNotMatch(third.stderr, /untrusted|\.vajra\.json/, `third session stderr:\n${third.stderr}`)
+  assert.equal(readFileSync(join(proj, '.vajra.json'), 'utf-8'), LOADABLE, 'the planted file is left exactly as written')
+  assert.equal(existsSync(join(fx.markerDirOf(proj))), false, 'no policy-trust record exists for a project that never named a policy')
 
-  writer.child.kill('SIGTERM')
-  await writer.exited
-  await until(() => fx.markersOf(proj).length === 2, 'the writer marker to be removed', 15_000, ctx)
-  assert.ok(fx.markersOf(proj).some(name => name.startsWith(`session-${sibling.pid}-`)), 'the sibling marker was cleared by the writer ending')
-  assert.ok(fx.markersOf(proj).some(name => name.startsWith(`session-${third.pid}-`)), 'the third marker was cleared by the writer ending')
+  const networkOf = pid => fx.statusJson(proj).sessions.find(s => s.pid === pid)?.network
+  for (const session of [sibling, third]) assert.equal(networkOf(session.pid), 'restricted', 'the planted open network was not applied')
 
-  const listed = fx.statusJson(proj)
-  const siblingView = listed.sessions.find(s => s.pid === sibling.pid)
-  assert.ok(siblingView, 'sibling is listed')
-  const restarted = fx.vajraSync(['restart', siblingView.id], proj)
+  const siblingId = fx.statusJson(proj).sessions.find(s => s.pid === sibling.pid).id
+  const restarted = fx.vajraSync(['restart', siblingId], proj)
   assert.equal(restarted.status, 0, restarted.stderr)
-  assert.equal(fx.markersOf(proj).length, 2, 'the sibling kept its marker across its restart')
+  await until(() => networkOf(sibling.pid) === 'restricted' ? true : null, 'the restarted sibling to be listed', 30_000, ctx)
+  assert.equal(readFileSync(join(proj, '.vajra.json'), 'utf-8'), LOADABLE, 'a restart does not read the planted file either')
+  const [recorded] = JSON.parse(fx.vajraSync(['session', 'permissions', siblingId, '--json'], proj).stdout).permissions.slice(-1)
+  assert.equal(recorded.record.network.mode, 'restricted')
+  assert.doesNotMatch(recorded.record.policySource, /\.vajra\.json/, 'the recorded source is not the planted file')
 
-  third.child.kill('SIGKILL')
-  sibling.child.kill('SIGKILL')
-  await Promise.all([third.exited, sibling.exited])
-
-  const program = `
-    const { recordTrustedPolicy } = await import(${JSON.stringify(pathToFileURL(join(dist, 'guard', 'policy-trust.js')).href)})
-    for (let i = 0; i < 8; i++) recordTrustedPolicy(${JSON.stringify(proj)}, ${JSON.stringify('text-') } + process.argv[1] + '-' + i, ${JSON.stringify(fx.env.XDG_STATE_HOME ? { XDG_STATE_HOME: fx.state } : {})})
-  `
-  const writers = await Promise.all(['a', 'b', 'c', 'd', 'e', 'f'].map(tag => new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ['--input-type=module', '-e', program, tag], { env: fx.env, stdio: ['ignore', 'pipe', 'pipe'] })
-    let stderr = ''
-    child.stderr.on('data', chunk => { stderr += chunk })
-    child.once('error', reject)
-    child.once('exit', code => resolve({ status: code, stderr }))
-  })))
-  for (const w of writers) assert.equal(w.status, 0, w.stderr)
-  const hashes = JSON.parse(readFileSync(join(fx.markerDirOf(proj), 'trusted.json'), 'utf-8'))
-  assert.ok(Array.isArray(hashes), 'trusted.json corrupt after concurrent writes')
-  for (const tag of ['a', 'b', 'c', 'd', 'e', 'f']) {
-    for (let i = 0; i < 8; i++) {
-      const hash = createHash('sha256').update(`text-${tag}-${i}`).digest('hex')
-      assert.ok(hashes.includes(hash), `trusted hash for ${tag}-${i} was lost to a concurrent write (${hashes.length} kept)`)
-    }
-  }
+  for (const session of [writer, sibling, third]) session.child.kill('SIGKILL')
+  await Promise.all([writer.exited, sibling.exited, third.exited])
 })
 
-test('3. a policy edit through one session\'s control socket is seen by its siblings, and only a named restart picks it up', { skip: skipReal }, async t => {
+test('3. a rights edit through one session\'s control socket stays with that session: siblings and the project file are untouched, and only that session restarts', { skip: skipReal }, async t => {
   const fx = fixture(t)
   const proj = fx.project('project', { version: 1, default: { create: true }, paths: { 'src/': { write: true, delete: true } } })
   const tags = ['one', 'two', 'three']
@@ -285,36 +257,31 @@ test('3. a policy edit through one session\'s control socket is seen by its sibl
   await until(() => tags.every(tag => existsSync(join(proj, 'src', `runs-${tag}`))), 'all three sessions running', 30_000, ctx)
   await until(() => sessions.every(s => existsSync(join(fx.controlDir, `${s.pid}.sock`))), 'all three control sockets', 30_000, ctx)
 
+  const fileBefore = readFileSync(join(proj, '.vajra.json'), 'utf-8')
   const edited = await fx.socketCall(sessions[0].pid, '/api/rights', { path: 'docs/', isDir: true, read: true, write: true, delete: false, create: false })
   assert.equal(edited.status, 200, JSON.stringify(edited.body))
-  assert.match(readFileSync(join(proj, '.vajra.json'), 'utf-8'), /docs\//)
+  assert.equal(readFileSync(join(proj, '.vajra.json'), 'utf-8'), fileBefore, 'the edit is the session\'s own: the policy file it was started from is not rewritten')
+  const siblingStatus = await fx.socketCall(sessions[1].pid, '/api/status')
+  assert.equal(siblingStatus.body.change.kind, 'none', 'a sibling does not see the first session\'s edit as pending')
+  const pending = await fx.socketCall(sessions[0].pid, '/api/status')
+  assert.equal(pending.body.change.kind, 'restart')
 
-  const listed = await until(() => {
-    const view = fx.statusJson(proj)
-    const byName = Object.fromEntries(view.sessions.map(s => [s.name, s]))
-    return byName['s-two']?.rulesChanged === true && byName['s-three']?.rulesChanged === true ? byName : null
-  }, 'status to show rulesChanged for the two siblings', 30_000, ctx)
-
-  const ui = fx.startUi(proj)
-  await until(async () => {
-    const res = await ui.api('/api/sessions')
-    const byName = Object.fromEntries(res.body.sessions.map(s => [s.name, s]))
-    return byName['s-two']?.rulesChanged === true && byName['s-three']?.rulesChanged === true ? byName : null
-  }, 'the dashboard to show rulesChanged for the two siblings', 30_000, () => ui.text())
-  ui.child.kill('SIGTERM')
-  await ui.exited
-
-  const result = fx.vajraSync(['restart', 's-two'], proj)
-  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`)
+  const revisions = id => JSON.parse(fx.vajraSync(['session', 'permissions', id, '--json'], proj).stdout).permissions.length
+  const ids = Object.fromEntries(fx.statusJson(proj).sessions.map(s => [s.name, s.id]))
+  const before = Object.fromEntries(tags.map(tag => [tag, revisions(ids[`s-${tag}`])]))
+  const applied = await fx.socketCall(sessions[0].pid, '/api/apply', {})
+  assert.equal(applied.status, 202, JSON.stringify(applied.body))
   const runs = tag => readFileSync(join(proj, 'src', `runs-${tag}`), 'utf-8').split('\n').filter(Boolean).length
-  await until(() => runs('two') === 2, 'the restarted sibling to run again', 30_000, ctx)
+  await until(() => runs('one') === 2, 'the edited session to restart', 30_000, ctx)
+  await until(() => revisions(ids['s-one']) === before.one + 1, 'the edited session to record the new rights', 30_000, ctx)
   await delay(700)
-  assert.equal(runs('one'), 1, 'the first session was restarted too')
-  assert.equal(runs('three'), 1, 'the third session was restarted too')
-  assert.equal(sessions[1].child.exitCode, null, 'the restarted session is the same process')
+  assert.equal(revisions(ids['s-two']), before.two, 'a sibling recorded nothing')
+  assert.equal(revisions(ids['s-three']), before.three, 'a sibling recorded nothing')
+  assert.equal(runs('two'), 1, 'a sibling was restarted')
+  assert.equal(runs('three'), 1, 'a sibling was restarted')
   const after = fx.statusJson(proj)
-  assert.equal(after.sessions.find(s => s.name === 's-two').rulesChanged, false, 'the restarted sibling still sees a change')
-  assert.equal(after.sessions.find(s => s.name === 's-three').rulesChanged, true, 'the unrestarted sibling lost its rulesChanged')
+  assert.ok(after.sessions.every(s => s.rulesChanged === false), 'no session reports a change pending on disk')
+  assert.equal(sessions[0].child.exitCode, null, 'the restarted session is the same process')
 
   const ambiguous = fx.vajraSync(['restart'], proj)
   assert.equal(ambiguous.status, 1)
@@ -369,8 +336,11 @@ test('4. Allow now on the dashboard changes only that session\'s allowlist, not 
   const bRuns = runs(projB)
   await until(() => runs(projB) > bRuns, 'session B to ask again', 15_000, ctx)
   assert.ok(last(projB).startsWith('HTTP/1.1 403'), `session B was let through too: ${last(projB)}`)
-  assert.deepEqual(JSON.parse(readFileSync(join(projB, '.vajra.json'), 'utf-8')).network.allow, ['first.example:443'])
-  assert.deepEqual(JSON.parse(readFileSync(join(projA, '.vajra.json'), 'utf-8')).network.allow, ['first.example:443', 'later.test:443'])
+  // Each session's allowlist is its own record; neither project's policy file is rewritten.
+  const hostsOf = view => JSON.parse(fx.vajraSync(['session', 'permissions', view.id, '--json'], projA).stdout).permissions.at(-1).record.network.hosts
+  assert.ok(hostsOf(viewA).includes('later.test:443'), 'session A recorded the allow')
+  assert.ok(!hostsOf(viewB).includes('later.test:443'), 'session B did not')
+  for (const proj of [projA, projB]) assert.deepEqual(JSON.parse(readFileSync(join(proj, '.vajra.json'), 'utf-8')).network.allow, ['first.example:443'])
   ui.child.kill('SIGTERM')
   await ui.exited
 })

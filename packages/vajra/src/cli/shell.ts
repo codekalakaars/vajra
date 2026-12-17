@@ -1,11 +1,11 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
-import { isAbsolute, join, relative, sep } from 'node:path'
+import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { constants as signalConstants } from 'node:os'
 import { currentCapabilities, judgeEnforcement } from '../guard/enforcement.js'
 import type { NetworkPolicy } from '../guard/network-policy.js'
 import { NetworkSessionManager } from '../network/session.js'
-import { finishActivity, getOrStartActivityLog, recordCgroup, recordCgroupLimitHit, recordNet, recordOverload, recordPolicyApplied } from '../activity/session.js'
+import { finishActivity, getOrStartActivityLog, recordCgroup, recordCgroupLimitHit, recordNet, recordOverload } from '../activity/session.js'
 import type { SessionMeta } from '../activity/events.js'
 import { redactArgv } from '../activity/events.js'
 import { sessionSummaryLines } from '../activity/session-summary.js'
@@ -20,8 +20,11 @@ import { setPanelBaseNetwork } from '../panel/rights.js'
 import { dedupeLoopbackEndpoints, inboundSocketName, startPublishedPort, type Forwarder, type LoopbackEndpoint } from '../network/forward.js'
 import { parentLoopbackPorts } from '../network/parent-loopback.js'
 import { currentActivityLog } from '../activity/session.js'
+import { activityRoot, assertDirCreatable, newSessionId } from '../activity/log.js'
+import { finishPermissions, noGrants, permissionsDbPath, recordPermissions, type PermissionRecord, type SessionGrants } from '../session/permissions-db.js'
+import { grantsOfSession } from '../session/permissions-select.js'
 import { projectCacheDir } from '../session/caches.js'
-import { policyText, presetPolicyObject, rightsFor, savePolicy } from '../panel/rights.js'
+import { createSessionPolicyStore, presetPolicyObject, rightsFor, savePolicy, type SessionPolicyStore } from '../panel/rights.js'
 import { AGENTS } from '../guard/agents.js'
 import { detectEcosystems } from '../ecosystems/index.js'
 import {
@@ -36,9 +39,7 @@ import { procStartTime, waitGone } from '../platform/processes.js'
 import { auditGitState, formatGitAudit } from '../session/git-audit.js'
 import { probeBubblewrap, requireNetworkNamespace } from '../view/launch.js'
 import { POLICY_FILE } from '../guard/project-policy.js'
-import { beginNoPolicySession, enclosingPolicyWarnings, liveMarkerExists, rejectPlantedPolicy, type NoPolicySession } from '../guard/policy-trust.js'
-import { loadLaunchPolicy, prepareLaunch, type LaunchPolicyResolution, type SessionLaunch } from './session-launch.js'
-import { askProjectConsent, askYesNo, canAsk } from './consent.js'
+import { importedPolicyHash, loadLaunchPolicy, prepareLaunch, readSessionPolicy, type LaunchPolicyOptions, type LaunchPolicyResolution, type SessionLaunch, type SessionPolicySource } from './session-launch.js'
 import { timingMark, timingMeasure, timingMeasureAsync } from '../timing.js'
 import { classifyChange, type ChangeReport } from '../session/change.js'
 import { startOverloadGuard } from '../session/overload-guard.js'
@@ -49,7 +50,7 @@ import { controlSocketPath, prepareControlDir, stateInsideProject } from '../ses
 import { restartPreview } from '../session/preview.js'
 import { closeFd } from '@codekalakaars/vajra-sandbox'
 import { startTracing } from '../activity/trace.js'
-import { canonicalHome, findEnclosingProject, homeProjectWarning, resolveProject } from './project-root.js'
+import { homeProjectWarning, resolveProject } from './project-root.js'
 import { availableParallelism } from 'node:os'
 import { cgroupLimitHitText, defaultProcessCapTasks, type CgroupLimits, type CgroupMode } from '../session/cgroup.js'
 import { displaySafe } from './display.js'
@@ -61,6 +62,10 @@ export interface SessionRunOptions {
   headless?: boolean
   summary?: boolean
   project?: string
+  // A session policy file (--policy <path>) read exactly once for this run: naming the path on
+  // the command line is the developer's consent to those terms for this session, and the object
+  // it yields seeds the session's pending policy. Nothing in the project is read as policy.
+  policy?: string
   name?: string
   preset?: 'balanced' | 'review'
   agent?: string
@@ -73,6 +78,8 @@ export interface SessionRunOptions {
   publishPorts?: number[]
   networkMode?: 'open' | 'restricted'
   gitMode?: 'commit'
+  grants?: SessionGrants
+  permissionsFrom?: string
   learnNetwork?: boolean
   learn?: boolean
   learnWrite?: boolean
@@ -95,6 +102,48 @@ export function traceModeFor(options: SessionRunOptions, headless: boolean): Tra
   if (options.traceExecOnly === true) return 'exec'
   if (options.trace === false) return 'off'
   return headless ? 'off' : 'exec'
+}
+
+// The policy this session runs under and the dashboard edits: a host-side object seeded once per
+// run (a --policy import, or the standing policy of the first resolution) and then carried in this
+// process across every restart. It is never re-read from disk in the loop, so nothing the confined
+// command plants or edits in the project can change it; dashboard edits replace it through the
+// store (validated first), which flips the source to 'dashboard' for the next resolution.
+interface SessionPolicyState {
+  store: SessionPolicyStore
+  seeded: boolean
+  source?: SessionPolicySource
+  importedHash?: string | undefined
+}
+
+// The permissions audit's run-scoped facts, filled by startSession as it records and spawns and
+// read once at final teardown: the session id every revision was written under (the same across
+// restarts and live appends), and whether any segment's command actually spawned.
+interface PermissionsRunState {
+  id: string | null
+  spawned: boolean
+}
+
+function plainPolicyTop(value: unknown): Record<string, unknown> | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  try {
+    return JSON.parse(JSON.stringify(value)) as Record<string, unknown>
+  } catch {
+    return null
+  }
+}
+
+// The session-policy fragment of a launch resolution: the exact standing object (sans the one-run
+// flags and grants applied around it at each resolution), handed in only once it is somebody's
+// choice for this session — imported with --policy, or edited in the dashboard. A seeded default
+// standing policy is not handed back: the resolution re-derives it, so it keeps its 'default'
+// source instead of being relabelled an import on every restart.
+function sessionPolicyOptions(state: SessionPolicyState | undefined): Pick<LaunchPolicyOptions, 'sessionPolicy' | 'sessionPolicySource' | 'sessionPolicyHash'> {
+  if (state === undefined || !state.seeded || state.source === undefined) return {}
+  return {
+    sessionPolicy: state.store.get(), sessionPolicySource: state.source,
+    ...(state.source === 'imported' && state.importedHash !== undefined ? { sessionPolicyHash: state.importedHash } : {}),
+  }
 }
 
 const PARENT_GONE_GRACE_MS = 5000
@@ -134,6 +183,8 @@ interface Session {
   cgroup?: SessionLaunch['cgroup']
   cgroupUnavailable?: SessionLaunch['cgroupUnavailable']
   finished: Promise<Ended>
+  // Adds a revision to the permissions record; throws when it cannot be written.
+  recordNetwork: (policy: NetworkPolicy) => void
   requestRestart: () => Promise<void>
   learnZones?: TraceZones
   learnTracing?: boolean
@@ -142,6 +193,21 @@ interface Session {
 type SessionRequest =
   | { kind: 'shell'; resume: string[] | null; agent?: string; allowUnscrubbedGitConfig?: boolean }
   | { kind: 'command'; command: string[]; agent?: string; allowUnscrubbedGitConfig?: boolean }
+
+// The grants an earlier session of this project was given by hand, added to the ones typed now. Only those
+// are reused: everything else is resolved again from today's policy, so reuse can never skip a floor.
+// grantsOfSession finds the session in the permissions rows themselves, so a session whose activity
+// recording was off (audit-only) can be reused exactly like a recorded one.
+function reusedGrants(selector: string, projectRoot: string, typed: SessionGrants): SessionGrants {
+  let earlier: ReturnType<typeof grantsOfSession>
+  try {
+    earlier = grantsOfSession(selector, projectRoot, activityRoot())
+  } catch (error) {
+    throw new Error(`vajra: --permissions-from ${displaySafe(selector)}: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  const merge = (a: readonly string[], b: readonly string[]): string[] => [...new Set([...a, ...b])]
+  return { allowWrite: merge(earlier.grants.allowWrite, typed.allowWrite), allowDelete: merge(earlier.grants.allowDelete, typed.allowDelete), denyRead: merge(earlier.grants.denyRead, typed.denyRead) }
+}
 
 function resetTerminal(): void {
   if (!process.stdout.isTTY) return
@@ -174,15 +240,30 @@ function recordDecision(decision: { host: string; port: number; kind: 'allowed' 
   recordNet({ host: decision.host, port: decision.port, outcome: decision.kind, reason: decision.reason })
 }
 
-function startSession(projectRoot: string, bwrap: string, request: SessionRequest, network: NetworkSessionManager, options: SessionRunOptions & { headless: boolean; workingDir: string; enclosingProject?: boolean; learnCollector?: LearnCollector }): Promise<Session> {
-  const applied = policyText(projectRoot)
+function startSession(projectRoot: string, bwrap: string, request: SessionRequest, network: NetworkSessionManager, options: SessionRunOptions & { headless: boolean; workingDir: string; learnCollector?: LearnCollector; policyState: SessionPolicyState; permissionsRun: PermissionsRunState }): Promise<Session> {
+  const policyState = options.policyState
+  const policyInput = sessionPolicyOptions(policyState)
   const resolution = timingMeasure('policy-resolution', () => loadLaunchPolicy(projectRoot, {
     ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
     ...(options.gitMode !== undefined ? { gitCommit: true } : {}),
+    ...(options.grants !== undefined ? { grants: options.grants } : {}),
     ...(options.preset !== undefined ? { preset: options.preset } : {}),
     ...(request.kind === 'command' ? { command: request.command, ...(request.agent !== undefined ? { agent: request.agent } : {}) } : {}),
     ...(request.kind === 'shell' && request.agent !== undefined ? { agent: request.agent } : {}),
+    ...policyInput,
   }))
+  // Seed (first launch) or re-seed (a restart) the pending policy from the resolution's standing
+  // object: exact, sans the one-run flags and grants resolved around it, so dashboard edits land
+  // on the standing terms and the next resolution re-applies the one-run choices on top. A
+  // resolution that names no standing object falls back to what it handed the inner guard.
+  if (policyState !== undefined) {
+    const standing = plainPolicyTop(resolution.standingPolicy) ?? plainPolicyTop(resolution.innerOverride)
+    if (standing !== null) {
+      policyState.store.seed(standing)
+      policyState.seeded = true
+    }
+  }
+  const applied = policyState !== undefined ? policyState.store.text() : ''
   const policy = resolution.policy
   let childPid = 0
   const knownAgent = request.kind === 'command' ? agentOf(request.command) : null
@@ -190,7 +271,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
     if (!options.headless && process.stderr.isTTY === true && (knownAgent !== null || (childPid > 0 && findAgent(childPid) !== null))) return
     process.stderr.write(displayLine(line))
   }
-  // The dashboard's first edit (through the control socket) must start from the network this session really has, except for a one-run --network: that is not a setting, and writing it into .vajra.json would keep the network open (or closed) after the run.
+  // Start dashboard edits from the standing network so CLI flags retain their own precedence.
   setPanelBaseNetwork(resolution.standingNetwork)
   const loopbackPorts = dedupeLoopbackEndpoints([...(options.loopbackPorts ?? []), ...(options.parentLoopback ? parentLoopbackPorts() : [])])
   return (async (): Promise<Session> => {
@@ -247,7 +328,9 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         ...(options.learn ? { learn: true } : {}),
         ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
         ...(options.gitMode !== undefined ? { gitCommit: true } : {}),
-        ...(options.enclosingProject === true ? { enclosingProject: true } : {}),
+        ...(options.grants !== undefined ? { grants: options.grants } : {}),
+        ...policyInput,
+        ...(policyState?.source === 'imported' && options.policy !== undefined ? { sessionPolicyOrigin: options.policy } : {}),
         ...(loopbackPorts.length > 0 ? { loopbackPorts } : {}),
         ...(options.publishPorts !== undefined && options.publishPorts.length > 0 ? { publishPorts: options.publishPorts } : {}),
         ...(traceMode === 'off' ? {} : { trace: true, ...(traceMode === 'reads' ? { traceReads: true } : {}), ...(traceMode === 'exec' ? { traceExecOnly: true } : {}) }),
@@ -255,8 +338,39 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         workingDir: options.workingDir,
       }))
       for (const line of launch.messages) process.stderr.write(displayLine(line))
-      startRecording(projectRoot, request, options, resolution)
+      if (options.permissionsRun.id === null || currentActivityLog() !== null) startRecording(projectRoot, request, options, resolution)
       recordCgroup(cgroupMetaForLaunch(launch, cgroupMode))
+      // Written before the command starts, and required: a session whose rights cannot be recorded does not run.
+      const sessionId = options.permissionsRun.id ?? currentActivityLog()?.id ?? newSessionId()
+      const permissions: PermissionRecord = {
+        ...launch.permissions,
+        project: projectRoot,
+        name: options.name ?? currentActivityLog()?.name ?? defaultSessionName(knownAgent, projectRoot),
+        agent: currentActivityLog()?.agent ?? knownAgent,
+        command: request.kind === 'command' ? redactArgv(request.command) : null,
+        overrides: { ...(options.grants ?? noGrants()), from: options.permissionsFrom ?? null, network: options.networkMode ?? null, git: options.gitMode ?? null },
+      }
+      const recordNetwork = (policy: NetworkPolicy): void => {
+        const rule = { mode: policy.mode, presets: [...policy.presets], allow: [...policy.allow] }
+        recordPermissions(activityRoot(), sessionId, {
+          ...permissions,
+          policySource: 'dashboard',
+          rules: { ...(permissions.rules as Record<string, unknown>), network: rule },
+          network: { ...permissions.network, hosts: [...policy.effective] },
+        })
+      }
+      try {
+        const activity = activityRoot()
+        assertDirCreatable(dirname(activity), 'the permissions state directory', 'point XDG_STATE_HOME at a writable directory')
+        recordPermissions(activity, sessionId, permissions)
+      } catch (error) {
+        launch.cleanup()
+        throw new Error(`vajra: this session's permissions cannot be recorded in ${permissionsDbPath(activityRoot())} (${error instanceof Error ? error.message : String(error)}); refusing to start`)
+      }
+      // The id every revision of this run is written under, noted for the one finishPermissions
+      // call at teardown: the same id across restarts (the activity log's, or the one unrecorded
+      // id), so a restart and a live append are revisions of one session, never new sessions.
+      options.permissionsRun.id = sessionId
       if (launch.cgroupUnavailable !== undefined) {
         // Short on purpose: the full reason is in the session's cgroup record, which status and the Overview tab show.
         currentActivityLog()?.note('hard resource limits are off; Vajra’s own checks are still on (`vajra status` says why)')
@@ -279,6 +393,9 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         process.stderr.write('vajra: warning: the disk usage before this session could not be measured, so the disk growth cap counts from the first successful measurement instead\n')
       }
       const child: ChildProcess = spawn(launch.command, launch.args, { stdio: launch.traceSocket === undefined ? 'inherit' : ['inherit', 'inherit', 'inherit', launch.traceSocket.innerFd], env: launch.env })
+      // 'spawn' is the proof a segment's command actually started; a recorded launch whose
+      // command never spawned (a refused port, an exec that never got going) stays not-started.
+      child.once('spawn', () => { options.permissionsRun.spawned = true })
       childPid = child.pid ?? 0
       timingMark('command-started')
       // The supervisor must be started before the guard hands it the listener, or nothing receives.
@@ -372,7 +489,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         if (!(await waitGone(child.pid, 3000))) child.kill('SIGKILL')
       }
 
-      return { pid: child.pid ?? 0, request, applied, network: policy.network, ...(launch.refreshNotice === undefined ? {} : { refreshNotice: launch.refreshNotice }), overload: resolution.overload, resolvedLimits, ...(diskBaselineBytes !== undefined ? { diskBaselineBytes } : {}), freeAtStartBytes, startedAt: Date.now(), finished, requestRestart, ...(launch.traceZones !== undefined ? { learnZones: launch.traceZones } : {}), learnTracing: traceHandle !== null, ...(launch.cgroup === undefined ? {} : { cgroup: launch.cgroup }), ...(launch.cgroupUnavailable === undefined ? {} : { cgroupUnavailable: launch.cgroupUnavailable }) }
+      return { pid: child.pid ?? 0, request, applied, network: policy.network, ...(launch.refreshNotice === undefined ? {} : { refreshNotice: launch.refreshNotice }), overload: resolution.overload, resolvedLimits, ...(diskBaselineBytes !== undefined ? { diskBaselineBytes } : {}), freeAtStartBytes, startedAt: Date.now(), finished, requestRestart, recordNetwork, ...(launch.traceZones !== undefined ? { learnZones: launch.traceZones } : {}), learnTracing: traceHandle !== null, ...(launch.cgroup === undefined ? {} : { cgroup: launch.cgroup }), ...(launch.cgroupUnavailable === undefined ? {} : { cgroupUnavailable: launch.cgroupUnavailable }) }
     } catch (error) {
       await network.close()
       throw error
@@ -393,29 +510,35 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
   if (options.cgroupMode === 'off' && options.cgroupDir !== undefined) {
     throw new Error('--no-cgroup and --cgroup-dir cannot be used together: --no-cgroup turns kernel limits off, --cgroup-dir forces them on under a named parent')
   }
-  let resolved = resolveProject({
+  // The project is the folder named (or the working directory): no enclosing .vajra.json is
+  // discovered or offered, because a checkout cannot configure a session; a policy for this run
+  // comes only from --policy, the standing terms, or the dashboard during the run.
+  const resolved = resolveProject({
     ...(options.project !== undefined ? { project: options.project } : {}),
     ...(options.allowHomeProject ? { allowHomeProject: true } : {}),
   })
-  const enclosingProject = options.project === undefined ? findEnclosingProject(resolved.workingDir) : undefined
-  if (enclosingProject !== undefined) {
-    const enclosing = displaySafe(enclosingProject)
-    const current = displaySafe(resolved.workingDir)
-    if (canAsk(headless)) {
-      const accepted = await askYesNo(`vajra: found a project policy in ${enclosing}. Use that project while working in ${current}? [y/N] `, process.stdin, process.stderr)
-      if (accepted) {
-        const currentDir = resolved.workingDir
-        resolved = { ...resolveProject({ project: enclosingProject, ...(options.allowHomeProject ? { allowHomeProject: true } : {}) }), discoveredFrom: currentDir }
-      }
-    } else {
-      process.stderr.write(`vajra: project policy found in ${enclosing}; using ${current}. Pass --project with the enclosing path to use it.\n`)
-    }
-  }
   const projectRoot = resolved.projectRoot
+  if (options.permissionsFrom !== undefined) options = { ...options, grants: reusedGrants(options.permissionsFrom, projectRoot, options.grants ?? noGrants()) }
   if (resolved.allowedHomeProject) process.stderr.write(homeProjectWarning(projectRoot))
   if (stateInsideProject(projectRoot)) {
     throw new Error('the state directory is inside the project, where the confined shell could read Vajra\'s record and reach a session\'s control socket to allow its own hosts. Set XDG_STATE_HOME to a folder outside the project (the default, under your home, is fine)')
   }
+
+  // The one read of a policy file for this run, and only the file the developer named: passing
+  // --policy is the consent for its terms. It seeds the pending policy the dashboard edits; every
+  // restart after this resolves from that in-memory object, never from disk again.
+  const importedPolicy = options.policy !== undefined ? readSessionPolicy(options.policy) : null
+  const policyState = {
+    seeded: importedPolicy !== null,
+    ...(importedPolicy !== null ? { source: 'imported' as const, importedHash: importedPolicyHash(importedPolicy) } : {}),
+  } as SessionPolicyState
+  // A dashboard edit is the developer's own choice for this session: from then on the pending
+  // policy resolves as dashboard-sourced, where replace() (the panel's edit door) flips it.
+  policyState.store = createSessionPolicyStore(projectRoot, importedPolicy ?? { version: 1 }, {
+    onReplace: () => { policyState.source = 'dashboard' },
+    ...(request.allowUnscrubbedGitConfig ? { allowUnscrubbedGitConfig: true } : {}),
+  })
+  const permissionsRun: PermissionsRunState = { id: null, spawned: false }
 
   // First of all, before a proxy, a cache or a state directory exists: a kernel that enforces Landlock only partly is a refusal unless the developer opted in by name.
   const enforcement = timingMeasure('enforcement', () => judgeEnforcement(currentCapabilities(), process.env))
@@ -431,15 +554,13 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
       : `${bubblewrap.detail}\nVajra will not open a shell it cannot confine. Run \`vajra doctor --fix\`.`)
   }
 
-  // A policy file a confined command wrote while a session here ran without one is never loaded (see guard/policy-trust.ts).
-  const planted = rejectPlantedPolicy(projectRoot)
-  if (planted !== null) process.stderr.write(planted)
-  for (const warning of enclosingPolicyWarnings(projectRoot, canonicalHome())) process.stderr.write(warning)
-  let noPolicy: NoPolicySession | null = null
+  // No policy file is consulted or watched for during the run: the pending policy above is the
+  // only terms a restart resolves from, so a file the confined command writes has no effect.
   const learnCollector = options.learn === true ? createLearnCollector() : null
   let learnSessionStarted = false
 
   let current: Session | undefined
+  let controlsReady = false
   const network = new NetworkSessionManager()
   process.once('exit', () => network.closeSync())
   const checkChange = (): { report: ChangeReport; pending: NetworkPolicy | null; pendingText: string } => {
@@ -450,13 +571,18 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
       const next = loadLaunchPolicy(projectRoot, {
         ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
         ...(options.gitMode !== undefined ? { gitCommit: true } : {}),
+        ...(options.grants !== undefined ? { grants: options.grants } : {}),
         ...(options.preset !== undefined ? { preset: options.preset } : {}),
         ...(request.kind === 'command' ? { command: request.command, ...(request.agent !== undefined ? { agent: request.agent } : {}) } : {}),
+        ...(request.kind === 'shell' && request.agent !== undefined ? { agent: request.agent } : {}),
+        ...sessionPolicyOptions(policyState),
       }).policy.network
-      const pendingText = policyText(projectRoot)
+      const pendingText = policyState.store.text()
       const report = classifyChange({
         appliedText: session.applied,
-        appliedBaseline: () => presetPolicyObject(projectRoot, options.preset),
+        // Both texts are the store's, seeded and never empty in a running session; the baseline
+        // only stands in for an empty text, which cannot occur here.
+        appliedBaseline: () => ({ version: 1 }),
         pendingText,
         appliedNetwork: session.network,
         pendingNetwork: next,
@@ -479,6 +605,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
       if (socket === null) throw new Error('the state directory path is too long for a control socket')
       return await (await import('../panel/control-server.js')).startControlServer({
         projectRoot,
+        sessionPolicyStore: policyState.store,
         controlSocket: socket,
         ...(options.preset !== undefined ? { preset: options.preset } : {}),
         appliedPolicy: () => current?.applied ?? '',
@@ -489,16 +616,16 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
         applyLive: () => {
           const session = current
           const checked = checkChange()
-          if (session === undefined || checked.report.kind !== 'live' || checked.pending === null) return false
+          if (!controlsReady || session === undefined || network.current === null || checked.report.kind !== 'live' || checked.pending === null) return false
+          try { session.recordNetwork(checked.pending) } catch { return false }
           if (!network.addAllow(checked.report.added)) return false
           session.applied = checked.pendingText
-          recordPolicyApplied(session.applied)
           session.network = checked.pending
           try { session.refreshNotice?.([...checked.pending.effective]) } catch {}
           if (checked.report.added.length > 0) currentActivityLog()?.note(`network allowlist extended while the session ran (no restart): ${checked.report.added.join(', ')}`)
           return true
         },
-        ready: () => current !== undefined,
+        ready: () => controlsReady,
         preview: () => (current ? restartPreview(current.pid, current.request.kind === 'shell' ? { kind: 'shell' } : { kind: 'command', command: current.request.command }) : null),
         network: () => current === undefined
           ? null
@@ -560,31 +687,14 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
   }
 
   let lastCode: number | null = null
-  let declinedConsent: string | null = null
   let dashboardAttempted = false
   let stopWatchingDashboard: (() => void) | null = null
   try {
     let next: SessionRequest = request
     for (;;) {
-      if (noPolicy !== null || liveMarkerExists(projectRoot)) {
-        const moved = rejectPlantedPolicy(projectRoot, { ownSession: true })
-        if (moved !== null) process.stderr.write(moved)
-      }
-      if (noPolicy === null && !existsSync(join(projectRoot, POLICY_FILE))) noPolicy = beginNoPolicySession(projectRoot)
-      if (canAsk(headless)) {
-        try {
-          const asked = loadLaunchPolicy(projectRoot, {
-            ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
-            ...(options.gitMode !== undefined ? { gitCommit: true } : {}),
-            ...(options.preset !== undefined ? { preset: options.preset } : {}),
-            ...(next.kind === 'command' ? { command: next.command, ...(next.agent !== undefined ? { agent: next.agent } : {}) } : {}),
-            ...(next.kind === 'shell' && next.agent !== undefined ? { agent: next.agent } : {}),
-          }).consent
-          if (asked.dropped && asked.fileHash !== null && asked.fileHash !== declinedConsent) {
-            if (!(await askProjectConsent(asked, process.env.HOME))) declinedConsent = asked.fileHash
-          }
-        } catch {}
-      }
+      // Each iteration resolves from the in-memory pending policy: no file is re-read, no consent
+      // is prompted for, and no planted-file marker is handled here. An imported or dashboard
+      // policy was consented to when it was given; the standing terms need no prompt.
       // Before the sandbox starts, so nothing is printed over the agent's screen. Imported here to keep headless and scripted starts free of the cost.
       if (!headless && !dashboardAttempted) {
         dashboardAttempted = true
@@ -599,9 +709,9 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
           stopWatchingDashboard = watchDashboard({ browser })
         }
       }
-      current = await startSession(projectRoot, bubblewrap.path, next, network, { ...options, headless, workingDir: resolved.workingDir, ...(resolved.discoveredFrom !== undefined ? { enclosingProject: true } : {}), ...(learnCollector !== null ? { learnCollector } : {}) })
+      current = await startSession(projectRoot, bubblewrap.path, next, network, { ...options, headless, workingDir: resolved.workingDir, policyState, permissionsRun, ...(learnCollector !== null ? { learnCollector } : {}) })
+      controlsReady = true
       learnSessionStarted = true
-      recordPolicyApplied(current.applied)
       control ??= await startControlOnce()
       if (pendingSignal !== null) {
         const early = pendingSignal
@@ -699,6 +809,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
         },
       })
       const ended = await current.finished
+      controlsReady = false
       if ((current.cgroup?.pidsMaxEvents ?? 0) > 0) {
         const text = kernelHitText()
         if (text !== null) recordCgroupLimitHit(text)
@@ -722,6 +833,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
       if (ended.sessionNote !== undefined) process.stderr.write(displayLine(`vajra: opencode: ${ended.sessionNote}\n`))
     }
   } finally {
+    controlsReady = false
     process.removeListener('SIGINT', onInterrupt)
     process.removeListener('SIGTERM', onTerminate)
     process.removeListener('SIGHUP', onHangup)
@@ -731,20 +843,22 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
     await network.close()
     if (control !== null) await control.close()
     resetTerminal()
-    if (noPolicy !== null) {
+    const finished = timingMeasure('activity-finish', () => finishActivity(lastCode))
+    // The one permissions finish for the whole run, under the same id every revision used: how
+    // it ended and, when it ended, its exit code. A run that recorded its rights but whose
+    // command never spawned claims no rights in force ('not-started'). A failure here is warned
+    // about, never allowed to change the run's own outcome.
+    if (permissionsRun.id !== null) {
       try {
-        const moved = rejectPlantedPolicy(projectRoot, { ownSession: true })
-        if (moved !== null) process.stderr.write(moved)
-        noPolicy.end()
+        finishPermissions(activityRoot(), permissionsRun.id, permissionsRun.spawned ? { exitCode: lastCode } : { outcome: 'not-started' })
       } catch (error) {
-        process.stderr.write(`vajra: ${error instanceof Error ? error.message : String(error)}\n`)
+        process.stderr.write(displayLine(`vajra: warning: this session's permissions record could not be finished (${error instanceof Error ? error.message : String(error)})\n`))
       }
     }
-    const finished = timingMeasure('activity-finish', () => finishActivity(lastCode))
     if (options.learnNetwork) for (const line of learnedReport(network.learned)) process.stderr.write(`${line}\n`)
     if (learnCollector !== null && learnSessionStarted) {
       try {
-        await finishLearnRun(projectRoot, options, current?.request ?? request, learnCollector, current?.learnZones, current?.learnTracing === true)
+        await finishLearnRun(projectRoot, options, current?.request ?? request, learnCollector, current?.learnZones, current?.learnTracing === true, policyState)
       } catch (error) {
         process.stderr.write(`vajra: warning: LEARNING RUN (--learn): the end-of-run proposal failed (${error instanceof Error ? error.message : String(error)}); nothing was written\n`)
       }
@@ -767,13 +881,15 @@ export function learnedReport(hosts: readonly string[]): string[] {
   return [
     `vajra: network learning: ${sorted.length} host${sorted.length === 1 ? '' : 's'} used (review them; a path this run did not exercise is not listed):`,
     ...sorted.map(host => `  ${safe(host)}`),
-    'vajra: to run restricted to exactly these, put this in the network key of .vajra.json:',
+    'vajra: to run restricted to exactly these, use this network value in a file passed with --policy:',
     `  "network": { "mode": "restricted", "allow": [${sorted.map(host => `"${safe(host)}"`).join(', ')}] }`,
   ]
 }
 
-// The base policy is the one that actually ran (file object with user-config floor merged, or the in-memory preset), so writing the merged result never silently drops rights the run relied on.
-async function finishLearnRun(projectRoot: string, options: SessionRunOptions, request: SessionRequest, collector: LearnCollector, zones: TraceZones | undefined, tracingActive: boolean): Promise<void> {
+// The base policy is the one that actually ran (the session's standing policy with its floors
+// merged, or the in-memory preset), so writing the merged result never silently drops rights the
+// run relied on. Writing it is the explicit --learn-write act, and stays a file write.
+async function finishLearnRun(projectRoot: string, options: SessionRunOptions, request: SessionRequest, collector: LearnCollector, zones: TraceZones | undefined, tracingActive: boolean, policyState?: SessionPolicyState): Promise<void> {
   const header = 'vajra: LEARNING RUN (--learn) ended: the command ran under the normal policy — nothing was loosened, and the file attempts below are attempts the tracer saw, not Landlock verdicts.'
   const footer = 'vajra: LEARNING RUN (--learn) ended.'
   const print = (lines: readonly string[]): void => { for (const line of lines) process.stderr.write(`${displaySafe(line)}\n`) }
@@ -787,8 +903,10 @@ async function finishLearnRun(projectRoot: string, options: SessionRunOptions, r
       ...(options.preset !== undefined ? { preset: options.preset } : {}),
       ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
       ...(options.gitMode !== undefined ? { gitCommit: true } : {}),
+      ...(options.grants !== undefined ? { grants: options.grants } : {}),
       ...(request.kind === 'command' ? { command: request.command, ...(request.agent !== undefined ? { agent: request.agent } : {}) } : {}),
       ...(request.kind === 'shell' && request.agent !== undefined ? { agent: request.agent } : {}),
+      ...sessionPolicyOptions(policyState),
     })
   } catch (error) {
     print([header, `vajra: warning: the policy that ran could not be resolved again (${error instanceof Error ? error.message : String(error)}), so nothing is proposed and nothing was written`, footer])
@@ -796,7 +914,8 @@ async function finishLearnRun(projectRoot: string, options: SessionRunOptions, r
   }
   const plain = (value: unknown): Record<string, unknown> | null =>
     typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null
-  let base: Record<string, unknown> | null = plain(resolution.innerOverride)
+  let base: Record<string, unknown> | null = plain(resolution.innerOverride) ?? plain(resolution.standingPolicy)
+    ?? (policyState?.seeded === true ? policyState.store.get() : null)
   if (base === null && existsSync(join(projectRoot, POLICY_FILE))) {
     try { base = plain(JSON.parse(readFileSync(join(projectRoot, POLICY_FILE), 'utf-8')) as unknown) } catch { base = null }
   }
@@ -838,7 +957,7 @@ async function finishLearnRun(projectRoot: string, options: SessionRunOptions, r
   }
   try {
     savePolicy(projectRoot, mergeLearnPolicy(base, result))
-    process.stderr.write(`vajra: learning: wrote the proposed rights to ${POLICY_FILE} (the previous file is in policy history; vajra undo reverts it)\n`)
+    process.stderr.write(`vajra: learning: wrote the proposed rights to ${POLICY_FILE} (the previous file is in policy history; vajra undo reverts it). Review the file and pass --policy ${POLICY_FILE} to use it for a run.\n`)
   } catch (error) {
     process.stderr.write(`vajra: warning: learning: the proposed rights were not written (${error instanceof Error ? error.message : String(error)}); ${POLICY_FILE} is unchanged\n`)
   }
@@ -862,7 +981,7 @@ export async function runCommand(options: SessionRunOptions & { command: string[
   }
 }
 
-function startRecording(projectRoot: string, request: SessionRequest, options: SessionRunOptions, resolution?: LaunchPolicyResolution): void {
+function startRecording(projectRoot: string, request: SessionRequest, options: SessionRunOptions & { policyState?: SessionPolicyState }, resolution?: LaunchPolicyResolution): void {
   let policyLine = 'unknown'
   let network: 'open' | 'restricted' | 'learning' = 'open'
   let allowlistSize: number | null = null
@@ -874,11 +993,13 @@ function startRecording(projectRoot: string, request: SessionRequest, options: S
     const loaded = resolution ?? loadLaunchPolicy(projectRoot, {
       ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
       ...(options.gitMode !== undefined ? { gitCommit: true } : {}),
+      ...(options.grants !== undefined ? { grants: options.grants } : {}),
       ...(options.preset !== undefined ? { preset: options.preset } : {}),
       ...(request.kind === 'command' ? { command: request.command } : {}),
       ...(agent !== undefined ? { agent } : {}),
+      ...sessionPolicyOptions(options.policyState),
     })
-    policyLine = loaded.policy.fromFile ? '.vajra.json' : loaded.effectivePreset
+    policyLine = loaded.policySource === 'default' ? loaded.effectivePreset : loaded.policySource
     network = options.learnNetwork ? 'learning' : loaded.policy.network.mode === 'restricted' ? 'restricted' : 'open'
     allowlistSize = network === 'restricted' ? loaded.policy.network.effective.length : null
     if (loaded.chosen.length === 1) named = loaded.chosen[0]?.name ?? null

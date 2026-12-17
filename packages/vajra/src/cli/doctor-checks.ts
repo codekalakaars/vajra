@@ -492,8 +492,8 @@ export function checkUser(options: UserCheckOptions = {}): DoctorRow | null {
 export function projectFileRow(ignored: { project: string; keys: string[] }): DoctorRow {
   return row({
     id: 'project-file', name: 'Project file', status: 'info',
-    text: `.vajra.json keys ignored until you trust this file: ${ignored.keys.join(', ')}`,
-    fix: 'review them and apply them for this project with: vajra trust',
+    text: `a checkout .vajra.json here would loosen ${ignored.keys.join(', ')}; it is not read at launch, so it changes no session (vajra trust only manages the legacy record for such a file)`,
+    fix: 'to use a policy file for one run, pass --policy <path> when starting the session; review the file first, since passing it is your consent for that run',
     data: { project: ignored.project, ignoredKeys: ignored.keys },
   })
 }

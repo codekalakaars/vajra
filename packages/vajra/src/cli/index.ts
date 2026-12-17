@@ -15,7 +15,7 @@ import { timingMark } from '../timing.js'
 timingMark('imports')
 
 function isPurePrint(args: readonly string[]): boolean {
-  const valueOptions = new Set(['--project', '--preset', '--network', '--allow-loopback', '--publish', '--max-processes', '--max-disk', '--max-memory', '--max-cpu', '--overload-grace', '--cgroup-dir', '--name', '--agent', '--session', '--op', '--operation', '--git'])
+  const valueOptions = new Set(['--project', '--policy', '--allow-write', '--allow-delete', '--deny-read', '--permissions-from', '--preset', '--network', '--allow-loopback', '--publish', '--max-processes', '--max-disk', '--max-memory', '--max-cpu', '--overload-grace', '--cgroup-dir', '--name', '--agent', '--session', '--op', '--operation', '--git'])
   for (let i = 0; i < args.length; i += 1) {
     const token = args[i] as string
     if (token === '--') return false
@@ -37,6 +37,7 @@ const LAZY_COMMANDS: Readonly<Record<string, () => Promise<ReturnType<typeof imp
   init: async () => (await import('./init.js')).initCommand(),
   activity: async () => (await import('./activity.js')).activityCommand(),
   bugreport: async () => (await import('./bugreport.js')).bugreportCommand(),
+  session: async () => (await import('./session-permissions.js')).sessionCommand(),
   status: async () => (await import('./status.js')).statusCommand(),
   stop: async () => (await import('./status.js')).stopCommand(),
   restart: async () => (await import('./restart.js')).restartCommand(),

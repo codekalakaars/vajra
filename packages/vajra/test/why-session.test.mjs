@@ -12,6 +12,7 @@ import { trustPolicyFile } from './support/trust.mjs'
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
+const { recordPermissions } = await import(pathToFileURL(join(dist, 'session', 'permissions-db.js')).href)
 const bwrap = probeBubblewrap()
 const skipRealSession = bwrap.works ? false : `bubblewrap cannot build the view here: ${bwrap.detail}`
 
@@ -105,8 +106,8 @@ test('why names git commit mode for a read-only .git, with and without --op, and
   const refused = fx.why(['--op', 'write', '.git'])
   assert.equal(refused.status, 1, refused.stdout + refused.stderr)
   assert.match(refused.stdout, /git is read-only in this project/)
-  assert.match(refused.stdout, /fix: enable git commit mode for this project: the top-level "git": "commit" in \.vajra\.json/)
-  assert.match(refused.stdout, /vajra trust/)
+  assert.match(refused.stdout, /fix: enable git commit mode:/)
+  assert.doesNotMatch(refused.stdout, /add a "\.git\/?": \{ "write": true \}/)
   assert.match(refused.stdout, /dashboard's Git mode \(vajra ui\)/)
   assert.match(refused.stdout, /--git commit for this run/)
   assert.match(refused.stdout, /path rules cannot name anything under \.git/)
@@ -135,11 +136,11 @@ test('why names git commit mode for a read-only .git, with and without --op, and
 test('following the why advice for .git literally (top-level "git": "commit", trusted) starts and commits', { skip: skipRealSession }, t => {
   const fx = fixture(t)
   const git = makeGit(fx)
-  const run = args => spawnSync(process.execPath, [cli, 'run', '--headless', '--no-browser', '--agent', 'none', '--', 'sh', '-c', args], { cwd: fx.project, encoding: 'utf-8', env: fx.env, timeout: 120_000 })
+  const run = args => spawnSync(process.execPath, [cli, 'run', '--headless', '--no-browser', '--policy', '.vajra.json', '--agent', 'none', '--', 'sh', '-c', args], { cwd: fx.project, encoding: 'utf-8', env: fx.env, timeout: 120_000 })
 
   const blocked = run('git add -A && git commit -m blocked')
   assert.notEqual(blocked.status, 0, blocked.stdout + blocked.stderr)
-  assert.match(blocked.stderr, /git: read-only \(commits blocked; developer: dashboard Git mode, "git": "commit" \+ vajra trust, or --git commit\)/)
+  assert.match(blocked.stderr, /git: read-only \(commits blocked; developer: dashboard Git mode or --git commit\)/)
   assert.match(blocked.stdout + blocked.stderr, /Unable to create .*\.git\/index\.lock.*Read-only file system|Read-only file system/, 'git still fails read-only before the advice is taken')
 
   // The advice, literally: the top-level setting plus the consent step it names.
@@ -189,8 +190,8 @@ test('--op write on a read-only path is refused with the deciding rule and the f
   assert.equal(result.status, 1, result.stderr)
   assert.equal(fx.why(['--operation', 'write', 'notes.txt']).status, 1, 'the long spelling is the same option')
   assert.match(result.stdout, /notes\.txt: write refused \(visible, readable\)/)
-  assert.match(result.stdout, /no entry in \.vajra\.json names "notes\.txt", so the file's default gives readable/)
-  assert.match(result.stdout, /fix: add a "notes\.txt": \{ "write": true \} entry in \.vajra\.json; check: vajra why --op write notes\.txt/)
+  assert.match(result.stdout, /balanced default policy for a fresh launch/)
+  assert.match(result.stdout, /fix: add a "notes\.txt": \{ "write": true \} entry in the session policy/)
 
   const answer = JSON.parse(fx.why(['--json', '--op', 'write', 'notes.txt']).stdout)
   assert.deepEqual(Object.keys(answer), ['kind', 'target', 'path', 'project', 'agent', 'visible', 'readable', 'writable', 'creatable', 'hidden', 'masked', 'allowed', 'rule', 'source', 'operation', 'deletable', 'fix'])
@@ -207,30 +208,40 @@ test('--op write on a read-only path is refused with the deciding rule and the f
 
 test('--op write, delete and create follow their own rights, not readability', t => {
   const fx = fixture(t)
-  const writeOk = fx.why(['--op', 'write', 'src/app.ts'])
+  const id = '20260101-010101-ab12'
+  fx.record(id, { policy: 'imported', policyHash: undefined })
+  recordPermissions(join(fx.state, 'vajra', 'activity'), id, {
+    project: fx.project,
+    policySource: 'imported',
+    rules: JSON.parse(projectPolicyText),
+    network: { mode: 'restricted', hosts: [] },
+    kernel: { readOnly: [], readWrite: [] },
+  })
+  const why = args => fx.why(['--session', id, ...args])
+  const writeOk = why(['--op', 'write', 'src/app.ts'])
   assert.equal(writeOk.status, 0, writeOk.stderr)
   assert.match(writeOk.stdout, /src\/app\.ts: write allowed/)
-  assert.equal(JSON.parse(fx.why(['--json', '--op', 'write', 'src/app.ts']).stdout).fix, null)
+  assert.equal(JSON.parse(why(['--json', '--op', 'write', 'src/app.ts']).stdout).fix, null)
 
-  const deleteRefused = fx.why(['--json', '--op', 'delete', 'src/app.ts'])
+  const deleteRefused = why(['--json', '--op', 'delete', 'src/app.ts'])
   assert.equal(deleteRefused.status, 1)
   const deleteAnswer = JSON.parse(deleteRefused.stdout)
   assert.equal(deleteAnswer.allowed, false)
   assert.equal(deleteAnswer.deletable, false)
-  assert.match(deleteAnswer.fix, /allow "delete": true for "src\/" in \.vajra\.json/)
+  assert.match(deleteAnswer.fix, /allow "delete": true for "src\/" in the session policy/)
 
-  const deleteOk = fx.why(['--json', '--op', 'delete', 'gone/old.txt'])
+  const deleteOk = why(['--json', '--op', 'delete', 'gone/old.txt'])
   assert.equal(deleteOk.status, 0, deleteOk.stderr)
   assert.equal(JSON.parse(deleteOk.stdout).deletable, true)
-  const deleteFolder = fx.why(['--op', 'delete', 'gone'])
+  const deleteFolder = why(['--op', 'delete', 'gone'])
   assert.equal(deleteFolder.status, 1)
   assert.match(deleteFolder.stdout, /project root does not grant deletion/)
 
-  assert.equal(fx.why(['--op', 'create', 'src/new.ts']).status, 0)
-  const createRefused = fx.why(['--op', 'create', 'new.txt'])
+  assert.equal(why(['--op', 'create', 'src/new.ts']).status, 0)
+  const createRefused = why(['--op', 'create', 'new.txt'])
   assert.equal(createRefused.status, 1)
-  assert.match(createRefused.stdout, /"create": true in the \.vajra\.json default/)
-  assert.match(fx.why(['--op', 'write', 'new.txt']).stdout, /"create": true in the \.vajra\.json default/)
+  assert.match(createRefused.stdout, /"create": true in the recorded session rules' default/)
+  assert.match(why(['--op', 'write', 'new.txt']).stdout, /"create": true in the recorded session rules' default/)
 })
 
 test('--op read and execute on a hidden secret are refused, with leaving it hidden as the fix', t => {
@@ -423,7 +434,7 @@ test('--session cannot be combined with --agent or --network, and its --project 
 
 test('--session answers for a real running session (headless run)', { skip: skipRealSession }, async t => {
   const fx = fixture(t)
-  const child = fx.track(spawn(process.execPath, [cli, 'run', '--headless', '--no-browser', '--network', 'open', '--agent', 'none', '--', 'sleep', '30'], {
+  const child = fx.track(spawn(process.execPath, [cli, 'run', '--headless', '--no-browser', '--policy', '.vajra.json', '--network', 'open', '--agent', 'none', '--', 'sleep', '30'], {
     cwd: fx.project, env: fx.env, stdio: ['ignore', 'pipe', 'pipe'],
   }))
   const activityDir = join(fx.state, 'vajra', 'activity')
@@ -433,13 +444,23 @@ test('--session answers for a real running session (headless run)', { skip: skip
       for (const name of readdirSync(activityDir)) {
         try {
           const parsed = JSON.parse(readFileSync(join(activityDir, name, 'meta.json'), 'utf-8'))
-          if (parsed.pid === child.pid && typeof parsed.policyHash === 'string') meta = parsed
+          if (parsed.pid === child.pid) meta = parsed
         } catch {}
       }
     }
     if (meta === null) await delay(100)
   }
-  assert.ok(meta !== null, 'the real session never recorded its policy hash')
+  assert.ok(meta !== null, 'the real session never recorded its meta')
+  let revisions = []
+  for (let waited = 0; waited < 15_000; waited += 100) {
+    const out = spawnSync(process.execPath, [cli, 'session', 'permissions', meta.id, '--json'], { cwd: fx.project, env: fx.env, encoding: 'utf-8' })
+    try {
+      const permissions = JSON.parse(out.stdout).permissions
+      if (Array.isArray(permissions) && permissions.length > 0) { revisions = permissions; break }
+    } catch {}
+    await delay(100)
+  }
+  assert.equal(revisions.length, 1, 'the running command has one recorded policy revision')
   assert.equal(meta.network, 'open')
   assert.equal(meta.agent, null)
 
@@ -447,8 +468,10 @@ test('--session answers for a real running session (headless run)', { skip: skip
   assert.equal(refused.status, 1, refused.stderr)
   assert.match(refused.stdout, /headless, so vajra restart cannot/)
   const answer = JSON.parse(fx.why(['--json', '--session', meta.id, '--op', 'read', 'notes.txt'], fx.root).stdout)
-  assert.equal(answer.allowed, false)
+  assert.equal(answer.allowed, true)
+  assert.equal(answer.session.rulesRecorded, true)
+  assert.equal(answer.session.revision, 1)
+  assert.equal(answer.uncertain, undefined)
   assert.equal(answer.session.network, 'open')
-  assert.equal(answer.session.rulesChanged, false)
-  assert.equal(answer.uncertain, true)
+  assert.equal(answer.session.rulesChanged, null)
 })

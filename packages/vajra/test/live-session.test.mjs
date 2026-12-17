@@ -1,12 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
-import { trustPolicyFile } from './support/trust.mjs'
 import { controlCall } from './support/control-socket.mjs'
 
 const dist = join(import.meta.dirname, '..', 'dist')
@@ -27,8 +26,7 @@ async function session(t, script = 'touch src/ready; sleep 60 & sleep 61 & wait'
   writeFileSync(join(project, '.vajra.json'), JSON.stringify({ version: 1, default: { create: true }, env: { mode: 'filtered' }, network: { mode: 'restricted', allow: ['first.example:443'] }, paths: { 'src/': { write: true, delete: true } } }))
   const env = { ...process.env, HOME: home, XDG_STATE_HOME: join(root, 'state'), XDG_CONFIG_HOME: '', XDG_CACHE_HOME: '', XDG_DATA_HOME: '', XDG_RUNTIME_DIR: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', DISPLAY: '', WAYLAND_DISPLAY: '', XAUTHORITY: '' }
   delete env.VAJRA_HEADLESS
-  trustPolicyFile(project, env)
-  const child = spawn(process.execPath, [cli, 'run', '--agent', 'none', '--', 'sh', '-c', script], { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] })
+  const child = spawn(process.execPath, [cli, 'run', '--policy', '.vajra.json', '--agent', 'none', '--', 'sh', '-c', script], { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] })
   let stderr = ''
   child.stderr.on('data', chunk => { stderr += chunk })
   t.after(async () => {
@@ -66,7 +64,9 @@ async function session(t, script = 'touch src/ready; sleep 60 & sleep 61 & wait'
     return { status: res.status, body: await res.json() }
   }
   const safeCall = async (path, body) => { try { return await call(path, body) } catch (error) { throw new Error(`${path} failed: ${error.cause?.code ?? error.message}\n--- session stderr ---\n${stderr}`) } }
-  return { project, call: safeCall, child, stderr: () => stderr, file: join(project, '.vajra.json') }
+  // The recorded permissions (SQLite) are where a dashboard edit is kept; the policy file the session was started from is never rewritten.
+  const recorded = () => JSON.parse(spawnSync(process.execPath, [cli, 'session', 'permissions', 'last', '--json'], { cwd: project, env, encoding: 'utf-8' }).stdout)
+  return { project, call: safeCall, recorded, child, stderr: () => stderr, file: join(project, '.vajra.json') }
 }
 
 test('an Allow is applied to the running session with no restart; a rights change needs one and says what ends', { skip }, async t => {
@@ -89,7 +89,11 @@ test('an Allow is applied to the running session with no restart; a rights chang
   assert.equal(s.child.exitCode, null, 'no restart happened')
   assert.match(s.stderr(), /^(?![\s\S]*rules changed, restarting)/)
 
-  assert.deepEqual(JSON.parse(readFileSync(s.file, 'utf-8')).network.allow, ['first.example:443', 'second.example:443'])
+  // A dashboard edit changes this session only: the policy file the session was started from is not rewritten, and the edit is recorded with the session.
+  assert.deepEqual(JSON.parse(readFileSync(s.file, 'utf-8')).network.allow, ['first.example:443'])
+  const revisions = s.recorded().permissions
+  const hosts = revisions.at(-1).record.network.hosts
+  assert.ok(hosts.includes('first.example:443') && hosts.includes('second.example:443'), JSON.stringify(revisions.map(row => row.record.network)))
 
   const saved = await s.call('/api/rights', { path: 'docs/', isDir: true, read: true, write: true, delete: false })
   if (saved.status !== 200) {

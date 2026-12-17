@@ -53,7 +53,7 @@ vajra claude --max-processes 500      # process count (0 = no limit)
 - `--max-processes` and `--max-disk` stop the session **at once** when crossed,
   with no warning or grace.
 
-To make them permanent, use your configuration or `.vajra.json`:
+To make them permanent, use your configuration (or a policy file you pass with `--policy` for a session):
 
 ```bash
 vajra config set claude overload.maxMemory 4G
@@ -86,22 +86,17 @@ Any other value refuses to start (exit 125), naming the file and key. See
 
 For each field separately:
 
-1. A command-line flag wins.
-2. Otherwise the **tighter** of your configuration and the project's file.
-3. Otherwise the built-in default.
+1. A command-line flag wins for that run.
+2. A policy file passed with `--policy <path>` supplies the keys it states as
+   given (its omitted keys fall back to your configuration and defaults).
+3. Otherwise your configuration (`overload.*`, `limits.*`) overrides the
+   preset.
+4. Otherwise the built-in default applies.
 
-A project's `.vajra.json` may tighten your limits, **never loosen them**: a
-cloned repository must not switch off your protection. A looser value is dropped
-with one line:
-
-```text
-vajra: ignored .vajra.json overload: it is looser than your configuration for claude
-```
-
-Without your own configuration, the built-in defaults are the floor: a longer
-grace or a larger or disabled disk cap applies only from a file you
-[trusted](user-config.md#your-consent-to-one-file). A project can never turn the
-overload guard off, trusted or not. `0` counts as the loosest value.
+A checkout `.vajra.json` is never read at launch, so it cannot change a limit.
+A policy file with `"enabled": false` still does not turn overload protection
+off: only `--no-overload-guard` or your own configuration can. `0` counts as the
+loosest value.
 
 ## Disk cap
 

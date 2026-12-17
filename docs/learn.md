@@ -41,9 +41,12 @@ Printed on stderr:
 |---------|---------------|
 | **Proposed rights** | `paths` rules (and `default.create` for new root names), each with the paths, operations and counts. Each is checked by the real policy loader; one it refuses is moved below with the reason |
 | **Touched, not proposed** | Secrets and other agents' state the command went near |
-| **Outside the project** | Cannot be in `.vajra.json`. Add a [grant](user-config.md#grants-outside-the-project) yourself if needed. System paths and `/tmp` are not listed |
+| **Outside the project** | Cannot be in a session policy file. Add a [grant](user-config.md#grants-outside-the-project) yourself if needed. System paths and `/tmp` are not listed |
 
-**Writing them.** `--learn-write` writes. Otherwise a terminal asks
+**Writing them.** `--learn-write` writes a compatibility `.vajra.json` for
+legacy export; a checkout `.vajra.json` is not read at launch, so pass the
+written file with `--policy <path>` for one run (or move the rights into your
+running session in the dashboard). Otherwise a terminal asks
 `Write these rights to .vajra.json? [y/N]`, and a pipe never does. The old file
 is kept, so `vajra undo` reverts it. With no file yet, the result starts from the
 policy that ran, so nothing you relied on is lost.
@@ -78,8 +81,9 @@ However often a command tries:
 Your real secrets were never in the sandbox, so reporting the attempt is all that
 happens.
 
-Only the command line turns learning on. A `"learn"` key in `.vajra.json`
-refuses the start (125), so a cloned repository cannot trigger it.
+Only the command line turns learning on. A `"learn"` key is not a policy
+key, so a policy file passed with `--policy` that contains one refuses the start
+(125); a checkout `.vajra.json` is not read at launch in any case.
 
 ## Limitations
 

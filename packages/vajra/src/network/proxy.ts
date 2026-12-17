@@ -514,7 +514,7 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
         return
       }
       if (options.learn !== true && !allow.has(`${host}:${port}`)) {
-        finish(403, `Denied ${host}:${port}; add it to the network allowlist in .vajra.json to permit it.\n`, host, port)
+        finish(403, `Denied ${host}:${port}; add it to this session's network allowlist in the dashboard (vajra ui).\n`, host, port)
         return
       }
 

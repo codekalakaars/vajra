@@ -9,13 +9,16 @@ import { spawnPty, ptyAvailable } from './support/pty.mjs'
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const imp = (...parts) => import(pathToFileURL(join(dist, ...parts)).href)
-const { floorProject, builtinNetworkPolicy } = await imp('guard', 'project-floor.js')
+// The floor and the trust store belong to the retired sticky-trust flow; their unit coverage stays while the modules exist.
+const floorModule = await imp('guard', 'project-floor.js').catch(() => null)
+const { floorProject, builtinNetworkPolicy } = floorModule ?? {}
 const { parseNetworkPolicy } = await imp('guard', 'network-policy.js')
 const { parseEnvPolicy } = await imp('guard', 'env-policy.js')
 const { parseOverloadPolicy } = await imp('guard', 'overload-policy.js')
 const { parseLimitsPolicy } = await imp('guard', 'limits-policy.js')
-const trustStore = await imp('guard', 'project-trust.js')
-const { replacePolicyFile } = await imp('guard', 'policy-trust.js')
+const trustStore = await imp('guard', 'project-trust.js').catch(() => null)
+const { replacePolicyFile } = await imp('guard', 'policy-trust.js').catch(() => ({}))
+const unitSkip = floorModule === null || trustStore === null || replacePolicyFile === undefined ? 'the sticky-trust modules are gone' : false
 const { probeBubblewrap } = await imp('view', 'launch.js')
 const view = probeBubblewrap()
 const skip = view.works ? false : `bubblewrap cannot build the view here: ${view.detail}`
@@ -48,7 +51,7 @@ function floor(top, user = null) {
 
 const keys = result => result.loose.map(item => item.key)
 
-test('no user configuration: a file as strict as the defaults, or stricter, is no looser on any key', () => {
+test('no user configuration: a file as strict as the defaults, or stricter, is no looser on any key', { skip: unitSkip }, () => {
   assert.deepEqual(keys(floor({ version: 1, env: { mode: 'filtered' } })), [])
   assert.deepEqual(keys(floor({
     version: 1,
@@ -63,7 +66,7 @@ test('no user configuration: a file as strict as the defaults, or stricter, is n
   assert.deepEqual(narrow.network.effective.effective, [])
 })
 
-test('network: open is looser than the default, an extra host is looser, an omitted key is no position', () => {
+test('network: open is looser than the default, an extra host is looser, an omitted key is no position', { skip: unitSkip }, () => {
   const open = floor({ network: { mode: 'open' }, env: { mode: 'filtered' } })
   assert.deepEqual(keys(open), ['network'])
   assert.equal(open.loose[0].text, 'network: open — the agent can reach any host')
@@ -78,7 +81,7 @@ test('network: open is looser than the default, an extra host is looser, an omit
   assert.deepEqual(keys(flagged), [])
 })
 
-test('env: passthrough is looser, an omitted env is passthrough, an allow entry is looser, a stricter filter is not', () => {
+test('env: passthrough is looser, an omitted env is passthrough, an allow entry is looser, a stricter filter is not', { skip: unitSkip }, () => {
   const passthrough = floor({ env: { mode: 'passthrough' } })
   assert.deepEqual(keys(passthrough), ['env'])
   assert.match(passthrough.loose[0].text, /^env: passthrough — every variable in your environment/)
@@ -93,7 +96,7 @@ test('env: passthrough is looser, an omitted env is passthrough, an allow entry 
   assert.deepEqual(keys(floor({ env: { mode: 'filtered', deny: ['AWS_*'] } })), [], 'an extra deny only narrows')
 })
 
-test('overload: a longer grace than the built-in 60 s is looser, the guard off is never consentable', () => {
+test('overload: a longer grace than the built-in 60 s is looser, the guard off is never consentable', { skip: unitSkip }, () => {
   assert.deepEqual(keys(floor({ env: { mode: 'filtered' }, overload: { graceSeconds: 60 } })), [])
   assert.deepEqual(keys(floor({ env: { mode: 'filtered' }, overload: { graceSeconds: 10, maxMemory: '999T', maxCpu: 500 } })), [], 'a limit with none to exceed, and a shorter grace, only add stops')
   const slow = floor({ env: { mode: 'filtered' }, overload: { graceSeconds: 600 } })
@@ -107,7 +110,7 @@ test('overload: a longer grace than the built-in 60 s is looser, the guard off i
   assert.equal(off.asWritten.overload.enabled, true, 'and a trusted file does not turn it off either')
 })
 
-test('overload against the developer\'s own limits: raised memory, CPU and grace are looser', () => {
+test('overload against the developer\'s own limits: raised memory, CPU and grace are looser', { skip: unitSkip }, () => {
   const user = { overload: parseOverloadPolicy({ maxMemory: '4G', maxCpu: 4, graceSeconds: 30 }, 'config', '"default".overload') }
   assert.deepEqual(keys(floor({ env: { mode: 'filtered' }, overload: { maxMemory: '2G', maxCpu: 2, graceSeconds: 10 } }, user)), [])
   const raised = floor({ env: { mode: 'filtered' }, overload: { maxMemory: '8G', maxCpu: 8, graceSeconds: 120 } }, user)
@@ -116,7 +119,7 @@ test('overload against the developer\'s own limits: raised memory, CPU and grace
   assert.match(raised.loose[0].text, /maxMemory 8G is above your 4G; maxCpu 8 is above your 4; graceSeconds 120 is longer than your 30/)
 })
 
-test('limits: the disk cap off or above the default is looser, a smaller cap and any process limit are not', () => {
+test('limits: the disk cap off or above the default is looser, a smaller cap and any process limit are not', { skip: unitSkip }, () => {
   assert.deepEqual(keys(floor({ env: { mode: 'filtered' }, limits: { maxDisk: '5G', maxProcesses: 100 } })), [])
   const off = floor({ env: { mode: 'filtered' }, limits: { maxDisk: '0' } })
   assert.deepEqual(keys(off), ['limits'])
@@ -132,7 +135,7 @@ test('limits: the disk cap off or above the default is looser, a smaller cap and
   assert.match(looser.loose[0].text, /maxDisk 4G is above your 2G; maxProcesses 900 is above your 500/)
 })
 
-test('limits: a process limit of 0 turns the built-in process cap off, so it is looser than the default and than any finite limit', () => {
+test('limits: a process limit of 0 turns the built-in process cap off, so it is looser than the default and than any finite limit', { skip: unitSkip }, () => {
   const off = floor({ env: { mode: 'filtered' }, limits: { maxProcesses: 0 } })
   assert.deepEqual(keys(off), ['limits'])
   assert.match(off.loose[0].text, /maxProcesses 0 — the built-in process cap is off/)
@@ -144,7 +147,7 @@ test('limits: a process limit of 0 turns the built-in process cap off, so it is 
   assert.equal(offUser.limits.effective.maxProcesses, 500, 'the developer\'s own limit stands')
 })
 
-test('git: commit is looser than read-only, unless the developer\'s own configuration already says commit', () => {
+test('git: commit is looser than read-only, unless the developer\'s own configuration already says commit', { skip: unitSkip }, () => {
   const commit = floor({ env: { mode: 'filtered' }, git: 'commit' })
   assert.deepEqual(keys(commit), ['git'])
   assert.match(commit.loose[0].text, /^git: commit — the agent can write commits, branches and tags into \.git, and Git later runs on what it leaves there, outside the sandbox/)
@@ -156,7 +159,7 @@ test('git: commit is looser than read-only, unless the developer\'s own configur
   assert.equal(overRead.loose[0].userFloor, true)
 })
 
-test('with a user configuration the floor is theirs for the keys they set, and the built-in default for the rest', () => {
+test('with a user configuration the floor is theirs for the keys they set, and the built-in default for the rest', { skip: unitSkip }, () => {
   const user = { env: parseEnvPolicy({ mode: 'filtered', allow: ['KEEP_ME'] }) }
   const result = floor({ network: { mode: 'open' }, env: { mode: 'filtered', allow: ['KEEP_ME', 'OTHER'] } }, user)
   assert.deepEqual(keys(result), ['network', 'env'])
@@ -175,7 +178,7 @@ function trustEnv(t) {
 const HASH_A = 'a'.repeat(64)
 const HASH_B = 'b'.repeat(64)
 
-test('trust is by (project path, SHA-256 of the file): the record is 0700/0600, other hashes and projects are not trusted', t => {
+test('trust is by (project path, SHA-256 of the file): the record is 0700/0600, other hashes and projects are not trusted', { skip: unitSkip }, t => {
   const { root, env } = trustEnv(t)
   const project = join(root, 'p1')
   assert.equal(trustStore.isPolicyTrusted(project, HASH_A, env), false)
@@ -196,7 +199,7 @@ test('trust is by (project path, SHA-256 of the file): the record is 0700/0600, 
   assert.equal(trustStore.revokeProjectTrust(project, env), false)
 })
 
-test('a record that is not a plain private file of ours is no consent: wrong mode, a link, the wrong project, a link for a directory', t => {
+test('a record that is not a plain private file of ours is no consent: wrong mode, a link, the wrong project, a link for a directory', { skip: unitSkip }, t => {
   const { root, env } = trustEnv(t)
   const project = join(root, 'p1')
   trustStore.recordProjectTrust(project, HASH_A, env)
@@ -229,7 +232,7 @@ test('a record that is not a plain private file of ours is no consent: wrong mod
   assert.deepEqual(readdirSync(real), [], 'nothing was written through the link')
 })
 
-test('a link, a pipe and an oversized file have no hash and so can never be trusted', t => {
+test('a link, a pipe and an oversized file have no hash and so can never be trusted', { skip: unitSkip }, t => {
   const { root } = trustEnv(t)
   const project = join(root, 'p')
   mkdirSync(project)
@@ -244,7 +247,7 @@ test('a link, a pipe and an oversized file have no hash and so can never be trus
   assert.match(trustStore.hashPolicyFile(project) ?? '', /^[0-9a-f]{64}$/)
 })
 
-test('a write of the developer\'s own carries consent only from a trusted text: init is fresh, an edit on an untrusted file is not', t => {
+test('a write of the developer\'s own carries consent only from a trusted text: init is fresh, an edit on an untrusted file is not', { skip: unitSkip }, t => {
   const { root, env } = trustEnv(t)
   const project = join(root, 'p')
   mkdirSync(project)
@@ -301,192 +304,111 @@ function fixture(t, { files = { 'package.json': '{}\n' } } = {}) {
 }
 
 const LOOSE = { version: 1, network: { mode: 'open' }, env: { mode: 'passthrough' } }
-const ignoredLines = stderr => stderr.split('\n').filter(line => /ignored \.vajra\.json/.test(line))
+const noticeLines = stderr => stderr.split('\n').filter(line => /ignored \.vajra\.json|vajra trust/.test(line))
+const aside = fx => readdirSync(fx.project).filter(name => name.startsWith('.vajra.json.untrusted-'))
 
-test('no .vajra.json: no prompt, no ignored line, and the environment is filtered', { skip }, t => {
+test('no .vajra.json: the environment is filtered, nothing is asked and nothing is said about a project file', { skip }, t => {
   const fx = fixture(t)
   const result = fx.probe()
   assert.equal(result.status, 0, result.stderr)
   assert.equal(result.stdout, 'token=[]\n')
-  assert.deepEqual(ignoredLines(result.stderr), [])
-  assert.doesNotMatch(result.stderr, /vajra trust/)
+  assert.deepEqual(noticeLines(result.stderr), [])
 })
 
-test('a file as strict as the defaults, or stricter, starts with no line and is honoured', { skip }, t => {
-  const fx = fixture(t)
-  fx.writePolicy({
-    version: 1,
-    env: { mode: 'filtered' },
-    network: { mode: 'restricted', presets: [] },
-    git: 'read-only',
-    overload: { graceSeconds: 30 },
-    limits: { maxProcesses: 4000 },
-  })
-  const result = fx.probe()
-  assert.equal(result.status, 0, result.stderr)
-  assert.equal(result.stdout, 'token=[]\n')
-  assert.deepEqual(ignoredLines(result.stderr), [])
-  assert.match(result.stderr, /network: restricted: no hosts allowed/)
-})
-
-test('a looser file, headless: the looser keys are dropped with one line naming them and the command, and the secret does not reach the command', { skip }, t => {
+test('a looser .vajra.json is ignored by a normal launch: no prompt, no consent line, the secret stays out and the network is the default', { skip }, t => {
   const fx = fixture(t)
   fx.writePolicy(LOOSE)
+  const before = readFileSync(fx.policyPath, 'utf-8')
   const result = fx.probe()
   assert.equal(result.status, 0, result.stderr)
   assert.equal(result.stdout, 'token=[]\n', 'the sentinel must not reach the command')
-  assert.doesNotMatch(result.stderr, new RegExp(SENTINEL), 'the value is never printed')
-  const lines = ignoredLines(result.stderr)
-  assert.equal(lines.length, 1, result.stderr)
-  assert.match(lines[0], /^vajra: ignored \.vajra\.json network, env: looser than the built-in defaults; to review and apply them for this project run: vajra trust$/)
-  assert.match(result.stderr, /network: restricted to /, 'the network is the default, not open')
-  assert.doesNotMatch(result.stderr, /Apply these for this project/, 'nothing is asked without a terminal')
+  assert.doesNotMatch(result.stderr, new RegExp(SENTINEL))
+  assert.deepEqual(noticeLines(result.stderr), [])
+  assert.match(result.stderr, /network: restricted to /, 'the network is the default, not the file\'s open')
+  assert.equal(readFileSync(fx.policyPath, 'utf-8'), before, 'the file is not touched')
+  assert.deepEqual(aside(fx), [])
 })
 
-test('`vajra trust` shows the looser keys and asks; with no terminal and no --yes it trusts nothing', { skip }, t => {
+test('--policy is the consent: the same looser file applies for this launch only, and the next plain launch is back to the defaults', { skip }, t => {
   const fx = fixture(t)
   fx.writePolicy(LOOSE)
-  const result = fx.run(['trust'])
-  assert.equal(result.status, 1, result.stderr)
-  assert.match(result.stdout, /network: open — the agent can reach any host/)
-  assert.match(result.stdout, /env: passthrough — every variable in your environment, API keys and tokens included, reaches the agent/)
-  assert.match(result.stderr, /no terminal is available\. Nothing was trusted; .* pass --yes/)
+  const imported = fx.probe(['--policy', '.vajra.json'])
+  assert.equal(imported.status, 0, imported.stderr)
+  assert.equal(imported.stdout, `token=[${SENTINEL}]\n`, 'passthrough applies for the import')
+  assert.match(imported.stderr, /network: open/)
+  assert.equal(fx.probe().stdout, 'token=[]\n', 'nothing was remembered for the project')
+  assert.equal(fx.probe(['--policy', '.vajra.json']).stdout, `token=[${SENTINEL}]\n`, 'and an import is asked for every time')
+})
+
+test('an imported file that is edited afterwards is not trusted by its path: only what is passed with --policy counts', { skip }, t => {
+  const fx = fixture(t)
+  mkdirSync(join(fx.project, 'src'), { recursive: true })
+  fx.writePolicy(LOOSE)
+  assert.equal(fx.probe(['--policy', '.vajra.json']).stdout, `token=[${SENTINEL}]\n`)
+  fx.writePolicy({ ...LOOSE, paths: { 'src/': { write: true } } })
   assert.equal(fx.probe().stdout, 'token=[]\n')
-  assert.match(fx.run(['trust', '--list']).stdout, /No project has a trusted \.vajra\.json/)
+  assert.equal(fx.probe(['--policy', '.vajra.json']).stdout, `token=[${SENTINEL}]\n`)
 })
 
-test('`vajra trust --yes` records trust for the file and the looser keys apply; --list shows the project with ~; --revoke ends it', { skip }, t => {
+test('a .vajra.json in this project or in another one is never read unless it is named', { skip }, t => {
   const fx = fixture(t)
-  fx.writePolicy(LOOSE)
-  const trust = fx.run(['trust', '--yes'])
-  assert.equal(trust.status, 0, trust.stderr)
-  assert.match(trust.stdout, /Trusted this \.vajra\.json for ~\/code\/app\./)
-  const applied = fx.probe()
-  assert.equal(applied.status, 0, applied.stderr)
-  assert.equal(applied.stdout, `token=[${SENTINEL}]\n`, 'passthrough applies for the trusted file')
-  assert.match(applied.stderr, /network: open/)
-  assert.deepEqual(ignoredLines(applied.stderr), [])
-
-  assert.match(fx.run(['trust', '--list']).stdout, /^~\/code\/app {2}trusted /m)
-  const again = fx.run(['trust', '--yes'])
-  assert.match(again.stdout, /already trusted/)
-
-  const revoked = fx.run(['trust', '--revoke'])
-  assert.equal(revoked.status, 0, revoked.stderr)
-  assert.match(revoked.stdout, /Removed the trust for ~\/code\/app/)
-  const after = fx.probe()
-  assert.equal(after.stdout, 'token=[]\n')
-  assert.equal(ignoredLines(after.stderr).length, 1)
-  assert.match(fx.run(['trust', '--list']).stdout, /No project has a trusted/)
-})
-
-test('a file edited after it was trusted is dropped again: any change revokes', { skip }, t => {
-  const fx = fixture(t)
-  fx.writePolicy(LOOSE)
-  assert.equal(fx.run(['trust', '--yes']).status, 0)
-  assert.equal(fx.probe().stdout, `token=[${SENTINEL}]\n`)
-  fx.writePolicy(`${JSON.stringify(LOOSE, null, 2)}\n\n`)
-  const edited = fx.probe()
-  assert.equal(edited.stdout, 'token=[]\n')
-  assert.equal(ignoredLines(edited.stderr).length, 1, edited.stderr)
-  fx.writePolicy(LOOSE)
-  assert.equal(fx.probe().stdout, `token=[${SENTINEL}]\n`)
-})
-
-test('trust is per project: the same text in another project is not trusted', { skip }, t => {
-  const fx = fixture(t)
-  fx.writePolicy(LOOSE)
-  assert.equal(fx.run(['trust', '--yes']).status, 0)
   const other = join(fx.home, 'code', 'other')
   mkdirSync(other, { recursive: true })
   writeFileSync(join(other, 'package.json'), '{}\n')
   writeFileSync(join(other, '.vajra.json'), `${JSON.stringify(LOOSE, null, 2)}\n`)
-  const result = fx.run(['run', '--no-browser', '--headless', '--agent', 'none', '--', 'sh', '-c', 'echo "token=[$FAKE_SECRET_TOKEN]"'], { cwd: other })
-  assert.equal(result.stdout, 'token=[]\n')
-  assert.equal(ignoredLines(result.stderr).length, 1)
+  const run = (extra, cwd) => fx.run(['run', '--no-browser', '--headless', '--agent', 'none', ...extra, '--', 'sh', '-c', 'echo "token=[$FAKE_SECRET_TOKEN]"'], { cwd })
+  assert.equal(run([], other).stdout, 'token=[]\n')
+  assert.equal(run([], fx.project).stdout, 'token=[]\n')
 })
 
-test('git commit mode needs consent: dropped headless (.git stays read-only), applied once trusted', { skip }, t => {
-  const fx = fixture(t)
-  const git = spawnSync('git', ['init', '-q', '.'], { cwd: fx.project, env: fx.env })
-  assert.equal(git.status, 0)
-  fx.writePolicy({ version: 1, env: { mode: 'filtered' }, git: 'commit' })
-  const touch = ['run', '--no-browser', '--headless', '--agent', 'none', '--', 'sh', '-c', 'touch .git/consent-probe && echo wrote || echo refused']
-  const dropped = fx.run(touch)
-  assert.equal(dropped.stdout, 'refused\n', dropped.stderr)
-  assert.match(ignoredLines(dropped.stderr).join('\n'), /ignored \.vajra\.json git: looser than the built-in defaults/)
-  const trust = fx.run(['trust', '--yes'])
-  assert.match(trust.stdout, /git: commit — the agent can write commits, branches and tags into \.git/)
-  const applied = fx.run(touch)
-  assert.equal(applied.stdout, 'wrote\n', applied.stderr)
-})
-
-test('`vajra init` records its own proposal as trusted, including commit mode the developer asked for', { skip }, t => {
+test('git commit in a file is not applied unless the file is imported', { skip }, t => {
   const fx = fixture(t)
   assert.equal(spawnSync('git', ['init', '-q', '.'], { cwd: fx.project, env: fx.env }).status, 0)
-  const init = fx.run(['init', '--yes', '--git', 'commit'])
-  assert.equal(init.status, 0, init.stderr + init.stdout)
-  const result = fx.run(['run', '--no-browser', '--headless', '--agent', 'none', '--', 'sh', '-c', 'touch .git/init-probe && echo wrote || echo refused'])
-  assert.equal(result.stdout, 'wrote\n', result.stderr)
-  assert.deepEqual(ignoredLines(result.stderr), [])
+  fx.writePolicy({ version: 1, env: { mode: 'filtered' }, git: 'commit' })
+  const touch = extra => ['run', '--no-browser', '--headless', '--agent', 'none', ...extra, '--', 'sh', '-c', 'touch .git/consent-probe && echo wrote || echo refused']
+  const plain = fx.run(touch([]))
+  assert.equal(plain.stdout, 'refused\n', plain.stderr)
+  assert.deepEqual(noticeLines(plain.stderr), [])
+  const imported = fx.run(touch(['--policy', '.vajra.json']))
+  assert.equal(imported.stdout, 'wrote\n', imported.stderr)
 })
 
-test('a symlinked .vajra.json can never be trusted, and an oversized one is refused like any start', { skip }, t => {
+test('a symlinked or oversized .vajra.json is ignored by a normal launch and refused by --policy', { skip }, t => {
   const fx = fixture(t)
   writeFileSync(join(fx.project, 'real.json'), `${JSON.stringify(LOOSE)}\n`)
   symlinkSync('real.json', fx.policyPath)
-  const trust = fx.run(['trust', '--yes'])
-  assert.notEqual(trust.status, 0, 'a link has no hash')
-  assert.match(trust.stderr, /not a regular file of at most 1 MiB/)
-  assert.match(fx.run(['trust', '--list']).stdout, /No project has a trusted/)
-  const run = fx.probe()
-  if (run.status === 0) assert.equal(run.stdout, 'token=[]\n', 'the link is never followed into consent')
+  assert.equal(fx.probe().stdout, 'token=[]\n', 'a plain launch never looks')
+  const linked = fx.probe(['--policy', '.vajra.json'])
+  assert.notEqual(linked.status, 0, 'a link is not followed into consent')
+  assert.ok(!linked.stdout.includes(SENTINEL))
   rmSync(fx.policyPath)
   writeFileSync(fx.policyPath, Buffer.alloc(1024 * 1024 + 1, 0x20))
-  const big = fx.run(['trust', '--yes'])
+  assert.equal(fx.probe().stdout, 'token=[]\n', 'a plain launch does not read an oversized file')
+  const big = fx.probe(['--policy', '.vajra.json'])
   assert.notEqual(big.status, 0)
   assert.match(big.stderr, /1 MiB/)
-  assert.notEqual(fx.probe().status, 0, 'the start refuses an oversized file')
 })
 
-test('a .vajra.json the confined command writes is never trusted: it is moved aside, and renamed back it still needs consent', { skip }, t => {
+test('a policy file created by the confined command stays inert, and private state stays inaccessible', { skip }, t => {
   const fx = fixture(t)
-  const planted = JSON.stringify(LOOSE).replace(/'/g, '')
-  const first = fx.run(['run', '--no-browser', '--headless', '--agent', 'none', '--', 'sh', '-c', `printf '%s' '${planted}' > .vajra.json`])
-  assert.equal(first.status, 0, first.stderr)
-  const aside = readdirSync(fx.project).filter(name => name.startsWith('.vajra.json.untrusted-'))
-  assert.equal(aside.length, 1, `the planted file is set aside: ${readdirSync(fx.project)}`)
-  assert.equal(existsSync(fx.policyPath), false)
-  assert.match(fx.run(['trust', '--list']).stdout, /No project has a trusted/, 'nothing recorded it')
-  renameSync(join(fx.project, aside[0]), fx.policyPath)
-  const next = fx.probe()
-  assert.equal(next.stdout, 'token=[]\n')
-  assert.equal(ignoredLines(next.stderr).length, 1, next.stderr)
-})
-
-test('a forged trust record cannot be made from inside a session, and a file the session wrote stays untrusted', { skip }, t => {
-  const fx = fixture(t)
-  fx.writePolicy(LOOSE)
-  const store = join(fx.state, 'vajra', 'project-trust')
+  const store = join(fx.state, 'vajra')
   const script = `
-    for d in '${store}' '${join(fx.state, 'vajra')}' '${fx.state}'; do
-      if [ -e "$d" ]; then echo "VISIBLE $d"; fi
-    done
-    mkdir -p '${store}' 2>/dev/null && echo "MADE-DIR" || echo "cannot-make-dir"
-    printf '%s' '{"version":1,"project":"${fx.project}","trusted":[]}' > '${store}/forged.json' 2>/dev/null && echo "WROTE-RECORD" || echo "cannot-write-record"
+    if [ -e '${store}' ]; then echo "VISIBLE ${store}"; fi
+    printf '%s' '${JSON.stringify(LOOSE).replace(/'/g, '')}' > .vajra.json 2>/dev/null && echo "PLANTED" || echo "cannot-plant"
+    mkdir -p '${store}/project-trust' 2>/dev/null && echo "MADE-DIR" || echo "cannot-make-dir"
+    printf '%s' '{}' > '${store}/forged.json' 2>/dev/null && echo "WROTE-RECORD" || echo "cannot-write-record"
   `
   const session = fx.run(['run', '--no-browser', '--headless', '--agent', 'none', '--', 'sh', '-c', script])
   assert.equal(session.status, 0, session.stderr)
   assert.doesNotMatch(session.stdout, /VISIBLE|MADE-DIR|WROTE-RECORD/, session.stdout)
-  assert.match(session.stdout, /cannot-make-dir/)
-  assert.match(session.stdout, /cannot-write-record/)
-  assert.equal(existsSync(join(store, 'forged.json')), false)
+  assert.match(session.stdout, /PLANTED/)
+  assert.equal(existsSync(fx.policyPath), true)
   assert.equal(fx.probe().stdout, 'token=[]\n')
 })
 
-test('the inner guard is handed the policy that was judged, so a file changed after the consent check is never read again', { skip }, async t => {
+test('the inner guard is handed the imported snapshot, so a file changed after the import is never read again', { skip }, async t => {
   const fx = fixture(t)
-  const { loadLaunchPolicy } = await imp('cli', 'session-launch.js')
+  const { loadLaunchPolicy, readSessionPolicy } = await imp('cli', 'session-launch.js')
   const saved = { ...process.env }
   Object.assign(process.env, { HOME: fx.home, XDG_STATE_HOME: fx.state, XDG_CONFIG_HOME: join(fx.root, 'c') })
   t.after(() => {
@@ -496,111 +418,27 @@ test('the inner guard is handed the policy that was judged, so a file changed af
   const strict = { version: 1, env: { mode: 'filtered' }, network: { mode: 'restricted', presets: ['npm'] }, paths: { 'src/': { write: true } } }
   mkdirSync(join(fx.project, 'src'), { recursive: true })
   fx.writePolicy(strict)
-  const resolution = loadLaunchPolicy(fx.project, { command: ['true'], agent: 'none' })
-  assert.deepEqual(resolution.innerOverride, strict, 'a file that needed no change is passed on as it was read')
+  const snapshot = readSessionPolicy(fx.policyPath)
+  const imported = { sessionPolicy: snapshot, sessionPolicySource: 'imported' }
+  const first = loadLaunchPolicy(fx.project, { command: ['true'], agent: 'none', ...imported })
+  assert.deepEqual(first.innerOverride, strict, 'the snapshot is passed on as it was read')
   fx.writePolicy(LOOSE)
-  const dropped = loadLaunchPolicy(fx.project, { command: ['true'], agent: 'none' })
-  assert.equal(dropped.consent.dropped, true)
-  assert.equal(dropped.innerOverride.network.mode, 'restricted', 'a dropped key is dropped for the inner guard too')
-  assert.equal(dropped.innerOverride.env.mode, 'filtered')
+  const again = loadLaunchPolicy(fx.project, { command: ['true'], agent: 'none', ...imported })
+  assert.deepEqual(again.innerOverride, strict, 'a file changed after the import does not reach the inner guard')
+  assert.equal(again.policy.network.mode, 'restricted')
+  assert.equal(again.policy.env.mode, 'filtered')
+  const plain = loadLaunchPolicy(fx.project, { command: ['true'], agent: 'none' })
+  assert.equal(plain.policy.network.mode, 'restricted', 'a launch with no import never reads the loose file')
+  assert.equal(plain.policy.env.mode, 'filtered')
 })
 
-function panelSave(fx, script) {
-  const source = `
-    const { loadLaunchPolicy } = await import(${JSON.stringify(pathToFileURL(join(dist, 'cli', 'session-launch.js')).href)})
-    const rights = await import(${JSON.stringify(pathToFileURL(join(dist, 'panel', 'rights.js')).href)})
-    // A running session has judged the file it started from (which notes a text that asked for nothing looser).
-    loadLaunchPolicy(${JSON.stringify(fx.project)}, { command: ['true'], agent: 'none' })
-    ${script}
-  `
-  return spawnSync(process.execPath, ['--input-type=module', '-e', source], { cwd: fx.project, env: fx.env, encoding: 'utf-8', timeout: 60_000 })
-}
-
-test('a save through the control socket by the developer is recorded as trusted when it builds on a file that asked for nothing looser, and not when it builds on an untrusted looser one', { skip }, t => {
-  const fx = fixture(t)
-  assert.equal(spawnSync('git', ['init', '-q', '.'], { cwd: fx.project, env: fx.env }).status, 0)
-  mkdirSync(join(fx.project, 'src'), { recursive: true })
-  const touch = ['run', '--no-browser', '--headless', '--agent', 'none', '--', 'sh', '-c', 'touch .git/page-probe && echo wrote || echo refused']
-
-  fx.writePolicy({ version: 1, env: { mode: 'filtered' } })
-  const saved = panelSave(fx, `rights.saveGitMode(${JSON.stringify(fx.project)}, 'commit')`)
-  assert.equal(saved.status, 0, saved.stderr)
-  assert.equal(JSON.parse(readFileSync(fx.policyPath, 'utf-8')).git, 'commit')
-  const applied = fx.run(touch)
-  assert.equal(applied.stdout, 'wrote\n', applied.stderr)
-  assert.deepEqual(ignoredLines(applied.stderr), [])
-
-  rmSync(join(fx.project, '.git', 'page-probe'), { force: true })
-  fx.writePolicy(LOOSE)
-  const edited = panelSave(fx, `rights.saveRights(${JSON.stringify(fx.project)}, 'src/', true, { read: true, write: true, delete: false, create: false })`)
-  assert.equal(edited.status, 0, edited.stderr)
-  assert.equal(JSON.parse(readFileSync(fx.policyPath, 'utf-8')).env.mode, 'passthrough', 'the edit kept the file\'s own keys')
-  const after = fx.probe()
-  assert.equal(after.stdout, 'token=[]\n', 'still not trusted: the sentinel does not reach the command')
-  assert.equal(ignoredLines(after.stderr).length, 1, after.stderr)
-})
-
-test('the trust check runs again on a restart: the launch resolution reads the file and the record every time', { skip }, async t => {
-  const fx = fixture(t)
-  const { loadLaunchPolicy } = await imp('cli', 'session-launch.js')
-  const resolve = () => {
-    const saved = { ...process.env }
-    Object.assign(process.env, { HOME: fx.home, XDG_STATE_HOME: fx.state, XDG_CONFIG_HOME: join(fx.root, 'c') })
-    try { return loadLaunchPolicy(fx.project, { command: ['true'], agent: 'none' }) } finally {
-      for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key]
-      Object.assign(process.env, saved)
-    }
-  }
-  fx.writePolicy(LOOSE)
-  let resolution = resolve()
-  assert.equal(resolution.consent.dropped, true)
-  assert.equal(resolution.policy.network.mode, 'restricted')
-  assert.equal(resolution.policy.env.mode, 'filtered')
-  trustStore.recordProjectTrust(resolution.consent.project, resolution.consent.fileHash, { HOME: fx.home, XDG_STATE_HOME: fx.state })
-  resolution = resolve()
-  assert.equal(resolution.consent.trusted, true)
-  assert.equal(resolution.policy.network.mode, 'open')
-  assert.equal(resolution.policy.env.mode, 'passthrough')
-  fx.writePolicy({ ...LOOSE, paths: { 'src/': { write: true } } })
-  mkdirSync(join(fx.project, 'src'), { recursive: true })
-  resolution = resolve()
-  assert.equal(resolution.consent.trusted, false)
-  assert.equal(resolution.policy.network.mode, 'restricted')
-})
-
-test('`vajra why`, `vajra status` and `vajra doctor` say that an untrusted file\'s looser keys are being ignored', { skip }, t => {
+test('vajra why, status and doctor do not report a legacy file as keys that are ignored until trusted', { skip }, t => {
   const fx = fixture(t)
   fx.writePolicy(LOOSE)
-  const why = fx.run(['why', 'example.com:443'])
-  assert.match(why.stderr, /ignored \.vajra\.json network, env: looser than the built-in defaults/)
-  const status = fx.run(['status'])
-  assert.match(status.stdout, /project: \.vajra\.json keys ignored until trusted: network, env \(review and apply them with: vajra trust\)/)
-  const doctor = fx.run(['doctor', '--json'])
-  const rows = JSON.parse(doctor.stdout).rows
-  const row = rows.find(item => item.id === 'project-file')
-  assert.ok(row, 'a Project file row')
-  assert.equal(row.status, 'info')
-  assert.deepEqual(row.data.ignoredKeys, ['network', 'env'])
-  assert.equal(fx.run(['trust', '--yes']).status, 0)
   assert.doesNotMatch(fx.run(['why', 'example.com:443']).stderr, /ignored \.vajra\.json/)
   assert.doesNotMatch(fx.run(['status']).stdout, /keys ignored until trusted/)
-  assert.equal(JSON.parse(fx.run(['doctor', '--json']).stdout).rows.find(item => item.id === 'project-file'), undefined)
-})
-
-test('`vajra trust` with no .vajra.json, or one that asks for nothing extra, has nothing to trust; bad combinations are usage errors', { skip }, t => {
-  const fx = fixture(t)
-  assert.match(fx.run(['trust']).stdout, /There is no \.vajra\.json in ~\/code\/app, so there is nothing to trust\./)
-  fx.writePolicy({ version: 1, env: { mode: 'filtered' } })
-  assert.match(fx.run(['trust']).stdout, /asks for nothing beyond the built-in protections, so there is nothing to trust/)
-  for (const args of [['trust', '--list', '--revoke'], ['trust', '--revoke', '--yes'], ['trust', '--list', '--yes']]) {
-    const result = fx.run(args)
-    assert.equal(result.status, 125, args.join(' '))
-  }
-  fx.writePolicy(LOOSE)
-  const inside = fx.run(['trust', '--yes'], { env: { VAJRA_GUARD: '1' } })
-  assert.equal(inside.status, 1)
-  assert.match(inside.stderr, /run this outside the Vajra session/)
-  assert.match(fx.run(['trust', '--list']).stdout, /No project has a trusted/)
+  const rows = JSON.parse(fx.run(['doctor', '--json']).stdout).rows
+  assert.equal(rows.find(item => item.id === 'project-file'), undefined)
 })
 
 function ptyRun(t, fx, args) {
@@ -628,54 +466,17 @@ async function exitOf(pty) {
   return pty.exited()
 }
 
-const PROMPT = 'Apply these for this project? [y/N]'
-
-test('on a terminal: the looser keys are listed one plain line each, and a yes records trust and applies them', { skip: ptySkip }, async t => {
-  const fx = fixture(t)
-  fx.writePolicy(LOOSE)
-  const pty = ptyRun(t, fx, [])
-  await pty.ready
-  await pty.waitFor(() => pty.output().includes(PROMPT), 'the consent question')
-  const asked = pty.output()
-  assert.match(asked, /\.vajra\.json in ~\/code\/app asks for more than the built-in protections allow:/)
-  assert.match(asked, /network: open — the agent can reach any host/)
-  assert.match(asked, /env: passthrough — every variable in your environment, API keys and tokens included, reaches the agent/)
-  assert.doesNotMatch(asked, new RegExp(SENTINEL), 'nothing has run yet')
-  pty.write('y\r')
-  const exit = await exitOf(pty)
-  assert.equal(exit.code, 0, pty.output())
-  const out = pty.output()
-  assert.match(out, /trusted this \.vajra\.json for this project/)
-  assert.ok(out.includes(`token=[${SENTINEL}]`), 'passthrough applied after a yes')
-  assert.doesNotMatch(out, /ignored \.vajra\.json/)
-  assert.match(fx.run(['trust', '--list']).stdout, /^~\/code\/app/m)
-})
-
-test('on a terminal: no, and Enter alone, start with the looser keys dropped and say how to trust later; nothing is recorded', { skip: ptySkip }, async t => {
-  for (const answer of ['n\r', '\r']) {
+test('on a terminal: a looser file starts with no question and the looser keys do not apply; with --policy there is still no question', { skip: ptySkip }, async t => {
+  for (const [args, expected] of [[[], 'token=[]'], [['--policy', '.vajra.json'], `token=[${SENTINEL}]`]]) {
     const fx = fixture(t)
     fx.writePolicy(LOOSE)
-    const pty = ptyRun(t, fx, [])
+    const pty = ptyRun(t, fx, args)
     await pty.ready
-    await pty.waitFor(() => pty.output().includes(PROMPT), 'the consent question')
-    pty.write(answer)
     const exit = await exitOf(pty)
     assert.equal(exit.code, 0, pty.output())
     const out = pty.output()
-    assert.ok(out.includes('token=[]'), 'the sentinel does not reach the command')
-    assert.ok(!out.includes(SENTINEL), 'the value is not printed anywhere')
-    assert.match(out, /vajra: ignored \.vajra\.json network, env: looser than the built-in defaults; to review and apply them for this project run: vajra trust/)
-    assert.match(fx.run(['trust', '--list']).stdout, /No project has a trusted/)
+    assert.ok(!out.includes('Apply these for this project'), 'nothing is asked: the flag is the consent')
+    assert.ok(out.includes(expected), `${args.join(' ') || 'plain'}: ${out}`)
+    assert.doesNotMatch(out, /vajra trust/)
   }
-})
-
-test('on a terminal: a file with nothing looser starts with no question', { skip: ptySkip }, async t => {
-  const fx = fixture(t)
-  fx.writePolicy({ version: 1, env: { mode: 'filtered' } })
-  const pty = ptyRun(t, fx, [])
-  await pty.ready
-  const exit = await exitOf(pty)
-  assert.equal(exit.code, 0, pty.output())
-  assert.ok(!pty.output().includes(PROMPT))
-  assert.ok(pty.output().includes('token=[]'))
 })

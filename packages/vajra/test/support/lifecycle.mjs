@@ -188,7 +188,7 @@ export function sessions(fx) {
 
 export async function startRun(fx, { mode = 'loop', publish, loopback, extra = [], env = {}, stdio = ['pipe', 'pipe', 'pipe'], viaParent = false } = {}) {
   if (!existsSync(join(fx.bin, 'lifeagent'))) fake(fx, 'lifeagent', FAKE_AGENT)
-  const args = [cli, 'run', '--headless', '--project', fx.project, '--agent', 'none', '--network', 'restricted',
+  const args = [cli, 'run', '--headless', '--project', fx.project, '--policy', join(fx.project, '.vajra.json'), '--agent', 'none', '--network', 'restricted',
     ...(publish === undefined ? [] : ['--publish', String(publish)]),
     ...(loopback === undefined ? [] : ['--allow-loopback', String(loopback)]),
     ...extra, '--', 'lifeagent', mode]

@@ -12,7 +12,7 @@
 <ul>
 <li>A kernel with no Landlock at all is refused with no way around it.</li>
 <li>For a partly-enforcing kernel (ABI 1–2) only, <code>VAJRA_ALLOW_DEGRADED=1</code> in the environment of the <code>vajra</code> command opts in to running with a loud <code>DEGRADED SANDBOX</code> warning naming what is not enforced (on ABI 2 and below, truncating files; on ABI 1 also moving files between directories).</li>
-<li>It is deliberately not a <code>.vajra.json</code> key: accepting a weaker sandbox is the starter&rsquo;s decision, never the project&rsquo;s.</li>
+<li>It is deliberately not a policy key: accepting a weaker sandbox is the starter&rsquo;s decision, never the project&rsquo;s.</li>
 <li>Above the floor, <code>vajra doctor</code>&rsquo;s Sockets row lists each newer Landlock feature and whether Vajra uses it — of the above-floor features, only ABI 6 abstract-unix-socket scoping (Linux 6.12+) is turned on.</li>
 </ul>
 
@@ -41,9 +41,9 @@
 <li><strong>Project refused (125):</strong> the project is the home directory, a parent of it, <code>/</code>, or a system directory. Move into a project folder inside home, or — for home itself only — pass <code>--allow-home-project</code> (with a warning; then make sure the state directory is outside the project, for example by setting <code>XDG_STATE_HOME</code>).</li>
 <li><strong>Root start refused (125):</strong> a confined start as uid 0 is refused so state is never created root-owned. <code>VAJRA_ALLOW_ROOT=1</code> opts in for a disposable root container only.</li>
 <li><strong>Host refused:</strong> check with <code>vajra why &lt;host&gt;:443</code>, allow it live in the dashboard, or add it everywhere with <code>vajra config set &lt;agent&gt; network.allow &lt;host&gt;:443</code>. A tool that ignores proxy variables fails closed by design — it has no route out at all.</li>
-<li><strong>Path refused:</strong> <code>vajra why &lt;path&gt;</code> names the deciding rule and the fix (a <code>.vajra.json</code> right, or a user-config <code>grants</code> entry outside the project). Rules Landlock cannot express exactly — a right taken away below a granted folder, <code>delete</code> on one file, a hidden name inside a writable folder — are refused at startup, never loosened: restructure the grant instead.</li>
+<li><strong>Path refused:</strong> <code>vajra why &lt;path&gt;</code> names the deciding rule and the fix — session policy options such as <code>--allow-write</code>, <code>--allow-delete</code>, <code>--deny-read</code>, <code>--permissions-from</code> or <code>--policy &lt;path&gt;</code>, a dashboard draft restarted into a running session, or a user-config <code>grants</code> entry outside the project. A checkout <code>.vajra.json</code> is never read. Rules Landlock cannot express exactly — a right taken away below a granted folder, <code>delete</code> on one file, a hidden name inside a writable folder — are refused at startup, never loosened: restructure the grant instead.</li>
 <li><strong>Session shows <code>stale</code> in <code>vajra status</code>:</strong> its outer process is gone (crashed, or killed so no end mark was written). It is history, not running; <code>vajra stop</code> reports and skips it without signalling anything.</li>
-<li><strong><code>changed</code> rules marker:</strong> the <code>.vajra.json</code> on disk differs from the rules the session started with. Run <code>vajra restart</code> (or Apply in the dashboard) to apply them; the agent is resumed.</li>
+<li><strong><code>RULES</code> column:</strong> <code>recorded</code> means the session has permissions revisions in <code>vajra.db</code> and runs its latest recorded rules; editing a checkout <code>.vajra.json</code> changes nothing. An older session without recorded permissions falls back to <code>changed</code>/<code>current</code> from its start hash. Use <code>vajra session permissions &lt;id&gt;</code> to see each revision, and the dashboard (or <code>vajra restart</code>) to apply changes.</li>
 <li><strong>Kernel limits not active:</strong> automatic cgroup2 limits need a delegated, writable, user-owned parent.
 <ul>
 <li><code>vajra doctor</code>&rsquo;s Cgroups row says <code>auto: unavailable (&lt;reason&gt;; fix)</code> — info-only; sessions run on the polling guards either way.</li>
@@ -64,7 +64,7 @@
 <h3 id="faq-shared-login">Why can one agent in the plain shell read another&rsquo;s login?</h3>
 <p>Because the plain shell grants every installed agent by default, so it works with no tweaking. Scope it with <code>--agent &lt;list&gt;</code>, or use the direct form (<code>vajra claude</code>) which grants only that one agent&rsquo;s state.</p>
 <h3 id="faq-rights-change">Can rights change without restarting the session?</h3>
-<p>Only network additions: Allow takes effect on the next attempt with no restart. Removals and mode switches are written to <code>.vajra.json</code> but apply at <strong>Apply and restart shell</strong> (or <code>vajra restart</code>); rights and Git edits are staged in the dashboard and apply when the reviewed batch is saved and the shell restarts, which resumes the agent with its continue option.</p>
+<p>Only network additions: Allow takes effect on the next attempt with no restart and is recorded as a new permissions revision. Removals and mode switches update the session&rsquo;s pending rules and apply at <strong>Apply and restart shell</strong> (or <code>vajra restart</code>); rights and Git edits are staged in the dashboard and apply when the reviewed batch is saved and the shell restarts under those pending rules, which resumes the agent with its continue option. No checkout <code>.vajra.json</code> is written; each start, restart under changed rules and live host addition appends a revision in <code>vajra.db</code>.</p>
 
 <h2 id="changelog">Changelog</h2>
 <p><a target="_blank" rel="noopener noreferrer" href="#" data-config-href="changelogUrl">Changelog</a></p>

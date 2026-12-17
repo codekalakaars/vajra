@@ -299,7 +299,7 @@ test('a create folder cannot be made to hold a whiteout device node by a rename'
   assert.equal(lstatSync(join(root, 'drop-t')).isFile(), true)
 })
 
-test('the policy vajra init proposes lets output folders be replaced and keeps the rest of the project pinned', { skip }, async t => {
+test('the init proposal with the output folders made writable lets them be replaced and keeps the rest pinned', { skip }, async t => {
   const { ECOSYSTEMS } = await import(pathToFileURL(join(dist, 'ecosystems', 'index.js')).href)
   const { detectProject } = await import(pathToFileURL(join(dist, 'cli', 'init-proposal.js')).href)
   const root = fixture(t, {}, [], {})
@@ -313,8 +313,10 @@ test('the policy vajra init proposes lets output folders be replaced and keeps t
   writeFileSync(join(root, 'README.md'), 'readme\n')
   mkdirSync(join(root, 'misc')); writeFileSync(join(root, 'misc', 'a.md'), 'a\n')
   const proposal = detectProject(root, { agentPresets: [] })
-  writeFileSync(join(root, '.vajra.json'), JSON.stringify(proposal.policy))
   assert.equal(proposal.policy.default.create, true)
+  // The proposal grants no write; the developer makes the output folders writable.
+  for (const output of outputs) proposal.policy.paths[`${output}/`] = { write: true, delete: true }
+  writeFileSync(join(root, '.vajra.json'), JSON.stringify(proposal.policy))
 
   const before = snapshot(root)
   const pinned = ['rm -f README.md', 'rm -rf misc', 'mv misc misc2', 'rm -f misc/a.md', 'rm -f .vajra.json', 'echo x > t && mv -f t README.md', 'echo x > t && mv -f t package.json', 'rm -f package.json', 'rm -f Cargo.toml']
@@ -339,7 +341,7 @@ test('the policy vajra init proposes lets output folders be replaced and keeps t
   }
 })
 
-test('the policy vajra init proposes beside a hidden secret keeps its neighbours editable and the secret unreachable', { skip: skip || (python ? false : 'python3 is not installed') }, async t => {
+test('grants made beside a hidden secret keep those paths editable and the secret unreachable', { skip: skip || (python ? false : 'python3 is not installed') }, async t => {
   const { detectProject } = await import(pathToFileURL(join(dist, 'cli', 'init-proposal.js')).href)
   const root = fixture(t, {}, ['src/sub', 'components'], {
     '.rename2.py': RENAME2,
@@ -352,9 +354,8 @@ test('the policy vajra init proposes beside a hidden secret keeps its neighbours
   rmSync(join(root, '.vajra.json'))
   const proposal = detectProject(root, { agentPresets: [] })
   assert.equal(proposal.policy.paths['src/'], undefined)
-  assert.deepEqual(proposal.policy.paths['src/index.js'], { write: true })
-  assert.deepEqual(proposal.policy.paths['src/sub/'], { write: true, delete: true })
-  assert.deepEqual(proposal.policy.paths['components/'], { write: true, delete: true })
+  // A developer's grants around the secret: the file and folders beside it, never src/ as a whole.
+  Object.assign(proposal.policy.paths, { 'src/index.js': { write: true }, 'src/sub/': { write: true, delete: true }, 'components/': { write: true, delete: true } })
   writeFileSync(join(root, '.vajra.json'), JSON.stringify(proposal.policy))
 
   const allowed = runInView(root, 'echo new > src/index.js && echo n > src/sub/new.js && mv src/sub/new.js src/sub/made.js && echo c > components/New.js && echo r > rootnew.txt && cat src/index.js src/sub/made.js components/New.js rootnew.txt', bwrap, { networkMode: 'open' })
@@ -407,7 +408,8 @@ test('the policy vajra init proposes beside a hidden secret keeps its neighbours
   rmSync(join(rooted, '.vajra.json'))
   const rootedProposal = detectProject(rooted, { agentPresets: [] })
   assert.deepEqual(rootedProposal.policy.default, {})
-  assert.deepEqual(rootedProposal.blockedFolders, [{ folder: '', secrets: ['.env'], expanded: 0, capped: false }])
+  assert.deepEqual(rootedProposal.blockedFolders, [{ folder: '', secrets: ['.env'] }])
+  Object.assign(rootedProposal.policy.paths, { 'package.json': { write: true }, 'src/': { write: true, delete: true } })
   writeFileSync(join(rooted, '.vajra.json'), JSON.stringify(rootedProposal.policy))
   const refused = runInView(rooted, 'echo x > newroot.txt', bwrap, { networkMode: 'open' })
   assert.notEqual(refused.status, 0, 'creating at the root stays blocked while a root secret is hidden')

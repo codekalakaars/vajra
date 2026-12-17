@@ -52,20 +52,23 @@ With nothing configured, the network is **restricted** to:
   gets none);
 - the registry of each ecosystem found at the project root.
 
-This also applies to a project file with no `network` key, and to
-`--preset review`.
+This also applies to `--preset review`, and to a policy passed with `--policy`
+that omits `network` (or states no mode). A policy passed with `--policy` that
+does state `network` uses that key as given.
 
 | What sets the network | Effect on the default |
 |-----------------------|-----------------------|
 | Your configuration's `network.allow` | **Adds** hosts |
 | Your configuration's `network.presets` | Replaces the base that hosts are added to |
 | Your configuration's `network.mode: open` | Opens the network |
-| A project's `network` key | That project's complete list, limited to what yours permits |
+| A policy passed with `--policy <path>`: its `network` key | That policy's complete list, as given for the session |
 | `--network open\|restricted` | Replaces everything, for one run |
 
-A cloned project that asks for more than your limit (an open network or extra
-hosts) is ignored until you [trust that exact file](user-config.md#your-consent-to-one-file).
-See also [how `network.allow` adds](user-config.md#your-networkallow-adds-to-the-default).
+A checkout `.vajra.json` is never read at launch, so its `network` key never
+applies; use `--policy <path>` for a reviewed file, the dashboard for a running
+session, or your configuration. The legacy `vajra trust` record authorises
+nothing. See also
+[how `network.allow` adds](user-config.md#your-networkallow-adds-to-the-default).
 An open session prints `network: NOT restricted`.
 
 A host that was never measured, such as a login page or another provider's API,
@@ -90,8 +93,9 @@ versioned data: they are never fetched or updated while a shell runs.
 `vajra config show` and the [dashboard](dashboard.md) show the resulting
 list.
 
-**Changing it while running:** adding a host in the dashboard
-works at once. Removing a host or switching mode waits for a restart.
+**Changing it while running:** adding a host in the dashboard works at once
+and appends a permissions revision. Removing a host or switching mode waits for
+a restart.
 
 ### Agent presets
 
@@ -185,7 +189,8 @@ vajra run --learn-network -- <command>
 ```
 
 The same namespace and proxy, but any host on port 443 is let through and
-recorded. At the end you get a `network` key to paste into `.vajra.json`.
+recorded. At the end you get a `network` key to put in a policy file you pass
+with `--policy <path>`, or in your configuration.
 
 - It keeps the other checks, and there is still no direct route out.
 - It is **not** restricted: the status lines say `network: learning (…)` and warn.
