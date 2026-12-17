@@ -43,64 +43,19 @@ example a host-side command that writes the image to a file in the project, or a
 deliberate, narrowly scoped clipboard bridge — rather than granting the display
 server wholesale.
 
-## Success messages stay on the dashboard after the work is done
+## The permissions and `--policy` work is on `staging`, not on `main`
 
-**Status:** Open
+**Status:** Open (waiting for the word to promote)
 
-**What happens**
+The work merged to `staging` in #51. `main` does not have it, so the CLI there
+still reads a checkout's `.vajra.json` on its own. `staging` goes to `main` only
+when explicitly asked.
 
-The dashboard banner keeps an old success message on screen after the action it
-announced has finished. Saving the draft shows "Saved the unsaved changes.
-Restarting the shell…", applying a change shows "Restarting the shell...",
-restarting shows "Restart requested.", and stopping shows "Stopped." — and the
-text stays at the top of the page once the shell has restarted and the session
-is running again, until another message replaces it or the tab is reloaded.
-
-**Expected**
-
-A message that reports a completed action should disappear when that work is
-done. Once the restart it announced has landed, the session poll should clear
-the note: the banner should not describe a restart that is already over. Only
-messages that describe current state — a problem with the rules, a lost
-connection — are meant to stay.
-
-**Why it stays**
-
-`show(text, isError, kind)` (`packages/vajra/src/ui/page.ts`) sets
-`bannerKind` to `'message'` when no kind is given, and nothing ever hides that
-kind: the success calls all pass `false` as the error flag and no kind. Only
-`'connection'` is cleared when a poll succeeds (`hideConnectionBanner`) and only
-`'detail'` is cleared at the end of a detail poll; `'message'` is left alone.
-`#banner` is one element shared by every message, so the last success text
-outlives the action.
-
-**Possible direction**
-
-Teach the banner which message is a receipt and when the receipt is spent: keep
-the text with the action it came from, and hide it on the first successful poll
-where the announced change is visible (the restart has completed, the rules now
-match, the session is running). Errors, the connection note and the
-rules-cannot-be-used banner stay as they are, because they describe the present.
-A timer alone is the wrong trigger — the point is that the message ends when the
-work ends, not after a fixed delay.
-
-## The permissions and `--policy` work is not in a pull request yet
-
-**Status:** Open
-
-**What is left**
-
-The work is pushed to `fix/dashboard-rights-defaults` (commit `f822fa8`) but has
-no PR. `main` and `staging` do not have it, so the CLI there still reads the
-project's `.vajra.json` on its own.
-
-- Open the PR into `staging`, then `main`.
-- The three docs pages rolled back in #50 (`commands`, `overview`,
-  `quickstart` under `site/src/content/docs/`) describe the read-only default
-  and must be re-applied when this reaches `main`. The branch already has the
-  updated text.
-- The branch is far from `main` in `site/` and `ci.yml`; expect conflicts to
-  resolve in favour of `main`'s versions, as in the last merge.
+- The three docs pages rolled back on `main` in #50 (`commands`, `overview`,
+  `quickstart` under `site/src/content/docs/`) describe the read-only default.
+  `staging` already has the updated text, so promoting `staging` brings it back.
+- Expect conflicts in `site/` and `ci.yml` when promoting; resolve them in
+  favour of `staging`'s versions.
 
 ## CI still runs everything on the first push of a branch cut from `main`
 

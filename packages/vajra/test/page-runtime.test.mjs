@@ -1870,3 +1870,94 @@ test('dashboard: hostile strings from the control socket appear only as text', a
   collect(h.document.body)
   assert.ok(!tags.has('IMG'), `no IMG element was created (tags: ${[...tags].join(',')})`)
 })
+
+// A message that reports work already started or done ends when that work is over; one that describes the present stays.
+test('dashboard: "Restarting the shell" ends once the restart is over, and not before it has been on screen long enough to read', async () => {
+  let phase = 'pending'
+  const { harness: h } = bootDashboard({
+    sessions: [uiSummary('sess-1')],
+    details: { 'sess-1': uiDetail() },
+    control: () => (phase === 'restarting' ? null : uiControl({ change: { kind: phase === 'pending' ? 'restart' : 'none', reasons: [], added: [] } })),
+  })
+  await h.flush()
+  h.click(h.button('Apply and restart shell'))
+  await h.flush()
+  assert.match(h.textOf('banner-text'), /Restarting the shell/)
+
+  // The restart is already over and nothing is pending, but the message has only just appeared.
+  phase = 'done'
+  await h.runIntervals()
+  assert.equal(h.byId('banner').hidden, false, 'a message stays on screen long enough to read')
+
+  // While the shell is away the receipt stays, however long it has been.
+  h.advanceTime(3000)
+  phase = 'restarting'
+  await h.runIntervals()
+  assert.equal(h.byId('banner').hidden, false, 'the restart is still going on')
+
+  // It is back with nothing pending: the message describes a restart that is over.
+  phase = 'done'
+  await h.runIntervals()
+  assert.equal(h.byId('banner').hidden, true, 'the finished restart is no longer announced')
+})
+
+test('dashboard: a restart too quick to show a gap is taken as over after three quiet polls', async () => {
+  const { harness: h } = bootDashboard({
+    sessions: [uiSummary('sess-1')],
+    details: { 'sess-1': uiDetail() },
+  })
+  await h.flush()
+  h.click(h.button('Restart session'))
+  await h.flush()
+  assert.match(h.textOf('banner-text'), /restart requested/)
+  // The click itself is followed by one poll, which counts as the first of the three.
+  h.advanceTime(3000)
+  await h.runIntervals()
+  assert.equal(h.byId('banner').hidden, false, 'two polls are not yet enough')
+  await h.runIntervals()
+  assert.equal(h.byId('banner').hidden, true)
+})
+
+test('dashboard: a restart message stays while the session still has rules waiting for a restart', async () => {
+  const { harness: h } = bootDashboard({
+    sessions: [uiSummary('sess-1', { rulesChanged: true })],
+    details: { 'sess-1': uiDetail({ rulesChanged: true }) },
+  })
+  await h.flush()
+  h.click(h.button('Restart to apply the new rules'))
+  await h.flush()
+  h.advanceTime(10_000)
+  for (let i = 0; i < 4; i += 1) await h.runIntervals()
+  assert.equal(h.byId('banner').hidden, false, 'the new rules are not applied yet, so the message still holds')
+})
+
+test('dashboard: "Stopped" ends once the session is no longer running', async () => {
+  const sessions = [uiSummary('sess-1')]
+  const { harness: h } = bootDashboard({ sessions, details: { 'sess-1': uiDetail() } })
+  await h.flush()
+  h.click(h.button('Stop session'))
+  await h.flush()
+  h.click(h.button('Yes, stop it'))
+  await h.flush()
+  assert.match(h.textOf('banner-text'), /stopped the session/)
+  h.advanceTime(3000)
+  await h.runIntervals()
+  assert.equal(h.byId('banner').hidden, false, 'the session is still listed as running')
+  sessions[0].state = 'ended'
+  await h.runIntervals()
+  assert.equal(h.byId('banner').hidden, true)
+})
+
+test('dashboard: a problem shown after a receipt is not cleared by the polls', async () => {
+  const { harness: h, routes } = bootDashboard({ sessions: [uiSummary('sess-1')], details: { 'sess-1': uiDetail() } })
+  await h.flush()
+  h.click(h.button('Restart session'))
+  await h.flush()
+  h.routes = url => (url === '/api/sessions' ? { networkError: new Error('fetch failed') } : routes(url))
+  await h.runIntervals()
+  h.advanceTime(10_000)
+  assert.match(h.textOf('banner-text'), /Lost the connection/)
+  await h.runIntervals()
+  assert.equal(h.byId('banner').hidden, false, 'a lost connection is current state and stays')
+  assert.equal(h.byId('banner').className, 'error')
+})
