@@ -19,6 +19,9 @@ once the first release is published.
   use it. On by default; `--no-clipboard-images` turns it off for a run. Each
   image given is noted in `vajra activity show`, the setting is in
   `vajra session permissions`, and the folder is removed when the session ends.
+  The broker serves an image only while you are at the keyboard (the terminal
+  had input within about ten seconds), and lasts for the whole run, so images
+  saved before a restart can still be read after it.
   Needs `xclip` (X11) or `wl-clipboard` (Wayland) on the host.
 - **Per-session permissions.** Use `--allow-write`, `--allow-delete` and
   `--deny-read` to set rights for one session. `--permissions-from <session>`

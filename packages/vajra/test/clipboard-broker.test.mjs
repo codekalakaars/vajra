@@ -4,16 +4,20 @@ import { spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { setTimeout as delay } from 'node:timers/promises'
+import { ptyAvailable, spawnPty } from './support/pty.mjs'
 
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const load = path => import(pathToFileURL(join(dist, path)).href)
-const { readClipboardImage, imageKind, startBroker, MAX_IMAGE_BYTES } = await load('session/clipboard.js')
+const { readClipboardImage, imageKind, startBroker, terminalInputAge, MAX_IMAGE_BYTES } = await load('session/clipboard.js')
 const { probeBubblewrap } = await load('view/launch.js')
 const view = probeBubblewrap()
 const skip = view.works ? false : `bubblewrap cannot build the view here: ${view.detail}`
+const ptyProblem = ptyAvailable()
+const skipPty = skip || ptyProblem
 
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('fake-image-bytes')])
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3])
@@ -120,6 +124,44 @@ test('the broker answers types, bytes and a saved copy, reads the clipboard once
   assert.equal(existsSync(broker.dir), false, 'the folder is removed with the broker')
 })
 
+
+test('the broker serves a request only while the terminal has had input within the window, and says why when it refuses', async t => {
+  const parent = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-broker-')))
+  t.after(() => rmSync(parent, { recursive: true, force: true }))
+  const env = x11(toolDir(t, ['xclip']))
+  const { runner } = runnerFor({ types: ['image/png'], data: { 'image/png': PNG } })
+  let age = 500
+  const refusals = []
+  const broker = startBroker({ parent, env, runner, enabled: () => true, served: () => {}, refused: reason => refusals.push(reason), typing: { age: () => age, windowMs: 10_000 } })
+  const socket = join(broker.dir, 'clip.sock')
+  for (let i = 0; i < 50 && !existsSync(socket); i += 1) await new Promise(resolve => setTimeout(resolve, 20))
+  t.after(() => broker.close())
+
+  assert.equal((await ask(socket, '{"op":"types"}\n')).head.ok, true, 'typed a moment ago')
+  age = 9_900
+  assert.equal((await ask(socket, '{"op":"types"}\n')).head.ok, true, 'just inside the window')
+  age = 10_100
+  const idle = (await ask(socket, '{"op":"save"}\n')).head
+  assert.equal(idle.ok, false)
+  assert.match(idle.error, /has not typed in their terminal/)
+  age = null
+  assert.match((await ask(socket, '{"op":"get"}\n')).head.error, /no terminal/)
+  assert.equal(refusals.length, 2, 'each refusal is reported')
+})
+
+test('terminalInputAge is null with no terminal and small for a fresh terminal', { skip: skipPty }, async t => {
+  assert.equal(terminalInputAge(99), null, 'not an open descriptor')
+  assert.equal(terminalInputAge(2, Date.now()) === null || typeof terminalInputAge(2) === 'number', true)
+  const probe = `import(${JSON.stringify(pathToFileURL(join(dist, 'session', 'clipboard.js')).href)}).then(m => console.log('AGE=' + m.terminalInputAge(0)))`
+  const pty = spawnPty({ argv: [process.execPath, '-e', probe], cwd: tmpdir(), env: { ...process.env } })
+  t.after(() => pty.kill())
+  await pty.ready
+  await pty.waitFor(() => /AGE=\d/.test(pty.output()), 'the age', 15_000)
+  assert.ok(Number(pty.output().match(/AGE=([\d.]+)/)[1]) < 5_000)
+  const piped = spawnSync(process.execPath, ['-e', probe], { encoding: 'utf-8', input: '' })
+  assert.match(piped.stdout, /AGE=null/)
+})
+
 function sessionFixture(t) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-clip-e2e-')))
   t.after(() => rmSync(root, { recursive: true, force: true }))
@@ -139,61 +181,111 @@ function sessionFixture(t) {
     'esac',
     '',
   ].join('\n'), { mode: 0o755 })
-  const env = { ...process.env, HOME: join(root, 'home'), XDG_STATE_HOME: join(root, 'state'), XDG_CONFIG_HOME: join(root, 'config'), XDG_RUNTIME_DIR: '', TMPDIR: outerTmp, DISPLAY: ':9', CLIPLOG: log, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' }
-  delete env.WAYLAND_DISPLAY
-  env.PATH = `${bin}:${process.env.PATH}`
-  const run = (script, { flags = [], mode = 'image' } = {}) => {
-    writeFileSync(join(project, 'probe.sh'), script)
-    return spawnSync(process.execPath, [cli, 'run', '--no-browser', '--agent', 'none', ...flags, '--', 'sh', 'probe.sh'], { cwd: project, env: { ...env, CLIPMODE: mode }, encoding: 'utf-8', timeout: 60_000 })
+  const env = {
+    PATH: `${bin}:${dirname(process.execPath)}:/usr/local/bin:/usr/bin:/bin`,
+    HOME: join(root, 'home'), XDG_STATE_HOME: join(root, 'state'), XDG_CONFIG_HOME: join(root, 'config'), XDG_RUNTIME_DIR: join(root, 'run'),
+    TMPDIR: outerTmp, DISPLAY: ':9', CLIPLOG: log, SHELL: '/bin/bash', TERM: 'xterm-256color', LANG: 'C.UTF-8',
+    GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null',
   }
-  return { root, outerTmp, log, run, asked: () => (existsSync(log) ? readFileSync(log, 'utf-8') : ''), textAsked: () => existsSync(`${log}.text`) }
+  mkdirSync(env.XDG_RUNTIME_DIR, { recursive: true, mode: 0o700 })
+  return { root, project, outerTmp, env, log, asked: () => (existsSync(log) ? readFileSync(log, 'utf-8') : ''), textAsked: () => existsSync(`${log}.text`) }
 }
 
-test('in a real session, Ctrl+V-style reads and vajra-paste give the shell the copied image, and only that', { skip }, t => {
+// The session runs on a real terminal, since the typing check needs one: commands are typed into its shell, which is also what keeps the terminal's input fresh.
+async function terminalSession(t, fx, { flags = [], mode = 'image', env = {} } = {}) {
+  const pty = spawnPty({ argv: [process.execPath, cli, '--no-browser', '--agent', 'none', '--name', 'clip', ...flags], cwd: fx.project, env: { ...fx.env, CLIPMODE: mode, ...env } })
+  t.after(() => pty.kill())
+  await pty.ready
+  await pty.waitFor(() => pty.output().includes('vajra(clip):'), 'the shell prompt', 30_000)
+  let n = 0
+  return {
+    pty,
+    async run(command) {
+      n += 1
+      const done = `DONE${n}`
+      const from = pty.mark()
+      pty.write(`${command}; echo ${done}-$?-END\r`)
+      const clean = () => pty.output().slice(from).replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '').replace(/\r/g, '')
+      await pty.waitFor(() => new RegExp(`^${done}-\\d+-END`, 'm').test(clean()), `the end of: ${command}`, 30_000)
+      // Everything printed after the typed line, without the echo of the line itself.
+      return clean().split('\n').slice(1).join('\n')
+    },
+  }
+}
+
+test('in a real terminal session, Ctrl+V-style reads and vajra-paste give the shell the copied image, and only that', { skip: skipPty }, async t => {
   const fx = sessionFixture(t)
-  const result = fx.run([
-    'xclip -selection clipboard -t TARGETS -o',
-    'xclip -selection clipboard -t image/png -o | head -c 16 | od -An -c | tr -s " "',
-    'p=$(vajra-paste) && echo "saved=$p" && head -c 4 "$p" | od -An -c | tr -s " "',
-    'touch /tmp/vajra-paste/x 2>&1 | head -1',
-    'echo x > /tmp/vajra-paste/images/y 2>&1 | head -1',
-    'ls /tmp | grep -c vajra-clip- || true',
-    '',
-  ].join('\n'))
-  assert.equal(result.status, 0, result.stderr)
-  const lines = result.stdout.split('\n')
-  assert.equal(lines[0], 'image/png', 'only the image type is offered, not the text types')
-  assert.match(result.stdout, /211 P N G \\r \\n 032 \\n f a k e - i m a/)
-  assert.match(result.stdout, /saved=\/tmp\/vajra-paste\/images\/\d+-[0-9a-f]{6}\.png/)
-  assert.match(result.stdout, /Read-only file system/)
-  assert.equal(lines.at(-2), '0', 'no other session folder is visible')
+  const shell = await terminalSession(t, fx)
+  const types = await shell.run('xclip -selection clipboard -t TARGETS -o')
+  assert.match(types, /^image\/png$/m, 'only the image type is offered')
+  assert.doesNotMatch(types, /UTF8_STRING|text\/plain/)
+  const bytes = await shell.run('xclip -selection clipboard -t image/png -o | head -c 16 | od -An -c | tr -s " "')
+  assert.match(bytes, /211 P N G \\r \\n 032 \\n f a k e - i m a/)
+  const saved = await shell.run('p=$(vajra-paste) && echo "saved=$p" && head -c 4 "$p" | od -An -c | tr -s " "')
+  assert.match(saved, /saved=\/tmp\/vajra-paste\/images\/\d+-[0-9a-f]{6}\.png/)
+  assert.match(saved, /211 P N G/)
+  assert.match(await shell.run('touch /tmp/vajra-paste/x'), /Read-only file system/)
+  assert.match(await shell.run('echo x > /tmp/vajra-paste/images/y'), /Read-only file system/)
+  assert.match(await shell.run('ls /tmp | grep -c vajra-clip- || true'), /^0$/m, 'no other session folder is visible')
   assert.equal(fx.textAsked(), false, 'the clipboard text was never requested')
   assert.ok(!/UTF8_STRING|text\/plain/.test(fx.asked().split('\n').filter(line => !/TARGETS/.test(line)).join('\n')), fx.asked())
+  shell.pty.write('exit\r')
+  await shell.pty.waitExit(30_000)
   assert.deepEqual(readdirSync(fx.outerTmp).filter(name => name.startsWith('vajra-clip-')), [], 'the session folder is removed when the session ends')
 })
 
-test('a clipboard holding only text gives the shell nothing, and its text is never read', { skip }, t => {
+test('a request made while nobody is typing is refused', { skip: skipPty }, async t => {
   const fx = sessionFixture(t)
-  const result = fx.run('xclip -selection clipboard -t TARGETS -o; echo "targets=$?"; vajra-paste; echo "paste=$?"', { mode: 'text' })
-  assert.equal(result.status, 0, result.stderr)
-  assert.match(result.stdout, /targets=1/)
+  // The window is shortened for the test so the idle stretch is a couple of seconds, not ten. (It is not used to show that a keystroke makes a request work: the kernel refreshes a terminal's access time at most once every eight seconds, so that is shown with the real window, in the first terminal test.)
+  const shell = await terminalSession(t, fx, { env: { VAJRA_TEST_TYPING_WINDOW_MS: '1000' } })
+  const idle = await shell.run('sleep 2.5; vajra-paste')
+  assert.match(idle, /has not typed in their terminal/)
+  assert.equal(fx.asked(), '', 'the clipboard was not read for a refused request')
+})
+
+test('with no terminal there is nothing to show the user is at the keyboard, so no image is given', { skip }, t => {
+  const fx = sessionFixture(t)
+  // No --headless: this is a session whose standard input is a pipe, not a terminal.
+  writeFileSync(join(fx.project, 'probe.sh'), 'vajra-paste; echo "paste=$?"\n')
+  const result = spawnSync(process.execPath, [cli, 'run', '--no-browser', '--agent', 'none', '--', 'sh', 'probe.sh'], { cwd: fx.project, env: { ...fx.env, CLIPMODE: 'image' }, encoding: 'utf-8', timeout: 60_000 })
+  assert.match(result.stdout + result.stderr, /no terminal to show the user is at the keyboard/)
   assert.match(result.stdout, /paste=1/)
-  assert.match(result.stderr + result.stdout, /holds no image/)
+})
+
+test('a clipboard holding only text gives the shell nothing, and its text is never read', { skip: skipPty }, async t => {
+  const fx = sessionFixture(t)
+  const shell = await terminalSession(t, fx, { mode: 'text' })
+  assert.match(await shell.run('xclip -selection clipboard -t TARGETS -o'), /holds no image/)
+  assert.match(await shell.run('vajra-paste'), /holds no image/)
   assert.equal(fx.textAsked(), false)
 })
 
-test('--no-clipboard-images gives the session no shims, no folder and no clipboard access', { skip }, t => {
+test('an image saved before a restart can still be read after it', { skip: skipPty }, async t => {
   const fx = sessionFixture(t)
-  const result = fx.run('command -v vajra-paste || echo NO-PASTE; ls /tmp/vajra-paste 2>&1 | head -1', { flags: ['--no-clipboard-images'] })
-  assert.equal(result.status, 0, result.stderr)
-  assert.match(result.stdout, /NO-PASTE/)
-  assert.match(result.stdout, /No such file or directory/)
+  const shell = await terminalSession(t, fx)
+  const path = (await shell.run('vajra-paste')).match(/\/tmp\/vajra-paste\/images\/\S+\.png/)[0]
+  const restart = spawnSync(process.execPath, [cli, 'restart', 'clip'], { cwd: fx.project, env: fx.env, encoding: 'utf-8', timeout: 30_000 })
+  assert.equal(restart.status, 0, `${restart.stdout}\n${restart.stderr}`)
+  await shell.pty.waitFor(() => shell.pty.output().includes('restarting the shell'), 'the restart', 30_000)
+  await delay(1500)
+  await shell.pty.waitFor(() => (shell.pty.output().match(/vajra\(clip\):/g) ?? []).length >= 2, 'the new shell prompt', 30_000)
+  assert.match(await shell.run(`head -c 4 ${path} | od -An -c | tr -s " "`), /211 P N G/, 'the same file is there in the new shell')
+  assert.match(await shell.run('vajra-paste'), /\/tmp\/vajra-paste\/images\//, 'and new pastes still work')
+})
+
+test('--no-clipboard-images gives the session no shims, no folder and no clipboard access', { skip: skipPty }, async t => {
+  const fx = sessionFixture(t)
+  const shell = await terminalSession(t, fx, { flags: ['--no-clipboard-images'] })
+  const out = await shell.run('command -v vajra-paste || echo NO-PASTE; ls /tmp/vajra-paste 2>&1 | head -1')
+  assert.match(out, /NO-PASTE/)
+  assert.match(out, /No such file or directory/)
   assert.equal(fx.asked(), '', 'the clipboard was never touched')
 })
 
 test('a headless run has nobody to paste and gets no clipboard access', { skip }, t => {
   const fx = sessionFixture(t)
-  const result = fx.run('command -v vajra-paste || echo NO-PASTE', { flags: ['--headless'] })
+  writeFileSync(join(fx.project, 'probe.sh'), 'command -v vajra-paste || echo NO-PASTE\n')
+  const result = spawnSync(process.execPath, [cli, 'run', '--no-browser', '--headless', '--agent', 'none', '--', 'sh', 'probe.sh'], { cwd: fx.project, env: { ...fx.env, CLIPMODE: 'image' }, encoding: 'utf-8', timeout: 60_000 })
   assert.match(result.stdout, /NO-PASTE/)
   assert.equal(fx.asked(), '')
 })

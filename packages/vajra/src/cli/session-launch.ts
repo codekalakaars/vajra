@@ -41,7 +41,7 @@ import { readProjectDefaults } from '../session/settings-db.js'
 import { resolveSettings, SETTINGS, SOURCE_TEXT, settingText, type ResolvedSettings, type SettingValues } from '../settings/registry.js'
 import { cliSettingValues, globalSettingValues } from '../settings/layers.js'
 import { currentActivityLog } from '../activity/session.js'
-import { CLIP_DIR, startBroker, type Broker } from '../session/clipboard.js'
+import { CLIP_DIR, TYPING_WINDOW_MS, startBroker, terminalInputAge, type Broker } from '../session/clipboard.js'
 import { cpuMaxValue, parsePidsEvents, resolveSessionCgroup, SANDBOX_CGROUP_DIR, type CgroupLimits, type CgroupMode, type CreatedCgroup } from '../session/cgroup.js'
 
 // Resolve sibling package dirs the way Node will: deriving ../../sandbox from this package's own path computes a nonexistent @codekalakaars/sandbox in an npm install, while realpaths through node_modules give the dirs the view and Landlock must grant in either layout.
@@ -121,8 +121,8 @@ export interface SessionLaunchOptions {
   trace?: boolean
   traceReads?: boolean
   traceExecOnly?: boolean
-  // Whether the shell can receive an image the developer copied (on unless turned off for this run). A headless run has nobody to paste, so it never gets one.
-  clipboardImages?: boolean
+  // Returns the run's clipboard broker, made the first time it is asked for and kept for the whole run, so the images it saved last through a restart. Not given to a headless run.
+  clipboardBroker?: () => Broker
 }
 
 export interface LaunchPolicyResolution {
@@ -592,19 +592,10 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
 
   const shims = mkdtempSync(join(outerTmpdir(), 'vajra-shims-'))
   chmodSync(shims, 0o700)
-  // The clipboard broker: a private socket and folder for images the developer copies, reached from the shell only through shims and mounted read-only. It lives and dies with this launch, so a restart gets a fresh one and the old folder is removed with the old launch.
-  // The setting decides (--no-clipboard-images is its flag, a default or the Settings tab can turn it off too).
-  const clipboardOn = resolution.settings.clipboardImages.value !== false && options.headless !== true
-  // Read by the broker on every request, so the Settings tab can turn images off in a running session with no restart (and back on while this broker still exists).
-  let clipboardServing = true
-  const broker: Broker | null = clipboardOn
-    ? startBroker({
-      parent: outerTmpdir(),
-      env: process.env,
-      enabled: () => clipboardServing,
-      served: ({ op, type, bytes }) => { currentActivityLog()?.note(op === 'types' ? 'clipboard: the session asked whether an image is copied' : `clipboard: the session was given a ${type} image (${Math.max(1, Math.round(bytes / 1024))} KiB)${op === 'save' ? ', saved for it to read' : ''}`) },
-    })
-    : null
+  // The run's clipboard broker is made on first use in runSession, so the images it saved last through a restart. Whether this launch's shell gets it is the setting's decision (--no-clipboard-images is its flag; a default or the Settings tab can turn it off too), and a headless run never does.
+  const clipboardOn = options.clipboardBroker !== undefined && resolution.settings.clipboardImages.value !== false && options.headless !== true
+  const broker: Broker | null = clipboardOn && options.clipboardBroker !== undefined ? options.clipboardBroker() : null
+  broker?.setServing(true)
   const tmpSource = mkdtempSync(join(cacheDir, 'view-tmp-'))
   chmodSync(tmpSource, 0o700)
   const tmpDir = `/tmp/${tmpSource.split('/').at(-1)}`
@@ -639,7 +630,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
       : linkedWorktree.grants
     : []
   const linkedWritePaths = linkedCommit && linkedWorktree ? linkedWorktree.writableGrants : []
-  const grantPolicy = buildShellGuardPolicy(projectRoot, cacheDir, tmpDir, rawShellEnv, [SHIM_DIR], runtimePackages, direct ? launchCommand ?? null : null, options.agent, linkedReadPaths, { read: resolution.grantRead, write: resolution.grantWrite }, linkedWritePaths)
+  const grantPolicy = buildShellGuardPolicy(projectRoot, cacheDir, tmpDir, rawShellEnv, broker === null ? [SHIM_DIR] : [SHIM_DIR, CLIP_DIR], runtimePackages, direct ? launchCommand ?? null : null, options.agent, linkedReadPaths, { read: [...resolution.grantRead, ...(broker === null ? [] : [CLIP_DIR])], write: resolution.grantWrite }, linkedWritePaths)
   const grants = existingShellGrantPaths(grantPolicy, home, tmpDir)
   // Folders whose registration files must not exist in the shell (OpenCode's background service): rebuilt in
   // the view from a tmpfs with only the staying entries bound back, so a registration written on the host
@@ -1026,7 +1017,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
       },
     }),
     ...(inbound === undefined ? {} : { inbound }),
-    ...(broker === null ? {} : { clipboard: { setServing: (on: boolean) => { clipboardServing = on } } }),
+    ...(broker === null ? {} : { clipboard: { setServing: (on: boolean) => { broker.setServing(on) } } }),
     ...(launchCgroup === undefined ? {} : { cgroup: launchCgroup }),
     ...(cgroupUnavailable === undefined ? {} : { cgroupUnavailable }),
     messages,
@@ -1034,7 +1025,6 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     opencodeSessionCapture: join(tmpSource, OPENCODE_CAPTURE_FILE),
     cleanup: () => {
       scrubStore.cleanup()
-      broker?.close()
       for (const path of [shims, tmpSource, homeStage]) if (!removeTree(path)) process.stderr.write(`vajra: warning: could not remove ${displaySafe(path)}\n`)
       forgetKilled()
       if (createdCgroup !== undefined) {
@@ -1073,6 +1063,28 @@ function isUnder(root: string, path: string): boolean {
 }
 
 // The developer's TMPDIR is filtered out of the confined environment and replaced with a private directory, so a TMPDIR naming a missing directory must not break staging before that replacement can happen.
+// One broker for a whole run: a restart gets the same folder and socket, so an image saved before it can still be read after it. The caller closes it when the run ends.
+export function startClipboardBroker(): Broker {
+  // Only a smaller window than the default is accepted from the environment, which lets a test show a refusal quickly and cannot loosen the check.
+  const asked = Number(process.env.VAJRA_TEST_TYPING_WINDOW_MS)
+  const windowMs = Number.isFinite(asked) && asked > 0 ? Math.min(asked, TYPING_WINDOW_MS) : TYPING_WINDOW_MS
+  let lastRefusalNote = 0
+  return startBroker({
+    parent: outerTmpdir(),
+    env: process.env,
+    enabled: () => true,
+    typing: { age: () => terminalInputAge(0), windowMs },
+    // A refusal is worth seeing (an agent asking while nobody is typing) but not worth a line per attempt.
+    refused: reason => {
+      const now = Date.now()
+      if (now - lastRefusalNote < 60_000) return
+      lastRefusalNote = now
+      currentActivityLog()?.note(`clipboard: a request for an image was refused: ${reason}`)
+    },
+    served: ({ op, type, bytes }) => { currentActivityLog()?.note(op === 'types' ? 'clipboard: the session asked whether an image is copied' : `clipboard: the session was given a ${type} image (${Math.max(1, Math.round(bytes / 1024))} KiB)${op === 'save' ? ', saved for it to read' : ''}`) },
+  })
+}
+
 function outerTmpdir(): string {
   const candidate = tmpdir()
   try {

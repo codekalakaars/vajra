@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, fstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, type Server, type Socket } from 'node:net'
+import { isatty } from 'node:tty'
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
 
@@ -17,6 +18,18 @@ const READ_TIMEOUT_MS = 3000
 // One real read of the clipboard answers every request made within this window, so a paste that asks "what types?" and then "give me the image" reads it once, and an agent asking in a loop cannot hammer the clipboard owner.
 const CACHE_MS = 2000
 const KEEP_IMAGES = 20
+// A request is served only if the developer's terminal has had input this recently. A paste always has: the keystroke itself refreshes the terminal's access time, which the kernel updates at most once every eight seconds, so a real paste never looks older than that and the limit leaves a margin above it.
+export const TYPING_WINDOW_MS = 10_000
+
+// How long ago the terminal this process runs in last had input, from the access time of its device (the kernel updates it when input is read, not when output is written), or null when there is no terminal to ask, in which case nothing can be shown to be at the keyboard.
+export function terminalInputAge(fd = 0, now = Date.now()): number | null {
+  try {
+    if (!isatty(fd)) return null
+    return Math.max(0, now - fstatSync(fd).atimeMs)
+  } catch {
+    return null
+  }
+}
 
 export interface ClipboardImage { type: ClipboardImageType; bytes: Buffer }
 export type ClipboardRead = { image: ClipboardImage } | { none: string }
@@ -83,8 +96,12 @@ export async function readClipboardImage(env: NodeJS.ProcessEnv = process.env, r
 export interface BrokerOptions {
   parent: string
   env?: NodeJS.ProcessEnv
-  // Read on every request, so turning the setting off stops the next paste without restarting anything.
-  enabled: () => boolean
+  // Read on every request alongside the broker's own switch (setServing), so turning the setting off stops the next paste without restarting anything.
+  enabled?: () => boolean
+  // When given, a request is refused unless the terminal had input within windowMs; age returns null when there is no terminal.
+  typing?: { age: () => number | null; windowMs: number }
+  // A request that was turned away, for the activity record.
+  refused?: (reason: string) => void
   // Every image handed to the session is reported here for the activity record.
   served: (what: { op: 'types' | 'get' | 'save'; type: ClipboardImageType; bytes: number }) => void
   runner?: Run
@@ -92,6 +109,8 @@ export interface BrokerOptions {
 
 export interface Broker {
   dir: string
+  // The Settings tab turns images off and on in a running session through this; requests are refused while it is off.
+  setServing(on: boolean): void
   close(): void
 }
 
@@ -105,6 +124,7 @@ export function startBroker(options: BrokerOptions): Broker {
   mkdirSync(images, { mode: 0o700 })
   const socketPath = join(dir, 'clip.sock')
   const env = options.env ?? process.env
+  let serving = true
   let cached: { at: number; read: Promise<ClipboardRead> } | null = null
   const snapshot = (): Promise<ClipboardRead> => {
     const now = Date.now()
@@ -122,7 +142,18 @@ export function startBroker(options: BrokerOptions): Broker {
       if (bytes !== undefined) socket.write(bytes)
       socket.end()
     }
-    if (!options.enabled()) return reply({ ok: false, error: 'clipboard images are turned off for this session' })
+    if (!serving || options.enabled?.() === false) return reply({ ok: false, error: 'clipboard images are turned off for this session' })
+    if (options.typing !== undefined) {
+      const age = options.typing.age()
+      if (age === null) {
+        options.refused?.('there is no terminal to show the user is at the keyboard')
+        return reply({ ok: false, error: 'no image is given because there is no terminal to show the user is at the keyboard' })
+      }
+      if (age > options.typing.windowMs) {
+        options.refused?.('the user had not typed for more than a few seconds')
+        return reply({ ok: false, error: 'the user has not typed in their terminal for a few seconds, so no image is given; ask them to copy the image and paste, or tell you about it, again' })
+      }
+    }
     const read = await snapshot()
     if ('none' in read) return reply({ ok: false, error: read.none })
     const { type, bytes } = read.image
@@ -169,6 +200,7 @@ export function startBroker(options: BrokerOptions): Broker {
   server.on('error', () => {})
   return {
     dir,
+    setServing: on => { serving = on },
     close: () => {
       server.close()
       rmSync(dir, { recursive: true, force: true })

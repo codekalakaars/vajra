@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { removeTree } from './support/remove-tree.mjs'
 import { controlCall } from './support/control-socket.mjs'
+import { spawnPty } from './support/pty.mjs'
 
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
@@ -241,8 +242,11 @@ function liveSession(t, { flags = [], script, extraEnv = {} }) {
   fx.env.PATH = `${join(fx.root, 'bin')}:${process.env.PATH}`
   fx.env.DISPLAY = ':9'
   Object.assign(fx.env, extraEnv)
-  const child = spawn(process.execPath, [cli, 'run', '--agent', 'none', ...flags, '--allow-write', 'out', '--', 'sh', '-c', script], { cwd: fx.project, env: fx.env, stdio: 'ignore' })
-  fx.children.push(child)
+  // On a real terminal, because the clipboard broker serves an image only while the terminal has had input. A line is typed into it every couple of seconds, and the scripts that paste read it, which is what keeps it fresh.
+  const pty = spawnPty({ argv: [process.execPath, cli, 'run', '--agent', 'none', ...flags, '--allow-write', 'out', '--', 'sh', '-c', script], cwd: fx.project, env: fx.env })
+  const typing = setInterval(() => { try { pty.write('x\n') } catch {} }, 2000)
+  t.after(() => { clearInterval(typing); pty.kill() })
+  fx.children.push(pty.proc)
   const lines = file => (existsSync(join(fx.project, 'out', file)) ? readFileSync(join(fx.project, 'out', file), 'utf-8').split('\n').filter(Boolean) : [])
   const until = async (predicate, what) => { for (let i = 0; i < 400; i++) { if (await predicate()) return; await delay(50) } assert.fail(`timed out waiting for ${what}`) }
   const listed = () => JSON.parse(fx.vajra(['status', '--json']).stdout).sessions.find(session => session.project === fx.project)
@@ -259,7 +263,7 @@ function liveSession(t, { flags = [], script, extraEnv = {} }) {
   return { fx, lines, until, listed, open }
 }
 
-const PASTER = 'echo x >> out/runs; while true; do if vajra-paste >/dev/null 2>out/err; then echo ok >> out/pastes; else echo fail >> out/pastes; fi; sleep 0.2; done'
+const PASTER = 'echo x >> out/runs; while true; do if vajra-paste >/dev/null 2>out/err; then echo ok >> out/pastes; else echo fail >> out/pastes; fi; timeout --foreground 0.2 head -n 1 >/dev/null 2>&1; done'
 
 test('clipboard images turn off and back on in a running session with no restart, and each change is a revision', { skip, timeout: 120_000 }, async t => {
   const { fx, lines, until, open } = liveSession(t, { script: PASTER })
