@@ -12,6 +12,10 @@ import { renderUiPage } from './page.js'
 import { findUiSession, getUiSession, listUiSessions } from './data.js'
 import { sessionExport, type ExportFormat } from '../activity/export.js'
 import { collectSystemSnapshot } from './system.js'
+import { checkSettingName, isSettingName, parseSettingValue, settingDef, SettingsError, SETTING_LAYERS, SOURCE_TEXT, type SettingName, type SettingSource, type SettingValue } from '../settings/registry.js'
+import { writeProjectDefault } from '../session/settings-db.js'
+import { setGlobalDefault } from '../guard/user-config-write.js'
+import { PolicyFileError } from '../guard/policy-error.js'
 
 // Loopback only, a random token (exchanged once at login for a signed session cookie plus a derived header secret), exact Host/Origin checks and a nonce CSP: a confined session in open network mode shares the host network and can reach this port, and everything it recorded is untrusted text the page displays.
 // Apart from stopping a session through the same verified stop `vajra stop` uses and removing a finished
@@ -493,6 +497,57 @@ function pickNetwork(body: Record<string, unknown>): Record<string, unknown> {
   }
 }
 
+// The Settings answer rebuilt from the registry's own text and the session's few dynamic fields. A session never supplies a label,
+// description or confirmation sentence: those come from this build's registry, so a hostile answer cannot put words in them,
+// and every value and source is checked against what the registry allows.
+function pickSettings(body: Record<string, unknown>): Record<string, unknown> {
+  const rows = Array.isArray(body.settings) ? body.settings : []
+  const scalar = (name: SettingName, value: unknown): SettingValue | null => {
+    try { return parseSettingValue(name, value) } catch { return null }
+  }
+  const source = (value: unknown): SettingSource | null => (typeof value === 'string' && value in SOURCE_TEXT ? (value as SettingSource) : null)
+  const settings: Record<string, unknown>[] = []
+  for (const item of rows.slice(0, 32)) {
+    const row = recordOf(item)
+    if (row === null || !isSettingName(row.name)) continue
+    const def = settingDef(row.name)
+    const value = scalar(def.name, row.value)
+    const applied = scalar(def.name, row.applied)
+    const fallback = scalar(def.name, row.fallback)
+    const decided = source(row.source)
+    const fallbackSource = source(row.fallbackSource)
+    if (value === null || applied === null || fallback === null || decided === null || fallbackSource === null) continue
+    const layers: Record<string, SettingValue> = {}
+    const given = recordOf(row.layers)
+    for (const layer of SETTING_LAYERS) {
+      const layerValue = given === null || given[layer] === undefined ? null : scalar(def.name, given[layer])
+      if (layerValue !== null) layers[layer] = layerValue
+    }
+    settings.push({
+      name: def.name,
+      label: def.label,
+      description: def.description,
+      type: def.type,
+      choices: def.values.map(choice => ({ value: choice, confirm: def.loosens(choice), notDefault: def.notDefault(choice) })),
+      value,
+      source: decided,
+      sourceText: SOURCE_TEXT[decided],
+      from: shownText(row.from),
+      layers,
+      overridden: row.overridden === true,
+      fallback,
+      fallbackSource,
+      fallbackSourceText: SOURCE_TEXT[fallbackSource],
+      applied,
+      pendingRestart: row.pendingRestart === true,
+      apply: def.apply,
+      wired: def.wired,
+      note: def.placeholderNote ?? null,
+    })
+  }
+  return { settings, pendingRestart: body.pendingRestart === true }
+}
+
 function pickActivity(body: Record<string, unknown>): Record<string, unknown> {
   if (body.running !== true) return { running: false }
   const hostsIn = Array.isArray(body.hosts) ? body.hosts : []
@@ -734,6 +789,7 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
       const controlMatch = /^\/api\/sessions\/([^/]+)\/control(?:\/(.*))?$/.exec(url.pathname)
       const exportMatch = /^\/api\/sessions\/([^/]+)\/export$/.exec(url.pathname)
       const detailMatch = /^\/api\/sessions\/([^/]+)$/.exec(url.pathname)
+      const defaultsMatch = /^\/api\/sessions\/([^/]+)\/defaults$/.exec(url.pathname)
 
       if (viewersRoute) {
         return send(res, 200, { recent: viewerRecent() })
@@ -990,6 +1046,25 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
           const picked = pickPostAnswer(answer)
           return send(res, picked.status, picked.body)
         }
+        if (req.method === 'GET' && action === 'settings') {
+          const answer = await callControl(pid, 'GET', '/api/settings')
+          if (answer.status !== 200) { const failed = sessionError(answer.status, answer.body); return send(res, failed.status, failed.body) }
+          return send(res, 200, pickSettings(answer.body))
+        }
+        if (req.method === 'POST' && action === 'settings') {
+          // Only a registered name and a value the registry accepts (or null, to clear this session's own choice) travel; the session checks them again and judges the confirmation.
+          const body = await readJson(req)
+          const name = checkSettingName(requiredString(body, 'name', 64))
+          const forwarded: Record<string, unknown> = { name }
+          if (body.value === null) forwarded.value = null
+          else {
+            forwarded.value = parseSettingValue(name, body.value)
+            if (body.confirm !== undefined) forwarded.confirm = requiredString(body, 'confirm', 1024)
+          }
+          const answer = await callControl(pid, 'POST', '/api/settings', forwarded)
+          if (answer.status < 200 || answer.status >= 300) { const failed = sessionError(answer.status, answer.body); return send(res, failed.status, failed.body) }
+          return send(res, 200, { ok: true, live: answer.body.live === true, ...pickSettings(answer.body) })
+        }
         if (req.method === 'POST' && action === 'apply') {
           await readJson(req)
           const answer = await callControl(pid, 'POST', '/api/apply', {})
@@ -997,6 +1072,43 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
           return send(res, picked.status, picked.body)
         }
         return send(res, 404, { error: 'not found' })
+      }
+      // Defaults for new sessions, written by this process (which runs as the developer, outside any session): the project's own, in the state directory, or the global ones in the user configuration. The project is the one the named session ran in, never a path the page types, so a request cannot reach another project's defaults by guessing a name.
+      if (req.method === 'POST' && defaultsMatch !== null) {
+        let id: string
+        try {
+          id = decodeURIComponent(defaultsMatch[1] as string)
+        } catch {
+          return send(res, 400, { error: 'bad session id' })
+        }
+        const body = await readJson(req)
+        const scope = requiredString(body, 'scope', 16)
+        if (scope !== 'project' && scope !== 'global') throw new UiError(400, '"scope" must be "project" or "global"')
+        const name = checkSettingName(requiredString(body, 'name', 64))
+        const value = body.value === null ? null : parseSettingValue(name, body.value)
+        // A default that loosens something needs the same confirmation as choosing it for one session, since it will apply to sessions nobody is watching.
+        const sentence = value === null ? null : settingDef(name).loosens(value)
+        if (sentence !== null && body.confirm !== sentence) throw new UiError(400, `this choice was not confirmed. The confirmation text is: ${sentence}`)
+        let session
+        try {
+          session = findUiSession(id)
+        } catch (error) {
+          if (error instanceof Error && /no session matches|no recorded sessions/.test(error.message)) return send(res, 404, { error: safe(error.message) })
+          throw error
+        }
+        try {
+          if (scope === 'project') {
+            if (typeof session.meta.project !== 'string' || session.meta.project === '') throw new UiError(409, 'this session has no recorded project, so a project default cannot be set from it')
+            writeProjectDefault(activityRoot(), session.meta.project, name, value)
+          } else {
+            setGlobalDefault(name, value)
+          }
+        } catch (error) {
+          if (error instanceof UiError) throw error
+          if (error instanceof SettingsError || error instanceof PolicyFileError) throw new UiError(400, error.message)
+          throw error
+        }
+        return send(res, 200, { ok: true, scope, name })
       }
       if (req.method === 'POST' && restartMatch !== null) {
         let id: string
@@ -1022,6 +1134,7 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
       return send(res, 404, { error: 'not found' })
     } catch (error) {
       if (error instanceof UiError) return send(res, error.status, { error: safe(error.message) })
+      if (error instanceof SettingsError) return send(res, 400, { error: safe(error.message) })
       return send(res, 500, { error: 'internal error' })
     }
   }

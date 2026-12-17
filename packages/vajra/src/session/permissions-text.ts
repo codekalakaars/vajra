@@ -1,5 +1,6 @@
 import { hasGrants, type PermissionRecord, type PermissionRevision } from './permissions-db.js'
 import type { KnownSession } from './permissions-select.js'
+import { SETTINGS, SOURCE_TEXT, isSettingName, settingText, type SettingSource } from '../settings/registry.js'
 
 // Recorded names and paths come from the project and the command line, so they are untrusted: the caller says how to make them safe.
 export function describePermissions(record: PermissionRecord, safe: (text: string) => string): string[] {
@@ -8,6 +9,7 @@ export function describePermissions(record: PermissionRecord, safe: (text: strin
   return [
     `rules from ${safe(record.policySource)} · git ${record.git} · env ${env.mode}`,
     ...(record.userConfig === undefined ? [] : [`user configuration: ${safe(record.userConfig)}`]),
+    ...settingsLines(record, safe),
     `writable: ${list(view.writable)}`,
     `new files allowed in: ${list(view.creatable)}`,
     `hidden: ${list(view.hidden)}`,
@@ -30,6 +32,22 @@ export function describePermissions(record: PermissionRecord, safe: (text: strin
     ...(consent.looser.length > 0 ? [`looser than the defaults: ${list(consent.looser)} (${consent.trusted ? 'you had trusted this file' : 'not applied'})`] : []),
     ...record.ignored.map(line => `ignored: ${safe(line.replace(/^vajra: ignored /, ''))}`),
   ]
+}
+
+// Every setting that was not simply its built-in value, with the layer that decided it. The record's own words are checked
+// against this build's registry (a newer record may hold a setting this one does not know) and printed through `safe`.
+function settingsLines(record: PermissionRecord, safe: (text: string) => string): string[] {
+  const held = record.settings
+  if (held === undefined || typeof held !== 'object' || held === null) return []
+  const parts: string[] = []
+  for (const def of SETTINGS) {
+    const entry = held[def.name]
+    if (entry === undefined || entry === null || typeof entry !== 'object' || entry.source === 'builtIn') continue
+    if (typeof entry.value !== 'string' && typeof entry.value !== 'boolean') continue
+    parts.push(`${def.name} ${safe(settingText(entry.value))} (${entry.source in SOURCE_TEXT ? SOURCE_TEXT[entry.source as SettingSource] : safe(String(entry.source))})`)
+  }
+  const unknown = Object.keys(held).filter(name => !isSettingName(name)).length
+  return [`settings: ${parts.length === 0 ? 'all built-in' : parts.join(', ')}${unknown > 0 ? ` (+${unknown} this version does not know)` : ''}`]
 }
 
 // When each revision was in force: from its own time to the next revision, or to the end of the session. Nothing
