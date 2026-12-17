@@ -311,9 +311,41 @@ ${CONTROL_RENDER_JS}
     if (authFailed && kind !== 'auth') return;
     banner.hidden = false; banner.className = isError ? 'error' : ''; bannerText.textContent = text;
     bannerKind = kind || 'message';
+    if (kind !== 'receipt') receipt = null;
   }
   function hideConnectionBanner() {
     if (bannerKind === 'connection') { banner.hidden = true; bannerKind = null; }
+  }
+  // A receipt is a message that reports work already started or done ("Restarting the shell...", "Stopped."). It must end
+  // when that work is visibly over, so the banner never describes a restart that finished long ago. Problems with the rules
+  // and a lost connection are not receipts: they describe the present and stay. The polls decide when a receipt is spent;
+  // a minimum time on screen keeps a quick action readable, and a restart too fast for the poll to see a gap in the control
+  // socket is taken as finished after three polls with nothing pending.
+  var receipt = null;
+  var RECEIPT_MIN_MS = 2500;
+  function showReceipt(text, kind, id) {
+    show(text, false, 'receipt');
+    receipt = { kind: kind, id: id, shownAt: Date.now(), gap: false, polls: 0 };
+  }
+  function settleReceipt(counted) {
+    if (receipt === null) return;
+    if (bannerKind !== 'receipt') { receipt = null; return; }
+    var r = receipt;
+    // The message belongs to one session; looking at another one ends it.
+    if (selectedId !== r.id) { banner.hidden = true; bannerKind = null; receipt = null; return; }
+    var entry = sessions.filter(function (session) { return session.id === r.id; })[0];
+    var running = !!entry && entry.state === 'running';
+    var reachable = controlAvailable && controlStatus !== null && controlSessionId === r.id;
+    if (counted) r.polls += 1;
+    var done;
+    if (r.kind === 'stopped') {
+      done = !running;
+    } else {
+      if (!running || !reachable) r.gap = true;
+      var pending = (!!entry && entry.rulesChanged === true) || (reachable && ((!!controlStatus.change && controlStatus.change.kind !== 'none') || !!draftOf(controlStatus)));
+      done = running && reachable && !pending && (r.kind === 'applied' || r.gap || r.polls >= 3);
+    }
+    if (done && Date.now() - r.shownAt >= RECEIPT_MIN_MS) { banner.hidden = true; bannerKind = null; receipt = null; }
   }
   function connectionText(error) {
     return 'Lost the connection to the dashboard server (' + error.message + '). Retrying automatically; the wait between tries grows up to about 30 seconds. If the dashboard ended, start it again with vajra ui.';
@@ -827,7 +859,7 @@ ${systemScript}
         button.disabled = true;
         api('/api/sessions/' + encodeURIComponent(forId) + '/restart', {}).then(function (data) {
           if (forId !== selectedId) return;
-          show(data.message || 'Restart requested.', false);
+          showReceipt(data.message || 'Restart requested.', 'restart', forId);
           pollSessions();
         }, function (error) { if (forId !== selectedId) return; show(error.message, true); pollDetail(); });
       };
@@ -847,7 +879,7 @@ ${systemScript}
         applyRestart.disabled = true;
         api('/api/sessions/' + encodeURIComponent(forId) + '/control/apply', {}).then(function () {
           if (forId !== selectedId) return;
-          show('Restarting the shell...', false);
+          showReceipt('Restarting the shell...', 'restart', forId);
           pollDetail();
         }, function (error) { if (forId !== selectedId) return; show(error.message, true); pollDetail(); });
       };
@@ -860,7 +892,7 @@ ${systemScript}
         applyNow.disabled = true;
         api('/api/sessions/' + encodeURIComponent(forId) + '/control/apply', {}).then(function () {
           if (forId !== selectedId) return;
-          show('Applied now, with no restart.', false);
+          showReceipt('Applied now, with no restart.', 'applied', forId);
           pollDetail();
         }, function (error) { if (forId !== selectedId) return; show(error.message, true); pollDetail(); });
       };
@@ -896,7 +928,7 @@ ${systemScript}
         api('/api/sessions/' + encodeURIComponent(forId) + '/stop', {}).then(function (data) {
           if (forId !== selectedId) return;
           confirmStopFor = null;
-          show(data.message || 'Stopped.', false);
+          showReceipt(data.message || 'Stopped.', 'stopped', forId);
           pollSessions();
         }, function (error) {
           if (forId !== selectedId) return;
@@ -1192,7 +1224,8 @@ ${systemScript}
           if (forId !== selectedId) return;
           savingDraft = false;
           confirmDiscardDraft = false;
-          show(data && data.restarted ? 'Saved the unsaved changes. Restarting the shell\\u2026' : data && data.live ? 'Saved the unsaved changes, and applied the network change now with no restart.' : 'Saved the unsaved changes.', false);
+          if (data && data.restarted) showReceipt('Saved the unsaved changes. Restarting the shell\\u2026', 'restart', forId);
+          else show(data && data.live ? 'Saved the unsaved changes, and applied the network change now with no restart.' : 'Saved the unsaved changes.', false);
           pollDetail();
         }, function (error) {
           if (forId !== selectedId) return;
@@ -1674,6 +1707,7 @@ ${systemScript}
         controlUnavailable = null;
       }
       if (bannerKind === 'detail') { banner.hidden = true; bannerKind = null; }
+      settleReceipt(true);
       renderDetail(results[0]);
     }, function (error) {
       if (authFailed) return;
@@ -1715,6 +1749,7 @@ ${systemScript}
         if (!confirmRemoveAllIds.length) confirmRemoveAllIds = null;
       }
       renderList();
+      settleReceipt(false);
       pollSystem();
       return pollDetail();
     }, function (error) {

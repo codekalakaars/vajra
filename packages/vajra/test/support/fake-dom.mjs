@@ -384,6 +384,7 @@ export class FakePageHarness {
       return normalizeRouteResult(result, call.url)
     }
 
+    this.nowMs = Date.now()
     this._sandbox = {
       document: this.document,
       window: this.window,
@@ -403,6 +404,8 @@ export class FakePageHarness {
         revokeObjectURL: url => { this.revokedUrls.push(String(url)) },
       }),
       confirm: this.window.confirm,
+      // Date.now() follows a clock the test moves (advanceTime), so a message that stays for a minimum time can be tested without waiting.
+      Date: Object.assign(class FakeDate extends Date {}, { now: () => this.nowMs }),
       console: { log: () => {}, warn: () => {}, error: () => {} },
       setInterval: (callback, ms) => {
         const entry = { id: this._nextTimerId++, callback, ms, cleared: false }
@@ -421,6 +424,8 @@ export class FakePageHarness {
     this._sandbox.window.window = this._sandbox
     this._sandbox.self = this._sandbox
   }
+
+  advanceTime(ms) { this.nowMs += ms }
 
   _makeElement(tagName) { return strictElement(new FakeElement(tagName, this)) }
 

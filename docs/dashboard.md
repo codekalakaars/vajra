@@ -233,7 +233,10 @@ shown), and which other processes **end and are not resumed**, such as a dev
 server. For a staged batch it is in the Files tab's review panel, before
 anything is saved; for a change already pending it is in the banner above the
 tabs, beside **Apply and restart shell**. From a terminal, `vajra restart [session]`
-restarts under the session's pending rules. A headless session cannot be
+restarts under the session's pending rules. The message that announces a
+restart (or a stop) goes away once the restart is over, with at least a few
+seconds on screen so it can be read; problems with the rules and a lost
+connection stay until they are gone. A headless session cannot be
 restarted. For OpenCode the preview cannot show the
 session the restart will name: that is the id OpenCode prints as it closes,
 noted by its launcher relay before the restart is rebuilt — and if none was
