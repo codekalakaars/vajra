@@ -27,6 +27,7 @@ export function describePermissions(record: PermissionRecord, safe: (text: strin
           ...(overrides.from === null ? [] : [`--permissions-from ${safe(overrides.from)}`]),
         ].join(' ')}`
       : 'given for this session: nothing',
+    ...(record.clipboard === undefined ? [] : [`clipboard images: ${record.clipboard.images ? 'on (the session can be given an image you copy; each one is noted in the activity record)' : 'off'}`]),
     ...(consent.looser.length > 0 ? [`looser than the defaults: ${list(consent.looser)} (${consent.trusted ? 'you had trusted this file' : 'not applied'})`] : []),
     ...record.ignored.map(line => `ignored: ${safe(line.replace(/^vajra: ignored /, ''))}`),
   ]
