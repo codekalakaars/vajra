@@ -541,9 +541,10 @@ used at launch still refuses rules the kernel cannot express.
 - a value that loosens (`network` open, `git` commit, `env` passthrough, overload protection off) is refused unless the request carries its exact sentence, for one session and for a default alike; Git commit mode is refused as a stored default;
 - a project default is written for the project of the named session, never a typed path;
 - a stored row the registry would refuse is ignored with a warning, an unreadable store refuses the start, and a choice the next start would refuse (Git commit mode with no `.git`) is refused when made and not kept;
-- a default that loosens is named at the start with the layer it came from, and each permissions revision records every setting's value and layer.
+- a default that loosens is named at the start with the layer it came from, and each permissions revision records every setting's value and layer;
+- a live change (clipboard images, overload protection) is reported applied only when the running session has the whole effect: turning images off makes the broker refuse the next paste, a limit the kernel already holds is not reported as lifted, and each live change is its own revision.
 
-*Tests:* `packages/vajra/test/settings-session.test.mjs` (a real shell cannot read, write or delete either store; layers decide a real shell's environment; a refused choice is not kept; the restart records the session as the source), `packages/vajra/test/settings-control.test.mjs`, `packages/vajra/test/ui-control-forward.test.mjs`, `packages/vajra/test/settings-defaults.test.mjs`, `packages/vajra/test/settings-launch.test.mjs`, `packages/vajra/test/settings-registry.test.mjs`
+*Tests:* `packages/vajra/test/settings-session.test.mjs` (a real shell cannot read, write or delete either store; a real paste is refused after images are turned off live, and a limit the kernel holds keeps overload protection waiting for the restart; layers decide a real shell's environment; a refused choice is not kept; the restart records the session as the source), `packages/vajra/test/settings-control.test.mjs`, `packages/vajra/test/ui-control-forward.test.mjs`, `packages/vajra/test/settings-defaults.test.mjs`, `packages/vajra/test/settings-launch.test.mjs`, `packages/vajra/test/settings-registry.test.mjs`
 
 **Turn a one-run `--network open` into the project's network through a dashboard save's first edit**
 

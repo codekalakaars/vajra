@@ -541,6 +541,7 @@ function pickSettings(body: Record<string, unknown>): Record<string, unknown> {
       applied,
       pendingRestart: row.pendingRestart === true,
       apply: def.apply,
+      liveNote: def.liveNote ?? null,
       wired: def.wired,
       note: def.placeholderNote ?? null,
     })

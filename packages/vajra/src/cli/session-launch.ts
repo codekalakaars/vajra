@@ -80,6 +80,8 @@ export interface SessionLaunch {
   cgroup?: { path: string; name: string; parentDir: string; mode: 'auto' | 'explicit'; limits: CgroupLimits; pidsMaxEvents?: number }
   cgroupUnavailable?: { mode: 'auto'; reason: string; parentDir: string | null }
   traceZones?: TraceZones
+  // Present when this launch made a clipboard broker: turns serving images on or off in the running session. Absent when it did not, which a later change to on cannot fix without a restart.
+  clipboard?: { setServing: (on: boolean) => void }
   refreshNotice?: (allow: readonly string[]) => void
   // Where the OpenCode launcher relay notes the session id OpenCode printed as it closed: a file in this session's own tmp folder, which cleanup removes with it. Read before cleanup, never kept.
   opencodeSessionCapture?: string
@@ -592,12 +594,14 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   chmodSync(shims, 0o700)
   // The clipboard broker: a private socket and folder for images the developer copies, reached from the shell only through shims and mounted read-only. It lives and dies with this launch, so a restart gets a fresh one and the old folder is removed with the old launch.
   // The setting decides (--no-clipboard-images is its flag, a default or the Settings tab can turn it off too).
-  const clipboardOn = resolution.settings.clipboardImages.value !== false && options.clipboardImages !== false && options.headless !== true
+  const clipboardOn = resolution.settings.clipboardImages.value !== false && options.headless !== true
+  // Read by the broker on every request, so the Settings tab can turn images off in a running session with no restart (and back on while this broker still exists).
+  let clipboardServing = true
   const broker: Broker | null = clipboardOn
     ? startBroker({
       parent: outerTmpdir(),
       env: process.env,
-      enabled: () => true,
+      enabled: () => clipboardServing,
       served: ({ op, type, bytes }) => { currentActivityLog()?.note(op === 'types' ? 'clipboard: the session asked whether an image is copied' : `clipboard: the session was given a ${type} image (${Math.max(1, Math.round(bytes / 1024))} KiB)${op === 'save' ? ', saved for it to read' : ''}`) },
     })
     : null
@@ -1022,6 +1026,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
       },
     }),
     ...(inbound === undefined ? {} : { inbound }),
+    ...(broker === null ? {} : { clipboard: { setServing: (on: boolean) => { clipboardServing = on } } }),
     ...(launchCgroup === undefined ? {} : { cgroup: launchCgroup }),
     ...(cgroupUnavailable === undefined ? {} : { cgroupUnavailable }),
     messages,

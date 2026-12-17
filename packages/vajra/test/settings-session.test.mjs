@@ -229,3 +229,121 @@ test('clipboard images follow the setting: on by built-in, and a project default
   const flagged = await start(['--no-clipboard-images'], 'c')
   assert.deepEqual([flagged.clipboard.images, flagged.settings.clipboardImages], [false, { value: false, source: 'cli' }])
 })
+
+// ---- Live changes: the two settings a running session can take with no restart ----
+
+function liveSession(t, { flags = [], script, extraEnv = {} }) {
+  const fx = fixture(t)
+  mkdirSync(join(fx.project, 'out'))
+  mkdirSync(join(fx.root, 'bin'))
+  // A fake clipboard that always holds an image, so a paste either works or is refused by the session's own broker.
+  writeFileSync(join(fx.root, 'bin', 'xclip'), ['#!/bin/sh', 'case "$*" in', '  *TARGETS*) printf "TARGETS\\nimage/png\\n" ;;', '  *) printf "\\211PNG\\r\\n\\032\\nfake" ;;', 'esac', ''].join('\n'), { mode: 0o755 })
+  fx.env.PATH = `${join(fx.root, 'bin')}:${process.env.PATH}`
+  fx.env.DISPLAY = ':9'
+  Object.assign(fx.env, extraEnv)
+  const child = spawn(process.execPath, [cli, 'run', '--agent', 'none', ...flags, '--allow-write', 'out', '--', 'sh', '-c', script], { cwd: fx.project, env: fx.env, stdio: 'ignore' })
+  fx.children.push(child)
+  const lines = file => (existsSync(join(fx.project, 'out', file)) ? readFileSync(join(fx.project, 'out', file), 'utf-8').split('\n').filter(Boolean) : [])
+  const until = async (predicate, what) => { for (let i = 0; i < 400; i++) { if (await predicate()) return; await delay(50) } assert.fail(`timed out waiting for ${what}`) }
+  const listed = () => JSON.parse(fx.vajra(['status', '--json']).stdout).sessions.find(session => session.project === fx.project)
+  const open = async () => {
+    await until(() => lines('runs').length === 1 && listed()?.state === 'running', 'the session to start')
+    const session = listed()
+    const socket = controlSocketPath(session.pid, fx.env)
+    await until(() => existsSync(socket), 'the control socket')
+    const api = (path, body) => controlCall(socket, path, body === undefined ? {} : { method: 'POST', body })
+    const rows = async () => Object.fromEntries((await (await api('/api/settings')).json()).settings.map(row => [row.name, row]))
+    const audit = () => JSON.parse(fx.vajra(['session', 'permissions', session.id, '--json']).stdout).permissions
+    return { session, api, rows, audit }
+  }
+  return { fx, lines, until, listed, open }
+}
+
+const PASTER = 'echo x >> out/runs; while true; do if vajra-paste >/dev/null 2>out/err; then echo ok >> out/pastes; else echo fail >> out/pastes; fi; sleep 0.2; done'
+
+test('clipboard images turn off and back on in a running session with no restart, and each change is a revision', { skip, timeout: 120_000 }, async t => {
+  const { fx, lines, until, open } = liveSession(t, { script: PASTER })
+  const { api, rows, audit } = await open()
+  await until(() => lines('pastes').includes('ok'), 'a first paste to work')
+  assert.equal(audit().length, 1)
+  assert.equal(audit()[0].record.clipboard.images, true)
+  assert.equal((await rows()).clipboardImages.apply, 'live')
+
+  const off = await (await api('/api/settings', { name: 'clipboardImages', value: false })).json()
+  assert.equal(off.live, true, 'the change was applied now')
+  const row = (await rows()).clipboardImages
+  assert.deepEqual([row.value, row.source, row.applied, row.pendingRestart], [false, 'session', false, false])
+  assert.equal((await (await api('/api/status')).json()).change.kind, 'none', 'nothing is waiting for a restart')
+  const mark = lines('pastes').length
+  await until(() => lines('pastes').slice(mark).includes('fail'), 'a paste to be refused')
+  assert.match(readFileSync(join(fx.project, 'out', 'err'), 'utf-8'), /turned off/)
+  assert.equal(lines('runs').length, 1, 'the shell was not restarted')
+  await until(() => audit().length === 2, 'the revision')
+  assert.deepEqual(audit()[1].record.settings.clipboardImages, { value: false, source: 'session' })
+  assert.equal(audit()[1].record.clipboard.images, false, 'the revision says the session can no longer be handed an image')
+
+  const on = await (await api('/api/settings', { name: 'clipboardImages', value: null })).json()
+  assert.equal(on.live, true, 'clearing falls back to on, and the broker is still there to serve it')
+  const mark2 = lines('pastes').length
+  await until(() => lines('pastes').slice(mark2).includes('ok'), 'a paste to work again')
+  await until(() => audit().length === 3, 'the revision for turning it back on')
+  assert.equal(audit()[2].record.clipboard.images, true)
+  assert.equal(lines('runs').length, 1)
+})
+
+test('a session that started with clipboard images off cannot turn them on live: it has no broker, so that waits for the restart', { skip, timeout: 120_000 }, async t => {
+  const { lines, until, open } = liveSession(t, { flags: ['--no-clipboard-images'], script: 'echo x >> out/runs; sleep 60' })
+  const { api, rows, audit } = await open()
+  const row = (await rows()).clipboardImages
+  assert.deepEqual([row.value, row.source], [false, 'cli'])
+  const on = await (await api('/api/settings', { name: 'clipboardImages', value: true })).json()
+  assert.equal(on.live, false)
+  const pending = (await rows()).clipboardImages
+  assert.deepEqual([pending.value, pending.applied, pending.pendingRestart], [true, false, true])
+  const status = await (await api('/api/status')).json()
+  assert.equal(status.change.kind, 'restart')
+  assert.equal(audit().length, 1, 'nothing took effect, so nothing was recorded')
+  assert.equal((await api('/api/apply', {})).status, 202)
+  await until(() => lines('runs').length === 2, 'the restart')
+  await until(() => audit().length === 2, 'the revision')
+  assert.deepEqual(audit()[1].record.settings.clipboardImages, { value: true, source: 'session' })
+  assert.equal(audit()[1].record.clipboard.images, true, 'the restart made a broker')
+})
+
+test('overload protection starts and stops in a running session with no restart, behind its confirmation, and each change is a revision', { skip, timeout: 120_000 }, async t => {
+  const { lines, until, open } = liveSession(t, { script: 'echo x >> out/runs; sleep 60' })
+  const { api, rows, audit } = await open()
+  assert.deepEqual([(await rows()).overloadGuard.value, (await rows()).overloadGuard.apply], [true, 'live'])
+  assert.equal((await api('/api/settings', { name: 'overloadGuard', value: false })).status, 400, 'turning protection off still needs its sentence')
+  const sentence = 'Turn overload protection off: a runaway process in this session would no longer be stopped before it starves the machine.'
+  const off = await (await api('/api/settings', { name: 'overloadGuard', value: false, confirm: sentence })).json()
+  assert.equal(off.live, true)
+  const row = (await rows()).overloadGuard
+  assert.deepEqual([row.value, row.source, row.applied, row.pendingRestart], [false, 'session', false, false])
+  assert.equal((await (await api('/api/status')).json()).change.kind, 'none')
+  await until(() => audit().length === 2, 'the revision')
+  assert.deepEqual(audit()[1].record.settings.overloadGuard, { value: false, source: 'session' })
+  const on = await (await api('/api/settings', { name: 'overloadGuard', value: null })).json()
+  assert.equal(on.live, true)
+  await until(() => audit().length === 3, 'the revision for turning it back on')
+  assert.deepEqual(audit()[2].record.settings.overloadGuard, { value: true, source: 'builtIn' })
+  assert.equal(lines('runs').length, 1, 'the shell was never restarted')
+})
+
+test('overload protection with a memory limit: live only when that is the whole effect, so a limit the kernel holds keeps the change waiting for the restart', { skip, timeout: 120_000 }, async t => {
+  const { lines, open } = liveSession(t, { flags: ['--max-memory', '64G'], script: 'echo x >> out/runs; sleep 60' })
+  const { session, api, rows } = await open()
+  // With kernel limits active the memory limit was given to the kernel as the session started; where they are not (no delegated cgroup here), the polling guard is all there is.
+  const kernelHolds = session.cgroup?.active === true
+  const sentence = 'Turn overload protection off: a runaway process in this session would no longer be stopped before it starves the machine.'
+  const off = await (await api('/api/settings', { name: 'overloadGuard', value: false, confirm: sentence })).json()
+  const row = (await rows()).overloadGuard
+  if (kernelHolds) {
+    assert.equal(off.live, false, 'the kernel keeps the limit it was given, so this waits for the restart')
+    assert.equal(row.pendingRestart, true)
+  } else {
+    assert.equal(off.live, true, 'with no kernel limit the polling guard is all there is, and it stopped')
+    assert.equal(row.pendingRestart, false)
+  }
+  assert.equal(lines('runs').length, 1)
+})

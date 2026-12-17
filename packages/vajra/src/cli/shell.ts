@@ -210,6 +210,8 @@ interface Session {
   recordNetwork: (policy: NetworkPolicy) => void
   // Adds a revision for a setting that took effect with no restart.
   recordSettings: (settings: ResolvedSettings) => void
+  // Set when this segment's launch made a clipboard broker: what lets the Settings tab turn images off (and back on) with no restart.
+  clipboard?: SessionLaunch['clipboard']
   requestRestart: () => Promise<void>
   learnZones?: TraceZones
   learnTracing?: boolean
@@ -400,6 +402,8 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
           ...permissions,
           policySource: 'dashboard',
           settings: Object.fromEntries(SETTINGS.map(def => [def.name, { value: resolved[def.name].value, source: resolved[def.name].source }])),
+          // The broker still exists after a live "off", but the session can no longer be handed an image, which is what this field says.
+          ...(permissions.clipboard === undefined ? {} : { clipboard: { images: permissions.clipboard.images && resolved.clipboardImages.value !== false } }),
         })
       }
       try {
@@ -532,7 +536,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         if (!(await waitGone(child.pid, 3000))) child.kill('SIGKILL')
       }
 
-      return { pid: child.pid ?? 0, request, applied, network: policy.network, ...(launch.refreshNotice === undefined ? {} : { refreshNotice: launch.refreshNotice }), overload: resolution.overload, resolvedLimits, ...(diskBaselineBytes !== undefined ? { diskBaselineBytes } : {}), freeAtStartBytes, startedAt: Date.now(), finished, requestRestart, recordNetwork, recordSettings, settings: resolution.settings, ...(launch.traceZones !== undefined ? { learnZones: launch.traceZones } : {}), learnTracing: traceHandle !== null, ...(launch.cgroup === undefined ? {} : { cgroup: launch.cgroup }), ...(launch.cgroupUnavailable === undefined ? {} : { cgroupUnavailable: launch.cgroupUnavailable }) }
+      return { pid: child.pid ?? 0, request, applied, network: policy.network, ...(launch.refreshNotice === undefined ? {} : { refreshNotice: launch.refreshNotice }), overload: resolution.overload, resolvedLimits, ...(diskBaselineBytes !== undefined ? { diskBaselineBytes } : {}), freeAtStartBytes, startedAt: Date.now(), finished, requestRestart, recordNetwork, recordSettings, settings: resolution.settings, ...(launch.clipboard === undefined ? {} : { clipboard: launch.clipboard }), ...(launch.traceZones !== undefined ? { learnZones: launch.traceZones } : {}), learnTracing: traceHandle !== null, ...(launch.cgroup === undefined ? {} : { cgroup: launch.cgroup }), ...(launch.cgroupUnavailable === undefined ? {} : { cgroupUnavailable: launch.cgroupUnavailable }) }
     } catch (error) {
       await network.close()
       throw error
@@ -584,6 +588,18 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
   const permissionsRun: PermissionsRunState = { id: null, spawned: false }
   // What the Settings tab sets for this session, kept here across every restart of it.
   const settingsState = createSessionSettings()
+  // The overload guard of the segment now running, when it can be started and stopped by the Settings tab (see the loop below).
+  let overloadLive: { set: (on: boolean) => boolean } | null = null
+  // Live settings: each handler returns true only when the running session now has the whole effect of the value, so a change that needs the restart is never reported as applied.
+  settingsState.onLive('clipboardImages', value => {
+    const clipboard = current?.clipboard
+    // No broker was made at launch (it started off, or headless), so turning images on needs the restart that builds one.
+    if (clipboard === undefined) return false
+    clipboard.setServing(value === true)
+    currentActivityLog()?.note(`clipboard images turned ${value === true ? 'on' : 'off'} from the dashboard, with no restart`)
+    return true
+  })
+  settingsState.onLive('overloadGuard', value => overloadLive?.set(value === true) ?? false)
 
   // First of all, before a proxy, a cache or a state directory exists: a kernel that enforces Landlock only partly is a refusal unless the developer opted in by name.
   const enforcement = timingMeasure('enforcement', () => judgeEnforcement(currentCapabilities(), process.env))
@@ -691,7 +707,10 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
   }
   const afterSettingChange = (name: SettingName, value: SettingValue | undefined): 'live' | 'restart' => {
     const session = current
-    if (session === undefined || settingDef(name).apply !== 'live' || !settingsState.tryLive(name, value ?? resolveNow(session.request).settings[name].value)) return 'restart'
+    if (session === undefined || settingDef(name).apply !== 'live') return 'restart'
+    const next = value ?? resolveNow(session.request).settings[name].value
+    // Nothing to apply when the running session already has this value; the choice is kept for the restart and the record.
+    if (session.settings[name].value === next || !settingsState.tryLive(name, next)) return 'restart'
     // The handler took it: the running session now has the value, so it is recorded as a revision and is no longer pending.
     const resolved = resolveNow(session.request).settings
     try { session.recordSettings(resolved) } catch { return 'restart' }
@@ -890,13 +909,14 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
           }
         },
       })
-      const stopOverload = current.settings.overloadGuard.value === false ? () => {} : startOverloadGuard({
-        rootPid: current.pid,
+      const overloadSession = current
+      const startGuard = (): (() => void) => startOverloadGuard({
+        rootPid: overloadSession.pid,
         limits: {
-          ...(current.overload.maxMemoryBytes !== undefined ? { maxMemoryBytes: current.overload.maxMemoryBytes } : {}),
-          ...(current.overload.maxCpuCores !== undefined ? { maxCpuCores: current.overload.maxCpuCores } : {}),
-          ...(current.overload.graceSeconds !== undefined ? { graceMs: current.overload.graceSeconds * 1000 } : {}),
-          ...(current.resolvedLimits.maxProcesses !== null ? { processesHard: Math.max(DEFAULT_LIMITS.processesHard, current.resolvedLimits.maxProcesses) } : {}),
+          ...(overloadSession.overload.maxMemoryBytes !== undefined ? { maxMemoryBytes: overloadSession.overload.maxMemoryBytes } : {}),
+          ...(overloadSession.overload.maxCpuCores !== undefined ? { maxCpuCores: overloadSession.overload.maxCpuCores } : {}),
+          ...(overloadSession.overload.graceSeconds !== undefined ? { graceMs: overloadSession.overload.graceSeconds * 1000 } : {}),
+          ...(overloadSession.resolvedLimits.maxProcesses !== null ? { processesHard: Math.max(DEFAULT_LIMITS.processesHard, overloadSession.resolvedLimits.maxProcesses) } : {}),
           ...(options.overload?.limits ?? {}),
         },
         protectedPids: () => protectedChain(current?.pid ?? 0),
@@ -914,7 +934,31 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
           }
         },
       })
+      let stopOverload: () => void = () => {}
+      let guardRunning = false
+      if (overloadSession.settings.overloadGuard.value !== false) { stopOverload = startGuard(); guardRunning = true }
+      // The Settings tab can start or stop this guard in the running session, but only when that is the whole effect: memory and CPU limits given to the kernel (the session's cgroup) as it started stay until a restart, and a guard that started off has no cgroup to give them to.
+      overloadLive = {
+        set: on => {
+          const kernel = overloadSession.cgroup?.limits
+          const kernelHolds = kernel?.maxMemoryBytes !== undefined || kernel?.maxCpuCores !== undefined
+          const wantsKernel = overloadSession.overload.maxMemoryBytes !== undefined || overloadSession.overload.maxCpuCores !== undefined
+          if (!on) {
+            if (kernelHolds) return false
+            if (guardRunning) { stopOverload(); stopOverload = () => {}; guardRunning = false }
+            overloadWarning = { level: 'ok', why: '', actsAt: null }
+            publishWarning()
+            currentActivityLog()?.note('overload protection turned off from the dashboard, with no restart')
+            return true
+          }
+          if (overloadSession.cgroup !== undefined && wantsKernel && !kernelHolds) return false
+          if (!guardRunning) { stopOverload = startGuard(); guardRunning = true }
+          currentActivityLog()?.note('overload protection turned on from the dashboard, with no restart')
+          return true
+        },
+      }
       const ended = await current.finished
+      overloadLive = null
       controlsReady = false
       if ((current.cgroup?.pidsMaxEvents ?? 0) > 0) {
         const text = kernelHitText()

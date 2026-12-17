@@ -1601,7 +1601,7 @@ ${systemScript}
     var head = el('div', 'head-line');
     head.appendChild(el('span', 'label', row.label));
     head.appendChild(el('span', 'badge' + (row.source === 'session' ? ' changed' : ''), row.sourceText + (row.from ? ' (' + row.from + ')' : '')));
-    head.appendChild(el('span', 'muted', row.apply === 'live' ? 'applies live' : 'applies on restart'));
+    head.appendChild(el('span', 'muted', row.apply === 'live' ? 'applies now when it can' : 'applies on restart'));
     box.appendChild(head);
     box.appendChild(el('div', 'muted', row.description));
     var controls = el('div', 'controls');
@@ -1661,6 +1661,7 @@ ${systemScript}
     box.appendChild(el('div', 'chain', 'Now ' + settingWord(row.value) + ' \\u2014 ' + chain.join(' \\u2192 ')));
     if (row.pendingRestart) box.appendChild(el('div', 'effect pending', 'Waiting for a restart: the running shell has ' + settingWord(row.applied) + '.'));
     if (!row.wired && row.note) box.appendChild(el('div', 'effect', row.note));
+    if (row.apply === 'live' && row.liveNote) box.appendChild(el('div', 'effect', row.liveNote));
     into.appendChild(box);
   }
   function renderSettings(into, detail) {

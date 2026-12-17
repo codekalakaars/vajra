@@ -42,6 +42,16 @@ once the first release is published.
   revision now records every setting and its source. See
   [docs/settings.md](docs/settings.md).
 
+- **Clipboard images and overload protection change in a running session with no
+  restart.** In the dashboard's Settings tab, turning images off stops the next
+  paste at once (and on again works while the session still has its broker; a
+  session that started with images off needs a restart to get one), and
+  overload protection starts or stops its guard immediately, unless a memory or
+  CPU limit was given to the kernel as the session started, which waits for the
+  restart. Each live change is a permissions revision. `--no-clipboard-images` no
+  longer vetoes a later choice in the tab. See
+  [docs/settings.md](docs/settings.md#live-or-restart).
+
 ### Changed
 
 - **A checkout no longer supplies the launch policy.** Sessions start in the

@@ -60,7 +60,7 @@ function listCommand(options: ListOptions): void {
     for (const def of SETTINGS) {
       const row = resolved[def.name]
       const from = row.source === 'global' && row.globalFrom !== undefined ? ` (${row.globalFrom})` : ''
-      printWrapped(`${def.name}: ${settingText(row.value)}  [${SOURCE_TEXT[row.source]}${from}; ${def.apply === 'live' ? 'applies live' : 'applies on restart'}${def.wired ? '' : '; nothing acts on it yet'}]`, process.stdout, { indent: ' '.repeat(2) })
+      printWrapped(`${def.name}: ${settingText(row.value)}  [${SOURCE_TEXT[row.source]}${from}; ${def.apply === 'live' ? 'applies now when the session can, else on restart' : 'applies on restart'}${def.wired ? '' : '; nothing acts on it yet'}]`, process.stdout, { indent: ' '.repeat(2) })
     }
     for (const note of stored.ignored) printWrapped(`warning: a stored project default is ignored: ${displaySafe(note)}`, process.stderr)
   } catch (error) {
