@@ -296,6 +296,8 @@ function fixture(t, case_) {
   write(project, '.vajra.json', JSON.stringify({
     version: 1,
     default: { create: true },
+    // These cases check network presets, not env filtering. Tools such as cabal read host variables (for example CABAL_DIR), and an imported policy that omits env is now filtered, so passthrough is stated as it was before.
+    env: { mode: 'passthrough' },
     paths,
     network: { mode: 'restricted', presets: [case_.preset] },
   }))
