@@ -53,7 +53,7 @@ shell cannot see it (tested). No file is fine: the built-in defaults apply.
 | `overload` | [overload](project-policy.md#the-overload-key) | |
 | `limits` | [limits](project-policy.md#the-limits-key) | |
 | `tracing` | | `"off"`, `"exec"`, `"full"` or `"reads"`: what a session records (a [session setting](settings.md)); `--trace` and the other recording flags beat it for one run |
-| `clipboardImages` | | `true` or `false`; stored and recorded, and acted on once the clipboard image broker is in the build ([settings.md](settings.md#clipboardimages-is-a-placeholder)) |
+| `clipboardImages` | | `true` or `false`: whether a session can be handed an image you copy ([settings.md](settings.md#clipboardimages)); `--no-clipboard-images` beats it for one run |
 
 `default` applies to every launch; an agent's section overrides it field by field
 (lists are combined). A plain shell, `--agent all` or `--agent none` uses only

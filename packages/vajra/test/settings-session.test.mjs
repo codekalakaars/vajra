@@ -206,3 +206,26 @@ test('this session\'s choice beats a flag typed for the run, and a restart that 
   assert.equal(meta().sources.exec, true)
   assert.equal(meta().sources.files, true)
 })
+
+test('clipboard images follow the setting: on by built-in, and a project default of off (or the flag) leaves the session without a broker', { skip, timeout: 120_000 }, async t => {
+  const fx = fixture(t)
+  mkdirSync(join(fx.project, 'out'))
+  const start = async (flags, expected) => {
+    const marker = join(fx.project, 'out', `runs-${expected}`)
+    const child = spawn(process.execPath, [cli, 'run', '--agent', 'none', ...flags, '--allow-write', 'out', '--', 'sh', '-c', `echo x >> out/runs-${expected}; sleep 60`], { cwd: fx.project, env: fx.env, stdio: 'ignore' })
+    fx.children.push(child)
+    for (let i = 0; i < 400 && !existsSync(marker); i++) await delay(50)
+    assert.ok(existsSync(marker), 'the session started')
+    child.kill('SIGTERM')
+    for (let i = 0; i < 200 && child.exitCode === null && child.signalCode === null; i++) await delay(50)
+    return fx.record('last').at(-1).record
+  }
+  const built = await start([], 'a')
+  assert.deepEqual([built.clipboard.images, built.settings.clipboardImages], [true, { value: true, source: 'builtIn' }])
+  assert.equal(fx.vajra(['settings', 'set', 'clipboardImages', 'off']).status, 0)
+  const stored = await start([], 'b')
+  assert.deepEqual([stored.clipboard.images, stored.settings.clipboardImages], [false, { value: false, source: 'project' }])
+  assert.equal(fx.vajra(['settings', 'clear', 'clipboardImages']).status, 0)
+  const flagged = await start(['--no-clipboard-images'], 'c')
+  assert.deepEqual([flagged.clipboard.images, flagged.settings.clipboardImages], [false, { value: false, source: 'cli' }])
+})

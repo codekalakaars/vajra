@@ -138,7 +138,7 @@ test('vajra settings: set, list with sources, clear and history, for a project a
   assert.deepEqual([row('network').value, row('network').source], ['open', 'global'])
   assert.deepEqual([row('env').value, row('env').source], ['passthrough', 'project'])
   assert.deepEqual([row('git').value, row('git').source], ['read-only', 'builtIn'])
-  assert.equal(row('clipboardImages').wired, false)
+  assert.equal(row('clipboardImages').wired, true)
   assert.match(fx.vajra(['settings', 'list']).stdout, /tracing: off {2}\[project default; applies on restart\]/)
   assert.match(fx.vajra(['config', 'show']).stdout, /network\.mode: open \(source: default\)/, 'vajra config shows the same global value')
 

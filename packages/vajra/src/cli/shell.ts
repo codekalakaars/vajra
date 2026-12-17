@@ -91,6 +91,7 @@ export interface SessionRunOptions {
   trace?: boolean
   traceExecOnly?: boolean
   traceReads?: boolean
+  clipboardImages?: boolean
   cgroupDir?: string
   cgroupMode?: CgroupMode
 }
@@ -161,6 +162,7 @@ function settingsInputFor(options: SessionRunOptions, headless: boolean, session
       ...(options.traceExecOnly === true ? { traceExecOnly: true } : {}),
       ...(options.traceReads === true ? { traceReads: true } : {}),
       ...(options.overload?.enabled !== undefined ? { overloadEnabled: options.overload.enabled } : {}),
+      ...(options.clipboardImages === false ? { clipboardImages: false } : {}),
     },
   }
 }
@@ -355,6 +357,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
         ...(options.gitMode !== undefined ? { gitCommit: true } : {}),
         ...(options.grants !== undefined ? { grants: options.grants } : {}),
+        ...(options.clipboardImages === false ? { clipboardImages: false } : {}),
         ...policyInput,
         ...(policyState?.source === 'imported' && options.policy !== undefined ? { sessionPolicyOrigin: options.policy } : {}),
         ...(loopbackPorts.length > 0 ? { loopbackPorts } : {}),

@@ -115,18 +115,14 @@ export const SETTINGS: readonly SettingDef[] = [
   {
     name: 'clipboardImages',
     label: 'Clipboard images',
-    description: 'lets the agent receive an image you paste, through a broker on the host, without any host clipboard access from the shell.',
+    description: 'lets the agent receive an image you copy, through a broker on the host, without any host clipboard access from the shell (not for a headless run, which has nobody to paste).',
     type: 'boolean',
     values: [true, false],
     builtIn: true,
-    // The broker is expected to switch on and off without a restart; until it registers a handler a change waits for one.
-    apply: 'live',
+    // The broker is made (or not) as the launch is built and its folder is mounted into the view, so a change waits for the restart.
+    apply: 'restart',
     storage: { global: 'default.clipboardImages (or agents.<agent>.clipboardImages)', project: 'vajra.db project_settings', cli: null },
-    // PLACEHOLDER: the clipboard broker (branch feat/cli-paste-image) is not merged, so nothing reads this value yet. That
-    // thread flips `wired` to true, registers a live handler in shell.ts (SessionSettings.onLive) and adds its flag to
-    // cliSettings() in session-launch.ts; every other layer already works.
-    wired: false,
-    placeholderNote: 'The clipboard image broker is not in this build yet, so this value is stored and shown but nothing acts on it. It defaults to on.',
+    wired: true,
     loosens: () => null,
     notDefault: () => null,
   },

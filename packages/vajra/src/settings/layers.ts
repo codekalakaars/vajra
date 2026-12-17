@@ -31,6 +31,7 @@ export function cliSettingValues(options: {
   traceExecOnly?: boolean
   traceReads?: boolean
   overloadEnabled?: boolean
+  clipboardImages?: boolean
 }): SettingValues {
   const values: SettingValues = {}
   if (options.networkMode !== undefined) values.network = options.networkMode
@@ -41,5 +42,6 @@ export function cliSettingValues(options: {
   else if (options.traceExecOnly === true) values.tracing = 'exec'
   else if (options.trace === false) values.tracing = 'off'
   if (options.overloadEnabled === false) values.overloadGuard = false
+  if (options.clipboardImages === false) values.clipboardImages = false
   return values
 }

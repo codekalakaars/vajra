@@ -52,7 +52,7 @@ test('the Settings answer lists every setting with its value, its source and whe
   assert.deepEqual(view.settings.map(row => row.name), ['network', 'git', 'env', 'tracing', 'overloadGuard', 'clipboardImages'])
   const git = view.settings.find(row => row.name === 'git')
   assert.deepEqual([git.value, git.source, git.overridden, git.apply, git.wired], ['read-only', 'builtIn', false, 'restart', true])
-  assert.equal(view.settings.find(row => row.name === 'clipboardImages').wired, false)
+  assert.equal(view.settings.find(row => row.name === 'clipboardImages').wired, true)
 })
 
 test('a choice for this session is a session-sourced pending value, which restarts nothing by itself and can be cleared', async t => {
@@ -120,8 +120,14 @@ test('a choice that loosens confinement needs its own confirmation sentence, exa
 test('a setting that can change live is applied live only when something registered to take it, and the answer says so', async t => {
   const { call, state, rows } = await panel(t)
   const first = await (await call('/api/settings', { name: 'clipboardImages', value: false })).json()
-  assert.equal(first.live, false, 'no handler yet: it waits for a restart, which for a placeholder changes nothing')
-  assert.equal((await rows()).clipboardImages.pendingRestart, false)
+  assert.equal(first.live, false, 'declared restart: it waits for the restart')
+  assert.equal((await rows()).clipboardImages.pendingRestart, true)
+  // Nothing wired is live today, so a row is declared live here to see the path a future handler would use.
+  const def = settingDef('clipboardImages')
+  def.apply = 'live'
+  t.after(() => { def.apply = 'restart' })
+  const unregistered = await (await call('/api/settings', { name: 'clipboardImages', value: true })).json()
+  assert.equal(unregistered.live, false, 'declared live but nothing registered to take it: it waits for a restart')
   const taken = []
   state.onLive('clipboardImages', value => { taken.push(value); return true })
   const second = await (await call('/api/settings', { name: 'clipboardImages', value: true })).json()

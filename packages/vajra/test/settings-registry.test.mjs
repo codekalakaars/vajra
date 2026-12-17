@@ -120,7 +120,7 @@ test('the global layer is read from the user configuration merge, with the secti
   assert.equal('env' in values, false, 'an env section with no mode of its own is not a value for the env mode')
 })
 
-test('the session\'s settings are checked again on the way in, survive for the run, and a live handler is used only when one is registered', () => {
+test('the session\'s settings are checked again on the way in, survive for the run, and a live handler is used only when one is registered', t => {
   const state = createSessionSettings()
   assert.deepEqual(state.values(), {})
   state.set('tracing', 'off')
@@ -133,6 +133,10 @@ test('the session\'s settings are checked again on the way in, survive for the r
 
   assert.equal(state.tryLive('clipboardImages', false), false, 'no handler: the change waits for a restart')
   assert.throws(() => state.onLive('tracing', () => true), /not a live setting/)
+  // Nothing wired is live today; a row declared live is what a handler may register for.
+  const def = settingDef('clipboardImages')
+  def.apply = 'live'
+  t.after(() => { def.apply = 'restart' })
   const seen = []
   state.onLive('clipboardImages', value => { seen.push(value); return true })
   assert.equal(state.tryLive('clipboardImages', false), true)
@@ -154,8 +158,19 @@ test('the Settings answer says what is pending a restart, skips settings nothing
   assert.match(row('network').choices.find(choice => choice.value === 'open').confirm, /open networking/)
   assert.equal(row('network').choices.find(choice => choice.value === 'restricted').confirm, null)
   assert.equal(row('git').choices.find(choice => choice.value === 'commit').notDefault !== null, true)
-  assert.equal(row('clipboardImages').wired, false)
-  assert.equal(row('clipboardImages').pendingRestart, false, 'a placeholder never asks for a restart')
-  assert.match(row('clipboardImages').note, /not in this build yet/)
+  assert.equal(row('clipboardImages').wired, true)
+  assert.equal(row('clipboardImages').pendingRestart, true, 'the broker is made as the launch is built, so a change waits for the restart')
   assert.equal(settingsView(applied, applied, () => false).pendingRestart, false)
+  // A setting nothing acts on yet is stored and shown, and never asks for a restart.
+  const def = settingDef('clipboardImages')
+  def.wired = false
+  def.placeholderNote = 'not acted on yet'
+  try {
+    const placeholder = settingsView(next, applied, () => true).settings.find(entry => entry.name === 'clipboardImages')
+    assert.equal(placeholder.pendingRestart, false)
+    assert.equal(placeholder.note, 'not acted on yet')
+  } finally {
+    def.wired = true
+    delete def.placeholderNote
+  }
 })

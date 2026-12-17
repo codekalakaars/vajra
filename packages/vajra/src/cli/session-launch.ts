@@ -25,7 +25,7 @@ import { compactPaths, displaySafe, labelledLines, listLines, proseLines, termin
 import { ensureProjectCache, projectCacheDir } from '../session/caches.js'
 import { ensureVajraOpencodeState, realPathAnywhere } from '../session/opencode-state.js'
 import { auditGitStateAgainstPrevious, formatGitAudit, readGitAuditSnapshot, snapshotGitState, writeGitAuditSnapshot, type GitAuditSnapshot } from '../session/git-audit.js'
-import { OPENCODE_CAPTURE_FILE, SHIM_DIR, refreshNotice, writeNotice, type NoticeInput } from '../session/notice.js'
+import { OPENCODE_CAPTURE_FILE, SHIM_DIR, refreshNotice, writeClipboardShims, writeNotice, type NoticeInput } from '../session/notice.js'
 import type { NetworkSession } from '../network/session.js'
 import { dedupeLoopbackEndpoints, loopbackEndpointText, type LoopbackEndpoint } from '../network/forward.js'
 import { bubblewrapArgs, SANDBOX_EGRESS_SOCKET } from '../view/launch.js'
@@ -40,6 +40,8 @@ import { activityRoot } from '../activity/log.js'
 import { readProjectDefaults } from '../session/settings-db.js'
 import { resolveSettings, SETTINGS, SOURCE_TEXT, settingText, type ResolvedSettings, type SettingValues } from '../settings/registry.js'
 import { cliSettingValues, globalSettingValues } from '../settings/layers.js'
+import { currentActivityLog } from '../activity/session.js'
+import { CLIP_DIR, startBroker, type Broker } from '../session/clipboard.js'
 import { cpuMaxValue, parsePidsEvents, resolveSessionCgroup, SANDBOX_CGROUP_DIR, type CgroupLimits, type CgroupMode, type CreatedCgroup } from '../session/cgroup.js'
 
 // Resolve sibling package dirs the way Node will: deriving ../../sandbox from this package's own path computes a nonexistent @codekalakaars/sandbox in an npm install, while realpaths through node_modules give the dirs the view and Landlock must grant in either layout.
@@ -117,6 +119,8 @@ export interface SessionLaunchOptions {
   trace?: boolean
   traceReads?: boolean
   traceExecOnly?: boolean
+  // Whether the shell can receive an image the developer copied (on unless turned off for this run). A headless run has nobody to paste, so it never gets one.
+  clipboardImages?: boolean
 }
 
 export interface LaunchPolicyResolution {
@@ -206,7 +210,7 @@ export interface LaunchPolicyOptions {
   gitCommit?: boolean
   grants?: SessionGrants
   // Per-session settings (see settings/registry.ts). `session` is what the dashboard's Settings tab set for this one session and wins over everything, flags included; `cli` carries the recording and overload flags typed for this run (--network and --git arrive as networkMode and gitCommit); `project` is for tests, since the stored project defaults are otherwise read from the state directory here.
-  settings?: { session?: SettingValues; cli?: { trace?: boolean; traceExecOnly?: boolean; traceReads?: boolean; overloadEnabled?: boolean }; project?: SettingValues; headless?: boolean }
+  settings?: { session?: SettingValues; cli?: { trace?: boolean; traceExecOnly?: boolean; traceReads?: boolean; overloadEnabled?: boolean; clipboardImages?: boolean }; project?: SettingValues; headless?: boolean }
   // The policy the developer chose for this session: read with readSessionPolicy (--policy) or built by the dashboard. It replaces the preset as the base, is applied as given (naming it is the consent), and is never floored by the user configuration; keys it leaves out still take the configuration's and the built-in defaults.
   sessionPolicy?: Record<string, unknown>
   sessionPolicySource?: SessionPolicySource
@@ -586,6 +590,17 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
 
   const shims = mkdtempSync(join(outerTmpdir(), 'vajra-shims-'))
   chmodSync(shims, 0o700)
+  // The clipboard broker: a private socket and folder for images the developer copies, reached from the shell only through shims and mounted read-only. It lives and dies with this launch, so a restart gets a fresh one and the old folder is removed with the old launch.
+  // The setting decides (--no-clipboard-images is its flag, a default or the Settings tab can turn it off too).
+  const clipboardOn = resolution.settings.clipboardImages.value !== false && options.clipboardImages !== false && options.headless !== true
+  const broker: Broker | null = clipboardOn
+    ? startBroker({
+      parent: outerTmpdir(),
+      env: process.env,
+      enabled: () => true,
+      served: ({ op, type, bytes }) => { currentActivityLog()?.note(op === 'types' ? 'clipboard: the session asked whether an image is copied' : `clipboard: the session was given a ${type} image (${Math.max(1, Math.round(bytes / 1024))} KiB)${op === 'save' ? ', saved for it to read' : ''}`) },
+    })
+    : null
   const tmpSource = mkdtempSync(join(cacheDir, 'view-tmp-'))
   chmodSync(tmpSource, 0o700)
   const tmpDir = `/tmp/${tmpSource.split('/').at(-1)}`
@@ -868,13 +883,18 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
       nestedGitScan: view.gitScanDirectories > 0,
       ...(restricted && !learning ? { network: { mode: 'restricted' as const, allow: [...policy.network.effective] } } : {}),
     ...(direct && chosen.length === 1 ? {} : { agents: chosen.map(profile => profile.name) }),
+      ...(broker === null ? {} : { clipboard: { node: nodeBinary } }),
     }
     writeNotice(shims, noticeInput)
+  } else if (broker !== null) {
+    // Without the notice there are still the shims that reach the broker.
+    writeClipboardShims(shims, nodeBinary)
   }
   const noticeBase = noticeInput
 
   const readOnlyMounts = [
     { source: shims, dest: SHIM_DIR },
+    ...(broker === null ? [] : [{ source: broker.dir, dest: CLIP_DIR }]),
     ...(gitAudit ? [{ source: auditFile, dest: auditFile }] : []),
     // Scrubbed global git config copies, laid over the real grants at the same paths; the plan's own mounts ride in view.args after these because the project binds they overlay are laid there too.
     ...globalScrubMounts,
@@ -899,7 +919,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   const homeStage = stageHome(home, homeEntries, homeAliases)
 
   // If Vajra is killed (SIGKILL cannot be caught) these would stay behind: a helper removes them when this process is gone.
-  const forgetKilled = removeIfKilled([shims, tmpSource, homeStage, ...(scrubStore.directory ? [scrubStore.directory] : [])])
+  const forgetKilled = removeIfKilled([shims, tmpSource, homeStage, ...(broker === null ? [] : [broker.dir]), ...(scrubStore.directory ? [scrubStore.directory] : [])])
 
   let createdCgroup: CreatedCgroup | undefined
   let cgroupUnavailable: SessionLaunch['cgroupUnavailable']
@@ -958,6 +978,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
       },
       env: { mode: policy.env.mode, allow: [...policy.env.allow], deny: [...policy.env.deny] },
       git: policy.git,
+      clipboard: { images: broker !== null },
       view: { writable: [...view.writable], creatable: [...view.creatable], hidden: [...view.hidden] },
       kernel: { project: policy.kernel, readOnly: [...grants.readOnly], readWrite: [...grants.readWrite], cache: cacheDir, tmp: tmpDir },
       ignored: resolution.floorLines.map(line => line.trim()),
@@ -1008,6 +1029,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     opencodeSessionCapture: join(tmpSource, OPENCODE_CAPTURE_FILE),
     cleanup: () => {
       scrubStore.cleanup()
+      broker?.close()
       for (const path of [shims, tmpSource, homeStage]) if (!removeTree(path)) process.stderr.write(`vajra: warning: could not remove ${displaySafe(path)}\n`)
       forgetKilled()
       if (createdCgroup !== undefined) {

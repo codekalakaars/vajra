@@ -1,8 +1,8 @@
 # Session settings and defaults
 
 A few things about a session can be set in more than one place: the network
-mode, Git access, the environment, recording, overload protection and (once the
-clipboard broker lands) clipboard images. Each is one row of one table, and one
+mode, Git access, the environment, recording, overload protection and clipboard
+images. Each is one row of one table, and one
 rule says which place wins. This page is the design: where each layer is kept,
 the order, what applies live and what needs a restart, and why it is safe.
 
@@ -40,7 +40,7 @@ choice made for this session in the Settings tab beats it.
 | `env` | `filtered`, `passthrough` | `filtered` (`passthrough` under `--preset review`) | restart | `default.env.mode` | none |
 | `tracing` | `off`, `exec`, `full`, `reads` | `exec` (`off` when headless) | restart | `default.tracing` | `--trace`, `--trace-exec`, `--trace-reads`, `--no-trace` |
 | `overloadGuard` | `on`, `off` | `on` | restart | `default.overload.enabled` | `--no-overload-guard` |
-| `clipboardImages` | `on`, `off` | `on` | live (see below) | `default.clipboardImages` | none yet |
+| `clipboardImages` | `on`, `off` | `on` | restart | `default.clipboardImages` | `--no-clipboard-images` |
 
 The table lives in `packages/vajra/src/settings/registry.ts` and nothing else
 lists the settings: the launch, the dashboard, `vajra settings`, `vajra config`
@@ -64,19 +64,19 @@ reports a restart as needed with the reason (`recording changed (exec to off)`),
 and **Apply and restart shell** uses the same restart flow as every other rule
 change, with the same receipt message that ends when the restart is over.
 
-A row declared `live` only changes live when something registers a handler for
+A row declared `live` (none is today) only changes live when something registers a handler for
 it (`SessionSettings.onLive`, in `packages/vajra/src/session/settings-state.ts`);
 with none it waits for a restart like the rest. The handler returns whether it
 took the value, and a live change is recorded as a permissions revision at once.
 
-### `clipboardImages` is a placeholder
+### `clipboardImages`
 
-The clipboard image broker (branch `feat/cli-paste-image`) is not in this build.
-The setting is registered, defaults to **on**, can be stored in every layer and
-is recorded with each session, but nothing reads it, so the Settings tab marks it
-*not in this build yet* and a change never asks for a restart. That thread
-switches it on by setting `wired: true` on the registry row, registering a live
-handler in the shell, and adding its flag to `cliSettingValues()`.
+Whether the shell can be handed an image you copy (the clipboard broker, see
+[cli.md](cli.md)). The broker is made as the launch is built and its folder is
+mounted into the view, so turning it on or off waits for the restart.
+`--no-clipboard-images` is its flag; a default or a choice in the Settings tab
+can turn it off too. A headless run never gets a broker, whatever the setting
+says.
 
 ## Where each layer is kept
 
@@ -172,4 +172,5 @@ These were made conservatively so the work could land; each is easy to change.
    `read-only` in the Settings tab (the older Git control refused that).
 5. **A session's choices are not carried by `--permissions-from`**, which reuses
    only path grants.
-6. **The public site** (`site/`) has not been updated for this page.
+6. **The clipboard broker's own flag** (`--no-clipboard-images`) is the `clipboardImages` setting's flag now, so a default can turn the broker off for every new session.
+7. **The public site** (`site/`) has not been updated for this page.

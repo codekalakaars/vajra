@@ -130,7 +130,20 @@ after `run` takes the value after `run`.
 | `--learn` | Run as usual, then propose file rights |
 | `--learn-write` | With `--learn`, write those rights to a compatibility `.vajra.json` (legacy export; not read at launch) |
 
+**Clipboard**
+
+| Option | Effect |
+|--------|--------|
+| `--no-clipboard-images` | Do not let this session receive an image you copy (on by default) |
+
 ### Option details
+
+**Clipboard images.** On by default in an interactive session. Copy an image
+(a screenshot, or from a browser) and paste in the agent as usual: Claude Code's
+Ctrl+V works, because the shell's `xclip` and `wl-paste` ask Vajra instead of a
+display. For Codex, OpenCode and other agents, say that you copied an image; the
+notice tells the agent to run `vajra-paste`, which prints the path of a copy it
+can read. See [Pasting an image](#pasting-an-image).
 
 **Session permissions.** A checkout `.vajra.json` is never read at launch.
 `--allow-write`, `--allow-delete` and `--deny-read` give this one session a
@@ -671,6 +684,32 @@ A session can be an id, a name, a unique prefix, or `last`.
   automatically at each start. It also removes permission-only sessions that
   have no activity record under the same limits. It never removes a running
   session; `--dry-run` only lists.
+
+## Pasting an image
+
+Vajra does not give the shell your display, so an agent cannot read your
+clipboard itself. Instead each interactive session runs a small private broker:
+
+- A shell command asking for the clipboard's image (`xclip -selection clipboard
+  -t image/png -o`, or `wl-paste --type image/png`) is answered by Vajra, which
+  reads the clipboard on your side with `xclip` (X11) or `wl-paste` (Wayland).
+  Every other use of those tools goes to the real ones.
+- `vajra-paste` does the same by name: it saves a copy under `/tmp/vajra-paste/images/`
+  (read-only in the shell) and prints its path, for agents that do not run
+  `xclip` or `wl-paste`.
+- Only a PNG or JPEG is ever read, up to 20 MiB, and only after its type is listed
+  first. Text on the clipboard is never requested, so a copied password is not
+  touched. The data is checked as an image before it is handed over.
+- One real read answers every request made within two seconds.
+- Each image the session is given is noted in `vajra activity show`, and
+  `vajra session permissions` shows whether the setting was on.
+- The folder is private to the session and removed when it ends.
+- `--no-clipboard-images` turns it off for a run. A headless run never has it.
+
+You need `xclip` (X11) or `wl-clipboard` (Wayland) installed on the host; with
+neither, the paste says which to install. An agent running in a session where
+this is on can read an image you have copied whenever it asks, so use
+`--no-clipboard-images` when something sensitive may be on your clipboard.
 
 ## Session permissions
 

@@ -113,3 +113,56 @@ in and active. WSL1 has neither Landlock nor namespaces and must be refused.
 - Check that the dashboard on loopback is reachable from the Windows browser.
 - CI cannot run WSL2 (hosted Windows runners lack nested virtualization), so
   support would rest on manual testing and say so in `docs/support.md`.
+
+## The dashboard needs a settings panel: per session, per project and global
+
+**Status:** Open (being worked on in the thread "Dashboard settings panel", branch `feat/dashboard-session-settings`)
+
+**What is missing**
+
+Per-session settings are scattered or only reachable from flags. There is no one
+place in the dashboard to see and toggle them, and no way to set defaults that
+new sessions pick up. The clipboard image setting (default on, with an opt-out)
+is the first one that needs a home, and more will follow.
+
+**Wanted**
+
+- A settings panel for the selected session: each setting, its current value,
+  and where the value comes from (session, project default, global default or
+  built-in). Toggle or edit it there, and clear an override to fall back.
+- Project-wide defaults, stored for the project in `vajra.db` (a checkout's
+  `.vajra.json` has no authority any more), that every new session in the
+  project starts with.
+- Global defaults, in the user configuration, that every new session starts
+  with.
+- Inheritance for a new session: built-in, then global, then project, then the
+  flags typed for that run. The panel overrides only the session it is open on.
+- Each setting says whether it applies live or needs a restart of that session,
+  and changes to a running session add a revision to its permission record.
+- The same defaults reachable from `vajra config` so they are not dashboard-only.
+
+**Constraints**
+
+Everything in `AGENTS.md` about the dashboard stays true: loopback only, signed
+cookie plus derived header secret, Host and Origin checks, the private control
+socket, no TCP listener for control, and file names shown as text.
+
+## Clipboard images: only serve them while the developer is typing
+
+**Status:** Open (planned follow-up to the clipboard broker)
+
+**What is missing**
+
+With clipboard images on (the default), a session can ask for the image you
+copied at any time, including while you are away from the keyboard. The broker
+should refuse a request when the terminal has had no input for about ten
+seconds, so an unattended agent cannot collect images you copy later.
+
+**To verify first**
+
+The signal would be the access time of the terminal device the session runs on.
+Linux updates a terminal's access time only in coarse steps (about eight
+seconds), so check that it is reliable enough before building on it, on the
+real terminal emulators in use. If it is not, fall back to a looser rule or to
+asking in the dashboard. The setting and its source belong in the dashboard
+settings panel entry above.
