@@ -24,7 +24,7 @@ export const OTHER_PROGRAM_FLAGS = new Set([
 ])
 
 export const KNOWN_COMMANDS = new Set([
-  'doctor', 'why', 'init', 'config', 'activity', 'bugreport', 'status', 'stop',
+  'doctor', 'why', 'init', 'config', 'settings', 'activity', 'bugreport', 'status', 'stop',
   'restart', 'undo', 'trust', 'ui', 'completion', 'manpage', 'run',
   'help', 'claude', 'opencode', 'codex',
 ])

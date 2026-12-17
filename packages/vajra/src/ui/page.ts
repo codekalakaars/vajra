@@ -105,6 +105,16 @@ ${systemCss}
   .draft-review.conflict { border-color: var(--bad); }
   .draft-review .confirm { background: var(--bad); border-color: var(--bad); color: var(--accent-text); }
   .draft-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
+  /* The Settings tab: one block per setting, with where its value comes from. */
+  .scope { display: flex; gap: 6px; flex-wrap: wrap; margin: 4px 0 10px; }
+  .scope button[aria-pressed="true"] { background: var(--accent); color: var(--accent-text); }
+  .setting { padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .setting .head-line { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+  .setting .label { font-weight: 600; }
+  .setting .chain, .setting .effect { color: var(--muted); font-size: 12px; margin-top: 4px; }
+  .setting .effect.pending { color: var(--warn); }
+  .setting .confirm-box { margin-top: 8px; padding: 8px 10px; border: 1px solid var(--warn); border-radius: 8px; }
+  .setting .controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
   .subhead { font-size: 13px; margin: 14px 0 6px; }
   .kv { display: flex; gap: 8px; align-items: baseline; padding: 2px 0; }
   .kv .k { color: var(--muted); flex: none; min-width: 140px; }
@@ -242,6 +252,10 @@ ${CONTROL_RENDER_JS}
   var controlAddHostDraft = '';
   var controlListsError = null;
   var controlEffectiveOpen = {};
+  // The Settings tab: the session's last answer, which layer the controls edit, and a choice waiting for its confirmation.
+  var controlSettings = null;
+  var settingsScope = 'session';
+  var settingsConfirming = null;
   var searchEl = document.getElementById('search');
   var statusEl = document.getElementById('status');
   var banner = document.getElementById('banner');
@@ -412,6 +426,9 @@ ${systemScript}
     controlAddHostDraft = '';
     controlListsError = null;
     controlEffectiveOpen = {};
+    controlSettings = null;
+    settingsScope = 'session';
+    settingsConfirming = null;
   }
   // Editing is offered only for a running session the dashboard has actually reached through its
   // control socket; every other selected session is read-only, with the reason named in one line.
@@ -1549,12 +1566,147 @@ ${systemScript}
     detail.notes.forEach(function (note) { line(into, note); });
   }
 
+  // The Settings tab. Every row says what the value is, which layer decided it (this session, the project's default, the global
+  // default, the flags typed for the run, or built in) and whether a change needs a restart. The same controls edit the
+  // session's own choice, the project's default for new sessions, or the global default: the layer is picked above the list.
+  // Nothing here is HTML: every word comes from the build's registry or is a short value checked on the way in.
+  function settingWord(value) { return typeof value === 'boolean' ? (value ? 'on' : 'off') : String(value); }
+  function settingScopeTitle(scope) { return scope === 'project' ? 'the project default for new sessions' : scope === 'global' ? 'the global default for every new session' : 'this session only'; }
+  function postSetting(forId, row, value, confirmText) {
+    var forScope = settingsScope;
+    var body = { name: row.name, value: value };
+    if (confirmText) body.confirm = confirmText;
+    var path = forScope === 'session' ? '/control/settings' : '/defaults';
+    if (forScope !== 'session') body.scope = forScope;
+    settingsConfirming = null;
+    return api('/api/sessions/' + encodeURIComponent(forId) + path, body).then(function (data) {
+      if (forId !== selectedId) return;
+      if (forScope === 'session' && data && data.settings) controlSettings = data;
+      var word = row.label.toLowerCase();
+      if (value === null) show('Cleared ' + word + ' for ' + settingScopeTitle(forScope) + '.', false);
+      else if (forScope !== 'session') show('Saved ' + word + ' ' + settingWord(value) + ' as ' + settingScopeTitle(forScope) + '. Running sessions keep what they have until they restart.', false);
+      else if (data && data.live) show('Applied ' + word + ' ' + settingWord(value) + ' now, with no restart.', false);
+      else if (!row.wired) show('Saved ' + word + ' ' + settingWord(value) + ' for this session. ' + row.note, false);
+      else show('Saved ' + word + ' ' + settingWord(value) + ' for this session. It applies when the shell restarts.', false);
+      pollDetail();
+    }, function (error) { if (forId !== selectedId) return; show(error.message, true); pollDetail(); });
+  }
+  function chooseSetting(forId, row, value) {
+    var choice = row.choices.filter(function (entry) { return entry.value === value; })[0];
+    if (choice && choice.confirm) { settingsConfirming = { name: row.name, value: value, text: choice.confirm, scope: settingsScope }; if (lastDetail) renderDetail(lastDetail); return; }
+    postSetting(forId, row, value, null);
+  }
+  function renderSettingRow(into, row, forId) {
+    var box = el('div', 'setting');
+    var head = el('div', 'head-line');
+    head.appendChild(el('span', 'label', row.label));
+    head.appendChild(el('span', 'badge' + (row.source === 'session' ? ' changed' : ''), row.sourceText + (row.from ? ' (' + row.from + ')' : '')));
+    head.appendChild(el('span', 'muted', row.apply === 'live' ? 'applies now when it can' : 'applies on restart'));
+    box.appendChild(head);
+    box.appendChild(el('div', 'muted', row.description));
+    var controls = el('div', 'controls');
+    var select = document.createElement('select');
+    select.setAttribute('aria-label', row.label + ' for ' + settingScopeTitle(settingsScope));
+    var layerValue = settingsScope === 'session' ? row.value : row.layers[settingsScope];
+    if (settingsScope !== 'session') {
+      var none = document.createElement('option');
+      none.value = ''; none.textContent = 'not set';
+      select.appendChild(none);
+    }
+    row.choices.forEach(function (choice) {
+      var option = document.createElement('option');
+      option.value = String(choice.value);
+      option.textContent = settingWord(choice.value) + (choice.confirm ? ' (asks to confirm)' : '');
+      // A value that may not be a default stays visible but cannot be picked in the default scopes, with the reason on it.
+      if (settingsScope !== 'session' && choice.notDefault) { option.disabled = true; option.title = choice.notDefault; }
+      select.appendChild(option);
+    });
+    select.value = layerValue === undefined ? '' : String(layerValue);
+    select.onchange = function () {
+      var raw = select.value;
+      if (raw === '') {
+        if (settingsScope === 'session') return;
+        postSetting(forId, row, null, null);
+        return;
+      }
+      var picked = row.type === 'boolean' ? raw === 'true' : raw;
+      chooseSetting(forId, row, picked);
+    };
+    controls.appendChild(select);
+    if (settingsScope === 'session' && row.overridden) {
+      var clear = el('button', 'secondary', 'Clear: back to ' + settingWord(row.fallback) + ' (' + row.fallbackSourceText + ')');
+      clear.type = 'button';
+      clear.onclick = function () { clear.disabled = true; postSetting(forId, row, null, null); };
+      controls.appendChild(clear);
+    }
+    box.appendChild(controls);
+    if (settingsConfirming && settingsConfirming.name === row.name && settingsConfirming.scope === settingsScope) {
+      var ask = el('div', 'confirm-box');
+      ask.appendChild(el('div', '', settingsConfirming.text));
+      var yes = el('button', '', 'Confirm');
+      yes.type = 'button';
+      yes.onclick = function () { yes.disabled = true; postSetting(forId, row, settingsConfirming.value, settingsConfirming.text); };
+      var no = el('button', 'secondary', 'Cancel');
+      no.type = 'button';
+      no.onclick = function () { settingsConfirming = null; if (lastDetail) renderDetail(lastDetail); };
+      var buttons = el('div', 'controls');
+      buttons.appendChild(yes); buttons.appendChild(no);
+      ask.appendChild(buttons);
+      box.appendChild(ask);
+    }
+    var chain = ['built-in ' + settingWord(row.layers.builtIn)];
+    [['global', 'global'], ['project', 'project'], ['cli', 'this run'], ['session', 'this session']].forEach(function (pair) {
+      if (row.layers[pair[0]] !== undefined) chain.push(pair[1] + ' ' + settingWord(row.layers[pair[0]]));
+    });
+    box.appendChild(el('div', 'chain', 'Now ' + settingWord(row.value) + ' \\u2014 ' + chain.join(' \\u2192 ')));
+    if (row.pendingRestart) box.appendChild(el('div', 'effect pending', 'Waiting for a restart: the running shell has ' + settingWord(row.applied) + '.'));
+    if (!row.wired && row.note) box.appendChild(el('div', 'effect', row.note));
+    if (row.apply === 'live' && row.liveNote) box.appendChild(el('div', 'effect', row.liveNote));
+    into.appendChild(box);
+  }
+  function renderSettings(into, detail) {
+    var forId = detail.session.id;
+    if (!controlEditable(detail)) {
+      line(into, controlReadOnlyReason(detail), 'muted');
+      line(into, 'What an ended session was allowed, settings included, is kept: vajra session permissions ' + detail.session.id, 'muted');
+      return;
+    }
+    if (!controlSettings) { line(into, 'Loading settings\\u2026', 'muted'); return; }
+    var scopes = el('div', 'scope');
+    scopes.setAttribute('role', 'group');
+    scopes.setAttribute('aria-label', 'Where a change is saved');
+    [['session', 'This session'], ['project', 'Project default'], ['global', 'Global default']].forEach(function (pair) {
+      var button = el('button', 'secondary', pair[1]);
+      button.type = 'button';
+      button.setAttribute('aria-pressed', settingsScope === pair[0] ? 'true' : 'false');
+      button.onclick = function () { settingsScope = pair[0]; settingsConfirming = null; if (lastDetail) renderDetail(lastDetail); };
+      scopes.appendChild(button);
+    });
+    into.appendChild(scopes);
+    line(into, 'Editing ' + settingScopeTitle(settingsScope) + '. A new session starts from built-in values, then the global default, then the project default, then the flags typed for the run; a choice for one session beats all of them.', 'muted');
+    controlSettings.settings.forEach(function (row) { renderSettingRow(into, row, forId); });
+    if (controlSettings.pendingRestart) {
+      var apply = el('button', '', 'Apply and restart shell');
+      apply.type = 'button';
+      apply.onclick = function () {
+        apply.disabled = true;
+        api('/api/sessions/' + encodeURIComponent(forId) + '/control/apply', {}).then(function () {
+          if (forId !== selectedId) return;
+          showReceipt('Restarting the shell...', 'restart', forId);
+          pollDetail();
+        }, function (error) { if (forId !== selectedId) return; show(error.message, true); pollDetail(); });
+      };
+      into.appendChild(apply);
+    }
+  }
+
   var TABS = [
     ['timeline', 'Timeline', renderTimeline],
     ['overview', 'Overview', renderOverview],
     ['network', 'Network', renderNetwork],
     ['files', 'Files', renderFiles],
     ['commands', 'Commands', renderCommands],
+    ['settings', 'Settings', renderSettings],
   ];
 
   // The detail pane's own error state: the session is listed, but its
@@ -1673,7 +1825,9 @@ ${systemScript}
     var listViews = listPaths.map(function (path) {
       return api('/api/sessions/' + encodeURIComponent(id) + '/control/list?path=' + encodeURIComponent(path)).then(function (data) { return { path: path, data: data }; }, function (error) { return { path: path, error: error }; });
     });
-    var requests = [api('/api/sessions/' + encodeURIComponent(id)), statusView, networkView].concat(listViews);
+    // The Settings tab asks for its own answer, and only while it is showing.
+    var settingsView = running && activeTab === 'settings' ? controlView('/settings') : Promise.resolve(null);
+    var requests = [api('/api/sessions/' + encodeURIComponent(id)), statusView, networkView].concat(listViews).concat([settingsView]);
     return Promise.all(requests).then(function (results) {
       // A late answer for a session that is no longer selected must not overwrite the one now shown:
       // the poll that follows the switch is already asking for the new session.
@@ -1692,7 +1846,9 @@ ${systemScript}
         var networkResult = results[2];
         controlNetwork = networkResult && networkResult.data ? networkResult.data : null;
         var listsError = null;
-        results.slice(3).forEach(function (result) {
+        var settingsResult = results[results.length - 1];
+        controlSettings = settingsResult && settingsResult.data ? settingsResult.data : (activeTab === 'settings' ? controlSettings : null);
+        results.slice(3, results.length - 1).forEach(function (result) {
           if (result.data) controlLists[result.path] = result.data;
           else if (result.error) {
             listsError = result.error.message;
@@ -1703,6 +1859,7 @@ ${systemScript}
       } else {
         controlStatus = null;
         controlNetwork = null;
+        controlSettings = null;
         controlAvailable = false;
         controlUnavailable = null;
       }

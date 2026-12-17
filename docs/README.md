@@ -18,6 +18,7 @@ New here? Read the [quick start](quickstart.md).
 |------|------------|
 | [Session policy](project-policy.md) | Read or write a policy file for `--policy` |
 | [Your configuration](user-config.md) | Set per-agent defaults for every project |
+| [Session settings](settings.md) | Defaults for new sessions (global and per project), and one session's own choices |
 | [Learn mode](learn.md) | Build file rights from what a run tried to do |
 | [Network policy](network-policy.md) | Understand the allowlist and the proxy |
 | [Git access](git-access.md) | Understand read-only and commit mode |

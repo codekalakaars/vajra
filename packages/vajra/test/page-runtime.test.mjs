@@ -206,6 +206,11 @@ function bootDashboard({ sessions, details = {}, control = null, posts = {}, sta
     }
     m = url.match(/^\/api\/sessions\/([^/]+)\/control\/allow$/)
     if (m) return typeof posts.allow === 'function' ? posts.allow(decodeURIComponent(m[1])) : posts.allow ?? { ok: true, live: true }
+    m = url.match(/^\/api\/sessions\/([^/]+)\/control\/settings$/)
+    // A function route is handed the request itself, so a fixture can answer a read and a change differently.
+    if (m) return (_url, call) => (typeof posts.settings === 'function' ? posts.settings(decodeURIComponent(m[1]), call) : posts.settings ?? { settings: [], pendingRestart: false })
+    m = url.match(/^\/api\/sessions\/([^/]+)\/defaults$/)
+    if (m) return (_url, call) => (typeof posts.defaults === 'function' ? posts.defaults(decodeURIComponent(m[1]), call) : posts.defaults ?? { ok: true })
     m = url.match(/^\/api\/sessions\/([^/]+)\/control\/apply$/)
     if (m) return typeof posts.apply === 'function' ? posts.apply(decodeURIComponent(m[1])) : posts.apply ?? { ok: true, restarted: false, live: true }
     m = url.match(/^\/api\/sessions\/([^/]+)\/control$/)
@@ -1960,4 +1965,233 @@ test('dashboard: a problem shown after a receipt is not cleared by the polls', a
   await h.runIntervals()
   assert.equal(h.byId('banner').hidden, false, 'a lost connection is current state and stays')
   assert.equal(h.byId('banner').className, 'error')
+})
+
+
+// ---- The Settings tab ----
+
+const OPEN_SENTENCE = 'Switch to open networking: the network restriction is removed, the shell shares the host network again, and the allowlist is cleared.'
+const COMMIT_SENTENCE = 'Allow Git commits: the agent can write commits and move any branch of this repository.'
+
+function settingRow(name, overrides = {}) {
+  const defs = {
+    network: { label: 'Network', description: 'restricted reaches only the agent model API; open shares the host network.', type: 'enum', values: ['restricted', 'open'], builtIn: 'restricted', confirms: { open: OPEN_SENTENCE } },
+    git: { label: 'Git access', description: 'read-only keeps .git unwritable; commit lets the agent write commits.', type: 'enum', values: ['read-only', 'commit'], builtIn: 'read-only', confirms: { commit: COMMIT_SENTENCE }, notDefault: { commit: 'commit mode is chosen for one session, never stored as a default' } },
+    tracing: { label: 'Recording', description: 'off records nothing; exec records commands.', type: 'enum', values: ['off', 'exec', 'full', 'reads'], builtIn: 'exec', confirms: {} },
+    clipboardImages: { label: 'Clipboard images', description: 'lets the agent receive a pasted image.', type: 'boolean', values: [true, false], builtIn: true, confirms: {}, wired: false, apply: 'live', liveNote: 'Off applies now. On applies now while this session still has its clipboard broker; a session that started with images off needs a restart to get one.', note: 'The clipboard image broker is not in this build yet, so this value is stored and shown but nothing acts on it. It defaults to on.' },
+  }
+  const def = defs[name]
+  const value = overrides.value ?? def.builtIn
+  const base = {
+    name,
+    label: def.label,
+    description: def.description,
+    type: def.type,
+    choices: def.values.map(choice => ({ value: choice, confirm: def.confirms[choice] ?? null, notDefault: def.notDefault?.[choice] ?? null })),
+    value,
+    source: 'builtIn',
+    sourceText: 'built-in',
+    from: null,
+    layers: { builtIn: def.builtIn },
+    overridden: false,
+    fallback: def.builtIn,
+    fallbackSource: 'builtIn',
+    fallbackSourceText: 'built-in',
+    applied: value,
+    pendingRestart: false,
+    apply: def.apply ?? 'restart',
+    liveNote: def.liveNote ?? null,
+    wired: def.wired ?? true,
+    note: def.note ?? null,
+  }
+  return { ...base, ...overrides }
+}
+
+const settingsAnswer = (rows, extra = {}) => ({ settings: rows, pendingRestart: rows.some(row => row.pendingRestart), ...extra })
+const defaultRows = () => [settingRow('network'), settingRow('git'), settingRow('tracing'), settingRow('clipboardImages')]
+
+async function openSettings(options) {
+  const booted = bootDashboard({ sessions: [uiSummary('sess-1')], details: { 'sess-1': uiDetail() }, ...options })
+  await booted.harness.flush()
+  await clickTab(booted.harness, 'Settings')
+  return booted.harness
+}
+const settingsPosts = h => h.fetchCalls.filter(call => call.method === 'POST' && call.url === '/api/sessions/sess-1/control/settings')
+const selectFor = (h, labelStart) => {
+  const found = h.all('select').filter(select => (select.getAttribute('aria-label') ?? '').startsWith(labelStart))
+  assert.equal(found.length, 1, `one select labelled ${labelStart}`)
+  return found[0]
+}
+
+test('dashboard: the Settings tab lists each setting with its value, where the value comes from, and whether it waits for a restart', async () => {
+  const rows = [
+    settingRow('network'),
+    settingRow('git', { value: 'commit', source: 'session', sourceText: 'this session', overridden: true, applied: 'read-only', pendingRestart: true, layers: { builtIn: 'read-only', session: 'commit' } }),
+    settingRow('tracing', { value: 'off', source: 'global', sourceText: 'global default', from: 'agents.claude', layers: { builtIn: 'exec', global: 'off' }, applied: 'off' }),
+    settingRow('clipboardImages'),
+  ]
+  const h = await openSettings({ posts: { settings: settingsAnswer(rows) } })
+  const text = h.visibleText()
+  assert.match(text, /Git access/)
+  assert.match(text, /this session/)
+  assert.match(text, /global default \(agents\.claude\)/)
+  assert.match(text, /built-in/)
+  assert.match(text, /applies on restart/)
+  assert.match(text, /applies now when it can/)
+  assert.match(text, /Off applies now\./, 'what is live and what is not is spelled out for a live setting')
+  assert.match(text, /Now commit \u2014 built-in read-only \u2192 this session commit/, 'the chain of layers is spelled out')
+  assert.match(text, /Waiting for a restart: the running shell has read-only\./)
+  assert.match(text, /The clipboard image broker is not in this build yet/, 'a placeholder says nothing acts on it')
+  assert.equal(h.buttons('Clear: back to read-only (built-in)').length, 1, 'only a setting with this session\'s own choice offers a clear, and says what it falls back to')
+  assert.ok(h.fetchCalls.some(call => call.method === 'GET' && call.url === '/api/sessions/sess-1/control/settings'))
+  assert.ok(!h.fetchCalls.some(call => call.url.endsWith('/control/settings') && call.method === 'POST'), 'viewing posts nothing')
+})
+
+test('dashboard: the settings are fetched only while the tab is open, and an ended session has none to change', async () => {
+  const booted = bootDashboard({ sessions: [uiSummary('sess-1')], details: { 'sess-1': uiDetail() }, posts: { settings: settingsAnswer(defaultRows()) } })
+  const h = booted.harness
+  await h.flush()
+  assert.ok(!h.fetchCalls.some(call => call.url.endsWith('/control/settings')), 'not asked for until the tab is shown')
+  const ended = bootDashboard({ sessions: [uiSummary('sess-1', { state: 'ended', endedAt: '2026-01-01T00:05:00.000Z', pid: null })], details: { 'sess-1': uiDetail({ state: 'ended' }) }, control: null })
+  await ended.harness.flush()
+  await clickTab(ended.harness, 'Settings')
+  assert.match(ended.harness.visibleText(), /vajra session permissions sess-1/)
+  assert.ok(!ended.harness.fetchCalls.some(call => call.url.endsWith('/control/settings')))
+})
+
+test('dashboard: choosing a value posts the setting\'s name and the value to this session, and the answer says it waits for a restart', async () => {
+  const h = await openSettings({ posts: { settings: (id, call) => (call.method === 'POST' ? { ok: true, live: false, ...settingsAnswer([settingRow('tracing', { value: 'off', source: 'session', sourceText: 'this session', overridden: true, applied: 'exec', pendingRestart: true })]) } : settingsAnswer(defaultRows())) } })
+  h.change(selectFor(h, 'Recording for this session only'), 'off')
+  await h.flush()
+  assert.deepEqual(settingsPosts(h).map(call => call.body), [{ name: 'tracing', value: 'off' }])
+  assert.match(h.textOf('banner-text'), /Saved recording off for this session\. It applies when the shell restarts\./)
+  h.change(selectFor(h, 'Clipboard images for this session only'), 'false')
+  await h.flush()
+  assert.deepEqual(settingsPosts(h).at(-1).body, { name: 'clipboardImages', value: false }, 'a switch posts a real boolean')
+  assert.match(h.textOf('banner-text'), /nothing acts on it yet|not in this build yet/)
+})
+
+test('dashboard: a choice that loosens confinement posts nothing until its sentence is confirmed, and cancelling posts nothing at all', async () => {
+  const h = await openSettings({ posts: { settings: settingsAnswer(defaultRows()) } })
+  const network = () => selectFor(h, 'Network for this session only')
+  h.change(network(), 'open')
+  await h.flush()
+  assert.equal(settingsPosts(h).length, 0, 'nothing is sent before the person confirms')
+  assert.match(h.visibleText(), /Switch to open networking: the network restriction is removed/)
+  h.click(h.button('Cancel'))
+  await h.flush()
+  assert.equal(settingsPosts(h).length, 0)
+  assert.doesNotMatch(h.visibleText(), /Switch to open networking/, 'cancelling closes the question')
+
+  h.change(network(), 'open')
+  await h.flush()
+  h.click(h.button('Confirm'))
+  await h.flush()
+  assert.deepEqual(settingsPosts(h).map(call => call.body), [{ name: 'network', value: 'open', confirm: OPEN_SENTENCE }], 'the sentence the person read is the one sent back')
+})
+
+test('dashboard: clearing this session\'s choice posts null and names what the setting falls back to', async () => {
+  const overridden = settingRow('network', { value: 'open', source: 'session', sourceText: 'this session', overridden: true, fallback: 'restricted', fallbackSource: 'cli', fallbackSourceText: 'typed for this run', layers: { builtIn: 'restricted', cli: 'restricted', session: 'open' }, applied: 'restricted', pendingRestart: true })
+  const h = await openSettings({ posts: { settings: settingsAnswer([overridden, settingRow('git')]) } })
+  h.click(h.button('Clear: back to restricted (typed for this run)'))
+  await h.flush()
+  assert.deepEqual(settingsPosts(h).map(call => call.body), [{ name: 'network', value: null }])
+  assert.match(h.textOf('banner-text'), /Cleared network for this session only\./)
+})
+
+test('dashboard: a project or global default is saved for new sessions, not this one, and a value that may not be a default cannot be picked', async () => {
+  const rows = [settingRow('git', { layers: { builtIn: 'read-only', project: 'read-only' } }), settingRow('tracing', { layers: { builtIn: 'exec', project: 'full' } })]
+  const h = await openSettings({ posts: { settings: settingsAnswer(rows) } })
+  h.click(h.button('Project default'))
+  await h.flush()
+  assert.match(h.visibleText(), /Editing the project default for new sessions\./)
+  const tracing = selectFor(h, 'Recording for the project default')
+  assert.equal(tracing.value, 'full', 'the select shows the project\'s own value')
+  h.change(tracing, 'reads')
+  await h.flush()
+  assert.deepEqual(h.fetchCalls.filter(call => call.url === '/api/sessions/sess-1/defaults').map(call => call.body), [{ scope: 'project', name: 'tracing', value: 'reads' }])
+  assert.equal(settingsPosts(h).length, 0, 'nothing was sent to this session')
+  assert.match(h.textOf('banner-text'), /as the project default for new sessions\. Running sessions keep what they have until they restart\./)
+
+  const git = selectFor(h, 'Git access for the project default')
+  const commit = git.childNodes.filter(option => option.textContent.startsWith('commit'))[0]
+  assert.equal(commit.disabled, true, 'Git commit mode cannot be stored as a default')
+  assert.match(commit.title, /never stored as a default/)
+
+  h.change(tracing, '')
+  await h.flush()
+  assert.deepEqual(h.fetchCalls.filter(call => call.url === '/api/sessions/sess-1/defaults').at(-1).body, { scope: 'project', name: 'tracing', value: null }, '"not set" clears the default')
+
+  h.click(h.button('Global default'))
+  await h.flush()
+  h.change(selectFor(h, 'Recording for the global default'), 'off')
+  await h.flush()
+  assert.deepEqual(h.fetchCalls.filter(call => call.url === '/api/sessions/sess-1/defaults').at(-1).body, { scope: 'global', name: 'tracing', value: 'off' })
+})
+
+test('dashboard: a default that loosens asks for the same confirmation, and sends the sentence with it', async () => {
+  const h = await openSettings({ posts: { settings: settingsAnswer(defaultRows()) } })
+  h.click(h.button('Project default'))
+  await h.flush()
+  h.change(selectFor(h, 'Network for the project default'), 'open')
+  await h.flush()
+  assert.equal(h.fetchCalls.filter(call => call.url.endsWith('/defaults')).length, 0)
+  h.click(h.button('Confirm'))
+  await h.flush()
+  assert.deepEqual(h.fetchCalls.filter(call => call.url.endsWith('/defaults')).map(call => call.body), [{ scope: 'project', name: 'network', value: 'open', confirm: OPEN_SENTENCE }])
+})
+
+test('dashboard: a refused change shows the reason and leaves the tab as it was', async () => {
+  const h = await openSettings({ posts: { settings: (id, call) => (call.method === 'POST' ? { status: 400, body: { error: 'tracing must be off, exec, full, reads' } } : settingsAnswer(defaultRows())) } })
+  h.change(selectFor(h, 'Recording for this session only'), 'off')
+  await h.flush()
+  assert.match(h.textOf('banner-text'), /tracing must be off, exec, full, reads/)
+  assert.equal(h.byId('banner').hidden, false)
+})
+
+test('dashboard: Apply and restart in the Settings tab restarts through the session, says so, and the message ends when the restart is over', async () => {
+  let phase = 'pending'
+  const { harness: h } = bootDashboard({
+    sessions: [uiSummary('sess-1')],
+    details: { 'sess-1': uiDetail() },
+    control: () => (phase === 'restarting' ? null : uiControl({ change: { kind: phase === 'pending' ? 'restart' : 'none', reasons: phase === 'pending' ? ['recording changed (exec to off)'] : [], added: [] } })),
+    posts: { settings: () => settingsAnswer(phase === 'pending' ? [settingRow('tracing', { value: 'off', source: 'session', sourceText: 'this session', overridden: true, applied: 'exec', pendingRestart: true })] : [settingRow('tracing', { value: 'off', source: 'session', sourceText: 'this session', overridden: true, applied: 'off' })]) },
+  })
+  await h.flush()
+  await clickTab(h, 'Settings')
+  assert.match(h.visibleText(), /recording changed \(exec to off\)/, 'the reason a restart is needed is named')
+  const inTab = h.buttons('Apply and restart shell')
+  assert.equal(inTab.length, 2, 'one beside the session\'s actions and one in the tab')
+  h.click(inTab[1])
+  await h.flush()
+  assert.ok(h.fetchCalls.some(call => call.url === '/api/sessions/sess-1/control/apply' && call.method === 'POST'))
+  assert.match(h.textOf('banner-text'), /Restarting the shell/)
+  h.advanceTime(3000)
+  phase = 'restarting'
+  await h.runIntervals()
+  assert.equal(h.byId('banner').hidden, false, 'the restart is still going on')
+  phase = 'done'
+  await h.runIntervals()
+  assert.equal(h.byId('banner').hidden, true, 'the finished restart is no longer announced')
+  assert.doesNotMatch(h.visibleText(), /Waiting for a restart/)
+})
+
+test('dashboard: nothing from a settings answer is ever put in the page as HTML', async () => {
+  const hostile = '<img src=x onerror=alert(1)>'
+  const rows = [settingRow('network', { from: hostile, source: 'global', sourceText: hostile })]
+  const h = await openSettings({ posts: { settings: settingsAnswer(rows) } })
+  assert.match(h.visibleText(), /<img src=x onerror=alert\(1\)>/, 'shown as text')
+  let elements = 0
+  const visit = el => { for (const child of el.childNodes) if (child._isElement) { if (child.tagName === 'IMG') elements += 1; visit(child) } }
+  visit(h.document.body)
+  assert.equal(elements, 0, 'and never built into an element')
+})
+
+test('dashboard: a change the session applied live says so, and nothing waits for a restart', async () => {
+  const h = await openSettings({ posts: { settings: (id, call) => (call.method === 'POST' ? { ok: true, live: true, ...settingsAnswer([settingRow('clipboardImages', { value: false, source: 'session', sourceText: 'this session', overridden: true, applied: false, wired: true, note: null })]) } : settingsAnswer([settingRow('clipboardImages', { wired: true, note: null })])) } })
+  h.change(selectFor(h, 'Clipboard images for this session only'), 'false')
+  await h.flush()
+  assert.deepEqual(settingsPosts(h).map(call => call.body), [{ name: 'clipboardImages', value: false }])
+  assert.match(h.textOf('banner-text'), /Applied clipboard images off now, with no restart\./)
+  assert.equal(h.buttons('Apply and restart shell').length, 0)
 })

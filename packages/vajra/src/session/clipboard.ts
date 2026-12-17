@@ -96,8 +96,8 @@ export async function readClipboardImage(env: NodeJS.ProcessEnv = process.env, r
 export interface BrokerOptions {
   parent: string
   env?: NodeJS.ProcessEnv
-  // Read on every request, so turning the setting off stops the next paste without restarting anything.
-  enabled: () => boolean
+  // Read on every request alongside the broker's own switch (setServing), so turning the setting off stops the next paste without restarting anything.
+  enabled?: () => boolean
   // When given, a request is refused unless the terminal had input within windowMs; age returns null when there is no terminal.
   typing?: { age: () => number | null; windowMs: number }
   // A request that was turned away, for the activity record.
@@ -109,6 +109,8 @@ export interface BrokerOptions {
 
 export interface Broker {
   dir: string
+  // The Settings tab turns images off and on in a running session through this; requests are refused while it is off.
+  setServing(on: boolean): void
   close(): void
 }
 
@@ -122,6 +124,7 @@ export function startBroker(options: BrokerOptions): Broker {
   mkdirSync(images, { mode: 0o700 })
   const socketPath = join(dir, 'clip.sock')
   const env = options.env ?? process.env
+  let serving = true
   let cached: { at: number; read: Promise<ClipboardRead> } | null = null
   const snapshot = (): Promise<ClipboardRead> => {
     const now = Date.now()
@@ -139,7 +142,7 @@ export function startBroker(options: BrokerOptions): Broker {
       if (bytes !== undefined) socket.write(bytes)
       socket.end()
     }
-    if (!options.enabled()) return reply({ ok: false, error: 'clipboard images are turned off for this session' })
+    if (!serving || options.enabled?.() === false) return reply({ ok: false, error: 'clipboard images are turned off for this session' })
     if (options.typing !== undefined) {
       const age = options.typing.age()
       if (age === null) {
@@ -197,6 +200,7 @@ export function startBroker(options: BrokerOptions): Broker {
   server.on('error', () => {})
   return {
     dir,
+    setServing: on => { serving = on },
     close: () => {
       server.close()
       rmSync(dir, { recursive: true, force: true })

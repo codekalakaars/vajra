@@ -80,7 +80,7 @@ agent, name, id or command, or filter by status (all, running, ended, stale
 — the process is gone — or failed, ended with a non-zero exit code); search
 and filter act only within the shown view.
 
-**On the right**, the selected session: its actions, then any alerts, then five
+**On the right**, the selected session: its actions, then any alerts, then six
 tabs. An alert such as "2 hosts refused" is a button that opens the tab that
 explains it.
 
@@ -91,6 +91,7 @@ explains it.
 | **Network** | **Rules** first (see below), then **Traffic**: hosts reached and refused, with counts. |
 | **Files** | **File permissions** first (see below), then **Changes**: files created, modified and deleted, and, for a traced session, the attempts the policy denied — with **Stage allow** on an attempt a rights change could allow (see below). |
 | **Commands** | Commands the session ran, grouped by program. |
+| **Settings** | The session's settings, each with its value and where the value comes from, and where defaults for new sessions are set (see below). Only for a running session the dashboard can reach. |
 
 The page refreshes every 2 seconds and keeps your selection, your filters and
 your Agents/Commands choice. If it loses the server it says so and retries by
@@ -251,6 +252,51 @@ rule source and when it was in force. No `.vajra.json` is written, so there is
 no dashboard copy to restore with `vajra undo` (that command remains for legacy
 compatibility files written by `vajra init` or `--learn-write`).
 
+### Settings, and defaults for new sessions
+
+The **Settings** tab lists the settings a session has in more than one place —
+network mode, Git access, environment, recording, overload protection and
+clipboard images — with the value now in force, a badge naming the layer that
+decided it (**built-in**, **global default**, **project default**, **typed for
+this run** or **this session**; **the session policy** when a `--policy` file or
+earlier rights edits state it), and the chain of every layer's value, such as
+`Now commit — built-in read-only → global read-only → this session commit`.
+Each row says whether a change applies now or on restart. **Clipboard images**
+and **Overload protection** apply now when the session can take the change
+(images off, or on again while the session still has its broker; overload
+protection on or off unless a memory or CPU limit was given to the kernel as it
+started), and the page says `Applied … now, with no restart.`; every other
+change, and a live one the session cannot take, waits: the row says `Waiting for
+a restart: the running shell has …`, the banner names the reason (`recording
+changed (exec to off)`), and **Apply and restart shell** — in the tab, and beside
+the session's actions — uses the ordinary restart flow and its receipt message. The order of the layers, where
+each is kept and the security reasoning are in [settings.md](settings.md).
+
+The row at the top picks what a choice edits: **This session** (the default),
+**Project default** or **Global default**.
+
+- *This session*: choosing a value stores it for the running session only (in the
+  session's memory, kept across its restarts), and **Clear: back to …** removes
+  it, naming the value and layer it falls back to. A value that loosens
+  confinement (`network` open, `git` commit, `env` passthrough, overload
+  protection off) shows its sentence first and sends nothing until you confirm;
+  a value the next start would refuse (Git commit mode with no `.git`) is
+  refused at once and not kept.
+- *Project default*: the value every new session in this session's project starts
+  with (a session already running keeps what it has until it restarts). Stored in
+  the private state directory, never in the checkout. **not set** removes it.
+- *Global default*: the same for every project, written to your configuration
+  file. Git commit mode cannot be stored as a default, so that choice is shown
+  disabled in these two scopes.
+
+While a session holds its own Git or network choice, the Files tab's Git control
+and the Network tab's mode switch refuse to edit that setting
+(`Git access is set for this session in the Settings tab, which wins over this
+control`); clear it first. The same defaults are set from a terminal with
+[`vajra settings`](cli.md#vajra-settings) and [`vajra config`](cli.md#vajra-config).
+An ended session has no Settings to change; what it had is in
+`vajra session permissions`, whose revisions now list each setting and its source.
+
 ## Automatic start
 
 A session starts the dashboard when **stdin and stderr are both a terminal**,
@@ -326,6 +372,7 @@ Only one dashboard runs by default:
 - The page's Content Security Policy allows only its own script. It loads
   nothing external and works offline.
 - A shell in open network mode can reach the port, but has no token and no login pair.
+- The Settings routes add no door: a setting change reaches a session only through the same private socket and authentication, with the name and value checked against the registry by the page, the dashboard and the session, and the answer rebuilt from the registry's own words. A default is written by the dashboard process itself, for the project of the session named in the request and never a typed path. Loosening values need their exact confirmation sentence. See [settings.md](settings.md#security).
 - A session opens no TCP listener of its own. Its control socket is a Unix
   socket at `<state>/control/<pid>.sock`, mode `0600` in a `0700` directory
   the confined shell cannot see, and its permissions are the authority on
@@ -374,6 +421,9 @@ login route set, and the derived secret it returned, sent as
 | `POST /api/sessions/<id>/control/network/allow` | Body `{"host": "<host>:443"}`; adds a host to the pending policy and applies it live when nothing else is pending, recording a revision. |
 | `POST /api/sessions/<id>/control/network/allow-denied` | Body `{"host": "<host>:443"}`; only a host that was refused. `POST .../control/allow` is the same call. |
 | `POST /api/sessions/<id>/control/network/mode` | Body `{"mode": "open"\|"restricted", "confirm": "<the session's text>"}`; updates the pending mode for the next restart. |
+| `GET /api/sessions/<id>/control/settings` | Every setting: value, deciding layer, each layer's value, what the running shell has, what clearing falls back to. Labels, sentences and choices come from this build's registry, never from the session. |
+| `POST /api/sessions/<id>/control/settings` | Body `{"name": "<setting>", "value": <value>\|null, "confirm": "<sentence>"}`; sets (or, with `null`, clears) this session's own value. An unknown name, a value outside the registry's list, or a loosening value without its exact sentence is 400 and changes nothing. Answers with the new rows. |
+| `POST /api/sessions/<id>/defaults` | Body `{"scope": "project"\|"global", "name": …, "value": …\|null, "confirm": …}`; stores a default for new sessions, for the project the named session ran in or for every project, with the same checks; Git commit mode is refused. Handled by the dashboard itself, not forwarded; works for any listed session. |
 | `POST /api/sessions/<id>/control/apply` | Applies the pending change, restarting if needed and recording a revision. |
 | `POST /api/sessions/<id>/restart` | Restarts the session under its pending rules; 409 if it cannot. |
 | `POST /api/sessions/<id>/stop` | Stops it. `{"force": true}` adds SIGKILL after the wait. 409 if it cannot. |
@@ -400,6 +450,7 @@ Code: [`server.ts`](../packages/vajra/src/ui/server.ts),
 [`page.ts`](../packages/vajra/src/ui/page.ts),
 [`control-render.ts`](../packages/vajra/src/panel/control-render.ts) (the rights tree and network rendering the dashboard reuses),
 [`control-server.ts`](../packages/vajra/src/panel/control-server.ts) (the session's control socket),
+[`settings.ts`](../packages/vajra/src/panel/settings.ts) and [`registry.ts`](../packages/vajra/src/settings/registry.ts) (the Settings tab's answer and the settings table),
 [`autostart.ts`](../packages/vajra/src/ui/autostart.ts),
 [`browser.ts`](../packages/vajra/src/ui/browser.ts),
 [`cli/ui.ts`](../packages/vajra/src/cli/ui.ts).
@@ -416,6 +467,8 @@ Tests: [`ui`](../packages/vajra/test/ui.test.mjs),
 [`page-token-reload`](../packages/vajra/test/page-token-reload.test.mjs),
 [`control-server`](../packages/vajra/test/control-server.test.mjs),
 [`control-live`](../packages/vajra/test/control-live.test.mjs),
+[`settings-control`](../packages/vajra/test/settings-control.test.mjs),
+[`settings-session`](../packages/vajra/test/settings-session.test.mjs),
 [`panel-rights`](../packages/vajra/test/panel-rights.test.mjs),
 [`panel-network`](../packages/vajra/test/panel-network.test.mjs),
 [`panel-network-page`](../packages/vajra/test/panel-network-page.test.mjs),
