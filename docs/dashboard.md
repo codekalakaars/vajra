@@ -64,15 +64,17 @@ using `Authorization: Bearer <token>`.
 
 ## What you see
 
-**On the left**, at the top, a small **Agents** / **Commands** switch chooses
+**On the left**, at the top, a small **Sessions** / **Commands** switch chooses
 which kind of session the list shows, grouped **Running** then **Earlier**
-(100 at most). **Agents** is the default: sessions whose record names an
+(100 at most). **Sessions** is the default: sessions whose record names an
 agent (`claude`, `opencode` or `codex`), including a headless
-`vajra run -- claude`. **Commands** holds everything else: one-off commands
-such as `vajra run -- curl https://example.com`, and plain `vajra` shells. A
-command row is titled by the command that ran, shortened (the full line is
-in its tooltip and on the Overview tab); a plain shell is titled simply
-`shell`. Each switch button shows how many sessions its view holds and
+`vajra run -- claude`, and plain interactive `vajra` shells (no command). A
+session row is titled by its session name (by default
+`<agent-or-shell>@<project folder>`). **Commands** holds only one-off commands
+that ran an explicit command, such as `vajra run -- curl https://example.com`
+(including a headless run of a non-agent command). A command row is titled by
+the command that ran, shortened (the full line is in its tooltip and on the
+Overview tab). Each switch button shows how many sessions its view holds and
 whether any of them is running, and a running session in the hidden view is
 marked on its button, so it is noticed while the other view is shown. The
 header line counts the sessions in the view being shown. Search by project,
@@ -94,7 +96,7 @@ explains it.
 | **Settings** | The session's settings, each with its value and where the value comes from, and where defaults for new sessions are set (see below). Only for a running session the dashboard can reach. |
 
 The page refreshes every 2 seconds and keeps your selection, your filters and
-your Agents/Commands choice. If it loses the server it says so and retries by
+your Sessions/Commands choice. If it loses the server it says so and retries by
 itself.
 
 ## Machine resources
@@ -142,7 +144,7 @@ paths, processes, command lines, environment or mount table.
 | **Apply and restart shell** | Shown when a change already in this session's pending rules needs a restart, with the reasons and the restart preview (what resumes, what ends). **Apply the network change now** is shown instead when only a live host change is pending. Neither is offered while file or Git changes are merely staged. |
 | **Restart session** | Restarts it under this session's pending rules and resumes the agent. The button reads **Restart to apply the new rules** when the pending rules differ from the running shell. |
 | **Stop session** | Asks you to confirm, then stops it, as `vajra stop` does. |
-| **Remove** (Earlier list) | Deletes that finished session's record, after asking you to confirm. Running sessions have no Remove. **Remove all** on the Earlier heading deletes the earlier sessions shown in the current view (Agents or Commands); with a search or status filter on, only those shown. |
+| **Remove** (Earlier list) | Deletes that finished session's record, after asking you to confirm. Running sessions have no Remove. **Remove all** on the Earlier heading deletes the earlier sessions shown in the current view (Sessions or Commands); with a search or status filter on, only those shown. |
 | **Allow now** (Network tab) | Adds a refused host to the selected session's pending rules and running proxy. It works on the agent's next attempt, with no restart, and is recorded as a new permissions revision. |
 | **Stage allow** (Files tab) | Stages the narrowest rights change that would allow one policy-denied file attempt — the file's own write right, create on its folder, delete on its folder, the project root's create, or write on a dependency folder — with the session, for the review panel. It saves nothing: saving the batch and restarting is still your explicit choice. Hidden paths, `.git`, `.vajra.json` and paths outside the project are never offered; their line keeps the fix text saying what to do instead. The denials are policy evaluations, not observed kernel verdicts. |
 | **Copy** (Network tab) | Copies the `vajra config set <agent> network.allow <host>:443` command, which allows the host in every project. |
