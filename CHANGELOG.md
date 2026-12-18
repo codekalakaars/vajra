@@ -82,6 +82,10 @@ once the first release is published.
   `pnpm uninstall:global` removes the `vajra-local` launcher and any such
   leftover, and nothing else.
 
+### Fixed
+
+- Starting a session when the dashboard is already open in a browser tab now says so in one line instead of printing nothing, and `vajra status` names `vajra ui --open` to open the running dashboard signed in.
+
 ## [0.0.1] - 2026-12-13
 
 The first release, and an experimental one. Install it with

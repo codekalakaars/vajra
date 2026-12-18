@@ -236,7 +236,7 @@ test('vajra ui --stop stops the recorded dashboard; with none running it exits 1
   assert.match(again.stderr, /not running/)
 })
 
-test('vajra status names the dashboard without its token, in text and JSON', async t => {
+test('vajra status names the dashboard without its token, in text and JSON, and says how to open it signed in', async t => {
   const fx = fixture(t)
 
   const human0 = fx.run(['status'])
@@ -251,7 +251,7 @@ test('vajra status names the dashboard without its token, in text and JSON', asy
 
   const human = fx.run(['status'])
   assert.equal(human.status, 0, human.stderr)
-  assert.equal(human.stdout.trim().split('\n').at(-1), `dashboard: http://127.0.0.1:${ui.port}/ (vajra ui)`)
+  assert.equal(human.stdout.trim().split('\n').at(-1), `dashboard: http://127.0.0.1:${ui.port}/ (run vajra ui --open to open it signed in)`)
   assert.ok(!human.stdout.includes(ui.token), 'status printed the token')
 
   const json = fx.run(['status', '--json'])
