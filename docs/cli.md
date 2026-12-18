@@ -219,9 +219,12 @@ Headless means no dashboard or browser at all, so it wins over `--open`:
 **Open.** `--open` on a session asks for the dashboard in a browser: it
 starts if needed (even under `VAJRA_DASHBOARD=0` or with no terminal) and
 opens exactly one tab for that command, even if a tab is already watching.
-The token address is still never printed at session start; if the browser
-cannot be opened, the session says to run `vajra ui` for the address.
-`--no-browser` wins over `--open`.
+Without `--open`, an automatic start leaves a dashboard that a tab is already
+watching alone but says so in one line, `vajra: dashboard already open in a
+browser tab (vajra ui --open for another)`, so a reused dashboard does not
+look like a failed start. The token address is still never printed at session
+start; if the browser cannot be opened, the session says to run `vajra ui` for
+the address. `--no-browser` wins over `--open` and prints none of these lines.
 
 **Network.** `restricted` allows only the agent's model API and the registries
 of what the project uses. `open` shares the host network and warns. The flag
@@ -288,7 +291,8 @@ files, environment mode and network. In a Git repository without commit mode
 it also says Git is read-only and commits are blocked, and how the developer
 can enable commit mode. After it come only warnings that matter.
 `--verbose` prints the details instead. A terminal session may first say the
-dashboard opened, moved to another port, or did not start.
+dashboard opened, was already open in a tab, moved to another port, or did not
+start.
 
 **Which agent state is granted**
 
@@ -322,6 +326,10 @@ own variables. Values are never printed.
 
 - `VAJRA_DASHBOARD=0` stops a terminal session starting the dashboard
   automatically. An explicit session `--open` still starts it and opens a tab.
+- When a dashboard left running already has a tab watching it, the session
+  does not open another; it says `vajra: dashboard already open in a browser
+  tab (vajra ui --open for another)` instead of staying silent. `vajra ui
+  --open` opens another tab on the running dashboard, signed in.
 - `VAJRA_DASHBOARD_PORT` is the port it tries first (default 7717; an invalid
   value is ignored). `vajra ui --port` wins over it.
 
@@ -761,7 +769,8 @@ session:
 - whether **kernel limits** are active;
 - **refused hosts**, with the reason.
 
-It also reports the **dashboard** address without its token. A checkout
+It also reports the **dashboard** address without its token, and names
+`vajra ui --open` as the way to open it signed in. A checkout
 `.vajra.json` is not read, so status does not report its keys as ignored or
 awaiting trust.
 

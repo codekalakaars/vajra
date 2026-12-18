@@ -216,7 +216,8 @@ async function printStatus(json: boolean): Promise<void> {
   const { untrustedLooseKeys } = await import('./consent.js')
   const ignored = await untrustedLooseKeys()
   if (ignored !== null) out(`project: a checkout .vajra.json here would loosen ${ignored.keys.join(', ')}; it is not read at launch and changes no running session (its trust record is legacy file management only — use --policy <path> for one run, or the dashboard)`)
-  out(running === null ? 'dashboard: not running (start it with vajra ui)' : `dashboard: http://127.0.0.1:${running.port}/ (vajra ui)`)
+  // The token stays out of status, so the address alone cannot log in: name the command that opens it signed in.
+  out(running === null ? 'dashboard: not running (start it with vajra ui)' : `dashboard: http://127.0.0.1:${running.port}/ (run vajra ui --open to open it signed in)`)
 }
 
 async function stopOne(session: StoredSession, force: boolean): Promise<boolean> {

@@ -142,8 +142,11 @@ test('a session starts the dashboard, opens it once a tab is needed, and never p
   assert.equal(fx.openedUrls().length, 2)
 
   assert.equal(await watchOnce(record), 200)
-  await session(t, fx)
+  const watching = await session(t, fx)
   assert.equal(fx.openedUrls().length, 2, 'a watched dashboard is not opened again')
+  // Silence looked like a failed start: an existing tab is reported in one line, without the token.
+  assert.match(watching, /vajra: dashboard already open in a browser tab \(vajra ui --open for another\)/, watching)
+  assert.ok(!watching.includes(record.token), watching)
 })
 
 test('a busy port is warned about and another one is used', { skip }, async t => {
@@ -166,6 +169,9 @@ test('--no-browser starts the dashboard without opening it; headless starts noth
   await session(t, fx, ['--no-browser'])
   assert.ok(fx.record())
   assert.deepEqual(fx.openedUrls(), [])
+  // --no-browser is an explicit choice: it says nothing about the dashboard or a browser.
+  const silent = await session(t, fx, ['--no-browser'])
+  assert.doesNotMatch(silent, /dashboard (opened|already open|is running)/, silent)
 })
 
 test('session --open opens a tab even when one is already watching, once per command, and --no-browser still wins', { skip }, async t => {

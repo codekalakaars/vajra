@@ -304,7 +304,10 @@ it is not headless, and `VAJRA_DASHBOARD` is not `0`.
 
 - It starts in the background, before the sandbox.
 - It opens a browser tab, unless a tab is already watching or you passed
-  `--no-browser`.
+  `--no-browser`. When a tab is already watching, the session says so in one
+  line (`vajra: dashboard already open in a browser tab (vajra ui --open for
+  another)`) rather than staying silent; `vajra ui --open` opens another tab
+  on the running dashboard, signed in. `--no-browser` prints no such line.
 - Passing `--open` to a session (`vajra --open`, `vajra run --open`, or before
   an agent name) asks for a tab explicitly: the dashboard starts if needed and
   one tab opens for that command even if another is already watching, also
