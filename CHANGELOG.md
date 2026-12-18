@@ -9,6 +9,9 @@ once the first release is published.
 
 ### Added
 
+- **Dashboard Sessions view.** The dashboard's first list is now **Sessions**
+  and includes plain `vajra` shells under their session names; **Commands**
+  holds only one-off `vajra run -- <command>` runs.
 - **Pasting an image into a session.** Copy an image (a screenshot, or from a
   browser) and Ctrl+V in Claude Code works inside Vajra: the shell's `xclip`
   and `wl-paste` are answered by a small private broker in the outer process,

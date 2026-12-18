@@ -260,7 +260,7 @@ test('dashboard: zero sessions shows the empty state', async () => {
   const { harness: h } = bootDashboard({ sessions: [] })
   await h.flush()
   assert.match(h.textOf('session-list'), /No sessions yet\. Start one with vajra/)
-  assert.equal(h.textOf('status'), '0 agent sessions')
+  assert.equal(h.textOf('status'), '0 sessions')
   assert.match(h.textOf('detail'), /No sessions yet\. Start one with vajra \(a confined shell\), vajra run -- <command>, or vajra claude; then it appears here/)
   assert.match(h.textOf('session-list'), /vajra run -- <command>/)
   assert.match(h.textOf('session-list'), /vajra claude/)
@@ -273,7 +273,7 @@ test('dashboard: one running session renders timeline, overview, commands, netwo
   })
   await h.flush()
 
-  assert.match(h.textOf('status'), /1 agent session, 1 running/)
+  assert.match(h.textOf('status'), /1 session, 1 running/)
   assert.match(h.textOf('session-list'), /my session/)
   assert.match(h.textOf('session-list'), /running/)
   assert.equal(tabButton(h, 'Timeline').className, 'tab active')
@@ -526,7 +526,7 @@ test('dashboard: a long list of 100 sessions renders all of them', async () => {
   const { harness: h } = bootDashboard({ sessions, details })
   await h.flush()
   assert.equal(h.all('.session').length, 100)
-  assert.match(h.textOf('status'), /^100 agent sessions, 1 running$/)
+  assert.match(h.textOf('status'), /^100 sessions, 1 running$/)
   assert.match(h.textOf('session-list'), /session 99/)
 })
 
@@ -555,7 +555,7 @@ test('dashboard: hostile strings in every field appear only as text', async () =
     details: { [id]: detail },
   })
   await h.flush()
-  // The hostile agent name is none of the known agents, so this record sits under Commands; switch to reach its detail pane.
+  // The hostile agent name is none of the known agents and the record names a command, so it sits under Commands; switch to reach its detail pane.
   h.click(h.byId('view-commands'))
   await h.flush()
   for (const tab of ['Overview', 'Commands', 'Network', 'Files', 'Timeline']) {
@@ -585,7 +585,7 @@ test('dashboard: a session recorded before exec recording renders every tab with
   detail.omitted = { hosts: 0, created: 0, modified: 0, deleted: 0, commands: 0, fileOperations: 0, notes: 0, timeline: 5 }
   const { harness: h } = bootDashboard({ sessions: [summary], details: { 'sess-1': detail } })
   await h.flush()
-  // This old record names no agent, so it sits under Commands rather than the default Agents view.
+  // This old record names an unknown agent and a command, so it sits under Commands rather than the default Sessions view.
   h.click(h.byId('view-commands'))
   await h.flush()
   assert.equal(tabButton(h, 'Overview').className, 'tab active')
@@ -954,7 +954,7 @@ test('dashboard: losing the server shows a retry banner with tick-counted backof
   h.routes = routes
   for (let i = 0; i < 8; i += 1) await h.runIntervals()
   assert.equal(h.byId('banner').hidden, true, 'the connection banner clears on recovery')
-  assert.match(h.textOf('status'), /1 agent session, 1 running/)
+  assert.match(h.textOf('status'), /1 session, 1 running/)
   assert.ok(!/console\.(log|warn|error|info|debug)/.test(extractScript(renderUiPage('nonce'))), 'the page script never logs to the console')
 })
 
@@ -1244,7 +1244,7 @@ function rowTitles(h) {
   return h.all('.title').map(el => el.textContent)
 }
 
-test('dashboard: Agents is the default view, Commands holds one-off runs, and the switch reports counts and running sessions', async () => {
+test('dashboard: Sessions is the default view, Commands holds one-off runs, and the switch reports counts and running sessions', async () => {
   const sessions = [
     uiSummary('agent-run', { name: 'claude work', agent: 'claude', command: ['claude'], state: 'running' }),
     uiSummary('agent-end', { name: 'opencode work', agent: 'opencode', command: ['opencode'], state: 'ended', exitCode: 0, endedAt: '2026-01-01T00:05:00.000Z' }),
@@ -1254,16 +1254,16 @@ test('dashboard: Agents is the default view, Commands holds one-off runs, and th
   const { harness: h } = bootDashboard({ sessions, details: detailsFor(sessions) })
   await h.flush()
 
-  assert.deepEqual(rowTitles(h), ['claude work', 'opencode work'], 'only agent sessions are listed by default')
-  assert.ok(!h.textOf('session-list').includes('curl https://example.com'), 'a one-off command is not listed under Agents')
-  assert.ok(!h.textOf('session-list').includes('ls ~/.ssh'), 'a one-off command is not listed under Agents')
-  assert.equal(h.textOf('status'), '2 agent sessions, 1 running', 'the header counts the shown view')
+  assert.deepEqual(rowTitles(h), ['claude work', 'opencode work'], 'only sessions are listed by default')
+  assert.ok(!h.textOf('session-list').includes('curl https://example.com'), 'a one-off command is not listed under Sessions')
+  assert.ok(!h.textOf('session-list').includes('ls ~/.ssh'), 'a one-off command is not listed under Sessions')
+  assert.equal(h.textOf('status'), '2 sessions, 1 running', 'the header counts the shown view')
 
-  const agentsButton = h.byId('view-agents')
+  const sessionsButton = h.byId('view-sessions')
   const commandsButton = h.byId('view-commands')
-  assert.equal(agentsButton.textContent, 'Agents · 2 · 1 running')
-  assert.equal(agentsButton.getAttribute('aria-pressed'), 'true')
-  assert.equal(agentsButton.getAttribute('aria-label'), 'Show agent sessions: 2 sessions, 1 running')
+  assert.equal(sessionsButton.textContent, 'Sessions · 2 · 1 running')
+  assert.equal(sessionsButton.getAttribute('aria-pressed'), 'true')
+  assert.equal(sessionsButton.getAttribute('aria-label'), 'Show sessions: 2 sessions, 1 running')
   assert.equal(commandsButton.textContent, 'Commands · 2 · 1 running')
   assert.equal(commandsButton.getAttribute('aria-pressed'), 'false')
   assert.equal(commandsButton.getAttribute('aria-label'), 'Show command sessions: 2 sessions, 1 running')
@@ -1278,37 +1278,61 @@ test('dashboard: Agents is the default view, Commands holds one-off runs, and th
   assert.deepEqual(rowTitles(h), ['curl https://example.com', 'ls ~/.ssh'], 'command rows are titled by the command that ran, not by shell@project')
   assert.equal(h.textOf('status'), '2 commands, 1 running')
   assert.equal(h.byId('view-commands').getAttribute('aria-pressed'), 'true')
-  assert.equal(h.byId('view-agents').getAttribute('aria-pressed'), 'false')
-  assert.ok(h.byId('view-agents').className.includes('has-running'), 'the running agent session is marked while Commands is shown')
+  assert.equal(h.byId('view-sessions').getAttribute('aria-pressed'), 'false')
+  assert.ok(h.byId('view-sessions').className.includes('has-running'), 'the running session is marked while Commands is shown')
   assert.ok(!h.byId('view-commands').className.includes('has-running'), 'the shown view needs no running mark on its own switch')
   assert.match(h.all('.selected')[0].textContent, /curl https:\/\/example\.com/, 'switching selects a session in the new view')
 
-  h.click(h.byId('view-agents'))
+  h.click(h.byId('view-sessions'))
   await h.flush()
   assert.deepEqual(rowTitles(h), ['claude work', 'opencode work'])
-  assert.match(h.all('.selected')[0].textContent, /claude work/, 'switching back selects an agent session')
+  assert.match(h.all('.selected')[0].textContent, /claude work/, 'switching back selects a session')
 })
 
-test('dashboard: an empty Agents view says so, offers Commands, and a plain shell is labelled as a shell', async () => {
+test('dashboard: an empty Sessions view says so and offers Commands', async () => {
   const sessions = [
     uiSummary('cmd-1', { name: 'shell@proj', agent: null, command: ['curl', 'https://example.com'], state: 'ended', endedAt: '2026-01-01T00:05:00.000Z' }),
-    uiSummary('shell-1', { name: 'shell@proj', agent: null, command: null, state: 'ended', endedAt: '2026-01-01T00:04:00.000Z' }),
+    uiSummary('cmd-2', { name: 'shell@proj', agent: null, command: ['ls'], state: 'ended', endedAt: '2026-01-01T00:04:00.000Z' }),
   ]
   const { harness: h } = bootDashboard({ sessions, details: detailsFor(sessions) })
   await h.flush()
 
-  assert.equal(h.all('.session').length, 0, 'no agent rows are shown')
-  assert.match(h.textOf('session-list'), /No agent sessions\. You have 2 command sessions instead\./)
-  assert.equal(h.textOf('status'), '0 agent sessions')
-  assert.match(h.textOf('detail'), /No agent sessions\. Switch to Commands/)
+  assert.equal(h.all('.session').length, 0, 'no session rows are shown')
+  assert.match(h.textOf('session-list'), /No sessions\. You have 2 command sessions instead\./)
+  assert.equal(h.textOf('status'), '0 sessions')
+  assert.match(h.textOf('detail'), /No sessions\. Switch to Commands/)
   assert.equal(h.byId('view-commands').textContent, 'Commands · 2')
 
   h.click(h.button('Show commands'))
   await h.flush()
-  assert.deepEqual(rowTitles(h), ['curl https://example.com', 'shell'], 'a session with no command is labelled as a shell')
+  assert.deepEqual(rowTitles(h), ['curl https://example.com', 'ls'], 'command rows are titled by the command that ran')
   assert.equal(h.textOf('status'), '2 commands')
   assert.equal(h.focusedElement, h.byId('view-commands'), 'the empty-state offer moves focus to the switch it pressed')
   assert.match(h.all('.selected')[0].textContent, /curl https:\/\/example\.com/)
+})
+
+test('dashboard: plain shells sit under Sessions by their session name, and only one-off runs under Commands', async () => {
+  const sessions = [
+    uiSummary('shell-1', { name: 'shell@proj', agent: null, command: null, state: 'running' }),
+    uiSummary('shell-2', { name: 'my shell', agent: null, command: [], state: 'ended', endedAt: '2026-01-01T00:04:00.000Z' }),
+    uiSummary('cmd-ls', { name: 'shell@proj', agent: null, command: ['ls'], state: 'ended', endedAt: '2026-01-01T00:05:00.000Z' }),
+  ]
+  const details = detailsFor(sessions)
+  details['shell-1'].session.command = null
+  details['shell-2'].session.command = null
+  const { harness: h } = bootDashboard({ sessions, details })
+  await h.flush()
+
+  assert.deepEqual(rowTitles(h), ['shell@proj', 'my shell'], 'plain shells sit under Sessions, titled by their session name')
+  assert.ok(!rowTitles(h).includes('shell'), 'no plain shell is titled by the literal word shell')
+  assert.match(h.textOf('status'), /^2 sessions, 1 running$/)
+  assert.equal(h.byId('view-sessions').textContent, 'Sessions · 2 · 1 running')
+  assert.equal(h.byId('view-commands').textContent, 'Commands · 1')
+
+  h.click(h.byId('view-commands'))
+  await h.flush()
+  assert.deepEqual(rowTitles(h), ['ls'], 'only the one-off run is under Commands')
+  assert.equal(h.textOf('status'), '1 command')
 })
 
 test('dashboard: a long command is shortened in its row, kept whole in the tooltip, searchable, and shown only as text', async () => {
@@ -1345,7 +1369,7 @@ test('dashboard: a long command is shortened in its row, kept whole in the toolt
   assert.match(h.textOf('session-list'), /No command sessions match that filter\. Clear the search or the status filter to see all 1 command sessions\./)
 })
 
-test('dashboard: Remove all acts only on the shown view, agents first and then commands', async () => {
+test('dashboard: Remove all acts only on the shown view, sessions first and then commands', async () => {
   const sessions = [
     uiSummary('agent-a', { name: 'agent alpha', agent: 'claude', command: ['claude'], state: 'ended', endedAt: '2026-01-01T00:05:00.000Z' }),
     uiSummary('agent-b', { name: 'agent beta', agent: 'opencode', command: ['opencode'], state: 'ended', endedAt: '2026-01-01T00:04:00.000Z' }),
@@ -1367,9 +1391,9 @@ test('dashboard: Remove all acts only on the shown view, agents first and then c
   assert.deepEqual(
     h.fetchCalls.filter(call => call.url.endsWith('/remove')).map(call => call.url).sort(),
     ['/api/sessions/agent-a/remove', '/api/sessions/agent-b/remove'],
-    'only the agent sessions were removed',
+    'only the session records were removed',
   )
-  assert.match(h.textOf('session-list'), /No agent sessions\. You have 2 command sessions instead\./)
+  assert.match(h.textOf('session-list'), /No sessions\. You have 2 command sessions instead\./)
 
   h.click(h.byId('view-commands'))
   await h.flush()
@@ -1407,7 +1431,7 @@ test('dashboard: a Remove-all confirmation is dropped when the view changes', as
   assert.equal(h.buttons('Yes, remove them').length, 0, 'the confirmation does not follow into the other view')
   assert.ok(!/Remove all 1 earlier/.test(h.visibleText()))
 
-  h.click(h.byId('view-agents'))
+  h.click(h.byId('view-sessions'))
   await h.flush()
   assert.equal(h.buttons('Yes, remove them').length, 0, 'switching back does not resurrect the dropped confirmation')
   assert.ok(!h.fetchCalls.some(call => call.url.endsWith('/remove')), 'nothing was removed')
@@ -1445,7 +1469,7 @@ test('dashboard: the chosen view and its selection survive a poll, and a vanishe
   await h.runIntervals()
   assert.equal(h.all('.session').length, 3, 'a new command session joins the shown view on the next poll')
   assert.match(h.all('.selected')[0].textContent, /ls ~\/\.ssh/, 'the selection is not reset by the new arrival')
-  assert.equal(h.byId('view-agents').textContent, 'Agents · 1 · 1 running')
+  assert.equal(h.byId('view-sessions').textContent, 'Sessions · 1 · 1 running')
 
   sessions.splice(sessions.findIndex(session => session.id === 'cmd-end'), 1)
   await h.runIntervals()
@@ -1463,7 +1487,7 @@ test('dashboard: search and the status filter act only on the shown view', async
 
   h.input(h.byId('search'), 'alpha')
   await h.flush()
-  assert.deepEqual(rowTitles(h), ['alpha agent'], 'search in Agents matches only agent sessions')
+  assert.deepEqual(rowTitles(h), ['alpha agent'], 'search in Sessions matches only session records')
 
   h.click(h.byId('view-commands'))
   await h.flush()
@@ -1483,7 +1507,7 @@ test('dashboard: search and the status filter act only on the shown view', async
   assert.equal(h.all('.session').length, 2)
 })
 
-test('dashboard: a headless run of an agent binary is an agent session, and an empty Commands view offers Agents', async () => {
+test('dashboard: a headless run of an agent binary is an agent session, and an empty Commands view offers Sessions', async () => {
   const headless = uiSummary('headless-claude', {
     name: 'claude@proj', agent: 'claude', command: ['claude', '--print'], headless: true,
     state: 'ended', endedAt: '2026-01-01T00:05:00.000Z',
@@ -1492,16 +1516,16 @@ test('dashboard: a headless run of an agent binary is an agent session, and an e
   const sessions = [headless, command]
   const { harness: h } = bootDashboard({ sessions, details: detailsFor(sessions) })
   await h.flush()
-  assert.deepEqual(rowTitles(h), ['claude@proj'], 'a headless vajra run -- claude record names its agent and lists under Agents')
+  assert.deepEqual(rowTitles(h), ['claude@proj'], 'a headless vajra run -- claude record names its agent and lists under Sessions')
   assert.equal(h.byId('view-commands').textContent, 'Commands · 1')
 
   const only = bootDashboard({ sessions: [headless], details: detailsFor([headless]) })
   await only.harness.flush()
   only.harness.click(only.harness.byId('view-commands'))
   await only.harness.flush()
-  assert.match(only.harness.textOf('session-list'), /No command sessions\. You have 1 agent session instead\./)
-  assert.match(only.harness.textOf('detail'), /No command sessions\. Switch to Agents/)
-  only.harness.click(only.harness.button('Show agents'))
+  assert.match(only.harness.textOf('session-list'), /No command sessions\. You have 1 session instead\./)
+  assert.match(only.harness.textOf('detail'), /No command sessions\. Switch to Sessions/)
+  only.harness.click(only.harness.button('Show sessions'))
   await only.harness.flush()
   assert.deepEqual(rowTitles(only.harness), ['claude@proj'])
 })

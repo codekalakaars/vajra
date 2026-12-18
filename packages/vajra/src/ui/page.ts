@@ -166,7 +166,7 @@ ${systemHtml}
 <div id="layout">
   <aside id="list-pane">
     <div class="view-switch" role="group" aria-label="Session type">
-      <button id="view-agents" type="button" aria-pressed="true" aria-label="Show agent sessions">Agents</button>
+      <button id="view-sessions" type="button" aria-pressed="true" aria-label="Show sessions">Sessions</button>
       <button id="view-commands" type="button" class="secondary" aria-pressed="false" aria-label="Show command sessions">Commands</button>
     </div>
     <div class="list-controls">
@@ -262,9 +262,9 @@ ${CONTROL_RENDER_JS}
   var bannerText = document.getElementById('banner-text');
   var sessions = [];
   var selectedId = null;
-  // Which kind of session the list shows ('agents' or 'commands'); kept here, not in the rebuilt list, so the poll keeps the chosen view.
-  var listView = 'agents';
-  var viewAgentsEl = document.getElementById('view-agents');
+  // Which kind of session the list shows ('sessions' or 'commands'); kept here, not in the rebuilt list, so the poll keeps the chosen view.
+  var listView = 'sessions';
+  var viewSessionsEl = document.getElementById('view-sessions');
   var viewCommandsEl = document.getElementById('view-commands');
   var activeTab = 'overview';
   var tabChosen = false;
@@ -464,18 +464,23 @@ ${systemScript}
   var KNOWN_AGENT_NAMES = ['claude', 'opencode', 'codex'];
 
   function isAgentSession(session) {
-    // The record's agent is the marker: it also covers a headless vajra run -- claude, which never opened an interactive shell. Everything else is a command session: a one-off command or a plain shell.
+    // The record's agent is the marker: it also covers a headless vajra run -- claude, which never opened an interactive shell.
     return !!session.agent && KNOWN_AGENT_NAMES.indexOf(session.agent) >= 0;
-  }
-
-  function viewSessions() {
-    return sessions.filter(function (session) { return listView === 'agents' ? isAgentSession(session) : !isAgentSession(session); });
   }
 
   function commandText(session) {
     if (!session.command) return '';
     var joined = Array.isArray(session.command) ? session.command.join(' ') : String(session.command);
     return joined.trim();
+  }
+
+  // Only a one-off run has an explicit command; a plain shell ran none, so it stays with the sessions, not the commands.
+  function isCommandSession(session) {
+    return !isAgentSession(session) && !!commandText(session);
+  }
+
+  function viewSessions() {
+    return sessions.filter(function (session) { return listView === 'sessions' ? !isCommandSession(session) : isCommandSession(session); });
   }
 
   function shortCommand(session) {
@@ -486,10 +491,9 @@ ${systemScript}
   }
 
   function rowTitle(session) {
-    if (listView === 'agents') return sessionTitle(session);
-    var command = shortCommand(session);
-    // A plain shell ran no command, so it is labelled as a shell rather than by its project alone.
-    return command || 'shell';
+    // Both agents and plain shells carry a useful session name (by default <agent-or-shell>@<project folder>).
+    if (listView === 'sessions') return sessionTitle(session);
+    return shortCommand(session) || sessionTitle(session);
   }
 
   // Keep the selection inside the shown view: a session the view switch (or a poll that removes it) leaves behind is replaced by a running one there, or by none when the view is empty.
@@ -508,19 +512,19 @@ ${systemScript}
 
   // The switch buttons live outside the rebuilt list, so their counts and pressed state are updated in place and a focused button keeps focus across polls.
   function updateViewSwitch() {
-    if (!viewAgentsEl || !viewCommandsEl) return;
-    var agents = sessions.filter(isAgentSession);
-    var commands = sessions.filter(function (session) { return !isAgentSession(session); });
-    var agentsRunning = runningCount(agents);
+    if (!viewSessionsEl || !viewCommandsEl) return;
+    var sessionRecords = sessions.filter(function (session) { return !isCommandSession(session); });
+    var commands = sessions.filter(isCommandSession);
+    var sessionsRunning = runningCount(sessionRecords);
     var commandsRunning = runningCount(commands);
-    viewAgentsEl.textContent = 'Agents · ' + agents.length + (agentsRunning ? ' · ' + agentsRunning + ' running' : '');
+    viewSessionsEl.textContent = 'Sessions · ' + sessionRecords.length + (sessionsRunning ? ' · ' + sessionsRunning + ' running' : '');
     viewCommandsEl.textContent = 'Commands · ' + commands.length + (commandsRunning ? ' · ' + commandsRunning + ' running' : '');
-    viewAgentsEl.setAttribute('aria-pressed', listView === 'agents' ? 'true' : 'false');
+    viewSessionsEl.setAttribute('aria-pressed', listView === 'sessions' ? 'true' : 'false');
     viewCommandsEl.setAttribute('aria-pressed', listView === 'commands' ? 'true' : 'false');
-    viewAgentsEl.setAttribute('aria-label', 'Show agent sessions: ' + agents.length + ' session' + (agents.length === 1 ? '' : 's') + (agentsRunning ? ', ' + agentsRunning + ' running' : ''));
+    viewSessionsEl.setAttribute('aria-label', 'Show sessions: ' + sessionRecords.length + ' session' + (sessionRecords.length === 1 ? '' : 's') + (sessionsRunning ? ', ' + sessionsRunning + ' running' : ''));
     viewCommandsEl.setAttribute('aria-label', 'Show command sessions: ' + commands.length + ' session' + (commands.length === 1 ? '' : 's') + (commandsRunning ? ', ' + commandsRunning + ' running' : ''));
     // Pressed is the filled style, unpressed the secondary one; a hidden view with something running also gets the mark, so it is noticed while the other view is shown.
-    viewAgentsEl.className = (listView === 'agents' ? '' : 'secondary') + (listView !== 'agents' && agentsRunning ? ' has-running' : '');
+    viewSessionsEl.className = (listView === 'sessions' ? '' : 'secondary') + (listView !== 'sessions' && sessionsRunning ? ' has-running' : '');
     viewCommandsEl.className = (listView === 'commands' ? '' : 'secondary') + (listView !== 'commands' && commandsRunning ? ' has-running' : '');
   }
 
@@ -534,7 +538,7 @@ ${systemScript}
     renderList();
     pollDetail();
     if (focusSwitch) {
-      var button = view === 'agents' ? viewAgentsEl : viewCommandsEl;
+      var button = view === 'sessions' ? viewSessionsEl : viewCommandsEl;
       if (button) button.focus();
     }
   }
@@ -636,7 +640,7 @@ ${systemScript}
     row.title = (session.project ? session.project + ' · ' : '') + session.id;
     // In the Commands view the tooltip carries the full command line, since the visible title is shortened.
     var fullCommand = commandText(session);
-    if (listView !== 'agents' && fullCommand) row.title = fullCommand + ' · ' + row.title;
+    if (listView !== 'sessions' && fullCommand) row.title = fullCommand + ' · ' + row.title;
     var top = el('div', 'top');
     var dot = el('span', 'dot ' + session.state);
     dot.setAttribute('aria-hidden', 'true');
@@ -648,7 +652,7 @@ ${systemScript}
     row.appendChild(top);
     var project = baseName(session.project);
     var sub;
-    if (listView === 'agents') {
+    if (listView === 'sessions') {
       sub = [session.agent, project !== title ? project : '', session.age];
     } else {
       // The default name of a one-off run is shell@<project>, which repeats the project below it, so only a name the user chose is shown here.
@@ -706,20 +710,20 @@ ${systemScript}
     var inView = viewSessions();
     // Search and the status filter narrow only the shown view, never the other one.
     var visible = inView.filter(function (session) { return matches(session, needle) && statusMatches(session); });
-    var viewNoun = listView === 'agents' ? 'agent sessions' : 'command sessions';
+    var viewNoun = listView === 'sessions' ? 'sessions' : 'command sessions';
     if (sessions.length === 0) {
       line(listEl, 'No sessions yet. Start one with vajra, vajra run -- <command>, or an agent command such as vajra claude; then it appears here.', 'empty');
     } else if (inView.length === 0) {
       // The shown view is empty but the other is not: say so here, where the reader is looking, and offer the switch itself.
       var empty = el('div', 'empty');
       var otherCount = sessions.length - inView.length;
-      empty.appendChild(el('div', '', listView === 'agents'
-        ? 'No agent sessions. You have ' + otherCount + ' command session' + (otherCount === 1 ? '' : 's') + ' instead.'
-        : 'No command sessions. You have ' + otherCount + ' agent session' + (otherCount === 1 ? '' : 's') + ' instead.'));
-      var showOther = el('button', 'secondary', listView === 'agents' ? 'Show commands' : 'Show agents');
+      empty.appendChild(el('div', '', listView === 'sessions'
+        ? 'No sessions. You have ' + otherCount + ' command session' + (otherCount === 1 ? '' : 's') + ' instead.'
+        : 'No command sessions. You have ' + otherCount + ' session' + (otherCount === 1 ? '' : 's') + ' instead.'));
+      var showOther = el('button', 'secondary', listView === 'sessions' ? 'Show commands' : 'Show sessions');
       showOther.type = 'button';
-      showOther.setAttribute('aria-label', listView === 'agents' ? 'Show command sessions' : 'Show agent sessions');
-      showOther.onclick = function () { switchView(listView === 'agents' ? 'commands' : 'agents', true); };
+      showOther.setAttribute('aria-label', listView === 'sessions' ? 'Show command sessions' : 'Show sessions');
+      showOther.onclick = function () { switchView(listView === 'sessions' ? 'commands' : 'sessions', true); };
       empty.appendChild(showOther);
       listEl.appendChild(empty);
     } else if (visible.length === 0) {
@@ -752,8 +756,8 @@ ${systemScript}
     listEl.scrollTop = listScroll;
     // The header counts the shown view, so it never promises sessions the list is not showing.
     var running = runningCount(inView);
-    if (listView === 'agents') {
-      statusEl.textContent = inView.length + ' agent session' + (inView.length === 1 ? '' : 's') + (running ? ', ' + running + ' running' : '');
+    if (listView === 'sessions') {
+      statusEl.textContent = inView.length + ' session' + (inView.length === 1 ? '' : 's') + (running ? ', ' + running + ' running' : '');
     } else {
       statusEl.textContent = inView.length + ' command' + (inView.length === 1 ? '' : 's') + (running ? ', ' + running + ' running' : '');
     }
@@ -1753,9 +1757,9 @@ ${systemScript}
         emptyText = 'No sessions yet. Start one with vajra (a confined shell), vajra run -- <command>, or vajra claude; then it appears here.';
       } else if (viewSessions().length === 0) {
         // Nothing is selected because the shown view holds nothing: name the other view instead of asking for a selection that cannot be made.
-        emptyText = listView === 'agents'
-          ? 'No agent sessions. Switch to Commands to see your one-off commands and plain shells.'
-          : 'No command sessions. Switch to Agents to see your agent sessions.';
+        emptyText = listView === 'sessions'
+          ? 'No sessions. Switch to Commands to see your one-off commands.'
+          : 'No command sessions. Switch to Sessions to see your agents and plain shells.';
       } else {
         emptyText = 'Select a session.';
       }
@@ -1920,7 +1924,7 @@ ${systemScript}
     });
   }
 
-  if (viewAgentsEl) viewAgentsEl.onclick = function () { switchView('agents', false); };
+  if (viewSessionsEl) viewSessionsEl.onclick = function () { switchView('sessions', false); };
   if (viewCommandsEl) viewCommandsEl.onclick = function () { switchView('commands', false); };
   // Changing what is shown ends a Remove-all confirmation: it was for the set that was shown when it was asked.
   searchEl.oninput = function () { confirmRemoveAllIds = null; renderList(); };
