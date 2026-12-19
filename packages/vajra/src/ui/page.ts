@@ -1414,7 +1414,6 @@ ${systemScript}
   }
 
   // Plain time text for the overview and command groups: "today 20:41 (12 min ago)" instead of raw ISO strings.
-  function pad2(number) { return (number < 10 ? '0' : '') + number; }
   function timeMs(value) {
     if (typeof value === 'number' && isFinite(value)) return value;
     if (typeof value !== 'string' || !value) return null;

@@ -3162,7 +3162,7 @@ test('dashboard: exports appear once, in the More menu, and are not repeated und
   assert.equal(h.buttons('Export Markdown').length, 0, 'changing tabs closes the menu and adds no repeat export blocks')
   await openMore(h)
   assert.equal(h.buttons('Export Markdown').length, 1, 'the exports are offered once on the Files tab too')
-  await clickTab(h, 'Timeline')
+  await clickTab(h, 'Activity')
   assert.equal(h.buttons('Export Markdown').length, 0)
 })
 
@@ -3186,7 +3186,7 @@ test('dashboard: a missing or rejected sign-in link explains in plain words how 
   h.routes = url => (url === '/api/sessions' ? { status: 401, body: { error: 'missing or wrong token' } } : routes(url))
   await h.runIntervals()
   assert.equal(h.byId('banner').className, 'error')
-  assert.equal(h.textOf('banner-text'), 'This page needs its sign-in link. In a terminal run vajra ui, then open the link it prints (it ends in #…). Reloading the page or opening it on another device signs it out.')
+  assert.equal(h.textOf('banner-text'), 'This page needs its sign-in link. In a terminal run vajra ui, then open the link it prints (it ends in #…). A new tab, another device or a restarted dashboard needs a fresh link.')
   assert.equal(h.textOf('status'), 'No valid link')
 })
 
