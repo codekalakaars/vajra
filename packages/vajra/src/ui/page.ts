@@ -48,7 +48,8 @@ ${systemCss}
   .badge.running { color: var(--ok); border-color: var(--ok); }
   .badge.stale, .badge.changed { color: var(--warn); border-color: var(--warn); }
   #detail-pane { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-  #detail { overflow-y: auto; padding: 16px 24px 40px; flex: 1; max-width: 900px; }
+  /* Centred, so folding the session list widens the margins evenly instead of leaving one empty side. */
+  #detail { overflow-y: auto; padding: 16px 24px 40px; flex: 1; max-width: 1040px; margin: 0 auto; }
   #detail-head { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
   #detail-title { font-size: 18px; font-weight: 600; margin: 0; overflow-wrap: anywhere; }
   .actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
