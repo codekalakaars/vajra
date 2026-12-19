@@ -634,6 +634,30 @@ function pickActivity(body: Record<string, unknown>): Record<string, unknown> {
   }
 }
 
+function pickRights(value: unknown): Record<string, unknown> {
+  const rights = recordOf(value)
+  return {
+    read: rights?.read === true,
+    write: rights?.write === true,
+    delete: rights?.delete === true,
+    create: rights?.create === true,
+  }
+}
+
+// The explicit rules list for the Files tab summary: every path and right is rebuilt field by
+// field, with any extra field or unexpected type dropped, and the path itself travels as a bounded
+// plain string (written with textContent by the page).
+function pickRules(body: Record<string, unknown>): Record<string, unknown> {
+  const rulesIn = Array.isArray(body.rules) ? body.rules : []
+  const rules: Record<string, unknown>[] = []
+  for (const item of rulesIn.slice(0, 5000)) {
+    const rule = recordOf(item)
+    if (rule === null || typeof rule.path !== 'string' || rule.path.length > 4096) continue
+    rules.push({ path: rule.path, isDir: rule.isDir === true, rights: pickRights(rule.rights) })
+  }
+  return { default: pickRights(body.default), rules }
+}
+
 function pickList(body: Record<string, unknown>): Record<string, unknown> {
   const entriesIn = Array.isArray(body.entries) ? body.entries : []
   const entries: Record<string, unknown>[] = []
@@ -970,6 +994,13 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
           const answer = await callControl(pid, 'GET', `/api/list?path=${encodeURIComponent(rel)}`)
           if (answer.status !== 200) { const failed = sessionError(answer.status, answer.body); return send(res, failed.status, failed.body) }
           return send(res, 200, pickList(answer.body))
+        }
+        if (req.method === 'GET' && action === 'rules') {
+          // Read-only summary of the session's explicit rules: the same forwarded allowlist as list,
+          // and the session itself judges what is in its pending policy.
+          const answer = await callControl(pid, 'GET', '/api/rules')
+          if (answer.status !== 200) { const failed = sessionError(answer.status, answer.body); return send(res, failed.status, failed.body) }
+          return send(res, 200, pickRules(answer.body))
         }
         if (req.method === 'POST' && action === 'rights') {
           const body = await readJson(req)

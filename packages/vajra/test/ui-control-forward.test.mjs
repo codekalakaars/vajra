@@ -227,6 +227,17 @@ function fakeSession(t) {
           read: true,
         })
       }
+      if (req.method === 'GET' && url.pathname === '/api/rules') {
+        return send(200, {
+          default: { read: true, write: false, delete: false, create: true, junk: 'drop me' },
+          rules: [
+            { path: 'a.txt', isDir: false, rights: { read: true, write: false, delete: false, create: false, junk: 'drop me' }, junk: 'drop me' },
+            { path: 'src', isDir: true, rights: { read: true, write: true, delete: true, create: false }, extra: 'drop me' },
+            { path: 42, isDir: false, rights: { read: true, write: false, delete: false, create: false } },
+          ],
+          extra: 'drop me',
+        })
+      }
       if (req.method === 'GET' && url.pathname === '/api/settings') return send(200, hostileSettings())
       if (req.method === 'POST' && url.pathname === '/api/settings') return send(200, { ok: true, live: false, restarted: false, ...hostileSettings(), extra: 'drop' })
       if (req.method === 'POST') {
@@ -258,6 +269,7 @@ const ROUTES = [
   ['GET', '/activity', undefined],
   ['GET', '/network', undefined],
   ['GET', '/list?path=src', undefined],
+  ['GET', '/rules', undefined],
   ['POST', '/rights', { path: 'a.txt', isDir: false, read: true, write: true, delete: false, create: false }],
   ['POST', '/git', { git: 'commit' }],
   ['POST', '/draft/rights', { path: 'a.txt', isDir: false, read: true, write: true, delete: false, create: false }],
@@ -323,6 +335,14 @@ test('every forwarded control route reaches the session with only its known fiel
   const rootList = await (await ui.call(at('/list'))).json()
   assert.equal(rootList.create, true)
   assert.equal(rootList.entries.length, 2)
+  const rules = await (await ui.call(at('/rules'))).json()
+  assert.deepEqual(rules, {
+    default: { read: true, write: false, delete: false, create: true },
+    rules: [
+      { path: 'a.txt', isDir: false, rights: { read: true, write: false, delete: false, create: false } },
+      { path: 'src', isDir: true, rights: { read: true, write: true, delete: true, create: false } },
+    ],
+  }, 'the rules answer is rebuilt field by field, dropping extra fields and a rule with a non-string path')
 
   const legacy = await (await ui.call(at(''))).json()
   assert.equal(legacy.available, true)
@@ -361,6 +381,7 @@ test('every forwarded control route reaches the session with only its known fiel
     'GET /api/activity',
     'GET /api/list?path=src',
     'GET /api/list?path=',
+    'GET /api/rules',
     'GET /api/status',
     'GET /api/network',
     'POST /api/rights',

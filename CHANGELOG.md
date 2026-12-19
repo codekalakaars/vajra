@@ -65,6 +65,19 @@ once the first release is published.
 
 ### Changed
 
+- **The dashboard's Files tab now edits permissions by plain access level.**
+  Each path offers one select (folders: Hidden, Read only, Add new files, Edit,
+  Edit and delete; files stop at Edit; the project root: Read only or Add new
+  files), replacing the four right checkboxes. A **What the agent can do here**
+  summary above the tree groups explicit rules by level, overlays staged
+  changes, ends with the project default and links each path to its row; a
+  bar counts unsaved changes with **Review and restart** and **Discard**. A
+  path with its own rule offers **Reset** to stage its inherited rights, rows
+  with denied attempts show a **N denied** badge that jumps to the denial list,
+  locked and create-locked rows explain themselves in visible text, and the
+  review panel shows each staged path as `path — old level → new level`. A
+  read-only `/api/rules` control route supplies the project-wide rule summary.
+
 - **A checkout no longer supplies the launch policy.** Sessions start in the
   current directory by default and use session settings. Dashboard changes
   apply to the selected session and its restarts. To use an existing policy for

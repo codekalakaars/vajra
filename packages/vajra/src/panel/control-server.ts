@@ -263,6 +263,25 @@ export async function startControlServer(options: ControlServerOptions): Promise
         const loaded = loadedNow()
         return send(res, 200, { entries: listFolder(options.projectRoot, rel, loaded.config, new Set(loaded.create)), create: rel === '' ? loaded.create.includes('') : undefined, read: rel === '' ? loaded.config.default.read : undefined })
       }
+      if (req.method === 'GET' && url.pathname === '/api/rules') {
+        // Read-only: every explicit rule in the session's pending policy, so the dashboard can
+        // summarise the whole project without expanding each folder first. Nothing is written here.
+        const loaded = loadedNow()
+        const create = new Set(loaded.create)
+        const rules = Object.entries(loaded.config.files ?? {}).map(([key, perms]) => {
+          const isDir = key.endsWith('/')
+          return {
+            path: isDir ? key.slice(0, -1) : key,
+            isDir,
+            rights: { read: perms.read === true, write: perms.write === true, delete: perms.delete === true, create: create.has(key) },
+          }
+        }).sort((a, b) => a.path.localeCompare(b.path))
+        const root = loaded.config.default
+        return send(res, 200, {
+          default: { read: root.read === true, write: root.write === true, delete: root.delete === true, create: create.has('') },
+          rules,
+        })
+      }
       if (req.method === 'POST' && url.pathname === '/api/rights') {
         const body = await readJson(req)
         const rights: Rights = { read: flag(body, 'read'), write: flag(body, 'write'), delete: flag(body, 'delete'), create: body.create === undefined ? false : flag(body, 'create') }
