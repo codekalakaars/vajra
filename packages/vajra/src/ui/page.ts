@@ -1558,6 +1558,7 @@ ${systemScript}
     discard.type = 'button';
     discard.title = 'Ask to discard the unsaved changes; this session\\u2019s pending rules stay unchanged';
     discard.onclick = function () {
+      draftSaveError = null;
       confirmDiscardDraft = true;
       if (lastDetail) renderDetail(lastDetail);
       scrollAndFocus(document.getElementById('draft-review'));
@@ -1824,7 +1825,7 @@ ${systemScript}
       kept.forEach(function (path) { line(into, prefix + ' ' + path, 'mono'); });
     }
     if (!detail.fileOperations) {
-      line(into, 'File attempts were not traced for this session, so denied attempts and their badges are not shown; start the session with --trace or --trace-reads to record them.', 'muted');
+      line(into, 'Denied-attempt badges appear only when the session records file operations; start the session with --trace or --trace-reads to record them.', 'muted');
     }
     if (!filesDeniedOnly) {
       group('Created', '+', detail.changes.created);
@@ -1860,6 +1861,7 @@ ${systemScript}
             stage.setAttribute('aria-label', 'Stage allowing ' + entry.path);
             stage.onclick = function () {
               stage.disabled = true;
+              draftSaveError = null;
               var forId = detail.session.id;
               api('/api/sessions/' + encodeURIComponent(forId) + '/control/draft/allow-denied', { path: entry.allowPath, op: entry.op }).then(function () {
                 if (forId !== selectedId) return;

@@ -1545,7 +1545,20 @@ function accessSelect(h, path) {
 }
 
 test('dashboard: the Files tab edits rights and Git mode for the selected running session', async () => {
-  const { harness: h } = bootDashboard({ sessions: [uiSummary('sess-1')], details: { 'sess-1': uiDetail() } })
+  const { harness: h } = bootDashboard({
+    sessions: [uiSummary('sess-1')],
+    details: { 'sess-1': uiDetail() },
+    // The root allows no create here, so Hidden stays an offered level on a direct child.
+    lists: {
+      'sess-1:': {
+        entries: [
+          listEntry({ rights: { read: true, write: false, delete: false, create: false } }),
+          listEntry({ name: 'src', path: 'src', isDir: true, expandable: true, source: 'rule', rights: { read: true, write: true, delete: true, create: false } }),
+        ],
+        create: false, read: true,
+      },
+    },
+  })
   await h.flush()
   await clickTab(h, 'Files')
 
@@ -1611,10 +1624,9 @@ test('dashboard: access levels send the exact rights for folders, files and the 
   assert.deepEqual(post.body, { path: '', isDir: true, read: true, write: false, delete: false, create: true })
 
   const folderOptions = accessSelect(h, 'src').children.filter(el => el.tagName === 'OPTION')
-  assert.deepEqual(folderOptions.map(el => el.value), ['hidden', 'read', 'add', 'edit', 'full'])
-  assert.deepEqual(folderOptions.map(el => el.textContent), ['Hidden', 'Read only', 'Add new files', 'Edit', 'Edit and delete'])
+  assert.deepEqual(folderOptions.map(el => el.value), ['read', 'add', 'edit', 'full'])
+  assert.deepEqual(folderOptions.map(el => el.textContent), ['Read only', 'Add new files', 'Edit', 'Edit and delete'])
   for (const [level, expected] of [
-    ['hidden', { read: false, write: false, delete: false, create: false }],
     ['read', { read: true, write: false, delete: false, create: false }],
     ['add', { read: true, write: false, delete: false, create: true }],
     ['edit', { read: true, write: true, delete: false, create: false }],
@@ -1626,9 +1638,8 @@ test('dashboard: access levels send the exact rights for folders, files and the 
     assert.deepEqual(post.body, { path: 'src', isDir: true, ...expected }, `folder level ${level}`)
   }
 
-  assert.deepEqual(accessSelect(h, 'a.txt').children.filter(el => el.tagName === 'OPTION').map(el => el.value), ['hidden', 'read', 'edit'])
+  assert.deepEqual(accessSelect(h, 'a.txt').children.filter(el => el.tagName === 'OPTION').map(el => el.value), ['read', 'edit'])
   for (const [level, expected] of [
-    ['hidden', { read: false, write: false, delete: false, create: false }],
     ['read', { read: true, write: false, delete: false, create: false }],
     ['edit', { read: true, write: true, delete: false, create: false }],
   ]) {
@@ -1637,6 +1648,308 @@ test('dashboard: access levels send the exact rights for folders, files and the 
     post = h.fetchCalls.filter(c => c.url === '/api/sessions/sess-1/control/draft/rights').at(-1)
     assert.deepEqual(post.body, { path: 'a.txt', isDir: false, ...expected }, `file level ${level}`)
   }
+  assert.ok(!h.all('.row').find(el => el.dataset.path === 'a.txt').textContent.includes('project default'), 'a row inheriting the project default has no extra hint')
+})
+
+test('dashboard: access levels follow the parent folder', async () => {
+  const readOnly = { read: true, write: false, delete: false, create: false }
+  const edit = { read: true, write: true, delete: false, create: false }
+  const full = { read: true, write: true, delete: true, create: false }
+  const add = { read: true, write: false, delete: false, create: true }
+  const { harness: h } = bootDashboard({
+    sessions: [uiSummary('sess-1')],
+    details: { 'sess-1': uiDetail() },
+    lists: {
+      'sess-1:': {
+        entries: [
+          listEntry({ name: 'edit', path: 'edit', isDir: true, expandable: true, source: 'rule', rights: edit }),
+          listEntry({ name: 'full', path: 'full', isDir: true, expandable: true, source: 'rule', rights: full }),
+          listEntry({ name: 'adding', path: 'adding', isDir: true, expandable: true, source: 'rule', rights: add }),
+        ],
+        create: false, read: true,
+      },
+      'sess-1:edit': {
+        entries: [
+          listEntry({ name: 'sub', path: 'edit/sub', isDir: true, source: 'inherited', rights: edit }),
+          listEntry({ name: 'file.txt', path: 'edit/file.txt', source: 'inherited', rights: edit }),
+        ],
+        create: false, read: true,
+      },
+      'sess-1:full': {
+        entries: [
+          listEntry({ name: 'sub', path: 'full/sub', isDir: true, source: 'inherited', rights: full }),
+          listEntry({ name: 'file.txt', path: 'full/file.txt', source: 'inherited', rights: full }),
+        ],
+        create: false, read: true,
+      },
+      'sess-1:adding': {
+        entries: [
+          listEntry({ name: 'sub', path: 'adding/sub', isDir: true, source: 'inherited', rights: readOnly }),
+          listEntry({ name: 'new.txt', path: 'adding/new.txt', source: 'inherited', rights: readOnly }),
+        ],
+        create: false, read: true,
+      },
+    },
+    rules: {
+      'sess-1': {
+        default: readOnly,
+        rules: [
+          { path: 'edit', isDir: true, rights: edit },
+          { path: 'full', isDir: true, rights: full },
+          { path: 'adding', isDir: true, rights: add },
+        ],
+      },
+    },
+  })
+  await h.flush()
+  await clickTab(h, 'Files')
+  for (const path of ['edit', 'full', 'adding']) {
+    const row = h.all('.row').find(el => el.dataset.path === path)
+    assert.ok(row)
+    h.click(row.querySelector('.caret'))
+    await h.flush()
+  }
+  const rowFor = path => {
+    const row = h.all('.row').find(el => el.dataset.path === path)
+    assert.ok(row, `row for ${path}`)
+    return row
+  }
+  const optionsFor = path => {
+    const select = rowFor(path).querySelector('select')
+    assert.ok(select, `select for ${path}`)
+    return select.children.filter(el => el.tagName === 'OPTION')
+  }
+
+  // Inside a folder that allows editing, a folder can only stay editable (Edit or Edit and delete).
+  const editSub = rowFor('edit/sub')
+  assert.deepEqual(optionsFor('edit/sub').map(el => el.value), ['edit', 'full'])
+  assert.deepEqual(optionsFor('edit/sub').map(el => el.textContent), ['Edit', 'Edit and delete'])
+  assert.match(editSub.textContent, /from edit\//)
+  const editFile = rowFor('edit/file.txt')
+  assert.equal(editFile.querySelector('select'), null, 'a file under an editable folder has one fixed level')
+  assert.equal(editFile.querySelector('.level-fixed').textContent, 'Edit')
+  assert.match(editFile.textContent, /inside edit\/, which allows editing; a file inside cannot have less/)
+
+  // Inside a folder that allows deleting, nothing below can have less than Edit and delete.
+  const fullSub = rowFor('full/sub')
+  assert.equal(fullSub.querySelector('select'), null)
+  assert.equal(fullSub.querySelector('.level-fixed').textContent, 'Edit and delete')
+  assert.match(fullSub.textContent, /inside full\/, which allows editing and deleting; a folder inside cannot have less/)
+  const fullFile = rowFor('full/file.txt')
+  assert.equal(fullFile.querySelector('select'), null)
+  assert.equal(fullFile.querySelector('.level-fixed').textContent, 'Edit')
+  assert.match(fullFile.textContent, /inside full\/, which allows editing and deleting; a file cannot have delete on its own/)
+
+  // A folder that allows adding new files blocks Hidden on its direct children.
+  assert.deepEqual(optionsFor('adding/sub').map(el => el.value), ['read', 'add', 'edit', 'full'])
+  assert.deepEqual(optionsFor('adding/new.txt').map(el => el.value), ['read', 'edit'])
+  assert.match(rowFor('adding/new.txt').textContent, /from adding\//)
+})
+
+test('dashboard: staging a parent immediately constrains its children', async () => {
+  const readOnly = { read: true, write: false, delete: false, create: false }
+  const edit = { read: true, write: true, delete: false, create: false }
+  const { harness: h } = bootDashboard({
+    sessions: [uiSummary('sess-1')],
+    details: { 'sess-1': uiDetail() },
+    lists: {
+      'sess-1:': {
+        entries: [
+          listEntry({ name: 'src', path: 'src', isDir: true, expandable: true, source: 'rule', rights: readOnly }),
+        ],
+        create: false, read: true,
+      },
+      'sess-1:src': {
+        entries: [
+          listEntry({ name: 'own.txt', path: 'src/own.txt', source: 'rule', rights: readOnly }),
+          listEntry({ name: 'plain.txt', path: 'src/plain.txt', source: 'inherited', rights: readOnly }),
+        ],
+        create: false, read: true,
+      },
+    },
+    rules: {
+      'sess-1': {
+        default: readOnly,
+        rules: [
+          { path: 'src', isDir: true, rights: readOnly },
+          { path: 'src/own.txt', isDir: false, rights: readOnly },
+        ],
+      },
+    },
+  })
+  await h.flush()
+  await clickTab(h, 'Files')
+  const srcRow = h.all('.row').find(el => el.dataset.path === 'src')
+  h.click(srcRow.querySelector('.caret'))
+  await h.flush()
+  assert.equal(accessSelect(h, 'src/plain.txt').children.filter(el => el.tagName === 'OPTION').map(el => el.value).join(','), 'hidden,read,edit')
+
+  h.change(accessSelect(h, 'src'), 'edit')
+  // No poll has answered yet: the staged parent constrains both children immediately.
+  const ownRow = h.all('.row').find(el => el.dataset.path === 'src/own.txt')
+  const plainRow = h.all('.row').find(el => el.dataset.path === 'src/plain.txt')
+  assert.equal(ownRow.querySelector('select'), null)
+  assert.ok(ownRow.querySelector('.level-fixed').className.includes('level-warning'))
+  assert.equal(ownRow.querySelector('.level-fixed').textContent, 'Read only')
+  assert.match(ownRow.textContent, /Saved level Read only is not allowed inside src\/, which now allows editing; choose Edit or Reset/)
+  assert.ok(ownRow.querySelector('.reset'))
+  assert.equal(plainRow.querySelector('select'), null)
+  assert.equal(plainRow.querySelector('.level-fixed').textContent, 'Edit')
+  assert.match(plainRow.textContent, /inside src\/, which allows editing; a file inside cannot have less/)
+  await h.flush()
+})
+
+test('dashboard: the project root does not offer Add new files while a top-level name is hidden', async () => {
+  const hidden = { read: false, write: false, delete: false, create: false }
+  const readOnly = { read: true, write: false, delete: false, create: false }
+  const { harness: h } = bootDashboard({
+    sessions: [uiSummary('sess-1')],
+    details: { 'sess-1': uiDetail() },
+    lists: {
+      'sess-1:': {
+        entries: [
+          listEntry({ name: 'visible.txt', path: 'visible.txt', source: 'default', rights: readOnly }),
+          listEntry({ name: 'secret.txt', path: 'secret.txt', source: 'rule', rights: hidden }),
+        ],
+        create: false, read: true,
+      },
+    },
+    rules: {
+      'sess-1': {
+        default: readOnly,
+        rules: [{ path: 'secret.txt', isDir: false, rights: hidden }],
+      },
+    },
+  })
+  await h.flush()
+  await clickTab(h, 'Files')
+  const rootRow = h.all('.row').find(el => el.dataset.path === '')
+  assert.equal(rootRow.querySelector('select'), null, 'only Read only is legal at the root, so it is shown as text')
+  assert.equal(rootRow.querySelector('.level-fixed').textContent, 'Read only')
+  assert.match(rootRow.textContent, /secret\.txt is hidden at the top level, so the root cannot allow adding new files/)
+  assert.match(rootRow.textContent, /show every top-level name or hide it below a folder/)
+})
+
+test('dashboard: the review lists descendant conflicts, disables saving and resets each one', async () => {
+  const readOnly = { read: true, write: false, delete: false, create: false }
+  const edit = { read: true, write: true, delete: false, create: false }
+  const rules = {
+    default: readOnly,
+    rules: [
+      { path: 'src', isDir: true, rights: readOnly },
+      { path: 'src/deep.txt', isDir: false, rights: readOnly },
+      { path: 'src/other.txt', isDir: false, rights: readOnly },
+    ],
+  }
+  const parentDraft = { path: 'src', isDir: true, before: readOnly, after: edit }
+  const deepDraft = { path: 'src/deep.txt', isDir: false, before: readOnly, after: edit }
+  const otherDraft = { path: 'src/other.txt', isDir: false, before: readOnly, after: edit }
+  const draft = { rights: [parentDraft], git: null, reasons: ['rights changed (a path rule)'], conflict: null }
+  const controlSession = uiControl({ draft })
+  let resets = 0
+  const { harness: h } = bootDashboard({
+    sessions: [uiSummary('sess-1')],
+    details: { 'sess-1': uiDetail() },
+    control: { 'sess-1': controlSession },
+    rules: { 'sess-1': rules },
+    lists: {
+      'sess-1:': {
+        entries: [
+          listEntry({ name: 'src', path: 'src', isDir: true, expandable: true, source: 'rule', rights: readOnly }),
+        ],
+        create: false, read: true,
+      },
+    },
+    posts: {
+      draftRights: () => {
+        resets += 1
+        controlSession.draft = { ...draft, rights: resets === 1 ? [parentDraft, deepDraft] : [parentDraft, deepDraft, otherDraft] }
+        return { ok: true }
+      },
+    },
+  })
+  await h.flush()
+  await clickTab(h, 'Files')
+  const lines = () => h.all('.conflict-line')
+  assert.equal(lines().length, 2)
+  assert.match(lines()[0].textContent, /Conflict: src\/deep\.txt cannot lose write inside src\/, which allows editing\./)
+  assert.match(lines()[0].textContent, /Saving is disabled until it is reset or the batch is discarded\./)
+  assert.match(lines()[1].textContent, /src\/other\.txt cannot lose write inside src\//)
+  const save = h.button('Save changes and restart shell')
+  assert.equal(save.disabled, true, 'saving stays disabled while a descendant conflicts')
+  assert.match(save.title, /Saving is disabled until the conflicts are reset or the batch is discarded/)
+  assert.match(save.title, /src\/deep\.txt cannot lose write inside src\//)
+
+  h.click(lines()[0].querySelector('.conflict-reset'))
+  await h.flush()
+  let posts = h.fetchCalls.filter(c => c.url === '/api/sessions/sess-1/control/draft/rights')
+  assert.deepEqual(posts.at(-1).body, { path: 'src/deep.txt', isDir: false, read: true, write: true, delete: false, create: false })
+  assert.equal(lines().length, 1, 'only the remaining conflict stays listed')
+  assert.match(lines()[0].textContent, /src\/other\.txt cannot lose write inside src\//)
+  assert.equal(h.button('Save changes and restart shell').disabled, true)
+
+  h.click(lines()[0].querySelector('.conflict-reset'))
+  await h.flush()
+  posts = h.fetchCalls.filter(c => c.url === '/api/sessions/sess-1/control/draft/rights')
+  assert.deepEqual(posts.at(-1).body, { path: 'src/other.txt', isDir: false, read: true, write: true, delete: false, create: false })
+  assert.equal(lines().length, 0)
+  assert.equal(h.button('Save changes and restart shell').disabled, false, 'resetting every conflict allows saving again')
+})
+
+test('dashboard: a save error appears beside the Save button as well as the banner, with the policy prefix stripped', async () => {
+  const readOnly = { read: true, write: false, delete: false, create: false }
+  const edit = { read: true, write: true, delete: false, create: false }
+  const draft = {
+    rights: [{ path: 'a.txt', isDir: false, before: readOnly, after: edit }],
+    git: null, reasons: ['rights changed (a path rule)'], conflict: null,
+  }
+  const { harness: h } = bootDashboard({
+    sessions: [uiSummary('sess-1')],
+    details: { 'sess-1': uiDetail() },
+    control: { 'sess-1': uiControl({ draft }) },
+    posts: { draftSave: () => ({ status: 409, body: { error: '.vajra.json: default "write" must be false' } }) },
+  })
+  await h.flush()
+  await clickTab(h, 'Files')
+  h.click(h.button('Save changes and restart shell'))
+  await h.flush()
+  assert.equal(h.byId('banner').hidden, false)
+  assert.equal(h.textOf('banner-text'), 'default "write" must be false', 'the banner drops the policy file prefix')
+  let error = h.byId('draft-review').querySelector('.save-error')
+  assert.ok(error, 'the review box shows the save error beside the Save button')
+  assert.equal(error.textContent, 'default "write" must be false')
+  assert.equal(error.parentNode.className, 'draft-actions')
+
+  // Staging the next change clears the review error.
+  h.change(accessSelect(h, 'a.txt'), 'read')
+  await h.flush()
+  assert.equal(h.byId('draft-review').querySelector('.save-error'), null)
+
+  // A later failed save shows it again, and starting a discard clears it.
+  h.click(h.button('Save changes and restart shell'))
+  await h.flush()
+  assert.ok(h.byId('draft-review').querySelector('.save-error'))
+  h.click(h.button('Discard unsaved changes'))
+  await h.flush()
+  assert.equal(h.byId('draft-review').querySelector('.save-error'), null)
+  assert.match(h.textOf('draft-review'), /Discard all unsaved file and Git changes\?/)
+})
+
+test('dashboard: an untraced session says denied badges need trace recording', async () => {
+  const untraced = uiDetail({}, { fileOperations: null })
+  const { harness: h } = bootDashboard({
+    sessions: [uiSummary('sess-1')],
+    details: { 'sess-1': untraced },
+  })
+  await h.flush()
+  await clickTab(h, 'Files')
+  assert.match(h.visibleText(), /Denied-attempt badges appear only when the session records file operations; start the session with --trace or --trace-reads to record them/)
+  assert.ok(!h.visibleText().includes('Policy evaluation denied'))
+
+  const traced = bootDashboard({ sessions: [uiSummary('sess-1')], details: { 'sess-1': uiDetail() } })
+  await traced.harness.flush()
+  await clickTab(traced.harness, 'Files')
+  assert.ok(!traced.harness.visibleText().includes('--trace or --trace-reads'))
 })
 
 test('dashboard: a create-locked folder offers no Add new files level and shows why', async () => {

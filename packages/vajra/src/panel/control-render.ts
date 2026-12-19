@@ -171,7 +171,12 @@ export const CONTROL_RENDER_JS: string = String.raw`
   // create (or inside a folder that is Hidden). Nothing here invents a rule the shell could
   // not start from.
   function ctlLevelAccepted(key, entry, parentRights, ancestors) {
-    if (entry.root) return key === 'read' || key === 'add';
+    if (entry.root) {
+      if (key === 'read') return true;
+      // A folder where names can be created is shared with the real project, so it shows every
+      // name in it; the view planner refuses root create while a top-level name is hidden.
+      return key === 'add' && !(ancestors && ancestors.topHidden);
+    }
     if (!parentRights) return true;
     var desired = ctlRightsForLevel(key, entry);
     var hiddenAbove = !parentRights.read || !!(ancestors && ancestors.hidden);
@@ -200,6 +205,10 @@ export const CONTROL_RENDER_JS: string = String.raw`
     return parentRights.read ? 'allows reading' : 'is hidden';
   }
   function ctlFixedReason(entry, allowed, parentRights, ancestors) {
+    if (entry.root) {
+      if (ancestors && ancestors.topHidden) return ancestors.topHidden + ' is hidden at the top level, so the root cannot allow adding new files; show every top-level name or hide it below a folder';
+      return 'applies to the whole project; Add new files lets the agent create names at the top level';
+    }
     var parent = ctlParentLabel(ctlParentPath(entry.path));
     if (!parentRights || !parentRights.read) return 'inside ' + parent + ', which is hidden';
     if (ancestors && ancestors.hidden) return 'inside ' + parent + ', which is inside a hidden folder';
@@ -211,6 +220,10 @@ export const CONTROL_RENDER_JS: string = String.raw`
     return 'inside ' + parent + ', which ' + ctlAllowsText(parentRights);
   }
   function ctlInvalidReason(entry, level, allowed, parentRights, ancestors) {
+    if (entry.root) {
+      if (ancestors && ancestors.topHidden) return 'Saved level ' + ctlLevelLabel(level) + ' is not allowed while ' + ancestors.topHidden + ' is hidden at the top level; choose Read only';
+      return 'Saved level ' + ctlLevelLabel(level) + ' is not allowed on the project root';
+    }
     var parent = ctlParentLabel(ctlParentPath(entry.path));
     var canReset = entry.source === 'rule' && !entry.root && !(!entry.isDir && ctlInheritedFrom(parentRights).delete);
     if (!parentRights || !parentRights.read) return 'Saved level ' + ctlLevelLabel(level) + ' is inside ' + parent + ', which is hidden, so its own rule has no effect' + (canReset ? '; Reset removes this rule' : '');
@@ -313,8 +326,10 @@ export const CONTROL_RENDER_JS: string = String.raw`
       } else {
         var fixed = document.createElement('span'); fixed.className = 'level-fixed' + (invalid ? ' level-warning' : '');
         // With one legal level (or none) there is no choice to offer: the row shows its level as
-        // plain text with the short reason, and Reset where an explicit rule can be removed.
-        fixed.textContent = ctlLevelLabel(level);
+        // plain text with the short reason, and Reset where an explicit rule can be removed. A
+        // root whose saved create the hidden top-level rule forbids shows the legal level.
+        var fixedLevel = entry.root && allowed.length === 1 && allowed.indexOf(level) < 0 ? allowed[0] : level;
+        fixed.textContent = ctlLevelLabel(fixedLevel);
         access.appendChild(fixed);
         if (opts.pending && opts.pending[entry.path]) {
           var fixedChanged = document.createElement('span'); fixedChanged.className = 'badge changed'; fixedChanged.textContent = 'changed';
@@ -332,7 +347,7 @@ export const CONTROL_RENDER_JS: string = String.raw`
         access.appendChild(fixedHint);
       }
       var hint = document.createElement('span'); hint.className = 'hint muted';
-      if (entry.root) hint.textContent = 'applies to the whole project; Add new files lets the agent create names at the top level';
+      if (entry.root) hint.textContent = allowed.indexOf('add') >= 0 ? 'applies to the whole project; Add new files lets the agent create names at the top level' : '';
       else if (entry.source === 'rule') hint.textContent = 'own rule' + (inherited && resetAllowed ? '; Reset returns to ' + ctlLevelLabel(ctlLevelOf(entry.isDir, inherited)) + ' (' + ctlInheritedHint(entry) + ')' : '');
       else if (parentHasRule) hint.textContent = 'from ' + ctlParentPath(entry.path) + '/';
       if (entry.createLocked) hint.textContent += (hint.textContent ? ' \u00b7 ' : '') + entry.createLocked;
@@ -378,10 +393,17 @@ export const CONTROL_RENDER_JS: string = String.raw`
     if (!rootData) { ctlLine(tree, 'Loading file permissions\u2026', 'muted'); return; }
     // The project root: only create can be given here, so the two choices are Read only and Add new files.
     var rootEntry = { name: '', path: '', isDir: true, root: true, source: 'default', locked: null, createLocked: null, expandable: false, rights: { read: !!rootData.read, write: false, delete: false, create: !!rootData.create } };
-    tree.appendChild(ctlRightsRow(rootEntry, opts, null, null, false, null));
     // Entries directly in the root follow the root's effective rights (including a staged root
     // create, which blocks Hidden directly under it); create itself is never inherited.
     var rootRights = ctlEffectiveRights(rootEntry, opts, null);
-    ctlAppendEntries(tree, rootData.entries || [], opts, rootRights, false, { hidden: !rootRights.read, writable: rootRights.write || rootRights.delete });
+    var topEntries = rootData.entries || [];
+    var topHidden = null;
+    for (var i = 0; i < topEntries.length && topHidden === null; i += 1) {
+      var topEntry = topEntries[i];
+      if (!topEntry || !topEntry.path) continue;
+      if (!ctlEffectiveRights(topEntry, opts, rootRights).read) topHidden = topEntry.path;
+    }
+    tree.appendChild(ctlRightsRow(rootEntry, opts, null, null, false, { hidden: false, writable: false, topHidden: topHidden }));
+    ctlAppendEntries(tree, topEntries, opts, rootRights, false, { hidden: !rootRights.read, writable: rootRights.write || rootRights.delete });
   }
 `

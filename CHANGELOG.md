@@ -72,6 +72,13 @@ once the first release is published.
   locked and create-locked rows explain themselves in visible text, and the
   review panel shows each staged path as `path — old level → new level`. A
   read-only `/api/rules` control route supplies the project-wide rule summary.
+  Only levels the policy accepts are offered (children keep their folder's
+  Edit/Edit and delete, Hidden is blocked under a folder that allows adding
+  files, and root Add new files is withheld while a top-level name is hidden);
+  a staged folder constrains its children at once, the review lists descendant
+  conflicts with a Reset per path and disables saving while any remain, a
+  failed save appears beside the Save button, and an untraced session explains
+  that denied-attempt badges need `--trace` or `--trace-reads`.
 
 - **A checkout no longer supplies the launch policy.** Sessions start in the
   current directory by default and use session settings. Dashboard changes
