@@ -127,6 +127,31 @@ function watchOnce(record) {
   })
 }
 
+/** What the page's Stop dashboard button posts after its in-page confirmation. */
+function stopByButton(record) {
+  return new Promise((resolve, reject) => {
+    const body = '{}'
+    const req = request({
+      host: '127.0.0.1',
+      port: record.port,
+      path: '/api/dashboard/stop',
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${record.token}`,
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(body),
+      },
+    }, res => {
+      let text = ''
+      res.setEncoding('utf8')
+      res.on('data', chunk => { text += chunk })
+      res.on('end', () => resolve({ status: res.statusCode, text }))
+    })
+    req.on('error', reject)
+    req.end(body)
+  })
+}
+
 test('a session starts the dashboard, opens it once a tab is needed, and never prints its token', { skip }, async t => {
   const fx = await fixture(t)
   const first = await session(t, fx)
@@ -270,6 +295,30 @@ test('vajra ui --open opens the browser in every path: foreground, background st
   const stopped = runUi(['--stop'])
   assert.equal(stopped.status, 0, stopped.stderr)
   assert.notEqual(foregroundUrl, backgroundUrl)
+})
+
+test('the Stop dashboard route ends the dashboard, a watched session leaves it stopped, and a later vajra ui starts one', { skip }, async t => {
+  const fx = await fixture(t)
+  const pty = start(t, fx, ['run', '--network', 'open', '--agent', 'none', '--', 'sleep', '90'])
+  await pty.ready
+  await pty.waitFor(() => fx.record(), 'the dashboard record', 30_000)
+  const record = fx.record()
+
+  const stopped = await stopByButton(record)
+  assert.equal(stopped.status, 200, stopped.text)
+  await pty.waitFor(() => fx.record() === null, 'the dashboard record to be removed', 10_000)
+  assert.equal(pty.exited(), null, 'the running session ended with the dashboard')
+
+  // Wait past the watch interval: a dashboard stopped by the button (record removed) must not come back.
+  await delay(12_000)
+  assert.equal(fx.record(), null, 'the watching session restarted a stopped dashboard')
+
+  // The stop is not permanent: a later explicit vajra ui starts one normally.
+  const runUi = spawnSync(process.execPath, [cli, 'ui'], { cwd: fx.project, env: fx.env, encoding: 'utf-8', timeout: 30_000 })
+  assert.equal(runUi.status, 0, `${runUi.stdout}\n${runUi.stderr}`)
+  assert.ok(fx.record(), 'vajra ui started no dashboard after the button stop')
+  const stoppedAgain = spawnSync(process.execPath, [cli, 'ui', '--stop'], { cwd: fx.project, env: fx.env, encoding: 'utf-8', timeout: 30_000 })
+  assert.equal(stoppedAgain.status, 0, stoppedAgain.stderr)
 })
 
 test('a crashed dashboard is restarted while a session runs; a stopped one is left stopped', { skip }, async t => {

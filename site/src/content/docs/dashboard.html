@@ -11,7 +11,7 @@ vajra ui --stop    # stop it
 vajra ui --new     # start a second one, in this terminal
 vajra ui --foreground   # serve from this terminal until Ctrl-C</code></pre></div>
 <p>The address is <code>http://127.0.0.1:7717/#&lt;token&gt;</code>. The token is the key to the page, so keep it private.</p>
-<p><code>vajra ui</code> returns as soon as the dashboard is up; <code>vajra ui --stop</code> ends it.</p>
+<p><code>vajra ui</code> returns as soon as the dashboard is up; <code>vajra ui --stop</code> ends it. The page&rsquo;s header has a <strong>Stop dashboard</strong> button that asks you to confirm in the page and does the same: running sessions keep running, a watching session does not restart it, and a later <code>vajra ui</code> or new session starts one again.</p>
 <p>The token is there because listening on <code>127.0.0.1</code> keeps out other machines, not other programs on yours. A confined shell in open network mode can reach the port, and the dashboard can change rules, so every API call needs authentication. The token sits after <code>#</code> so the browser never sends it in a request line or <code>Referer</code>. The page sends it once to a login route and then forgets it: login sets a signed session cookie (with the port in its name) and returns a second secret, derived from a signing key that exists only in the server&rsquo;s memory for that run and is wiped when it closes. The tab keeps only that second secret in <code>sessionStorage</code> and sends it in a custom header beside the cookie; a browser request needs both, because a <code>127.0.0.1</code> cookie alone is handed by the browser to every port. Every login to one run hands out the same pair, so tabs do not log each other out, reloading works, and after a restart the old pair is refused with a message to run <code>vajra ui --open</code>.</p>
 
 <h2 id="what-you-see">What you see</h2>
@@ -34,6 +34,7 @@ vajra ui --foreground   # serve from this terminal until Ctrl-C</code></pre></di
 <li><strong>Apply and restart shell</strong> &mdash; shown when a change already in this session&rsquo;s pending rules needs a restart, with its reasons and preview; a live host change instead gets <strong>Apply the network change now</strong>, with no restart. Neither is offered while changes are only staged.</li>
 <li><strong>Restart session</strong> &mdash; restarts under this session&rsquo;s pending rules and resumes the agent.</li>
 <li><strong>Stop session</strong> &mdash; asks you to confirm, then stops it.</li>
+<li><strong>Stop dashboard</strong> (header) &mdash; asks you to confirm in the page, then stops the dashboard server as <code>vajra ui --stop</code> does. Running sessions keep running; start it again with <code>vajra ui</code> or a new session.</li>
 <li><strong>Remove</strong> (in the Earlier list) &mdash; deletes a finished session&rsquo;s record, after a confirmation. <strong>Remove all</strong> on the Earlier heading deletes the earlier sessions shown in the current view (Sessions or Commands; only those shown, when a filter is on). Running sessions cannot be removed.</li>
 <li><strong>Allow now</strong> &mdash; adds a refused host to the selected session&rsquo;s pending rules and running proxy, with no restart, appending a permissions revision.</li>
 <li><strong>Stage allow</strong> (Files tab) &mdash; stages the narrowest rights change that would allow one policy-denied file attempt, for the review panel. It saves nothing on its own. Hidden paths, <code>.git</code>, <code>.vajra.json</code> and paths outside the project are never offered; their fix text says what to do instead.</li>
@@ -48,7 +49,7 @@ vajra ui --foreground   # serve from this terminal until Ctrl-C</code></pre></di
 <li>A session <code>--open</code> (<code>vajra --open</code>, <code>vajra run --open</code>, or before an agent name) asks explicitly: the dashboard starts if needed and one tab opens for that command even if a tab is already watching, also under <code>VAJRA_DASHBOARD=0</code> or without a terminal. <code>--no-browser</code> still wins, and <code>--headless</code> wins over both. The token address is never printed; if the browser cannot be opened, the session says to run <code>vajra ui</code> for the address.</li>
 <li><code>VAJRA_DASHBOARD=0</code> stops it starting automatically; the session still opens its control socket, so a <code>vajra ui</code> you run yourself later can edit it.</li>
 <li>It exits after 10 minutes with no running session and no open tab.</li>
-<li>If it crashes, the session that started it restarts it. After <code>vajra ui --stop</code> it stays stopped.</li>
+<li>If it crashes, the session that started it restarts it. After <code>vajra ui --stop</code> or the page&rsquo;s <strong>Stop dashboard</strong> button it stays stopped until you run <code>vajra ui</code> or start a new session.</li>
 <li>It tries port 7717 (or <code>VAJRA_DASHBOARD_PORT</code>, or <code>--port &lt;n&gt;</code>). If that is taken it warns and uses another.</li>
 <li>If one is already running, <code>vajra ui</code> prints its address instead of starting another.</li>
 </ul>
@@ -69,6 +70,7 @@ vajra ui --foreground   # serve from this terminal until Ctrl-C</code></pre></di
 <ul>
 <li>It listens on <code>127.0.0.1</code> only. A browser API call needs both halves of the login &mdash; the signed cookie and the derived header secret &mdash; while the command line&rsquo;s own calls use the bearer token; <code>Host</code> and <code>Origin</code> checks apply either way, login included. A session opens no TCP listener of its own: only its control socket, mode <code>0600</code> in a private <code>0700</code> directory.</li>
 <li>Recorded names, hosts and commands are shown as plain text, never as HTML.</li>
+<li>Stopping the dashboard from the page needs the same authentication, <code>Host</code> and <code>Origin</code> checks as every other state-changing route; it stops only the dashboard server and touches no session.</li>
 <li>A restricted shell cannot reach the page. A shell in open network mode can reach the port but has no token and no login pair.</li>
 </ul>
 <div class="callout warn"><p><strong>Know the trade-off.</strong> The dashboard&rsquo;s address, token included, is passed to the browser on its command line, where other local users may be able to read it. With the token they can change each running session&rsquo;s rules in the dashboard itself. Use <code>--no-browser</code> to avoid it.</p></div>

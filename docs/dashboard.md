@@ -25,8 +25,8 @@ The address looks like `http://127.0.0.1:7717/#<token>`. The token is the key
 to the page, so keep it private.
 
 `vajra ui` returns as soon as the dashboard is up. One you start yourself stays
-up until `vajra ui --stop`. If it does not start, `vajra ui --foreground` shows
-why.
+up until `vajra ui --stop` or the page's **Stop dashboard** button. If it does
+not start, `vajra ui --foreground` shows why.
 
 ### Why the address has a token, and how the page logs in
 
@@ -144,6 +144,7 @@ paths, processes, command lines, environment or mount table.
 | **Apply and restart shell** | Shown when a change already in this session's pending rules needs a restart, with the reasons and the restart preview (what resumes, what ends). **Apply the network change now** is shown instead when only a live host change is pending. Neither is offered while file or Git changes are merely staged. |
 | **Restart session** | Restarts it under this session's pending rules and resumes the agent. The button reads **Restart to apply the new rules** when the pending rules differ from the running shell. |
 | **Stop session** | Asks you to confirm, then stops it, as `vajra stop` does. |
+| **Stop dashboard** (header) | Asks you to confirm in the page, then stops the dashboard server as `vajra ui --stop` does. Running sessions keep running; start the dashboard again with `vajra ui` or a new session. |
 | **Remove** (Earlier list) | Deletes that finished session's record, after asking you to confirm. Running sessions have no Remove. **Remove all** on the Earlier heading deletes the earlier sessions shown in the current view (Sessions or Commands); with a search or status filter on, only those shown. |
 | **Allow now** (Network tab) | Adds a refused host to the selected session's pending rules and running proxy. It works on the agent's next attempt, with no restart, and is recorded as a new permissions revision. |
 | **Stage allow** (Files tab) | Stages the narrowest rights change that would allow one policy-denied file attempt — the file's own write right, create on its folder, delete on its folder, the project root's create, or write on a dependency folder — with the session, for the review panel. It saves nothing: saving the batch and restarting is still your explicit choice. Hidden paths, `.git`, `.vajra.json` and paths outside the project are never offered; their line keeps the fix text saying what to do instead. The denials are policy evaluations, not observed kernel verdicts. |
@@ -321,8 +322,8 @@ it is not headless, and `VAJRA_DASHBOARD` is not `0`.
 - If it cannot start, you get a warning and the session runs without it.
 - It exits after 10 minutes with no running session and no open tab.
 - If it crashes, the session that started it restarts it.
-- If you stop it with `vajra ui --stop`, it stays stopped until another session
-  starts.
+- If you stop it with `vajra ui --stop` or the page's **Stop dashboard**
+  button, it stays stopped until another session starts or you run `vajra ui`.
 - `VAJRA_DASHBOARD=0` only turns this automatic start off. The session still
   opens its private control socket, so a `vajra ui` you run yourself later
   can show and edit it.
@@ -378,6 +379,7 @@ Only one dashboard runs by default:
   nothing external and works offline.
 - A shell in open network mode can reach the port, but has no token and no login pair.
 - The Settings routes add no door: a setting change reaches a session only through the same private socket and authentication, with the name and value checked against the registry by the page, the dashboard and the session, and the answer rebuilt from the registry's own words. A default is written by the dashboard process itself, for the project of the session named in the request and never a typed path. Loosening values need their exact confirmation sentence. See [settings.md](settings.md#security).
+- Stopping the dashboard from the page needs the same authentication, `Host` and `Origin` checks as every other state-changing route. It takes no input and stops only the dashboard server: running sessions are untouched, and the record is removed so a watching session does not restart it.
 - A session opens no TCP listener of its own. Its control socket is a Unix
   socket at `<state>/control/<pid>.sock`, mode `0600` in a `0700` directory
   the confined shell cannot see, and its permissions are the authority on
@@ -435,6 +437,7 @@ login route set, and the derived secret it returned, sent as
 | `POST /api/sessions/<id>/remove` | Deletes that finished session's record. 409 if it is still running; 404 if unknown. |
 | `GET /api/system` | Aggregated machine figures for the strip and its Details popup: memory, swap, CPU, load, uptime and each relevant disk's used/free/reserved/size, percent, plain name and roles. No paths or process details, and it takes no input. |
 | `GET /api/viewers` | Whether a tab has polled recently. |
+| `POST /api/dashboard/stop` | Stops this dashboard server: answers `{"ok": true}`, then closes the server and removes its record as `vajra ui --stop` does. Running sessions keep running. |
 
 An unknown session is 404. Request bodies are JSON, 8 KiB at most.
 
