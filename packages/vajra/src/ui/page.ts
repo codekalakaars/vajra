@@ -22,6 +22,13 @@ export function renderUiPage(nonce: string): string {
   #status { color: var(--muted); font-size: 13px; }
   #dashboard-stop-box { margin-left: auto; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   #dashboard-stop-box .confirm { background: var(--bad); border-color: var(--bad); color: var(--accent-text); }
+  /* After the Stop dashboard button: one centred card, so the message does not sit in the page corner. */
+  body.stopped { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; box-sizing: border-box; }
+  #dashboard-stopped { max-width: 420px; padding: 24px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+  #dashboard-stopped h1 { margin: 0 0 12px; }
+  #dashboard-stopped p { margin: 0 0 10px; color: var(--muted); }
+  #dashboard-stopped .copy-row { display: flex; gap: 8px; align-items: center; }
+  #dashboard-stopped code { font: 13px ui-monospace, monospace; padding: 4px 8px; border: 1px solid var(--line); border-radius: 4px; user-select: all; }
 ${systemCss}
   #layout { display: flex; align-items: stretch; min-height: calc(100vh - 46px); }
   #list-pane { width: 270px; flex: none; border-right: 1px solid var(--line); display: flex; flex-direction: column; }
@@ -337,10 +344,35 @@ ${CONTROL_RENDER_JS}
             dashboardStopped = true;
             if (pollTimer !== null) { clearInterval(pollTimer); pollTimer = null; }
             document.body.replaceChildren();
+            document.body.className = 'stopped';
             var wrap = el('main');
             wrap.id = 'dashboard-stopped';
             wrap.appendChild(el('h1', '', 'Vajra dashboard stopped'));
-            wrap.appendChild(el('p', '', 'The dashboard stopped. Running sessions keep running; start it again with vajra ui.'));
+            wrap.appendChild(el('p', '', 'Running sessions keep running. Start it again with:'));
+            // The restart command is the one thing left to do here, so it can be copied in one click;
+            // the page needs no server for that, the clipboard is the browser's own.
+            var copyRow = el('div', 'copy-row');
+            var command = el('code', '', 'vajra ui');
+            command.id = 'dashboard-restart-command';
+            var copy = el('button', 'secondary', 'Copy');
+            copy.type = 'button';
+            copy.id = 'dashboard-restart-copy';
+            copy.setAttribute('aria-label', 'Copy the command vajra ui');
+            copy.onclick = function () {
+              function selectIt() {
+                var range = document.createRange();
+                range.selectNodeContents(command);
+                var selection = window.getSelection();
+                if (selection) { selection.removeAllRanges(); selection.addRange(range); }
+                copy.textContent = 'Selected';
+              }
+              if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText('vajra ui').then(function () { copy.textContent = 'Copied'; }, selectIt);
+              } else { selectIt(); }
+            };
+            copyRow.appendChild(command);
+            copyRow.appendChild(copy);
+            wrap.appendChild(copyRow);
             document.body.appendChild(wrap);
           }, function (error) {
             if (error && error.status === 401) return;

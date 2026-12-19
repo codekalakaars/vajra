@@ -491,8 +491,14 @@ test('dashboard: the Stop dashboard button asks in-page, tells running sessions 
   assert.equal(stop.headers['X-Vajra-Dashboard-Secret'], 'login-secret')
   assert.equal(stop.headers.Authorization, undefined, 'the stop route was called with the access token instead of the login pair')
   assert.match(h.visibleText(), /Vajra dashboard stopped/)
-  assert.match(h.visibleText(), /Running sessions keep running; start it again with vajra ui\./)
+  assert.match(h.visibleText(), /Running sessions keep running\. Start it again with:/)
   assert.ok(!h.visibleText().includes('Loading'), 'the old page is gone')
+  // The restart command is copyable from the stopped page, with no server left to answer.
+  const copy = h.button('Copy')
+  h.click(copy)
+  await h.flush()
+  assert.deepEqual(h.clipboardWrites, ['vajra ui'])
+  assert.equal(copy.textContent, 'Copied')
 
   const callsAtStop = h.fetchCalls.length
   await h.runIntervals()
