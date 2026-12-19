@@ -104,6 +104,7 @@ export function uiCommand(): Command {
         server = await startUiServer({
           port: wantedPort,
           record: !second,
+          onStop: () => resolveStop(),
           ...(options.idleExit !== undefined ? { idleExitSeconds: options.idleExit, onIdleExit: () => resolveStop() } : {}),
         })
       } catch (error) {

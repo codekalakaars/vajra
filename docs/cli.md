@@ -807,8 +807,9 @@ Runs the [dashboard](dashboard.md), which covers what it shows and does.
 | `--foreground` | Serve from the terminal until Ctrl-C, not in the background |
 
 The dashboard runs in the background: `vajra ui` prints its address and exits,
-and `vajra ui --stop` ends it. If one is already running, `vajra ui` prints its
-address and exits 0. A terminal session also starts one by itself.
+and `vajra ui --stop` ends it. The page's **Stop dashboard** button does the
+same, without touching running sessions. If one is already running, `vajra ui`
+prints its address and exits 0. A terminal session also starts one by itself.
 
 | Exit code | Meaning |
 |-----------|---------|

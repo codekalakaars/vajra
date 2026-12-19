@@ -419,6 +419,7 @@ used at launch still refuses rules the kernel cannot express.
 | Reach Vajra's state placed inside the project | Refused at start | `test/state-in-project.test.mjs` |
 | Restart a session from the shell, or a reused pid | Verified process only | `test/restart-command.test.mjs`<br>`test/policy-drift.test.mjs` |
 | Use the dashboard from the shell | Token needed at login; a browser request then needs the signed cookie **and** the derived header secret. **The token also changes each running session's rules** | `test/ui-login.test.mjs`<br>`test/ui.test.mjs`<br>`test/ui-server.test.mjs`<br>`test/ui-control-forward.test.mjs`<br>`test/page-runtime.test.mjs`<br>`test/page-token-reload.test.mjs` |
+| Stop the dashboard from the shell or a foreign page | Same authentication, Host and Origin checks and JSON body bound as every other route; an unauthenticated or wrong-Origin call is refused and the server keeps running. An authenticated call stops only this server and removes its record, so a watched session leaves it stopped while its sessions keep running | `test/ui-single.test.mjs`<br>`test/page-runtime.test.mjs`<br>`test/ui-autostart.test.mjs` |
 | Read or forge `ui.json` | Private and verified | `test/ui-single.test.mjs` |
 | Another local user reads the token from the browser command line | **Not stopped** | `test/ui-autostart.test.mjs` |
 | Make a restart run a different program | Rebuilt from the real command | `test/session-resume-hardening.test.mjs` |

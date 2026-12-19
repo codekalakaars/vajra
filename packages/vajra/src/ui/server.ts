@@ -29,6 +29,8 @@ export interface UiServerOptions {
   /** Close on its own after this many seconds with no running session and no viewer; the command that waits on the server uses onIdleExit to stop waiting. */
   idleExitSeconds?: number
   onIdleExit?: () => void
+  /** Called once the page's Stop dashboard route has answered and this server closed itself; the command waiting on the server uses it to exit. */
+  onStop?: () => void
   /** How long an authenticated request counts as a viewer for the viewers route; library callers and tests may shorten it, the command line never does. */
   viewerRecentMs?: number
 }
@@ -794,6 +796,21 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
 
       if (viewersRoute) {
         return send(res, 200, { recent: viewerRecent() })
+      }
+      // Stopping the dashboard is the page's own version of `vajra ui --stop`: behind the same
+      // authentication and Host/Origin checks as every other state-changing route, it answers the
+      // caller, then closes this server and removes its record so watchDashboard leaves it stopped.
+      if (req.method === 'POST' && url.pathname === '/api/dashboard/stop') {
+        await readJson(req)
+        send(res, 200, { ok: true })
+        res.once('finish', () => {
+          setImmediate(() => {
+            void close().then(() => {
+              try { options.onStop?.() } catch {}
+            })
+          })
+        })
+        return
       }
       if (req.method === 'GET' && url.pathname === '/api/sessions') {
         return send(res, 200, listUiSessions())

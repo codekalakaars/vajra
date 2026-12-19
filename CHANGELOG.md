@@ -9,6 +9,11 @@ once the first release is published.
 
 ### Added
 
+- **Stop dashboard from the page.** The dashboard header has a secondary
+  **Stop dashboard** button with an in-page confirmation. It stops the
+  dashboard server and removes its record exactly as `vajra ui --stop` does:
+  running sessions keep running, a watching session does not restart it, and
+  a later `vajra ui` or new session starts a dashboard again.
 - **Dashboard Sessions view.** The dashboard's first list is now **Sessions**
   and includes plain `vajra` shells under their session names; **Commands**
   holds only one-off `vajra run -- <command>` runs.

@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
+import { request } from 'node:http'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -82,6 +83,24 @@ function processGone(pid) {
 
 async function exitedWithin(promise, ms = 10_000) {
   return Promise.race([promise, delay(ms).then(() => null)])
+}
+
+function rawCall(port, path, { method = 'GET', headers = {}, body } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = request({ host: '127.0.0.1', port, path, method, agent: false, headers }, res => {
+      const chunks = []
+      res.on('data', chunk => chunks.push(chunk))
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf-8')
+        let json = null
+        try { json = JSON.parse(text) } catch {}
+        resolve({ status: res.statusCode, headers: res.headers, text, json })
+      })
+    })
+    req.on('error', reject)
+    if (body !== undefined) req.write(body)
+    req.end()
+  })
 }
 
 test('the dashboard writes ui.json at mode 0600 and removes it on SIGTERM', async t => {
@@ -234,6 +253,57 @@ test('vajra ui --stop stops the recorded dashboard; with none running it exits 1
   const again = fx.run(['ui', '--stop'])
   assert.equal(again.status, 1)
   assert.match(again.stderr, /not running/)
+})
+
+test('POST /api/dashboard/stop checks auth, Host and Origin, answers 200, removes ui.json and exits; vajra ui starts again', async t => {
+  const fx = fixture(t)
+  const ui = await fx.startUi()
+  assert.ok(await waitFor(() => existsSync(fx.uiFile)))
+  const postStop = headers => rawCall(ui.port, '/api/dashboard/stop', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: '{}',
+  })
+  const sameHost = `127.0.0.1:${ui.port}`
+
+  // Unauthenticated and wrong Host/Origin requests are refused and leave the dashboard running.
+  assert.equal((await postStop({ Host: sameHost })).status, 401)
+  assert.equal((await postStop({ Host: sameHost, Authorization: 'Bearer wrong' })).status, 401)
+  assert.equal((await postStop({ Host: 'evil.example', Authorization: `Bearer ${ui.token}` })).status, 403)
+  assert.equal((await postStop({ Host: sameHost, Origin: 'http://evil.example', Authorization: `Bearer ${ui.token}` })).status, 403)
+  assert.equal(ui.child.exitCode, null, 'a refused stop request ended the dashboard')
+  assert.equal(existsSync(fx.uiFile), true, 'a refused stop request removed ui.json')
+  const alive = await fetch(`http://127.0.0.1:${ui.port}/api/sessions`, { headers: { Authorization: `Bearer ${ui.token}` } })
+  assert.equal(alive.status, 200)
+  await alive.text()
+
+  // The page stops it with the browser login pair, not the bearer token.
+  const login = await rawCall(ui.port, '/api/login', {
+    method: 'POST',
+    headers: { Host: sameHost, Authorization: `Bearer ${ui.token}`, 'Content-Type': 'application/json' },
+    body: '{}',
+  })
+  assert.equal(login.status, 200, login.text)
+  const cookie = login.headers['set-cookie'][0].split(';')[0]
+  const browser = { Host: sameHost, Origin: `http://127.0.0.1:${ui.port}`, Cookie: cookie, 'X-Vajra-Dashboard-Secret': login.json.secret }
+  // A cookie without the derived header secret is still refused.
+  assert.equal((await postStop({ Host: sameHost, Cookie: cookie })).status, 401)
+  assert.equal(ui.child.exitCode, null)
+
+  const stopped = await postStop(browser)
+  assert.equal(stopped.status, 200, stopped.text)
+  assert.equal(stopped.json.ok, true)
+  const end = await exitedWithin(ui.exited)
+  assert.ok(end !== null, 'the dashboard did not exit after the stop route answered')
+  assert.equal(end.code, 0)
+  assert.equal(existsSync(fx.uiFile), false, 'ui.json was left behind')
+
+  // Nothing marks the stop as permanent: an explicit vajra ui starts a new dashboard.
+  const again = await fx.startUi()
+  assert.ok(await waitFor(() => existsSync(fx.uiFile)))
+  assert.notEqual(again.token, ui.token, 'the new dashboard reused the old token')
+  again.child.kill('SIGTERM')
+  assert.ok(await exitedWithin(again.exited))
 })
 
 test('vajra status names the dashboard without its token, in text and JSON, and says how to open it signed in', async t => {

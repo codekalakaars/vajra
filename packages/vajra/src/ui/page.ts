@@ -20,6 +20,8 @@ export function renderUiPage(nonce: string): string {
   header { padding: 10px 20px; border-bottom: 1px solid var(--line); display: flex; gap: 14px; align-items: baseline; flex-wrap: wrap; }
   h1 { font-size: 16px; margin: 0; }
   #status { color: var(--muted); font-size: 13px; }
+  #dashboard-stop-box { margin-left: auto; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  #dashboard-stop-box .confirm { background: var(--bad); border-color: var(--bad); color: var(--accent-text); }
 ${systemCss}
   #layout { display: flex; align-items: stretch; min-height: calc(100vh - 46px); }
   #list-pane { width: 270px; flex: none; border-right: 1px solid var(--line); display: flex; flex-direction: column; }
@@ -160,7 +162,7 @@ ${systemCss}
   }
 </style></head>
 <body>
-<header><h1>Vajra</h1><span id="status">Loading…</span></header>
+<header><h1>Vajra</h1><span id="status">Loading…</span><span id="dashboard-stop-box"></span></header>
 ${systemHtml}
 <div id="banner" hidden><span id="banner-text"></span></div>
 <div id="layout">
@@ -307,6 +309,55 @@ ${CONTROL_RENDER_JS}
   var connFailures = 0;
   var skipTicks = 0;
   var serverUp = false;
+  // The dashboard stop leaves the page static: a flag guards late poll answers and the timer is cleared, so no request keeps retrying a stopped server.
+  var dashboardStopped = false;
+  var pollTimer = null;
+
+  // The header's Stop dashboard button: in-page confirmation, then the same close and record clean-up
+  // as vajra ui --stop, which also leaves running sessions untouched and watchDashboard from
+  // restarting it. Every word is written with textContent.
+  function setupDashboardStop() {
+    var box = document.getElementById('dashboard-stop-box');
+    if (!box) return;
+    function showButton() {
+      box.replaceChildren();
+      var button = el('button', 'secondary', 'Stop dashboard');
+      button.id = 'dashboard-stop';
+      button.type = 'button';
+      button.title = 'Stop the dashboard server. Running sessions keep running.';
+      button.onclick = function () {
+        box.replaceChildren();
+        box.appendChild(el('span', '', 'Stop the dashboard? Running sessions keep running; start it again with vajra ui.'));
+        var yes = el('button', 'confirm', 'Yes, stop dashboard');
+        yes.id = 'dashboard-stop-confirm';
+        yes.type = 'button';
+        yes.onclick = function () {
+          yes.disabled = true;
+          api('/api/dashboard/stop', {}).then(function () {
+            dashboardStopped = true;
+            if (pollTimer !== null) { clearInterval(pollTimer); pollTimer = null; }
+            document.body.replaceChildren();
+            var wrap = el('main');
+            wrap.id = 'dashboard-stopped';
+            wrap.appendChild(el('h1', '', 'Vajra dashboard stopped'));
+            wrap.appendChild(el('p', '', 'The dashboard stopped. Running sessions keep running; start it again with vajra ui.'));
+            document.body.appendChild(wrap);
+          }, function (error) {
+            if (error && error.status === 401) return;
+            show(error.message, true);
+            showButton();
+          });
+        };
+        var no = el('button', 'secondary', 'Cancel');
+        no.type = 'button';
+        no.onclick = function () { showButton(); };
+        box.appendChild(yes);
+        box.appendChild(no);
+      };
+      box.appendChild(button);
+    }
+    showButton();
+  }
 
   function api(path, body) {
     if (authFailed) return Promise.reject(new Error('missing or wrong token'));
@@ -1805,6 +1856,7 @@ ${systemScript}
   }
 
   function pollDetail() {
+    if (dashboardStopped) return Promise.resolve();
     if (authFailed) return Promise.resolve();
     if (!selectedId) { renderDetail(null); return; }
     var id = selectedId;
@@ -1887,6 +1939,7 @@ ${systemScript}
   function pollSessions() {
     // A skipped tick is one step of the backoff: no request, no banner
     // change, and nothing written to the console.
+    if (dashboardStopped) return Promise.resolve();
     if (authFailed) return Promise.resolve();
     if (skipTicks > 0) { skipTicks--; return Promise.resolve(); }
     // Until the one login exchange has handed over the second secret there is nothing to poll with: a fragment token retries the login here (each interval tick is a retry), and with neither token nor secret this tab was never logged in, which the plain message says once instead of polling a refused credential forever.
@@ -1932,8 +1985,9 @@ ${systemScript}
     statusFilterEl.value = sessionStatus;
     statusFilterEl.onchange = function () { sessionStatus = statusFilterEl.value; confirmRemoveAllIds = null; renderList(); };
   }
+  setupDashboardStop();
   pollSessions();
-  setInterval(pollSessions, 2000);
+  pollTimer = setInterval(pollSessions, 2000);
 })();
 </script></body></html>`
 }

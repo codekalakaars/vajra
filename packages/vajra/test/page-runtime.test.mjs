@@ -174,6 +174,10 @@ function bootDashboard({ sessions, details = {}, control = null, posts = {}, sta
   }
   const routes = url => {
     if (url === '/api/login') return { ok: true, secret: 'login-secret' }
+    if (url === '/api/dashboard/stop') {
+      const value = posts.dashboardStop
+      return typeof value === 'function' ? value() : value ?? { ok: true }
+    }
     if (url === '/api/sessions') return { sessions: sessions ?? [] }
     let m = url.match(/^\/api\/sessions\/([^/]+)\/control\/status$/)
     if (m) return statusFor(decodeURIComponent(m[1]))
@@ -452,6 +456,47 @@ test('dashboard: restart posts and stop goes through its in-page confirmation', 
   assert.ok(stop, 'stop was posted after confirming')
   assert.deepEqual(stop.body, {})
   assert.match(h.textOf('banner-text'), /stopped the session/)
+})
+
+test('dashboard: the Stop dashboard button asks in-page, tells running sessions keep running, then replaces the page and stops polling', async () => {
+  const { harness: h } = bootDashboard({
+    sessions: [uiSummary('sess-1')],
+    details: { 'sess-1': uiDetail() },
+  })
+  await h.flush()
+  const headerButton = h.button('Stop dashboard')
+  assert.equal(headerButton.className, 'secondary')
+  assert.equal(h.confirmCalls.length, 0, 'no window.confirm before clicking')
+
+  h.click(headerButton)
+  await h.flush()
+  assert.match(h.visibleText(), /Stop the dashboard\? Running sessions keep running; start it again with vajra ui\./)
+  assert.equal(h.confirmCalls.length, 0, 'the confirmation is in-page, not window.confirm')
+  assert.ok(!h.fetchCalls.some(call => call.url === '/api/dashboard/stop'), 'nothing posted before confirming')
+
+  h.click(h.button('Cancel'))
+  await h.flush()
+  assert.equal(h.buttons('Yes, stop dashboard').length, 0, 'cancel closes the confirmation')
+  assert.equal(h.buttons('Stop dashboard').length, 1)
+  assert.ok(!h.fetchCalls.some(call => call.url === '/api/dashboard/stop'), 'cancel posted nothing')
+
+  h.click(h.button('Stop dashboard'))
+  await h.flush()
+  h.click(h.button('Yes, stop dashboard'))
+  await h.flush()
+  const stop = h.fetchCalls.find(call => call.url === '/api/dashboard/stop')
+  assert.ok(stop, 'the stop was posted after confirming')
+  assert.equal(stop.method, 'POST')
+  assert.deepEqual(stop.body, {})
+  assert.equal(stop.headers['X-Vajra-Dashboard-Secret'], 'login-secret')
+  assert.equal(stop.headers.Authorization, undefined, 'the stop route was called with the access token instead of the login pair')
+  assert.match(h.visibleText(), /Vajra dashboard stopped/)
+  assert.match(h.visibleText(), /Running sessions keep running; start it again with vajra ui\./)
+  assert.ok(!h.visibleText().includes('Loading'), 'the old page is gone')
+
+  const callsAtStop = h.fetchCalls.length
+  await h.runIntervals()
+  assert.equal(h.fetchCalls.length, callsAtStop, 'polling kept going after the dashboard stopped')
 })
 
 test('dashboard: the text filter narrows the list, and selection and tab survive a poll', async () => {
