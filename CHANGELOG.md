@@ -9,6 +9,14 @@ once the first release is published.
 
 ### Added
 
+- **Quieter dashboard shell.** The header shows one quiet running pill and a
+  small **Stop dashboard** button; machine figures collapse into a
+  **Machine OK** / warning chip that opens the details. The sidebar switch is
+  a compact segmented control with plain counts, rows show project and human
+  start time (exit 130/143 reads **stopped** in muted text), Remove moved to
+  the selected session's **More** menu (with the exports), and the first-run
+  pane explains Vajra, how to start and what each tab does. Blocked file
+  attempts read as a clear alert row to the Files tab.
 - **Stop dashboard from the page.** The dashboard header has a secondary
   **Stop dashboard** button with an in-page confirmation. It stops the
   dashboard server and removes its record exactly as `vajra ui --stop` does:

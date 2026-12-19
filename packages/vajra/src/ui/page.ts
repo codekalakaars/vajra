@@ -10,13 +10,13 @@ export function renderUiPage(nonce: string): string {
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Vajra sessions</title>
 <style>
-  :root { color-scheme: light dark; --line: #8883; --muted: #5f6368; --accent: #2b6cb0; --accent-text: #fff; --bad: #b02a2a; --ok: #276749; --warn: #8a5a00; --panel: #f4f5f7; --sel: #2b6cb01a; }
+  :root { color-scheme: light dark; --line: #d8dce2; --line-strong: #b8bec8; --muted: #5f6368; --text: #1f2328; --bg: #ffffff; --card: #ffffff; --accent: #2b6cb0; --accent-text: #fff; --bad: #b02a2a; --ok: #276749; --warn: #8a5a00; --panel: #f4f5f7; --sel: #2b6cb014; --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px; --space-5: 24px; --radius: 8px; }
   @media (prefers-color-scheme: dark) {
-    :root { --muted: #a0a4ab; --panel: #1b1d20; --accent: #63b3ed; --accent-text: #0b1520; --bad: #fc8181; --ok: #68d391; --warn: #ecc94b; --sel: #63b3ed26; }
+    :root { --line: #2e3238; --line-strong: #444a52; --muted: #a0a4ab; --text: #e6e8eb; --bg: #101214; --card: #17191c; --panel: #1b1d20; --accent: #63b3ed; --accent-text: #0b1520; --bad: #fc8181; --ok: #68d391; --warn: #ecc94b; --sel: #63b3ed1f; }
   }
   /* Every control keeps a visible focus ring, by keyboard and pointer alike. */
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-  body { font: 14px/1.5 system-ui, sans-serif; margin: 0; }
+  body { font: 14px/1.5 system-ui, sans-serif; margin: 0; background: var(--bg); color: var(--text); }
   header { padding: 10px 20px; border-bottom: 1px solid var(--line); display: flex; gap: 14px; align-items: baseline; flex-wrap: wrap; }
   h1 { font-size: 16px; margin: 0; }
   #status { color: var(--muted); font-size: 13px; }
@@ -84,10 +84,11 @@ ${systemCss}
   #tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); margin: 16px 0 12px; flex-wrap: wrap; }
   .tab { padding: 6px 12px; border: none; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--muted); cursor: pointer; }
   .tab.active { color: inherit; border-bottom-color: var(--accent); }
-  button, .button { font: inherit; padding: 5px 12px; border-radius: 6px; border: 1px solid var(--accent); background: var(--accent); color: var(--accent-text); cursor: pointer; text-decoration: none; }
+  button, .button { font: inherit; font-size: 13px; padding: 5px 12px; border-radius: 6px; border: 1px solid var(--accent); background: var(--accent); color: var(--accent-text); cursor: pointer; text-decoration: none; }
   button:disabled { opacity: .5; cursor: default; }
-  button.secondary { background: transparent; color: var(--accent); border-color: var(--line); }
-  button.danger { background: transparent; color: var(--bad); border-color: var(--line); }
+  button.secondary { background: transparent; color: var(--accent); border-color: var(--line-strong); }
+  button.danger { background: transparent; color: var(--bad); border-color: var(--bad); }
+  button.ghost { background: transparent; color: var(--muted); border-color: transparent; }
   button.tab { background: transparent; color: var(--muted); border: none; border-bottom: 2px solid transparent; border-radius: 0; }
   button.tab.active { color: inherit; border-bottom-color: var(--accent); }
   .export { margin-top: 28px; padding-top: 10px; border-top: 1px solid var(--line); }
@@ -188,16 +189,81 @@ ${systemCss}
     .allow-line input { min-width: 150px; }
     .add-host-row input { min-width: 150px; }
   }
+  /* shell */
+  #header-right { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  #status.status-pill { font-size: 12px; padding: 2px 9px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+  #status.status-pill.running { color: var(--ok); border-color: var(--ok); }
+  #status.status-pill.error { color: var(--bad); border-color: var(--bad); }
+  #status[hidden] { display: none; }
+  #dashboard-stop-box { margin-left: 0; }
+  #dashboard-stop-box #dashboard-stop { font-size: 12px; padding: 3px 9px; }
+  #layout { min-height: calc(100vh - 45px); background: var(--bg); }
+  #list-pane { width: 296px; background: var(--panel); }
+  .view-switch { display: flex; gap: 2px; margin: 12px 12px 8px; padding: 2px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); }
+  .view-switch button { flex: 1; min-width: 0; display: inline-flex; align-items: center; justify-content: center; gap: 6px; font-size: 12px; padding: 4px 8px; border-radius: 6px; border-color: transparent; background: transparent; color: var(--muted); }
+  .view-switch button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
+  .view-switch .count { font-size: 11px; font-weight: 400; opacity: .75; }
+  .list-controls { padding: 4px 12px 8px; }
+  #session-list { padding: 0 8px 12px; }
+  .group { padding: 12px 8px 4px; }
+  .group .quiet { font-size: 11px; padding: 1px 6px; border: 1px solid transparent; background: transparent; color: var(--muted); }
+  .group .quiet:hover { color: var(--text); text-decoration: underline; }
+  .session { padding: 8px; border-radius: var(--radius); }
+  .session .top { gap: 8px; }
+  .session .title { font-size: 13px; }
+  .session .sub { display: block; padding-left: 16px; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .session .flags { padding-left: 16px; margin-top: 3px; gap: 4px; align-items: center; }
+  .session .flags .stopped { font-size: 11px; }
+  .badge { font-size: 11px; padding: 0 7px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); }
+  #detail { padding: var(--space-4) var(--space-5) 40px; }
+  .session-card { padding: var(--space-4); border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
+  #detail-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  #detail-title { font-size: 18px; font-weight: 600; margin: 0; overflow-wrap: anywhere; }
+  .session-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; font-size: 13px; color: var(--muted); }
+  .session-meta .project-name { color: var(--text); font: 600 13px ui-monospace, monospace; overflow-wrap: anywhere; }
+  .session-meta .chip, .chip { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 99px; border: 1px solid var(--line-strong); color: var(--muted); }
+  .actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: var(--space-3); }
+  #restart-box, #stop-box { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-left: 0; }
+  .actions .rowline { margin: 0; }
+  .menu-wrap { position: relative; display: inline-flex; }
+  .menu-wrap .menu-toggle { font-size: 13px; }
+  .menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 10; min-width: 176px; padding: 4px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--card); box-shadow: 0 6px 20px rgb(0 0 0 / 12%); display: flex; flex-direction: column; gap: 2px; }
+  .menu .export { margin: 0; padding: 0; border: 0; display: flex; flex-direction: column; gap: 2px; }
+  .menu .menu-item { width: 100%; box-sizing: border-box; text-align: left; font-size: 13px; padding: 6px 10px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--text); }
+  .menu .menu-item:hover { background: var(--panel); }
+  .menu .menu-item.danger-text { color: var(--bad); }
+  .header-confirm { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 13px; }
+  .header-confirm .confirm { background: var(--bad); border-color: var(--bad); color: var(--accent-text); }
+  .attention { display: flex; flex-direction: column; gap: 6px; margin-top: var(--space-3); }
+  .attention .alert-row { width: 100%; box-sizing: border-box; text-align: left; font-size: 13px; padding: 8px 12px; border-radius: var(--radius); border: 1px solid var(--line); background: transparent; color: var(--text); }
+  .attention .alert-row.blocked { border-color: var(--bad); color: var(--bad); font-weight: 600; }
+  .attention .alert-row.warn { border-color: var(--warn); color: var(--warn); }
+  .empty-guide { max-width: 580px; margin: var(--space-5) auto; padding: var(--space-5); border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--text); }
+  .empty-guide h2 { font-size: 16px; margin: 0 0 8px; }
+  .empty-guide p { margin: 0 0 8px; color: var(--muted); }
+  .empty-guide .guide-tabs { margin: 16px 0 0; display: grid; grid-template-columns: max-content 1fr; gap: 6px 12px; font-size: 13px; }
+  .empty-guide dt { font-weight: 600; }
+  .empty-guide dd { margin: 0; color: var(--muted); }
+  @media (max-width: 760px) {
+    header { padding: 8px 12px; }
+    #layout { flex-direction: column; min-height: 0; }
+    #list-pane { width: auto; border-right: none; border-bottom: 1px solid var(--line); }
+    #session-list { max-height: 34vh; }
+    #detail { padding: var(--space-3) var(--space-3) 32px; }
+    .session-card { padding: var(--space-3); }
+    .actions { justify-content: flex-start; }
+    .menu { left: 0; right: auto; }
+    .empty-guide { margin: var(--space-3) 0; padding: var(--space-4); }
+  }
 </style></head>
 <body>
-<header><h1>Vajra</h1><span id="status">Loading…</span><span id="dashboard-stop-box"></span></header>
-${systemHtml}
+<header><h1>Vajra</h1><span id="status" class="status-pill" hidden></span><div id="header-right">${systemHtml}<span id="dashboard-stop-box"></span></div></header>
 <div id="banner" hidden><span id="banner-text"></span></div>
 <div id="layout">
   <aside id="list-pane">
     <div class="view-switch" role="group" aria-label="Session type">
-      <button id="view-sessions" type="button" aria-pressed="true" aria-label="Show sessions">Sessions</button>
-      <button id="view-commands" type="button" class="secondary" aria-pressed="false" aria-label="Show command sessions">Commands</button>
+      <button id="view-sessions" type="button" aria-pressed="true" aria-label="Show sessions">Sessions <span class="count" id="view-sessions-count">0</span></button>
+      <button id="view-commands" type="button" class="secondary" aria-pressed="false" aria-label="Show command sessions">Commands <span class="count" id="view-commands-count">0</span></button>
     </div>
     <div class="list-controls">
       <div><label for="search">Search sessions</label><input id="search" type="search" placeholder="Search" aria-label="Filter sessions by project, agent, name or command" spellcheck="false" autocomplete="off"></div>
@@ -227,8 +293,8 @@ ${systemHtml}
     authFailed = true;
     loginToken = null;
     dropSecret();
-    show('This dashboard link is missing its token, or the server no longer accepts it. Run vajra ui --open for a new link, then open that link.', true, 'auth');
-    statusEl.textContent = 'No valid link';
+    show('This page needs its sign-in link. In a terminal run vajra ui, then open the link it prints (it ends in #…). Reloading the page or opening it on another device signs it out.', true, 'auth');
+    setStatus('No valid link', 'error');
   }
   function attemptLogin() {
     if (loginInFlight || !loginToken) return Promise.resolve(null);
@@ -254,7 +320,7 @@ ${systemHtml}
       if (error && error.status && error.status < 500) { loginToken = null; rejectAuth(); return null; }
       // A network failure (or a server error) is not a refused login: keep the token for the next poll tick's retry and say the connection is being retried, as the poller does.
       show(connectionText(error), true, 'connection');
-      statusEl.textContent = 'Connection lost \\u2014 retrying\\u2026';
+      setStatus('Connection lost \\u2014 retrying\\u2026', 'error');
       return null;
     });
   }
@@ -301,11 +367,14 @@ ${CONTROL_RENDER_JS}
   var listView = 'sessions';
   var viewSessionsEl = document.getElementById('view-sessions');
   var viewCommandsEl = document.getElementById('view-commands');
+  var viewSessionsCountEl = document.getElementById('view-sessions-count');
+  var viewCommandsCountEl = document.getElementById('view-commands-count');
   var activeTab = 'overview';
   var tabChosen = false;
   var confirmStopFor = null;
-  // Removal confirmations live here, not in the rebuilt list DOM, so the 2-second poll keeps an open one open.
+  // Removal confirmations and the header More menu live here, not in the rebuilt detail DOM, so the 2-second poll keeps them open.
   var confirmRemoveFor = null;
+  var actionMenuOpen = false;
   var confirmRemoveAllIds = null;
   var confirmRemoveAllFiltered = false;
   var removing = false;
@@ -441,6 +510,11 @@ ${CONTROL_RENDER_JS}
     bannerKind = kind || 'message';
     if (kind !== 'receipt') receipt = null;
   }
+  function setStatus(text, kind) {
+    statusEl.textContent = text;
+    statusEl.hidden = !text;
+    statusEl.className = 'status-pill' + (kind ? ' ' + kind : '');
+  }
   function hideConnectionBanner() {
     if (bannerKind === 'connection') { banner.hidden = true; bannerKind = null; }
   }
@@ -547,6 +621,7 @@ ${systemScript}
     controlSettings = null;
     settingsScope = 'session';
     settingsConfirming = null;
+    actionMenuOpen = false;
   }
   // Editing is offered only for a running session the dashboard has actually reached through its
   // control socket; every other selected session is read-only, with the reason named in one line.
@@ -759,15 +834,15 @@ ${systemScript}
     var commands = sessions.filter(isCommandSession);
     var sessionsRunning = runningCount(sessionRecords);
     var commandsRunning = runningCount(commands);
-    viewSessionsEl.textContent = 'Sessions · ' + sessionRecords.length + (sessionsRunning ? ' · ' + sessionsRunning + ' running' : '');
-    viewCommandsEl.textContent = 'Commands · ' + commands.length + (commandsRunning ? ' · ' + commandsRunning + ' running' : '');
+    if (viewSessionsCountEl) viewSessionsCountEl.textContent = String(sessionRecords.length);
+    if (viewCommandsCountEl) viewCommandsCountEl.textContent = String(commands.length);
     viewSessionsEl.setAttribute('aria-pressed', listView === 'sessions' ? 'true' : 'false');
     viewCommandsEl.setAttribute('aria-pressed', listView === 'commands' ? 'true' : 'false');
     viewSessionsEl.setAttribute('aria-label', 'Show sessions: ' + sessionRecords.length + ' session' + (sessionRecords.length === 1 ? '' : 's') + (sessionsRunning ? ', ' + sessionsRunning + ' running' : ''));
     viewCommandsEl.setAttribute('aria-label', 'Show command sessions: ' + commands.length + ' session' + (commands.length === 1 ? '' : 's') + (commandsRunning ? ', ' + commandsRunning + ' running' : ''));
-    // Pressed is the filled style, unpressed the secondary one; a hidden view with something running also gets the mark, so it is noticed while the other view is shown.
-    viewSessionsEl.className = (listView === 'sessions' ? '' : 'secondary') + (listView !== 'sessions' && sessionsRunning ? ' has-running' : '');
-    viewCommandsEl.className = (listView === 'commands' ? '' : 'secondary') + (listView !== 'commands' && commandsRunning ? ' has-running' : '');
+    // The segmented control keeps one selected look; the running count lives only in the header pill.
+    viewSessionsEl.className = listView === 'sessions' ? '' : 'secondary';
+    viewCommandsEl.className = listView === 'commands' ? '' : 'secondary';
   }
 
   function switchView(view, focusSwitch) {
@@ -805,6 +880,47 @@ ${systemScript}
   }
 
   function baseName(path) { return path ? path.split('/').pop() : ''; }
+  function pad2(value) { return (value < 10 ? '0' : '') + value; }
+  var MONTH_WORDS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  function sameLocalDay(a, b) {
+    return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+  }
+  // A row's start time is short, local and human: today 20:41, yesterday, or Dec 13.
+  function humanStartTime(iso) {
+    if (!iso) return '';
+    var date = new Date(iso);
+    if (isNaN(date.getTime())) return '';
+    var now = new Date(Date.now());
+    var time = pad2(date.getHours()) + ':' + pad2(date.getMinutes());
+    if (sameLocalDay(date, now)) return 'today ' + time;
+    var yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    if (sameLocalDay(date, yesterday)) return 'yesterday';
+    var label = MONTH_WORDS[date.getMonth()] + ' ' + date.getDate();
+    if (date.getFullYear() !== now.getFullYear()) label += ', ' + date.getFullYear();
+    return label;
+  }
+  function clockTime(iso) {
+    if (!iso) return null;
+    var date = new Date(iso);
+    if (isNaN(date.getTime())) return null;
+    return pad2(date.getHours()) + ':' + pad2(date.getMinutes());
+  }
+  function durationText(ms) {
+    if (typeof ms !== 'number' || !isFinite(ms) || ms < 0) return null;
+    var seconds = Math.round(ms / 1000);
+    if (seconds < 60) return seconds + ' sec';
+    var minutes = Math.round(seconds / 60);
+    if (minutes < 60) return minutes + ' min';
+    var hours = Math.floor(minutes / 60);
+    var rest = minutes % 60;
+    if (hours < 24) return hours + ' h' + (rest ? ' ' + rest + ' min' : '');
+    return Math.floor(hours / 24) + ' d';
+  }
+  function updateRunningPill() {
+    var running = runningCount(sessions);
+    if (running > 0) setStatus(running + ' running', 'running');
+    else setStatus('', '');
+  }
 
   // After a successful removal the next poll must not be skipped by the connection backoff: the removal itself just proved the server answers.
   function pollAfterRemoval() {
@@ -875,8 +991,6 @@ ${systemScript}
   }
 
   function sessionRow(session) {
-    // The entry wraps the row button and, for a finished session, its Remove control as siblings.
-    var entry = el('div', 'session-entry');
     var row = el('button', 'session' + (session.id === selectedId ? ' selected' : ''));
     row.type = 'button';
     row.title = (session.project ? session.project + ' · ' : '') + session.id;
@@ -892,56 +1006,29 @@ ${systemScript}
     // The dot is colour alone, so the state is also there as words.
     top.appendChild(el('span', 'sr', session.state));
     row.appendChild(top);
+    var sub = [];
     var project = baseName(session.project);
-    var sub;
-    if (listView === 'sessions') {
-      sub = [session.agent, project !== title ? project : '', session.age];
-    } else {
-      // The default name of a one-off run is shell@<project>, which repeats the project below it, so only a name the user chose is shown here.
-      var chosenName = session.name && session.name !== 'shell@' + project && session.name !== title ? session.name : '';
-      sub = [chosenName, project !== title ? project : '', session.age];
-    }
-    sub = sub.filter(function (part) { return !!part; });
+    if (project) sub.push(project);
+    var started = humanStartTime(session.startedAt);
+    if (started) sub.push(started);
+    else if (session.age) sub.push(session.age);
     row.appendChild(el('div', 'sub', sub.join(' · ')));
-    // Only what needs a look gets a badge.
+    // Only what needs a look gets a badge. Exit 130/143 means the person stopped it (Ctrl-C/terminate),
+    // so it reads as plain muted words; every other non-zero exit is a warning badge.
     var flags = [];
+    var stopped = session.state === 'ended' && (session.exitCode === 130 || session.exitCode === 143);
     if (session.state === 'stale') flags.push(['stale', 'stale']);
-    if (session.state === 'ended' && session.exitCode) flags.push(['exit ' + session.exitCode, 'changed']);
+    if (session.state === 'ended' && session.exitCode !== null && session.exitCode !== undefined && session.exitCode !== 0 && !stopped) flags.push(['exit ' + session.exitCode, 'changed']);
     if (session.rulesChanged) flags.push(['rules changed', 'changed']);
     if (session.overload) flags.push(['overload: ' + session.overload.level, 'changed']);
-    if (flags.length) {
+    if (stopped || flags.length) {
       var box = el('div', 'flags');
       flags.forEach(function (flag) { box.appendChild(el('span', 'badge ' + flag[1], flag[0])); });
+      if (stopped) box.appendChild(el('span', 'muted stopped', 'stopped'));
       row.appendChild(box);
     }
-    row.onclick = function () { selectedId = session.id; confirmStopFor = null; confirmRemoveFor = null; confirmRemoveAllIds = null; renderList(); pollDetail(); };
-    entry.appendChild(row);
-    // A running session can never be removed, so it gets no control here; the server refuses it too.
-    if (session.state !== 'running') {
-      if (confirmRemoveFor === session.id) {
-        var confirmBox = el('div', 'remove-confirm');
-        confirmBox.appendChild(el('span', '', 'Remove ' + title + '? Its record will be deleted and cannot be undone.'));
-        var yesButton = el('button', 'confirm', 'Yes, remove it');
-        yesButton.type = 'button';
-        yesButton.setAttribute('aria-label', 'Confirm removing session ' + title + ' (' + session.id + ')');
-        yesButton.onclick = function () { removeOne(session, yesButton); };
-        var noButton = el('button', 'secondary', 'Cancel');
-        noButton.type = 'button';
-        noButton.setAttribute('aria-label', 'Cancel removing session ' + title + ' (' + session.id + ')');
-        noButton.onclick = function () { confirmRemoveFor = null; renderList(); };
-        confirmBox.appendChild(yesButton);
-        confirmBox.appendChild(noButton);
-        entry.appendChild(confirmBox);
-      } else {
-        var removeButton = el('button', 'danger remove', 'Remove');
-        removeButton.type = 'button';
-        removeButton.setAttribute('aria-label', 'Remove session ' + title + ' (' + session.id + ')');
-        removeButton.title = 'Delete this record. It cannot be undone.';
-        removeButton.onclick = function () { confirmRemoveFor = session.id; confirmRemoveAllIds = null; renderList(); };
-        entry.appendChild(removeButton);
-      }
-    }
-    return entry;
+    row.onclick = function () { selectedId = session.id; confirmStopFor = null; confirmRemoveFor = null; confirmRemoveAllIds = null; actionMenuOpen = false; renderList(); pollDetail(); };
+    return row;
   }
 
   function renderList() {
@@ -954,7 +1041,7 @@ ${systemScript}
     var visible = inView.filter(function (session) { return matches(session, needle) && statusMatches(session); });
     var viewNoun = listView === 'sessions' ? 'sessions' : 'command sessions';
     if (sessions.length === 0) {
-      line(listEl, 'No sessions yet. Start one with vajra, vajra run -- <command>, or an agent command such as vajra claude; then it appears here.', 'empty');
+      line(listEl, 'No sessions yet. Run vajra in a project folder, vajra run -- <command>, or an agent command such as vajra claude; then it appears here.', 'empty');
     } else if (inView.length === 0) {
       // The shown view is empty but the other is not: say so here, where the reader is looking, and offer the switch itself.
       var empty = el('div', 'empty');
@@ -978,7 +1065,7 @@ ${systemScript}
       var heading = el('div', 'group');
       heading.appendChild(el('span', '', group[0]));
       if (group[0] === 'Earlier' && confirmRemoveAllIds === null) {
-        var allButton = el('button', 'danger', 'Remove all');
+        var allButton = el('button', 'quiet', 'Remove all');
         allButton.type = 'button';
         allButton.setAttribute('aria-label', 'Remove all ' + group[1].length + ' earlier sessions shown');
         allButton.title = 'Delete the records of the earlier sessions shown.';
@@ -996,13 +1083,8 @@ ${systemScript}
       group[1].forEach(function (session) { listEl.appendChild(sessionRow(session)); });
     });
     listEl.scrollTop = listScroll;
-    // The header counts the shown view, so it never promises sessions the list is not showing.
-    var running = runningCount(inView);
-    if (listView === 'sessions') {
-      statusEl.textContent = inView.length + ' session' + (inView.length === 1 ? '' : 's') + (running ? ', ' + running + ' running' : '');
-    } else {
-      statusEl.textContent = inView.length + ' command' + (inView.length === 1 ? '' : 's') + (running ? ', ' + running + ' running' : '');
-    }
+    // The header carries one quiet running pill across both views; the switch below carries only plain counts.
+    updateRunningPill();
   }
 
   function fieldList(into, pairs) {
@@ -1081,10 +1163,15 @@ ${systemScript}
     var wrap = el('div', 'rowline export');
     wrap.id = 'export-box';
     [['md', 'Export Markdown'], ['json', 'Export JSON']].forEach(function (pair) {
-      var button = el('button', 'secondary', pair[1]);
+      var button = el('button', 'ghost menu-item', pair[1]);
       button.type = 'button';
+      button.setAttribute('role', 'menuitem');
       button.setAttribute('aria-label', 'Download the ' + pair[1].toLowerCase() + ' export of session ' + session.id);
-      button.onclick = function () { downloadExport(session, pair[0], button); };
+      button.onclick = function () {
+        actionMenuOpen = false;
+        downloadExport(session, pair[0], button);
+        if (lastDetail) renderDetail(lastDetail); else pollDetail();
+      };
       wrap.appendChild(button);
     });
     into.appendChild(wrap);
@@ -1128,8 +1215,8 @@ ${systemScript}
       };
       button.title = 'Resumes the agent under this session\u2019s pending rules.';
       wrap.appendChild(button);
+      if (session.rulesChanged) wrap.appendChild(el('span', 'muted', 'This session\u2019s pending rules differ from the ones it is running with.'));
       into.appendChild(wrap);
-      if (session.rulesChanged) into.appendChild(el('span', 'muted', 'This session\u2019s pending rules differ from the ones it is running with.'));
     }
     var change = status && status.change;
     // What the session itself says the change needs, and what the restart would end (text only: process names come from the shell).
@@ -1206,6 +1293,61 @@ ${systemScript}
       wrap.appendChild(yes); wrap.appendChild(no);
     }
     into.appendChild(wrap);
+  }
+
+  function renderSessionMenu(into, session) {
+    var wrap = el('div', 'menu-wrap');
+    var toggle = el('button', 'secondary menu-toggle', 'More');
+    toggle.id = 'session-more';
+    toggle.type = 'button';
+    toggle.title = 'More actions for this session';
+    toggle.setAttribute('aria-haspopup', 'menu');
+    toggle.setAttribute('aria-expanded', actionMenuOpen ? 'true' : 'false');
+    toggle.setAttribute('aria-controls', 'session-menu');
+    toggle.onclick = function () {
+      actionMenuOpen = !actionMenuOpen;
+      if (lastDetail) renderDetail(lastDetail); else pollDetail();
+    };
+    wrap.appendChild(toggle);
+    if (actionMenuOpen) {
+      var menu = el('div', 'menu');
+      menu.id = 'session-menu';
+      menu.setAttribute('role', 'menu');
+      menu.setAttribute('aria-label', 'Session actions');
+      renderExportBox(menu, session);
+      if (session.state !== 'running') {
+        var remove = el('button', 'ghost menu-item danger-text', 'Remove');
+        remove.type = 'button';
+        remove.setAttribute('role', 'menuitem');
+        remove.setAttribute('aria-label', 'Remove session ' + sessionTitle(session) + ' (' + session.id + ')');
+        remove.title = 'Delete this record. It cannot be undone.';
+        remove.onclick = function () {
+          actionMenuOpen = false;
+          confirmRemoveFor = session.id;
+          confirmStopFor = null;
+          if (lastDetail) renderDetail(lastDetail); else pollDetail();
+        };
+        menu.appendChild(remove);
+      }
+      wrap.appendChild(menu);
+    }
+    into.appendChild(wrap);
+  }
+
+  function renderRemoveConfirm(into, session) {
+    var box = el('div', 'remove-confirm header-confirm');
+    box.appendChild(el('span', '', 'Remove ' + sessionTitle(session) + '? Its record will be deleted and cannot be undone.'));
+    var yes = el('button', 'confirm', 'Yes, remove it');
+    yes.type = 'button';
+    yes.setAttribute('aria-label', 'Confirm removing session ' + sessionTitle(session) + ' (' + session.id + ')');
+    yes.onclick = function () { removeOne(session, yes); };
+    var no = el('button', 'secondary', 'Cancel');
+    no.type = 'button';
+    no.setAttribute('aria-label', 'Cancel removing session ' + sessionTitle(session) + ' (' + session.id + ')');
+    no.onclick = function () { confirmRemoveFor = null; if (lastDetail) renderDetail(lastDetail); else pollDetail(); };
+    box.appendChild(yes);
+    box.appendChild(no);
+    into.appendChild(box);
   }
 
   function renderOverview(into, detail) {
@@ -2154,24 +2296,47 @@ ${systemScript}
     detailEl.appendChild(wrap);
   }
 
-  function openTab(name) { activeTab = name; tabChosen = true; timelineFilterActive = false; detailFocusKind = null; pollDetail(); }
+  function openTab(name) { activeTab = name; tabChosen = true; actionMenuOpen = false; timelineFilterActive = false; detailFocusKind = null; pollDetail(); }
 
   // Each alert is also the way to the tab that explains it.
+  // Each alert is a clear row and the way to the tab that explains it.
   function renderAttention(into, detail) {
     var session = detail.session;
     var alerts = [];
     var refused = detail.hosts.filter(function (host) { return host.denied > 0; }).length;
-    if (refused) alerts.push([refused + (refused === 1 ? ' host refused' : ' hosts refused'), 'network']);
-    if (session.deniedFileAttempts > 0) alerts.push(['denied files: ' + session.deniedFileAttempts, 'files']);
-    if (session.overload) alerts.push(['overload: ' + session.overload.level, 'overview']);
+    if (refused) alerts.push([refused + (refused === 1 ? ' host refused' : ' hosts refused') + ' \u2014 Review in Network', 'network', 'warn']);
+    if (session.deniedFileAttempts > 0) alerts.push([session.deniedFileAttempts + (session.deniedFileAttempts === 1 ? ' file attempt was blocked' : ' file attempts were blocked') + ' \u2014 Review in Files', 'files', 'blocked']);
+    if (session.overload) alerts.push(['Overload ' + session.overload.level + ' \u2014 Review in Overview', 'overview', 'warn']);
     if (!alerts.length) return;
     var box = el('div', 'attention');
     alerts.forEach(function (alert) {
-      var button = el('button', '', alert[0]);
+      var button = el('button', 'alert-row ' + alert[2], alert[0]);
       button.type = 'button';
-      button.onclick = function () { openTab(alert[1]); };
+      button.onclick = function () { actionMenuOpen = false; openTab(alert[1]); };
       box.appendChild(button);
     });
+    into.appendChild(box);
+  }
+
+  // A short guide when nothing is selected (first run or an empty view): what Vajra is, how to start, and what each tab covers.
+  function renderGuide(into, message) {
+    var box = el('div', 'empty-guide');
+    box.appendChild(el('h2', '', message));
+    box.appendChild(el('p', '', 'Vajra runs a coding agent\u2019s shell inside a Linux sandbox, limited to the project and rules you allow.'));
+    box.appendChild(el('p', '', 'To start one, run vajra in a project folder (or vajra claude, vajra opencode, vajra codex, or vajra run -- <command>); then pick it from the list.'));
+    var tabs = el('dl', 'guide-tabs');
+    [
+      ['Overview', 'Session state, command, network mode and notes.'],
+      ['Files', 'File changes and the permissions the agent runs with.'],
+      ['Network', 'Hosts reached and refused, and the network rules.'],
+      ['Activity', 'The Timeline tab: every command, host and file change, newest first.'],
+      ['Commands', 'Commands the session ran, grouped by program.'],
+      ['Settings', 'This session\u2019s settings and defaults for new sessions.'],
+    ].forEach(function (item) {
+      tabs.appendChild(el('dt', '', item[0]));
+      tabs.appendChild(el('dd', '', item[1]));
+    });
+    box.appendChild(tabs);
     into.appendChild(box);
   }
 
@@ -2182,7 +2347,7 @@ ${systemScript}
     if (!detail) {
       var emptyText;
       if (sessions.length === 0) {
-        emptyText = 'No sessions yet. Start one with vajra (a confined shell), vajra run -- <command>, or vajra claude; then it appears here.';
+        emptyText = 'No sessions yet.';
       } else if (viewSessions().length === 0) {
         // Nothing is selected because the shown view holds nothing: name the other view instead of asking for a selection that cannot be made.
         emptyText = listView === 'sessions'
@@ -2191,24 +2356,43 @@ ${systemScript}
       } else {
         emptyText = 'Select a session.';
       }
-      detailEl.appendChild(el('div', 'empty', emptyText));
+      renderGuide(detailEl, emptyText);
       return;
     }
     var session = detail.session;
     // Until the user picks a tab, a running session opens on what it is doing.
     if (!tabChosen) activeTab = session.state === 'running' ? 'timeline' : 'overview';
+    var card = el('section', 'session-card');
     var head = el('div'); head.id = 'detail-head';
-    head.appendChild(el('h2', '', ''));
-    head.children[0].id = 'detail-title';
-    head.children[0].textContent = session.name || baseName(session.project) || session.id;
+    var titleEl = el('h2', '', session.name || baseName(session.project) || session.id);
+    titleEl.id = 'detail-title';
+    head.appendChild(titleEl);
     head.appendChild(el('span', 'badge ' + session.state, session.state));
-    detailEl.appendChild(head);
-    var context = [session.agent, session.project, session.age ? session.age + ' old' : '', session.network ? session.network + ' network' : ''];
-    line(detailEl, context.filter(function (part) { return !!part; }).join(' · '), 'muted');
+    card.appendChild(head);
+    var meta = el('div', 'session-meta');
+    if (session.project) {
+      var projectEl = el('span', 'project-name', baseName(session.project));
+      projectEl.title = session.project;
+      meta.appendChild(projectEl);
+    }
+    var startedClock = clockTime(session.startedAt);
+    var duration = durationText(session.durationMs);
+    if (startedClock) {
+      meta.appendChild(el('span', '', 'started ' + startedClock + (duration ? ' \u00b7 ' + duration : '')));
+    }
+    if (session.network) {
+      var networkChip = el('span', 'chip network-chip', session.network + ' network');
+      networkChip.title = 'Network mode';
+      meta.appendChild(networkChip);
+    }
+    if (meta.children.length) card.appendChild(meta);
     var actions = el('div', 'actions');
     renderRestartBox(actions, session);
     renderStopBox(actions, session);
-    detailEl.appendChild(actions);
+    renderSessionMenu(actions, session);
+    card.appendChild(actions);
+    if (confirmRemoveFor === session.id) renderRemoveConfirm(card, session);
+    detailEl.appendChild(card);
     renderControlBanners(detailEl, detail);
     renderAttention(detailEl, detail);
     var tabs = el('div'); tabs.id = 'tabs';
@@ -2227,7 +2411,6 @@ ${systemScript}
     var renderer = TABS.filter(function (tab) { return tab[0] === activeTab; })[0][2];
     renderer(body, detail);
     detailEl.appendChild(body);
-    renderExportBox(detailEl, session);
     if (detail.truncated) line(detailEl, 'Some lists were cut to fit; run vajra activity show for the full record.', 'muted');
     detailEl.scrollTop = detailScroll;
   }
@@ -2365,7 +2548,7 @@ ${systemScript}
       serverUp = false;
       skipTicks = Math.min(Math.pow(2, connFailures) - 1, 15);
       show(connectionText(error), true, 'connection');
-      statusEl.textContent = 'Connection lost \\u2014 retrying\\u2026';
+      setStatus('Connection lost \\u2014 retrying\\u2026', 'error');
     });
   }
 

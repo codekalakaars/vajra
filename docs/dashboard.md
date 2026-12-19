@@ -58,33 +58,45 @@ receives it. Both halves are the same for every login to one server run, so
 several tabs — and the same link opened in a second tab — do not log each other
 out. Reloading the tab with no fragment keeps working from the stored secret
 and the cookie. After the server restarts, the old cookie and secret are
-refused and the page says to run `vajra ui --open` for a new link, then stops
-polling. The command line's own calls (for example the viewers route) keep
+refused and the page asks for a fresh sign-in link (run `vajra ui` in a
+terminal and open the link it prints, ending in `#…`), then stops polling. The command line's own calls (for example the viewers route) keep
 using `Authorization: Bearer <token>`.
 
 ## What you see
 
-**On the left**, at the top, a small **Sessions** / **Commands** switch chooses
-which kind of session the list shows, grouped **Running** then **Earlier**
-(100 at most). **Sessions** is the default: sessions whose record names an
+**On the left**, at the top, a compact segmented **Sessions** / **Commands**
+control chooses which kind of session the list shows, grouped **Running**
+then **Earlier** (100 at most). The header shows just **Vajra** and one quiet
+**N running** pill for every running session; the segmented control carries
+only plain counts. **Sessions** is the default: sessions whose record names an
 agent (`claude`, `opencode` or `codex`), including a headless
 `vajra run -- claude`, and plain interactive `vajra` shells (no command). A
-session row is titled by its session name (by default
-`<agent-or-shell>@<project folder>`). **Commands** holds only one-off commands
-that ran an explicit command, such as `vajra run -- curl https://example.com`
-(including a headless run of a non-agent command). A command row is titled by
-the command that ran, shortened (the full line is in its tooltip and on the
-Overview tab). Each switch button shows how many sessions its view holds and
-whether any of them is running, and a running session in the hidden view is
-marked on its button, so it is noticed while the other view is shown. The
-header line counts the sessions in the view being shown. Search by project,
-agent, name, id or command, or filter by status (all, running, ended, stale
-— the process is gone — or failed, ended with a non-zero exit code); search
-and filter act only within the shown view.
+session row shows its session name (by default
+`<agent-or-shell>@<project folder>`), the project folder, a human start time
+(`today 20:41`, `yesterday`, `Dec 13`) so identical names stay
+distinguishable, and a small status dot. **Commands** holds only one-off
+commands that ran an explicit command, such as `vajra run -- curl
+https://example.com` (including a headless run of a non-agent command). A
+command row is titled by the command that ran, shortened (the full line is in
+its tooltip and on the Overview tab). An ended session with exit code 130 or
+143 reads **stopped** in muted text (Ctrl-C/terminate); any other non-zero
+exit gets an **exit N** warning badge. Search by project, agent, name, id or
+command, or filter by status (all, running, ended, stale — the process is
+gone — or failed, ended with a non-zero exit code); search and filter act
+only within the shown view. Remove is not repeated on every row: a finished
+session offers **Remove** in the selected session's **More** menu, and
+**Remove all** is a quiet text button on the Earlier heading.
 
-**On the right**, the selected session: its actions, then any alerts, then six
-tabs. An alert such as "2 hosts refused" is a button that opens the tab that
-explains it.
+**On the right**, the selected session: its header card, then any alerts, then
+six tabs. The header shows the project folder name (the full path is in its
+tooltip), `started 20:41 · 12 min`, and the network mode as a small chip,
+with **Restart**, **Stop** and a **More** menu grouped on the right. **More**
+holds **Export Markdown**, **Export JSON**, and **Remove** for a finished
+session; exports are not repeated under the tabs. When nothing is selected or
+there are no sessions, the pane shows a short guide: what Vajra is, how to
+start (`vajra` in a project folder), and one line for each tab. An alert is a
+clear row that opens the tab explaining it, such as `6 file attempts were
+blocked — Review in Files` or `2 hosts refused — Review in Network`.
 
 | Tab | What is in it |
 |-----|---------------|
@@ -101,16 +113,20 @@ itself.
 
 ## Machine resources
 
-Under the header, the page shows one line for the machine itself: memory used
-of total (from `MemAvailable`), CPU use, load against the core count, swap
-when there is any, and each relevant disk as a percentage (the filesystems
-holding home, Vajra's state directory and running sessions' projects, each
-listed once). Disks go by plain names: **home disk** whenever home is on
-the filesystem, **Vajra data disk** when Vajra's records are on a filesystem
-of their own, and **project disk** (then **project disk 2**, and so on) for
-the rest. **Details** opens a popup — a dialog that **Esc**, a click on the
-backdrop and its **Close** button all close, handing focus back to
-**Details** — laid out in sections: memory used, available and total; swap
+The machine strip is collapsed into one quiet chip in the header: **Machine
+OK** when every figure is below its high mark, or the warning text itself
+(`Machine high: Memory … · home disk …`) in the warning colour and bold when
+memory, swap or a disk is at 90% or more, or load is above the core count.
+Clicking the chip opens the full details popup — a dialog that **Esc**, a
+click on the backdrop and its **Close** button all close, handing focus back
+to the chip — with memory used of total (from `MemAvailable`), CPU use, load
+against the core count, swap when there is any, and each relevant disk as a
+percentage (the filesystems holding home, Vajra's state directory and running
+sessions' projects, each listed once). Disks go by plain names: **home disk**
+whenever home is on the filesystem, **Vajra data disk** when Vajra's records
+are on a filesystem of their own, and **project disk** (then **project disk
+2**, and so on) for the rest. The popup is laid out in sections: memory used,
+available and total; swap
 (or that none is configured); CPU use over its cores, from a short sample;
 the 1, 5 and 15 minute load averages against the core count; each disk's
 used, free, size and percent, the space the system reserves (used + free
@@ -122,11 +138,13 @@ without the space the system reserves for itself, and the percent is
 used ÷ (used + free), so the figures match what `df` shows for the same
 filesystem. A value is marked high, in words and not colour alone,
 only when it is a concern (memory, swap or disk at 90% or more, load above the
-core count). The strip refreshes with the page poll and its backoff; a
-popup left open updates in place on each poll without closing or losing
-its place. When the server cannot be reached the last figures are labelled
-stale in both bar and popup, and a figure that cannot be read is shown as
-unavailable, never as zero. They come
+core count), and the warning travels in words on the chip and popup rows, not
+colour alone; overload banners above a selected session's tabs stay
+prominent too. The chip and popup refresh with the page poll and its backoff;
+a popup left open updates in place on each poll without closing or losing its
+place. When the server cannot be reached the chip reads `· stale` and the
+popup labels the last figures stale, and a figure that cannot be read is shown
+as unavailable, never as zero. They come
 from `GET /api/system`, behind the same authentication, `Host` and `Origin` checks as
 every other API route, and the route takes no input: it returns only the
 aggregates above, the plain disk names and each disk's roles (`state`,
@@ -145,12 +163,12 @@ paths, processes, command lines, environment or mount table.
 | **Apply and restart shell** | Shown when a change already in this session's pending rules needs a restart, with the reasons and the restart preview (what resumes, what ends). **Apply the network change now** is shown instead when only a live host change is pending. Neither is offered while file or Git changes are merely staged. |
 | **Restart session** | Restarts it under this session's pending rules and resumes the agent. The button reads **Restart to apply the new rules** when the pending rules differ from the running shell. |
 | **Stop session** | Asks you to confirm, then stops it, as `vajra stop` does. |
-| **Stop dashboard** (header) | Asks you to confirm in the page, then stops the dashboard server as `vajra ui --stop` does. Running sessions keep running; start the dashboard again with `vajra ui` or a new session. |
-| **Remove** (Earlier list) | Deletes that finished session's record, after asking you to confirm. Running sessions have no Remove. **Remove all** on the Earlier heading deletes the earlier sessions shown in the current view (Sessions or Commands); with a search or status filter on, only those shown. |
+| **Stop dashboard** (header) | A small secondary button that asks you to confirm in the page, then stops the dashboard server as `vajra ui --stop` does. Running sessions keep running; start the dashboard again with `vajra ui` or a new session. |
+| **Remove** (session **More** menu) | Deletes that finished session's record (ended or stale), after asking you to confirm. Running sessions have no Remove. **Remove all** (a quiet text button on the Earlier heading) deletes the earlier sessions shown in the current view (Sessions or Commands); with a search or status filter on, only those shown. |
 | **Allow now** (Network tab) | Adds a refused host to the selected session's pending rules and running proxy. It works on the agent's next attempt, with no restart, and is recorded as a new permissions revision. |
 | **Stage allow** (Files tab) | Stages the narrowest rights change that would allow one policy-denied file attempt — the file's own write right, create on its folder, delete on its folder, the project root's create, or write on a dependency folder — with the session, for the review panel. A row with denied attempts shows a **N denied** badge that jumps to the attempt list in **Changes**. It saves nothing: saving the batch and restarting is still your explicit choice. Hidden paths, `.git`, `.vajra.json` and paths outside the project are never offered; their line keeps the fix text saying what to do instead. The denials are policy evaluations, not observed kernel verdicts. |
 | **Copy** (Network tab) | Copies the `vajra config set <agent> network.allow <host>:443` command, which allows the host in every project. |
-| **Export Markdown / JSON** | Downloads the same report `vajra activity export` writes. |
+| **Export Markdown / JSON** (session **More** menu) | Downloads the same report `vajra activity export` writes. The exports live in **More**, not under every tab. |
 
 Changing rules here talks to the selected session itself, over the private
 control socket described under [API](#api), and only after the dashboard has
@@ -388,8 +406,8 @@ Only one dashboard runs by default:
   `sessionStorage` only, for its life, is the login's derived header secret,
   so reloading the tab works. A token in a newly opened link exchanges again
   for the same pair, and a pair the server rejects (for example after a
-  restart) is dropped, with a message to run `vajra ui --open` for a new
-  link.
+  restart) is dropped, with a message to run `vajra ui` in a terminal and
+  open the link it prints.
 - A record is trusted only if its process is still that same `vajra` process
   and the port answers.
 - Recorded names, hosts and commands come from inside the sandbox, so they are
@@ -455,7 +473,7 @@ login route set, and the derived secret it returned, sent as
 | `POST /api/sessions/<id>/restart` | Restarts the session under its pending rules; 409 if it cannot. |
 | `POST /api/sessions/<id>/stop` | Stops it. `{"force": true}` adds SIGKILL after the wait. 409 if it cannot. |
 | `POST /api/sessions/<id>/remove` | Deletes that finished session's record. 409 if it is still running; 404 if unknown. |
-| `GET /api/system` | Aggregated machine figures for the strip and its Details popup: memory, swap, CPU, load, uptime and each relevant disk's used/free/reserved/size, percent, plain name and roles. No paths or process details, and it takes no input. |
+| `GET /api/system` | Aggregated machine figures for the header chip and its Details popup: memory, swap, CPU, load, uptime and each relevant disk's used/free/reserved/size, percent, plain name and roles. No paths or process details, and it takes no input. |
 | `GET /api/viewers` | Whether a tab has polled recently. |
 | `POST /api/dashboard/stop` | Stops this dashboard server: answers `{"ok": true}`, then closes the server and removes its record as `vajra ui --stop` does. Running sessions keep running. |
 

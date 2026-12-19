@@ -268,12 +268,19 @@ async function clickTab(h, label) {
   await h.flush()
 }
 
+async function openMore(h) {
+  h.click(h.byId('session-more'))
+  await h.flush()
+}
+
 test('dashboard: zero sessions shows the empty state', async () => {
   const { harness: h } = bootDashboard({ sessions: [] })
   await h.flush()
-  assert.match(h.textOf('session-list'), /No sessions yet\. Start one with vajra/)
-  assert.equal(h.textOf('status'), '0 sessions')
-  assert.match(h.textOf('detail'), /No sessions yet\. Start one with vajra \(a confined shell\), vajra run -- <command>, or vajra claude; then it appears here/)
+  assert.match(h.textOf('session-list'), /No sessions yet\. Run vajra in a project folder/)
+  assert.equal(h.byId('status').hidden, true, 'no running pill when nothing runs')
+  assert.match(h.textOf('detail'), /No sessions yet\./)
+  assert.match(h.textOf('detail'), /Vajra runs a coding agent/)
+  assert.match(h.textOf('detail'), /run vajra in a project folder/)
   assert.match(h.textOf('session-list'), /vajra run -- <command>/)
   assert.match(h.textOf('session-list'), /vajra claude/)
 })
@@ -285,7 +292,8 @@ test('dashboard: one running session renders timeline, overview, commands, netwo
   })
   await h.flush()
 
-  assert.match(h.textOf('status'), /1 session, 1 running/)
+  assert.equal(h.textOf('status'), '1 running')
+  assert.equal(h.byId('status').hidden, false)
   assert.match(h.textOf('session-list'), /my session/)
   assert.match(h.textOf('session-list'), /running/)
   assert.equal(tabButton(h, 'Timeline').className, 'tab active')
@@ -585,7 +593,7 @@ test('dashboard: a long list of 100 sessions renders all of them', async () => {
   const { harness: h } = bootDashboard({ sessions, details })
   await h.flush()
   assert.equal(h.all('.session').length, 100)
-  assert.match(h.textOf('status'), /^100 sessions, 1 running$/)
+  assert.equal(h.textOf('status'), '1 running')
   assert.match(h.textOf('session-list'), /session 99/)
 })
 
@@ -866,7 +874,10 @@ test('dashboard: kernel limits and denied-attempt facts show in the list, header
   })
   await h.flush()
   assert.ok(!h.textOf('session-list').includes('kernel limits'), 'the list badges only what needs attention')
-  assert.match(h.visibleText(), /denied files: 5/)
+  assert.match(h.visibleText(), /5 file attempts were blocked — Review in Files/)
+  h.click(h.buttons('5 file attempts were blocked')[0])
+  await h.flush()
+  assert.equal(tabButton(h, 'Files').className, 'tab active', 'the blocked-files alert opens the Files tab')
   await clickTab(h, 'Overview')
   assert.match(h.visibleText(), /Kernel limits/)
   assert.match(h.visibleText(), /active \(auto, pids\.max 512\) at \/sys\/fs\/cgroup\/vajra-test/)
@@ -890,6 +901,9 @@ test('dashboard: export buttons download the export text with a safe filename', 
     details: { 'sess-1': uiDetail() },
   })
   await h.flush()
+  assert.equal(h.buttons('Export Markdown').length, 0, 'exports sit behind the More menu')
+  assert.equal(h.buttons('Export JSON').length, 0)
+  await openMore(h)
   assert.equal(h.buttons('Export Markdown').length, 1)
   assert.equal(h.buttons('Export JSON').length, 1)
 
@@ -909,6 +923,7 @@ test('dashboard: export buttons download the export text with a safe filename', 
   assert.match(h.anchorClicks[0].href, /^blob:fake-/)
   assert.match(h.textOf('banner-text'), /Downloaded vajra-session-sess-1\.md/)
 
+  await openMore(h)
   h.click(h.button('Export JSON'))
   await h.flush()
   assert.ok(h.fetchCalls.some(c => c.url === '/api/sessions/sess-1/export?format=json'))
@@ -923,6 +938,7 @@ test('dashboard: a hostile session id cannot put a slash, quote or newline in th
     details: { [id]: uiDetail({ id }) },
   })
   await h.flush()
+  await openMore(h)
   h.click(h.button('Export Markdown'))
   await h.flush()
   assert.equal(h.anchorClicks.length, 1)
@@ -941,6 +957,7 @@ test('dashboard: a failed export fetch shows the error and downloads nothing', a
     posts: { export: { status: 404, body: { error: 'no session matches sess-1' } } },
   })
   await h.flush()
+  await openMore(h)
   h.click(h.button('Export Markdown'))
   await h.flush()
   assert.equal(h.blobs.length, 0)
@@ -1013,7 +1030,7 @@ test('dashboard: losing the server shows a retry banner with tick-counted backof
   h.routes = routes
   for (let i = 0; i < 8; i += 1) await h.runIntervals()
   assert.equal(h.byId('banner').hidden, true, 'the connection banner clears on recovery')
-  assert.match(h.textOf('status'), /1 session, 1 running/)
+  assert.equal(h.textOf('status'), '1 running')
   assert.ok(!/console\.(log|warn|error|info|debug)/.test(extractScript(renderUiPage('nonce'))), 'the page script never logs to the console')
 })
 
@@ -1058,9 +1075,9 @@ test('dashboard: an alert opens the tab that explains it', async () => {
   assert.match(h.visibleText(), /denied\.example:443/)
 })
 
-function removeButtonFor(h, id) {
+function removeMenuItemFor(h, id) {
   const found = h.buttons('Remove').filter(el => (el.getAttribute('aria-label') ?? '').startsWith('Remove session') && el.getAttribute('aria-label').includes(id))
-  assert.equal(found.length, 1, `one Remove control for ${id}`)
+  assert.equal(found.length, 1, `one Remove menu item for ${id}`)
   return found[0]
 }
 
@@ -1072,7 +1089,7 @@ function splicingRemove(sessions) {
   }
 }
 
-test('dashboard: Remove controls appear only on finished sessions, as sibling buttons with accessible names', async () => {
+test('dashboard: Remove lives in the selected session header menu, not on list rows', async () => {
   const { harness: h } = bootDashboard({
     sessions: [
       uiSummary('run-1', { name: 'runner work', state: 'running' }),
@@ -1087,21 +1104,35 @@ test('dashboard: Remove controls appear only on finished sessions, as sibling bu
   })
   await h.flush()
 
-  const removes = h.buttons('Remove').filter(el => (el.getAttribute('aria-label') ?? '').startsWith('Remove session'))
-  assert.equal(removes.length, 2, 'one Remove per finished session')
-  assert.ok(removes.some(el => el.getAttribute('aria-label').includes('end-1')))
-  assert.ok(removes.some(el => el.getAttribute('aria-label').includes('stale-1')))
-  assert.ok(!removes.some(el => el.getAttribute('aria-label').includes('run-1')), 'the running session has no Remove control')
-  for (const button of removes) {
-    assert.equal(button.tagName, 'BUTTON', 'Remove is a native button: focusable and keyboard-operable')
-    assert.match(button.getAttribute('aria-label'), /Remove session .+ \(.+\)/)
-  }
-  removeButtonFor(h, 'end-1').focus()
-  assert.equal(h.focusedElement, removeButtonFor(h, 'end-1'))
-
+  // Every list row is only a selection button: no per-row Remove control remains.
+  for (const row of h.all('.session')) assert.ok(!row.textContent.includes('Remove'), 'rows carry no Remove button')
+  assert.equal(h.buttons('Remove').filter(el => el.textContent === 'Remove').length, 0, 'no bare Remove button in the list')
   const removeAll = h.buttons('Remove all')
   assert.equal(removeAll.length, 1, 'the Earlier heading has one Remove all')
   assert.match(removeAll[0].getAttribute('aria-label'), /Remove all 2 earlier sessions shown/)
+  assert.ok(removeAll[0].className.includes('quiet'), 'Remove all is a quiet text button')
+  assert.ok(!removeAll[0].className.includes('danger'))
+
+  // The running selected session still opens More for exports, but has no Remove.
+  await openMore(h)
+  assert.equal(h.buttons('Export Markdown').length, 1)
+  assert.equal(h.buttons('Remove').filter(el => (el.getAttribute('aria-label') ?? '').startsWith('Remove session')).length, 0, 'the running session has no Remove item')
+
+  // A finished session offers Remove in its header menu, as a native button with an accessible name.
+  h.click(h.all('.session').find(row => row.textContent.includes('finished work')))
+  await h.flush()
+  await openMore(h)
+  const endRemove = removeMenuItemFor(h, 'end-1')
+  assert.equal(endRemove.tagName, 'BUTTON', 'Remove is a native button: focusable and keyboard-operable')
+  assert.match(endRemove.getAttribute('aria-label'), /Remove session .+\(.+\)/)
+  endRemove.focus()
+  assert.equal(h.focusedElement, endRemove)
+
+  // A stale session is finished too and gets the same menu item.
+  h.click(h.all('.session').find(row => row.textContent.includes('stale work')))
+  await h.flush()
+  await openMore(h)
+  removeMenuItemFor(h, 'stale-1')
 
   // No button is nested inside another button anywhere on the page.
   const visit = el => {
@@ -1135,7 +1166,8 @@ test('dashboard: removing one session asks in-page, cancel posts nothing, and co
   assert.equal(h.all('.selected').length, 1)
   assert.match(h.all('.selected')[0].textContent, /finished work/)
 
-  h.click(removeButtonFor(h, 'end-1'))
+  await openMore(h)
+  h.click(removeMenuItemFor(h, 'end-1'))
   await h.flush()
   assert.match(h.visibleText(), /Remove finished work\?/)
   assert.match(h.visibleText(), /record will be deleted and cannot be undone/)
@@ -1145,9 +1177,10 @@ test('dashboard: removing one session asks in-page, cancel posts nothing, and co
   await h.flush()
   assert.equal(h.buttons('Yes, remove it').length, 0, 'cancel closes the confirmation')
   assert.ok(!h.fetchCalls.some(call => call.url.endsWith('/remove')), 'cancel posted nothing')
-  assert.ok(removeButtonFor(h, 'end-1'), 'the Remove control is back after cancel')
 
-  h.click(removeButtonFor(h, 'end-1'))
+  await openMore(h)
+  assert.ok(removeMenuItemFor(h, 'end-1'), 'Remove is reachable from the menu again after cancel')
+  h.click(removeMenuItemFor(h, 'end-1'))
   await h.flush()
   h.click(h.button('Yes, remove it'))
   await h.flush()
@@ -1169,12 +1202,14 @@ test('dashboard: removing the only session shows the empty state', async () => {
     posts: { remove: splicingRemove(sessions) },
   })
   await h.flush()
-  h.click(removeButtonFor(h, 'end-1'))
+  await openMore(h)
+  h.click(removeMenuItemFor(h, 'end-1'))
   await h.flush()
   h.click(h.button('Yes, remove it'))
   await h.flush()
   assert.match(h.textOf('session-list'), /No sessions yet/)
-  assert.match(h.textOf('detail'), /No sessions yet/)
+  assert.match(h.textOf('detail'), /No sessions yet\./)
+  assert.match(h.textOf('detail'), /Vajra runs a coding agent/)
   assert.equal(h.all('.session').length, 0)
 })
 
@@ -1265,7 +1300,8 @@ test('dashboard: a removal confirmation survives a poll, for one session and for
   })
   await h.flush()
 
-  h.click(removeButtonFor(h, 'end-1'))
+  await openMore(h)
+  h.click(removeMenuItemFor(h, 'end-1'))
   await h.flush()
   assert.ok(h.buttons('Yes, remove it').length === 1)
   await h.runIntervals()
@@ -1316,17 +1352,18 @@ test('dashboard: Sessions is the default view, Commands holds one-off runs, and 
   assert.deepEqual(rowTitles(h), ['claude work', 'opencode work'], 'only sessions are listed by default')
   assert.ok(!h.textOf('session-list').includes('curl https://example.com'), 'a one-off command is not listed under Sessions')
   assert.ok(!h.textOf('session-list').includes('ls ~/.ssh'), 'a one-off command is not listed under Sessions')
-  assert.equal(h.textOf('status'), '2 sessions, 1 running', 'the header counts the shown view')
+  assert.equal(h.textOf('status'), '2 running', 'the header carries one running pill for every running session')
 
   const sessionsButton = h.byId('view-sessions')
   const commandsButton = h.byId('view-commands')
-  assert.equal(sessionsButton.textContent, 'Sessions · 2 · 1 running')
+  assert.equal(sessionsButton.textContent, 'Sessions 2', 'the switch shows a plain count')
   assert.equal(sessionsButton.getAttribute('aria-pressed'), 'true')
   assert.equal(sessionsButton.getAttribute('aria-label'), 'Show sessions: 2 sessions, 1 running')
-  assert.equal(commandsButton.textContent, 'Commands · 2 · 1 running')
+  assert.equal(commandsButton.textContent, 'Commands 2')
   assert.equal(commandsButton.getAttribute('aria-pressed'), 'false')
   assert.equal(commandsButton.getAttribute('aria-label'), 'Show command sessions: 2 sessions, 1 running')
-  assert.ok(commandsButton.className.includes('has-running'), 'the running command session is marked on the hidden view switch')
+  assert.ok(!commandsButton.textContent.includes('running'), 'the switch repeats no running count')
+  assert.ok(!commandsButton.className.includes('has-running'))
 
   assert.equal(commandsButton.tagName, 'BUTTON', 'the switch is a native button: focusable and Enter/Space operable')
   commandsButton.focus()
@@ -1335,11 +1372,9 @@ test('dashboard: Sessions is the default view, Commands holds one-off runs, and 
   await h.flush()
 
   assert.deepEqual(rowTitles(h), ['curl https://example.com', 'ls ~/.ssh'], 'command rows are titled by the command that ran, not by shell@project')
-  assert.equal(h.textOf('status'), '2 commands, 1 running')
+  assert.equal(h.textOf('status'), '2 running')
   assert.equal(h.byId('view-commands').getAttribute('aria-pressed'), 'true')
   assert.equal(h.byId('view-sessions').getAttribute('aria-pressed'), 'false')
-  assert.ok(h.byId('view-sessions').className.includes('has-running'), 'the running session is marked while Commands is shown')
-  assert.ok(!h.byId('view-commands').className.includes('has-running'), 'the shown view needs no running mark on its own switch')
   assert.match(h.all('.selected')[0].textContent, /curl https:\/\/example\.com/, 'switching selects a session in the new view')
 
   h.click(h.byId('view-sessions'))
@@ -1358,14 +1393,14 @@ test('dashboard: an empty Sessions view says so and offers Commands', async () =
 
   assert.equal(h.all('.session').length, 0, 'no session rows are shown')
   assert.match(h.textOf('session-list'), /No sessions\. You have 2 command sessions instead\./)
-  assert.equal(h.textOf('status'), '0 sessions')
+  assert.equal(h.byId('status').hidden, true)
   assert.match(h.textOf('detail'), /No sessions\. Switch to Commands/)
-  assert.equal(h.byId('view-commands').textContent, 'Commands · 2')
+  assert.equal(h.byId('view-commands').textContent, 'Commands 2')
 
   h.click(h.button('Show commands'))
   await h.flush()
   assert.deepEqual(rowTitles(h), ['curl https://example.com', 'ls'], 'command rows are titled by the command that ran')
-  assert.equal(h.textOf('status'), '2 commands')
+  assert.equal(h.byId('status').hidden, true)
   assert.equal(h.focusedElement, h.byId('view-commands'), 'the empty-state offer moves focus to the switch it pressed')
   assert.match(h.all('.selected')[0].textContent, /curl https:\/\/example\.com/)
 })
@@ -1384,14 +1419,14 @@ test('dashboard: plain shells sit under Sessions by their session name, and only
 
   assert.deepEqual(rowTitles(h), ['shell@proj', 'my shell'], 'plain shells sit under Sessions, titled by their session name')
   assert.ok(!rowTitles(h).includes('shell'), 'no plain shell is titled by the literal word shell')
-  assert.match(h.textOf('status'), /^2 sessions, 1 running$/)
-  assert.equal(h.byId('view-sessions').textContent, 'Sessions · 2 · 1 running')
-  assert.equal(h.byId('view-commands').textContent, 'Commands · 1')
+  assert.equal(h.textOf('status'), '1 running')
+  assert.equal(h.byId('view-sessions').textContent, 'Sessions 2')
+  assert.equal(h.byId('view-commands').textContent, 'Commands 1')
 
   h.click(h.byId('view-commands'))
   await h.flush()
   assert.deepEqual(rowTitles(h), ['ls'], 'only the one-off run is under Commands')
-  assert.equal(h.textOf('status'), '1 command')
+  assert.equal(h.textOf('status'), '1 running')
 })
 
 test('dashboard: a long command is shortened in its row, kept whole in the tooltip, searchable, and shown only as text', async () => {
@@ -1519,7 +1554,7 @@ test('dashboard: the chosen view and its selection survive a poll, and a vanishe
   await h.runIntervals()
   assert.equal(h.byId('view-commands').getAttribute('aria-pressed'), 'true', 'the view survives the poll')
   assert.equal(h.all('.session').length, 2)
-  assert.equal(h.textOf('status'), '2 commands, 1 running')
+  assert.equal(h.textOf('status'), '2 running')
   assert.match(h.all('.selected')[0].textContent, /ls ~\/\.ssh/, 'the selection survives the poll')
 
   const added = uiSummary('cmd-new', { name: 'shell@proj', agent: null, command: ['make', 'test'], state: 'ended', endedAt: '2026-01-01T00:03:00.000Z' })
@@ -1528,7 +1563,7 @@ test('dashboard: the chosen view and its selection survive a poll, and a vanishe
   await h.runIntervals()
   assert.equal(h.all('.session').length, 3, 'a new command session joins the shown view on the next poll')
   assert.match(h.all('.selected')[0].textContent, /ls ~\/\.ssh/, 'the selection is not reset by the new arrival')
-  assert.equal(h.byId('view-sessions').textContent, 'Sessions · 1 · 1 running')
+  assert.equal(h.byId('view-sessions').textContent, 'Sessions 1')
 
   sessions.splice(sessions.findIndex(session => session.id === 'cmd-end'), 1)
   await h.runIntervals()
@@ -1551,7 +1586,7 @@ test('dashboard: search and the status filter act only on the shown view', async
   h.click(h.byId('view-commands'))
   await h.flush()
   assert.deepEqual(rowTitles(h), ['alpha-tool --go'], 'the same search in Commands matches by command text')
-  assert.equal(h.textOf('status'), '2 commands, 1 running', 'the header counts the view, not the filtered rows')
+  assert.equal(h.textOf('status'), '2 running', 'the header counts every running session')
 
   h.change(h.byId('status-filter'), 'running')
   await h.flush()
@@ -1576,7 +1611,7 @@ test('dashboard: a headless run of an agent binary is an agent session, and an e
   const { harness: h } = bootDashboard({ sessions, details: detailsFor(sessions) })
   await h.flush()
   assert.deepEqual(rowTitles(h), ['claude@proj'], 'a headless vajra run -- claude record names its agent and lists under Sessions')
-  assert.equal(h.byId('view-commands').textContent, 'Commands · 1')
+  assert.equal(h.byId('view-commands').textContent, 'Commands 1')
 
   const only = bootDashboard({ sessions: [headless], details: detailsFor([headless]) })
   await only.harness.flush()
@@ -2778,6 +2813,123 @@ test('dashboard: a problem shown after a receipt is not cleared by the polls', a
   assert.equal(h.byId('banner').className, 'error')
 })
 
+
+test('dashboard: rows show project and human start time, exit 130 is muted stopped, and other non-zero exits are badges', async () => {
+  const now = Date.now()
+  const day = new Date(now)
+  const todayLate = new Date(day.getFullYear(), day.getMonth(), day.getDate(), 20, 41).toISOString()
+  const todayEarly = new Date(day.getFullYear(), day.getMonth(), day.getDate(), 19, 5).toISOString()
+  const older = new Date(day.getFullYear(), (day.getMonth() + 6) % 12, 13, 10, 0)
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+  const olderLabel = months[older.getMonth()] + ' 13'
+  const sessions = [
+    uiSummary('stopped-1', { name: 'shell@vajra', project: '/tmp/vajra', state: 'ended', exitCode: 130, startedAt: todayLate, endedAt: todayLate }),
+    uiSummary('failed-1', { name: 'shell@vajra', project: '/tmp/vajra', state: 'ended', exitCode: 1, startedAt: todayEarly, endedAt: todayEarly }),
+    uiSummary('clean-1', { name: 'shell@vajra', project: '/tmp/vajra', state: 'ended', exitCode: 0, startedAt: older.toISOString(), endedAt: older.toISOString() }),
+  ]
+  const { harness: h } = bootDashboard({ sessions, details: detailsFor(sessions) })
+  await h.flush()
+  const rows = h.all('.session')
+  assert.equal(rows.length, 3)
+  assert.match(rows[0].textContent, /shell@vajra/)
+  assert.match(rows[0].textContent, /vajra/)
+  assert.match(rows[0].textContent, /today 20:41/)
+  assert.match(rows[0].textContent, /stopped/)
+  assert.equal(rows[0].querySelectorAll('.badge').length, 0, 'stopped is muted text, not a warning badge')
+  assert.ok(!rows[0].textContent.includes('exit 130'))
+
+  assert.match(rows[1].textContent, /today 19:05/, 'identical names are told apart by start time')
+  assert.match(rows[1].textContent, /exit 1/)
+  const badge = rows[1].querySelector('.badge')
+  assert.ok(badge, 'another non-zero exit gets a warning badge')
+  assert.equal(badge.textContent, 'exit 1')
+  assert.ok(!rows[1].textContent.includes('stopped'))
+
+  assert.match(rows[2].textContent, new RegExp(olderLabel))
+  assert.equal(rows[2].querySelectorAll('.badge').length, 0, 'a clean exit needs no badge')
+})
+
+test('dashboard: the header shows the running count once, and the switch keeps plain counts', async () => {
+  const sessions = [
+    uiSummary('run-1', { name: 'runner one', state: 'running' }),
+    uiSummary('cmd-run', { name: 'shell@proj', agent: null, command: ['sleep', '9'], state: 'running' }),
+    uiSummary('end-1', { name: 'ended one', state: 'ended', endedAt: '2026-01-01T00:05:00.000Z' }),
+  ]
+  const { harness: h } = bootDashboard({ sessions, details: detailsFor(sessions) })
+  await h.flush()
+  const header = h.all('header')[0]
+  assert.match(header.textContent, /2 running/)
+  assert.equal((header.textContent.match(/running/g) ?? []).length, 1, 'the running count appears once in the header')
+  assert.equal(h.byId('view-sessions').textContent, 'Sessions 2')
+  assert.equal(h.byId('view-commands').textContent, 'Commands 1')
+  assert.ok(!h.byId('view-sessions').textContent.includes('running'))
+  assert.ok(!h.byId('view-commands').textContent.includes('running'))
+})
+
+test('dashboard: the session header shows the folder name, start time, duration, network chip, and the More menu', async () => {
+  const now = Date.now()
+  const day = new Date(now)
+  const startedAt = new Date(day.getFullYear(), day.getMonth(), day.getDate(), 20, 41).toISOString()
+  const summary = uiSummary('sess-1', { name: 'my session', project: '/home/me/work/vajra-app', startedAt, durationMs: 12 * 60 * 1000, network: 'restricted' })
+  const detail = uiDetail({ name: 'my session', project: '/home/me/work/vajra-app', startedAt, durationMs: 12 * 60 * 1000, network: 'restricted' })
+  const { harness: h } = bootDashboard({ sessions: [summary], details: { 'sess-1': detail } })
+  await h.flush()
+  const projectEl = h.document.querySelectorAll('.project-name')[0]
+  assert.ok(projectEl, 'the folder name is shown')
+  assert.equal(projectEl.textContent, 'vajra-app')
+  assert.equal(projectEl.title, '/home/me/work/vajra-app', 'the full path is kept in the tooltip')
+  assert.match(h.visibleText(), /started 20:41 · 12 min/)
+  assert.ok(h.all('.chip').some(chip => chip.textContent === 'restricted network'), 'the network mode is a small chip')
+  assert.equal(h.button('Restart session').className, 'secondary')
+  assert.equal(h.button('Stop session').className, 'danger')
+  assert.equal(h.buttons('Export Markdown').length, 0, 'the actions menu starts closed')
+  await openMore(h)
+  const items = h.byId('session-menu').querySelectorAll('.menu-item').map(el => el.textContent)
+  assert.deepEqual(items, ['Export Markdown', 'Export JSON'], 'a running session has exports but no Remove')
+})
+
+test('dashboard: exports appear once, in the More menu, and are not repeated under each tab', async () => {
+  const { harness: h } = bootDashboard({
+    sessions: [uiSummary('sess-1')],
+    details: { 'sess-1': uiDetail() },
+  })
+  await h.flush()
+  assert.equal(h.buttons('Export Markdown').length, 0)
+  assert.equal(h.buttons('Export JSON').length, 0)
+  await openMore(h)
+  assert.equal(h.buttons('Export Markdown').length, 1)
+  assert.equal(h.buttons('Export JSON').length, 1)
+  await clickTab(h, 'Files')
+  assert.equal(h.buttons('Export Markdown').length, 0, 'changing tabs closes the menu and adds no repeat export blocks')
+  await openMore(h)
+  assert.equal(h.buttons('Export Markdown').length, 1, 'the exports are offered once on the Files tab too')
+  await clickTab(h, 'Timeline')
+  assert.equal(h.buttons('Export Markdown').length, 0)
+})
+
+test('dashboard: an empty pane shows the first-run guide with what Vajra is, how to start, and each tab', async () => {
+  const { harness: h } = bootDashboard({ sessions: [] })
+  await h.flush()
+  const text = h.textOf('detail')
+  assert.match(text, /Vajra runs a coding agent/)
+  assert.match(text, /run vajra in a project folder/)
+  for (const label of ['Overview', 'Files', 'Network', 'Activity', 'Settings']) {
+    assert.ok(text.includes(label), `the guide names ${label}`)
+  }
+})
+
+test('dashboard: a missing or rejected sign-in link explains in plain words how to sign in again', async () => {
+  const { harness: h, routes } = bootDashboard({
+    sessions: [uiSummary('sess-1')],
+    details: { 'sess-1': uiDetail() },
+  })
+  await h.flush()
+  h.routes = url => (url === '/api/sessions' ? { status: 401, body: { error: 'missing or wrong token' } } : routes(url))
+  await h.runIntervals()
+  assert.equal(h.byId('banner').className, 'error')
+  assert.equal(h.textOf('banner-text'), 'This page needs its sign-in link. In a terminal run vajra ui, then open the link it prints (it ends in #…). Reloading the page or opening it on another device signs it out.')
+  assert.equal(h.textOf('status'), 'No valid link')
+})
 
 // ---- The Settings tab ----
 
