@@ -73,6 +73,24 @@ once the first release is published.
 
 ### Changed
 
+- **Dashboard tabs reorganized around plain-language Overview and Activity.**
+  The selected session now opens on **Overview** (the default), then **Files**,
+  **Network**, **Activity** and **Settings**. Overview shows three plain
+  cards — **What the agent can do** (the same rules answer as the Files tab
+  summary, network mode and allowed-host count, and Git access, each opening
+  its tab), **Blocked** (denied file attempts and refused hosts, with buttons
+  to the right tab, or "Nothing blocked") and **What happened** (files
+  changed, commands run and hosts reached, with **See Activity**). Times read
+  like "today 20:41 (12 min ago)", and technical fields and notes move into a
+  collapsed **Technical notes** details element. **Activity** merges the old
+  Timeline and Commands tabs behind a **Timeline** / **By program** switch:
+  labelled toggle chips with visible on/off states replace the old kind
+  words, notes and the shell's own startup line start hidden, timeline rows
+  use clock times with relative titles and day/minute grouping, and By program
+  drops process ids while showing each program's count, last-run time and
+  expandable exact command lines. The old `timeline` and `commands` tab keys
+  still map to Activity.
+
 - **The dashboard's Files tab now edits permissions by plain access level.**
   Each path offers one select (folders: Hidden, Read only, Add new files, Edit,
   Edit and delete; files stop at Edit; the project root: Read only or Add new
@@ -251,11 +269,11 @@ The first release, and an experimental one. Install it with
   after verifying the session's process. For the selected session, rights,
   git and network edits are made in the dashboard itself through that socket;
   environment settings are never editable live. The
-  detail view has five tabs — **Timeline** (merging commands, hosts, file
-  changes and notes by time), **Overview**, **Network**, **Files** and
-  **Commands** (grouping traced commands by program) — with **Notes** as a
-  section inside Overview and the rest of its facts under **More details**;
-  alerts jump to the tab that explains them. The session list is grouped
+  detail view has five tabs — **Overview** (the default), **Files**,
+  **Network**, **Activity** (a Timeline merging commands, hosts, file changes
+  and notes by time, or a By program view grouping traced commands) and
+  **Settings** — with notes under a collapsed **Technical notes** section on
+  Overview; alerts jump to the tab that explains them. The session list is grouped
   Running then Earlier and can be searched and filtered by status (with
   failed meaning an ended session with a non-zero exit), with no sort
   control; each detail tab filters its own rows client-side, the Network

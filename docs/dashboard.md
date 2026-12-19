@@ -78,7 +78,7 @@ distinguishable, and a small status dot. **Commands** holds only one-off
 commands that ran an explicit command, such as `vajra run -- curl
 https://example.com` (including a headless run of a non-agent command). A
 command row is titled by the command that ran, shortened (the full line is in
-its tooltip and on the Overview tab). An ended session with exit code 130 or
+its tooltip, in the Overview's Technical notes and in Activity by program). An ended session with exit code 130 or
 143 reads **stopped** in muted text (Ctrl-C/terminate); any other non-zero
 exit gets an **exit N** warning badge. Search by project, agent, name, id or
 command, or filter by status (all, running, ended, stale — the process is
@@ -88,7 +88,8 @@ session offers **Remove** in the selected session's **More** menu, and
 **Remove all** is a quiet text button on the Earlier heading.
 
 **On the right**, the selected session: its header card, then any alerts, then
-six tabs. The header shows the project folder name (the full path is in its
+five tabs — **Overview** (the default), **Files**, **Network**, **Activity**
+and **Settings**. The header shows the project folder name (the full path is in its
 tooltip), `started 20:41 · 12 min`, and the network mode as a small chip,
 with **Restart**, **Stop** and a **More** menu grouped on the right. **More**
 holds **Export Markdown**, **Export JSON**, and **Remove** for a finished
@@ -100,11 +101,10 @@ blocked — Review in Files` or `2 hosts refused — Review in Network`.
 
 | Tab | What is in it |
 |-----|---------------|
-| **Timeline** | Everything in one list, newest first. Filter by kind (`cmd`, `net`, `file`, `note`) or search the text. A running session opens here. |
-| **Overview** | State, start time, command and network mode, with notes. Ids, paths and limits are under **More details**. An ended session opens here. |
-| **Network** | **Rules** first (see below), then **Traffic**: hosts reached and refused, with counts. |
+| **Overview** | Plain-language cards. **What the agent can do** summarizes the explicit file rules the same way as the Files tab summary (for example "Edit: src/ · Hidden: secrets/ · everything else read only", or **See Files** while they are not loaded), the network mode ("Restricted: 8 allowed hosts" or "Open") and Git access ("read only" or "can commit"); each line opens its tab. **Blocked** counts denied file attempts and refused hosts, with a button to the Files or Network tab, or says "Nothing blocked". **What happened** counts files changed by created, modified and deleted, commands run and hosts reached, with **See Activity**. Times read like "today 20:41 (12 min ago)". Technical fields and recorded notes sit collapsed under **Technical notes** at the bottom. |
 | **Files** | **File permissions** first (see below), then **Changes**: files created, modified and deleted, and, for a traced session, the attempts the policy denied — with **Stage allow** on an attempt a rights change could allow (see below). A session started without `--trace` or `--trace-reads` records no file operations and says so in **Changes**: denied attempts and their **N denied** badges need one of those flags. |
-| **Commands** | Commands the session ran, grouped by program. |
+| **Network** | **Rules** first (see below), then **Traffic**: hosts reached and refused, with counts. |
+| **Activity** | One tab with a **Timeline** / **By program** switch. **Timeline** lists files changed and timed rows newest first, grouped by day and minute; times show as a clock time with the relative time in the title, and search filters the text. Toggle chips **Commands**, **Network**, **Files** and **Notes** turn row kinds on or off (pressed is filled, unpressed outlined); notes and the shell's own startup line are off by default, with a **Shell startup** chip to show the startup line. **By program** groups commands by program with count and last-run time, without process ids, and expands to the exact command lines; it filters by program or line. |
 | **Settings** | The session's settings, each with its value and where the value comes from, and where defaults for new sessions are set (see below). Only for a running session the dashboard can reach. |
 
 The page refreshes every 2 seconds and keeps your selection, your filters and

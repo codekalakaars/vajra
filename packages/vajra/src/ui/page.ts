@@ -173,6 +173,28 @@ ${systemCss}
   }
   .empty { padding: 24px 8px; color: var(--muted); }
   .empty button { margin-top: 8px; }
+  /* overview-activity */
+  .overview-card { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 10px 0; }
+  .overview-card h3 { margin: 0 0 6px; font-size: 13px; }
+  .overview-card p { margin: 4px 0; }
+  .overview-row { display: flex; gap: 8px; align-items: baseline; width: 100%; box-sizing: border-box; text-align: left; font: inherit; color: inherit; background: transparent; border: none; border-radius: 6px; padding: 4px 2px; cursor: pointer; }
+  .overview-row:hover { background: var(--panel); }
+  .overview-row .overview-label { color: var(--muted); flex: none; min-width: 64px; }
+  .overview-row .overview-value { overflow-wrap: anywhere; }
+  .overview-blocked-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 4px 0; }
+  .overview-card .overview-actions { margin-top: 8px; }
+  .overview-blocked-row button, .overview-card .overview-actions button { font-size: 12px; padding: 2px 10px; }
+  .overview-card .overview-happened { margin: 4px 0; }
+  .toggle-chip { background: transparent; color: var(--muted); border: 1px solid var(--line); border-radius: 99px; padding: 3px 10px; font-size: 12px; }
+  .toggle-chip[aria-pressed="true"] { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+  .activity-switch { gap: 6px; }
+  .timeline-day { font-size: 12px; font-weight: 600; color: var(--muted); margin: 12px 0 2px; }
+  .timeline-minute { font-size: 11px; color: var(--muted); margin: 4px 0 0; }
+  .timeline-row { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; padding: 2px 0; }
+  .timeline-time { color: var(--muted); font-size: 12px; flex: none; min-width: 42px; }
+  .program-head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; margin: 6px 0 2px; }
+  .technical-notes { margin-top: 16px; }
+  .technical-notes h4 { font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
   @media (max-width: 700px) {
     #layout { flex-direction: column; }
     #list-pane { width: auto; border-right: none; border-bottom: 1px solid var(--line); }
@@ -293,7 +315,7 @@ ${systemCss}
     authFailed = true;
     loginToken = null;
     dropSecret();
-    show('This page needs its sign-in link. In a terminal run vajra ui, then open the link it prints (it ends in #…). Reloading the page or opening it on another device signs it out.', true, 'auth');
+    show('This page needs its sign-in link. In a terminal run vajra ui, then open the link it prints (it ends in #…). A new tab, another device or a restarted dashboard needs a fresh link.', true, 'auth');
     setStatus('No valid link', 'error');
   }
   function attemptLogin() {
@@ -370,7 +392,8 @@ ${CONTROL_RENDER_JS}
   var viewSessionsCountEl = document.getElementById('view-sessions-count');
   var viewCommandsCountEl = document.getElementById('view-commands-count');
   var activeTab = 'overview';
-  var tabChosen = false;
+  // Activity merges the old Timeline and Commands tabs: one switch picks which list it shows.
+  var activityView = 'timeline';
   var confirmStopFor = null;
   // Removal confirmations and the header More menu live here, not in the rebuilt detail DOM, so the 2-second poll keeps them open.
   var confirmRemoveFor = null;
@@ -380,7 +403,9 @@ ${CONTROL_RENDER_JS}
   var removing = false;
   // Timeline filter state lives here, not in the rebuilt DOM, so the 2-second
   // poll (and toggling a chip) keeps what the user picked while the page is open.
-  var timelineKinds = { cmd: true, net: true, file: true, note: true };
+  // Notes and the shell's own startup line are hidden at first so they do not bury the work.
+  var timelineKinds = { cmd: true, net: true, file: true, note: false };
+  var timelineStartupLines = false;
   var timelineFilter = '';
   var timelineFilterActive = false;
   // Null prototype: a program really can be named __proto__ or constructor.
@@ -1350,28 +1375,208 @@ ${systemScript}
     into.appendChild(box);
   }
 
+  // Plain time text for the overview and command groups: "today 20:41 (12 min ago)" instead of raw ISO strings.
+  function pad2(number) { return (number < 10 ? '0' : '') + number; }
+  function timeMs(value) {
+    if (typeof value === 'number' && isFinite(value)) return value;
+    if (typeof value !== 'string' || !value) return null;
+    var parsed = Date.parse(value);
+    return isFinite(parsed) ? parsed : null;
+  }
+  function clockText(ms) {
+    var date = new Date(ms);
+    return pad2(date.getHours()) + ':' + pad2(date.getMinutes());
+  }
+  var PLAIN_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  function dayLabel(ms) {
+    var date = new Date(ms);
+    var now = new Date(Date.now());
+    var thenDay = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+    var nowDay = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    var days = Math.round((nowDay - thenDay) / 86400000);
+    if (days === 0) return 'today';
+    if (days === 1) return 'yesterday';
+    var label = PLAIN_MONTHS[date.getMonth()] + ' ' + date.getDate();
+    if (date.getFullYear() !== now.getFullYear()) label += ' ' + date.getFullYear();
+    return label;
+  }
+  function friendlyAgo(ago) {
+    if (!ago) return '';
+    var text = String(ago).trim();
+    if (text === 'so far') return text;
+    var match = text.match(/^(\\d+)\\s*([smhd])(?:\\s+ago)?$/i);
+    if (!match) return text;
+    var count = Number(match[1]);
+    var unit = match[2].toLowerCase();
+    var word = unit === 's' ? 'sec' : unit === 'm' ? 'min' : unit === 'h' ? 'hr' : 'day';
+    return count + ' ' + word + (unit === 'd' && count !== 1 ? 's' : '') + ' ago';
+  }
+  function plainWhen(value, ago) {
+    var ms = timeMs(value);
+    if (ms === null) return friendlyAgo(ago) || (value ? String(value) : '');
+    var text = dayLabel(ms) + ' ' + clockText(ms);
+    var rel = friendlyAgo(ago);
+    if (rel && rel !== 'so far') text += ' (' + rel + ')';
+    return text;
+  }
+  // Vajra launches bash, zsh and fish without startup files; those exec rows are the shell's
+  // own setup, not something the agent chose, so the timeline keeps them behind a toggle.
+  function isShellStartupRow(row) {
+    if (!row || row.kind !== 'cmd') return false;
+    var text = String(row.text || '').trim();
+    if (!/^(?:\\S*\\/)?(?:bash|sh|zsh|fish|dash)(?:\\s|$)/.test(text)) return false;
+    return /(?:^|\\s)(?:--noprofile|--norc|--no-config|-f)(?:\\s|$)/.test(text);
+  }
+  // The same explicit rules and staged changes the Files tab summary draws from, reduced
+  // to one plain sentence for the Overview card.
+  function overviewFilesSummary() {
+    if (!controlRules) return null;
+    var rules = Object.create(null);
+    (controlRules.rules || []).forEach(function (rule) {
+      if (!rule || typeof rule.path !== 'string' || rule.path === '') return;
+      rules[rule.path] = { path: rule.path, isDir: !!rule.isDir, rights: rule.rights || null };
+    });
+    var root = { read: !!(controlRules.default && controlRules.default.read), write: false, delete: false, create: !!(controlRules.default && controlRules.default.create) };
+    var draft = draftOf(controlStatus);
+    if (draft) {
+      (draft.rights || []).forEach(function (entry) {
+        if (!entry || typeof entry.path !== 'string') return;
+        if (entry.path === '') { root = entry.after || root; return; }
+        rules[entry.path] = { path: entry.path, isDir: !!entry.isDir, rights: entry.after || null };
+      });
+    }
+    Object.keys(controlPendingRights).forEach(function (path) {
+      var rights = controlPendingRights[path];
+      if (path === '') { root = rights; return; }
+      var existing = rules[path];
+      var listed = existing ? null : treeEntryByPath(path);
+      rules[path] = { path: path, isDir: existing ? existing.isDir : !!(listed && listed.isDir), rights: rights };
+    });
+    var groups = { full: [], edit: [], add: [], read: [], hidden: [] };
+    if (root.create) groups.add.push('project root');
+    Object.keys(rules).forEach(function (path) {
+      var rule = rules[path];
+      var level = ctlLevelOf(rule.isDir, rule.rights, false);
+      groups[level].push(path + (rule.isDir ? '/' : ''));
+    });
+    var parts = [];
+    CTL_LEVEL_ORDER.forEach(function (level) {
+      if (!groups[level].length) return;
+      groups[level].sort(function (a, b) { return a.localeCompare(b); });
+      parts.push(ctlLevelLabel(level) + ': ' + groups[level].join(', '));
+    });
+    parts.push('everything else ' + ctlLevelLabel(ctlLevelOf(true, controlDefaultRights(), false)).toLowerCase());
+    return parts.join(' · ');
+  }
+  function blockedFileAttemptsCount(detail) {
+    var session = detail.session;
+    if (session.deniedFileAttempts !== null && session.deniedFileAttempts !== undefined) return session.deniedFileAttempts;
+    if (!detail.fileOperations) return 0;
+    return detail.fileOperations.reduce(function (sum, attempt) {
+      return sum + (attempt.denied || []).reduce(function (inner, entry) { return inner + (entry.count || 1); }, 0);
+    }, 0);
+  }
+
   function renderOverview(into, detail) {
     var session = detail.session;
     if (session.overload) line(into, 'Overload ' + session.overload.level + ': ' + session.overload.why, 'muted');
     if (session.state === 'stale') line(into, 'This session is stale: its recorded process is gone. What follows is the record as it was left.', 'muted');
     if (session.state === 'running') line(into, 'Still running: this record is partial and grows as the agent works.', 'muted');
-    fieldList(into, [
-      ['State', session.state],
-      ['Started', session.startedAt ? session.startedAt + ' (' + session.age + ' ago)' : null],
-      ['Command', session.command && session.command.length ? session.command.join(' ') : null],
-      ['Network', (session.network || 'unknown') + (session.allowlistSize === null || session.allowlistSize === undefined ? '' : ' · allowlist ' + session.allowlistSize)],
-      ['Denied file attempts', session.deniedFileAttempts === null || session.deniedFileAttempts === undefined ? null : session.deniedFileAttempts === 0 ? '0' : session.deniedFileAttempts + ' (policy evaluation; the kernel verdict is not observed)'],
-    ]);
-    var more = el('details');
-    more.appendChild(el('summary', '', 'More details'));
-    more.open = moreOpen;
-    more.ontoggle = function () { moreOpen = more.open; };
-    fieldList(more, [
+    if (session.startedAt) line(into, 'Started ' + plainWhen(session.startedAt, session.age) + '.', 'muted');
+
+    var can = el('section', 'overview-card');
+    can.id = 'overview-can';
+    can.appendChild(el('h3', '', 'What the agent can do'));
+    function linkRow(label, text, tab) {
+      var button = el('button', 'overview-row');
+      button.type = 'button';
+      button.appendChild(el('span', 'overview-label', label));
+      button.appendChild(el('span', 'overview-value', text));
+      button.setAttribute('aria-label', label + ': ' + text);
+      button.title = 'Open ' + tab.charAt(0).toUpperCase() + tab.slice(1);
+      button.onclick = function () { openTab(tab); };
+      can.appendChild(button);
+    }
+    var filesText = overviewFilesSummary();
+    linkRow('Files', filesText === null ? 'See Files' : filesText, 'files');
+    var networkText;
+    if (session.network === 'open') networkText = 'Open';
+    else if (session.network === 'restricted') networkText = 'Restricted' + (session.allowlistSize === null || session.allowlistSize === undefined ? '' : ': ' + session.allowlistSize + ' allowed host' + (session.allowlistSize === 1 ? '' : 's'));
+    else if (session.network === 'learning') networkText = 'Learning (allows hosts as the agent tries them)';
+    else networkText = 'See Network';
+    linkRow('Network', networkText, 'network');
+    var gitMode = null;
+    if (controlSessionId === session.id && controlStatus) {
+      var stagedGit = controlPendingGit || (controlStatus.draft && controlStatus.draft.git ? controlStatus.draft.git.to : null);
+      gitMode = stagedGit || controlStatus.git || 'read-only';
+    }
+    linkRow('Git', gitMode === null ? 'See Files' : gitMode === 'commit' ? 'can commit' : 'read only', 'files');
+    into.appendChild(can);
+
+    var blocked = el('section', 'overview-card');
+    blocked.id = 'overview-blocked';
+    blocked.appendChild(el('h3', '', 'Blocked'));
+    var fileBlocked = blockedFileAttemptsCount(detail);
+    var refusedHosts = detail.hosts.filter(function (host) { return host.denied > 0; }).length;
+    if (!fileBlocked && !refusedHosts) line(blocked, 'Nothing blocked.');
+    else {
+      if (fileBlocked) {
+        var fileRow = el('div', 'overview-blocked-row');
+        fileRow.appendChild(el('span', '', fileBlocked + ' blocked file attempt' + (fileBlocked === 1 ? '' : 's')));
+        var seeFiles = el('button', 'secondary', 'See Files');
+        seeFiles.type = 'button';
+        seeFiles.onclick = function () { openTab('files'); };
+        fileRow.appendChild(seeFiles);
+        blocked.appendChild(fileRow);
+      }
+      if (refusedHosts) {
+        var hostRow = el('div', 'overview-blocked-row');
+        hostRow.appendChild(el('span', '', refusedHosts + ' refused host' + (refusedHosts === 1 ? '' : 's')));
+        var seeNetwork = el('button', 'secondary', 'See Network');
+        seeNetwork.type = 'button';
+        seeNetwork.onclick = function () { openTab('network'); };
+        hostRow.appendChild(seeNetwork);
+        blocked.appendChild(hostRow);
+      }
+    }
+    into.appendChild(blocked);
+
+    var happened = el('section', 'overview-card');
+    happened.id = 'overview-happened';
+    happened.appendChild(el('h3', '', 'What happened'));
+    var created = detail.changes.created.length;
+    var modified = detail.changes.modified.length;
+    var deleted = detail.changes.deleted.length;
+    var changed = created + modified + deleted;
+    line(happened, changed === 0 ? 'No files changed.' : changed + ' file' + (changed === 1 ? '' : 's') + ' changed (' + created + ' created, ' + modified + ' modified, ' + deleted + ' deleted).', 'overview-happened');
+    if (!detail.commands) line(happened, 'Commands were not recorded for this session.', 'overview-happened');
+    else if (!detail.commands.total) line(happened, 'No commands run yet.', 'overview-happened');
+    else line(happened, detail.commands.total + ' command' + (detail.commands.total === 1 ? '' : 's') + ' run.', 'overview-happened');
+    var reached = detail.hosts.filter(function (host) { return host.allowed > 0; }).length;
+    if (session.sources && session.sources.net === false) line(happened, 'Hosts were not recorded for this session.', 'overview-happened');
+    else if (!reached) line(happened, 'No hosts reached yet.', 'overview-happened');
+    else line(happened, reached + ' host' + (reached === 1 ? '' : 's') + ' reached.', 'overview-happened');
+    var overviewActions = el('div', 'overview-actions');
+    var seeActivity = el('button', 'secondary', 'See Activity');
+    seeActivity.type = 'button';
+    seeActivity.onclick = function () { openTab('activity'); };
+    overviewActions.appendChild(seeActivity);
+    happened.appendChild(overviewActions);
+    into.appendChild(happened);
+
+    var technical = el('details', 'technical-notes');
+    technical.open = moreOpen;
+    technical.ontoggle = function () { moreOpen = technical.open; };
+    technical.appendChild(el('summary', '', 'Technical notes'));
+    fieldList(technical, [
       ['Session', session.id],
       ['Name', session.name],
       ['Agent', session.agent],
       ['Project', session.project],
-      ['Ended', session.endedAt],
+      ['Command', session.command && session.command.length ? session.command.join(' ') : null],
+      ['State', session.state],
+      ['Started', session.startedAt ? plainWhen(session.startedAt, session.age) : null],
+      ['Ended', session.endedAt ? plainWhen(session.endedAt, null) : null],
       ['Duration', Math.round((session.durationMs || 0) / 1000) + 's'],
       ['Exit code', session.exitCode === null || session.exitCode === undefined ? null : String(session.exitCode)],
       ['PID', session.pid],
@@ -1380,28 +1585,63 @@ ${systemScript}
       ['Policy', session.policy],
       ['Recorded', 'hosts ' + yesNo(session.sources.net) + ', commands ' + yesNo(session.sources.exec) + ', file operations ' + yesNo(session.sources.files) + ', project changes ' + yesNo(session.sources.changes)],
     ]);
-    into.appendChild(more);
-    var count = detail.changes.created.length + detail.changes.modified.length + detail.changes.deleted.length;
-    line(into, 'Files changed so far: ' + count + ' (' + detail.changes.created.length + ' created, ' + detail.changes.modified.length + ' modified, ' + detail.changes.deleted.length + ' deleted)' + (session.liveChanges ? ' — computed now, the session has not ended' : '') + '. See the Files tab.', 'muted');
-    into.appendChild(el('h3', '', 'Notes'));
-    renderNotes(into, detail);
+    technical.appendChild(el('h4', '', 'Notes'));
+    renderNotes(technical, detail);
+    into.appendChild(technical);
   }
 
   var TIMELINE_KINDS = ['cmd', 'net', 'file', 'note'];
+  var TIMELINE_KIND_LABELS = { cmd: 'Commands', net: 'Network', file: 'Files', note: 'Notes' };
+  var TIMELINE_KIND_BADGES = { cmd: 'Command', net: 'Network', file: 'File', note: 'Note' };
+
+  // Activity keeps the old Timeline and Commands together behind a switch whose pressed state
+  // is its filled style, so the two views are one tab and one choice.
+  function renderActivity(into, detail) {
+    var switchRow = el('div', 'rowline activity-switch');
+    switchRow.setAttribute('role', 'group');
+    switchRow.setAttribute('aria-label', 'Activity view');
+    [['timeline', 'Timeline'], ['programs', 'By program']].forEach(function (pair) {
+      var button = el('button', 'toggle-chip', pair[1]);
+      button.type = 'button';
+      button.setAttribute('aria-pressed', activityView === pair[0] ? 'true' : 'false');
+      button.onclick = function () {
+        activityView = pair[0];
+        timelineFilterActive = false;
+        detailFocusKind = null;
+        if (lastDetail) renderDetail(lastDetail); else pollDetail();
+      };
+      switchRow.appendChild(button);
+    });
+    into.appendChild(switchRow);
+    if (activityView === 'programs') renderCommands(into, detail);
+    else renderTimeline(into, detail);
+  }
 
   function renderTimeline(into, detail) {
-    var chips = el('div', 'rowline');
+    var chips = el('div', 'rowline timeline-chips');
     TIMELINE_KINDS.forEach(function (kind) {
-      var chip = el('button', timelineKinds[kind] ? '' : 'secondary', kind);
+      var chip = el('button', 'toggle-chip', TIMELINE_KIND_LABELS[kind]);
       chip.type = 'button';
       chip.setAttribute('aria-pressed', timelineKinds[kind] ? 'true' : 'false');
       chip.onclick = function () {
         timelineKinds[kind] = !timelineKinds[kind];
         timelineFilterActive = false;
+        detailFocusKind = null;
         if (lastDetail) renderDetail(lastDetail); else pollDetail();
       };
       chips.appendChild(chip);
     });
+    var startupChip = el('button', 'toggle-chip', 'Shell startup');
+    startupChip.type = 'button';
+    startupChip.title = 'The shell\\u2019s own startup command, such as /bin/bash --noprofile --norc';
+    startupChip.setAttribute('aria-pressed', timelineStartupLines ? 'true' : 'false');
+    startupChip.onclick = function () {
+      timelineStartupLines = !timelineStartupLines;
+      timelineFilterActive = false;
+      detailFocusKind = null;
+      if (lastDetail) renderDetail(lastDetail); else pollDetail();
+    };
+    chips.appendChild(startupChip);
     into.appendChild(chips);
     var boxRow = el('div', 'rowline');
     var box = document.createElement('input');
@@ -1426,24 +1666,60 @@ ${systemScript}
       });
     }
     if (!detail.commands) {
-      line(into, 'Commands were not recorded for this session \\u2014 it predates exec recording by default, so this timeline has no command rows.', 'muted');
+      line(into, 'Commands were not recorded for this session \\u2014 it was recorded before command recording was on by default, so there are no command rows here.', 'muted');
     }
     var needle = timelineFilter.trim().toLowerCase();
-    var rows = (detail.timeline || []).filter(function (row) {
-      return timelineKinds[row.kind] && (!needle || row.text.toLowerCase().indexOf(needle) >= 0);
+    var allRows = detail.timeline || [];
+    var rows = allRows.filter(function (row) {
+      if (!timelineKinds[row.kind]) return false;
+      if (isShellStartupRow(row) && !timelineStartupLines) return false;
+      return !needle || row.text.toLowerCase().indexOf(needle) >= 0;
     });
     if (!rows.length) {
-      line(into, detail.timeline && detail.timeline.length ? 'Nothing matches those filters.' : 'Nothing recorded yet.');
+      line(into, allRows.length ? 'No activity matches those filters.' : 'Nothing recorded yet. Activity appears here as the agent works.');
     }
     var fileHeadingShown = false;
+    var lastDay = null;
+    var lastMinute = null;
     rows.forEach(function (row) {
-      if (row.kind === 'file' && !fileHeadingShown) {
-        fileHeadingShown = true;
-        line(into, 'Files changed so far');
+      if (row.kind === 'file') {
+        if (!fileHeadingShown) {
+          fileHeadingShown = true;
+          line(into, 'Files changed so far', 'timeline-day');
+        }
+        var fileRow = el('div', 'rowline timeline-row');
+        var fileTime = el('span', 'timeline-time', 'so far');
+        fileTime.title = 'files changed so far';
+        fileRow.appendChild(fileTime);
+        fileRow.appendChild(el('span', 'badge', TIMELINE_KIND_BADGES[row.kind] || row.kind));
+        fileRow.appendChild(el('span', '', row.text));
+        into.appendChild(fileRow);
+        lastDay = null;
+        lastMinute = null;
+        return;
       }
-      var rowLine = el('div', 'rowline');
-      rowLine.appendChild(el('span', 'muted mono', row.ago));
-      rowLine.appendChild(el('span', 'badge', row.kind));
+      var ms = timeMs(row.t);
+      var clock;
+      if (ms !== null) {
+        var day = dayLabel(ms);
+        if (day !== lastDay) {
+          lastDay = day;
+          lastMinute = null;
+          line(into, day.charAt(0).toUpperCase() + day.slice(1), 'timeline-day');
+        }
+        clock = clockText(ms);
+        if (clock !== lastMinute) {
+          lastMinute = clock;
+          line(into, clock, 'timeline-minute');
+        }
+      } else {
+        clock = 'so far';
+      }
+      var rowLine = el('div', 'rowline timeline-row');
+      var timeSpan = el('span', 'timeline-time', clock);
+      timeSpan.title = friendlyAgo(row.ago) || row.ago || '';
+      rowLine.appendChild(timeSpan);
+      rowLine.appendChild(el('span', 'badge', TIMELINE_KIND_BADGES[row.kind] || row.kind));
       rowLine.appendChild(el('span', row.kind === 'cmd' ? 'mono' : '', row.text));
       into.appendChild(rowLine);
     });
@@ -1453,12 +1729,12 @@ ${systemScript}
   }
 
   function renderCommands(into, detail) {
-    if (!detail.commands) { line(into, 'Commands were not recorded for this session \\u2014 it was recorded before exec was on by default, so there are no command rows to group.'); return; }
+    if (!detail.commands) { line(into, 'Commands were not recorded for this session \\u2014 it was recorded before command recording was on by default, so there are no commands to group.'); return; }
     var boxRow = el('div', 'rowline');
     boxRow.appendChild(filterBox('Filter commands', 'Filter commands by program name or command line', commandsFilter, 'commands', function (value) { commandsFilter = value; }));
     into.appendChild(boxRow);
     line(into, detail.commands.total + ' commands run (' + detail.commands.programs.length + ' programs)');
-    if (!detail.commands.programs.length) { line(into, 'None recorded yet.'); return; }
+    if (!detail.commands.programs.length) { line(into, 'No commands yet. They appear here as the agent runs them.'); return; }
     var needle = commandsFilter.trim().toLowerCase();
     var programs = detail.commands.programs.filter(function (program) {
       if (!needle) return true;
@@ -1468,7 +1744,7 @@ ${systemScript}
     if (needle) line(into, programs.length + ' of ' + detail.commands.programs.length + ' programs match.', 'muted');
     if (!programs.length) { line(into, 'No commands match that filter.'); return; }
     programs.forEach(function (program) {
-      var head = el('div', 'rowline');
+      var head = el('div', 'rowline program-head');
       var toggle = el('button', 'secondary', (expandedPrograms[program.name] ? '\\u25be ' : '\\u25b8 ') + program.name + ' \\u00d7' + program.count);
       toggle.type = 'button';
       toggle.setAttribute('aria-expanded', expandedPrograms[program.name] ? 'true' : 'false');
@@ -1479,19 +1755,17 @@ ${systemScript}
         if (lastDetail) renderDetail(lastDetail); else pollDetail();
       };
       head.appendChild(toggle);
-      if (program.lastSeenAgo) head.appendChild(el('span', 'muted', 'last seen ' + program.lastSeenAgo));
-      // A parent is shown only when the exec events carried a ppid; the data
-      // layer sends null parents otherwise, so nothing is invented here.
-      if (program.parents) {
-        head.appendChild(el('span', 'muted', 'under ' + program.parents.join(', ') + (program.omittedParents ? ' +' + program.omittedParents + ' more' : '')));
-      }
+      // Parent pids are internal numbers a reader cannot follow, so the group names only the
+      // program, its count and when it last ran; the toggle expands to the exact command lines.
+      if (program.lastSeenAt) head.appendChild(el('span', 'muted', 'last run ' + plainWhen(program.lastSeenAt, program.lastSeenAgo)));
+      else if (program.lastSeenAgo) head.appendChild(el('span', 'muted', 'last run ' + friendlyAgo(program.lastSeenAgo)));
       into.appendChild(head);
       if (expandedPrograms[program.name]) {
         // A name match shows every kept line; a line-only match shows just
         // the lines that match, so a search for one line is not buried.
         var nameMatches = !needle || program.name.toLowerCase().indexOf(needle) >= 0;
         var shownLines = nameMatches ? program.lines : program.lines.filter(function (commandLine) { return commandLine.toLowerCase().indexOf(needle) >= 0; });
-        if (!shownLines.length) line(into, 'None recorded yet.', 'muted');
+        if (!shownLines.length) line(into, 'No command lines recorded for this program.', 'muted');
         shownLines.forEach(function (commandLine) { line(into, '$ ' + commandLine, 'mono'); });
         if (program.omittedLines && nameMatches) line(into, '+' + program.omittedLines + ' more distinct command lines not shown', 'muted');
       }
@@ -2275,11 +2549,10 @@ ${systemScript}
   }
 
   var TABS = [
-    ['timeline', 'Timeline', renderTimeline],
     ['overview', 'Overview', renderOverview],
-    ['network', 'Network', renderNetwork],
     ['files', 'Files', renderFiles],
-    ['commands', 'Commands', renderCommands],
+    ['network', 'Network', renderNetwork],
+    ['activity', 'Activity', renderActivity],
     ['settings', 'Settings', renderSettings],
   ];
 
@@ -2296,9 +2569,18 @@ ${systemScript}
     detailEl.appendChild(wrap);
   }
 
-  function openTab(name) { activeTab = name; tabChosen = true; actionMenuOpen = false; timelineFilterActive = false; detailFocusKind = null; pollDetail(); }
+  // Old links and callers still name the old Timeline and Commands keys: those map to the Activity
+  // tab, with the matching sub-view chosen for the old Commands key.
+  function openTab(name) {
+    if (name === 'timeline') { activityView = 'timeline'; name = 'activity'; }
+    else if (name === 'commands') { activityView = 'programs'; name = 'activity'; }
+    activeTab = name;
+    actionMenuOpen = false;
+    timelineFilterActive = false;
+    detailFocusKind = null;
+    pollDetail();
+  }
 
-  // Each alert is also the way to the tab that explains it.
   // Each alert is a clear row and the way to the tab that explains it.
   function renderAttention(into, detail) {
     var session = detail.session;
@@ -2326,12 +2608,11 @@ ${systemScript}
     box.appendChild(el('p', '', 'To start one, run vajra in a project folder (or vajra claude, vajra opencode, vajra codex, or vajra run -- <command>); then pick it from the list.'));
     var tabs = el('dl', 'guide-tabs');
     [
-      ['Overview', 'Session state, command, network mode and notes.'],
-      ['Files', 'File changes and the permissions the agent runs with.'],
-      ['Network', 'Hosts reached and refused, and the network rules.'],
-      ['Activity', 'The Timeline tab: every command, host and file change, newest first.'],
-      ['Commands', 'Commands the session ran, grouped by program.'],
-      ['Settings', 'This session\u2019s settings and defaults for new sessions.'],
+      ['Overview', 'What the agent can do, what was blocked and what happened, in plain words.'],
+      ['Files', 'Which folders and files the agent can read, change or not see, and blocked attempts.'],
+      ['Network', 'Which hosts the agent can reach, and hosts it was refused.'],
+      ['Activity', 'Every command, host and file change, newest first, or grouped by program.'],
+      ['Settings', 'This session\u2019s settings and the defaults for new sessions.'],
     ].forEach(function (item) {
       tabs.appendChild(el('dt', '', item[0]));
       tabs.appendChild(el('dd', '', item[1]));
@@ -2360,8 +2641,6 @@ ${systemScript}
       return;
     }
     var session = detail.session;
-    // Until the user picks a tab, a running session opens on what it is doing.
-    if (!tabChosen) activeTab = session.state === 'running' ? 'timeline' : 'overview';
     var card = el('section', 'session-card');
     var head = el('div'); head.id = 'detail-head';
     var titleEl = el('h2', '', session.name || baseName(session.project) || session.id);
@@ -2443,8 +2722,9 @@ ${systemScript}
     });
     // The Settings tab asks for its own answer, and only while it is showing.
     var settingsView = running && activeTab === 'settings' ? controlView('/settings') : Promise.resolve(null);
-    // The project-wide rule summary asks for the session's explicit rules only while Files is showing.
-    var rulesView = running && activeTab === 'files' ? controlView('/rules') : Promise.resolve(null);
+    // The project-wide rule summary feeds both the Files tab and the Overview's "What the agent can do" card.
+    var rulesShown = activeTab === 'files' || activeTab === 'overview';
+    var rulesView = running && rulesShown ? controlView('/rules') : Promise.resolve(null);
     var requests = [api('/api/sessions/' + encodeURIComponent(id)), statusView, networkView].concat(listViews).concat([rulesView, settingsView]);
     return Promise.all(requests).then(function (results) {
       // A late answer for a session that is no longer selected must not overwrite the one now shown:
@@ -2474,7 +2754,7 @@ ${systemScript}
         });
         controlListsError = listsError;
         var rulesResult = results[listEnd];
-        if (activeTab === 'files') {
+        if (rulesShown) {
           if (rulesResult && rulesResult.data) {
             controlRules = rulesResult.data;
             controlRulesError = null;

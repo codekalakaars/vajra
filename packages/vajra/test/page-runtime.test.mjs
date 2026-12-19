@@ -285,7 +285,7 @@ test('dashboard: zero sessions shows the empty state', async () => {
   assert.match(h.textOf('session-list'), /vajra claude/)
 })
 
-test('dashboard: one running session renders timeline, overview, commands, network, files and notes', async () => {
+test('dashboard: one running session defaults to Overview and renders every tab', async () => {
   const { harness: h } = bootDashboard({
     sessions: [uiSummary('sess-1', { name: 'my session' })],
     details: { 'sess-1': uiDetail() },
@@ -296,21 +296,33 @@ test('dashboard: one running session renders timeline, overview, commands, netwo
   assert.equal(h.byId('status').hidden, false)
   assert.match(h.textOf('session-list'), /my session/)
   assert.match(h.textOf('session-list'), /running/)
-  assert.equal(tabButton(h, 'Timeline').className, 'tab active')
+  assert.equal(tabButton(h, 'Overview').className, 'tab active')
+  assert.deepEqual(h.byId('tabs').children.map(el => el.textContent), ['Overview', 'Files', 'Network', 'Activity', 'Settings'])
+  assert.match(h.visibleText(), /What the agent can do/)
+  assert.match(h.visibleText(), /What happened/)
+  assert.match(h.visibleText(), /3 files changed \(1 created, 1 modified, 1 deleted\)/)
+  assert.match(h.visibleText(), /3 commands run/)
+  assert.match(h.visibleText(), /1 host reached/)
+  assert.match(h.visibleText(), /claude --resume abc/)
+  assert.match(h.visibleText(), /halfway there/, 'notes sit under Technical notes on the overview')
+
+  await clickTab(h, 'Activity')
+  assert.equal(tabButton(h, 'Activity').className, 'tab active')
   assert.match(h.visibleText(), /make test/)
   assert.match(h.visibleText(), /api\.example:443 allowed/)
   assert.match(h.visibleText(), /created new\.txt/)
   assert.match(h.visibleText(), /Files changed so far/)
+  assert.ok(!h.visibleText().includes('started looking'), 'notes are hidden by default in the timeline')
+  h.click(h.button('Notes'))
+  await h.flush()
+  assert.match(h.visibleText(), /started looking/, 'the Notes chip shows notes')
 
-  await clickTab(h, 'Overview')
-  assert.equal(tabButton(h, 'Overview').className, 'tab active')
-  assert.match(h.visibleText(), /claude --resume abc/)
-  assert.match(h.visibleText(), /Files changed so far: 3 \(1 created, 1 modified, 1 deleted\)/)
-
-  await clickTab(h, 'Commands')
+  h.click(h.button('By program'))
+  await h.flush()
   assert.match(h.visibleText(), /3 commands run \(2 programs\)/)
   assert.match(h.visibleText(), /make ×2/)
-  assert.match(h.visibleText(), /under sh/)
+  assert.match(h.visibleText(), /last run 1 min ago/)
+  assert.ok(!h.visibleText().includes('under sh'), 'parent pids are hidden')
   h.click(h.buttons('make ×2')[0])
   await h.flush()
   assert.match(h.visibleText(), /\$ make test/)
@@ -337,9 +349,58 @@ test('dashboard: one running session renders timeline, overview, commands, netwo
   assert.match(h.visibleText(), /not in view: secret\.txt/)
   assert.match(h.visibleText(), /denied by policy evaluation: write ro\.txt \(refused, ×2\)/)
   assert.match(h.visibleText(), /fix: add "write": true to "ro\.txt"/)
+})
 
-  await clickTab(h, 'Overview')
-  assert.match(h.visibleText(), /halfway there/, 'notes are part of the overview')
+test('dashboard: Overview is the default tab with plain cards, plain times, no ISO timestamp and collapsed Technical notes', async () => {
+  const startedAt = new Date().toISOString()
+  const summary = uiSummary('sess-1', { startedAt, age: '12m', network: 'restricted', allowlistSize: 8, deniedFileAttempts: 0 })
+  const detail = uiDetail({ startedAt, age: '12m', network: 'restricted', allowlistSize: 8, deniedFileAttempts: 0 }, {
+    hosts: [],
+    changes: { created: [], modified: [], deleted: [] },
+    commands: { total: 0, lines: [], programs: [] },
+    notes: ['the before/after comparison covers only the parts of the project this session could write'],
+  })
+  const { harness: h } = bootDashboard({
+    sessions: [summary],
+    details: { 'sess-1': detail },
+    control: { 'sess-1': uiControl({ git: 'commit' }) },
+    rules: {
+      'sess-1': {
+        default: { read: true, write: false, delete: false, create: false },
+        rules: [
+          { path: 'src', isDir: true, rights: { read: true, write: true, delete: false, create: false } },
+          { path: 'secrets', isDir: true, rights: { read: false, write: false, delete: false, create: false } },
+        ],
+      },
+    },
+  })
+  await h.flush()
+  assert.equal(tabButton(h, 'Overview').className, 'tab active')
+  const text = h.visibleText()
+  assert.match(text, /What the agent can do/)
+  assert.match(text, /Edit: src\/ · Hidden: secrets\/ · everything else read only/)
+  assert.match(text, /Restricted: 8 allowed hosts/)
+  assert.match(text, /Git\ncan commit/)
+  assert.match(text, /Nothing blocked\./)
+  assert.match(text, /No files changed\./)
+  assert.match(text, /No commands run yet\./)
+  assert.match(text, /No hosts reached yet\./)
+  assert.match(text, /Started today \d{2}:\d{2} \(12 min ago\)\./)
+  assert.ok(!/\d{4}-\d{2}-\d{2}T/.test(text), 'no ISO timestamp appears on the Overview')
+  assert.ok(!text.includes('allowlist'), 'no allowlist jargon')
+  assert.ok(!text.includes('policy evaluation'), 'no policy jargon')
+  const tech = h.all('details').find(el => el.className.includes('technical-notes'))
+  assert.ok(tech, 'Technical notes is a details element')
+  assert.equal(tech.open, false, 'Technical notes starts collapsed')
+  assert.equal(tech.children[0].textContent, 'Technical notes')
+  assert.ok(tech.textContent.includes('the before/after comparison'))
+  assert.ok(h.fetchCalls.some(call => call.url === '/api/sessions/sess-1/control/rules'), 'the cards reuse the Files rules answer')
+  const rows = h.all('.overview-row')
+  assert.equal(rows.length, 3, 'Files, Network and Git each link to their tab')
+  assert.ok(rows.every(el => el.tagName === 'BUTTON'))
+  h.click(rows.find(el => el.textContent.startsWith('Network')))
+  await h.flush()
+  assert.equal(tabButton(h, 'Network').className, 'tab active')
 })
 
 test('dashboard: Allow now posts to the session control endpoint and reports the live result', async () => {
@@ -561,7 +622,11 @@ test('dashboard: the timeline text filter and kind chips survive a poll', async 
     details: { 'sess-1': uiDetail() },
   })
   await h.flush()
-  assert.equal(tabButton(h, 'Timeline').className, 'tab active')
+  await clickTab(h, 'Activity')
+  assert.equal(tabButton(h, 'Activity').className, 'tab active')
+  const chip = label => h.all('.toggle-chip').find(el => el.textContent === label)
+  assert.equal(chip('Notes').getAttribute('aria-pressed'), 'false', 'notes are off by default')
+  assert.ok(!h.visibleText().includes('started looking'), 'notes are hidden by default')
 
   const box = h.document.querySelectorAll('input').find(el => el.placeholder === 'Search this timeline')
   assert.ok(box, 'timeline search box exists')
@@ -577,9 +642,82 @@ test('dashboard: the timeline text filter and kind chips survive a poll', async 
 
   h.input(boxAfter, '')
   await h.flush()
-  h.click(h.buttons('note')[0])
+  h.click(chip('Notes'))
   await h.flush()
-  assert.ok(!h.visibleText().includes('started looking'))
+  assert.equal(chip('Notes').getAttribute('aria-pressed'), 'true', 'the chip reports it is on')
+  assert.match(h.visibleText(), /started looking/, 'the Notes chip shows notes')
+  h.click(chip('Notes'))
+  await h.flush()
+  assert.ok(!h.visibleText().includes('started looking'), 'toggling Notes again hides them')
+})
+
+test('dashboard: timeline chips show pressed state, hide notes and shell startup lines until toggled, and use plain clock times', async () => {
+  const now = Date.now()
+  const minute = 60_000
+  const detail = uiDetail({}, {
+    timeline: [
+      { kind: 'file', t: null, ago: 'so far', text: 'created new.txt' },
+      { kind: 'cmd', t: now, ago: '1m ago', text: '/bin/bash --noprofile --norc' },
+      { kind: 'cmd', t: now - minute, ago: '2m ago', text: 'make test' },
+      { kind: 'net', t: now - 2 * minute, ago: '3m ago', text: 'api.example:443 allowed' },
+      { kind: 'note', t: now - 3 * minute, ago: '4m ago', text: 'a private note' },
+    ],
+  })
+  const { harness: h } = bootDashboard({ sessions: [uiSummary('sess-1')], details: { 'sess-1': detail } })
+  await h.flush()
+  await clickTab(h, 'Activity')
+  const chip = label => h.all('.toggle-chip').find(el => el.textContent === label)
+  assert.deepEqual(['Commands', 'Network', 'Files', 'Notes', 'Shell startup'].map(label => chip(label).getAttribute('aria-pressed')), ['true', 'true', 'true', 'false', 'false'])
+  assert.equal(chip('Timeline').getAttribute('aria-pressed'), 'true')
+  assert.equal(chip('By program').getAttribute('aria-pressed'), 'false')
+  assert.ok(!h.visibleText().includes('/bin/bash --noprofile --norc'), 'the shell startup line is hidden by default')
+  assert.ok(!h.visibleText().includes('a private note'), 'notes are hidden by default')
+  assert.match(h.visibleText(), /make test/)
+
+  const makeRow = h.all('.timeline-row').find(el => el.textContent.includes('make test'))
+  const timeEl = makeRow.children[0]
+  assert.match(timeEl.textContent, /^\d{2}:\d{2}$/, 'rows show a clock time')
+  assert.match(timeEl.title, /min ago$/, 'the relative time is in the title')
+  assert.ok(h.all('.timeline-day').length >= 1, 'days group rows')
+  assert.ok(h.all('.timeline-minute').some(el => /^\d{2}:\d{2}$/.test(el.textContent)), 'minutes group rows')
+
+  h.click(chip('Shell startup'))
+  await h.flush()
+  assert.equal(chip('Shell startup').getAttribute('aria-pressed'), 'true')
+  assert.match(h.visibleText(), /\/bin\/bash --noprofile --norc/)
+  h.click(chip('Notes'))
+  await h.flush()
+  assert.equal(chip('Notes').getAttribute('aria-pressed'), 'true')
+  assert.match(h.visibleText(), /a private note/)
+  h.click(chip('Commands'))
+  await h.flush()
+  assert.equal(chip('Commands').getAttribute('aria-pressed'), 'false')
+  assert.ok(!h.visibleText().includes('make test'), 'turning Commands off hides command rows')
+})
+
+test('dashboard: empty activity views say what will appear there in plain words', async () => {
+  const detail = uiDetail({}, {
+    commands: { total: 0, lines: [], programs: [] },
+    timeline: [],
+    hosts: [],
+    changes: { created: [], modified: [], deleted: [] },
+    notes: [],
+  })
+  const { harness: h } = bootDashboard({ sessions: [uiSummary('sess-1')], details: { 'sess-1': detail } })
+  await h.flush()
+  await clickTab(h, 'Activity')
+  assert.match(h.visibleText(), /Nothing recorded yet\. Activity appears here as the agent works\./)
+  h.click(h.button('By program'))
+  await h.flush()
+  assert.match(h.visibleText(), /No commands yet\. They appear here as the agent runs them\./)
+})
+
+test('dashboard: old timeline and commands tab keys still open Activity', async () => {
+  const html = renderUiPage('abc')
+  assert.ok(html.includes("if (name === 'timeline') { activityView = 'timeline'; name = 'activity'; }"), 'timeline key maps to Activity')
+  assert.ok(html.includes("else if (name === 'commands') { activityView = 'programs'; name = 'activity'; }"), 'commands key maps to Activity by program')
+  assert.ok(html.includes("['overview', 'Overview', renderOverview]"), 'Overview is the first tab')
+  assert.ok(!html.includes("['timeline', 'Timeline', renderTimeline]") && !html.includes("['commands', 'Commands', renderCommands]"), 'old tab entries are gone')
 })
 
 test('dashboard: a long list of 100 sessions renders all of them', async () => {
@@ -625,10 +763,13 @@ test('dashboard: hostile strings in every field appear only as text', async () =
   // The hostile agent name is none of the known agents and the record names a command, so it sits under Commands; switch to reach its detail pane.
   h.click(h.byId('view-commands'))
   await h.flush()
-  for (const tab of ['Overview', 'Commands', 'Network', 'Files', 'Timeline']) {
+  for (const tab of ['Overview', 'Files', 'Network', 'Activity']) {
     await clickTab(h, tab)
     assert.ok(h.visibleText().includes(HOSTILE), `${tab} shows the hostile string as text`)
   }
+  h.click(h.button('By program'))
+  await h.flush()
+  assert.ok(h.visibleText().includes(HOSTILE), 'Activity by program shows the hostile program as text')
   const tags = new Set()
   const collect = el => { tags.add(el.tagName); for (const child of el.childNodes) if (child._isElement) collect(child) }
   collect(h.document.body)
@@ -658,17 +799,20 @@ test('dashboard: a session recorded before exec recording renders every tab with
   assert.equal(tabButton(h, 'Overview').className, 'tab active')
   assert.ok(!h.visibleText().includes('undefined'), 'no invented "undefined" text on the overview')
 
-  await clickTab(h, 'Timeline')
+  await clickTab(h, 'Activity')
   assert.match(h.visibleText(), /Commands were not recorded for this session/)
-
-  await clickTab(h, 'Commands')
-  assert.match(h.visibleText(), /no command rows to group|were not recorded/)
+  assert.match(h.visibleText(), /Nothing recorded yet\. Activity appears here as the agent works\./)
+  h.click(h.button('By program'))
+  await h.flush()
+  assert.match(h.visibleText(), /no commands to group|were not recorded/)
 
   await clickTab(h, 'Network')
   assert.match(h.visibleText(), /No hosts recorded yet/)
 
   await clickTab(h, 'Overview')
   assert.match(h.visibleText(), /No notes recorded/)
+  assert.match(h.visibleText(), /Nothing blocked\./)
+  assert.match(h.visibleText(), /No files changed\./)
 })
 
 test('dashboard: an API failure shows the banner instead of throwing', async () => {
@@ -738,17 +882,19 @@ test('dashboard: session rows are keyboard-operable buttons, and the list contro
   assert.equal(h.byId('search').getAttribute('aria-label'), 'Filter sessions by project, agent, name or command')
   assert.deepEqual(h.byId('status-filter').children.map(el => el.value), ['all', 'running', 'ended', 'stale', 'failed'])
 
-  const timeline = tabButton(h, 'Timeline')
-  assert.equal(timeline.getAttribute('role'), 'tab')
+  const activity = tabButton(h, 'Activity')
+  assert.equal(activity.getAttribute('role'), 'tab')
 })
 
-test('dashboard: the commands tab filters by program or line and keeps focus while typing', async () => {
+test('dashboard: the commands view filters by program or line and keeps focus while typing', async () => {
   const { harness: h } = bootDashboard({
     sessions: [uiSummary('sess-1')],
     details: { 'sess-1': uiDetail() },
   })
   await h.flush()
-  await clickTab(h, 'Commands')
+  await clickTab(h, 'Activity')
+  h.click(h.button('By program'))
+  await h.flush()
   const box = h.document.querySelectorAll('input').find(el => el.placeholder === 'Filter commands')
   assert.ok(box, 'commands filter box exists')
   assert.equal(box.getAttribute('aria-label'), 'Filter commands by program name or command line')
@@ -881,8 +1027,8 @@ test('dashboard: kernel limits and denied-attempt facts show in the list, header
   await clickTab(h, 'Overview')
   assert.match(h.visibleText(), /Kernel limits/)
   assert.match(h.visibleText(), /active \(auto, pids\.max 512\) at \/sys\/fs\/cgroup\/vajra-test/)
-  assert.match(h.visibleText(), /Denied file attempts/)
-  assert.match(h.visibleText(), /5 \(policy evaluation; the kernel verdict is not observed\)/)
+  assert.match(h.visibleText(), /5 blocked file attempts/)
+  assert.ok(!h.visibleText().includes('policy evaluation'), 'the overview uses plain words, not policy jargon')
 
   const inactive = { cgroup: { mode: 'off', active: false, path: null, parentDir: null, reason: 'kernel cgroup limits are off for this session (--no-cgroup)', maxProcesses: null }, deniedFileAttempts: 0 }
   const second = bootDashboard({
@@ -892,7 +1038,8 @@ test('dashboard: kernel limits and denied-attempt facts show in the list, header
   await second.harness.flush()
   await clickTab(second.harness, 'Overview')
   assert.match(second.harness.visibleText(), /not active \(off \(--no-cgroup\)\)/)
-  assert.match(second.harness.visibleText(), /Denied file attempts/)
+  assert.ok(!second.harness.visibleText().includes('blocked file attempts'), 'no failed file attempt is claimed when there are none')
+  assert.match(second.harness.visibleText(), /2 refused hosts/)
 })
 
 test('dashboard: export buttons download the export text with a safe filename', async () => {
