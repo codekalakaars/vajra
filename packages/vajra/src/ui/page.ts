@@ -138,15 +138,16 @@ ${systemCss}
   .denial { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 3px 0; }
   .denial.failed { color: var(--muted); }
   .denial .name { font-family: ui-monospace, monospace; }
-  .head, .row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 320px); align-items: start; gap: 8px; padding: 4px 0; }
+  .head, .row { display: grid; grid-template-columns: minmax(160px, 0.9fr) minmax(360px, 1.6fr); align-items: start; gap: 8px; padding: 4px 0; }
   .head { color: var(--muted); font-size: 12px; border-bottom: 1px solid var(--line); padding-bottom: 6px; }
   .name { font-family: ui-monospace, monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left; }
   .caret { display: inline-block; width: 18px; padding: 0; border: none; background: transparent; color: var(--muted); cursor: pointer; font: inherit; text-align: center; }
   .kids { margin-left: 18px; border-left: 1px solid var(--line); padding-left: 8px; }
-  .access { display: flex; flex-wrap: nowrap; gap: 6px; align-items: center; min-width: 0; text-align: left; }
+  /* Wraps as a whole: a hint that cannot fit beside the select moves below it instead of shrinking to a sliver that splits words. */
+  .access { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-width: 0; text-align: left; }
   .access select { max-width: 100%; font-size: 13px; padding: 3px 6px; flex: none; }
   .access button, .access .badge, .access .level-fixed, .access .level-locked { flex: none; }
-  .access .hint { flex: 1 1 auto; min-width: 0; font-size: 11px; overflow-wrap: anywhere; }
+  .access .hint { flex: 1 1 180px; min-width: 0; font-size: 11px; overflow-wrap: break-word; }
   .access .hint.warning { color: var(--warn); }
   .level-fixed { font-size: 13px; }
   .level-fixed.level-warning { color: var(--warn); font-weight: 600; }
@@ -2429,9 +2430,13 @@ ${systemScript}
             zoneBox.className = 'system-files';
             zoneBox.appendChild(el('summary', '', 'System files'));
           } else {
-            zoneBox = el('div', 'zone-block');
+            // The per-file trace is detail most people never need, so it folds behind a one-line
+            // count; a search opens it, because then the matching lines are the point.
+            zoneBox = document.createElement('details');
+            zoneBox.className = 'zone-block';
+            zoneBox.open = !!needle;
             var parts = Object.keys(filteredByOp).filter(function (op) { return filteredByOp[op].length > 0; }).map(function (op) { return op + ' ' + filteredByOp[op].length; }).join(', ');
-            line(zoneBox, (attempt.zone || 'files') + ': ' + parts + (filteredNotInView.length ? ' (' + filteredNotInView.length + ' not in the view)' : ''), 'mono');
+            zoneBox.appendChild(el('summary', '', 'Traced operations in the ' + (attempt.zone || 'files') + ': ' + parts + (filteredNotInView.length ? ' (' + filteredNotInView.length + ' not in the view)' : '')));
           }
           Object.keys(filteredByOp).forEach(function (op) {
             filteredByOp[op].forEach(function (path) {
