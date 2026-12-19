@@ -107,7 +107,7 @@ function uiControl(overrides = {}) {
   }
 }
 
-function bootDashboard({ sessions, details = {}, control = null, posts = {}, statuses = null, networks = null, lists = null, confirm = () => true } = {}) {
+function bootDashboard({ sessions, details = {}, control = null, posts = {}, statuses = null, networks = null, lists = null, rules = null, confirm = () => true } = {}) {
   const isErrorShape = value => value !== null && typeof value === 'object' && 'status' in value && 'body' in value
   const controlFor = id => {
     const value = typeof control === 'function' ? control(id) : control?.[id] ?? uiControl()
@@ -172,6 +172,12 @@ function bootDashboard({ sessions, details = {}, control = null, posts = {}, sta
     if (typeof lists === 'function') return lists(id, path)
     return lists?.[`${id}:${path}`] ?? lists?.[path] ?? defaultList(path)
   }
+  const rulesFor = id => {
+    if (typeof rules === 'function') return rules(id)
+    const found = rules?.[id]
+    if (found !== undefined) return found
+    return { default: { read: true, write: false, delete: false, create: true }, rules: [] }
+  }
   const routes = url => {
     if (url === '/api/login') return { ok: true, secret: 'login-secret' }
     if (url === '/api/sessions') return { sessions: sessions ?? [] }
@@ -204,6 +210,8 @@ function bootDashboard({ sessions, details = {}, control = null, posts = {}, sta
       const path = new URLSearchParams(m[2] ?? '').get('path') ?? ''
       return listFor(decodeURIComponent(m[1]), path)
     }
+    m = url.match(/^\/api\/sessions\/([^/]+)\/control\/rules$/)
+    if (m) return rulesFor(decodeURIComponent(m[1]))
     m = url.match(/^\/api\/sessions\/([^/]+)\/control\/allow$/)
     if (m) return typeof posts.allow === 'function' ? posts.allow(decodeURIComponent(m[1])) : posts.allow ?? { ok: true, live: true }
     m = url.match(/^\/api\/sessions\/([^/]+)\/control\/settings$/)
@@ -1530,8 +1538,10 @@ test('dashboard: a headless run of an agent binary is an agent session, and an e
   assert.deepEqual(rowTitles(only.harness), ['claude@proj'])
 })
 
-function rightsBoxes(h) {
-  return h.all('input').filter(el => el.type === 'checkbox')
+function accessSelect(h, path) {
+  const row = h.all('.row').find(el => el.dataset.path === path)
+  assert.ok(row, `a tree row for ${path === '' ? 'project root' : path}`)
+  return row.querySelector('select')
 }
 
 test('dashboard: the Files tab edits rights and Git mode for the selected running session', async () => {
@@ -1539,29 +1549,29 @@ test('dashboard: the Files tab edits rights and Git mode for the selected runnin
   await h.flush()
   await clickTab(h, 'Files')
 
-  assert.match(h.visibleText(), /\(project root\)/)
+  assert.match(h.visibleText(), /Project root \(new files at top level\)/)
   assert.match(h.visibleText(), /a\.txt/)
   assert.match(h.visibleText(), /Git access/)
   assert.equal(h.byId('git-mode').value, 'read-only')
+  assert.match(h.visibleText(), /What the agent can do here/)
 
-  // Root first (4 boxes), then a.txt: its Write box is the sixth. Ticking it stages that path's
-  // new rights with the session; nothing is saved until the reviewed batch is saved.
-  assert.ok(rightsBoxes(h).length >= 8)
-  const writeBox = rightsBoxes(h)[5]
-  assert.equal(writeBox.checked, false)
-  writeBox.checked = true
-  h.change(writeBox)
+  // Root first, then a.txt: choosing Edit stages that path's new rights with the session;
+  // nothing is saved until the reviewed batch is saved.
+  assert.ok(h.all('.level').length >= 3)
+  const aSelect = accessSelect(h, 'a.txt')
+  assert.equal(aSelect.value, 'read')
+  h.change(aSelect, 'edit')
   await h.flush()
   const rightsPost = h.fetchCalls.find(c => c.url === '/api/sessions/sess-1/control/draft/rights')
   assert.ok(rightsPost, 'rights were staged with the selected session, not saved')
   assert.equal(rightsPost.method, 'POST')
   assert.deepEqual(rightsPost.body, { path: 'a.txt', isDir: false, read: true, write: true, delete: false, create: false })
-  assert.ok(!h.fetchCalls.some(c => c.url === '/api/sessions/sess-1/control/rights'), 'no tick saved anything on its own')
+  assert.ok(!h.fetchCalls.some(c => c.url === '/api/sessions/sess-1/control/rights'), 'no edit saved anything on its own')
 
-  // Unticking Read on the re-rendered row clears the rights that depend on it.
-  const readBox = rightsBoxes(h)[4]
-  readBox.checked = false
-  h.change(readBox)
+  // Choosing Hidden on the re-rendered row clears every right.
+  const readSelect = accessSelect(h, 'a.txt')
+  assert.equal(readSelect.value, 'read')
+  h.change(readSelect, 'hidden')
   await h.flush()
   const secondPost = h.fetchCalls.filter(c => c.url === '/api/sessions/sess-1/control/draft/rights').at(-1)
   assert.deepEqual(secondPost.body, { path: 'a.txt', isDir: false, read: false, write: false, delete: false, create: false })
@@ -1580,7 +1590,289 @@ test('dashboard: the Files tab edits rights and Git mode for the selected runnin
   const gitPost = h.fetchCalls.find(c => c.url === '/api/sessions/sess-1/control/draft/git')
   assert.ok(gitPost, 'git mode was staged with the selected session, not saved')
   assert.deepEqual(gitPost.body, { git: 'commit' })
-  assert.ok(!h.fetchCalls.some(c => c.url === '/api/sessions/sess-1/control/git'), 'the Git tick saved nothing on its own')
+  assert.ok(!h.fetchCalls.some(c => c.url === '/api/sessions/sess-1/control/git'), 'the Git change saved nothing on its own')
+})
+
+test('dashboard: access levels send the exact rights for folders, files and the project root', async () => {
+  const { harness: h } = bootDashboard({ sessions: [uiSummary('sess-1')], details: { 'sess-1': uiDetail() } })
+  await h.flush()
+  await clickTab(h, 'Files')
+
+  const rootSelect = accessSelect(h, '')
+  assert.deepEqual(rootSelect.children.filter(el => el.tagName === 'OPTION').map(el => el.value), ['read', 'add'])
+  assert.equal(rootSelect.value, 'add')
+  h.change(rootSelect, 'read')
+  await h.flush()
+  let post = h.fetchCalls.filter(c => c.url === '/api/sessions/sess-1/control/draft/rights').at(-1)
+  assert.deepEqual(post.body, { path: '', isDir: true, read: true, write: false, delete: false, create: false })
+  h.change(accessSelect(h, ''), 'add')
+  await h.flush()
+  post = h.fetchCalls.filter(c => c.url === '/api/sessions/sess-1/control/draft/rights').at(-1)
+  assert.deepEqual(post.body, { path: '', isDir: true, read: true, write: false, delete: false, create: true })
+
+  const folderOptions = accessSelect(h, 'src').children.filter(el => el.tagName === 'OPTION')
+  assert.deepEqual(folderOptions.map(el => el.value), ['hidden', 'read', 'add', 'edit', 'full'])
+  assert.deepEqual(folderOptions.map(el => el.textContent), ['Hidden', 'Read only', 'Add new files', 'Edit', 'Edit and delete'])
+  for (const [level, expected] of [
+    ['hidden', { read: false, write: false, delete: false, create: false }],
+    ['read', { read: true, write: false, delete: false, create: false }],
+    ['add', { read: true, write: false, delete: false, create: true }],
+    ['edit', { read: true, write: true, delete: false, create: false }],
+    ['full', { read: true, write: true, delete: true, create: false }],
+  ]) {
+    h.change(accessSelect(h, 'src'), level)
+    await h.flush()
+    post = h.fetchCalls.filter(c => c.url === '/api/sessions/sess-1/control/draft/rights').at(-1)
+    assert.deepEqual(post.body, { path: 'src', isDir: true, ...expected }, `folder level ${level}`)
+  }
+
+  assert.deepEqual(accessSelect(h, 'a.txt').children.filter(el => el.tagName === 'OPTION').map(el => el.value), ['hidden', 'read', 'edit'])
+  for (const [level, expected] of [
+    ['hidden', { read: false, write: false, delete: false, create: false }],
+    ['read', { read: true, write: false, delete: false, create: false }],
+    ['edit', { read: true, write: true, delete: false, create: false }],
+  ]) {
+    h.change(accessSelect(h, 'a.txt'), level)
+    await h.flush()
+    post = h.fetchCalls.filter(c => c.url === '/api/sessions/sess-1/control/draft/rights').at(-1)
+    assert.deepEqual(post.body, { path: 'a.txt', isDir: false, ...expected }, `file level ${level}`)
+  }
+})
+
+test('dashboard: a create-locked folder offers no Add new files level and shows why', async () => {
+  const reason = 'create is not supported here; use write to allow changes throughout the folder'
+  const { harness: h } = bootDashboard({
+    sessions: [uiSummary('sess-1')],
+    details: { 'sess-1': uiDetail() },
+    lists: {
+      'sess-1:': {
+        entries: [listEntry({
+          name: 'node_modules', path: 'node_modules', isDir: true, expandable: true,
+          rights: { read: true, write: true, delete: true, create: false }, createLocked: reason,
+        })],
+        create: false, read: true,
+      },
+    },
+  })
+  await h.flush()
+  await clickTab(h, 'Files')
+  const row = h.all('.row').find(el => el.dataset.path === 'node_modules')
+  assert.ok(row)
+  const select = row.querySelector('select')
+  assert.ok(select)
+  assert.ok(!select.children.some(el => el.value === 'add'), 'Add new files is not offered on a create-locked folder')
+  assert.deepEqual(select.children.map(el => el.value), ['hidden', 'read', 'edit', 'full'])
+  assert.ok(row.textContent.includes(reason), 'the reason it cannot add files is visible on the row')
+})
+
+test('dashboard: a locked row shows its access level with a lock marker and the visible reason', async () => {
+  const reason = 'a symbolic link cannot have a rule; change the file it points to'
+  const { harness: h } = bootDashboard({
+    sessions: [uiSummary('sess-1')],
+    details: { 'sess-1': uiDetail() },
+    lists: {
+      'sess-1:': {
+        entries: [listEntry({
+          name: 'link', path: 'link', locked: reason,
+          rights: { read: true, write: false, delete: false, create: false },
+        })],
+        create: false, read: true,
+      },
+    },
+  })
+  await h.flush()
+  await clickTab(h, 'Files')
+  const row = h.all('.row').find(el => el.dataset.path === 'link')
+  assert.ok(row)
+  assert.equal(row.querySelector('select'), null, 'a locked row has no access selector')
+  const locked = row.querySelector('.level-locked')
+  assert.ok(locked)
+  assert.match(locked.textContent, /Read only/)
+  assert.ok(row.textContent.includes(reason), 'the locked reason is visible text, not only a tooltip')
+})
+
+test('dashboard: Reset on an explicit rule stages the inherited rights', async () => {
+  const { harness: h } = bootDashboard({
+    sessions: [uiSummary('sess-1')],
+    details: { 'sess-1': uiDetail() },
+    lists: {
+      'sess-1:': {
+        entries: [
+          listEntry({
+            name: 'src', path: 'src', isDir: true, expandable: true, source: 'rule',
+            rights: { read: true, write: true, delete: true, create: false },
+          }),
+          listEntry({ name: 'a.txt', path: 'a.txt', rights: { read: true, write: false, delete: false, create: false }, source: 'default' }),
+        ],
+        create: false, read: true,
+      },
+    },
+    rules: {
+      'sess-1': {
+        default: { read: true, write: false, delete: false, create: false },
+        rules: [{ path: 'src', isDir: true, rights: { read: true, write: true, delete: true, create: false } }],
+      },
+    },
+  })
+  await h.flush()
+  await clickTab(h, 'Files')
+  const row = h.all('.row').find(el => el.dataset.path === 'src')
+  assert.ok(row)
+  assert.ok(row.querySelector('.level-rule'), 'an explicit rule is highlighted')
+  assert.match(row.textContent, /own rule; Reset returns to Read only \(project default\)/)
+  const reset = row.querySelector('.reset')
+  assert.ok(reset)
+  h.click(reset)
+  await h.flush()
+  const post = h.fetchCalls.find(c => c.url === '/api/sessions/sess-1/control/draft/rights')
+  assert.ok(post, 'Reset staged the inherited rights')
+  assert.deepEqual(post.body, { path: 'src', isDir: true, read: true, write: false, delete: false, create: false })
+  assert.ok(!h.fetchCalls.some(c => c.url === '/api/sessions/sess-1/control/rights'), 'Reset never saved anything')
+})
+
+test('dashboard: the summary groups rules by level, overlays staged changes and reveals unexpanded paths', async () => {
+  const rules = {
+    default: { read: true, write: false, delete: false, create: false },
+    rules: [
+      { path: 'src', isDir: true, rights: { read: true, write: true, delete: true, create: false } },
+      { path: 'src/deep', isDir: true, rights: { read: true, write: false, delete: false, create: true } },
+      { path: 'src/deep/inner.txt', isDir: false, rights: { read: false, write: false, delete: false, create: false } },
+    ],
+  }
+  const lists = {
+    'sess-1:': {
+      entries: [listEntry({
+        name: 'src', path: 'src', isDir: true, expandable: true, source: 'rule',
+        rights: { read: true, write: true, delete: true, create: false },
+      })],
+      create: false, read: true,
+    },
+    'sess-1:src': {
+      entries: [listEntry({
+        name: 'deep', path: 'src/deep', isDir: true, expandable: true, source: 'rule',
+        rights: { read: true, write: false, delete: false, create: true },
+      })],
+      create: false, read: true,
+    },
+    'sess-1:src/deep': {
+      entries: [listEntry({
+        name: 'inner.txt', path: 'src/deep/inner.txt', source: 'rule',
+        rights: { read: false, write: false, delete: false, create: false },
+      })],
+      create: false, read: true,
+    },
+  }
+  const { harness: h } = bootDashboard({
+    sessions: [uiSummary('sess-1')],
+    details: { 'sess-1': uiDetail() },
+    lists,
+    rules: { 'sess-1': rules },
+  })
+  await h.flush()
+  await clickTab(h, 'Files')
+
+  const summary = h.textOf('perm-summary')
+  assert.match(summary, /What the agent can do here/)
+  assert.match(summary, /Edit and delete: src\//)
+  assert.match(summary, /Add new files: src\/deep\//)
+  assert.match(summary, /Hidden: src\/deep\/inner\.txt/)
+  assert.match(summary, /Everything else: Read only/)
+  assert.ok(!h.all('.row').some(row => row.dataset.path === 'src/deep/inner.txt'), 'the deep rule starts unexpanded in the tree')
+
+  const deepLink = h.byId('perm-summary').querySelectorAll('.path-link').find(el => el.textContent === 'src/deep/inner.txt')
+  assert.ok(deepLink)
+  h.click(deepLink)
+  await h.flush()
+  assert.ok(h.fetchCalls.some(c => c.url === '/api/sessions/sess-1/control/list?path=src'), 'the summary opened the ancestor folder')
+  assert.ok(h.fetchCalls.some(c => c.url === '/api/sessions/sess-1/control/list?path=src%2Fdeep'), 'the summary opened every ancestor folder')
+  const row = h.all('.row').find(el => el.dataset.path === 'src/deep/inner.txt')
+  assert.ok(row, 'the deep rule row is now in the tree')
+  assert.equal(h.focusedElement, row, 'the revealed row took focus')
+  assert.ok(h.scrollCalls.includes(row), 'the revealed row was scrolled into view')
+
+  // A staged draft overlays its after-rights on the summary, even for a path without an explicit rule yet.
+  const draft = {
+    rights: [
+      { path: 'notes.txt', isDir: false, before: { read: true, write: false, delete: false, create: false }, after: { read: true, write: true, delete: false, create: false } },
+      { path: 'src', isDir: true, before: { read: true, write: true, delete: true, create: false }, after: { read: false, write: false, delete: false, create: false } },
+    ],
+    git: null, reasons: [], conflict: null,
+  }
+  const staged = bootDashboard({
+    sessions: [uiSummary('sess-1')],
+    details: { 'sess-1': uiDetail() },
+    lists,
+    rules: { 'sess-1': rules },
+    control: { 'sess-1': uiControl({ draft }) },
+  })
+  await staged.harness.flush()
+  await clickTab(staged.harness, 'Files')
+  const stagedSummary = staged.harness.textOf('perm-summary')
+  assert.match(stagedSummary, /Edit: notes\.txt/)
+  assert.match(stagedSummary, /Hidden: src\//)
+  assert.doesNotMatch(stagedSummary, /Edit and delete: src\//, 'the staged change replaced the saved rule level in the summary')
+})
+
+test('dashboard: the unsaved bar counts staged changes and sends the user to review or discard', async () => {
+  const draft = {
+    rights: [{ path: 'a.txt', isDir: false, before: { read: true, write: false, delete: false, create: false }, after: { read: true, write: true, delete: false, create: false } }],
+    git: { from: 'read-only', to: 'commit' },
+    reasons: [], conflict: null,
+  }
+  const { harness: h } = bootDashboard({
+    sessions: [uiSummary('sess-1')],
+    details: { 'sess-1': uiDetail() },
+    control: { 'sess-1': uiControl({ draft }) },
+  })
+  await h.flush()
+  await clickTab(h, 'Files')
+  const bar = h.byId('perm-unsaved')
+  assert.match(bar.textContent, /2 unsaved changes/)
+  assert.match(bar.textContent, /Review and restart/)
+  assert.match(bar.textContent, /Discard/)
+  const barButtons = bar.querySelectorAll('button')
+  const review = barButtons.find(el => el.textContent === 'Review and restart')
+  const discard = barButtons.find(el => el.textContent === 'Discard')
+  assert.ok(review && discard)
+
+  h.click(review)
+  assert.equal(h.focusedElement, h.byId('draft-review'), 'Review and restart focused the review panel')
+  assert.ok(h.scrollCalls.includes(h.byId('draft-review')), 'Review and restart scrolled to the review panel')
+
+  h.click(discard)
+  assert.match(h.textOf('draft-review'), /Discard all unsaved file and Git changes\?/)
+  assert.equal(h.focusedElement, h.byId('draft-review'), 'Discard asked in the review panel and focused it')
+  assert.ok(h.scrollCalls.at(-1) === h.byId('draft-review'))
+  assert.ok(!h.fetchCalls.some(c => c.url.endsWith('/control/draft/discard')), 'the bar discard only asks for confirmation')
+})
+
+test('dashboard: a denied-attempt badge in the tree jumps to the denied list', async () => {
+  const detail = uiDetail()
+  detail.fileOperations = [{ zone: 'project', byOp: { write: ['a.txt'] }, notInView: [], denied: [
+    { path: '/tmp/proj/ro.txt', op: 'write', kind: 'refused', rule: 'read-only', fix: 'add write', count: 2 },
+  ], omitted: 0 }]
+  const { harness: h } = bootDashboard({
+    sessions: [uiSummary('sess-1')],
+    details: { 'sess-1': detail },
+    lists: {
+      'sess-1:': {
+        entries: [listEntry({ name: 'ro.txt', path: 'ro.txt', rights: { read: true, write: false, delete: false, create: false } })],
+        create: false, read: true,
+      },
+    },
+  })
+  await h.flush()
+  await clickTab(h, 'Files')
+  const row = h.all('.row').find(el => el.dataset.path === 'ro.txt')
+  assert.ok(row)
+  const badge = row.querySelector('.denied-badge')
+  assert.ok(badge)
+  assert.equal(badge.textContent, '2 denied')
+  h.click(badge)
+  const target = h.byId('files-denied')
+  assert.ok(h.scrollCalls.includes(target), 'the badge scrolled to the denied list')
+  assert.equal(h.focusedElement, target, 'the badge moved focus to the denied list')
+  assert.match(target.textContent, /Policy evaluation denied 2 file attempts/)
 })
 
 test('dashboard: staged changes are reviewed with the restart preview, saved with one action, and discardable as a batch', async () => {
@@ -1609,14 +1901,14 @@ test('dashboard: staged changes are reviewed with the restart preview, saved wit
 
   assert.match(h.textOf('draft-review'), /Unsaved changes \u2014 review before saving/)
   assert.match(h.textOf('draft-review'), /not yet in its pending rules, and the running shell is unchanged/)
-  assert.match(h.textOf('draft-review'), /a\.txt \u2014 Write: not allowed \u2192 allowed/)
+  assert.match(h.textOf('draft-review'), /a\.txt \u2014 Read only \u2192 Edit/)
   assert.match(h.textOf('draft-review'), /Git access: Read only \u2192 Allow commits/)
   assert.match(h.textOf('draft-review'), /Why a restart: rights changed \(a path rule\); git access changed\./)
   assert.match(h.textOf('draft-review'), /Restart resumes claude with: claude --continue\./)
   assert.match(h.textOf('draft-review'), /Not carried over: --token\./)
   assert.match(h.textOf('draft-review'), /These will end and are not resumed: vite\./)
   // The staged rights show in the tree itself, and the plain Restart and Apply buttons stand down.
-  assert.equal(rightsBoxes(h)[5].checked, true, 'the staged Write shows ticked in the tree')
+  assert.equal(accessSelect(h, 'a.txt').value, 'edit', 'the staged level shows in the tree')
   assert.equal(h.buttons('Restart session').length, 0)
   assert.equal(h.buttons('Apply and restart shell').length, 0)
 
@@ -1750,7 +2042,7 @@ test('dashboard: headless and stale sessions are read-only in Files and Network,
     await h.flush()
     await clickTab(h, 'Files')
     assert.match(h.visibleText(), pattern)
-    assert.equal(rightsBoxes(h).length, 0, 'no rights boxes when read-only')
+    assert.equal(h.all('.level').length, 0, 'no access-level selectors when read-only')
     assert.equal(h.document.getElementById('git-mode'), null, 'no Git selector when read-only')
     await clickTab(h, 'Network')
     assert.match(h.visibleText(), pattern)
@@ -1774,14 +2066,13 @@ test('dashboard: an edit in flight, an expanded folder and a half-typed host sur
   await h.flush()
   assert.match(h.textOf('perm-tree'), /in\.txt/)
 
-  const writeBox = rightsBoxes(h)[5]
-  writeBox.checked = true
-  h.change(writeBox)
+  const aSelect = accessSelect(h, 'a.txt')
+  h.change(aSelect, 'edit')
 
   await h.runIntervals()
   assert.match(h.textOf('perm-tree'), /in\.txt/, 'the expanded folder stays expanded across the poll')
-  assert.equal(rightsBoxes(h)[5].checked, true, 'the edit still in flight is not unticked by the poll')
-  assert.equal(rightsBoxes(h)[5].disabled, true, 'the same right cannot be submitted twice while the edit is in flight')
+  assert.equal(accessSelect(h, 'a.txt').value, 'edit', 'the edit still in flight is not reverted by the poll')
+  assert.equal(accessSelect(h, 'a.txt').disabled, true, 'the same path cannot be submitted twice while the edit is in flight')
   assert.equal(h.buttons('Restart session').length, 0, 'restart waits for the pending edit')
   resolveRights()
   await h.flush()
@@ -1810,9 +2101,8 @@ test('dashboard: a staged batch cannot be saved or discarded while another edit 
   })
   await h.flush()
   await clickTab(h, 'Files')
-  const box = rightsBoxes(h)[5]
-  box.checked = false
-  h.change(box)
+  const box = accessSelect(h, 'a.txt')
+  h.change(box, 'read')
   assert.equal(h.button('Save changes and restart shell').disabled, true)
   assert.equal(h.button('Discard unsaved changes').disabled, true)
   resolveRights()
@@ -1858,9 +2148,8 @@ test('dashboard: a rights edit in flight for one session is sent only to that se
   })
   await h.flush()
   await clickTab(h, 'Files')
-  const writeBox = rightsBoxes(h)[5]
-  writeBox.checked = true
-  h.change(writeBox)
+  const writeSelect = accessSelect(h, 'a.txt')
+  h.change(writeSelect, 'edit')
 
   h.click(h.all('.session').find(row => row.textContent.includes('beta work')))
   await h.flush()
