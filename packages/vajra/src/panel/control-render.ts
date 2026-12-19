@@ -137,6 +137,91 @@ export const CONTROL_RENDER_JS: string = String.raw`
     var cut = entry.path.lastIndexOf('/');
     return cut < 0 ? 'project default' : 'from ' + entry.path.slice(0, cut) + '/';
   }
+  function ctlParentPath(path) {
+    var cut = path.lastIndexOf('/');
+    return cut < 0 ? '' : path.slice(0, cut);
+  }
+  function ctlParentLabel(path) {
+    return path === '' ? 'the project root' : path + '/';
+  }
+  function ctlHasPending(opts, path) {
+    return !!(opts && opts.pending && Object.prototype.hasOwnProperty.call(opts.pending, path));
+  }
+  // The rights a row actually has in the tree: a staged/in-flight choice wins over the saved
+  // listing, an explicit rule keeps its resolved rights, and an inherited row follows its
+  // parent's effective (possibly staged) rights without inheriting create.
+  function ctlEffectiveRights(entry, opts, parentRights) {
+    if (entry.root) {
+      var root = ctlHasPending(opts, '') ? opts.pending[''] : entry.rights;
+      return { read: !!(root && root.read), write: false, delete: false, create: !!(root && root.create) };
+    }
+    if (ctlHasPending(opts, entry.path)) {
+      var staged = opts.pending[entry.path];
+      return { read: !!(staged && staged.read), write: !!(staged && staged.write), delete: !!(staged && staged.delete), create: !!(staged && staged.create) };
+    }
+    if (entry.source === 'rule') {
+      var own = entry.rights || {};
+      return { read: !!own.read, write: !!own.write, delete: !!own.delete, create: !!own.create };
+    }
+    return ctlInheritedFrom(parentRights);
+  }
+  // Only levels the policy loader and the view planner will accept inside this parent. The
+  // loader refuses a child that loses write or delete from its parent, a file with delete, and
+  // create without read; the view refuses Hidden at a direct child of a folder that allows
+  // create (or inside a folder that is Hidden). Nothing here invents a rule the shell could
+  // not start from.
+  function ctlLevelAccepted(key, entry, parentRights, ancestors) {
+    if (entry.root) return key === 'read' || key === 'add';
+    if (!parentRights) return true;
+    var desired = ctlRightsForLevel(key, entry);
+    var hiddenAbove = !parentRights.read || !!(ancestors && ancestors.hidden);
+    // Inside a hidden folder only read is allowed: Hidden inside Hidden has no effect, and the
+    // view refuses writing or creating under a path it removes from the shell.
+    if (hiddenAbove) return desired.read && !desired.write && !desired.delete && !desired.create;
+    // A hidden path under any folder that is hidden or writable is refused by the view planner,
+    // and a direct child of a create folder cannot be hidden because that folder shares names.
+    if (!desired.read && ancestors && ancestors.writable) return false;
+    if (!entry.isDir && (desired.delete || desired.create)) return false;
+    if (desired.create && !desired.read) return false;
+    if (parentRights.write && !desired.write) return false;
+    if (parentRights.delete && !desired.delete) return false;
+    if (!entry.isDir && desired.delete && !parentRights.delete) return false;
+    if (!desired.read && parentRights.create) return false;
+    return true;
+  }
+  function ctlAllowedLevels(entry, parentRights, ancestors) {
+    return ctlLevelsFor(entry).filter(function (key) { return ctlLevelAccepted(key, entry, parentRights, ancestors); });
+  }
+  function ctlAllowsText(parentRights) {
+    if (parentRights.write && parentRights.delete) return 'allows editing and deleting';
+    if (parentRights.write) return 'allows editing';
+    if (parentRights.delete) return 'allows deleting';
+    if (parentRights.create) return 'allows adding new files';
+    return parentRights.read ? 'allows reading' : 'is hidden';
+  }
+  function ctlFixedReason(entry, allowed, parentRights, ancestors) {
+    var parent = ctlParentLabel(ctlParentPath(entry.path));
+    if (!parentRights || !parentRights.read) return 'inside ' + parent + ', which is hidden';
+    if (ancestors && ancestors.hidden) return 'inside ' + parent + ', which is inside a hidden folder';
+    if (!entry.isDir && parentRights.delete) return 'inside ' + parent + ', which ' + ctlAllowsText(parentRights) + '; a file cannot have delete on its own';
+    if (!allowed.length) return 'inside ' + parent + ', which ' + ctlAllowsText(parentRights) + '; no editable level is allowed here';
+    if (parentRights.write || parentRights.delete) return 'inside ' + parent + ', which ' + ctlAllowsText(parentRights) + '; a ' + (entry.isDir ? 'folder' : 'file') + ' inside cannot have less';
+    if (parentRights.create) return 'inside ' + parent + ', which allows adding new files; Hidden is not allowed there';
+    if (ancestors && ancestors.writable) return 'inside ' + parent + ', which is inside a folder that allows changes; Hidden is not allowed there';
+    return 'inside ' + parent + ', which ' + ctlAllowsText(parentRights);
+  }
+  function ctlInvalidReason(entry, level, allowed, parentRights, ancestors) {
+    var parent = ctlParentLabel(ctlParentPath(entry.path));
+    var canReset = entry.source === 'rule' && !entry.root && !(!entry.isDir && ctlInheritedFrom(parentRights).delete);
+    if (!parentRights || !parentRights.read) return 'Saved level ' + ctlLevelLabel(level) + ' is inside ' + parent + ', which is hidden, so its own rule has no effect' + (canReset ? '; Reset removes this rule' : '');
+    if (ancestors && ancestors.hidden) return 'Saved level ' + ctlLevelLabel(level) + ' is inside ' + parent + ', which is inside a hidden folder, so only Read only has an effect' + (canReset ? '; Reset removes this rule' : '');
+    if (!allowed.length) {
+      if (!entry.isDir && parentRights.delete) return 'Saved level ' + ctlLevelLabel(level) + ' is not allowed inside ' + parent + ', which now ' + ctlAllowsText(parentRights) + '; a file cannot have delete on its own, so change the folder above';
+      return 'Saved level ' + ctlLevelLabel(level) + ' is not allowed inside ' + parent + ', which now ' + ctlAllowsText(parentRights) + (canReset ? '; Reset removes this rule' : '');
+    }
+    var choose = allowed.length === 1 ? ctlLevelLabel(allowed[0]) : 'an allowed level';
+    return 'Saved level ' + ctlLevelLabel(level) + ' is not allowed inside ' + parent + ', which now ' + ctlAllowsText(parentRights) + '; choose ' + choose + (canReset ? ' or Reset' : '');
+  }
   function ctlDeniedBadge(entry, opts) {
     var badge = document.createElement('button');
     badge.type = 'button';
@@ -152,7 +237,15 @@ export const CONTROL_RENDER_JS: string = String.raw`
     };
     return badge;
   }
-  function ctlRightsRow(entry, opts, kids, inherited) {
+  function ctlAppendReset(access, entry, opts, inherited, inFlight) {
+    var reset = document.createElement('button'); reset.type = 'button'; reset.className = 'reset secondary'; reset.textContent = 'Reset';
+    reset.title = 'Stage the inherited rights (' + ctlLevelLabel(ctlLevelOf(entry.isDir, inherited)) + '), which removes this path\'s own rule.';
+    reset.setAttribute('aria-label', 'Reset ' + entry.path + ' to inherited rights');
+    reset.disabled = inFlight;
+    reset.onclick = function () { opts.onToggle(entry, inherited); };
+    access.appendChild(reset);
+  }
+  function ctlRightsRow(entry, opts, kids, parentRights, parentHasRule, ancestors) {
     var wrap = document.createElement('div');
     var line = document.createElement('div'); line.className = 'row' + (entry.locked ? ' locked' : '') + (entry.root ? ' root-row' : '');
     // The row can be focused when the summary sends the user to it, without joining the tab order.
@@ -174,7 +267,7 @@ export const CONTROL_RENDER_JS: string = String.raw`
     var access = document.createElement('div'); access.className = 'access';
     // While an edit is still being sent, what the user picked is what the row shows, so a poll
     // that re-renders from the last fetched list does not flip it back under their hands.
-    var shown = (opts.pending && opts.pending[entry.path]) || entry.rights;
+    var shown = ctlEffectiveRights(entry, opts, parentRights);
     var inFlight = !!(opts.inFlight && opts.inFlight[entry.path]);
     var level = ctlLevelOf(entry.isDir, shown, entry.root);
     if (entry.locked) {
@@ -186,41 +279,64 @@ export const CONTROL_RENDER_JS: string = String.raw`
       var reason = document.createElement('span'); reason.className = 'hint muted'; reason.textContent = entry.locked;
       access.appendChild(reason);
     } else {
-      var select = document.createElement('select');
-      select.className = 'level ' + (entry.source === 'rule' && !entry.root ? 'level-rule' : 'level-inherited');
-      select.setAttribute('aria-label', 'Agent access for ' + (entry.root ? 'project root' : entry.path));
-      select.title = ctlLevelHelp(level, entry.isDir);
-      ctlLevelsFor(entry).forEach(function (key) {
-        var option = document.createElement('option');
-        option.value = key;
-        option.textContent = ctlLevelLabel(key);
-        option.title = ctlLevelHelp(key, entry.isDir);
-        select.appendChild(option);
-      });
-      select.value = level;
-      select.disabled = inFlight;
-      select.onchange = function () { opts.onToggle(entry, ctlRightsForLevel(select.value, entry)); };
-      access.appendChild(select);
-      if (opts.pending && opts.pending[entry.path]) {
-        var changed = document.createElement('span'); changed.className = 'badge changed'; changed.textContent = 'changed';
-        access.appendChild(changed);
+      var allowed = ctlAllowedLevels(entry, parentRights, ancestors);
+      // A saved or staged explicit rule that its parent has outgrown is now invalid and must be
+      // called out; an inherited row (even one with no editable level, such as a file under a
+      // folder that allows delete or a hidden child of a hidden folder) only shows what it
+      // inherits with the reason, never a false warning.
+      var invalid = (entry.source === 'rule' || ctlHasPending(opts, entry.path)) && allowed.indexOf(level) < 0;
+      var inherited = entry.root ? null : ctlInheritedFrom(parentRights);
+      var resetAllowed = !!inherited && entry.source === 'rule' && !entry.root && !(!entry.isDir && inherited.delete);
+      if (allowed.length >= 2) {
+        var select = document.createElement('select');
+        select.className = 'level ' + (entry.source === 'rule' && !entry.root ? 'level-rule' : 'level-inherited');
+        select.setAttribute('aria-label', 'Agent access for ' + (entry.root ? 'project root' : entry.path));
+        select.title = ctlLevelHelp(invalid ? allowed[0] : level, entry.isDir);
+        allowed.forEach(function (key) {
+          var option = document.createElement('option');
+          option.value = key;
+          option.textContent = ctlLevelLabel(key);
+          option.title = ctlLevelHelp(key, entry.isDir);
+          select.appendChild(option);
+        });
+        // A current level no longer accepted is left unselected (the warning says why) rather
+        // than shown as a legal choice; choosing any listed level stages a valid change.
+        select.value = invalid ? '' : level;
+        select.disabled = inFlight;
+        select.onchange = function () { if (select.value) opts.onToggle(entry, ctlRightsForLevel(select.value, entry)); };
+        access.appendChild(select);
+        if (opts.pending && opts.pending[entry.path]) {
+          var changed = document.createElement('span'); changed.className = 'badge changed'; changed.textContent = 'changed';
+          access.appendChild(changed);
+        }
+        if (resetAllowed) ctlAppendReset(access, entry, opts, inherited, inFlight);
+      } else {
+        var fixed = document.createElement('span'); fixed.className = 'level-fixed' + (invalid ? ' level-warning' : '');
+        // With one legal level (or none) there is no choice to offer: the row shows its level as
+        // plain text with the short reason, and Reset where an explicit rule can be removed.
+        fixed.textContent = ctlLevelLabel(level);
+        access.appendChild(fixed);
+        if (opts.pending && opts.pending[entry.path]) {
+          var fixedChanged = document.createElement('span'); fixedChanged.className = 'badge changed'; fixedChanged.textContent = 'changed';
+          access.appendChild(fixedChanged);
+        }
+        if (resetAllowed) ctlAppendReset(access, entry, opts, inherited, inFlight);
       }
-      // A path with its own explicit rule gets a Reset button that stages the inherited rights;
-      // the session removes the rule itself when the desired rights equal what it inherits.
-      if (entry.source === 'rule' && !entry.root && inherited) {
-        var reset = document.createElement('button'); reset.type = 'button'; reset.className = 'reset secondary'; reset.textContent = 'Reset';
-        reset.title = 'Stage the inherited rights (' + ctlLevelLabel(ctlLevelOf(entry.isDir, inherited)) + '), which removes this path\'s own rule.';
-        reset.setAttribute('aria-label', 'Reset ' + entry.path + ' to inherited rights');
-        reset.disabled = inFlight;
-        reset.onclick = function () { opts.onToggle(entry, inherited); };
-        access.appendChild(reset);
+      if (invalid) {
+        var invalidHint = document.createElement('span'); invalidHint.className = 'hint warning';
+        invalidHint.textContent = ctlInvalidReason(entry, level, allowed, parentRights, ancestors);
+        access.appendChild(invalidHint);
+      } else if (allowed.length <= 1) {
+        var fixedHint = document.createElement('span'); fixedHint.className = 'hint muted';
+        fixedHint.textContent = ctlFixedReason(entry, allowed, parentRights, ancestors);
+        access.appendChild(fixedHint);
       }
       var hint = document.createElement('span'); hint.className = 'hint muted';
       if (entry.root) hint.textContent = 'applies to the whole project; Add new files lets the agent create names at the top level';
-      else if (entry.source === 'rule') hint.textContent = 'own rule' + (inherited ? '; Reset returns to ' + ctlLevelLabel(ctlLevelOf(entry.isDir, inherited)) + ' (' + ctlInheritedHint(entry) + ')' : '');
-      else hint.textContent = ctlInheritedHint(entry);
-      if (entry.createLocked) hint.textContent += ' \u00b7 ' + entry.createLocked;
-      access.appendChild(hint);
+      else if (entry.source === 'rule') hint.textContent = 'own rule' + (inherited && resetAllowed ? '; Reset returns to ' + ctlLevelLabel(ctlLevelOf(entry.isDir, inherited)) + ' (' + ctlInheritedHint(entry) + ')' : '');
+      else if (parentHasRule) hint.textContent = 'from ' + ctlParentPath(entry.path) + '/';
+      if (entry.createLocked) hint.textContent += (hint.textContent ? ' \u00b7 ' : '') + entry.createLocked;
+      if (hint.textContent) access.appendChild(hint);
     }
     if (opts.denied && opts.denied[entry.path] > 0) access.appendChild(ctlDeniedBadge(entry, opts));
     line.appendChild(name); line.appendChild(access);
@@ -228,17 +344,23 @@ export const CONTROL_RENDER_JS: string = String.raw`
     if (kids) wrap.appendChild(kids);
     return wrap;
   }
-  function ctlAppendEntries(into, entries, opts, inherited) {
+  function ctlAppendEntries(into, entries, opts, parentRights, parentHasRule, ancestors) {
     entries.forEach(function (entry) {
+      var effective = ctlEffectiveRights(entry, opts, parentRights);
       var kids = null;
       if (entry.isDir && entry.expandable && opts.expanded[entry.path]) {
         var childData = opts.getFolder(entry.path);
         if (childData) {
           kids = document.createElement('div'); kids.className = 'kids';
-          ctlAppendEntries(kids, childData.entries || [], opts, ctlInheritedFrom(entry.rights));
+          var childParentHasRule = entry.source === 'rule' || ctlHasPending(opts, entry.path);
+          var childAncestors = {
+            hidden: !!(ancestors && ancestors.hidden) || !effective.read,
+            writable: !!(ancestors && ancestors.writable) || effective.write || effective.delete,
+          };
+          ctlAppendEntries(kids, childData.entries || [], opts, effective, childParentHasRule, childAncestors);
         }
       }
-      into.appendChild(ctlRightsRow(entry, opts, kids, inherited));
+      into.appendChild(ctlRightsRow(entry, opts, kids, parentRights, parentHasRule, ancestors));
     });
   }
   // opts: { expanded, pending, inFlight, denied, getFolder(path), onExpand(path), onToggle(entry, desired) }.
@@ -255,13 +377,11 @@ export const CONTROL_RENDER_JS: string = String.raw`
     var rootData = opts.getFolder('');
     if (!rootData) { ctlLine(tree, 'Loading file permissions\u2026', 'muted'); return; }
     // The project root: only create can be given here, so the two choices are Read only and Add new files.
-    var rootRights = { read: rootData.read, write: false, delete: false, create: rootData.create };
-    tree.appendChild(ctlRightsRow({ name: '', path: '', isDir: true, root: true, source: 'default', locked: null, createLocked: null, expandable: false, rights: rootRights }, opts, null, null));
-    // Entries directly in the root inherit the project default (write and delete are always false
-    // in a policy default, and create is never inherited); the root row itself only shows create.
-    var inheritedDefaults = opts.defaultRights
-      ? { read: !!opts.defaultRights.read, write: !!opts.defaultRights.write, delete: !!opts.defaultRights.delete, create: false }
-      : ctlInheritedFrom(rootRights);
-    ctlAppendEntries(tree, rootData.entries || [], opts, inheritedDefaults);
+    var rootEntry = { name: '', path: '', isDir: true, root: true, source: 'default', locked: null, createLocked: null, expandable: false, rights: { read: !!rootData.read, write: false, delete: false, create: !!rootData.create } };
+    tree.appendChild(ctlRightsRow(rootEntry, opts, null, null, false, null));
+    // Entries directly in the root follow the root's effective rights (including a staged root
+    // create, which blocks Hidden directly under it); create itself is never inherited.
+    var rootRights = ctlEffectiveRights(rootEntry, opts, null);
+    ctlAppendEntries(tree, rootData.entries || [], opts, rootRights, false, { hidden: !rootRights.read, writable: rootRights.write || rootRights.delete });
   }
 `
