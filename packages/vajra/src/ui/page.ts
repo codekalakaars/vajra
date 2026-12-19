@@ -114,6 +114,9 @@ ${systemCss}
   .draft-review.conflict { border-color: var(--bad); }
   .draft-review .confirm { background: var(--bad); border-color: var(--bad); color: var(--accent-text); }
   .draft-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
+  .conflict-line { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 6px 0; color: var(--warn); font-size: 12px; overflow-wrap: anywhere; }
+  .conflict-line .reset { color: var(--accent); border-color: var(--line); }
+  .save-error { color: var(--bad); font-size: 12px; overflow-wrap: anywhere; }
   /* The Settings tab: one block per setting, with where its value comes from. */
   .scope { display: flex; gap: 6px; flex-wrap: wrap; margin: 4px 0 10px; }
   .scope button[aria-pressed="true"] { background: var(--accent); color: var(--accent-text); }
@@ -133,19 +136,35 @@ ${systemCss}
   .denial { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 3px 0; }
   .denial.failed { color: var(--muted); }
   .denial .name { font-family: ui-monospace, monospace; }
-  .head, .row { display: grid; grid-template-columns: 1fr 64px 64px 64px 64px 110px; align-items: center; gap: 6px; padding: 3px 0; }
+  .head, .row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 320px); align-items: start; gap: 8px; padding: 4px 0; }
   .head { color: var(--muted); font-size: 12px; border-bottom: 1px solid var(--line); padding-bottom: 6px; }
-  .head span:not(:first-child), .row .cell { text-align: center; }
-  .head span:last-child { text-align: left; }
   .name { font-family: ui-monospace, monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left; }
   .caret { display: inline-block; width: 18px; padding: 0; border: none; background: transparent; color: var(--muted); cursor: pointer; font: inherit; text-align: center; }
   .kids { margin-left: 18px; border-left: 1px solid var(--line); padding-left: 8px; }
-  .source { color: var(--muted); font-size: 12px; text-align: left; }
-  .hidden-tag { color: var(--bad); font-weight: 600; }
-  .locked { opacity: .55; }
-  input[type=checkbox] { width: 16px; height: 16px; }
+  .access { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-width: 0; text-align: left; }
+  .access select { max-width: 100%; font-size: 13px; padding: 3px 6px; }
+  .access .hint { font-size: 11px; overflow-wrap: anywhere; }
+  .access .hint.warning { color: var(--warn); }
+  .level-fixed { font-size: 13px; }
+  .level-fixed.level-warning { color: var(--warn); font-weight: 600; }
+  .level-rule { border-color: var(--accent); font-weight: 600; }
+  .level-inherited { color: var(--muted); }
+  .level-locked { color: var(--muted); font-weight: 600; }
+  .reset { font-size: 11px; padding: 1px 8px; }
+  .denied-badge { font: 11px inherit; font-family: inherit; padding: 0 7px; border-radius: 99px; border: 1px solid var(--bad); background: transparent; color: var(--bad); cursor: pointer; }
+  .row.locked .name { color: var(--muted); }
+  /* The plain-language answer above the tree: every explicit rule grouped by its access level. */
+  .permissions-summary { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 6px 0 10px; }
+  .permissions-summary h4 { margin: 0 0 4px; font-size: 13px; }
+  .summary-group { display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; margin: 3px 0; }
+  .summary-level { font-weight: 600; }
+  .summary-paths { display: flex; flex-wrap: wrap; gap: 4px 8px; }
+  .path-link { font: 12px ui-monospace, monospace; padding: 0; border: none; background: transparent; color: var(--accent); text-decoration: underline; cursor: pointer; text-align: left; overflow-wrap: anywhere; }
+  /* Unsaved changes stay in sight while scrolling the tree. */
+  .perm-unsaved { position: sticky; top: 0; z-index: 2; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 6px 10px; margin: 0 0 8px; border: 1px solid var(--warn); border-radius: 8px; background: Canvas; }
+  .perm-unsaved button { font-size: 12px; padding: 2px 8px; }
   @media (max-width: 640px) {
-    .head, .row { grid-template-columns: 1fr 40px 40px 40px 40px 62px; }
+    .head, .row { grid-template-columns: 1fr; }
     .kv .k { min-width: 104px; }
   }
   .empty { padding: 24px 8px; color: var(--muted); }
@@ -165,7 +184,6 @@ ${systemCss}
     .field { grid-template-columns: 96px 1fr; }
     .allow-line input { min-width: 150px; }
     .add-host-row input { min-width: 150px; }
-    .head, .row { grid-template-columns: 1fr 34px 34px 34px 34px 54px; gap: 3px; }
   }
 </style></head>
 <body>
@@ -258,8 +276,13 @@ ${CONTROL_RENDER_JS}
   var controlPendingGit = null;
   var confirmDiscardDraft = false;
   var savingDraft = false;
+  var draftSaveError = null;
   var controlAddHostDraft = '';
   var controlListsError = null;
+  var controlRules = null;
+  var controlRulesError = null;
+  // Set when a summary path is clicked, so the next render scrolls to and focuses that row.
+  var controlRevealPath = null;
   var controlEffectiveOpen = {};
   // The Settings tab: the session's last answer, which layer the controls edit, and a choice waiting for its confirmation.
   var controlSettings = null;
@@ -404,9 +427,14 @@ ${CONTROL_RENDER_JS}
       return res.json().then(function (data) { if (!res.ok) { var err = new Error(data.error || res.statusText); err.status = res.status; if (res.status === 401) rejectAuth(); throw err; } return data; });
     });
   }
+  // The policy loader prefixes its own errors with the policy file name; the page already
+  // names .vajra.json where it matters, so the prefix is only dropped for display here.
+  function displayText(text) {
+    return String(text === undefined || text === null ? '' : text).replace(/^\\.vajra\\.json: /, '');
+  }
   function show(text, isError, kind) {
     if (authFailed && kind !== 'auth') return;
-    banner.hidden = false; banner.className = isError ? 'error' : ''; bannerText.textContent = text;
+    banner.hidden = false; banner.className = isError ? 'error' : ''; bannerText.textContent = displayText(text);
     bannerKind = kind || 'message';
     if (kind !== 'receipt') receipt = null;
   }
@@ -506,8 +534,12 @@ ${systemScript}
     controlPendingGit = null;
     confirmDiscardDraft = false;
     savingDraft = false;
+    draftSaveError = null;
     controlAddHostDraft = '';
     controlListsError = null;
+    controlRules = null;
+    controlRulesError = null;
+    controlRevealPath = null;
     controlEffectiveOpen = {};
     controlSettings = null;
     settingsScope = 'session';
@@ -541,6 +573,130 @@ ${systemScript}
     if (draft) (draft.rights || []).forEach(function (entry) { out[entry.path] = entry.after; });
     return out;
   }
+  function draftCopyRights(rights) {
+    return { read: !!(rights && rights.read), write: !!(rights && rights.write), delete: !!(rights && rights.delete), create: !!(rights && rights.create) };
+  }
+  function draftSameRights(a, b) {
+    return !!a && !!b && a.read === b.read && a.write === b.write && a.delete === b.delete && a.create === b.create;
+  }
+  function draftParentOf(path) {
+    var cut = path.lastIndexOf('/');
+    return cut < 0 ? '' : path.slice(0, cut);
+  }
+  function draftAncestors(path) {
+    var parts = path.split('/');
+    var out = [];
+    for (var length = parts.length - 1; length >= 1; length -= 1) out.push(parts.slice(0, length).join('/'));
+    return out;
+  }
+  // The explicit rules after every staged/draft choice is overlaid on the session's saved rules,
+  // plus the root default. The review uses this to spot combinations the policy loader or view
+  // planner would refuse before Save reaches the session.
+  function draftMergedRules() {
+    if (!controlRules) return null;
+    var rootSource = controlRules.default || {};
+    var root = { read: !!rootSource.read, write: false, delete: false, create: !!rootSource.create };
+    var rules = Object.create(null);
+    function put(path, isDir, rights) {
+      rules[path] = { path: path, isDir: isDir, rights: draftCopyRights(rights) };
+    }
+    (controlRules.rules || []).forEach(function (rule) {
+      if (!rule || typeof rule.path !== 'string' || rule.path === '') return;
+      var path = rule.path;
+      if (path.charAt(path.length - 1) === '/') path = path.slice(0, -1);
+      if (path === '') return;
+      put(path, !!rule.isDir, rule.rights);
+    });
+    var draft = draftOf(controlStatus);
+    if (draft) {
+      (draft.rights || []).forEach(function (entry) {
+        if (!entry || typeof entry.path !== 'string') return;
+        if (entry.path === '') {
+          root = { read: !!(entry.after && entry.after.read), write: false, delete: false, create: !!(entry.after && entry.after.create) };
+          return;
+        }
+        var existingDraft = rules[entry.path];
+        put(entry.path, existingDraft ? existingDraft.isDir : !!entry.isDir, entry.after);
+      });
+    }
+    Object.keys(controlPendingRights).forEach(function (path) {
+      if (path === '') {
+        root = { read: !!(controlPendingRights[path] && controlPendingRights[path].read), write: false, delete: false, create: !!(controlPendingRights[path] && controlPendingRights[path].create) };
+        return;
+      }
+      var existingPending = rules[path];
+      var listed = existingPending ? null : treeEntryByPath(path);
+      put(path, existingPending ? existingPending.isDir : !!(listed && listed.isDir), controlPendingRights[path]);
+    });
+    return { root: root, rules: rules };
+  }
+  function draftNearestParent(path, merged) {
+    var ancestors = draftAncestors(path);
+    for (var i = 0; i < ancestors.length; i += 1) {
+      var candidate = merged.rules[ancestors[i]];
+      if (candidate && candidate.isDir) return candidate;
+    }
+    return null;
+  }
+  function draftConflicts() {
+    var merged = draftMergedRules();
+    if (!merged) return [];
+    var out = [];
+    Object.keys(merged.rules).sort().forEach(function (path) {
+      var entry = merged.rules[path];
+      var rights = entry.rights;
+      var parent = draftNearestParent(path, merged);
+      var parentPath = parent ? parent.path : '';
+      var parentRights = parent ? parent.rights : merged.root;
+      var parentLabel = parentPath === '' ? 'the project root' : parentPath + '/';
+      var label = path + (entry.isDir ? '/' : '');
+      var reasons = [];
+      function add(reason) { if (reasons.indexOf(reason) < 0) reasons.push(reason); }
+      if (parentRights.write && !rights.write) add('cannot lose write inside ' + parentLabel + ', which allows editing');
+      if (parentRights.delete && !rights.delete) add('cannot lose delete inside ' + parentLabel + ', which allows deleting');
+      if (!entry.isDir && rights.delete && !parentRights.delete) add('cannot have delete on its own');
+      if (rights.create && !rights.read) add('has create without read');
+      if (!rights.read && parentRights.create && draftParentOf(path) === parentPath) {
+        add('cannot be hidden inside ' + parentLabel + ', which allows adding new files (create)');
+      }
+      if (!rights.read && parentRights.write) add('cannot be hidden inside ' + parentLabel + ', which allows editing');
+      if (!rights.read && parentRights.delete) add('cannot be hidden inside ' + parentLabel + ', which allows deleting');
+      var writableAbove = null;
+      var hiddenAbove = null;
+      draftAncestors(path).forEach(function (above) {
+        var aboveRule = merged.rules[above];
+        if (!aboveRule || !aboveRule.isDir) return;
+        if (hiddenAbove === null && !aboveRule.rights.read) hiddenAbove = above;
+        if (writableAbove === null && (aboveRule.rights.write || aboveRule.rights.delete)) writableAbove = above;
+      });
+      if (!rights.read) {
+        if (writableAbove !== null && writableAbove !== parentPath) {
+          var wr = merged.rules[writableAbove].rights;
+          var allowText = wr.write && wr.delete ? 'editing and deleting' : wr.write ? 'editing' : 'deleting';
+          add('cannot be hidden inside ' + writableAbove + '/, which allows ' + allowText);
+        }
+        if (hiddenAbove !== null) add('is inside ' + hiddenAbove + '/, which is hidden, so its own rule has no effect');
+      } else if (hiddenAbove !== null) {
+        if (rights.write || rights.delete) add('cannot be writable inside ' + hiddenAbove + '/, which is hidden');
+        if (rights.create) add('cannot create inside ' + hiddenAbove + '/, which is hidden');
+      }
+      if (!reasons.length) return;
+      var inherited = { read: !!parentRights.read, write: !!parentRights.write, delete: !!parentRights.delete, create: false };
+      var skipDelete = !entry.isDir && inherited.delete;
+      var canReset = !skipDelete && !draftSameRights(inherited, rights);
+      out.push({
+        path: path,
+        isDir: entry.isDir,
+        label: label,
+        reason: label + ' ' + reasons.join('; ') + '.',
+        inherited: inherited,
+        canReset: canReset,
+        skipDelete: skipDelete,
+      });
+    });
+    return out;
+  }
+
   function gitWord(mode) { return mode === 'commit' ? 'Allow commits' : 'Read only'; }
 
   // The agents a record can name. Only these make a session an agent session: a recorded name that is none of them still shows, under Commands, as the text it is.
@@ -1203,6 +1359,7 @@ ${systemScript}
   // a poll re-render in between cannot untick it; a refused tick is dropped and the tree goes back
   // to what the session holds, staged or pending.
   function stageRights(forId, entry, desired) {
+    draftSaveError = null;
     controlPendingRights[entry.path] = { read: desired.read, write: desired.write, delete: desired.delete, create: desired.create };
     if (lastDetail) renderDetail(lastDetail);
     api('/api/sessions/' + encodeURIComponent(forId) + '/control/draft/rights', { path: entry.path, isDir: entry.isDir, read: desired.read, write: desired.write, delete: desired.delete, create: desired.create }).then(function () {
@@ -1240,6 +1397,7 @@ ${systemScript}
       // Staged with the file rights, not saved: the review panel below is where the batch that
       // contains this Git change is saved and restarted, or discarded.
       var next = select.value;
+      draftSaveError = null;
       controlPendingGit = next;
       select.disabled = true;
       if (lastDetail) renderDetail(lastDetail);
@@ -1269,21 +1427,24 @@ ${systemScript}
     var forId = detail.session.id;
     var status = controlSessionId === forId ? controlStatus : null;
     var draft = draftOf(status);
-    if (!draft) { confirmDiscardDraft = false; return; }
-    var box = el('div', 'draft-review' + (draft.conflict ? ' conflict' : ''));
+    if (!draft) { confirmDiscardDraft = false; draftSaveError = null; return; }
+    var conflicts = draftConflicts();
+    var blockedByConflict = !!draft.conflict || conflicts.length > 0;
+    var box = el('div', 'draft-review' + (blockedByConflict ? ' conflict' : ''));
     var editsInFlight = Object.keys(controlPendingRights).length > 0 || controlPendingGit !== null;
     box.id = 'draft-review';
+    // Focusable without joining the tab order, so the unsaved bar can send the user here.
+    box.setAttribute('tabindex', '-1');
     box.appendChild(el('h3', 'subhead', 'Unsaved changes \\u2014 review before saving'));
     line(box, 'These changes are held by this session only. They are not yet in its pending rules, and the running shell is unchanged.', 'muted');
     (draft.rights || []).forEach(function (entry) {
       var label = entry.path === '' ? '(project root)' : entry.path + (entry.isDir ? '/' : '');
-      var diffs = [];
-      [['Read', 'read'], ['Write', 'write'], ['Delete', 'delete'], ['Create', 'create']].forEach(function (pair) {
-        var before = !!(entry.before && entry.before[pair[1]]);
-        var after = !!(entry.after && entry.after[pair[1]]);
-        if (before !== after) diffs.push(pair[0] + ': ' + (before ? 'allowed' : 'not allowed') + ' \\u2192 ' + (after ? 'allowed' : 'not allowed'));
-      });
-      line(box, label + (diffs.length ? ' \\u2014 ' + diffs.join(', ') : ' \\u2014 no net change by itself; it is kept because a folder above it also changed'), 'mono');
+      var isRoot = entry.path === '';
+      var beforeLevel = ctlLevelOf(entry.isDir, entry.before, isRoot);
+      var afterLevel = ctlLevelOf(entry.isDir, entry.after, isRoot);
+      var diff = label + ' \\u2014 ' + ctlLevelLabel(beforeLevel) + ' \\u2192 ' + ctlLevelLabel(afterLevel);
+      if (beforeLevel === afterLevel) diff += ' \\u2014 no net change by itself; it is kept because a folder above it also changed';
+      line(box, diff, 'mono');
     });
     if ((draft.rights || []).some(function (entry) { return entry.isDir && entry.path !== ''; })) {
       line(box, 'Folder changes can affect items inside. Their rows show saved rights unless those items are also staged.', 'muted');
@@ -1294,6 +1455,23 @@ ${systemScript}
     if (!status.preview) line(box, 'The restart preview is not available for this session, so what resumes and what ends cannot be shown here.', 'muted');
     if (status.change && status.change.kind === 'restart') line(box, 'Saving and restarting also applies the changes already in this session\u2019s pending rules.', 'muted');
     if (draft.conflict) line(box, draft.conflict, 'muted');
+    conflicts.forEach(function (conflict) {
+      var conflictRow = el('div', 'conflict-line');
+      var conflictText = 'Conflict: ' + conflict.reason + ' Saving is disabled until ' + (conflict.canReset ? 'it is reset or the batch is discarded.' : 'the batch is discarded or the folder above is changed.');
+      conflictRow.appendChild(el('span', '', conflictText));
+      if (conflict.canReset) {
+        var reset = el('button', 'secondary reset conflict-reset', 'Reset ' + conflict.path);
+        reset.type = 'button';
+        reset.title = 'Stage the inherited rights for ' + conflict.label + ', which lets it follow the changed folder above.';
+        reset.setAttribute('aria-label', 'Reset ' + conflict.path + ' to inherited rights');
+        reset.onclick = function () {
+          reset.disabled = true;
+          stageRights(forId, { path: conflict.path, isDir: conflict.isDir }, conflict.inherited);
+        };
+        conflictRow.appendChild(reset);
+      }
+      box.appendChild(conflictRow);
+    });
     var row = el('div', 'draft-actions');
     if (confirmDiscardDraft) {
       row.appendChild(el('span', '', 'Discard all unsaved file and Git changes? This session\u2019s pending rules will not change.'));
@@ -1305,6 +1483,7 @@ ${systemScript}
         api('/api/sessions/' + encodeURIComponent(forId) + '/control/draft/discard', {}).then(function () {
           if (forId !== selectedId) return;
           confirmDiscardDraft = false;
+          draftSaveError = null;
           show('Discarded the unsaved changes. This session\u2019s pending rules were not changed.', false);
           pollDetail();
         }, function (error) { if (forId !== selectedId) return; show(error.message, true); pollDetail(); });
@@ -1317,23 +1496,28 @@ ${systemScript}
     } else {
       var save = el('button', '', 'Save changes and restart shell');
       save.type = 'button';
-      save.disabled = savingDraft || editsInFlight || !!draft.conflict;
-      save.title = draft.conflict ? 'Saving is refused until the unsaved changes are discarded: ' + draft.conflict : 'Puts the reviewed changes into this session\u2019s pending rules together, then restarts the shell.';
+      save.disabled = savingDraft || editsInFlight || blockedByConflict;
+      if (draft.conflict) save.title = 'Saving is refused until the unsaved changes are discarded: ' + draft.conflict;
+      else if (conflicts.length) save.title = 'Saving is disabled until the conflicts are reset or the batch is discarded: ' + conflicts.map(function (conflict) { return conflict.reason; }).join(' ');
+      else save.title = 'Puts the reviewed changes into this session\u2019s pending rules together, then restarts the shell.';
       save.onclick = function () {
-        if (savingDraft || Object.keys(controlPendingRights).length > 0 || controlPendingGit !== null) return;
+        if (savingDraft || Object.keys(controlPendingRights).length > 0 || controlPendingGit !== null || blockedByConflict) return;
         savingDraft = true;
+        draftSaveError = null;
         save.disabled = true;
         discard.disabled = true;
         api('/api/sessions/' + encodeURIComponent(forId) + '/control/draft/save', {}).then(function (data) {
           if (forId !== selectedId) return;
           savingDraft = false;
           confirmDiscardDraft = false;
+          draftSaveError = null;
           if (data && data.restarted) showReceipt('Saved the unsaved changes. Restarting the shell\\u2026', 'restart', forId);
           else show(data && data.live ? 'Saved the unsaved changes, and applied the network change now with no restart.' : 'Saved the unsaved changes.', false);
           pollDetail();
         }, function (error) {
           if (forId !== selectedId) return;
           savingDraft = false;
+          draftSaveError = displayText(error.message);
           show(error.message, true);
           pollDetail();
         });
@@ -1341,12 +1525,143 @@ ${systemScript}
       var discard = el('button', 'secondary', 'Discard unsaved changes');
       discard.type = 'button';
       discard.disabled = savingDraft || editsInFlight;
-      discard.onclick = function () { confirmDiscardDraft = true; if (lastDetail) renderDetail(lastDetail); };
+      discard.onclick = function () { draftSaveError = null; confirmDiscardDraft = true; if (lastDetail) renderDetail(lastDetail); };
       row.appendChild(save);
       row.appendChild(discard);
     }
+    if (draftSaveError) row.appendChild(el('span', 'save-error', draftSaveError));
     box.appendChild(row);
     into.appendChild(box);
+  }
+
+  function treeEntryByPath(path) {
+    var found = null;
+    Object.keys(controlLists).forEach(function (folder) {
+      if (found) return;
+      var list = controlLists[folder];
+      (list && list.entries || []).forEach(function (entry) {
+        if (!found && entry && entry.path === path) found = entry;
+      });
+    });
+    return found;
+  }
+  function controlDefaultRights() {
+    var source = controlRules && controlRules.default ? controlRules.default : null;
+    return { read: !!(source && source.read), write: !!(source && source.write), delete: !!(source && source.delete), create: false };
+  }
+  // The plain-language answer above the tree: every explicit rule grouped by its access level,
+  // with staged changes overlaid so a person sees what the project will allow after saving.
+  function renderPermissionSummary(into, detail) {
+    var box = el('div', 'permissions-summary');
+    box.id = 'perm-summary';
+    box.appendChild(el('h4', '', 'What the agent can do here'));
+    if (!controlRules) {
+      line(box, controlRulesError ? 'The rules could not be read: ' + controlRulesError : 'Loading the rules\\u2026', 'muted');
+      into.appendChild(box);
+      return;
+    }
+    var rules = Object.create(null);
+    (controlRules.rules || []).forEach(function (rule) {
+      if (!rule || typeof rule.path !== 'string' || rule.path === '') return;
+      rules[rule.path] = { path: rule.path, isDir: !!rule.isDir, rights: rule.rights || null };
+    });
+    var root = { read: !!(controlRules.default && controlRules.default.read), write: false, delete: false, create: !!(controlRules.default && controlRules.default.create) };
+    var draft = draftOf(controlStatus);
+    if (draft) {
+      (draft.rights || []).forEach(function (entry) {
+        if (!entry || typeof entry.path !== 'string') return;
+        if (entry.path === '') { root = entry.after || root; return; }
+        rules[entry.path] = { path: entry.path, isDir: !!entry.isDir, rights: entry.after || null };
+      });
+    }
+    Object.keys(controlPendingRights).forEach(function (path) {
+      var rights = controlPendingRights[path];
+      if (path === '') { root = rights; return; }
+      var existing = rules[path];
+      var listed = existing ? null : treeEntryByPath(path);
+      rules[path] = { path: path, isDir: existing ? existing.isDir : !!(listed && listed.isDir), rights: rights };
+    });
+    var groups = { full: [], edit: [], add: [], read: [], hidden: [] };
+    if (root.create) groups.add.push({ path: '', label: 'project root' });
+    Object.keys(rules).forEach(function (path) {
+      var rule = rules[path];
+      var level = ctlLevelOf(rule.isDir, rule.rights, false);
+      groups[level].push({ path: path, label: path + (rule.isDir ? '/' : '') });
+    });
+    CTL_LEVEL_ORDER.forEach(function (level) {
+      if (!groups[level].length) return;
+      groups[level].sort(function (a, b) { return a.label.localeCompare(b.label); });
+      var row = el('div', 'summary-group');
+      row.appendChild(el('span', 'summary-level', ctlLevelLabel(level) + ': '));
+      var paths = el('span', 'summary-paths');
+      groups[level].forEach(function (item) {
+        var button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'path-link';
+        button.textContent = item.label;
+        button.title = 'Show ' + item.label + ' in the tree';
+        button.setAttribute('aria-label', 'Show ' + item.label + ' in the tree');
+        button.onclick = function () { revealTreePath(item.path); };
+        paths.appendChild(button);
+      });
+      row.appendChild(paths);
+      box.appendChild(row);
+    });
+    var rest = ctlLevelOf(true, controlDefaultRights(), false);
+    line(box, 'Everything else: ' + ctlLevelLabel(rest), 'muted');
+    into.appendChild(box);
+  }
+  function scrollAndFocus(target) {
+    if (!target) return;
+    if (typeof target.scrollIntoView === 'function') target.scrollIntoView({ block: 'start' });
+    target.focus();
+  }
+  function revealTreePath(path) {
+    var parts = path === '' ? [] : path.split('/');
+    for (var i = 1; i < parts.length; i += 1) controlExpanded[parts.slice(0, i).join('/')] = true;
+    controlRevealPath = path;
+    pollDetail();
+  }
+  function renderUnsavedBar(into, detail) {
+    var draft = draftOf(controlStatus);
+    if (!draft) return;
+    var count = (draft.rights || []).length + (draft.git ? 1 : 0);
+    if (!count) return;
+    var bar = el('div', 'perm-unsaved');
+    bar.id = 'perm-unsaved';
+    bar.appendChild(el('span', '', count + ' unsaved change' + (count === 1 ? '' : 's')));
+    bar.appendChild(el('span', 'muted', ' \\u00b7 '));
+    var review = el('button', '', 'Review and restart');
+    review.type = 'button';
+    review.title = 'Show the reviewed batch and the restart preview below';
+    review.onclick = function () { scrollAndFocus(document.getElementById('draft-review')); };
+    bar.appendChild(review);
+    bar.appendChild(el('span', 'muted', ' \\u00b7 '));
+    var discard = el('button', 'secondary', 'Discard');
+    discard.type = 'button';
+    discard.title = 'Ask to discard the unsaved changes; this session\\u2019s pending rules stay unchanged';
+    discard.onclick = function () {
+      draftSaveError = null;
+      confirmDiscardDraft = true;
+      if (lastDetail) renderDetail(lastDetail);
+      scrollAndFocus(document.getElementById('draft-review'));
+    };
+    bar.appendChild(discard);
+    into.appendChild(bar);
+  }
+  function deniedCountsByPath(detail) {
+    var counts = Object.create(null);
+    var project = detail && detail.session && detail.session.project ? detail.session.project : '';
+    ((detail && detail.fileOperations) || []).forEach(function (attempt) {
+      (attempt.denied || []).forEach(function (entry) {
+        if (!entry || typeof entry.path !== 'string') return;
+        var path = entry.path;
+        if (project && path.indexOf(project + '/') === 0) path = path.slice(project.length + 1);
+        path = path.replace(/^\\/+|\\/+$/g, '');
+        counts[path] = (counts[path] || 0) + (typeof entry.count === 'number' && entry.count > 0 ? entry.count : 1);
+      });
+    });
+    return counts;
   }
 
   // Files, upper half: the permissions edited here, drawn from the folders the poll fetched
@@ -1356,17 +1671,22 @@ ${systemScript}
     into.appendChild(el('h3', '', 'File permissions'));
     if (!controlEditable(detail)) { line(into, controlReadOnlyReason(detail), 'muted'); return; }
     if (controlListsError) line(into, controlListsError, 'muted');
+    renderPermissionSummary(into, detail);
+    renderUnsavedBar(into, detail);
     var treeBox = el('div');
     treeBox.id = 'perm-tree';
     into.appendChild(treeBox);
     // Staged rights overlay the on-disk ones in the tree (an edit still in flight wins over the
-    // staged answer the last poll fetched), so a ticked box stays ticked while its batch is unsaved.
+    // staged answer the last poll fetched), so a selected level stays selected while its batch is unsaved.
     var shown = draftRightsByPath(draftOf(controlStatus));
     Object.keys(controlPendingRights).forEach(function (path) { shown[path] = controlPendingRights[path]; });
+    var defaults = controlDefaultRights();
     ctlRenderTree(treeBox, {
       expanded: controlExpanded,
       pending: shown,
       inFlight: controlPendingRights,
+      denied: deniedCountsByPath(detail),
+      defaultRights: defaults,
       getFolder: function (path) { return controlLists[path] || null; },
       onExpand: function (path) {
         if (forId !== selectedId) return;
@@ -1375,7 +1695,19 @@ ${systemScript}
       },
       onToggle: function (entry, desired) { stageRights(forId, entry, desired); },
     });
-    line(into, 'Tick a box to stage a change. Write already includes Create. Nothing is saved yet: review the staged changes below, then save and restart, or discard them.', 'muted');
+    var reveal = controlRevealPath;
+    controlRevealPath = null;
+    if (reveal !== null) {
+      var targetRow = null;
+      treeBox.querySelectorAll('.row').forEach(function (row) {
+        if (!targetRow && row.dataset.path === reveal) targetRow = row;
+      });
+      if (targetRow) {
+        // Focus once the rebuilt detail is attached to the page.
+        Promise.resolve().then(function () { scrollAndFocus(targetRow); });
+      }
+    }
+    line(into, 'Pick an access level to stage a change. Reset returns an explicit rule to what it inherits. Nothing is saved yet: review the staged changes below, then save and restart, or discard them.', 'muted');
     renderGitControl(into, detail);
     renderDraftReview(into, detail);
   }
@@ -1575,6 +1907,9 @@ ${systemScript}
       line(into, title + ': ' + kept.length);
       kept.forEach(function (path) { line(into, prefix + ' ' + path, 'mono'); });
     }
+    if (!detail.fileOperations) {
+      line(into, 'Denied-attempt badges appear only when the session records file operations; start the session with --trace or --trace-reads to record them.', 'muted');
+    }
     if (!filesDeniedOnly) {
       group('Created', '+', detail.changes.created);
       group('Modified', '~', detail.changes.modified);
@@ -1587,7 +1922,9 @@ ${systemScript}
           return sum + (attempt.denied || []).reduce(function (inner, entry) { return inner + (entry.count || 0); }, 0);
         }, 0);
       }
-      line(into, 'Policy evaluation denied ' + deniedTotal + ' file attempt' + (deniedTotal === 1 ? '' : 's') + ' (the kernel verdict is not observed).', 'muted');
+      var deniedSummary = line(into, 'Policy evaluation denied ' + deniedTotal + ' file attempt' + (deniedTotal === 1 ? '' : 's') + ' (the kernel verdict is not observed).', 'muted');
+      deniedSummary.id = 'files-denied';
+      deniedSummary.setAttribute('tabindex', '-1');
       if (!filesDeniedOnly) line(into, 'File operations attempted (traced)');
       detail.fileOperations.forEach(function (attempt) {
         var deniedEntries = (attempt.denied || []).filter(function (entry) {
@@ -1607,6 +1944,7 @@ ${systemScript}
             stage.setAttribute('aria-label', 'Stage allowing ' + entry.path);
             stage.onclick = function () {
               stage.disabled = true;
+              draftSaveError = null;
               var forId = detail.session.id;
               api('/api/sessions/' + encodeURIComponent(forId) + '/control/draft/allow-denied', { path: entry.allowPath, op: entry.op }).then(function () {
                 if (forId !== selectedId) return;
@@ -1642,9 +1980,8 @@ ${systemScript}
       });
     }
     if ((needle || filesDeniedOnly) && !shownAny) {
-      line(into, filesDeniedOnly && !detail.fileOperations
-        ? 'File operations were not traced for this session, so there are no denied attempts to show.'
-        : filesDeniedOnly ? 'No denied file attempts match those filters.' : 'No files match that filter.');
+      if (!detail.fileOperations) line(into, filesDeniedOnly ? 'No denied file attempts to show.' : 'No files match that filter.');
+      else line(into, filesDeniedOnly ? 'No denied file attempts match those filters.' : 'No files match that filter.');
     }
   }
 
@@ -1915,7 +2252,9 @@ ${systemScript}
     });
     // The Settings tab asks for its own answer, and only while it is showing.
     var settingsView = running && activeTab === 'settings' ? controlView('/settings') : Promise.resolve(null);
-    var requests = [api('/api/sessions/' + encodeURIComponent(id)), statusView, networkView].concat(listViews).concat([settingsView]);
+    // The project-wide rule summary asks for the session's explicit rules only while Files is showing.
+    var rulesView = running && activeTab === 'files' ? controlView('/rules') : Promise.resolve(null);
+    var requests = [api('/api/sessions/' + encodeURIComponent(id)), statusView, networkView].concat(listViews).concat([rulesView, settingsView]);
     return Promise.all(requests).then(function (results) {
       // A late answer for a session that is no longer selected must not overwrite the one now shown:
       // the poll that follows the switch is already asking for the new session.
@@ -1934,9 +2273,8 @@ ${systemScript}
         var networkResult = results[2];
         controlNetwork = networkResult && networkResult.data ? networkResult.data : null;
         var listsError = null;
-        var settingsResult = results[results.length - 1];
-        controlSettings = settingsResult && settingsResult.data ? settingsResult.data : (activeTab === 'settings' ? controlSettings : null);
-        results.slice(3, results.length - 1).forEach(function (result) {
+        var listEnd = 3 + listViews.length;
+        results.slice(3, listEnd).forEach(function (result) {
           if (result.data) controlLists[result.path] = result.data;
           else if (result.error) {
             listsError = result.error.message;
@@ -1944,10 +2282,24 @@ ${systemScript}
           }
         });
         controlListsError = listsError;
+        var rulesResult = results[listEnd];
+        if (activeTab === 'files') {
+          if (rulesResult && rulesResult.data) {
+            controlRules = rulesResult.data;
+            controlRulesError = null;
+          } else {
+            controlRules = null;
+            controlRulesError = rulesResult && rulesResult.error ? rulesResult.error.message : 'no rules answer';
+          }
+        }
+        var settingsResult = results[results.length - 1];
+        controlSettings = settingsResult && settingsResult.data ? settingsResult.data : (activeTab === 'settings' ? controlSettings : null);
       } else {
         controlStatus = null;
         controlNetwork = null;
         controlSettings = null;
+        controlRules = null;
+        controlRulesError = null;
         controlAvailable = false;
         controlUnavailable = null;
       }

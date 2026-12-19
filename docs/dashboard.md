@@ -91,7 +91,7 @@ explains it.
 | **Timeline** | Everything in one list, newest first. Filter by kind (`cmd`, `net`, `file`, `note`) or search the text. A running session opens here. |
 | **Overview** | State, start time, command and network mode, with notes. Ids, paths and limits are under **More details**. An ended session opens here. |
 | **Network** | **Rules** first (see below), then **Traffic**: hosts reached and refused, with counts. |
-| **Files** | **File permissions** first (see below), then **Changes**: files created, modified and deleted, and, for a traced session, the attempts the policy denied — with **Stage allow** on an attempt a rights change could allow (see below). |
+| **Files** | **File permissions** first (see below), then **Changes**: files created, modified and deleted, and, for a traced session, the attempts the policy denied — with **Stage allow** on an attempt a rights change could allow (see below). A session started without `--trace` or `--trace-reads` records no file operations and says so in **Changes**: denied attempts and their **N denied** badges need one of those flags. |
 | **Commands** | Commands the session ran, grouped by program. |
 | **Settings** | The session's settings, each with its value and where the value comes from, and where defaults for new sessions are set (see below). Only for a running session the dashboard can reach. |
 
@@ -137,17 +137,18 @@ paths, processes, command lines, environment or mount table.
 
 | Action | What it does |
 |--------|--------------|
-| **File permissions** (Files tab) | Tick Read, Write, Delete or Create for a path. Ticks and the Git mode below are *staged* with the session, not yet in its pending rules: review them, then save or discard the batch. |
+| **File permissions** (Files tab) | Choose one plain access level for a path — folders go Hidden, Read only, Add new files, Edit, Edit and delete; files stop at Edit, and the project root chooses Read only or Add new files. Only levels the policy accepts are offered: a child cannot have less than its folder (Edit and delete, or a file's inherited level, is shown as text when there is no choice), a folder that allows adding new files blocks Hidden on its direct children, and the root offers no Add new files while a top-level name is hidden; a staged folder constrains the rows below it at once. If a staged folder makes a saved rule below it invalid, the review panel lists each conflict with a **Reset** for that path and disables **Save changes and restart shell** until the conflicts are cleared or the batch is discarded. The **What the agent can do here** summary groups explicit rules by level, includes staged changes, ends with the project default, and links each path to its row in the tree below. A bar under it counts unsaved changes and offers **Review and restart** and **Discard**. Changes are *staged* with the session, not yet in its pending rules: review them, then save or discard the batch. |
+| **Reset** (Files tab) | On a path with its own explicit rule, stages the rights it would inherit from its folder (or the project default) so the session can remove the path's own rule; it saves nothing until you save the batch. Paths that inherit their rights say where they inherit from instead. |
 | **Git access** (Files tab) | Read-only or commit mode, staged with the file rights until the batch is saved. |
 | **Network rules** (Network tab) | The mode applied to the running shell against this session's pending rules, recent denials with **Allow**, adding a host, and switching open/restricted (asked with the session's own confirmation text). Allowing works at once and records a permissions revision; removing a host or switching mode waits for a restart. |
-| **Save changes and restart shell** | In the Files tab's review panel, while changes are staged: lists every staged right and the Git change, why a restart is needed, and the preview (what resumes, what ends), then puts the batch into this session's pending rules together and restarts. **Discard unsaved changes** beside it forgets the batch and leaves the pending rules unchanged. |
+| **Save changes and restart shell** | In the Files tab's review panel, while changes are staged: lists every staged right with its old and new access level and the Git change, why a restart is needed, and the preview (what resumes, what ends), then puts the batch into this session's pending rules together and restarts. A failed save shows its message in the review beside the Save button as well as in the banner, with the `.vajra.json: ` prefix stripped from the display. **Discard unsaved changes** beside it forgets the batch and leaves the pending rules unchanged. |
 | **Apply and restart shell** | Shown when a change already in this session's pending rules needs a restart, with the reasons and the restart preview (what resumes, what ends). **Apply the network change now** is shown instead when only a live host change is pending. Neither is offered while file or Git changes are merely staged. |
 | **Restart session** | Restarts it under this session's pending rules and resumes the agent. The button reads **Restart to apply the new rules** when the pending rules differ from the running shell. |
 | **Stop session** | Asks you to confirm, then stops it, as `vajra stop` does. |
 | **Stop dashboard** (header) | Asks you to confirm in the page, then stops the dashboard server as `vajra ui --stop` does. Running sessions keep running; start the dashboard again with `vajra ui` or a new session. |
 | **Remove** (Earlier list) | Deletes that finished session's record, after asking you to confirm. Running sessions have no Remove. **Remove all** on the Earlier heading deletes the earlier sessions shown in the current view (Sessions or Commands); with a search or status filter on, only those shown. |
 | **Allow now** (Network tab) | Adds a refused host to the selected session's pending rules and running proxy. It works on the agent's next attempt, with no restart, and is recorded as a new permissions revision. |
-| **Stage allow** (Files tab) | Stages the narrowest rights change that would allow one policy-denied file attempt — the file's own write right, create on its folder, delete on its folder, the project root's create, or write on a dependency folder — with the session, for the review panel. It saves nothing: saving the batch and restarting is still your explicit choice. Hidden paths, `.git`, `.vajra.json` and paths outside the project are never offered; their line keeps the fix text saying what to do instead. The denials are policy evaluations, not observed kernel verdicts. |
+| **Stage allow** (Files tab) | Stages the narrowest rights change that would allow one policy-denied file attempt — the file's own write right, create on its folder, delete on its folder, the project root's create, or write on a dependency folder — with the session, for the review panel. A row with denied attempts shows a **N denied** badge that jumps to the attempt list in **Changes**. It saves nothing: saving the batch and restarting is still your explicit choice. Hidden paths, `.git`, `.vajra.json` and paths outside the project are never offered; their line keeps the fix text saying what to do instead. The denials are policy evaluations, not observed kernel verdicts. |
 | **Copy** (Network tab) | Copies the `vajra config set <agent> network.allow <host>:443` command, which allows the host in every project. |
 | **Export Markdown / JSON** | Downloads the same report `vajra activity export` writes. |
 
@@ -176,21 +177,20 @@ be used are bannered on every tab.
 ### Changing a running session's rules
 
 Each session holds its own pending policy in memory: the preset it started
-with, an imported `--policy` snapshot, or the dashboard's earlier edits. Nothing
-the dashboard does touches a checkout file or another session. Adding or
+with, an imported `--policy` snapshot, or the dashboard's earlier edits. Nothing the dashboard does touches a checkout file or another session. Adding or
 allowing a host updates this session's pending rules and takes effect live on
 the running proxy, recorded as a new permissions revision. File rights and the
-Git mode are not applied live: ticking a box or choosing a Git mode *stages*
+Git mode are not applied live: choosing an access level or a Git mode *stages*
 the change with the session, in memory only. Nothing enters the pending rules —
 and the running shell is unchanged — until you review the batch and choose
-**Save changes and restart shell**, or discard it. Ticking a right back to what
-the pending policy has unstages that one change; **Discard unsaved changes**
-(which asks first) forgets the whole batch. While a batch is staged, the plain
-**Restart session** and **Apply and restart shell** buttons are not offered, so
-no restart can quietly leave the batch behind; a notice on the other tabs
-points to the review panel in the Files tab instead. The panel lists each
-staged path with every right that would change (allowed or not, before and
-after) and the Git change, followed by the restart preview described below.
+**Save changes and restart shell**, or discard it. Choosing the level a path
+already has in the pending policy unstages that one change; **Discard unsaved
+changes** (which asks first) forgets the whole batch. While a batch is staged,
+the plain **Restart session** and **Apply and restart shell** buttons are not
+offered, so no restart can quietly leave the batch behind; a notice on the
+other tabs points to the review panel in the Files tab instead. The panel lists
+each staged path as `path — old level → new level` and the Git change,
+followed by the restart preview described below.
 Saving validates the whole batch against the session's current pending policy,
 replaces the pending policy, and restarts the shell, which also applies
 anything already pending there (a network mode switch, say). With no earlier
@@ -205,16 +205,33 @@ is refused until the batch is discarded and made again. An unrelated pending
 edit (a host allowed live, for instance) does not block the save: the batch is
 applied onto the pending policy as it stands, keeping that edit.
 
-In **File permissions** there is one row per file and folder, and the
-**Source** column says where the rights come from: a rule, the folder above,
-or `default`; a path with `read: false` shows as `hidden`. Some rows are
-locked, with the reason on the row: the policy file is always read-only for
-the shell, a symbolic link cannot have a rule, a path inside `.git` cannot
-have a rule (use the Git access setting), a path deeper than eight folders
-cannot unless a dependency-folder rule targets it, and anything inside
-`node_modules/` or `target/` cannot (only the folder itself can). A box that
-does not apply is disabled: Delete and Create on a file, and Create on
-`node_modules/` and `target/`.
+In **File permissions** the columns are **Path** and **Agent access**, with
+one row per file and folder. Each editable row offers the levels that apply:
+folders can be Hidden, Read only, Add new files, Edit or Edit and delete;
+files stop at Edit; the project root chooses Read only or Add new files. The
+tree offers only levels the policy loader and view planner accept: a child
+cannot lose its folder's Edit or Edit and delete, a folder that allows adding
+new files blocks Hidden on its direct children, and the root drops Add new
+files while a top-level name is hidden; a leaf with only one legal level, or a
+file under a folder that allows deleting, shows its level as text with the
+reason instead of a select. A staged folder constrains its children at once.
+When a staged change makes a saved rule below it invalid, the review panel
+lists each conflict with a **Reset** for that path and disables saving until
+they are cleared or the batch is discarded. A path with its own explicit rule is highlighted and offers **Reset**, which
+stages the rights it inherits (and so removes its own rule on save); an
+inherited path says whether it inherits from its folder or the project
+default. A staged row is marked `changed`. Some rows are locked, showing their
+level as plain text with a lock marker and the reason on the row: the policy
+file is always read-only for the shell, a symbolic link cannot have a rule, a
+path inside `.git` cannot have a rule (use the Git access setting), a path
+deeper than eight folders cannot unless a dependency-folder rule targets it,
+and anything inside `node_modules/` or `target/` cannot (only the folder
+itself can). A `node_modules/` or `target/` folder does not offer Add new
+files, because create is not supported there, and says why on the row. Denied
+file attempts for a path add a **N denied** badge linking to **Changes**;
+when the session was not started with `--trace` or `--trace-reads`, **Changes**
+says file operations were not recorded, so denied attempts and their badges
+do not appear.
 
 For **Network**, the page shows the mode, presets and your `allow` entries,
 with the resulting effective list behind a collapsed heading. When the
@@ -418,6 +435,7 @@ login route set, and the derived secret it returned, sent as
 | `GET /api/sessions/<id>/control/network` | Applied network rules, this session's pending rules, recent denials, and the mode confirmation texts. |
 | `GET /api/sessions/<id>/control/activity` | The running session's bounded activity answer, including blocked file attempts (`blockedFiles`, each marked offerable only when a staged rights change could allow it). |
 | `GET /api/sessions/<id>/control/list?path=<rel>` | One folder's entries with their rights, for the permissions tree. Only `path` is taken from the query. |
+| `GET /api/sessions/<id>/control/rules` | Read-only project-wide permission summary: the pending policy's default rights and every explicit rule with its resolved rights; writes nothing. |
 | `POST /api/sessions/<id>/control/draft/rights` | Body as for `/rights` below; stages the change with the session and writes nothing. The page uses this one. |
 | `POST /api/sessions/<id>/control/draft/allow-denied` | Body `{"path": "<recorded path>", "op": "<operation>"}`; stages the narrowest rights change that would allow that recorded, policy-denied attempt and writes nothing. The session re-checks its own record and refuses hidden, protected and outside-project paths. |
 | `POST /api/sessions/<id>/control/draft/git` | Body `{"git": "read-only"}` or `{"git": "commit"}`; stages the Git change with the batch. |

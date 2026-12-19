@@ -58,6 +58,32 @@ test('a listing shows the rights of each entry', async (t) => {
   assert.equal(inside[0].source, 'inherited')
 })
 
+test('a read-only rules answer lists the project-wide defaults and every explicit rule, without writing anything', async (t) => {
+  const policy = {
+    version: 1,
+    default: { create: true },
+    paths: {
+      'secret.txt': { read: false },
+      'src/': { write: true, delete: true },
+    },
+  }
+  const { call, root } = await panel(t, { policy })
+  const file = join(root, '.vajra.json')
+  const before = readFileSync(file, 'utf-8')
+  const res = await call('/api/rules')
+  assert.equal(res.status, 200)
+  const body = await res.json()
+  assert.deepEqual(body, {
+    default: { read: true, write: false, delete: false, create: true },
+    rules: [
+      { path: 'secret.txt', isDir: false, rights: { read: false, write: false, delete: false, create: false } },
+      { path: 'src', isDir: true, rights: { read: true, write: true, delete: true, create: false } },
+    ],
+  })
+  assert.equal(readFileSync(file, 'utf-8'), before, 'reading the rules wrote nothing')
+  assert.equal((await call('/api/rules', { method: 'POST', body: {} })).status, 404, 'the rules route is read-only')
+})
+
 test('a path outside the project is refused', async (t) => {
   const { call } = await panel(t)
   for (const bad of ['..', '../..', '/etc', 'src/../..']) assert.equal((await call(`/api/list?path=${encodeURIComponent(bad)}`)).status, 400, bad)

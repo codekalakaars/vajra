@@ -155,6 +155,10 @@ class FakeElement {
     }
   }
 
+  scrollIntoView() {
+    if (this._harness) this._harness.scrollCalls.push(this)
+  }
+
   click() {
     if (this._harness) this._harness.anchorClicks.push({ tag: this.tagName.toLowerCase(), href: this.href ?? null, download: this.download ?? null, text: this.textContent })
     if (typeof this.onclick === 'function') return this.onclick({ preventDefault: () => {}, target: this })
@@ -336,6 +340,7 @@ export class FakePageHarness {
     this.confirmCalls = []
     this.focusCalls = []
     this.focusedElement = null
+    this.scrollCalls = []
     this.clipboardWrites = []
     this.historyCalls = []
     this.anchorClicks = []
