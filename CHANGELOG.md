@@ -112,6 +112,7 @@ once the first release is published.
 
 ### Fixed
 
+- **Files tab: denied attempts for paths without a row and row hints.** A denial whose exact path is not in the rendered permission tree now counts on the nearest rendered ancestor (or the project root) as a **N denied inside** badge, while a rendered path keeps its own **N denied** badge and is not double-counted on its parent; row hints share the access line with the select and Reset, use shorter visible wording, and keep the full sentence in their title.
 - Starting a session when the dashboard is already open in a browser tab now says so in one line instead of printing nothing, and `vajra status` names `vajra ui --open` to open the running dashboard signed in.
 
 ## [0.0.1] - 2026-12-13
