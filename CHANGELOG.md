@@ -9,6 +9,12 @@ once the first release is published.
 
 ### Added
 
+- **Collapsible dashboard sidebar.** The session list has its own module
+  (`ui/sidebar.ts`) and a collapse toggle, also on the `[` shortcut: collapsed
+  it becomes a slim rail with just the toggle and a running-count dot, while
+  narrow screens fold it into a one-line `Sessions (N) ▸` bar and fold it
+  again when a session is selected. The choice is remembered per dashboard
+  port in `localStorage` as `collapsed` or `expanded` only, with no credential.
 - **Quieter dashboard shell.** The header shows one quiet running pill and a
   small **Stop dashboard** button; machine figures collapse into a
   **Machine OK** / warning chip that opens the details. The sidebar switch is

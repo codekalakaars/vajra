@@ -87,6 +87,15 @@ only within the shown view. Remove is not repeated on every row: a finished
 session offers **Remove** in the selected session's **More** menu, and
 **Remove all** is a quiet text button on the Earlier heading.
 
+The session list collapses from the toggle at its top, or with the `[` shortcut
+while focus is not in a text field. Collapsed, it becomes a narrow rail with
+only the toggle and a dot plus running count, so the selected session takes the
+full width; on a narrow screen it folds into a one-line `Sessions (N) ▸` bar
+that opens in place, and selecting a session there folds it again. The choice
+is remembered per dashboard port in `localStorage` as only `collapsed` or
+`expanded` (it holds no credential; the login secret stays in
+`sessionStorage`).
+
 **On the right**, the selected session: its header card, then any alerts, then
 five tabs — **Overview** (the default), **Files**, **Network**, **Activity**
 and **Settings**. The header shows the project folder name (the full path is in its

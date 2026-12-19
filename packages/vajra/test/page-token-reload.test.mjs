@@ -251,5 +251,11 @@ test('dashboard: the page script sends the access token only to the login route 
   assert.match(script, /sessionStorage/)
   assert.equal((script.match(/Authorization/g) ?? []).length, 1, 'Authorization is built in exactly one place: the login exchange')
   assert.match(script, /X-Vajra-Dashboard-Secret/)
-  assert.doesNotMatch(script, /vajra-ui-token|localStorage|document\.cookie/)
+  assert.doesNotMatch(script, /vajra-ui-token|document\.cookie/)
+  // localStorage holds only the sidebar's collapsed/expanded preference; the login secret stays in sessionStorage.
+  assert.match(script, /vajra-ui-sidebar/)
+  for (const line of script.split('\n').filter(text => text.includes('localStorage'))) {
+    assert.match(line, /SIDEBAR_KEY/, 'localStorage is only touched for the sidebar preference')
+    assert.doesNotMatch(line, /secret|token|cookie/i, 'no credential reaches localStorage')
+  }
 })
