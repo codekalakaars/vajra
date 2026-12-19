@@ -24,36 +24,96 @@ export const CONTROL_RENDER_JS: string = String.raw`
   function ctlSameNetwork(a, b) {
     return !!a && !!b && a.mode === b.mode && ctlSameList(a.presets, b.presets) && ctlSameList(a.allow, b.allow) && ctlSameList(a.effective, b.effective);
   }
-  function ctlListText(list, fallback) {
-    return list && list.length ? list.join(', ') : fallback;
+  // Friendly names for the presets the guard knows; an unknown preset still gets a readable label.
+  var CTL_PRESET_LABELS = { anthropic: 'Anthropic', 'opencode-go': 'OpenCode Go', openai: 'OpenAI', chatgpt: 'ChatGPT', npm: 'npm', pypi: 'PyPI', go: 'Go', crates: 'Crates.io', maven: 'Maven', gradle: 'Gradle', nuget: 'NuGet', packagist: 'Packagist', rubygems: 'RubyGems', jsr: 'JSR', pub: 'pub.dev', hex: 'Hex', hackage: 'Hackage' };
+  function ctlPresetLabel(name) {
+    if (Object.prototype.hasOwnProperty.call(CTL_PRESET_LABELS, name)) return CTL_PRESET_LABELS[name];
+    return String(name).replace(/[-_]+/g, ' ').replace(/\b[a-z]/g, function (c) { return c.toUpperCase(); });
   }
-  function ctlFieldRow(into, label, value) {
-    var row = ctlEl('div', 'kv');
-    row.appendChild(ctlEl('span', 'k', label));
-    row.appendChild(ctlEl('span', 'v mono', String(value)));
-    into.appendChild(row);
+  function ctlEffectiveNetwork(data) {
+    return (data && data.pending) || (data && data.applied) || null;
   }
-  function ctlEffectiveList(into, state, key, list) {
-    var hosts = list || [];
-    var box = document.createElement('details');
-    box.open = !!state[key];
-    box.ontoggle = function () { state[key] = box.open; };
-    box.appendChild(ctlEl('summary', '', 'Effective list (' + hosts.length + ')'));
-    if (!hosts.length) ctlLine(box, 'No hosts.', 'muted');
-    hosts.forEach(function (host) { ctlLine(box, host, 'mono'); });
+  // One plain status line instead of a field list: who can the agent reach right now?
+  function ctlNetworkStatusText(network) {
+    if (!network) return 'No network rules yet';
+    if (network.mode === 'open') return 'Open \u2014 the agent shares your network';
+    var count = (network.effective || []).length;
+    return 'Restricted \u2014 the agent can reach ' + count + ' host' + (count === 1 ? '' : 's');
+  }
+  // The host list directly, grouped under the preset that allows each host; hosts the developer added themselves are marked.
+  function ctlRenderNetworkHosts(into, network) {
+    if (!network) return;
+    if (network.mode === 'open') { ctlLine(into, 'Network restrictions are off in open mode.', 'muted'); return; }
+    var presets = network.presets || [];
+    var allow = network.allow || [];
+    var effective = network.effective || [];
+    var presetOf = Object.create(null);
+    presets.forEach(function (preset) {
+      ((CTL_PRESET_HOSTS && CTL_PRESET_HOSTS[preset]) || []).forEach(function (host) {
+        if (!presetOf[host]) presetOf[host] = preset;
+      });
+    });
+    var groups = [];
+    var byPreset = Object.create(null);
+    presets.forEach(function (preset) {
+      if (byPreset[preset]) return;
+      byPreset[preset] = { label: ctlPresetLabel(preset), hosts: [] };
+      groups.push(byPreset[preset]);
+    });
+    var other = null;
+    function addedGroup() {
+      if (!other) { other = { label: 'Added by you', hosts: [] }; groups.push(other); }
+      return other;
+    }
+    function addHost(host) {
+      var preset = presetOf[host];
+      var group = preset && byPreset[preset] ? byPreset[preset] : addedGroup();
+      if (group.hosts.indexOf(host) < 0) group.hosts.push(host);
+    }
+    effective.forEach(addHost);
+    allow.forEach(function (host) { if (effective.indexOf(host) < 0) addHost(host); });
+    var shown = groups.filter(function (group) { return group.hosts.length > 0; });
+    if (!shown.length) { ctlLine(into, 'No hosts allowed yet.', 'muted'); return; }
+    shown.forEach(function (group) {
+      var box = ctlEl('div', 'host-group');
+      box.appendChild(ctlEl('div', 'host-group-title', group.label));
+      group.hosts.slice().sort().forEach(function (host) {
+        var row = ctlEl('div', 'host-row');
+        row.appendChild(ctlEl('span', 'mono', host));
+        if (allow.indexOf(host) >= 0) row.appendChild(ctlEl('span', 'badge host-added', 'added by you'));
+        box.appendChild(row);
+      });
+      into.appendChild(box);
+    });
+  }
+  // Only when the running shell and this session's pending rules differ: say exactly what waits for a restart.
+  function ctlRenderNetworkDiff(into, applied, pending) {
+    if (!applied || !pending || ctlSameNetwork(applied, pending)) return;
+    var box = ctlEl('div', 'network-diff');
+    box.id = 'network-diff';
+    box.appendChild(ctlEl('div', 'network-diff-title', 'Waiting for restart'));
+    var lines = [];
+    if (applied.mode !== pending.mode) lines.push('Mode: ' + applied.mode + ' \u2192 ' + pending.mode);
+    var appliedPresets = applied.presets || [], pendingPresets = pending.presets || [];
+    var appliedAllow = applied.allow || [], pendingAllow = pending.allow || [];
+    var presetsAdded = pendingPresets.filter(function (p) { return appliedPresets.indexOf(p) < 0; });
+    var presetsRemoved = appliedPresets.filter(function (p) { return pendingPresets.indexOf(p) < 0; });
+    var allowAdded = pendingAllow.filter(function (h) { return appliedAllow.indexOf(h) < 0; });
+    var allowRemoved = appliedAllow.filter(function (h) { return pendingAllow.indexOf(h) < 0; });
+    if (presetsAdded.length) lines.push('Presets added: ' + presetsAdded.map(function (p) { return ctlPresetLabel(p); }).join(', '));
+    if (presetsRemoved.length) lines.push('Presets removed: ' + presetsRemoved.map(function (p) { return ctlPresetLabel(p); }).join(', '));
+    if (allowAdded.length) lines.push('Hosts added: ' + allowAdded.join(', '));
+    if (allowRemoved.length) lines.push('Hosts removed: ' + allowRemoved.join(', '));
+    if (!lines.length) {
+      var effApplied = applied.effective || [], effPending = pending.effective || [];
+      var effAdded = effPending.filter(function (h) { return effApplied.indexOf(h) < 0; });
+      var effRemoved = effApplied.filter(function (h) { return effPending.indexOf(h) < 0; });
+      if (effAdded.length) lines.push('Hosts added: ' + effAdded.join(', '));
+      if (effRemoved.length) lines.push('Hosts removed: ' + effRemoved.join(', '));
+    }
+    if (!lines.length) lines.push('The pending rules differ from the running shell.');
+    lines.forEach(function (text) { ctlLine(box, text, 'network-diff-line'); });
     into.appendChild(box);
-  }
-  // One network list, compactly: mode, presets and explicit entries on one line each, and the full
-  // effective list behind a details box. With an "against" list (the on-disk view), only the fields
-  // that differ are shown, because the applied list above already shows the shared ones in full.
-  function ctlRenderNetworkList(into, title, network, key, against, state) {
-    into.replaceChildren();
-    into.appendChild(ctlEl('h3', 'subhead', title));
-    if (!network) { ctlLine(into, key === 'pending' ? 'No network rules on disk could be read.' : 'No shell is running yet.', 'muted'); return; }
-    if (!against || network.mode !== against.mode) ctlFieldRow(into, 'Mode: ', network.mode);
-    if (!against || !ctlSameList(network.presets, against.presets)) ctlFieldRow(into, 'Presets: ', ctlListText(network.presets, 'none'));
-    if (!against || !ctlSameList(network.allow, against.allow)) ctlFieldRow(into, 'Explicit entries: ', ctlListText(network.allow, 'none'));
-    if (!against || !ctlSameList(network.effective, against.effective)) ctlEffectiveList(into, state, key, network.effective);
   }
   // Every value here (a host from a CONNECT request, a policy entry) is written with textContent.
   function ctlDenialRow(denial) {

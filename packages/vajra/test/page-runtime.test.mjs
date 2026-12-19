@@ -311,10 +311,13 @@ test('dashboard: one running session renders timeline, overview, commands, netwo
   await clickTab(h, 'Network')
   assert.match(h.visibleText(), /api\.example:443/)
   assert.match(h.visibleText(), /denied\.example:443/)
-  assert.match(h.visibleText(), /refused 1 times/)
+  assert.match(h.visibleText(), /refused 1 time/)
+  assert.match(h.visibleText(), /Blocked hosts/)
   assert.match(h.visibleText(), /vajra config set claude network\.allow denied\.example:443/)
   assert.match(h.visibleText(), /not a valid host:443 name/)
   assert.ok(h.buttons('Allow now').length === 1, 'only the offerable refused host gets Allow now')
+  const commandDetails = h.all('details').find(el => el.className === 'blocked-more')
+  assert.equal(commandDetails.open, false, 'the per-project command sits in a collapsed row')
 
   const copy = h.buttons('Copy')[0]
   h.click(copy)
@@ -325,10 +328,12 @@ test('dashboard: one running session renders timeline, overview, commands, netwo
   await clickTab(h, 'Files')
   assert.match(h.visibleText(), /Created: 1/)
   assert.match(h.visibleText(), /\+ new\.txt/)
-  assert.match(h.visibleText(), /File operations attempted \(traced\)/)
+  assert.match(h.visibleText(), /Changed files/)
   assert.match(h.visibleText(), /not in view: secret\.txt/)
-  assert.match(h.visibleText(), /denied by policy evaluation: write ro\.txt \(refused, ×2\)/)
-  assert.match(h.visibleText(), /fix: add "write": true to "ro\.txt"/)
+  assert.match(h.visibleText(), /Blocked attempts/)
+  assert.match(h.visibleText(), /write ro\.txt \(refused, ×2\)/)
+  assert.match(h.visibleText(), /add "write": true to "ro\.txt"/)
+  assert.match(h.visibleText(), /vajra why ro\.txt/)
 
   await clickTab(h, 'Overview')
   assert.match(h.visibleText(), /halfway there/, 'notes are part of the overview')
@@ -806,14 +811,15 @@ test('dashboard: the files tab filters by text, shows denied-only, and totals po
   })
   await h.flush()
   await clickTab(h, 'Files')
-  assert.match(h.visibleText(), /Policy evaluation denied 2 file attempts/)
+  assert.match(h.visibleText(), /Blocked attempts/)
+  assert.match(h.visibleText(), /2 blocked attempts \(policy evaluation\)/)
   assert.match(h.visibleText(), /Created: 1/)
 
   const box = h.document.querySelectorAll('input').find(el => el.placeholder === 'Filter files')
   assert.ok(box)
   h.input(box, 'ro.txt')
   await h.flush()
-  assert.match(h.visibleText(), /denied by policy evaluation: write ro\.txt/)
+  assert.match(h.visibleText(), /write ro\.txt/)
   assert.ok(!h.visibleText().includes('Created:'), 'change groups with no match are hidden while filtering')
   assert.equal(h.focusedElement?.placeholder, 'Filter files')
 
@@ -821,14 +827,70 @@ test('dashboard: the files tab filters by text, shows denied-only, and totals po
   await h.flush()
   h.click(h.button('Denied only'))
   await h.flush()
-  assert.match(h.visibleText(), /denied by policy evaluation: write ro\.txt \(refused, ×2\)/)
+  assert.match(h.visibleText(), /write ro\.txt \(refused, ×2\)/)
   assert.ok(!h.visibleText().includes('+ new.txt'), 'denied-only hides the change groups')
-  assert.ok(!h.visibleText().includes('File operations attempted (traced)'), 'denied-only hides the traced-attempt listing')
+  assert.ok(!h.visibleText().includes('Changed files'), 'denied-only hides the changed-files listing')
+  assert.equal(h.button('Denied only').getAttribute('aria-pressed'), 'true')
 
   h.click(h.button('Denied only'))
   await h.flush()
   assert.match(h.visibleText(), /\+ new\.txt/)
-  assert.match(h.visibleText(), /File operations attempted \(traced\)/)
+  assert.match(h.visibleText(), /Changed files/)
+  assert.equal(h.button('Denied only').getAttribute('aria-pressed'), 'false')
+})
+
+test('dashboard: Blocked attempts show project-relative paths and hide the system zone under a collapsed System files row', async () => {
+  const detail = uiDetail({}, {
+    changes: { created: ['/tmp/proj/new.txt'], modified: ['/tmp/proj/src/a.txt'], deleted: [] },
+    fileOperations: [
+      {
+        zone: 'project',
+        byOp: { write: ['/tmp/proj/a.txt'] },
+        notInView: ['/tmp/proj/secret.txt'],
+        denied: [{ path: '/tmp/proj/ro.txt', op: 'write', kind: 'refused', rule: 'the file default gives readable', fix: 'add "write": true; check: vajra why /tmp/proj/ro.txt', count: 2, offerable: false, allowPath: null }],
+        omitted: 0,
+      },
+      { zone: 'system', byOp: { write: ['/dev/tty', '/dev/null'] }, notInView: [], denied: [], omitted: 0 },
+    ],
+  })
+  const { harness: h } = bootDashboard({
+    sessions: [uiSummary('sess-1')],
+    details: { 'sess-1': detail },
+  })
+  await h.flush()
+  await clickTab(h, 'Files')
+  const text = h.visibleText()
+  assert.match(text, /Changed files/)
+  assert.match(text, /\+ new\.txt/)
+  assert.match(text, /write a\.txt/)
+  assert.match(text, /not in view: secret\.txt/)
+  assert.match(text, /Blocked attempts/)
+  assert.match(text, /write ro\.txt \(refused, ×2\)/)
+  assert.match(text, /add "write": true/)
+  assert.ok(!text.includes('/tmp/proj/'), 'recorded project paths are shown relative to the project')
+  assert.match(text, /vajra why ro\.txt/, 'the check command uses the project-relative path')
+
+  const system = h.all('details').find(el => el.className === 'system-files')
+  assert.ok(system, 'the system zone is a Details row')
+  assert.equal(system.querySelector('summary').textContent, 'System files')
+  assert.equal(system.open, false, 'System files starts collapsed')
+  assert.match(system.textContent, /\/dev\/tty/)
+  assert.match(system.textContent, /\/dev\/null/)
+  const outside = []
+  const visit = node => {
+    if (!node || node === system) return
+    if (node._isElement) {
+      if (node._text && node._text.includes('/dev/tty')) outside.push(node)
+      for (const child of node.childNodes) visit(child)
+    } else if (node.textContent && node.textContent.includes('/dev/tty')) outside.push(node)
+  }
+  visit(h.document.body)
+  assert.equal(outside.length, 0, '/dev/tty is only inside System files')
+
+  const copy = h.buttons('Copy')[0]
+  h.click(copy)
+  await h.flush()
+  assert.deepEqual(h.clipboardWrites, ['vajra why ro.txt'])
 })
 
 test('dashboard: a blocked attempt that can be allowed offers Stage allow, which stages and saves nothing', async () => {
@@ -1024,10 +1086,11 @@ test('dashboard: there is no Configure link to a second page, and the panel addr
   assert.ok(!h.fetchCalls.some(call => call.url.endsWith('/panel')), 'the dashboard no longer asks for the separate page address')
   await clickTab(h, 'Files')
   assert.match(h.visibleText(), /File permissions/)
-  assert.match(h.visibleText(), /Git access/)
+  assert.match(h.visibleText(), /Git: read only/)
+  assert.equal(h.document.getElementById('git-mode'), null)
   await clickTab(h, 'Network')
-  assert.match(h.visibleText(), /Rules/)
-  assert.match(h.visibleText(), /Traffic/)
+  assert.match(h.visibleText(), /Restricted — the agent can reach 0 hosts/)
+  assert.match(h.visibleText(), /All traffic/)
 })
 
 test('dashboard: a session the dashboard cannot reach is read-only and says why, and an ended one is not asked', async () => {
@@ -1615,8 +1678,9 @@ test('dashboard: the Files tab edits rights and Git mode for the selected runnin
 
   assert.match(h.visibleText(), /Project root \(new files at top level\)/)
   assert.match(h.visibleText(), /a\.txt/)
-  assert.match(h.visibleText(), /Git access/)
-  assert.equal(h.byId('git-mode').value, 'read-only')
+  assert.match(h.visibleText(), /Git: read only/)
+  assert.match(h.visibleText(), /change in Settings/)
+  assert.equal(h.document.getElementById('git-mode'), null, 'Git mode changes in Settings, not in Files')
   assert.match(h.visibleText(), /What the agent can do here/)
 
   // Root first, then a.txt: choosing Edit stages that path's new rights with the session;
@@ -1649,12 +1713,9 @@ test('dashboard: the Files tab edits rights and Git mode for the selected runnin
   assert.ok(h.fetchCalls.some(c => c.url === '/api/sessions/sess-1/control/list?path=src'), 'expanding fetched the folder from this session')
   assert.match(h.textOf('perm-tree'), /in\.txt/)
 
-  h.change(h.byId('git-mode'), 'commit')
+  h.click(h.button('change in Settings'))
   await h.flush()
-  const gitPost = h.fetchCalls.find(c => c.url === '/api/sessions/sess-1/control/draft/git')
-  assert.ok(gitPost, 'git mode was staged with the selected session, not saved')
-  assert.deepEqual(gitPost.body, { git: 'commit' })
-  assert.ok(!h.fetchCalls.some(c => c.url === '/api/sessions/sess-1/control/git'), 'the Git change saved nothing on its own')
+  assert.equal(tabButton(h, 'Settings').className, 'tab active', 'the Git line links to the Settings tab')
 })
 
 test('dashboard: access levels send the exact rights for folders, files and the project root', async () => {
@@ -2254,7 +2315,8 @@ test('dashboard: a denied-attempt badge in the tree jumps to the denied list', a
   const target = h.byId('files-denied')
   assert.ok(h.scrollCalls.includes(target), 'the badge scrolled to the denied list')
   assert.equal(h.focusedElement, target, 'the badge moved focus to the denied list')
-  assert.match(target.textContent, /Policy evaluation denied 2 file attempts/)
+  assert.match(target.textContent, /Blocked attempts/)
+  assert.match(target.textContent, /2 blocked attempts \(policy evaluation\)/)
 })
 
 test('dashboard: denied attempts without a row roll up to the nearest rendered ancestor', async () => {
@@ -2445,8 +2507,8 @@ test('dashboard: staged changes are reviewed with the restart preview, saved wit
   assert.equal(conflicted.harness.button('Discard unsaved changes').disabled, false, 'discarding stays available')
 })
 
-test('dashboard: the Network tab shows applied and pending rules, confirms mode changes and adds hosts', async () => {
-  const policy = (allow, effective) => ({ mode: 'restricted', presets: ['npm'], allow, effective })
+test('dashboard: the Network tab shows a status line, grouped hosts, a restart difference box and adds hosts', async () => {
+  const policy = (allow, effective) => ({ mode: 'restricted', presets: [], allow, effective })
   const control = {
     'sess-1': uiControl({
       applied: policy(['a.example:443'], ['a.example:443']),
@@ -2457,21 +2519,26 @@ test('dashboard: the Network tab shows applied and pending rules, confirms mode 
       ],
     }),
   }
-  const declined = bootDashboard({ sessions: [uiSummary('sess-1')], details: { 'sess-1': uiDetail() }, control, confirm: () => false })
-  await declined.harness.flush()
-  await clickTab(declined.harness, 'Network')
-  assert.match(declined.harness.visibleText(), /Applied: restricted/)
-  assert.match(declined.harness.visibleText(), /Pending for this session \(takes effect after Apply and restart shell\)/)
-  assert.match(declined.harness.visibleText(), /Recent denials from the running shell/)
-  assert.match(declined.harness.visibleText(), /not a valid host:443 denial, so it cannot be allowed here/)
-  declined.harness.click(declined.harness.button('Switch to open networking'))
-  await declined.harness.flush()
-  assert.deepEqual(declined.harness.confirmCalls, ['switching to open text'], 'the server confirmation text is what was asked')
-  assert.ok(!declined.harness.fetchCalls.some(c => c.url.endsWith('/control/network/mode')), 'declining confirmed nothing')
-
   const { harness: h } = bootDashboard({ sessions: [uiSummary('sess-1')], details: { 'sess-1': uiDetail() }, control })
   await h.flush()
   await clickTab(h, 'Network')
+  const text = h.visibleText()
+  assert.match(text, /Restricted — the agent can reach 2 hosts/)
+  assert.match(text, /Change in Settings/)
+  assert.match(text, /Added by you/)
+  assert.match(text, /a\.example:443/)
+  assert.match(text, /b\.example:443/)
+  assert.match(text, /added by you/)
+  assert.match(text, /Waiting for restart/)
+  assert.match(text, /Hosts added: b\.example:443/)
+  assert.match(text, /Blocked hosts/)
+  assert.match(text, /not a valid host:443 denial, so it cannot be allowed here/)
+  assert.doesNotMatch(text, /Applied: restricted/)
+  assert.doesNotMatch(text, /Pending for this session/)
+  assert.doesNotMatch(text, /Recent denials from the running shell/)
+  assert.equal(h.buttons('Switch to open networking').length, 0, 'the mode switch lives in Settings now')
+  assert.equal(h.buttons('Switch to restricted networking').length, 0)
+  assert.ok(!h.fetchCalls.some(c => c.url.endsWith('/control/network/mode')))
 
   h.input(h.byId('ctl-network-add-host'), '  extra.example:443 ')
   await h.flush()
@@ -2488,17 +2555,62 @@ test('dashboard: the Network tab shows applied and pending rules, confirms mode 
   assert.ok(allowPost, 'the denial was allowed through its own route')
   assert.deepEqual(allowPost.body, { host: 'refused2.example:443' })
 
-  h.click(h.button('Switch to open networking'))
+  h.click(h.button('Change in Settings'))
   await h.flush()
-  assert.deepEqual(h.confirmCalls, ['switching to open text'])
-  const modePost = h.fetchCalls.find(c => c.url === '/api/sessions/sess-1/control/network/mode')
-  assert.ok(modePost, 'the mode switch was posted')
-  assert.deepEqual(modePost.body, { mode: 'open', confirm: 'switching to open text' })
+  assert.equal(tabButton(h, 'Settings').className, 'tab active', 'the status line links to the Settings tab')
+})
 
-  const same = bootDashboard({ sessions: [uiSummary('sess-1')], details: { 'sess-1': uiDetail() } })
-  await same.harness.flush()
-  await clickTab(same.harness, 'Network')
-  assert.match(same.harness.visibleText(), /Running shell and pending rules \(the same rules\)/, 'identical rules are shown once')
+test('dashboard: identical network rules show the host list directly, without an applied/pending block', async () => {
+  const rules = { mode: 'restricted', presets: ['opencode-go'], allow: ['api.example.com:443'], effective: ['api.example.com:443', 'models.opencode.ai:443', 'opencode.ai:443'] }
+  const { harness: h } = bootDashboard({
+    sessions: [uiSummary('sess-1')],
+    details: { 'sess-1': uiDetail() },
+    control: { 'sess-1': uiControl({ applied: rules, pending: rules }) },
+  })
+  await h.flush()
+  await clickTab(h, 'Network')
+  const text = h.visibleText()
+  assert.match(text, /Restricted — the agent can reach 3 hosts/)
+  assert.match(text, /OpenCode Go/, 'presets have friendly names')
+  assert.match(text, /models\.opencode\.ai:443/)
+  assert.match(text, /opencode\.ai:443/)
+  assert.match(text, /api\.example\.com:443/)
+  assert.match(text, /added by you/)
+  assert.doesNotMatch(text, /Waiting for restart/, 'no restart box when applied and pending match')
+  assert.doesNotMatch(text, /Applied: restricted/)
+  assert.doesNotMatch(text, /Running shell and pending rules/)
+  assert.doesNotMatch(text, /Effective list/)
+  assert.doesNotMatch(text, /Explicit entries/)
+  assert.equal(h.document.getElementById('network-diff'), null)
+
+  const open = bootDashboard({
+    sessions: [uiSummary('sess-1')],
+    details: { 'sess-1': uiDetail() },
+    control: { 'sess-1': uiControl({ applied: { mode: 'open', presets: [], allow: [], effective: [] }, pending: { mode: 'open', presets: [], allow: [], effective: [] } }) },
+  })
+  await open.harness.flush()
+  await clickTab(open.harness, 'Network')
+  assert.match(open.harness.visibleText(), /Open — the agent shares your network/)
+})
+
+test('dashboard: the Network tab difference box lists a mode change waiting for restart', async () => {
+  const { harness: h } = bootDashboard({
+    sessions: [uiSummary('sess-1')],
+    details: { 'sess-1': uiDetail() },
+    control: {
+      'sess-1': uiControl({
+        applied: { mode: 'restricted', presets: ['npm'], allow: ['a.example:443'], effective: ['a.example:443'] },
+        pending: { mode: 'open', presets: [], allow: [], effective: [] },
+      }),
+    },
+  })
+  await h.flush()
+  await clickTab(h, 'Network')
+  const diff = h.byId('network-diff')
+  assert.match(diff.textContent, /Waiting for restart/)
+  assert.match(diff.textContent, /Mode: restricted → open/)
+  assert.match(diff.textContent, /Presets removed: npm/)
+  assert.match(diff.textContent, /Hosts removed: a\.example:443/)
 })
 
 test('dashboard: a pending restart explains itself and applies through the control socket, with overload and problem banners', async () => {
@@ -2875,7 +2987,7 @@ test('dashboard: choosing a value posts the setting\'s name and the value to thi
   h.change(selectFor(h, 'Recording for this session only'), 'off')
   await h.flush()
   assert.deepEqual(settingsPosts(h).map(call => call.body), [{ name: 'tracing', value: 'off' }])
-  assert.match(h.textOf('banner-text'), /Saved recording off for this session\. It applies when the shell restarts\./)
+  assert.match(h.textOf('banner-text'), /Saved recording Off for this session\. It applies when the shell restarts\./)
   h.change(selectFor(h, 'Clipboard images for this session only'), 'false')
   await h.flush()
   assert.deepEqual(settingsPosts(h).at(-1).body, { name: 'clipboardImages', value: false }, 'a switch posts a real boolean')
@@ -2996,6 +3108,24 @@ test('dashboard: nothing from a settings answer is ever put in the page as HTML'
   const visit = el => { for (const child of el.childNodes) if (child._isElement) { if (child.tagName === 'IMG') elements += 1; visit(child) } }
   visit(h.document.body)
   assert.equal(elements, 0, 'and never built into an element')
+})
+
+test('dashboard: recording choices show friendly labels while sending the stored values', async () => {
+  const h = await openSettings({ posts: { settings: settingsAnswer([settingRow('tracing')]) } })
+  const select = selectFor(h, 'Recording for this session only')
+  const options = select.childNodes.filter(node => node.tagName === 'OPTION')
+  assert.deepEqual(
+    options.map(option => [option.value, option.textContent]),
+    [['off', 'Off'], ['exec', 'Commands'], ['full', 'Commands + file changes'], ['reads', 'Everything incl. reads']],
+  )
+  assert.match(h.visibleText(), /from: built-in · applies on restart/)
+  const more = h.all('details').find(el => el.className === 'setting-more')
+  assert.ok(more, 'longer explanations sit under More')
+  assert.equal(more.open, false)
+  h.change(select, 'reads')
+  await h.flush()
+  assert.deepEqual(settingsPosts(h).map(call => call.body), [{ name: 'tracing', value: 'reads' }], 'the stored value is still reads')
+  assert.match(h.textOf('banner-text'), /Saved recording Everything incl\. reads for this session\./)
 })
 
 test('dashboard: a change the session applied live says so, and nothing waits for a restart', async () => {

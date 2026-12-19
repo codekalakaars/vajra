@@ -65,6 +65,20 @@ once the first release is published.
 
 ### Changed
 
+- **Dashboard Network, Files and Settings tabs: plainer wording and less duplication.**
+  Network opens with one status line and a host list grouped by preset
+  (explicit hosts marked **added by you**), shows **Waiting for restart** only
+  when applied and pending rules differ, merges denials and traffic into
+  **Blocked hosts** plus a collapsed **All traffic** list, and links to Settings
+  for the network mode. Files shows **Git: read only · change in Settings**
+  instead of a second Git select, and renames its sections **Changed files** and
+  **Blocked attempts**, with project-relative paths, the system zone under a
+  collapsed **System files** row, and the `vajra why` fix command in a copyable
+  chip. Settings rows use a label/control/description/from-tag layout with
+  details under **More**, a compact scope switch, and friendly recording labels
+  (**Off**, **Commands**, **Commands + file changes**, **Everything incl.
+  reads**) while sending the same values.
+
 - **The dashboard's Files tab now edits permissions by plain access level.**
   Each path offers one select (folders: Hidden, Read only, Add new files, Edit,
   Edit and delete; files stop at Edit; the project root: Read only or Add new
