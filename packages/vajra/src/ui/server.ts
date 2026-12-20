@@ -688,6 +688,24 @@ function pickList(body: Record<string, unknown>): Record<string, unknown> {
   }
 }
 
+function pickFind(body: Record<string, unknown>): Record<string, unknown> {
+  const matchesIn = Array.isArray(body.matches) ? body.matches : []
+  const matches: Record<string, unknown>[] = []
+  for (const item of matchesIn.slice(0, 200)) {
+    const match = recordOf(item)
+    if (match === null || typeof match.path !== 'string' || match.path === '' || match.path.length > 4096) continue
+    matches.push({ path: match.path, isDir: match.isDir === true })
+  }
+  const foldersIn = recordOf(body.folders) ?? {}
+  // No prototype, so a folder named __proto__ is just another key.
+  const folders: Record<string, unknown> = Object.create(null)
+  for (const key of Object.keys(foldersIn).slice(0, 2000)) {
+    if (key === '' || key.length > 4096) continue
+    folders[key] = pickList({ entries: foldersIn[key] }).entries
+  }
+  return { matches, folders, truncated: body.truncated === true }
+}
+
 function sessionError(status: number, body: Record<string, unknown>): { status: number; body: Record<string, unknown> } {
   const text = typeof body.error === 'string' && body.error !== '' ? body.error : 'the session could not answer that request'
   return { status, body: { error: safe(text) } }
@@ -994,6 +1012,15 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
           const answer = await callControl(pid, 'GET', `/api/list?path=${encodeURIComponent(rel)}`)
           if (answer.status !== 200) { const failed = sessionError(answer.status, answer.body); return send(res, failed.status, failed.body) }
           return send(res, 200, pickList(answer.body))
+        }
+        if (req.method === 'GET' && action === 'find') {
+          // Only the search text is taken from the query, re-encoded on the way out, and the answer is
+          // rebuilt field by field like a list answer; the session judges the text itself.
+          const q = url.searchParams.get('q') ?? ''
+          if (q.length > 200) throw new UiError(400, '"q" is too long')
+          const answer = await callControl(pid, 'GET', `/api/find?q=${encodeURIComponent(q)}`)
+          if (answer.status !== 200) { const failed = sessionError(answer.status, answer.body); return send(res, failed.status, failed.body) }
+          return send(res, 200, pickFind(answer.body))
         }
         if (req.method === 'GET' && action === 'rules') {
           // Read-only summary of the session's explicit rules: the same forwarded allowlist as list,

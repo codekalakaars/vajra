@@ -115,13 +115,28 @@ ${systemCss}
   .head { color: var(--muted); font-size: 12px; border-bottom: 1px solid var(--line); padding-bottom: 6px; }
   .name { font-family: ui-monospace, monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left; }
   .caret { display: inline-block; width: 18px; padding: 0; border: none; background: transparent; color: var(--muted); cursor: pointer; font: inherit; text-align: center; }
-  .kids { margin-left: 18px; border-left: 1px solid var(--line); padding-left: 8px; }
+  /* Nesting indents only the name column, so every row's access control starts at the same place
+     however deep the path is; a long name is cut with an ellipsis and its row's title shows it whole.
+     The faint lines drawn in the indent stand in for the old nested borders. */
+  .kids { margin: 0; padding: 0; border: none; }
+  .row .name { background-image: repeating-linear-gradient(to right, var(--line) 0 1px, transparent 1px 18px); background-repeat: no-repeat; background-position: 8px 0; background-size: 0 100%; }
+  .row.d1 .name { padding-left: 18px; background-size: 18px 100%; }
+  .row.d2 .name { padding-left: 36px; background-size: 36px 100%; }
+  .row.d3 .name { padding-left: 54px; background-size: 54px 100%; }
+  .row.d4 .name { padding-left: 72px; background-size: 72px 100%; }
+  .row.d5 .name { padding-left: 90px; background-size: 90px 100%; }
+  .row.d6 .name { padding-left: 108px; background-size: 108px 100%; }
+  .row.d7 .name { padding-left: 126px; background-size: 126px 100%; }
+  .row.d8 .name { padding-left: 144px; background-size: 144px 100%; }
+  .row.d9 .name { padding-left: 162px; background-size: 162px 100%; }
   /* Wraps as a whole: a hint that cannot fit beside the select moves below it instead of shrinking to a sliver that splits words. */
   .access { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-width: 0; text-align: left; }
   .access select { max-width: 100%; font-size: 13px; padding: 3px 6px; flex: none; }
   .access button, .access .badge, .access .level-fixed, .access .level-locked { flex: none; }
   .access .hint { flex: 1 1 180px; min-width: 0; font-size: 11px; overflow-wrap: break-word; }
   .access .hint.warning { color: var(--warn); }
+  /* One width for every access choice (a file offers fewer levels than a folder), so the column reads as one straight line. */
+  select.level { width: 152px; flex: 0 0 152px; }
   .level-fixed { font-size: 13px; }
   .level-fixed.level-warning { color: var(--warn); font-weight: 600; }
   .level-rule { border-color: var(--accent); font-weight: 600; }
@@ -130,6 +145,11 @@ ${systemCss}
   .reset { font-size: 11px; padding: 1px 8px; }
   .denied-badge { font: 11px inherit; font-family: inherit; padding: 0 7px; border-radius: 99px; border: 1px solid var(--bad); background: transparent; color: var(--bad); cursor: pointer; }
   .row.locked .name { color: var(--muted); }
+  /* Finding a path in a large project: the box sits right above the tree it narrows. */
+  .tree-search { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 4px 0 6px; }
+  .tree-search input { flex: 1 1 260px; max-width: 420px; }
+  .tree-search .muted { font-size: 12px; }
+  .row.match .name { color: var(--accent); font-weight: 600; }
   /* The plain-language answer above the tree: every explicit rule grouped by its access level. */
   .permissions-summary { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 6px 0 10px; }
   .permissions-summary h4 { margin: 0 0 4px; font-size: 13px; }
@@ -351,6 +371,12 @@ ${CONTROL_RENDER_JS}
   var draftSaveError = null;
   var controlAddHostDraft = '';
   var controlListsError = null;
+  // The Files tab's search: the text typed, and the session's last answer for it (kept with the text it
+  // answered, so a reply that arrives after the user typed more is never shown as the new result).
+  var treeSearch = '';
+  var controlFind = null;
+  var controlFindError = null;
+  var treeSearchTimer = null;
   var controlRules = null;
   var controlRulesError = null;
   // Set when a summary path is clicked, so the next render scrolls to and focuses that row.
@@ -558,15 +584,20 @@ ${CONTROL_RENDER_JS}
       detailFocusKind = null;
     });
   }
-  function filterBox(placeholder, label, value, kind, onValue) {
+  // quiet: the box only records the text and onValue decides when to redraw (the tree search waits
+  // for a pause in typing), so the box under the user's fingers is not replaced on every key.
+  function filterBox(placeholder, label, value, kind, onValue, quiet) {
     var box = document.createElement('input');
     box.type = 'search';
     box.value = value;
     box.placeholder = placeholder;
     box.setAttribute('aria-label', label);
+    // Marks the box so a poll's rebuild can hand focus back to it while the user is still typing.
+    box.dataset.focusKind = kind;
     box.oninput = function () {
       onValue(box.value);
       detailFocusKind = kind;
+      if (quiet) return;
       if (lastDetail) renderDetail(lastDetail); else pollDetail();
     };
     restoreFilterFocus(box, kind);
@@ -610,6 +641,9 @@ ${systemScript}
     draftSaveError = null;
     controlAddHostDraft = '';
     controlListsError = null;
+    treeSearch = '';
+    controlFind = null;
+    controlFindError = null;
     controlRules = null;
     controlRulesError = null;
     controlRevealPath = null;
@@ -1836,6 +1870,44 @@ ${SIDEBAR_JS}
     return counts;
   }
 
+  // The search above the tree: the session walks the project and answers with the matches and the
+  // folders leading to them, so a file deep in a large project is found without opening folders by
+  // hand. Returns what the tree needs to narrow itself, or null when no answer for this text is in yet.
+  function renderTreeSearch(into) {
+    var row = el('div', 'tree-search');
+    row.appendChild(filterBox('Find a file or folder', 'Find a file or folder in the project by name, or by path with a slash', treeSearch, 'treesearch', function (value) {
+      treeSearch = value;
+      controlFindError = null;
+      // Asking the session once the typing pauses, not on every key.
+      if (treeSearchTimer !== null) clearTimeout(treeSearchTimer);
+      treeSearchTimer = setTimeout(function () { treeSearchTimer = null; if (lastDetail) renderDetail(lastDetail); pollDetail(); }, 250);
+    }, true));
+    var needle = treeSearch.trim();
+    var answer = needle !== '' && controlFind && controlFind.needle === needle ? controlFind : null;
+    if (needle !== '') {
+      var status;
+      if (controlFindError) status = 'Search failed: ' + controlFindError;
+      else if (!answer) status = 'Searching\u2026';
+      else if (answer.matches.length === 0) status = 'Nothing named like that' + (answer.truncated ? ' in the part of the project searched; the project is too large to search all of it' : '') + '.';
+      else status = answer.matches.length + (answer.matches.length === 1 ? ' match' : ' matches') + (answer.truncated ? ' (the first ones only; type more to narrow it)' : '');
+      row.appendChild(el('span', 'muted', status));
+      var clear = el('button', 'secondary', 'Clear');
+      clear.type = 'button';
+      clear.onclick = function () { treeSearch = ''; controlFind = null; controlFindError = null; if (lastDetail) renderDetail(lastDetail); };
+      row.appendChild(clear);
+    }
+    into.appendChild(row);
+    if (!answer) return null;
+    var matches = Object.create(null);
+    var open = Object.create(null);
+    answer.matches.forEach(function (match) {
+      matches[match.path] = true;
+      var parts = match.path.split('/');
+      for (var end = 1; end < parts.length; end += 1) open[parts.slice(0, end).join('/')] = true;
+    });
+    return { matches: matches, open: open };
+  }
+
   // Files, upper half: the permissions edited here, drawn from the folders the poll fetched
   // for this session. Read-only sessions get the one line that says why, and the changes below them.
   function renderPermissions(into, detail) {
@@ -1845,6 +1917,7 @@ ${SIDEBAR_JS}
     if (controlListsError) line(into, controlListsError, 'muted');
     renderPermissionSummary(into, detail);
     renderUnsavedBar(into, detail);
+    var search = renderTreeSearch(into);
     var treeBox = el('div');
     treeBox.id = 'perm-tree';
     into.appendChild(treeBox);
@@ -1859,6 +1932,7 @@ ${SIDEBAR_JS}
       inFlight: controlPendingRights,
       denied: deniedCountsByPath(detail),
       defaultRights: defaults,
+      search: search,
       getFolder: function (path) { return controlLists[path] || null; },
       onExpand: function (path) {
         if (forId !== selectedId) return;
@@ -2122,7 +2196,7 @@ ${SIDEBAR_JS}
   function renderFiles(into, detail) {
     renderPermissions(into, detail);
     var controls = el('div', 'rowline');
-    controls.appendChild(filterBox('Filter files', 'Filter files by path, operation or denied rule', filesFilter, 'files', function (value) { filesFilter = value; }));
+    controls.appendChild(filterBox('Filter changes', 'Filter changed files and blocked attempts by path, operation or denied rule', filesFilter, 'files', function (value) { filesFilter = value; }));
     controls.appendChild(toggleChip('Denied only', filesDeniedOnly, function (on) { filesDeniedOnly = on; }));
     into.appendChild(controls);
     var needle = filesFilter.trim().toLowerCase();
@@ -2480,6 +2554,10 @@ ${SIDEBAR_JS}
 
   function renderDetail(detail) {
     lastDetail = detail;
+    // A rebuild replaces the box being typed in; remembering which one keeps focus and the caret
+    // there, instead of losing them every couple of seconds while someone types a search.
+    var focused = document.activeElement;
+    if (focused && focused.dataset && focused.dataset.focusKind) detailFocusKind = focused.dataset.focusKind;
     var detailScroll = detailEl.scrollTop;
     detailEl.replaceChildren();
     if (!detail) {
@@ -2577,12 +2655,16 @@ ${SIDEBAR_JS}
     var listViews = listPaths.map(function (path) {
       return api('/api/sessions/' + encodeURIComponent(id) + '/control/list?path=' + encodeURIComponent(path)).then(function (data) { return { path: path, data: data }; }, function (error) { return { path: path, error: error }; });
     });
+    // A search typed above the tree is asked for on each poll while it is shown, so its folders stay
+    // as current as the ones the user opened (an edit or a new file shows up the same way).
+    var findNeedle = running && activeTab === 'files' ? treeSearch.trim() : '';
+    var findView = findNeedle !== '' ? controlView('/find?q=' + encodeURIComponent(findNeedle)) : Promise.resolve(null);
     // The Settings tab asks for its own answer, and only while it is showing.
     var settingsView = running && activeTab === 'settings' ? controlView('/settings') : Promise.resolve(null);
     // The project-wide rule summary feeds both the Files tab and the Overview's "What the agent can do" card.
     var rulesShown = activeTab === 'files' || activeTab === 'overview';
     var rulesView = running && rulesShown ? controlView('/rules') : Promise.resolve(null);
-    var requests = [api('/api/sessions/' + encodeURIComponent(id)), statusView, networkView].concat(listViews).concat([rulesView, settingsView]);
+    var requests = [api('/api/sessions/' + encodeURIComponent(id)), statusView, networkView].concat(listViews).concat([findView, rulesView, settingsView]);
     return Promise.all(requests).then(function (results) {
       // A late answer for a session that is no longer selected must not overwrite the one now shown:
       // the poll that follows the switch is already asking for the new session.
@@ -2610,7 +2692,18 @@ ${SIDEBAR_JS}
           }
         });
         controlListsError = listsError;
-        var rulesResult = results[listEnd];
+        var findResult = results[listEnd];
+        if (findNeedle !== '') {
+          if (findResult && findResult.data) {
+            var folders = findResult.data.folders || {};
+            Object.keys(folders).forEach(function (path) { controlLists[path] = { entries: folders[path] }; });
+            controlFind = { needle: findNeedle, matches: findResult.data.matches || [], truncated: findResult.data.truncated === true };
+            controlFindError = null;
+          } else {
+            controlFindError = findResult && findResult.error ? findResult.error.message : 'no answer';
+          }
+        }
+        var rulesResult = results[listEnd + 1];
         if (rulesShown) {
           if (rulesResult && rulesResult.data) {
             controlRules = rulesResult.data;

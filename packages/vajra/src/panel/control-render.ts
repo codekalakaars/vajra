@@ -410,18 +410,23 @@ export const CONTROL_RENDER_JS: string = String.raw`
   }
   function ctlRightsRow(entry, opts, kids, parentRights, parentHasRule, ancestors, deniedMarkers) {
     var wrap = document.createElement('div');
-    var line = document.createElement('div'); line.className = 'row' + (entry.locked ? ' locked' : '') + (entry.root ? ' root-row' : '');
+    // Depth sets only the name column's indent (class d1..d9), so access controls line up in one column.
+    var depth = entry.root || !entry.path ? 0 : Math.min(entry.path.split('/').length - 1, 9);
+    var line = document.createElement('div'); line.className = 'row' + (depth ? ' d' + depth : '') + (entry.locked ? ' locked' : '') + (entry.root ? ' root-row' : '') + (opts.search && opts.search.matches[entry.path] ? ' match' : '');
     // The row can be focused when the summary sends the user to it, without joining the tab order.
     line.setAttribute('tabindex', '-1');
     line.setAttribute('data-path', entry.path);
-    var name = document.createElement('span'); name.className = 'name'; name.title = entry.locked || (entry.root ? 'Project root (new files at top level)' : entry.path);
+    // Hovering shows the whole path, since a deep or long name is cut to fit its column; the lock
+    // reason is already written on the row itself.
+    var name = document.createElement('span'); name.className = 'name'; name.title = entry.root ? 'Project root (new files at top level)' : entry.path + (entry.isDir ? '/' : '');
     // The expander is a real button, so it is focusable and Enter/Space operable like every other control here.
     var caret;
     if (entry.expandable && !entry.root) {
+      var isOpen = ctlIsOpen(opts, entry.path);
       caret = document.createElement('button'); caret.type = 'button'; caret.className = 'caret';
-      caret.textContent = opts.expanded[entry.path] ? '▾' : '▸';
-      caret.setAttribute('aria-expanded', opts.expanded[entry.path] ? 'true' : 'false');
-      caret.setAttribute('aria-label', (opts.expanded[entry.path] ? 'Collapse ' : 'Expand ') + entry.path);
+      caret.textContent = isOpen ? '▾' : '▸';
+      caret.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+      caret.setAttribute('aria-label', (isOpen ? 'Collapse ' : 'Expand ') + entry.path);
       caret.onclick = function () { opts.onExpand(entry.path); };
     } else {
       caret = document.createElement('span'); caret.className = 'caret'; caret.setAttribute('aria-hidden', 'true');
@@ -526,11 +531,19 @@ export const CONTROL_RENDER_JS: string = String.raw`
     if (kids) wrap.appendChild(kids);
     return wrap;
   }
-  function ctlAppendEntries(into, entries, opts, parentRights, parentHasRule, ancestors, deniedMarkers) {
+  // While a search is shown, a folder on the way to a match is open whatever the user's own
+  // expansion says, so every match is visible without opening folders by hand.
+  function ctlIsOpen(opts, path) {
+    return !!opts.expanded[path] || !!(opts.search && opts.search.open[path]);
+  }
+  // filtered: only matches and the folders leading to them are drawn. Inside a match that the user
+  // opens, everything is drawn again, so a found folder can be browsed like any other.
+  function ctlAppendEntries(into, entries, opts, parentRights, parentHasRule, ancestors, deniedMarkers, filtered) {
     entries.forEach(function (entry) {
+      if (filtered && !opts.search.matches[entry.path] && !opts.search.open[entry.path]) return;
       var effective = ctlEffectiveRights(entry, opts, parentRights);
       var kids = null;
-      if (entry.isDir && entry.expandable && opts.expanded[entry.path]) {
+      if (entry.isDir && entry.expandable && ctlIsOpen(opts, entry.path)) {
         var childData = opts.getFolder(entry.path);
         if (childData) {
           kids = document.createElement('div'); kids.className = 'kids';
@@ -539,13 +552,15 @@ export const CONTROL_RENDER_JS: string = String.raw`
             hidden: !!(ancestors && ancestors.hidden) || !effective.read,
             writable: !!(ancestors && ancestors.writable) || effective.write || effective.delete,
           };
-          ctlAppendEntries(kids, childData.entries || [], opts, effective, childParentHasRule, childAncestors, deniedMarkers);
+          var childFiltered = filtered && !opts.search.matches[entry.path];
+          ctlAppendEntries(kids, childData.entries || [], opts, effective, childParentHasRule, childAncestors, deniedMarkers, childFiltered);
         }
       }
       into.appendChild(ctlRightsRow(entry, opts, kids, parentRights, parentHasRule, ancestors, deniedMarkers));
     });
   }
-  // opts: { expanded, pending, inFlight, denied, getFolder(path), onExpand(path), onToggle(entry, desired) }.
+  // opts: { expanded, pending, inFlight, denied, search, getFolder(path), onExpand(path), onToggle(entry, desired) }.
+  // search, when set: { matches: {path: true}, open: {folder path: true} } from the session's find answer.
   // getFolder returns one folder's { entries, create, read } or null when it has not arrived yet.
   function ctlRenderTree(container, opts) {
     container.replaceChildren();
@@ -572,6 +587,6 @@ export const CONTROL_RENDER_JS: string = String.raw`
     }
     var deniedMarkers = ctlDeniedMarkers(opts, rootData);
     tree.appendChild(ctlRightsRow(rootEntry, opts, null, null, false, { hidden: false, writable: false, topHidden: topHidden }, deniedMarkers));
-    ctlAppendEntries(tree, topEntries, opts, rootRights, false, { hidden: !rootRights.read, writable: rootRights.write || rootRights.delete }, deniedMarkers);
+    ctlAppendEntries(tree, topEntries, opts, rootRights, false, { hidden: !rootRights.read, writable: rootRights.write || rootRights.delete }, deniedMarkers, !!opts.search);
   }
 `

@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const dist = join(import.meta.dirname, '..', 'dist')
-const { blockedFileAllow, cleanRelative, draftConflict, inheritedRights, listFolder, rightsFor, saveDraftChanges, saveRights, validateDraftRights, withRights, RightsError } = await import(pathToFileURL(join(dist, 'panel', 'rights.js')).href)
+const { blockedFileAllow, cleanRelative, draftConflict, findInProject, FIND_MAX_MATCHES, inheritedRights, listFolder, rightsFor, saveDraftChanges, saveRights, validateDraftRights, withRights, RightsError } = await import(pathToFileURL(join(dist, 'panel', 'rights.js')).href)
 const { loadProjectPolicy } = await import(pathToFileURL(join(dist, 'guard', 'project-policy.js')).href)
 
 function project(t, files, policy) {
@@ -236,4 +236,45 @@ test('hiding a name inside a folder that can only be deleted from is refused by 
   const before = readFileSync(join(root, '.vajra.json'), 'utf-8')
   assert.throws(() => saveRights(root, 'd/g', false, all(false)), err => err instanceof RightsError && /cannot (be hidden inside|lose|be kept from delete)/.test(err.message))
   assert.equal(readFileSync(join(root, '.vajra.json'), 'utf-8'), before)
+})
+
+test('find: names match without opening folders, and the folders above each match come back listed', (t) => {
+  const root = project(t, ['src/ui/page.ts', 'src/ui/server.ts', 'docs/page-guide.md', 'README.md'], { version: 1, paths: { 'src/': { write: true } } })
+  const { config } = loadProjectPolicy(root)
+  const found = findInProject(root, '  PAGE ', config)
+  assert.deepEqual(found.matches.map(m => m.path).sort(), ['docs/page-guide.md', 'src/ui/page.ts'])
+  assert.equal(found.truncated, false)
+  // Every folder on the way to a match is listed with its rights, the way the tree draws it.
+  assert.deepEqual(Object.keys(found.folders).sort(), ['docs', 'src', 'src/ui'])
+  const page = found.folders['src/ui'].find(entry => entry.name === 'page.ts')
+  assert.deepEqual(page.rights, all(true, true))
+  assert.equal(page.source, 'inherited')
+  // Without a slash only the name is matched, so a folder name does not match everything inside it.
+  assert.deepEqual(findInProject(root, 'src', config).matches, [{ path: 'src', isDir: true }])
+  // With a slash the relative path is matched.
+  assert.deepEqual(findInProject(root, 'ui/serv', config).matches, [{ path: 'src/ui/server.ts', isDir: false }])
+})
+
+test('find: never walks through a symbolic link, into .git or into a dependency folder', (t) => {
+  const outside = project(t, ['secret-target.txt'])
+  const root = project(t, ['.git/target-in-git', 'node_modules/pkg/target-in-deps.js', 'src/target.ts'])
+  symlinkSync(outside, join(root, 'linked'))
+  const { config } = loadProjectPolicy(root)
+  assert.deepEqual(findInProject(root, 'target', config).matches, [{ path: 'src/target.ts', isDir: false }])
+  // The folders themselves can still be found by name.
+  assert.deepEqual(findInProject(root, 'node_mod', config).matches, [{ path: 'node_modules', isDir: true }])
+  assert.deepEqual(findInProject(root, 'linked', config).matches, [{ path: 'linked', isDir: false }])
+})
+
+test('find: matches are capped and the answer says so; empty or oversized text is refused', (t) => {
+  const files = []
+  for (let i = 0; i < FIND_MAX_MATCHES + 5; i += 1) files.push(`many/file-${i}.txt`)
+  const root = project(t, files)
+  const { config } = loadProjectPolicy(root)
+  const found = findInProject(root, 'file-', config)
+  assert.equal(found.matches.length, FIND_MAX_MATCHES)
+  assert.equal(found.truncated, true)
+  assert.throws(() => findInProject(root, '   ', config), RightsError)
+  assert.throws(() => findInProject(root, 'x'.repeat(201), config), RightsError)
+  assert.throws(() => findInProject(root, 42, config), RightsError)
 })
