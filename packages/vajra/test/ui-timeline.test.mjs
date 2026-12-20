@@ -202,14 +202,19 @@ test('timeline and grouped commands keep hostile strings as bounded text, secret
   assert.doesNotThrow(() => new Script(script))
 })
 
-test('the page has a Timeline tab first, defaults to it for a running session, and its filters are in the script', async t => {
+test('the page has Overview first and Activity merging Timeline and Commands, and its filters are in the script', async t => {
   const { renderUiPage } = await import(pathToFileURL(join(dist, 'ui', 'page.js')).href)
   const html = renderUiPage('abc')
-  assert.match(html, /\['timeline', 'Timeline', renderTimeline\]/)
-  assert.ok(html.indexOf("'timeline', 'Timeline'") < html.indexOf("'overview', 'Overview'"))
+  assert.ok(html.includes("['overview', 'Overview', renderOverview]"), 'Overview is the first tab')
+  assert.ok(html.indexOf("['overview', 'Overview'") < html.indexOf("['files', 'Files'"))
+  assert.ok(html.indexOf("['files', 'Files'") < html.indexOf("['network', 'Network'"))
+  assert.ok(html.indexOf("['network', 'Network'") < html.indexOf("['activity', 'Activity'"))
+  assert.ok(html.indexOf("['activity', 'Activity'") < html.indexOf("['settings', 'Settings'"))
+  assert.ok(html.includes("var activeTab = 'overview';"), 'Overview is the default tab for every session')
+  assert.ok(!html.includes("session.state === 'running' ? 'timeline' : 'overview'"), 'a running session no longer opens on the raw timeline')
+  assert.match(html, /renderActivity/)
   assert.match(html, /renderTimeline/)
   assert.match(html, /renderCommands/)
-  assert.match(html, /session\.state === 'running' \? 'timeline' : 'overview'/)
   for (const kind of ['cmd', 'net', 'file', 'note']) assert.match(html, new RegExp(`'${kind}'`))
   assert.match(html, /timelineFilter/)
   assert.match(html, /textContent/)

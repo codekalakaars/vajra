@@ -58,42 +58,63 @@ receives it. Both halves are the same for every login to one server run, so
 several tabs — and the same link opened in a second tab — do not log each other
 out. Reloading the tab with no fragment keeps working from the stored secret
 and the cookie. After the server restarts, the old cookie and secret are
-refused and the page says to run `vajra ui --open` for a new link, then stops
-polling. The command line's own calls (for example the viewers route) keep
+refused and the page asks for a fresh sign-in link (run `vajra ui` in a
+terminal and open the link it prints, ending in `#…`), then stops polling. The command line's own calls (for example the viewers route) keep
 using `Authorization: Bearer <token>`.
 
 ## What you see
 
-**On the left**, at the top, a small **Sessions** / **Commands** switch chooses
-which kind of session the list shows, grouped **Running** then **Earlier**
-(100 at most). **Sessions** is the default: sessions whose record names an
+**On the left**, at the top, a compact segmented **Sessions** / **Commands**
+control chooses which kind of session the list shows, grouped **Running**
+then **Earlier** (100 at most). The header shows just **Vajra** and one quiet
+**N running** pill for every running session; the segmented control carries
+only plain counts. **Sessions** is the default: sessions whose record names an
 agent (`claude`, `opencode` or `codex`), including a headless
 `vajra run -- claude`, and plain interactive `vajra` shells (no command). A
-session row is titled by its session name (by default
-`<agent-or-shell>@<project folder>`). **Commands** holds only one-off commands
-that ran an explicit command, such as `vajra run -- curl https://example.com`
-(including a headless run of a non-agent command). A command row is titled by
-the command that ran, shortened (the full line is in its tooltip and on the
-Overview tab). Each switch button shows how many sessions its view holds and
-whether any of them is running, and a running session in the hidden view is
-marked on its button, so it is noticed while the other view is shown. The
-header line counts the sessions in the view being shown. Search by project,
-agent, name, id or command, or filter by status (all, running, ended, stale
-— the process is gone — or failed, ended with a non-zero exit code); search
-and filter act only within the shown view.
+session row shows its session name (by default
+`<agent-or-shell>@<project folder>`), the project folder, a human start time
+(`today 20:41`, `yesterday`, `Dec 13`) so identical names stay
+distinguishable, and a small status dot. **Commands** holds only one-off
+commands that ran an explicit command, such as `vajra run -- curl
+https://example.com` (including a headless run of a non-agent command). A
+command row is titled by the command that ran, shortened (the full line is in
+its tooltip, in the Overview's Technical notes and in Activity by program). An ended session with exit code 130 or
+143 reads **stopped** in muted text (Ctrl-C/terminate); any other non-zero
+exit gets an **exit N** warning badge. Search by project, agent, name, id or
+command, or filter by status (all, running, ended, stale — the process is
+gone — or failed, ended with a non-zero exit code); search and filter act
+only within the shown view. Remove is not repeated on every row: a finished
+session offers **Remove** in the selected session's **More** menu, and
+**Remove all** is a quiet text button on the Earlier heading.
 
-**On the right**, the selected session: its actions, then any alerts, then six
-tabs. An alert such as "2 hosts refused" is a button that opens the tab that
-explains it.
+The session list collapses from the toggle at its top, or with the `[` shortcut
+while focus is not in a text field. Collapsed, it becomes a narrow rail with
+only the toggle and a dot plus running count, so the selected session takes the
+full width; on a narrow screen it folds into a one-line `Sessions (N) ▸` bar
+that opens in place, and selecting a session there folds it again. The choice
+is remembered per dashboard port in `localStorage` as only `collapsed` or
+`expanded` (it holds no credential; the login secret stays in
+`sessionStorage`).
+
+**On the right**, the selected session: its header card, then any alerts, then
+five tabs — **Overview** (the default), **Files**, **Network**, **Activity**
+and **Settings**. The header shows the project folder name (the full path is in its
+tooltip), `started 20:41 · 12 min`, and the network mode as a small chip,
+with **Restart**, **Stop** and a **More** menu grouped on the right. **More**
+holds **Export Markdown**, **Export JSON**, and **Remove** for a finished
+session; exports are not repeated under the tabs. When nothing is selected or
+there are no sessions, the pane shows a short guide: what Vajra is, how to
+start (`vajra` in a project folder), and one line for each tab. An alert is a
+clear row that opens the tab explaining it, such as `6 file attempts were
+blocked — Review in Files` or `2 hosts refused — Review in Network`.
 
 | Tab | What is in it |
 |-----|---------------|
-| **Timeline** | Everything in one list, newest first. Filter by kind (`cmd`, `net`, `file`, `note`) or search the text. A running session opens here. |
-| **Overview** | State, start time, command and network mode, with notes. Ids, paths and limits are under **More details**. An ended session opens here. |
-| **Network** | **Rules** first (see below), then **Traffic**: hosts reached and refused, with counts. |
-| **Files** | **File permissions** first (see below), then **Changes**: files created, modified and deleted, and, for a traced session, the attempts the policy denied — with **Stage allow** on an attempt a rights change could allow (see below). A session started without `--trace` or `--trace-reads` records no file operations and says so in **Changes**: denied attempts and their **N denied** badges need one of those flags. |
-| **Commands** | Commands the session ran, grouped by program. |
-| **Settings** | The session's settings, each with its value and where the value comes from, and where defaults for new sessions are set (see below). Only for a running session the dashboard can reach. |
+| **Overview** | Plain-language cards. **What the agent can do** summarizes the explicit file rules the same way as the Files tab summary (for example "Edit: src/ · Hidden: secrets/ · everything else read only", or **See Files** while they are not loaded), the network mode ("Restricted: 8 allowed hosts" or "Open") and Git access ("read only" or "can commit"); each line opens its tab. **Blocked** counts denied file attempts and refused hosts, with a button to the Files or Network tab, or says "Nothing blocked". **What happened** counts files changed by created, modified and deleted, commands run and hosts reached, with **See Activity**. Times read like "today 20:41 (12 min ago)". Technical fields and recorded notes sit collapsed under **Technical notes** at the bottom. |
+| **Files** | **File permissions** first (see below), then a **Git: read only · change in Settings** line, then **Changed files** (files created, modified and deleted, with project-relative paths, and traced file operations; the system zone is folded under **System files**), then **Blocked attempts** — the attempts the policy denied, with project-relative paths, a short hint, its `vajra why` command in a copyable chip, and **Stage allow** on an attempt a rights change could allow (see below). A session started without `--trace` or `--trace-reads` records no file operations and says so: denied attempts and their **N denied** badges need one of those flags. |
+| **Network** | One status line (**Restricted — the agent can reach N hosts**, or **Open — the agent shares your network**), then the host list grouped by preset with friendly names (hosts you allowed yourself are marked **added by you**), an **Add a host** row, and **Blocked hosts** with **Allow** and a folded per-project command. A **Waiting for restart** box lists the difference only when the running shell and pending rules differ. **All traffic** starts collapsed. A **Change in Settings** link opens the Settings tab for the network mode. |
+| **Activity** | One tab with a **Timeline** / **By program** switch. **Timeline** lists files changed and timed rows newest first, grouped by day and minute; times show as a clock time with the relative time in the title, and search filters the text. Toggle chips **Commands**, **Network**, **Files** and **Notes** turn row kinds on or off (pressed is filled, unpressed outlined); notes and the shell's own startup line are off by default, with a **Shell startup** chip to show the startup line. **By program** groups commands by program with count and last-run time, without process ids, and expands to the exact command lines; it filters by program or line. |
+| **Settings** | The session's settings, each laid out as a label and value control, one short description line, and a muted **from: built-in / global default / project default / typed for this run / this session** tag, with longer explanations under **More**; recording is shown as **Off**, **Commands**, **Commands + file changes** or **Everything incl. reads** while storing the same values. A compact **This session / Project default / Global default** switch picks where a change is saved (see below). Only for a running session the dashboard can reach. |
 
 The page refreshes every 2 seconds and keeps your selection, your filters and
 your Sessions/Commands choice. If it loses the server it says so and retries by
@@ -101,16 +122,20 @@ itself.
 
 ## Machine resources
 
-Under the header, the page shows one line for the machine itself: memory used
-of total (from `MemAvailable`), CPU use, load against the core count, swap
-when there is any, and each relevant disk as a percentage (the filesystems
-holding home, Vajra's state directory and running sessions' projects, each
-listed once). Disks go by plain names: **home disk** whenever home is on
-the filesystem, **Vajra data disk** when Vajra's records are on a filesystem
-of their own, and **project disk** (then **project disk 2**, and so on) for
-the rest. **Details** opens a popup — a dialog that **Esc**, a click on the
-backdrop and its **Close** button all close, handing focus back to
-**Details** — laid out in sections: memory used, available and total; swap
+The machine strip is collapsed into one quiet chip in the header: **Machine
+OK** when every figure is below its high mark, or the warning text itself
+(`Machine high: Memory … · home disk …`) in the warning colour and bold when
+memory, swap or a disk is at 90% or more, or load is above the core count.
+Clicking the chip opens the full details popup — a dialog that **Esc**, a
+click on the backdrop and its **Close** button all close, handing focus back
+to the chip — with memory used of total (from `MemAvailable`), CPU use, load
+against the core count, swap when there is any, and each relevant disk as a
+percentage (the filesystems holding home, Vajra's state directory and running
+sessions' projects, each listed once). Disks go by plain names: **home disk**
+whenever home is on the filesystem, **Vajra data disk** when Vajra's records
+are on a filesystem of their own, and **project disk** (then **project disk
+2**, and so on) for the rest. The popup is laid out in sections: memory used,
+available and total; swap
 (or that none is configured); CPU use over its cores, from a short sample;
 the 1, 5 and 15 minute load averages against the core count; each disk's
 used, free, size and percent, the space the system reserves (used + free
@@ -122,11 +147,13 @@ without the space the system reserves for itself, and the percent is
 used ÷ (used + free), so the figures match what `df` shows for the same
 filesystem. A value is marked high, in words and not colour alone,
 only when it is a concern (memory, swap or disk at 90% or more, load above the
-core count). The strip refreshes with the page poll and its backoff; a
-popup left open updates in place on each poll without closing or losing
-its place. When the server cannot be reached the last figures are labelled
-stale in both bar and popup, and a figure that cannot be read is shown as
-unavailable, never as zero. They come
+core count), and the warning travels in words on the chip and popup rows, not
+colour alone; overload banners above a selected session's tabs stay
+prominent too. The chip and popup refresh with the page poll and its backoff;
+a popup left open updates in place on each poll without closing or losing its
+place. When the server cannot be reached the chip reads `· stale` and the
+popup labels the last figures stale, and a figure that cannot be read is shown
+as unavailable, never as zero. They come
 from `GET /api/system`, behind the same authentication, `Host` and `Origin` checks as
 every other API route, and the route takes no input: it returns only the
 aggregates above, the plain disk names and each disk's roles (`state`,
@@ -139,18 +166,18 @@ paths, processes, command lines, environment or mount table.
 |--------|--------------|
 | **File permissions** (Files tab) | Choose one plain access level for a path — folders go Hidden, Read only, Add new files, Edit, Edit and delete; files stop at Edit, and the project root chooses Read only or Add new files. Only levels the policy accepts are offered: a child cannot have less than its folder (Edit and delete, or a file's inherited level, is shown as text when there is no choice), a folder that allows adding new files blocks Hidden on its direct children, and the root offers no Add new files while a top-level name is hidden; a staged folder constrains the rows below it at once. If a staged folder makes a saved rule below it invalid, the review panel lists each conflict with a **Reset** for that path and disables **Save changes and restart shell** until the conflicts are cleared or the batch is discarded. The **What the agent can do here** summary groups explicit rules by level, includes staged changes, ends with the project default, and links each path to its row in the tree below. A bar under it counts unsaved changes and offers **Review and restart** and **Discard**. Changes are *staged* with the session, not yet in its pending rules: review them, then save or discard the batch. |
 | **Reset** (Files tab) | On a path with its own explicit rule, stages the rights it would inherit from its folder (or the project default) so the session can remove the path's own rule; it saves nothing until you save the batch. Paths that inherit their rights say where they inherit from instead. |
-| **Git access** (Files tab) | Read-only or commit mode, staged with the file rights until the batch is saved. |
-| **Network rules** (Network tab) | The mode applied to the running shell against this session's pending rules, recent denials with **Allow**, adding a host, and switching open/restricted (asked with the session's own confirmation text). Allowing works at once and records a permissions revision; removing a host or switching mode waits for a restart. |
+| **Git access** (Settings tab) | Read-only or commit mode; the Files tab shows **Git: read only · change in Settings** and links there. A Git change already staged in a batch still appears in the review panel. |
+| **Network** (Network tab) | One status line and the host list grouped by preset, **Blocked hosts** with **Allow** and a folded `vajra config set …` command, **Add a host**, and a collapsed **All traffic** section. Mode changes are the **Network** setting in the Settings tab, where its loosening sentence is confirmed first. Allowing a host works at once and records a permissions revision; removing a host or switching mode waits for a restart, and **Waiting for restart** lists that difference. |
 | **Save changes and restart shell** | In the Files tab's review panel, while changes are staged: lists every staged right with its old and new access level and the Git change, why a restart is needed, and the preview (what resumes, what ends), then puts the batch into this session's pending rules together and restarts. A failed save shows its message in the review beside the Save button as well as in the banner, with the `.vajra.json: ` prefix stripped from the display. **Discard unsaved changes** beside it forgets the batch and leaves the pending rules unchanged. |
 | **Apply and restart shell** | Shown when a change already in this session's pending rules needs a restart, with the reasons and the restart preview (what resumes, what ends). **Apply the network change now** is shown instead when only a live host change is pending. Neither is offered while file or Git changes are merely staged. |
 | **Restart session** | Restarts it under this session's pending rules and resumes the agent. The button reads **Restart to apply the new rules** when the pending rules differ from the running shell. |
 | **Stop session** | Asks you to confirm, then stops it, as `vajra stop` does. |
-| **Stop dashboard** (header) | Asks you to confirm in the page, then stops the dashboard server as `vajra ui --stop` does. Running sessions keep running; start the dashboard again with `vajra ui` or a new session. |
-| **Remove** (Earlier list) | Deletes that finished session's record, after asking you to confirm. Running sessions have no Remove. **Remove all** on the Earlier heading deletes the earlier sessions shown in the current view (Sessions or Commands); with a search or status filter on, only those shown. |
+| **Stop dashboard** (header) | A small secondary button that asks you to confirm in the page, then stops the dashboard server as `vajra ui --stop` does. Running sessions keep running; start the dashboard again with `vajra ui` or a new session. |
+| **Remove** (session **More** menu) | Deletes that finished session's record (ended or stale), after asking you to confirm. Running sessions have no Remove. **Remove all** (a quiet text button on the Earlier heading) deletes the earlier sessions shown in the current view (Sessions or Commands); with a search or status filter on, only those shown. |
 | **Allow now** (Network tab) | Adds a refused host to the selected session's pending rules and running proxy. It works on the agent's next attempt, with no restart, and is recorded as a new permissions revision. |
-| **Stage allow** (Files tab) | Stages the narrowest rights change that would allow one policy-denied file attempt — the file's own write right, create on its folder, delete on its folder, the project root's create, or write on a dependency folder — with the session, for the review panel. A row with denied attempts shows a **N denied** badge that jumps to the attempt list in **Changes**. It saves nothing: saving the batch and restarting is still your explicit choice. Hidden paths, `.git`, `.vajra.json` and paths outside the project are never offered; their line keeps the fix text saying what to do instead. The denials are policy evaluations, not observed kernel verdicts. |
-| **Copy** (Network tab) | Copies the `vajra config set <agent> network.allow <host>:443` command, which allows the host in every project. |
-| **Export Markdown / JSON** | Downloads the same report `vajra activity export` writes. |
+| **Stage allow** (Files tab) | Stages the narrowest rights change that would allow one policy-denied file attempt — the file's own write right, create on its folder, delete on its folder, the project root's create, or write on a dependency folder — with the session, for the review panel. A row with denied attempts shows a **N denied** badge that jumps to the attempt list in **Blocked attempts**. It saves nothing: saving the batch and restarting is still your explicit choice. Hidden paths, `.git`, `.vajra.json` and paths outside the project are never offered; their line keeps a short hint and a copyable `vajra why` command saying what to do instead. The denials are policy evaluations, not observed kernel verdicts. |
+| **Copy** (Network tab) | In a blocked host's folded **Allow in every project** row, copies the `vajra config set <agent> network.allow <host>:443` command, which allows the host in every project. |
+| **Export Markdown / JSON** (session **More** menu) | Downloads the same report `vajra activity export` writes. The exports live in **More**, not under every tab. |
 
 Changing rules here talks to the selected session itself, over the private
 control socket described under [API](#api), and only after the dashboard has
@@ -179,9 +206,10 @@ be used are bannered on every tab.
 Each session holds its own pending policy in memory: the preset it started
 with, an imported `--policy` snapshot, or the dashboard's earlier edits. Nothing the dashboard does touches a checkout file or another session. Adding or
 allowing a host updates this session's pending rules and takes effect live on
-the running proxy, recorded as a new permissions revision. File rights and the
-Git mode are not applied live: choosing an access level or a Git mode *stages*
-the change with the session, in memory only. Nothing enters the pending rules —
+the running proxy, recorded as a new permissions revision. File rights are not
+applied live: choosing an access level *stages* the change with the session, in
+memory only. (Git access is the **Git access** setting in the Settings tab; a
+Git change already staged in a batch still appears in the review panel.) Nothing enters the pending rules —
 and the running shell is unchanged — until you review the batch and choose
 **Save changes and restart shell**, or discard it. Choosing the level a path
 already has in the pending policy unstages that one change; **Discard unsaved
@@ -228,26 +256,34 @@ deeper than eight folders cannot unless a dependency-folder rule targets it,
 and anything inside `node_modules/` or `target/` cannot (only the folder
 itself can). A `node_modules/` or `target/` folder does not offer Add new
 files, because create is not supported there, and says why on the row. Denied
-file attempts for a path add a **N denied** badge linking to **Changes**, and
-a denied attempt whose path has no row of its own is counted on the nearest
-rendered folder above it (or the project root) as **N denied inside** rather
-than on its parent as well; when the session was not started with `--trace`
-or `--trace-reads`, **Changes** says file operations were not recorded, so
-denied attempts and their badges do not appear.
+file attempts for a path add a **N denied** badge linking to **Blocked
+attempts**, and a denied attempt whose path has no row of its own is counted on
+the nearest rendered folder above it (or the project root) as **N denied
+inside** rather than on its parent as well; when the session was not started
+with `--trace` or `--trace-reads`, the Files tab says file operations were not
+recorded, so denied attempts and their badges do not appear.
 
-For **Network**, the page shows the mode, presets and your `allow` entries,
-with the resulting effective list behind a collapsed heading. When the
-running shell and this session's pending rules agree, the rules are shown once;
-when they differ, the pending list names only the fields that changed. Refused
-hosts are listed with the reason, count and last time, and **Allow** adds
-exactly that `host:443` for a valid lowercase DNS name on port 443: the agent's
-next attempt works, with no restart. The add box accepts one such entry; an
-invalid one is refused and the pending rules are left unchanged. Only additions
-are live — removing a host or switching mode waits for a restart, because an
-open connection is not cut quietly and a running shell cannot move into or out
-of its network namespace — and a host added while a restart is already pending
-waits for that restart too. Switching to open mode clears `presets` and
-`allow`, which open mode does not accept.
+For **Network**, the page opens with one plain status line — **Restricted — the
+agent can reach N hosts**, or **Open — the agent shares your network** — then
+the host list grouped by preset with friendly names, with explicit `allow`
+entries marked **added by you** and any entry outside a preset under **Added by
+you**. The **Add a host** box has a short placeholder hint (`e.g.
+api.example.com:443 — applies on the agent's next try`). When the running shell
+and this session's pending rules agree, nothing else is shown about the rules;
+when they differ, a **Waiting for restart** box lists the difference (mode,
+presets, hosts added or removed). **Blocked hosts** merges recent denials with
+the session's refused hosts, giving each its count, last time, reason, **Allow**
+action, and an **Allow in every project** details row with the copyable `vajra config set <agent> network.allow <host>:443` command. **All traffic**
+is collapsed and holds the host filter, **Denied only** chip and full traffic
+list. The network mode is the **Network** setting in Settings (the status line
+links there). **Allow** adds exactly that `host:443` for a valid lowercase DNS
+name on port 443: the agent's next attempt works, with no restart. The add box
+accepts one such entry; an invalid one is refused and the pending rules are left
+unchanged. Only additions are live — removing a host or switching mode waits for
+a restart, because an open connection is not cut quietly and a running shell
+cannot move into or out of its network namespace — and a host added while a
+restart is already pending waits for that restart too. Switching to open mode
+clears `presets` and `allow`, which open mode does not accept.
 
 Before restarting, the preview tells you why a restart is needed (rights
 changed, git access changed, a host was removed), which agent is **resumed**
@@ -278,12 +314,17 @@ compatibility files written by `vajra init` or `--learn-write`).
 
 The **Settings** tab lists the settings a session has in more than one place —
 network mode, Git access, environment, recording, overload protection and
-clipboard images — with the value now in force, a badge naming the layer that
-decided it (**built-in**, **global default**, **project default**, **typed for
-this run** or **this session**; **the session policy** when a `--policy` file or
-earlier rights edits state it), and the chain of every layer's value, such as
-`Now commit — built-in read-only → global read-only → this session commit`.
-Each row says whether a change applies now or on restart. **Clipboard images**
+clipboard images. Each row puts the label and its value control on one line, a
+single short description line (the full description is in its title), and a
+small muted tag naming the layer that decided it (**from: built-in**, **global
+default**, **project default**, **typed for this run** or **this session**; **the
+session policy** when a `--policy` file or earlier rights edits state it), with
+whether a change applies now or on restart. Longer explanations, the chain of
+every layer's value such as `Now commit — built-in read-only → global read-only →
+this session commit`, the placeholder note and live behaviour sit under
+**More**. Recording is presented as **Off**, **Commands**, **Commands + file
+changes** and **Everything incl. reads**, while sending and storing the same
+`off`, `exec`, `full` and `reads` values. **Clipboard images**
 and **Overload protection** apply now when the session can take the change
 (images off, or on again while the session still has its broker; overload
 protection on or off unless a memory or CPU limit was given to the kernel as it
@@ -294,8 +335,9 @@ changed (exec to off)`), and **Apply and restart shell** — in the tab, and bes
 the session's actions — uses the ordinary restart flow and its receipt message. The order of the layers, where
 each is kept and the security reasoning are in [settings.md](settings.md).
 
-The row at the top picks what a choice edits: **This session** (the default),
-**Project default** or **Global default**.
+The compact segmented switch at the top picks what a choice edits: **This
+session** (the default), **Project default** or **Global default**, with one
+line saying what the current scope covers.
 
 - *This session*: choosing a value stores it for the running session only (in the
   session's memory, kept across its restarts), and **Clear: back to …** removes
@@ -311,11 +353,11 @@ The row at the top picks what a choice edits: **This session** (the default),
   file. Git commit mode cannot be stored as a default, so that choice is shown
   disabled in these two scopes.
 
-While a session holds its own Git or network choice, the Files tab's Git control
-and the Network tab's mode switch refuse to edit that setting
-(`Git access is set for this session in the Settings tab, which wins over this
-control`); clear it first. The same defaults are set from a terminal with
-[`vajra settings`](cli.md#vajra-settings) and [`vajra config`](cli.md#vajra-config).
+Git access and the network mode are edited only in the Settings tab: the Files
+tab shows **Git: read only · change in Settings** and the Network tab's status
+line links there, so the two places cannot disagree. The same defaults are set
+from a terminal with [`vajra settings`](cli.md#vajra-settings) and
+[`vajra config`](cli.md#vajra-config).
 An ended session has no Settings to change; what it had is in
 `vajra session permissions`, whose revisions now list each setting and its source.
 
@@ -388,8 +430,8 @@ Only one dashboard runs by default:
   `sessionStorage` only, for its life, is the login's derived header secret,
   so reloading the tab works. A token in a newly opened link exchanges again
   for the same pair, and a pair the server rejects (for example after a
-  restart) is dropped, with a message to run `vajra ui --open` for a new
-  link.
+  restart) is dropped, with a message to run `vajra ui` in a terminal and
+  open the link it prints.
 - A record is trusted only if its process is still that same `vajra` process
   and the port answers.
 - Recorded names, hosts and commands come from inside the sandbox, so they are
@@ -455,7 +497,7 @@ login route set, and the derived secret it returned, sent as
 | `POST /api/sessions/<id>/restart` | Restarts the session under its pending rules; 409 if it cannot. |
 | `POST /api/sessions/<id>/stop` | Stops it. `{"force": true}` adds SIGKILL after the wait. 409 if it cannot. |
 | `POST /api/sessions/<id>/remove` | Deletes that finished session's record. 409 if it is still running; 404 if unknown. |
-| `GET /api/system` | Aggregated machine figures for the strip and its Details popup: memory, swap, CPU, load, uptime and each relevant disk's used/free/reserved/size, percent, plain name and roles. No paths or process details, and it takes no input. |
+| `GET /api/system` | Aggregated machine figures for the header chip and its Details popup: memory, swap, CPU, load, uptime and each relevant disk's used/free/reserved/size, percent, plain name and roles. No paths or process details, and it takes no input. |
 | `GET /api/viewers` | Whether a tab has polled recently. |
 | `POST /api/dashboard/stop` | Stops this dashboard server: answers `{"ok": true}`, then closes the server and removes its record as `vajra ui --stop` does. Running sessions keep running. |
 

@@ -9,6 +9,20 @@ once the first release is published.
 
 ### Added
 
+- **Collapsible dashboard sidebar.** The session list has its own module
+  (`ui/sidebar.ts`) and a collapse toggle, also on the `[` shortcut: collapsed
+  it becomes a slim rail with just the toggle and a running-count dot, while
+  narrow screens fold it into a one-line `Sessions (N) ▸` bar and fold it
+  again when a session is selected. The choice is remembered per dashboard
+  port in `localStorage` as `collapsed` or `expanded` only, with no credential.
+- **Quieter dashboard shell.** The header shows one quiet running pill and a
+  small **Stop dashboard** button; machine figures collapse into a
+  **Machine OK** / warning chip that opens the details. The sidebar switch is
+  a compact segmented control with plain counts, rows show project and human
+  start time (exit 130/143 reads **stopped** in muted text), Remove moved to
+  the selected session's **More** menu (with the exports), and the first-run
+  pane explains Vajra, how to start and what each tab does. Blocked file
+  attempts read as a clear alert row to the Files tab.
 - **Stop dashboard from the page.** The dashboard header has a secondary
   **Stop dashboard** button with an in-page confirmation. It stops the
   dashboard server and removes its record exactly as `vajra ui --stop` does:
@@ -64,6 +78,38 @@ once the first release is published.
   [docs/settings.md](docs/settings.md#live-or-restart).
 
 ### Changed
+
+- **Dashboard tabs reorganized around plain-language Overview and Activity.**
+  The selected session now opens on **Overview** (the default), then **Files**,
+  **Network**, **Activity** and **Settings**. Overview shows three plain
+  cards — **What the agent can do** (the same rules answer as the Files tab
+  summary, network mode and allowed-host count, and Git access, each opening
+  its tab), **Blocked** (denied file attempts and refused hosts, with buttons
+  to the right tab, or "Nothing blocked") and **What happened** (files
+  changed, commands run and hosts reached, with **See Activity**). Times read
+  like "today 20:41 (12 min ago)", and technical fields and notes move into a
+  collapsed **Technical notes** details element. **Activity** merges the old
+  Timeline and Commands tabs behind a **Timeline** / **By program** switch:
+  labelled toggle chips with visible on/off states replace the old kind
+  words, notes and the shell's own startup line start hidden, timeline rows
+  use clock times with relative titles and day/minute grouping, and By program
+  drops process ids while showing each program's count, last-run time and
+  expandable exact command lines. The old `timeline` and `commands` tab keys
+  still map to Activity.
+
+- **Dashboard Network, Files and Settings tabs: plainer wording and less duplication.**
+  Network opens with one status line and a host list grouped by preset
+  (explicit hosts marked **added by you**), shows **Waiting for restart** only
+  when applied and pending rules differ, merges denials and traffic into
+  **Blocked hosts** plus a collapsed **All traffic** list, and links to Settings
+  for the network mode. Files shows **Git: read only · change in Settings**
+  instead of a second Git select, and renames its sections **Changed files** and
+  **Blocked attempts**, with project-relative paths, the system zone under a
+  collapsed **System files** row, and the `vajra why` fix command in a copyable
+  chip. Settings rows use a label/control/description/from-tag layout with
+  details under **More**, a compact scope switch, and friendly recording labels
+  (**Off**, **Commands**, **Commands + file changes**, **Everything incl.
+  reads**) while sending the same values.
 
 - **The dashboard's Files tab now edits permissions by plain access level.**
   Each path offers one select (folders: Hidden, Read only, Add new files, Edit,
@@ -243,11 +289,11 @@ The first release, and an experimental one. Install it with
   after verifying the session's process. For the selected session, rights,
   git and network edits are made in the dashboard itself through that socket;
   environment settings are never editable live. The
-  detail view has five tabs — **Timeline** (merging commands, hosts, file
-  changes and notes by time), **Overview**, **Network**, **Files** and
-  **Commands** (grouping traced commands by program) — with **Notes** as a
-  section inside Overview and the rest of its facts under **More details**;
-  alerts jump to the tab that explains them. The session list is grouped
+  detail view has five tabs — **Overview** (the default), **Files**,
+  **Network**, **Activity** (a Timeline merging commands, hosts, file changes
+  and notes by time, or a By program view grouping traced commands) and
+  **Settings** — with notes under a collapsed **Technical notes** section on
+  Overview; alerts jump to the tab that explains them. The session list is grouped
   Running then Earlier and can be searched and filtered by status (with
   failed meaning an ended session with a non-zero exit), with no sort
   control; each detail tab filters its own rows client-side, the Network

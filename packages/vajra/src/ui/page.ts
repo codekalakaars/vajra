@@ -3,20 +3,22 @@
 // rights tree, network lists and restart explanation are rendered by the shared control renderers in
 // control-render.ts, so the dashboard shows a rule exactly as the session itself validates it.
 import { CONTROL_RENDER_JS } from '../panel/control-render.js'
+import { NETWORK_PRESETS } from '../guard/network-policy.js'
 import { systemCss, systemHtml, systemScript } from './system.js'
+import { SIDEBAR_CSS, SIDEBAR_HTML, SIDEBAR_JS } from './sidebar.js'
 
 export function renderUiPage(nonce: string): string {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Vajra sessions</title>
 <style>
-  :root { color-scheme: light dark; --line: #8883; --muted: #5f6368; --accent: #2b6cb0; --accent-text: #fff; --bad: #b02a2a; --ok: #276749; --warn: #8a5a00; --panel: #f4f5f7; --sel: #2b6cb01a; }
+  :root { color-scheme: light dark; --line: #d8dce2; --line-strong: #b8bec8; --muted: #5f6368; --text: #1f2328; --bg: #ffffff; --card: #ffffff; --accent: #2b6cb0; --accent-text: #fff; --bad: #b02a2a; --ok: #276749; --warn: #8a5a00; --panel: #f4f5f7; --sel: #2b6cb014; --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px; --space-5: 24px; --radius: 8px; }
   @media (prefers-color-scheme: dark) {
-    :root { --muted: #a0a4ab; --panel: #1b1d20; --accent: #63b3ed; --accent-text: #0b1520; --bad: #fc8181; --ok: #68d391; --warn: #ecc94b; --sel: #63b3ed26; }
+    :root { --line: #2e3238; --line-strong: #444a52; --muted: #a0a4ab; --text: #e6e8eb; --bg: #101214; --card: #17191c; --panel: #1b1d20; --accent: #63b3ed; --accent-text: #0b1520; --bad: #fc8181; --ok: #68d391; --warn: #ecc94b; --sel: #63b3ed1f; }
   }
   /* Every control keeps a visible focus ring, by keyboard and pointer alike. */
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-  body { font: 14px/1.5 system-ui, sans-serif; margin: 0; }
+  body { font: 14px/1.5 system-ui, sans-serif; margin: 0; background: var(--bg); color: var(--text); }
   header { padding: 10px 20px; border-bottom: 1px solid var(--line); display: flex; gap: 14px; align-items: baseline; flex-wrap: wrap; }
   h1 { font-size: 16px; margin: 0; }
   #status { color: var(--muted); font-size: 13px; }
@@ -31,42 +33,13 @@ export function renderUiPage(nonce: string): string {
   #dashboard-stopped code { font: 13px ui-monospace, monospace; padding: 4px 8px; border: 1px solid var(--line); border-radius: 4px; user-select: all; }
 ${systemCss}
   #layout { display: flex; align-items: stretch; min-height: calc(100vh - 46px); }
-  #list-pane { width: 270px; flex: none; border-right: 1px solid var(--line); display: flex; flex-direction: column; }
-  /* The view switch is never rebuilt by a poll, so a focused button keeps focus while the list under it refreshes. */
-  .view-switch { display: flex; gap: 6px; padding: 12px 12px 4px; }
-  .view-switch button { flex: 1; min-width: 0; font-size: 13px; }
-  /* A running session in the hidden view is marked on its switch button, the one place always in sight. */
-  .view-switch button.has-running { border-color: var(--warn); color: var(--warn); font-weight: 600; }
-  .list-controls { padding: 12px 12px 4px; display: flex; gap: 6px; }
   /* The controls name themselves; the labels stay for screen readers. */
-  .list-controls label, .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   /* 16px in the list controls (and search-style inputs) stops phone browsers zooming on focus. */
   #search, select, input[type="search"] { font: inherit; font-size: 16px; box-sizing: border-box; padding: 6px 9px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; }
   /* The browser draws the open list itself: with a transparent background it can paint white under light text. */
   select, option { background: Canvas; color: CanvasText; }
-  #search { width: 100%; }
-  .list-controls > div:first-child { flex: 1; min-width: 0; }
-  #status-filter { max-width: 96px; }
-  #session-list { overflow-y: auto; flex: 1; padding: 0 6px 12px; }
-  .group { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); padding: 12px 8px 4px; display: flex; align-items: center; gap: 8px; }
-  .group button { text-transform: none; letter-spacing: normal; font-size: 11px; padding: 1px 8px; margin-left: auto; }
-  /* A session row is a real button, so it is reachable and operable by keyboard in list order. */
-  .session { display: block; width: 100%; box-sizing: border-box; text-align: left; font: inherit; color: inherit; background: transparent; border: none; padding: 7px 8px; border-radius: 8px; cursor: pointer; }
-  .session:hover { background: var(--panel); }
-  .session.selected { background: var(--sel); }
-  .session .top { display: flex; gap: 8px; align-items: center; }
-  .dot { width: 8px; height: 8px; flex: none; border-radius: 50%; border: 1px solid var(--muted); }
-  .dot.running { background: var(--ok); border-color: var(--ok); }
-  .dot.stale { background: var(--warn); border-color: var(--warn); }
-  .session .title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .session .sub, .session .flags { padding-left: 16px; }
-  .session .sub, .muted { color: var(--muted); font-size: 12px; }
-  .session .sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .session .flags { display: flex; gap: 4px; flex-wrap: wrap; }
-  /* The row button and its Remove control are siblings: a button inside a button would be invalid HTML. */
-  .session-entry { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0 4px; }
-  .session-entry > .session { flex: 1 1 auto; min-width: 0; width: auto; }
-  .session-entry > .remove { flex: none; font-size: 12px; padding: 2px 8px; margin-top: 6px; }
+  .muted { color: var(--muted); font-size: 12px; }
   .remove-confirm { flex: 1 1 100%; box-sizing: border-box; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 12px; padding: 2px 8px 6px 24px; }
   .remove-all-confirm { padding-left: 8px; }
   .remove-confirm button { font-size: 12px; padding: 2px 10px; }
@@ -75,7 +48,8 @@ ${systemCss}
   .badge.running { color: var(--ok); border-color: var(--ok); }
   .badge.stale, .badge.changed { color: var(--warn); border-color: var(--warn); }
   #detail-pane { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-  #detail { overflow-y: auto; padding: 16px 24px 40px; flex: 1; max-width: 900px; }
+  /* Centred, so folding the session list widens the margins evenly instead of leaving one empty side. */
+  #detail { overflow-y: auto; padding: 16px 24px 40px; flex: 1 1 auto; width: 100%; max-width: 1040px; margin: 0 auto; box-sizing: border-box; }
   #detail-head { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
   #detail-title { font-size: 18px; font-weight: 600; margin: 0; overflow-wrap: anywhere; }
   .actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
@@ -84,10 +58,11 @@ ${systemCss}
   #tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); margin: 16px 0 12px; flex-wrap: wrap; }
   .tab { padding: 6px 12px; border: none; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--muted); cursor: pointer; }
   .tab.active { color: inherit; border-bottom-color: var(--accent); }
-  button, .button { font: inherit; padding: 5px 12px; border-radius: 6px; border: 1px solid var(--accent); background: var(--accent); color: var(--accent-text); cursor: pointer; text-decoration: none; }
+  button, .button { font: inherit; font-size: 13px; padding: 5px 12px; border-radius: 6px; border: 1px solid var(--accent); background: var(--accent); color: var(--accent-text); cursor: pointer; text-decoration: none; }
   button:disabled { opacity: .5; cursor: default; }
-  button.secondary { background: transparent; color: var(--accent); border-color: var(--line); }
-  button.danger { background: transparent; color: var(--bad); border-color: var(--line); }
+  button.secondary { background: transparent; color: var(--accent); border-color: var(--line-strong); }
+  button.danger { background: transparent; color: var(--bad); border-color: var(--bad); }
+  button.ghost { background: transparent; color: var(--muted); border-color: transparent; }
   button.tab { background: transparent; color: var(--muted); border: none; border-bottom: 2px solid transparent; border-radius: 0; }
   button.tab.active { color: inherit; border-bottom-color: var(--accent); }
   .export { margin-top: 28px; padding-top: 10px; border-top: 1px solid var(--line); }
@@ -136,15 +111,16 @@ ${systemCss}
   .denial { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 3px 0; }
   .denial.failed { color: var(--muted); }
   .denial .name { font-family: ui-monospace, monospace; }
-  .head, .row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 320px); align-items: start; gap: 8px; padding: 4px 0; }
+  .head, .row { display: grid; grid-template-columns: minmax(160px, 0.9fr) minmax(360px, 1.6fr); align-items: start; gap: 8px; padding: 4px 0; }
   .head { color: var(--muted); font-size: 12px; border-bottom: 1px solid var(--line); padding-bottom: 6px; }
   .name { font-family: ui-monospace, monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left; }
   .caret { display: inline-block; width: 18px; padding: 0; border: none; background: transparent; color: var(--muted); cursor: pointer; font: inherit; text-align: center; }
   .kids { margin-left: 18px; border-left: 1px solid var(--line); padding-left: 8px; }
-  .access { display: flex; flex-wrap: nowrap; gap: 6px; align-items: center; min-width: 0; text-align: left; }
+  /* Wraps as a whole: a hint that cannot fit beside the select moves below it instead of shrinking to a sliver that splits words. */
+  .access { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-width: 0; text-align: left; }
   .access select { max-width: 100%; font-size: 13px; padding: 3px 6px; flex: none; }
   .access button, .access .badge, .access .level-fixed, .access .level-locked { flex: none; }
-  .access .hint { flex: 1 1 auto; min-width: 0; font-size: 11px; overflow-wrap: anywhere; }
+  .access .hint { flex: 1 1 180px; min-width: 0; font-size: 11px; overflow-wrap: break-word; }
   .access .hint.warning { color: var(--warn); }
   .level-fixed { font-size: 13px; }
   .level-fixed.level-warning { color: var(--warn); font-weight: 600; }
@@ -164,6 +140,40 @@ ${systemCss}
   /* Unsaved changes stay in sight while scrolling the tree. */
   .perm-unsaved { position: sticky; top: 0; z-index: 2; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 6px 10px; margin: 0 0 8px; border: 1px solid var(--warn); border-radius: 8px; background: Canvas; }
   .perm-unsaved button { font-size: 12px; padding: 2px 8px; }
+  /* rules-tabs */
+  .link-button { font: inherit; padding: 0; border: none; background: transparent; color: var(--accent); cursor: pointer; text-decoration: underline; }
+  .status-line { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; margin: 4px 0 10px; }
+  .host-group { margin: 8px 0 10px; }
+  .host-group-title { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; margin: 0 0 3px; }
+  .host-row { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; padding: 2px 0; }
+  .host-added { color: var(--muted); }
+  .network-diff { margin: 10px 0; padding: 8px 10px; border: 1px solid var(--warn); border-radius: 8px; }
+  .network-diff-title { font-weight: 600; color: var(--warn); margin-bottom: 2px; }
+  .blocked-host { padding: 5px 0; border-bottom: 1px solid var(--line); }
+  .blocked-host:last-child { border-bottom: none; }
+  .blocked-more { margin: 4px 0 0; }
+  .code-chip { display: inline-flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 2px 0; }
+  .code-chip code { font: 12px ui-monospace, monospace; padding: 2px 6px; border: 1px solid var(--line); border-radius: 4px; user-select: all; overflow-wrap: anywhere; }
+  .code-chip .copy-chip { font-size: 11px; padding: 1px 8px; }
+  .all-traffic { margin-top: 14px; }
+  .all-traffic > summary { margin: 6px 0 8px; }
+  .system-files { margin: 4px 0; }
+  .system-files > summary { margin: 2px 0; }
+  .changed-group-title { font-weight: 600; margin: 8px 0 2px; }
+  .denial-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 4px 0; }
+  .denial-fix { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 0 0 6px 12px; }
+  .chip[aria-pressed="true"], .scope button[aria-pressed="true"] { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+  .chip[aria-pressed="false"] { background: transparent; color: var(--accent); border-color: var(--line); }
+  .scope { display: inline-flex; gap: 0; flex-wrap: wrap; margin: 2px 0 8px; }
+  .scope button { border-radius: 0; margin-left: -1px; font-size: 12px; padding: 3px 10px; }
+  .scope button:first-child { border-radius: 6px 0 0 6px; margin-left: 0; }
+  .scope button:last-child { border-radius: 0 6px 6px 0; }
+  .setting { padding: 9px 0; border-bottom: 1px solid var(--line); }
+  .setting .head-line { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+  .setting .controls { margin-top: 0; }
+  .setting-desc { margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+  .setting-source { font-size: 11px; margin-top: 2px; }
+  .setting-more { margin: 4px 0 0; font-size: 12px; }
   @media (max-width: 640px) {
     .head, .row { grid-template-columns: 1fr; }
     .access { flex-wrap: wrap; }
@@ -172,10 +182,30 @@ ${systemCss}
   }
   .empty { padding: 24px 8px; color: var(--muted); }
   .empty button { margin-top: 8px; }
+  /* overview-activity */
+  .overview-card { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 10px 0; }
+  .overview-card h3 { margin: 0 0 6px; font-size: 13px; }
+  .overview-card p { margin: 4px 0; }
+  .overview-row { display: flex; gap: 8px; align-items: baseline; width: 100%; box-sizing: border-box; text-align: left; font: inherit; color: inherit; background: transparent; border: none; border-radius: 6px; padding: 4px 2px; cursor: pointer; }
+  .overview-row:hover { background: var(--panel); }
+  .overview-row .overview-label { color: var(--muted); flex: none; min-width: 64px; }
+  .overview-row .overview-value { overflow-wrap: anywhere; }
+  .overview-blocked-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 4px 0; }
+  .overview-card .overview-actions { margin-top: 8px; }
+  .overview-blocked-row button, .overview-card .overview-actions button { font-size: 12px; padding: 2px 10px; }
+  .overview-card .overview-happened { margin: 4px 0; }
+  .toggle-chip { background: transparent; color: var(--muted); border: 1px solid var(--line); border-radius: 99px; padding: 3px 10px; font-size: 12px; }
+  .toggle-chip[aria-pressed="true"] { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+  .activity-switch { gap: 6px; }
+  .timeline-day { font-size: 12px; font-weight: 600; color: var(--muted); margin: 12px 0 2px; }
+  .timeline-minute { font-size: 11px; color: var(--muted); margin: 4px 0 0; }
+  .timeline-row { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; padding: 2px 0; }
+  .timeline-time { color: var(--muted); font-size: 12px; flex: none; min-width: 42px; }
+  .program-head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; margin: 6px 0 2px; }
+  .technical-notes { margin-top: 16px; }
+  .technical-notes h4 { font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
   @media (max-width: 700px) {
     #layout { flex-direction: column; }
-    #list-pane { width: auto; border-right: none; border-bottom: 1px solid var(--line); }
-    #session-list { max-height: 38vh; }
     .field { grid-template-columns: 110px 1fr; }
   }
   /* Phones around 360px wide: nothing needs a horizontal scroll, and the
@@ -188,23 +218,61 @@ ${systemCss}
     .allow-line input { min-width: 150px; }
     .add-host-row input { min-width: 150px; }
   }
+  /* shell */
+  #header-right { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  #status.status-pill { font-size: 12px; padding: 2px 9px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+  #status.status-pill.running { color: var(--ok); border-color: var(--ok); }
+  #status.status-pill.error { color: var(--bad); border-color: var(--bad); }
+  #status[hidden] { display: none; }
+  #dashboard-stop-box { margin-left: 0; }
+  #dashboard-stop-box #dashboard-stop { font-size: 12px; padding: 3px 9px; }
+  #layout { min-height: calc(100vh - 45px); background: var(--bg); }
+  .badge { font-size: 11px; padding: 0 7px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); }
+  #detail { padding: var(--space-4) var(--space-5) 40px; }
+  .session-card { padding: var(--space-4); border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
+  #detail-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  #detail-title { font-size: 18px; font-weight: 600; margin: 0; overflow-wrap: anywhere; }
+  .session-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; font-size: 13px; color: var(--muted); }
+  .session-meta .project-name { color: var(--text); font: 600 13px ui-monospace, monospace; overflow-wrap: anywhere; }
+  .session-meta .chip, .chip { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 99px; border: 1px solid var(--line-strong); color: var(--muted); }
+  .actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: var(--space-3); }
+  #restart-box, #stop-box { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-left: 0; }
+  .actions .rowline { margin: 0; }
+  .menu-wrap { position: relative; display: inline-flex; }
+  .menu-wrap .menu-toggle { font-size: 13px; }
+  .menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 10; min-width: 176px; padding: 4px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--card); box-shadow: 0 6px 20px rgb(0 0 0 / 12%); display: flex; flex-direction: column; gap: 2px; }
+  .menu .export { margin: 0; padding: 0; border: 0; display: flex; flex-direction: column; gap: 2px; }
+  .menu .menu-item { width: 100%; box-sizing: border-box; text-align: left; font-size: 13px; padding: 6px 10px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--text); }
+  .menu .menu-item:hover { background: var(--panel); }
+  .menu .menu-item.danger-text { color: var(--bad); }
+  .header-confirm { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 13px; }
+  .header-confirm .confirm { background: var(--bad); border-color: var(--bad); color: var(--accent-text); }
+  .attention { display: flex; flex-direction: column; gap: 6px; margin-top: var(--space-3); }
+  .attention .alert-row { width: 100%; box-sizing: border-box; text-align: left; font-size: 13px; padding: 8px 12px; border-radius: var(--radius); border: 1px solid var(--line); background: transparent; color: var(--text); }
+  .attention .alert-row.blocked { border-color: var(--bad); color: var(--bad); font-weight: 600; }
+  .attention .alert-row.warn { border-color: var(--warn); color: var(--warn); }
+  .empty-guide { max-width: 580px; margin: var(--space-5) auto; padding: var(--space-5); border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--text); }
+  .empty-guide h2 { font-size: 16px; margin: 0 0 8px; }
+  .empty-guide p { margin: 0 0 8px; color: var(--muted); }
+  .empty-guide .guide-tabs { margin: 16px 0 0; display: grid; grid-template-columns: max-content 1fr; gap: 6px 12px; font-size: 13px; }
+  .empty-guide dt { font-weight: 600; }
+  .empty-guide dd { margin: 0; color: var(--muted); }
+  @media (max-width: 760px) {
+    header { padding: 8px 12px; }
+    #layout { flex-direction: column; min-height: 0; }
+    #detail { padding: var(--space-3) var(--space-3) 32px; }
+    .session-card { padding: var(--space-3); }
+    .actions { justify-content: flex-start; }
+    .menu { left: 0; right: auto; }
+    .empty-guide { margin: var(--space-3) 0; padding: var(--space-4); }
+  }
+${SIDEBAR_CSS}
 </style></head>
 <body>
-<header><h1>Vajra</h1><span id="status">Loading…</span><span id="dashboard-stop-box"></span></header>
-${systemHtml}
+<header><h1>Vajra</h1><span id="status" class="status-pill" hidden></span><div id="header-right">${systemHtml}<span id="dashboard-stop-box"></span></div></header>
 <div id="banner" hidden><span id="banner-text"></span></div>
 <div id="layout">
-  <aside id="list-pane">
-    <div class="view-switch" role="group" aria-label="Session type">
-      <button id="view-sessions" type="button" aria-pressed="true" aria-label="Show sessions">Sessions</button>
-      <button id="view-commands" type="button" class="secondary" aria-pressed="false" aria-label="Show command sessions">Commands</button>
-    </div>
-    <div class="list-controls">
-      <div><label for="search">Search sessions</label><input id="search" type="search" placeholder="Search" aria-label="Filter sessions by project, agent, name or command" spellcheck="false" autocomplete="off"></div>
-      <div><label for="status-filter">Status</label><select id="status-filter" aria-label="Filter sessions by status"><option value="all">All</option><option value="running">Running</option><option value="ended">Ended</option><option value="stale">Stale</option><option value="failed">Failed</option></select></div>
-    </div>
-    <div id="session-list"></div>
-  </aside>
+  ${SIDEBAR_HTML}
   <section id="detail-pane">
     <div id="detail"><div class="empty">Select a session.</div></div>
   </section>
@@ -227,8 +295,8 @@ ${systemHtml}
     authFailed = true;
     loginToken = null;
     dropSecret();
-    show('This dashboard link is missing its token, or the server no longer accepts it. Run vajra ui --open for a new link, then open that link.', true, 'auth');
-    statusEl.textContent = 'No valid link';
+    show('This page needs its sign-in link. In a terminal run vajra ui, then open the link it prints (it ends in #…). A new tab, another device or a restarted dashboard needs a fresh link.', true, 'auth');
+    setStatus('No valid link', 'error');
   }
   function attemptLogin() {
     if (loginInFlight || !loginToken) return Promise.resolve(null);
@@ -254,14 +322,15 @@ ${systemHtml}
       if (error && error.status && error.status < 500) { loginToken = null; rejectAuth(); return null; }
       // A network failure (or a server error) is not a refused login: keep the token for the next poll tick's retry and say the connection is being retried, as the poller does.
       show(connectionText(error), true, 'connection');
-      statusEl.textContent = 'Connection lost \\u2014 retrying\\u2026';
+      setStatus('Connection lost \\u2014 retrying\\u2026', 'error');
       return null;
     });
   }
   if (!hashToken) secret = storedSecret();
   history.replaceState(null, '', location.pathname);
+  // The preset host lists come from the same table the guard enforces, so a grouped host list names only hosts the policy can actually allow.
+  var CTL_PRESET_HOSTS = ${JSON.stringify(NETWORK_PRESETS).replace(/</g, '\\u003c')};
 ${CONTROL_RENDER_JS}
-  var listEl = document.getElementById('session-list');
   var detailEl = document.getElementById('detail');
   // What the selected session's own control socket says, kept beside the id it was fetched for: status
   // (pending change, git mode, overload, problem), network, and the folders of the rights tree the poll
@@ -291,7 +360,6 @@ ${CONTROL_RENDER_JS}
   var controlSettings = null;
   var settingsScope = 'session';
   var settingsConfirming = null;
-  var searchEl = document.getElementById('search');
   var statusEl = document.getElementById('status');
   var banner = document.getElementById('banner');
   var bannerText = document.getElementById('banner-text');
@@ -299,35 +367,32 @@ ${CONTROL_RENDER_JS}
   var selectedId = null;
   // Which kind of session the list shows ('sessions' or 'commands'); kept here, not in the rebuilt list, so the poll keeps the chosen view.
   var listView = 'sessions';
-  var viewSessionsEl = document.getElementById('view-sessions');
-  var viewCommandsEl = document.getElementById('view-commands');
   var activeTab = 'overview';
-  var tabChosen = false;
+  // Activity merges the old Timeline and Commands tabs: one switch picks which list it shows.
+  var activityView = 'timeline';
   var confirmStopFor = null;
-  // Removal confirmations live here, not in the rebuilt list DOM, so the 2-second poll keeps an open one open.
+  // Removal confirmations and the header More menu live here, not in the rebuilt detail DOM, so the 2-second poll keeps them open.
   var confirmRemoveFor = null;
+  var actionMenuOpen = false;
   var confirmRemoveAllIds = null;
-  var confirmRemoveAllFiltered = false;
   var removing = false;
   // Timeline filter state lives here, not in the rebuilt DOM, so the 2-second
   // poll (and toggling a chip) keeps what the user picked while the page is open.
-  var timelineKinds = { cmd: true, net: true, file: true, note: true };
+  // Notes and the shell's own startup line are hidden at first so they do not bury the work.
+  var timelineKinds = { cmd: true, net: true, file: true, note: false };
+  var timelineStartupLines = false;
   var timelineFilter = '';
   var timelineFilterActive = false;
   // Null prototype: a program really can be named __proto__ or constructor.
   var expandedPrograms = Object.create(null);
   var lastDetail = null;
-  // Session-list filter state, beside the controls that hold it in the
-  // (never rebuilt) list pane: status is all/running/ended/stale/failed,
-  // where failed means ended with a recorded non-zero exit code.
-  var sessionStatus = 'all';
-  var statusFilterEl = document.getElementById('status-filter');
   // Whether Overview's extra fields are unfolded.
   var moreOpen = false;
   // Inside-session tab filters, likewise kept across the 2-second poll.
   var commandsFilter = '';
   var hostsFilter = '';
   var hostsDeniedOnly = false;
+  var trafficOpen = false;
   var filesFilter = '';
   var filesDeniedOnly = false;
   // Which rebuilt detail filter box should take focus back after a poll
@@ -441,6 +506,11 @@ ${CONTROL_RENDER_JS}
     bannerKind = kind || 'message';
     if (kind !== 'receipt') receipt = null;
   }
+  function setStatus(text, kind) {
+    statusEl.textContent = text;
+    statusEl.hidden = !text;
+    statusEl.className = 'status-pill' + (kind ? ' ' + kind : '');
+  }
   function hideConnectionBanner() {
     if (bannerKind === 'connection') { banner.hidden = true; bannerKind = null; }
   }
@@ -503,7 +573,7 @@ ${CONTROL_RENDER_JS}
     return box;
   }
   function toggleChip(label, on, onToggle) {
-    var chip = el('button', on ? '' : 'secondary', label);
+    var chip = el('button', 'chip' + (on ? '' : ' secondary'), label);
     chip.type = 'button';
     chip.setAttribute('aria-pressed', on ? 'true' : 'false');
     chip.onclick = function () {
@@ -547,6 +617,7 @@ ${systemScript}
     controlSettings = null;
     settingsScope = 'session';
     settingsConfirming = null;
+    actionMenuOpen = false;
   }
   // Editing is offered only for a running session the dashboard has actually reached through its
   // control socket; every other selected session is read-only, with the reason named in one line.
@@ -725,19 +796,6 @@ ${systemScript}
     return sessions.filter(function (session) { return listView === 'sessions' ? !isCommandSession(session) : isCommandSession(session); });
   }
 
-  function shortCommand(session) {
-    var text = commandText(session);
-    if (!text) return '';
-    // Shortened here, not only by CSS, so the row tells one-off runs apart at a glance in any rendering; the full line stays in the row's title and the detail pane.
-    return text.length > 48 ? text.slice(0, 47) + '…' : text;
-  }
-
-  function rowTitle(session) {
-    // Both agents and plain shells carry a useful session name (by default <agent-or-shell>@<project folder>).
-    if (listView === 'sessions') return sessionTitle(session);
-    return shortCommand(session) || sessionTitle(session);
-  }
-
   // Keep the selection inside the shown view: a session the view switch (or a poll that removes it) leaves behind is replaced by a running one there, or by none when the view is empty.
   function ensureSelectionInView() {
     var inView = viewSessions();
@@ -752,59 +810,52 @@ ${systemScript}
     return list.filter(function (session) { return session.state === 'running'; }).length;
   }
 
-  // The switch buttons live outside the rebuilt list, so their counts and pressed state are updated in place and a focused button keeps focus across polls.
-  function updateViewSwitch() {
-    if (!viewSessionsEl || !viewCommandsEl) return;
-    var sessionRecords = sessions.filter(function (session) { return !isCommandSession(session); });
-    var commands = sessions.filter(isCommandSession);
-    var sessionsRunning = runningCount(sessionRecords);
-    var commandsRunning = runningCount(commands);
-    viewSessionsEl.textContent = 'Sessions · ' + sessionRecords.length + (sessionsRunning ? ' · ' + sessionsRunning + ' running' : '');
-    viewCommandsEl.textContent = 'Commands · ' + commands.length + (commandsRunning ? ' · ' + commandsRunning + ' running' : '');
-    viewSessionsEl.setAttribute('aria-pressed', listView === 'sessions' ? 'true' : 'false');
-    viewCommandsEl.setAttribute('aria-pressed', listView === 'commands' ? 'true' : 'false');
-    viewSessionsEl.setAttribute('aria-label', 'Show sessions: ' + sessionRecords.length + ' session' + (sessionRecords.length === 1 ? '' : 's') + (sessionsRunning ? ', ' + sessionsRunning + ' running' : ''));
-    viewCommandsEl.setAttribute('aria-label', 'Show command sessions: ' + commands.length + ' session' + (commands.length === 1 ? '' : 's') + (commandsRunning ? ', ' + commandsRunning + ' running' : ''));
-    // Pressed is the filled style, unpressed the secondary one; a hidden view with something running also gets the mark, so it is noticed while the other view is shown.
-    viewSessionsEl.className = (listView === 'sessions' ? '' : 'secondary') + (listView !== 'sessions' && sessionsRunning ? ' has-running' : '');
-    viewCommandsEl.className = (listView === 'commands' ? '' : 'secondary') + (listView !== 'commands' && commandsRunning ? ' has-running' : '');
-  }
-
-  function switchView(view, focusSwitch) {
-    if (listView !== view) {
-      listView = view;
-      // Changing the shown kind ends a Remove-all confirmation: it was for the sessions of the view that was shown when it was asked.
-      confirmRemoveAllIds = null;
-      ensureSelectionInView();
-    }
-    renderList();
-    pollDetail();
-    if (focusSwitch) {
-      var button = view === 'sessions' ? viewSessionsEl : viewCommandsEl;
-      if (button) button.focus();
-    }
-  }
-
-  function matches(session, needle) {
-    if (!needle) return true;
-    var hay = [session.project || '', session.agent || '', session.name || '', session.id || '', commandText(session)];
-    return hay.join('\\n').toLowerCase().indexOf(needle) >= 0;
-  }
-
-  function statusMatches(session) {
-    if (sessionStatus === 'all') return true;
-    // Failed is not a stored state: it is an ended session whose recorded
-    // exit code is present and non-zero. An ended session with no recorded
-    // exit code is ended, never guessed at as failed.
-    if (sessionStatus === 'failed') return session.state === 'ended' && session.exitCode !== null && session.exitCode !== undefined && session.exitCode !== 0;
-    return session.state === sessionStatus;
-  }
-
   function sessionTitle(session) {
     return session.name || (session.project ? session.project.split('/').pop() : session.id);
   }
 
   function baseName(path) { return path ? path.split('/').pop() : ''; }
+  function pad2(value) { return (value < 10 ? '0' : '') + value; }
+  var MONTH_WORDS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  function sameLocalDay(a, b) {
+    return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+  }
+  // A row's start time is short, local and human: today 20:41, yesterday, or Dec 13.
+  function humanStartTime(iso) {
+    if (!iso) return '';
+    var date = new Date(iso);
+    if (isNaN(date.getTime())) return '';
+    var now = new Date(Date.now());
+    var time = pad2(date.getHours()) + ':' + pad2(date.getMinutes());
+    if (sameLocalDay(date, now)) return 'today ' + time;
+    var yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    if (sameLocalDay(date, yesterday)) return 'yesterday';
+    var label = MONTH_WORDS[date.getMonth()] + ' ' + date.getDate();
+    if (date.getFullYear() !== now.getFullYear()) label += ', ' + date.getFullYear();
+    return label;
+  }
+  function clockTime(iso) {
+    if (!iso) return null;
+    var date = new Date(iso);
+    if (isNaN(date.getTime())) return null;
+    return pad2(date.getHours()) + ':' + pad2(date.getMinutes());
+  }
+  function durationText(ms) {
+    if (typeof ms !== 'number' || !isFinite(ms) || ms < 0) return null;
+    var seconds = Math.round(ms / 1000);
+    if (seconds < 60) return seconds + ' sec';
+    var minutes = Math.round(seconds / 60);
+    if (minutes < 60) return minutes + ' min';
+    var hours = Math.floor(minutes / 60);
+    var rest = minutes % 60;
+    if (hours < 24) return hours + ' h' + (rest ? ' ' + rest + ' min' : '');
+    return Math.floor(hours / 24) + ' d';
+  }
+  function updateRunningPill() {
+    var running = runningCount(sessions);
+    if (running > 0) setStatus(running + ' running', 'running');
+    else setStatus('', '');
+  }
 
   // After a successful removal the next poll must not be skipped by the connection backoff: the removal itself just proved the server answers.
   function pollAfterRemoval() {
@@ -832,178 +883,8 @@ ${systemScript}
     });
   }
 
-  function removeMany(ids) {
-    if (removing) return;
-    removing = true;
-    var removed = 0;
-    var failure = null;
-    var chain = Promise.resolve();
-    ids.forEach(function (id) {
-      chain = chain.then(function () {
-        return api('/api/sessions/' + encodeURIComponent(id) + '/remove', {}).then(function () { removed++; }, function (error) { if (!failure) failure = error; });
-      });
-    });
-    chain.then(function () {
-      removing = false;
-      confirmRemoveAllIds = null;
-      confirmRemoveFor = null;
-      if (failure) {
-        show(failure.message + (removed ? ' ' + removed + ' session' + (removed === 1 ? '' : 's') + ' removed.' : ''), true);
-      } else {
-        show('Removed ' + removed + ' session' + (removed === 1 ? '' : 's') + '.', false);
-      }
-      pollAfterRemoval();
-    });
-  }
-
-  function removeAllConfirmBox() {
-    var ids = (confirmRemoveAllIds || []).slice();
-    var box = el('div', 'remove-confirm remove-all-confirm');
-    var text = 'Remove all ' + ids.length + ' earlier session' + (ids.length === 1 ? '' : 's') + (confirmRemoveAllFiltered ? ' currently shown' : '') + '? Their records will be deleted and cannot be undone.';
-    box.appendChild(el('span', '', text));
-    var yes = el('button', 'confirm', 'Yes, remove them');
-    yes.type = 'button';
-    yes.setAttribute('aria-label', 'Confirm removing all ' + ids.length + ' earlier sessions');
-    yes.onclick = function () { yes.disabled = true; removeMany(ids); };
-    var no = el('button', 'secondary', 'Cancel');
-    no.type = 'button';
-    no.setAttribute('aria-label', 'Cancel removing all earlier sessions');
-    no.onclick = function () { confirmRemoveAllIds = null; renderList(); };
-    box.appendChild(yes);
-    box.appendChild(no);
-    return box;
-  }
-
-  function sessionRow(session) {
-    // The entry wraps the row button and, for a finished session, its Remove control as siblings.
-    var entry = el('div', 'session-entry');
-    var row = el('button', 'session' + (session.id === selectedId ? ' selected' : ''));
-    row.type = 'button';
-    row.title = (session.project ? session.project + ' · ' : '') + session.id;
-    // In the Commands view the tooltip carries the full command line, since the visible title is shortened.
-    var fullCommand = commandText(session);
-    if (listView !== 'sessions' && fullCommand) row.title = fullCommand + ' · ' + row.title;
-    var top = el('div', 'top');
-    var dot = el('span', 'dot ' + session.state);
-    dot.setAttribute('aria-hidden', 'true');
-    top.appendChild(dot);
-    var title = rowTitle(session);
-    top.appendChild(el('span', 'title', title));
-    // The dot is colour alone, so the state is also there as words.
-    top.appendChild(el('span', 'sr', session.state));
-    row.appendChild(top);
-    var project = baseName(session.project);
-    var sub;
-    if (listView === 'sessions') {
-      sub = [session.agent, project !== title ? project : '', session.age];
-    } else {
-      // The default name of a one-off run is shell@<project>, which repeats the project below it, so only a name the user chose is shown here.
-      var chosenName = session.name && session.name !== 'shell@' + project && session.name !== title ? session.name : '';
-      sub = [chosenName, project !== title ? project : '', session.age];
-    }
-    sub = sub.filter(function (part) { return !!part; });
-    row.appendChild(el('div', 'sub', sub.join(' · ')));
-    // Only what needs a look gets a badge.
-    var flags = [];
-    if (session.state === 'stale') flags.push(['stale', 'stale']);
-    if (session.state === 'ended' && session.exitCode) flags.push(['exit ' + session.exitCode, 'changed']);
-    if (session.rulesChanged) flags.push(['rules changed', 'changed']);
-    if (session.overload) flags.push(['overload: ' + session.overload.level, 'changed']);
-    if (flags.length) {
-      var box = el('div', 'flags');
-      flags.forEach(function (flag) { box.appendChild(el('span', 'badge ' + flag[1], flag[0])); });
-      row.appendChild(box);
-    }
-    row.onclick = function () { selectedId = session.id; confirmStopFor = null; confirmRemoveFor = null; confirmRemoveAllIds = null; renderList(); pollDetail(); };
-    entry.appendChild(row);
-    // A running session can never be removed, so it gets no control here; the server refuses it too.
-    if (session.state !== 'running') {
-      if (confirmRemoveFor === session.id) {
-        var confirmBox = el('div', 'remove-confirm');
-        confirmBox.appendChild(el('span', '', 'Remove ' + title + '? Its record will be deleted and cannot be undone.'));
-        var yesButton = el('button', 'confirm', 'Yes, remove it');
-        yesButton.type = 'button';
-        yesButton.setAttribute('aria-label', 'Confirm removing session ' + title + ' (' + session.id + ')');
-        yesButton.onclick = function () { removeOne(session, yesButton); };
-        var noButton = el('button', 'secondary', 'Cancel');
-        noButton.type = 'button';
-        noButton.setAttribute('aria-label', 'Cancel removing session ' + title + ' (' + session.id + ')');
-        noButton.onclick = function () { confirmRemoveFor = null; renderList(); };
-        confirmBox.appendChild(yesButton);
-        confirmBox.appendChild(noButton);
-        entry.appendChild(confirmBox);
-      } else {
-        var removeButton = el('button', 'danger remove', 'Remove');
-        removeButton.type = 'button';
-        removeButton.setAttribute('aria-label', 'Remove session ' + title + ' (' + session.id + ')');
-        removeButton.title = 'Delete this record. It cannot be undone.';
-        removeButton.onclick = function () { confirmRemoveFor = session.id; confirmRemoveAllIds = null; renderList(); };
-        entry.appendChild(removeButton);
-      }
-    }
-    return entry;
-  }
-
-  function renderList() {
-    var listScroll = listEl.scrollTop;
-    var needle = searchEl.value.trim().toLowerCase();
-    listEl.replaceChildren();
-    updateViewSwitch();
-    var inView = viewSessions();
-    // Search and the status filter narrow only the shown view, never the other one.
-    var visible = inView.filter(function (session) { return matches(session, needle) && statusMatches(session); });
-    var viewNoun = listView === 'sessions' ? 'sessions' : 'command sessions';
-    if (sessions.length === 0) {
-      line(listEl, 'No sessions yet. Start one with vajra, vajra run -- <command>, or an agent command such as vajra claude; then it appears here.', 'empty');
-    } else if (inView.length === 0) {
-      // The shown view is empty but the other is not: say so here, where the reader is looking, and offer the switch itself.
-      var empty = el('div', 'empty');
-      var otherCount = sessions.length - inView.length;
-      empty.appendChild(el('div', '', listView === 'sessions'
-        ? 'No sessions. You have ' + otherCount + ' command session' + (otherCount === 1 ? '' : 's') + ' instead.'
-        : 'No command sessions. You have ' + otherCount + ' session' + (otherCount === 1 ? '' : 's') + ' instead.'));
-      var showOther = el('button', 'secondary', listView === 'sessions' ? 'Show commands' : 'Show sessions');
-      showOther.type = 'button';
-      showOther.setAttribute('aria-label', listView === 'sessions' ? 'Show command sessions' : 'Show sessions');
-      showOther.onclick = function () { switchView(listView === 'sessions' ? 'commands' : 'sessions', true); };
-      empty.appendChild(showOther);
-      listEl.appendChild(empty);
-    } else if (visible.length === 0) {
-      line(listEl, 'No ' + viewNoun + ' match that filter. Clear the search or the status filter to see all ' + inView.length + ' ' + viewNoun + '.', 'empty');
-    }
-    var live = visible.filter(function (session) { return session.state === 'running'; });
-    var past = visible.filter(function (session) { return session.state !== 'running'; });
-    [['Running', live], ['Earlier', past]].forEach(function (group) {
-      if (!group[1].length) return;
-      var heading = el('div', 'group');
-      heading.appendChild(el('span', '', group[0]));
-      if (group[0] === 'Earlier' && confirmRemoveAllIds === null) {
-        var allButton = el('button', 'danger', 'Remove all');
-        allButton.type = 'button';
-        allButton.setAttribute('aria-label', 'Remove all ' + group[1].length + ' earlier sessions shown');
-        allButton.title = 'Delete the records of the earlier sessions shown.';
-        allButton.onclick = function () {
-          confirmRemoveFor = null;
-          // Snapshot the shown ids now: the confirmation acts on exactly these, even if the list polls again. The other view counts as a filter here, because its sessions are not shown either.
-          confirmRemoveAllFiltered = !!(needle || sessionStatus !== 'all' || viewSessions().length !== sessions.length);
-          confirmRemoveAllIds = group[1].map(function (session) { return session.id; });
-          renderList();
-        };
-        heading.appendChild(allButton);
-      }
-      listEl.appendChild(heading);
-      if (group[0] === 'Earlier' && confirmRemoveAllIds !== null) listEl.appendChild(removeAllConfirmBox());
-      group[1].forEach(function (session) { listEl.appendChild(sessionRow(session)); });
-    });
-    listEl.scrollTop = listScroll;
-    // The header counts the shown view, so it never promises sessions the list is not showing.
-    var running = runningCount(inView);
-    if (listView === 'sessions') {
-      statusEl.textContent = inView.length + ' session' + (inView.length === 1 ? '' : 's') + (running ? ', ' + running + ' running' : '');
-    } else {
-      statusEl.textContent = inView.length + ' command' + (inView.length === 1 ? '' : 's') + (running ? ', ' + running + ' running' : '');
-    }
-  }
+  // The sidebar module (ui/sidebar.ts) owns renderList and switchView; it is injected here in the same IIFE.
+${SIDEBAR_JS}
 
   function fieldList(into, pairs) {
     var dl = el('dl', 'field');
@@ -1081,10 +962,15 @@ ${systemScript}
     var wrap = el('div', 'rowline export');
     wrap.id = 'export-box';
     [['md', 'Export Markdown'], ['json', 'Export JSON']].forEach(function (pair) {
-      var button = el('button', 'secondary', pair[1]);
+      var button = el('button', 'ghost menu-item', pair[1]);
       button.type = 'button';
+      button.setAttribute('role', 'menuitem');
       button.setAttribute('aria-label', 'Download the ' + pair[1].toLowerCase() + ' export of session ' + session.id);
-      button.onclick = function () { downloadExport(session, pair[0], button); };
+      button.onclick = function () {
+        actionMenuOpen = false;
+        downloadExport(session, pair[0], button);
+        if (lastDetail) renderDetail(lastDetail); else pollDetail();
+      };
       wrap.appendChild(button);
     });
     into.appendChild(wrap);
@@ -1128,8 +1014,8 @@ ${systemScript}
       };
       button.title = 'Resumes the agent under this session\u2019s pending rules.';
       wrap.appendChild(button);
+      if (session.rulesChanged) wrap.appendChild(el('span', 'muted', 'This session\u2019s pending rules differ from the ones it is running with.'));
       into.appendChild(wrap);
-      if (session.rulesChanged) into.appendChild(el('span', 'muted', 'This session\u2019s pending rules differ from the ones it is running with.'));
     }
     var change = status && status.change;
     // What the session itself says the change needs, and what the restart would end (text only: process names come from the shell).
@@ -1208,28 +1094,262 @@ ${systemScript}
     into.appendChild(wrap);
   }
 
+  function renderSessionMenu(into, session) {
+    var wrap = el('div', 'menu-wrap');
+    var toggle = el('button', 'secondary menu-toggle', 'More');
+    toggle.id = 'session-more';
+    toggle.type = 'button';
+    toggle.title = 'More actions for this session';
+    toggle.setAttribute('aria-haspopup', 'menu');
+    toggle.setAttribute('aria-expanded', actionMenuOpen ? 'true' : 'false');
+    toggle.setAttribute('aria-controls', 'session-menu');
+    toggle.onclick = function () {
+      actionMenuOpen = !actionMenuOpen;
+      if (lastDetail) renderDetail(lastDetail); else pollDetail();
+    };
+    wrap.appendChild(toggle);
+    if (actionMenuOpen) {
+      var menu = el('div', 'menu');
+      menu.id = 'session-menu';
+      menu.setAttribute('role', 'menu');
+      menu.setAttribute('aria-label', 'Session actions');
+      renderExportBox(menu, session);
+      if (session.state !== 'running') {
+        var remove = el('button', 'ghost menu-item danger-text', 'Remove');
+        remove.type = 'button';
+        remove.setAttribute('role', 'menuitem');
+        remove.setAttribute('aria-label', 'Remove session ' + sessionTitle(session) + ' (' + session.id + ')');
+        remove.title = 'Delete this record. It cannot be undone.';
+        remove.onclick = function () {
+          actionMenuOpen = false;
+          confirmRemoveFor = session.id;
+          confirmStopFor = null;
+          if (lastDetail) renderDetail(lastDetail); else pollDetail();
+        };
+        menu.appendChild(remove);
+      }
+      wrap.appendChild(menu);
+    }
+    into.appendChild(wrap);
+  }
+
+  function renderRemoveConfirm(into, session) {
+    var box = el('div', 'remove-confirm header-confirm');
+    box.appendChild(el('span', '', 'Remove ' + sessionTitle(session) + '? Its record will be deleted and cannot be undone.'));
+    var yes = el('button', 'confirm', 'Yes, remove it');
+    yes.type = 'button';
+    yes.setAttribute('aria-label', 'Confirm removing session ' + sessionTitle(session) + ' (' + session.id + ')');
+    yes.onclick = function () { removeOne(session, yes); };
+    var no = el('button', 'secondary', 'Cancel');
+    no.type = 'button';
+    no.setAttribute('aria-label', 'Cancel removing session ' + sessionTitle(session) + ' (' + session.id + ')');
+    no.onclick = function () { confirmRemoveFor = null; if (lastDetail) renderDetail(lastDetail); else pollDetail(); };
+    box.appendChild(yes);
+    box.appendChild(no);
+    into.appendChild(box);
+  }
+
+  // Plain time text for the overview and command groups: "today 20:41 (12 min ago)" instead of raw ISO strings.
+  function timeMs(value) {
+    if (typeof value === 'number' && isFinite(value)) return value;
+    if (typeof value !== 'string' || !value) return null;
+    var parsed = Date.parse(value);
+    return isFinite(parsed) ? parsed : null;
+  }
+  function clockText(ms) {
+    var date = new Date(ms);
+    return pad2(date.getHours()) + ':' + pad2(date.getMinutes());
+  }
+  var PLAIN_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  function dayLabel(ms) {
+    var date = new Date(ms);
+    var now = new Date(Date.now());
+    var thenDay = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+    var nowDay = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    var days = Math.round((nowDay - thenDay) / 86400000);
+    if (days === 0) return 'today';
+    if (days === 1) return 'yesterday';
+    var label = PLAIN_MONTHS[date.getMonth()] + ' ' + date.getDate();
+    if (date.getFullYear() !== now.getFullYear()) label += ' ' + date.getFullYear();
+    return label;
+  }
+  function friendlyAgo(ago) {
+    if (!ago) return '';
+    var text = String(ago).trim();
+    if (text === 'so far') return text;
+    var match = text.match(/^(\\d+)\\s*([smhd])(?:\\s+ago)?$/i);
+    if (!match) return text;
+    var count = Number(match[1]);
+    var unit = match[2].toLowerCase();
+    var word = unit === 's' ? 'sec' : unit === 'm' ? 'min' : unit === 'h' ? 'hr' : 'day';
+    return count + ' ' + word + (unit === 'd' && count !== 1 ? 's' : '') + ' ago';
+  }
+  function plainWhen(value, ago) {
+    var ms = timeMs(value);
+    if (ms === null) return friendlyAgo(ago) || (value ? String(value) : '');
+    var text = dayLabel(ms) + ' ' + clockText(ms);
+    var rel = friendlyAgo(ago);
+    if (rel && rel !== 'so far') text += ' (' + rel + ')';
+    return text;
+  }
+  // Vajra launches bash, zsh and fish without startup files; those exec rows are the shell's
+  // own setup, not something the agent chose, so the timeline keeps them behind a toggle.
+  function isShellStartupRow(row) {
+    if (!row || row.kind !== 'cmd') return false;
+    var text = String(row.text || '').trim();
+    if (!/^(?:\\S*\\/)?(?:bash|sh|zsh|fish|dash)(?:\\s|$)/.test(text)) return false;
+    return /(?:^|\\s)(?:--noprofile|--norc|--no-config|-f)(?:\\s|$)/.test(text);
+  }
+  // The same explicit rules and staged changes the Files tab summary draws from, reduced
+  // to one plain sentence for the Overview card.
+  function overviewFilesSummary() {
+    if (!controlRules) return null;
+    var rules = Object.create(null);
+    (controlRules.rules || []).forEach(function (rule) {
+      if (!rule || typeof rule.path !== 'string' || rule.path === '') return;
+      rules[rule.path] = { path: rule.path, isDir: !!rule.isDir, rights: rule.rights || null };
+    });
+    var root = { read: !!(controlRules.default && controlRules.default.read), write: false, delete: false, create: !!(controlRules.default && controlRules.default.create) };
+    var draft = draftOf(controlStatus);
+    if (draft) {
+      (draft.rights || []).forEach(function (entry) {
+        if (!entry || typeof entry.path !== 'string') return;
+        if (entry.path === '') { root = entry.after || root; return; }
+        rules[entry.path] = { path: entry.path, isDir: !!entry.isDir, rights: entry.after || null };
+      });
+    }
+    Object.keys(controlPendingRights).forEach(function (path) {
+      var rights = controlPendingRights[path];
+      if (path === '') { root = rights; return; }
+      var existing = rules[path];
+      var listed = existing ? null : treeEntryByPath(path);
+      rules[path] = { path: path, isDir: existing ? existing.isDir : !!(listed && listed.isDir), rights: rights };
+    });
+    var groups = { full: [], edit: [], add: [], read: [], hidden: [] };
+    if (root.create) groups.add.push('project root');
+    Object.keys(rules).forEach(function (path) {
+      var rule = rules[path];
+      var level = ctlLevelOf(rule.isDir, rule.rights, false);
+      groups[level].push(path + (rule.isDir ? '/' : ''));
+    });
+    var parts = [];
+    CTL_LEVEL_ORDER.forEach(function (level) {
+      if (!groups[level].length) return;
+      groups[level].sort(function (a, b) { return a.localeCompare(b); });
+      parts.push(ctlLevelLabel(level) + ': ' + groups[level].join(', '));
+    });
+    parts.push('everything else ' + ctlLevelLabel(ctlLevelOf(true, controlDefaultRights(), false)).toLowerCase());
+    return parts.join(' · ');
+  }
+  function blockedFileAttemptsCount(detail) {
+    var session = detail.session;
+    if (session.deniedFileAttempts !== null && session.deniedFileAttempts !== undefined) return session.deniedFileAttempts;
+    if (!detail.fileOperations) return 0;
+    return detail.fileOperations.reduce(function (sum, attempt) {
+      return sum + (attempt.denied || []).reduce(function (inner, entry) { return inner + (entry.count || 1); }, 0);
+    }, 0);
+  }
+
   function renderOverview(into, detail) {
     var session = detail.session;
     if (session.overload) line(into, 'Overload ' + session.overload.level + ': ' + session.overload.why, 'muted');
     if (session.state === 'stale') line(into, 'This session is stale: its recorded process is gone. What follows is the record as it was left.', 'muted');
     if (session.state === 'running') line(into, 'Still running: this record is partial and grows as the agent works.', 'muted');
-    fieldList(into, [
-      ['State', session.state],
-      ['Started', session.startedAt ? session.startedAt + ' (' + session.age + ' ago)' : null],
-      ['Command', session.command && session.command.length ? session.command.join(' ') : null],
-      ['Network', (session.network || 'unknown') + (session.allowlistSize === null || session.allowlistSize === undefined ? '' : ' · allowlist ' + session.allowlistSize)],
-      ['Denied file attempts', session.deniedFileAttempts === null || session.deniedFileAttempts === undefined ? null : session.deniedFileAttempts === 0 ? '0' : session.deniedFileAttempts + ' (policy evaluation; the kernel verdict is not observed)'],
-    ]);
-    var more = el('details');
-    more.appendChild(el('summary', '', 'More details'));
-    more.open = moreOpen;
-    more.ontoggle = function () { moreOpen = more.open; };
-    fieldList(more, [
+    if (session.startedAt) line(into, 'Started ' + plainWhen(session.startedAt, session.age) + '.', 'muted');
+
+    var can = el('section', 'overview-card');
+    can.id = 'overview-can';
+    can.appendChild(el('h3', '', 'What the agent can do'));
+    function linkRow(label, text, tab) {
+      var button = el('button', 'overview-row');
+      button.type = 'button';
+      button.appendChild(el('span', 'overview-label', label));
+      button.appendChild(el('span', 'overview-value', text));
+      button.setAttribute('aria-label', label + ': ' + text);
+      button.title = 'Open ' + tab.charAt(0).toUpperCase() + tab.slice(1);
+      button.onclick = function () { openTab(tab); };
+      can.appendChild(button);
+    }
+    var filesText = overviewFilesSummary();
+    linkRow('Files', filesText === null ? 'See Files' : filesText, 'files');
+    var networkText;
+    if (session.network === 'open') networkText = 'Open';
+    else if (session.network === 'restricted') networkText = 'Restricted' + (session.allowlistSize === null || session.allowlistSize === undefined ? '' : ': ' + session.allowlistSize + ' allowed host' + (session.allowlistSize === 1 ? '' : 's'));
+    else if (session.network === 'learning') networkText = 'Learning (allows hosts as the agent tries them)';
+    else networkText = 'See Network';
+    linkRow('Network', networkText, 'network');
+    var gitMode = null;
+    if (controlSessionId === session.id && controlStatus) {
+      var stagedGit = controlPendingGit || (controlStatus.draft && controlStatus.draft.git ? controlStatus.draft.git.to : null);
+      gitMode = stagedGit || controlStatus.git || 'read-only';
+    }
+    linkRow('Git', gitMode === null ? 'See Files' : gitMode === 'commit' ? 'can commit' : 'read only', 'files');
+    into.appendChild(can);
+
+    var blocked = el('section', 'overview-card');
+    blocked.id = 'overview-blocked';
+    blocked.appendChild(el('h3', '', 'Blocked'));
+    var fileBlocked = blockedFileAttemptsCount(detail);
+    var refusedHosts = detail.hosts.filter(function (host) { return host.denied > 0; }).length;
+    if (!fileBlocked && !refusedHosts) line(blocked, 'Nothing blocked.');
+    else {
+      if (fileBlocked) {
+        var fileRow = el('div', 'overview-blocked-row');
+        fileRow.appendChild(el('span', '', fileBlocked + ' blocked file attempt' + (fileBlocked === 1 ? '' : 's')));
+        var seeFiles = el('button', 'secondary', 'See Files');
+        seeFiles.type = 'button';
+        seeFiles.onclick = function () { openTab('files'); };
+        fileRow.appendChild(seeFiles);
+        blocked.appendChild(fileRow);
+      }
+      if (refusedHosts) {
+        var hostRow = el('div', 'overview-blocked-row');
+        hostRow.appendChild(el('span', '', refusedHosts + ' refused host' + (refusedHosts === 1 ? '' : 's')));
+        var seeNetwork = el('button', 'secondary', 'See Network');
+        seeNetwork.type = 'button';
+        seeNetwork.onclick = function () { openTab('network'); };
+        hostRow.appendChild(seeNetwork);
+        blocked.appendChild(hostRow);
+      }
+    }
+    into.appendChild(blocked);
+
+    var happened = el('section', 'overview-card');
+    happened.id = 'overview-happened';
+    happened.appendChild(el('h3', '', 'What happened'));
+    var created = detail.changes.created.length;
+    var modified = detail.changes.modified.length;
+    var deleted = detail.changes.deleted.length;
+    var changed = created + modified + deleted;
+    line(happened, changed === 0 ? 'No files changed.' : changed + ' file' + (changed === 1 ? '' : 's') + ' changed (' + created + ' created, ' + modified + ' modified, ' + deleted + ' deleted).', 'overview-happened');
+    if (!detail.commands) line(happened, 'Commands were not recorded for this session.', 'overview-happened');
+    else if (!detail.commands.total) line(happened, 'No commands run yet.', 'overview-happened');
+    else line(happened, detail.commands.total + ' command' + (detail.commands.total === 1 ? '' : 's') + ' run.', 'overview-happened');
+    var reached = detail.hosts.filter(function (host) { return host.allowed > 0; }).length;
+    if (session.sources && session.sources.net === false) line(happened, 'Hosts were not recorded for this session.', 'overview-happened');
+    else if (!reached) line(happened, 'No hosts reached yet.', 'overview-happened');
+    else line(happened, reached + ' host' + (reached === 1 ? '' : 's') + ' reached.', 'overview-happened');
+    var overviewActions = el('div', 'overview-actions');
+    var seeActivity = el('button', 'secondary', 'See Activity');
+    seeActivity.type = 'button';
+    seeActivity.onclick = function () { openTab('activity'); };
+    overviewActions.appendChild(seeActivity);
+    happened.appendChild(overviewActions);
+    into.appendChild(happened);
+
+    var technical = el('details', 'technical-notes');
+    technical.open = moreOpen;
+    technical.ontoggle = function () { moreOpen = technical.open; };
+    technical.appendChild(el('summary', '', 'Technical notes'));
+    fieldList(technical, [
       ['Session', session.id],
       ['Name', session.name],
       ['Agent', session.agent],
       ['Project', session.project],
-      ['Ended', session.endedAt],
+      ['Command', session.command && session.command.length ? session.command.join(' ') : null],
+      ['State', session.state],
+      ['Started', session.startedAt ? plainWhen(session.startedAt, session.age) : null],
+      ['Ended', session.endedAt ? plainWhen(session.endedAt, null) : null],
       ['Duration', Math.round((session.durationMs || 0) / 1000) + 's'],
       ['Exit code', session.exitCode === null || session.exitCode === undefined ? null : String(session.exitCode)],
       ['PID', session.pid],
@@ -1238,28 +1358,63 @@ ${systemScript}
       ['Policy', session.policy],
       ['Recorded', 'hosts ' + yesNo(session.sources.net) + ', commands ' + yesNo(session.sources.exec) + ', file operations ' + yesNo(session.sources.files) + ', project changes ' + yesNo(session.sources.changes)],
     ]);
-    into.appendChild(more);
-    var count = detail.changes.created.length + detail.changes.modified.length + detail.changes.deleted.length;
-    line(into, 'Files changed so far: ' + count + ' (' + detail.changes.created.length + ' created, ' + detail.changes.modified.length + ' modified, ' + detail.changes.deleted.length + ' deleted)' + (session.liveChanges ? ' — computed now, the session has not ended' : '') + '. See the Files tab.', 'muted');
-    into.appendChild(el('h3', '', 'Notes'));
-    renderNotes(into, detail);
+    technical.appendChild(el('h4', '', 'Notes'));
+    renderNotes(technical, detail);
+    into.appendChild(technical);
   }
 
   var TIMELINE_KINDS = ['cmd', 'net', 'file', 'note'];
+  var TIMELINE_KIND_LABELS = { cmd: 'Commands', net: 'Network', file: 'Files', note: 'Notes' };
+  var TIMELINE_KIND_BADGES = { cmd: 'Command', net: 'Network', file: 'File', note: 'Note' };
+
+  // Activity keeps the old Timeline and Commands together behind a switch whose pressed state
+  // is its filled style, so the two views are one tab and one choice.
+  function renderActivity(into, detail) {
+    var switchRow = el('div', 'rowline activity-switch');
+    switchRow.setAttribute('role', 'group');
+    switchRow.setAttribute('aria-label', 'Activity view');
+    [['timeline', 'Timeline'], ['programs', 'By program']].forEach(function (pair) {
+      var button = el('button', 'toggle-chip', pair[1]);
+      button.type = 'button';
+      button.setAttribute('aria-pressed', activityView === pair[0] ? 'true' : 'false');
+      button.onclick = function () {
+        activityView = pair[0];
+        timelineFilterActive = false;
+        detailFocusKind = null;
+        if (lastDetail) renderDetail(lastDetail); else pollDetail();
+      };
+      switchRow.appendChild(button);
+    });
+    into.appendChild(switchRow);
+    if (activityView === 'programs') renderCommands(into, detail);
+    else renderTimeline(into, detail);
+  }
 
   function renderTimeline(into, detail) {
-    var chips = el('div', 'rowline');
+    var chips = el('div', 'rowline timeline-chips');
     TIMELINE_KINDS.forEach(function (kind) {
-      var chip = el('button', timelineKinds[kind] ? '' : 'secondary', kind);
+      var chip = el('button', 'toggle-chip', TIMELINE_KIND_LABELS[kind]);
       chip.type = 'button';
       chip.setAttribute('aria-pressed', timelineKinds[kind] ? 'true' : 'false');
       chip.onclick = function () {
         timelineKinds[kind] = !timelineKinds[kind];
         timelineFilterActive = false;
+        detailFocusKind = null;
         if (lastDetail) renderDetail(lastDetail); else pollDetail();
       };
       chips.appendChild(chip);
     });
+    var startupChip = el('button', 'toggle-chip', 'Shell startup');
+    startupChip.type = 'button';
+    startupChip.title = 'The shell\\u2019s own startup command, such as /bin/bash --noprofile --norc';
+    startupChip.setAttribute('aria-pressed', timelineStartupLines ? 'true' : 'false');
+    startupChip.onclick = function () {
+      timelineStartupLines = !timelineStartupLines;
+      timelineFilterActive = false;
+      detailFocusKind = null;
+      if (lastDetail) renderDetail(lastDetail); else pollDetail();
+    };
+    chips.appendChild(startupChip);
     into.appendChild(chips);
     var boxRow = el('div', 'rowline');
     var box = document.createElement('input');
@@ -1284,24 +1439,60 @@ ${systemScript}
       });
     }
     if (!detail.commands) {
-      line(into, 'Commands were not recorded for this session \\u2014 it predates exec recording by default, so this timeline has no command rows.', 'muted');
+      line(into, 'Commands were not recorded for this session \\u2014 it was recorded before command recording was on by default, so there are no command rows here.', 'muted');
     }
     var needle = timelineFilter.trim().toLowerCase();
-    var rows = (detail.timeline || []).filter(function (row) {
-      return timelineKinds[row.kind] && (!needle || row.text.toLowerCase().indexOf(needle) >= 0);
+    var allRows = detail.timeline || [];
+    var rows = allRows.filter(function (row) {
+      if (!timelineKinds[row.kind]) return false;
+      if (isShellStartupRow(row) && !timelineStartupLines) return false;
+      return !needle || row.text.toLowerCase().indexOf(needle) >= 0;
     });
     if (!rows.length) {
-      line(into, detail.timeline && detail.timeline.length ? 'Nothing matches those filters.' : 'Nothing recorded yet.');
+      line(into, allRows.length ? 'No activity matches those filters.' : 'Nothing recorded yet. Activity appears here as the agent works.');
     }
     var fileHeadingShown = false;
+    var lastDay = null;
+    var lastMinute = null;
     rows.forEach(function (row) {
-      if (row.kind === 'file' && !fileHeadingShown) {
-        fileHeadingShown = true;
-        line(into, 'Files changed so far');
+      if (row.kind === 'file') {
+        if (!fileHeadingShown) {
+          fileHeadingShown = true;
+          line(into, 'Files changed so far', 'timeline-day');
+        }
+        var fileRow = el('div', 'rowline timeline-row');
+        var fileTime = el('span', 'timeline-time', 'so far');
+        fileTime.title = 'files changed so far';
+        fileRow.appendChild(fileTime);
+        fileRow.appendChild(el('span', 'badge', TIMELINE_KIND_BADGES[row.kind] || row.kind));
+        fileRow.appendChild(el('span', '', row.text));
+        into.appendChild(fileRow);
+        lastDay = null;
+        lastMinute = null;
+        return;
       }
-      var rowLine = el('div', 'rowline');
-      rowLine.appendChild(el('span', 'muted mono', row.ago));
-      rowLine.appendChild(el('span', 'badge', row.kind));
+      var ms = timeMs(row.t);
+      var clock;
+      if (ms !== null) {
+        var day = dayLabel(ms);
+        if (day !== lastDay) {
+          lastDay = day;
+          lastMinute = null;
+          line(into, day.charAt(0).toUpperCase() + day.slice(1), 'timeline-day');
+        }
+        clock = clockText(ms);
+        if (clock !== lastMinute) {
+          lastMinute = clock;
+          line(into, clock, 'timeline-minute');
+        }
+      } else {
+        clock = 'so far';
+      }
+      var rowLine = el('div', 'rowline timeline-row');
+      var timeSpan = el('span', 'timeline-time', clock);
+      timeSpan.title = friendlyAgo(row.ago) || row.ago || '';
+      rowLine.appendChild(timeSpan);
+      rowLine.appendChild(el('span', 'badge', TIMELINE_KIND_BADGES[row.kind] || row.kind));
       rowLine.appendChild(el('span', row.kind === 'cmd' ? 'mono' : '', row.text));
       into.appendChild(rowLine);
     });
@@ -1311,12 +1502,12 @@ ${systemScript}
   }
 
   function renderCommands(into, detail) {
-    if (!detail.commands) { line(into, 'Commands were not recorded for this session \\u2014 it was recorded before exec was on by default, so there are no command rows to group.'); return; }
+    if (!detail.commands) { line(into, 'Commands were not recorded for this session \\u2014 it was recorded before command recording was on by default, so there are no commands to group.'); return; }
     var boxRow = el('div', 'rowline');
     boxRow.appendChild(filterBox('Filter commands', 'Filter commands by program name or command line', commandsFilter, 'commands', function (value) { commandsFilter = value; }));
     into.appendChild(boxRow);
     line(into, detail.commands.total + ' commands run (' + detail.commands.programs.length + ' programs)');
-    if (!detail.commands.programs.length) { line(into, 'None recorded yet.'); return; }
+    if (!detail.commands.programs.length) { line(into, 'No commands yet. They appear here as the agent runs them.'); return; }
     var needle = commandsFilter.trim().toLowerCase();
     var programs = detail.commands.programs.filter(function (program) {
       if (!needle) return true;
@@ -1326,7 +1517,7 @@ ${systemScript}
     if (needle) line(into, programs.length + ' of ' + detail.commands.programs.length + ' programs match.', 'muted');
     if (!programs.length) { line(into, 'No commands match that filter.'); return; }
     programs.forEach(function (program) {
-      var head = el('div', 'rowline');
+      var head = el('div', 'rowline program-head');
       var toggle = el('button', 'secondary', (expandedPrograms[program.name] ? '\\u25be ' : '\\u25b8 ') + program.name + ' \\u00d7' + program.count);
       toggle.type = 'button';
       toggle.setAttribute('aria-expanded', expandedPrograms[program.name] ? 'true' : 'false');
@@ -1337,19 +1528,17 @@ ${systemScript}
         if (lastDetail) renderDetail(lastDetail); else pollDetail();
       };
       head.appendChild(toggle);
-      if (program.lastSeenAgo) head.appendChild(el('span', 'muted', 'last seen ' + program.lastSeenAgo));
-      // A parent is shown only when the exec events carried a ppid; the data
-      // layer sends null parents otherwise, so nothing is invented here.
-      if (program.parents) {
-        head.appendChild(el('span', 'muted', 'under ' + program.parents.join(', ') + (program.omittedParents ? ' +' + program.omittedParents + ' more' : '')));
-      }
+      // Parent pids are internal numbers a reader cannot follow, so the group names only the
+      // program, its count and when it last ran; the toggle expands to the exact command lines.
+      if (program.lastSeenAt) head.appendChild(el('span', 'muted', 'last run ' + plainWhen(program.lastSeenAt, program.lastSeenAgo)));
+      else if (program.lastSeenAgo) head.appendChild(el('span', 'muted', 'last run ' + friendlyAgo(program.lastSeenAgo)));
       into.appendChild(head);
       if (expandedPrograms[program.name]) {
         // A name match shows every kept line; a line-only match shows just
         // the lines that match, so a search for one line is not buried.
         var nameMatches = !needle || program.name.toLowerCase().indexOf(needle) >= 0;
         var shownLines = nameMatches ? program.lines : program.lines.filter(function (commandLine) { return commandLine.toLowerCase().indexOf(needle) >= 0; });
-        if (!shownLines.length) line(into, 'None recorded yet.', 'muted');
+        if (!shownLines.length) line(into, 'No command lines recorded for this program.', 'muted');
         shownLines.forEach(function (commandLine) { line(into, '$ ' + commandLine, 'mono'); });
         if (program.omittedLines && nameMatches) line(into, '+' + program.omittedLines + ' more distinct command lines not shown', 'muted');
       }
@@ -1377,47 +1566,22 @@ ${systemScript}
     });
   }
 
-  function renderGitControl(into, detail) {
-    var forId = detail.session.id;
-    into.appendChild(el('h3', '', 'Git access'));
-    var row = el('div', 'rowline');
-    var label = el('label', '', 'Mode');
-    label.setAttribute('for', 'git-mode');
-    row.appendChild(label);
-    var select = document.createElement('select');
-    select.id = 'git-mode';
-    select.setAttribute('aria-label', 'Git access mode');
-    [['read-only', 'Read only'], ['commit', 'Allow commits']].forEach(function (pair) {
-      var option = document.createElement('option');
-      option.value = pair[0];
-      option.textContent = pair[1];
-      select.appendChild(option);
-    });
-    var stagedGit = controlStatus && controlStatus.draft ? controlStatus.draft.git : null;
-    select.value = controlPendingGit || (stagedGit ? stagedGit.to : null) || controlStatus.git || 'read-only';
-    select.disabled = controlPendingGit !== null;
-    select.onchange = function () {
-      // Staged with the file rights, not saved: the review panel below is where the batch that
-      // contains this Git change is saved and restarted, or discarded.
-      var next = select.value;
-      draftSaveError = null;
-      controlPendingGit = next;
-      select.disabled = true;
-      if (lastDetail) renderDetail(lastDetail);
-      api('/api/sessions/' + encodeURIComponent(forId) + '/control/draft/git', { git: next }).then(function () {
-        if (forId !== selectedId) return;
-        controlPendingGit = null;
-        pollDetail();
-      }, function (error) {
-        if (forId !== selectedId) return;
-        controlPendingGit = null;
-        show(error.message, true);
-        pollDetail();
-      });
-    };
-    row.appendChild(select);
+  // A link-like button that switches tabs, so a tab points at the one place a shared setting is edited.
+  function settingsTabButton(label) {
+    var button = el('button', 'link-button', label);
+    button.type = 'button';
+    button.onclick = function () { openTab('settings'); };
+    return button;
+  }
+  // Git access changes in one place (the Settings tab); the Files tab only says what it is and where to change it.
+  function renderGitLine(into, detail) {
+    var status = controlSessionId === detail.session.id ? controlStatus : null;
+    var mode = status && status.git === 'commit' ? 'commit' : 'read only';
+    var row = el('div', 'rowline git-line');
+    row.id = 'git-line';
+    row.appendChild(el('span', 'muted', 'Git: ' + mode + ' · '));
+    row.appendChild(settingsTabButton('change in Settings'));
     into.appendChild(row);
-    line(into, 'Choosing a mode stages the Git change with the file rights above. Nothing is saved until you save and restart from the review panel below.', 'muted');
   }
 
   // The review of everything staged in the Files tab, before any of it is saved: each right that
@@ -1715,86 +1879,155 @@ ${systemScript}
         Promise.resolve().then(function () { scrollAndFocus(targetRow); });
       }
     }
-    line(into, 'Pick an access level to stage a change. Reset returns an explicit rule to what it inherits. Nothing is saved yet: review the staged changes below, then save and restart, or discard them.', 'muted');
-    renderGitControl(into, detail);
+    line(into, 'Pick an access level to stage a change; review below to save or discard.', 'muted');
+    renderGitLine(into, detail);
     renderDraftReview(into, detail);
   }
 
-  // Recent denials from the running shell, with a one-click Allow: the
-  // session re-checks that the host was really refused to it before adding anything.
+  function projectRootOf(detail) {
+    var project = detail && detail.session && detail.session.project ? String(detail.session.project) : '';
+    return project.replace(/\\/+$/g, '');
+  }
+  // Recorded paths may be absolute under the project; the page shows them relative to it.
+  function projectRelativePath(detail, path) {
+    var text = String(path === undefined || path === null ? '' : path);
+    var root = projectRootOf(detail);
+    if (root && text.indexOf(root + '/') === 0) return text.slice(root.length + 1);
+    if (root && text === root) return '.';
+    return text;
+  }
+  function relativizeText(detail, text) {
+    var root = projectRootOf(detail);
+    var value = String(text === undefined || text === null ? '' : text);
+    if (!root) return value;
+    return value.split(root + '/').join('');
+  }
+  function copyChip(parent, command, label) {
+    var chip = el('span', 'code-chip');
+    chip.appendChild(el('code', 'mono', command));
+    var copy = el('button', 'secondary copy-chip', 'Copy');
+    copy.type = 'button';
+    copy.setAttribute('aria-label', 'Copy ' + label);
+    copy.onclick = function () {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(command).then(function () { copy.textContent = 'Copied'; }, function () { copy.textContent = 'Selected'; });
+      } else { copy.textContent = 'Selected'; }
+    };
+    chip.appendChild(copy);
+    parent.appendChild(chip);
+    return chip;
+  }
+
+  // Blocked and failed hosts from the running shell and the session's traffic record, merged into one list:
+  // each blocked host has its Allow action, its count and time, and its per-project command inside a folded row.
   function renderControlDenials(into, detail, denials) {
     var forId = detail.session.id;
-    var denied = denials.filter(function (denial) { return denial.kind !== 'failed'; });
-    var failed = denials.filter(function (denial) { return denial.kind === 'failed'; });
-    into.appendChild(el('h3', 'subhead', 'Recent denials from the running shell'));
-    if (!denied.length) line(into, 'No recent denials.', 'muted');
-    denied.forEach(function (denial) {
-      var row = ctlDenialRow(denial);
-      if (denial.offerable) {
-        var allow = el('button', '', 'Allow ' + denial.target);
-        allow.type = 'button';
-        allow.onclick = function () {
-          allow.disabled = true;
-          api('/api/sessions/' + encodeURIComponent(forId) + '/control/network/allow-denied', { host: denial.target }).then(function (data) {
+    var blocked = [];
+    var failed = [];
+    var seenBlocked = Object.create(null);
+    var seenFailed = Object.create(null);
+    (denials || []).forEach(function (denial) {
+      if (!denial) return;
+      if (denial.kind === 'failed') {
+        seenFailed[denial.target] = true;
+        failed.push({ target: denial.target, reason: denial.reason, count: denial.count, lastSeen: denial.lastSeen });
+        return;
+      }
+      seenBlocked[denial.target] = true;
+      blocked.push({ target: denial.target, reason: denial.reason, count: denial.count, lastSeen: denial.lastSeen, offerable: !!denial.offerable, source: 'denial' });
+    });
+    ((detail && detail.hosts) || []).forEach(function (host) {
+      if (!host) return;
+      if (host.denied > 0 && !seenBlocked[host.target]) {
+        seenBlocked[host.target] = true;
+        blocked.push({ target: host.target, reason: host.reason, count: host.denied, lastSeen: null, offerable: !!host.offerable, source: 'activity' });
+      }
+      if (host.failed > 0 && !seenFailed[host.target]) {
+        seenFailed[host.target] = true;
+        failed.push({ target: host.target, reason: host.reason, count: host.failed, lastSeen: null });
+      }
+    });
+    into.appendChild(el('h3', 'subhead', 'Blocked hosts'));
+    if (!blocked.length) line(into, 'No blocked hosts.', 'muted');
+    var agent = (detail.session && detail.session.agent) || 'default';
+    blocked.forEach(function (entry) {
+      var box = el('div', 'blocked-host');
+      var row = el('div', 'rowline');
+      row.appendChild(el('span', 'mono', entry.target));
+      var bits = ['refused ' + entry.count + ' time' + (entry.count === 1 ? '' : 's')];
+      if (entry.lastSeen) bits.push('last seen ' + new Date(entry.lastSeen).toLocaleTimeString());
+      row.appendChild(el('span', 'muted', bits.join(' · ')));
+      if (entry.reason) row.appendChild(el('span', 'muted', entry.reason));
+      if (entry.source === 'denial') {
+        if (entry.offerable && controlEditable(detail)) {
+          var allow = el('button', '', 'Allow ' + entry.target);
+          allow.type = 'button';
+          allow.onclick = function () {
+            allow.disabled = true;
+            api('/api/sessions/' + encodeURIComponent(forId) + '/control/network/allow-denied', { host: entry.target }).then(function (data) {
+              if (forId !== selectedId) return;
+              show(data && data.live ? 'Allowed ' + entry.target + ' now, with no restart. Ask the agent to try again.' : 'Saved ' + entry.target + '; it waits for the restart the session already needs.', false);
+              pollDetail();
+            }, function (error) { if (forId !== selectedId) return; show(error.message, true); pollDetail(); });
+          };
+          row.appendChild(allow);
+        } else if (!entry.offerable) {
+          row.appendChild(el('span', 'muted', 'not a valid host:443 denial, so it cannot be allowed here'));
+        }
+      } else if (entry.offerable && controlEditable(detail)) {
+        // The session's own control socket can allow it for this project at once, with no restart.
+        var now = el('button', '', 'Allow now');
+        now.type = 'button';
+        now.onclick = function () {
+          now.disabled = true;
+          api('/api/sessions/' + encodeURIComponent(forId) + '/control/allow', { host: entry.target }).then(function (data) {
             if (forId !== selectedId) return;
-            show(data && data.live ? 'Allowed ' + denial.target + ' now, with no restart. Ask the agent to try again.' : 'Saved ' + denial.target + '; it waits for the restart the session already needs.', false);
+            show(data.live ? 'Allowed ' + entry.target + ' now, with no restart. Ask the agent to try again.' : 'Saved ' + entry.target + '; it waits for the restart the session already needs.', false);
             pollDetail();
           }, function (error) { if (forId !== selectedId) return; show(error.message, true); pollDetail(); });
         };
-        row.appendChild(allow);
-      } else {
-        row.appendChild(el('span', 'muted', 'not a valid host:443 denial, so it cannot be allowed here'));
+        row.appendChild(now);
+      } else if (!entry.offerable) {
+        row.appendChild(el('span', 'muted', 'Refused, but not a valid host:443 name, so vajra config set would refuse it; check with vajra why first.'));
       }
-      into.appendChild(row);
+      box.appendChild(row);
+      var more = document.createElement('details');
+      more.className = 'blocked-more';
+      more.appendChild(el('summary', '', 'Allow in every project'));
+      var command = 'vajra config set ' + agent + ' network.allow ' + entry.target;
+      var lineBox = el('div', 'allow-line');
+      copyChip(lineBox, command, 'the allow command for ' + entry.target);
+      more.appendChild(lineBox);
+      more.appendChild(el('div', 'muted', 'The command adds this host to the agent\u2019s default list in every project; Allow now adds it to this project only and takes effect at once. Check with vajra why first.'));
+      box.appendChild(more);
+      into.appendChild(box);
     });
     if (failed.length) {
       into.appendChild(el('h3', 'subhead', 'Allowed hosts that failed to connect'));
-      failed.forEach(function (denial) { into.appendChild(ctlDenialRow(denial)); });
+      failed.forEach(function (entry) {
+        into.appendChild(ctlDenialRow({ target: entry.target, reason: entry.reason, count: entry.count, lastSeen: entry.lastSeen, kind: 'failed' }));
+      });
     }
   }
 
-  // Network, upper half: the rules themselves, applied against this session's pending rules,
-  // exactly as the session shows them. The mode switch asks with the session's confirmation text (the session compares
-  // the same text back), and the add box's half-typed host lives in a variable, so the poll rebuild
-  // neither loses it nor moves focus away from it while it is being typed.
+  // Network, upper half: one plain status line, the grouped host list and the add row. Changing the mode
+  // lives in Settings; the add box's half-typed host lives in a variable, so the poll rebuild neither
+  // loses it nor moves focus away from it while it is being typed.
   function renderNetworkRules(into, detail) {
     var forId = detail.session.id;
-    into.appendChild(el('h3', '', 'Rules'));
     if (!controlEditable(detail)) { line(into, controlReadOnlyReason(detail), 'muted'); return; }
-    if (!controlNetwork) { line(into, 'Loading network rules\\u2026', 'muted'); return; }
+    if (!controlNetwork) { line(into, 'Loading network rules…', 'muted'); return; }
     var data = controlNetwork;
     var applied = data.applied, pending = data.pending;
-    var modeText = applied ? 'Applied: ' + applied.mode : 'No shell is running yet';
-    if (pending && (!applied || pending.mode !== applied.mode)) modeText += ' \\u00b7 pending: ' + pending.mode;
-    line(into, modeText);
-    var appliedBox = el('div');
-    var pendingBox = el('div');
-    into.appendChild(appliedBox);
-    into.appendChild(pendingBox);
-    if (applied && pending && ctlSameNetwork(applied, pending)) {
-      ctlRenderNetworkList(appliedBox, 'Running shell and pending rules (the same rules)', applied, 'same', null, controlEffectiveOpen);
-      if (data.problem) ctlLine(pendingBox, 'The rules cannot be used: ' + data.problem, 'muted');
-    } else {
-      ctlRenderNetworkList(appliedBox, 'Applied to the running shell', applied, 'applied', null, controlEffectiveOpen);
-      ctlRenderNetworkList(pendingBox, 'Pending for this session (takes effect after Apply and restart shell)', pending, 'pending', applied, controlEffectiveOpen);
-      if (data.problem) ctlLine(pendingBox, 'The rules cannot be used: ' + data.problem, 'muted');
-    }
-    renderControlDenials(into, detail, data.denials || []);
+    var shown = ctlEffectiveNetwork(data);
+    var statusRow = el('div', 'status-line');
+    statusRow.appendChild(el('span', 'network-status', ctlNetworkStatusText(shown)));
+    statusRow.appendChild(settingsTabButton('Change in Settings'));
+    into.appendChild(statusRow);
+    if (data.problem) line(into, 'The rules cannot be used: ' + data.problem, 'muted');
+    ctlRenderNetworkHosts(into, shown);
+    ctlRenderNetworkDiff(into, applied, pending);
     var pendingMode = pending ? pending.mode : applied ? applied.mode : 'open';
-    var toggle = el('button', '', pendingMode === 'restricted' ? 'Switch to open networking' : 'Switch to restricted networking');
-    toggle.type = 'button';
-    toggle.onclick = function () {
-      var next = pendingMode === 'restricted' ? 'open' : 'restricted';
-      var text = data.confirm && data.confirm[next];
-      // The session compares the same text, so the consequence has to be on screen and approved.
-      if (!text || !window.confirm(text)) return;
-      toggle.disabled = true;
-      api('/api/sessions/' + encodeURIComponent(forId) + '/control/network/mode', { mode: next, confirm: text }).then(function () {
-        if (forId !== selectedId) return;
-        pollDetail();
-      }, function (error) { if (forId !== selectedId) return; show(error.message, true); pollDetail(); });
-    };
-    into.appendChild(el('div', 'rowline')).appendChild(toggle);
     var addRow = el('div', 'add-host-row');
     var addLabel = el('label', '', 'Add a host');
     addLabel.setAttribute('for', 'ctl-network-add-host');
@@ -1803,7 +2036,7 @@ ${systemScript}
     input.type = 'text';
     input.id = 'ctl-network-add-host';
     input.value = controlAddHostDraft;
-    input.placeholder = 'host.example:443';
+    input.placeholder = 'e.g. api.example.com:443 — applies on the agent\u2019s next try';
     input.setAttribute('aria-label', 'Add a host');
     input.disabled = pendingMode !== 'restricted';
     input.oninput = function () {
@@ -1829,78 +2062,65 @@ ${systemScript}
     addRow.appendChild(input);
     addRow.appendChild(addButton);
     into.appendChild(addRow);
-    line(into, 'One exact lowercase host:443 entry, for example host.example:443. Allowing a host applies on the agent\\u2019s next attempt, with no restart. Removing a host or switching mode needs a restart.', 'muted');
   }
 
   function renderNetwork(into, detail) {
     renderNetworkRules(into, detail);
-    into.appendChild(el('h3', '', 'Traffic'));
-    if (!detail.hosts.length) { line(into, 'No hosts recorded yet.'); return; }
+    renderControlDenials(into, detail, controlNetwork ? (controlNetwork.denials || []) : []);
+    var traffic = document.createElement('details');
+    traffic.className = 'all-traffic';
+    traffic.id = 'all-traffic';
+    traffic.open = trafficOpen;
+    traffic.ontoggle = function () { trafficOpen = traffic.open; };
+    traffic.appendChild(el('summary', '', 'All traffic'));
+    into.appendChild(traffic);
+    if (!detail.hosts.length) { line(traffic, 'No hosts recorded yet.', 'muted'); return; }
     var controls = el('div', 'rowline');
     controls.appendChild(filterBox('Filter hosts', 'Filter hosts by name, port or refusal reason', hostsFilter, 'hosts', function (value) { hostsFilter = value; }));
     controls.appendChild(toggleChip('Denied only', hostsDeniedOnly, function (on) { hostsDeniedOnly = on; }));
-    into.appendChild(controls);
+    traffic.appendChild(controls);
     var needle = hostsFilter.trim().toLowerCase();
     var hosts = detail.hosts.filter(function (host) {
       if (hostsDeniedOnly && !(host.denied > 0)) return false;
       if (!needle) return true;
       return (host.target + ' ' + (host.reason || '')).toLowerCase().indexOf(needle) >= 0;
     });
-    if (needle || hostsDeniedOnly) line(into, 'Showing ' + hosts.length + ' of ' + detail.hosts.length + ' hosts.', 'muted');
-    if (!hosts.length) { line(into, 'No hosts match those filters.'); return; }
+    if (needle || hostsDeniedOnly) line(traffic, 'Showing ' + hosts.length + ' of ' + detail.hosts.length + ' hosts.', 'muted');
+    if (!hosts.length) { line(traffic, 'No hosts match those filters.', 'muted'); return; }
     hosts.forEach(function (host) {
       var row = el('div', 'rowline');
       row.appendChild(el('span', 'mono', host.target));
       var bits = [];
-      if (host.allowed) bits.push('allowed ' + host.allowed + ' times');
-      if (host.denied) bits.push('refused ' + host.denied + ' times');
-      if (host.failed) bits.push('failed ' + host.failed + ' times');
+      if (host.allowed) bits.push('allowed ' + host.allowed + ' time' + (host.allowed === 1 ? '' : 's'));
+      if (host.denied) bits.push('refused ' + host.denied + ' time' + (host.denied === 1 ? '' : 's'));
+      if (host.failed) bits.push('failed ' + host.failed + ' time' + (host.failed === 1 ? '' : 's'));
       row.appendChild(el('span', 'muted', bits.join(' · ')));
       if (host.reason && (host.denied || host.failed)) row.appendChild(el('span', 'muted', host.reason));
-      into.appendChild(row);
-      if (host.denied > 0) {
-        var agent = detail.session.agent || 'default';
-        var command = 'vajra config set ' + agent + ' network.allow ' + host.target;
-        var allowRow = el('div', 'allow-line');
-        var input = document.createElement('input');
-        input.type = 'text'; input.readOnly = true; input.value = command;
-        input.setAttribute('aria-label', 'Command to allow ' + host.target);
-        var copy = el('button', 'secondary', 'Copy');
-        copy.type = 'button';
-        copy.onclick = function () {
-          input.focus(); input.select();
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(command).then(function () { copy.textContent = 'Copied'; }, function () { copy.textContent = 'Selected'; });
-          } else { copy.textContent = 'Selected'; }
-        };
-        allowRow.appendChild(input); allowRow.appendChild(copy);
-        // The session's own control socket can allow it for this project at once, with no restart.
-        if (host.offerable && controlEditable(detail)) {
-          var now = el('button', '', 'Allow now');
-          now.type = 'button';
-          now.onclick = function () {
-            now.disabled = true;
-            var forId = detail.session.id;
-            api('/api/sessions/' + encodeURIComponent(forId) + '/control/allow', { host: host.target }).then(function (data) {
-              if (forId !== selectedId) return;
-              show(data.live ? 'Allowed ' + host.target + ' now, with no restart. Ask the agent to try again.' : 'Saved ' + host.target + '; it waits for the restart the session already needs.', false);
-              pollDetail();
-            }, function (error) { if (forId !== selectedId) return; show(error.message, true); pollDetail(); });
-          };
-          allowRow.appendChild(now);
-        }
-        into.appendChild(allowRow);
-        var noteText = host.offerable
-          ? 'Refused host. Allow now adds it to this project\\u2019s .vajra.json and takes effect at once; the command adds it to this agent\\u2019s default list in every project. Check with vajra why first.'
-          : 'Refused, but not a valid host:443 name, so vajra config set would refuse it; check with vajra why first.';
-        line(into, noteText, 'muted');
-      }
+      traffic.appendChild(row);
     });
+  }
+
+  function denialFixParts(detail, fix) {
+    var text = String(fix === undefined || fix === null ? '' : fix);
+    var hint = text;
+    var command = '';
+    var marker = text.indexOf('; check: ');
+    if (marker >= 0) {
+      hint = text.slice(0, marker);
+      command = text.slice(marker + '; check: '.length);
+    } else if (text.indexOf('check: vajra why') === 0) {
+      hint = '';
+      command = text.slice('check: '.length);
+    }
+    hint = relativizeText(detail, hint);
+    if (command.indexOf('vajra why ') === 0) {
+      command = 'vajra why ' + projectRelativePath(detail, command.slice('vajra why '.length));
+    }
+    return { hint: hint, command: command };
   }
 
   function renderFiles(into, detail) {
     renderPermissions(into, detail);
-    into.appendChild(el('h3', '', 'Changes'));
     var controls = el('div', 'rowline');
     controls.appendChild(filterBox('Filter files', 'Filter files by path, operation or denied rule', filesFilter, 'files', function (value) { filesFilter = value; }));
     controls.appendChild(toggleChip('Denied only', filesDeniedOnly, function (on) { filesDeniedOnly = on; }));
@@ -1908,40 +2128,86 @@ ${systemScript}
     var needle = filesFilter.trim().toLowerCase();
     function matchesText(text) { return !needle || String(text).toLowerCase().indexOf(needle) >= 0; }
     var shownAny = false;
-    function group(title, prefix, paths) {
-      var kept = needle ? paths.filter(matchesText) : paths;
-      if (needle && !kept.length) return;
-      shownAny = true;
-      line(into, title + ': ' + kept.length);
-      kept.forEach(function (path) { line(into, prefix + ' ' + path, 'mono'); });
-    }
     if (!detail.fileOperations) {
       line(into, 'Denied-attempt badges appear only when the session records file operations; start the session with --trace or --trace-reads to record them.', 'muted');
     }
     if (!filesDeniedOnly) {
+      into.appendChild(el('h3', 'subhead', 'Changed files'));
+      function group(title, prefix, paths) {
+        var kept = needle ? paths.filter(function (path) { return matchesText(projectRelativePath(detail, path)); }) : paths;
+        if (needle && !kept.length) return;
+        shownAny = true;
+        line(into, title + ': ' + kept.length);
+        kept.forEach(function (path) { line(into, prefix + ' ' + projectRelativePath(detail, path), 'mono'); });
+      }
       group('Created', '+', detail.changes.created);
       group('Modified', '~', detail.changes.modified);
       group('Deleted', '-', detail.changes.deleted);
+      if (detail.fileOperations) {
+        detail.fileOperations.forEach(function (attempt) {
+          var filteredByOp = {};
+          Object.keys(attempt.byOp).forEach(function (op) {
+            filteredByOp[op] = needle
+              ? attempt.byOp[op].filter(function (path) { return matchesText(op + ' ' + projectRelativePath(detail, path)); })
+              : attempt.byOp[op];
+          });
+          var filteredNotInView = needle
+            ? attempt.notInView.filter(function (path) { return matchesText('not in view ' + projectRelativePath(detail, path)); })
+            : attempt.notInView;
+          var zoneHasRows = filteredNotInView.length > 0
+            || Object.keys(filteredByOp).some(function (op) { return filteredByOp[op].length > 0; });
+          if (!zoneHasRows) return;
+          shownAny = true;
+          var isSystem = attempt.zone === 'system';
+          var zoneBox;
+          if (isSystem) {
+            zoneBox = document.createElement('details');
+            zoneBox.className = 'system-files';
+            zoneBox.appendChild(el('summary', '', 'System files'));
+          } else {
+            // The per-file trace is detail most people never need, so it folds behind a one-line
+            // count; a search opens it, because then the matching lines are the point.
+            zoneBox = document.createElement('details');
+            zoneBox.className = 'zone-block';
+            zoneBox.open = !!needle;
+            var parts = Object.keys(filteredByOp).filter(function (op) { return filteredByOp[op].length > 0; }).map(function (op) { return op + ' ' + filteredByOp[op].length; }).join(', ');
+            zoneBox.appendChild(el('summary', '', 'Traced operations in the ' + (attempt.zone || 'files') + ': ' + parts + (filteredNotInView.length ? ' (' + filteredNotInView.length + ' not in the view)' : '')));
+          }
+          Object.keys(filteredByOp).forEach(function (op) {
+            filteredByOp[op].forEach(function (path) {
+              line(zoneBox, (isSystem ? '' : '  ') + op + ' ' + (isSystem ? path : projectRelativePath(detail, path)), 'mono');
+            });
+          });
+          filteredNotInView.forEach(function (path) {
+            line(zoneBox, (isSystem ? '' : '  ') + 'not in view: ' + (isSystem ? path : projectRelativePath(detail, path)), 'mono');
+          });
+          into.appendChild(zoneBox);
+        });
+      }
     }
     if (detail.fileOperations) {
+      var deniedBox = el('div');
+      deniedBox.id = 'files-denied';
+      deniedBox.setAttribute('tabindex', '-1');
+      deniedBox.appendChild(el('h3', 'subhead', 'Blocked attempts'));
       var deniedTotal = detail.session.deniedFileAttempts;
       if (deniedTotal === null || deniedTotal === undefined) {
         deniedTotal = detail.fileOperations.reduce(function (sum, attempt) {
           return sum + (attempt.denied || []).reduce(function (inner, entry) { return inner + (entry.count || 0); }, 0);
         }, 0);
       }
-      var deniedSummary = line(into, 'Policy evaluation denied ' + deniedTotal + ' file attempt' + (deniedTotal === 1 ? '' : 's') + ' (the kernel verdict is not observed).', 'muted');
-      deniedSummary.id = 'files-denied';
-      deniedSummary.setAttribute('tabindex', '-1');
-      if (!filesDeniedOnly) line(into, 'File operations attempted (traced)');
+      var deniedSummary = el('div', 'muted', deniedTotal + ' blocked attempt' + (deniedTotal === 1 ? '' : 's') + ' (policy evaluation)');
+      deniedSummary.title = 'Policy evaluation denied these attempts; the kernel verdict is not observed.';
+      deniedBox.appendChild(deniedSummary);
       detail.fileOperations.forEach(function (attempt) {
         var deniedEntries = (attempt.denied || []).filter(function (entry) {
-          return matchesText(entry.path + ' ' + entry.op + ' ' + entry.kind + ' ' + entry.rule + ' ' + entry.fix);
+          return matchesText(projectRelativePath(detail, entry.path) + ' ' + entry.path + ' ' + entry.op + ' ' + entry.kind + ' ' + entry.rule + ' ' + entry.fix);
         });
-        function deniedLine(entry) {
+        deniedEntries.forEach(function (entry) {
           shownAny = true;
-          var row = el('div', 'rowline');
-          row.appendChild(el('span', 'mono', '  denied by policy evaluation: ' + entry.op + ' ' + entry.path + ' (' + entry.kind + (entry.count > 1 ? ', ×' + entry.count : '') + ') — ' + entry.rule));
+          var rel = projectRelativePath(detail, entry.path);
+          var row = el('div', 'denial-row');
+          row.appendChild(el('span', 'mono', entry.op + ' ' + rel + ' (' + entry.kind + (entry.count > 1 ? ', ×' + entry.count : '') + ') — ' + entry.rule));
           // Staging an allow never saves on its own: it holds the change with the session, where
           // the review panel below is where it is saved (and the shell restarted) or discarded.
           // Hidden and protected attempts are never offered one; their fix line is the advice.
@@ -1949,43 +2215,30 @@ ${systemScript}
             var stage = el('button', 'secondary', 'Stage allow');
             stage.type = 'button';
             stage.title = 'Stages the right this attempt needed, with this session. Nothing is saved until you review the unsaved changes below and choose Save changes and restart shell.';
-            stage.setAttribute('aria-label', 'Stage allowing ' + entry.path);
+            stage.setAttribute('aria-label', 'Stage allowing ' + rel);
             stage.onclick = function () {
               stage.disabled = true;
               draftSaveError = null;
               var forId = detail.session.id;
               api('/api/sessions/' + encodeURIComponent(forId) + '/control/draft/allow-denied', { path: entry.allowPath, op: entry.op }).then(function () {
                 if (forId !== selectedId) return;
-                show('Staged an allow for ' + entry.path + '. Nothing is written yet: review the unsaved changes below, then save and restart the shell, or discard them.', false);
+                show('Staged an allow for ' + rel + '. Nothing is written yet: review the unsaved changes below, then save and restart the shell, or discard them.', false);
                 pollDetail();
               }, function (error) { if (forId !== selectedId) return; show(error.message, true); pollDetail(); });
             };
             row.appendChild(stage);
           }
-          into.appendChild(row);
-          line(into, '    fix: ' + entry.fix, 'muted');
-        }
-        if (filesDeniedOnly) {
-          deniedEntries.forEach(deniedLine);
-          return;
-        }
-        var filteredByOp = {};
-        Object.keys(attempt.byOp).forEach(function (op) {
-          filteredByOp[op] = needle ? attempt.byOp[op].filter(matchesText) : attempt.byOp[op];
+          deniedBox.appendChild(row);
+          var fixParts = denialFixParts(detail, entry.fix);
+          if (fixParts.hint || fixParts.command) {
+            var fixRow = el('div', 'denial-fix');
+            if (fixParts.hint) fixRow.appendChild(el('span', 'muted', fixParts.hint));
+            if (fixParts.command) copyChip(fixRow, fixParts.command, 'the check command for ' + rel);
+            deniedBox.appendChild(fixRow);
+          }
         });
-        var filteredNotInView = needle ? attempt.notInView.filter(matchesText) : attempt.notInView;
-        var zoneHasRows = deniedEntries.length > 0 || filteredNotInView.length > 0
-          || Object.keys(filteredByOp).some(function (op) { return filteredByOp[op].length > 0; });
-        if (needle && !zoneHasRows) return;
-        shownAny = true;
-        var parts = Object.keys(filteredByOp).map(function (op) { return op + ' ' + filteredByOp[op].length; }).join(', ');
-        line(into, attempt.zone + ': ' + parts + (filteredNotInView.length ? ' (' + filteredNotInView.length + ' not in the view)' : ''), 'mono');
-        Object.keys(filteredByOp).forEach(function (op) {
-          filteredByOp[op].forEach(function (path) { line(into, '  ' + op + ' ' + path, 'mono'); });
-        });
-        filteredNotInView.forEach(function (path) { line(into, '  not in view: ' + path, 'mono'); });
-        deniedEntries.forEach(deniedLine);
       });
+      into.appendChild(deniedBox);
     }
     if ((needle || filesDeniedOnly) && !shownAny) {
       if (!detail.fileOperations) line(into, filesDeniedOnly ? 'No denied file attempts to show.' : 'No files match that filter.');
@@ -2002,7 +2255,21 @@ ${systemScript}
   // default, the flags typed for the run, or built in) and whether a change needs a restart. The same controls edit the
   // session's own choice, the project's default for new sessions, or the global default: the layer is picked above the list.
   // Nothing here is HTML: every word comes from the build's registry or is a short value checked on the way in.
+  var RECORDING_LABELS = { off: 'Off', exec: 'Commands', full: 'Commands + file changes', reads: 'Everything incl. reads' };
   function settingWord(value) { return typeof value === 'boolean' ? (value ? 'on' : 'off') : String(value); }
+  // Friendly labels for values whose stored names are jargon; the value sent to the session is unchanged.
+  function settingValueText(row, value) {
+    if (row && row.name === 'tracing' && Object.prototype.hasOwnProperty.call(RECORDING_LABELS, value)) return RECORDING_LABELS[value];
+    return settingWord(value);
+  }
+  function shortSettingDescription(text) {
+    var value = String(text === undefined || text === null ? '' : text);
+    if (value.length <= 86) return value;
+    var cut = value.slice(0, 85);
+    var space = cut.lastIndexOf(' ');
+    if (space > 40) cut = cut.slice(0, space);
+    return cut + '…';
+  }
   function settingScopeTitle(scope) { return scope === 'project' ? 'the project default for new sessions' : scope === 'global' ? 'the global default for every new session' : 'this session only'; }
   function postSetting(forId, row, value, confirmText) {
     var forScope = settingsScope;
@@ -2016,10 +2283,10 @@ ${systemScript}
       if (forScope === 'session' && data && data.settings) controlSettings = data;
       var word = row.label.toLowerCase();
       if (value === null) show('Cleared ' + word + ' for ' + settingScopeTitle(forScope) + '.', false);
-      else if (forScope !== 'session') show('Saved ' + word + ' ' + settingWord(value) + ' as ' + settingScopeTitle(forScope) + '. Running sessions keep what they have until they restart.', false);
-      else if (data && data.live) show('Applied ' + word + ' ' + settingWord(value) + ' now, with no restart.', false);
-      else if (!row.wired) show('Saved ' + word + ' ' + settingWord(value) + ' for this session. ' + row.note, false);
-      else show('Saved ' + word + ' ' + settingWord(value) + ' for this session. It applies when the shell restarts.', false);
+      else if (forScope !== 'session') show('Saved ' + word + ' ' + settingValueText(row, value) + ' as ' + settingScopeTitle(forScope) + '. Running sessions keep what they have until they restart.', false);
+      else if (data && data.live) show('Applied ' + word + ' ' + settingValueText(row, value) + ' now, with no restart.', false);
+      else if (!row.wired) show('Saved ' + word + ' ' + settingValueText(row, value) + ' for this session. ' + row.note, false);
+      else show('Saved ' + word + ' ' + settingValueText(row, value) + ' for this session. It applies when the shell restarts.', false);
       pollDetail();
     }, function (error) { if (forId !== selectedId) return; show(error.message, true); pollDetail(); });
   }
@@ -2032,10 +2299,6 @@ ${systemScript}
     var box = el('div', 'setting');
     var head = el('div', 'head-line');
     head.appendChild(el('span', 'label', row.label));
-    head.appendChild(el('span', 'badge' + (row.source === 'session' ? ' changed' : ''), row.sourceText + (row.from ? ' (' + row.from + ')' : '')));
-    head.appendChild(el('span', 'muted', row.apply === 'live' ? 'applies now when it can' : 'applies on restart'));
-    box.appendChild(head);
-    box.appendChild(el('div', 'muted', row.description));
     var controls = el('div', 'controls');
     var select = document.createElement('select');
     select.setAttribute('aria-label', row.label + ' for ' + settingScopeTitle(settingsScope));
@@ -2048,7 +2311,7 @@ ${systemScript}
     row.choices.forEach(function (choice) {
       var option = document.createElement('option');
       option.value = String(choice.value);
-      option.textContent = settingWord(choice.value) + (choice.confirm ? ' (asks to confirm)' : '');
+      option.textContent = settingValueText(row, choice.value) + (choice.confirm ? ' (asks to confirm)' : '');
       // A value that may not be a default stays visible but cannot be picked in the default scopes, with the reason on it.
       if (settingsScope !== 'session' && choice.notDefault) { option.disabled = true; option.title = choice.notDefault; }
       select.appendChild(option);
@@ -2066,12 +2329,17 @@ ${systemScript}
     };
     controls.appendChild(select);
     if (settingsScope === 'session' && row.overridden) {
-      var clear = el('button', 'secondary', 'Clear: back to ' + settingWord(row.fallback) + ' (' + row.fallbackSourceText + ')');
+      var clear = el('button', 'secondary', 'Clear: back to ' + settingValueText(row, row.fallback) + ' (' + row.fallbackSourceText + ')');
       clear.type = 'button';
       clear.onclick = function () { clear.disabled = true; postSetting(forId, row, null, null); };
       controls.appendChild(clear);
     }
-    box.appendChild(controls);
+    head.appendChild(controls);
+    box.appendChild(head);
+    var desc = el('div', 'muted setting-desc', shortSettingDescription(row.description));
+    desc.title = row.description || '';
+    box.appendChild(desc);
+    box.appendChild(el('div', 'muted setting-source', 'from: ' + row.sourceText + (row.from ? ' (' + row.from + ')' : '') + ' · ' + (row.apply === 'live' ? 'applies now when it can' : 'applies on restart')));
     if (settingsConfirming && settingsConfirming.name === row.name && settingsConfirming.scope === settingsScope) {
       var ask = el('div', 'confirm-box');
       ask.appendChild(el('div', '', settingsConfirming.text));
@@ -2086,14 +2354,19 @@ ${systemScript}
       ask.appendChild(buttons);
       box.appendChild(ask);
     }
-    var chain = ['built-in ' + settingWord(row.layers.builtIn)];
+    if (row.pendingRestart) box.appendChild(el('div', 'effect pending', 'Waiting for a restart: the running shell has ' + settingValueText(row, row.applied) + '.'));
+    var more = document.createElement('details');
+    more.className = 'setting-more';
+    more.appendChild(el('summary', '', 'More'));
+    if (shortSettingDescription(row.description) !== (row.description || '')) more.appendChild(el('div', 'muted', row.description));
+    var chain = ['built-in ' + settingValueText(row, row.layers.builtIn)];
     [['global', 'global'], ['project', 'project'], ['cli', 'this run'], ['session', 'this session']].forEach(function (pair) {
-      if (row.layers[pair[0]] !== undefined) chain.push(pair[1] + ' ' + settingWord(row.layers[pair[0]]));
+      if (row.layers[pair[0]] !== undefined) chain.push(pair[1] + ' ' + settingValueText(row, row.layers[pair[0]]));
     });
-    box.appendChild(el('div', 'chain', 'Now ' + settingWord(row.value) + ' \\u2014 ' + chain.join(' \\u2192 ')));
-    if (row.pendingRestart) box.appendChild(el('div', 'effect pending', 'Waiting for a restart: the running shell has ' + settingWord(row.applied) + '.'));
-    if (!row.wired && row.note) box.appendChild(el('div', 'effect', row.note));
-    if (row.apply === 'live' && row.liveNote) box.appendChild(el('div', 'effect', row.liveNote));
+    more.appendChild(el('div', 'chain', 'Now ' + settingValueText(row, row.value) + ' \\u2014 ' + chain.join(' \\u2192 ')));
+    if (!row.wired && row.note) more.appendChild(el('div', 'effect', row.note));
+    if (row.apply === 'live' && row.liveNote) more.appendChild(el('div', 'effect', row.liveNote));
+    box.appendChild(more);
     into.appendChild(box);
   }
   function renderSettings(into, detail) {
@@ -2115,7 +2388,7 @@ ${systemScript}
       scopes.appendChild(button);
     });
     into.appendChild(scopes);
-    line(into, 'Editing ' + settingScopeTitle(settingsScope) + '. A new session starts from built-in values, then the global default, then the project default, then the flags typed for the run; a choice for one session beats all of them.', 'muted');
+    line(into, 'Editing ' + settingScopeTitle(settingsScope) + '. A new session uses built-in → global → project → flags, then this session.', 'muted');
     controlSettings.settings.forEach(function (row) { renderSettingRow(into, row, forId); });
     if (controlSettings.pendingRestart) {
       var apply = el('button', '', 'Apply and restart shell');
@@ -2133,11 +2406,10 @@ ${systemScript}
   }
 
   var TABS = [
-    ['timeline', 'Timeline', renderTimeline],
     ['overview', 'Overview', renderOverview],
-    ['network', 'Network', renderNetwork],
     ['files', 'Files', renderFiles],
-    ['commands', 'Commands', renderCommands],
+    ['network', 'Network', renderNetwork],
+    ['activity', 'Activity', renderActivity],
     ['settings', 'Settings', renderSettings],
   ];
 
@@ -2154,24 +2426,55 @@ ${systemScript}
     detailEl.appendChild(wrap);
   }
 
-  function openTab(name) { activeTab = name; tabChosen = true; timelineFilterActive = false; detailFocusKind = null; pollDetail(); }
+  // Old links and callers still name the old Timeline and Commands keys: those map to the Activity
+  // tab, with the matching sub-view chosen for the old Commands key.
+  function openTab(name) {
+    if (name === 'timeline') { activityView = 'timeline'; name = 'activity'; }
+    else if (name === 'commands') { activityView = 'programs'; name = 'activity'; }
+    activeTab = name;
+    actionMenuOpen = false;
+    timelineFilterActive = false;
+    detailFocusKind = null;
+    pollDetail();
+  }
 
-  // Each alert is also the way to the tab that explains it.
+  // Each alert is a clear row and the way to the tab that explains it.
   function renderAttention(into, detail) {
     var session = detail.session;
     var alerts = [];
     var refused = detail.hosts.filter(function (host) { return host.denied > 0; }).length;
-    if (refused) alerts.push([refused + (refused === 1 ? ' host refused' : ' hosts refused'), 'network']);
-    if (session.deniedFileAttempts > 0) alerts.push(['denied files: ' + session.deniedFileAttempts, 'files']);
-    if (session.overload) alerts.push(['overload: ' + session.overload.level, 'overview']);
+    if (refused) alerts.push([refused + (refused === 1 ? ' host refused' : ' hosts refused') + ' \u2014 Review in Network', 'network', 'warn']);
+    if (session.deniedFileAttempts > 0) alerts.push([session.deniedFileAttempts + (session.deniedFileAttempts === 1 ? ' file attempt was blocked' : ' file attempts were blocked') + ' \u2014 Review in Files', 'files', 'blocked']);
+    if (session.overload) alerts.push(['Overload ' + session.overload.level + ' \u2014 Review in Overview', 'overview', 'warn']);
     if (!alerts.length) return;
     var box = el('div', 'attention');
     alerts.forEach(function (alert) {
-      var button = el('button', '', alert[0]);
+      var button = el('button', 'alert-row ' + alert[2], alert[0]);
       button.type = 'button';
-      button.onclick = function () { openTab(alert[1]); };
+      button.onclick = function () { actionMenuOpen = false; openTab(alert[1]); };
       box.appendChild(button);
     });
+    into.appendChild(box);
+  }
+
+  // A short guide when nothing is selected (first run or an empty view): what Vajra is, how to start, and what each tab covers.
+  function renderGuide(into, message) {
+    var box = el('div', 'empty-guide');
+    box.appendChild(el('h2', '', message));
+    box.appendChild(el('p', '', 'Vajra runs a coding agent\u2019s shell inside a Linux sandbox, limited to the project and rules you allow.'));
+    box.appendChild(el('p', '', 'To start one, run vajra in a project folder (or vajra claude, vajra opencode, vajra codex, or vajra run -- <command>); then pick it from the list.'));
+    var tabs = el('dl', 'guide-tabs');
+    [
+      ['Overview', 'What the agent can do, what was blocked and what happened, in plain words.'],
+      ['Files', 'Which folders and files the agent can read, change or not see, and blocked attempts.'],
+      ['Network', 'Which hosts the agent can reach, and hosts it was refused.'],
+      ['Activity', 'Every command, host and file change, newest first, or grouped by program.'],
+      ['Settings', 'This session\u2019s settings and the defaults for new sessions.'],
+    ].forEach(function (item) {
+      tabs.appendChild(el('dt', '', item[0]));
+      tabs.appendChild(el('dd', '', item[1]));
+    });
+    box.appendChild(tabs);
     into.appendChild(box);
   }
 
@@ -2182,7 +2485,7 @@ ${systemScript}
     if (!detail) {
       var emptyText;
       if (sessions.length === 0) {
-        emptyText = 'No sessions yet. Start one with vajra (a confined shell), vajra run -- <command>, or vajra claude; then it appears here.';
+        emptyText = 'No sessions yet.';
       } else if (viewSessions().length === 0) {
         // Nothing is selected because the shown view holds nothing: name the other view instead of asking for a selection that cannot be made.
         emptyText = listView === 'sessions'
@@ -2191,24 +2494,41 @@ ${systemScript}
       } else {
         emptyText = 'Select a session.';
       }
-      detailEl.appendChild(el('div', 'empty', emptyText));
+      renderGuide(detailEl, emptyText);
       return;
     }
     var session = detail.session;
-    // Until the user picks a tab, a running session opens on what it is doing.
-    if (!tabChosen) activeTab = session.state === 'running' ? 'timeline' : 'overview';
+    var card = el('section', 'session-card');
     var head = el('div'); head.id = 'detail-head';
-    head.appendChild(el('h2', '', ''));
-    head.children[0].id = 'detail-title';
-    head.children[0].textContent = session.name || baseName(session.project) || session.id;
+    var titleEl = el('h2', '', session.name || baseName(session.project) || session.id);
+    titleEl.id = 'detail-title';
+    head.appendChild(titleEl);
     head.appendChild(el('span', 'badge ' + session.state, session.state));
-    detailEl.appendChild(head);
-    var context = [session.agent, session.project, session.age ? session.age + ' old' : '', session.network ? session.network + ' network' : ''];
-    line(detailEl, context.filter(function (part) { return !!part; }).join(' · '), 'muted');
+    card.appendChild(head);
+    var meta = el('div', 'session-meta');
+    if (session.project) {
+      var projectEl = el('span', 'project-name', baseName(session.project));
+      projectEl.title = session.project;
+      meta.appendChild(projectEl);
+    }
+    var startedClock = clockTime(session.startedAt);
+    var duration = durationText(session.durationMs);
+    if (startedClock) {
+      meta.appendChild(el('span', '', 'started ' + startedClock + (duration ? ' \u00b7 ' + duration : '')));
+    }
+    if (session.network) {
+      var networkChip = el('span', 'chip network-chip', session.network + ' network');
+      networkChip.title = 'Network mode';
+      meta.appendChild(networkChip);
+    }
+    if (meta.children.length) card.appendChild(meta);
     var actions = el('div', 'actions');
     renderRestartBox(actions, session);
     renderStopBox(actions, session);
-    detailEl.appendChild(actions);
+    renderSessionMenu(actions, session);
+    card.appendChild(actions);
+    if (confirmRemoveFor === session.id) renderRemoveConfirm(card, session);
+    detailEl.appendChild(card);
     renderControlBanners(detailEl, detail);
     renderAttention(detailEl, detail);
     var tabs = el('div'); tabs.id = 'tabs';
@@ -2227,7 +2547,6 @@ ${systemScript}
     var renderer = TABS.filter(function (tab) { return tab[0] === activeTab; })[0][2];
     renderer(body, detail);
     detailEl.appendChild(body);
-    renderExportBox(detailEl, session);
     if (detail.truncated) line(detailEl, 'Some lists were cut to fit; run vajra activity show for the full record.', 'muted');
     detailEl.scrollTop = detailScroll;
   }
@@ -2260,8 +2579,9 @@ ${systemScript}
     });
     // The Settings tab asks for its own answer, and only while it is showing.
     var settingsView = running && activeTab === 'settings' ? controlView('/settings') : Promise.resolve(null);
-    // The project-wide rule summary asks for the session's explicit rules only while Files is showing.
-    var rulesView = running && activeTab === 'files' ? controlView('/rules') : Promise.resolve(null);
+    // The project-wide rule summary feeds both the Files tab and the Overview's "What the agent can do" card.
+    var rulesShown = activeTab === 'files' || activeTab === 'overview';
+    var rulesView = running && rulesShown ? controlView('/rules') : Promise.resolve(null);
     var requests = [api('/api/sessions/' + encodeURIComponent(id)), statusView, networkView].concat(listViews).concat([rulesView, settingsView]);
     return Promise.all(requests).then(function (results) {
       // A late answer for a session that is no longer selected must not overwrite the one now shown:
@@ -2291,7 +2611,7 @@ ${systemScript}
         });
         controlListsError = listsError;
         var rulesResult = results[listEnd];
-        if (activeTab === 'files') {
+        if (rulesShown) {
           if (rulesResult && rulesResult.data) {
             controlRules = rulesResult.data;
             controlRulesError = null;
@@ -2365,18 +2685,10 @@ ${systemScript}
       serverUp = false;
       skipTicks = Math.min(Math.pow(2, connFailures) - 1, 15);
       show(connectionText(error), true, 'connection');
-      statusEl.textContent = 'Connection lost \\u2014 retrying\\u2026';
+      setStatus('Connection lost \\u2014 retrying\\u2026', 'error');
     });
   }
 
-  if (viewSessionsEl) viewSessionsEl.onclick = function () { switchView('sessions', false); };
-  if (viewCommandsEl) viewCommandsEl.onclick = function () { switchView('commands', false); };
-  // Changing what is shown ends a Remove-all confirmation: it was for the set that was shown when it was asked.
-  searchEl.oninput = function () { confirmRemoveAllIds = null; renderList(); };
-  if (statusFilterEl) {
-    statusFilterEl.value = sessionStatus;
-    statusFilterEl.onchange = function () { sessionStatus = statusFilterEl.value; confirmRemoveAllIds = null; renderList(); };
-  }
   setupDashboardStop();
   pollSessions();
   pollTimer = setInterval(pollSessions, 2000);
