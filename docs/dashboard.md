@@ -228,10 +228,12 @@ deeper than eight folders cannot unless a dependency-folder rule targets it,
 and anything inside `node_modules/` or `target/` cannot (only the folder
 itself can). A `node_modules/` or `target/` folder does not offer Add new
 files, because create is not supported there, and says why on the row. Denied
-file attempts for a path add a **N denied** badge linking to **Changes**;
-when the session was not started with `--trace` or `--trace-reads`, **Changes**
-says file operations were not recorded, so denied attempts and their badges
-do not appear.
+file attempts for a path add a **N denied** badge linking to **Changes**, and
+a denied attempt whose path has no row of its own is counted on the nearest
+rendered folder above it (or the project root) as **N denied inside** rather
+than on its parent as well; when the session was not started with `--trace`
+or `--trace-reads`, **Changes** says file operations were not recorded, so
+denied attempts and their badges do not appear.
 
 For **Network**, the page shows the mode, presets and your `allow` entries,
 with the resulting effective list behind a collapsed heading. When the

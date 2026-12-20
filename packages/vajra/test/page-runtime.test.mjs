@@ -1779,17 +1779,23 @@ test('dashboard: access levels follow the parent folder', async () => {
   const editFile = rowFor('edit/file.txt')
   assert.equal(editFile.querySelector('select'), null, 'a file under an editable folder has one fixed level')
   assert.equal(editFile.querySelector('.level-fixed').textContent, 'Edit')
-  assert.match(editFile.textContent, /inside edit\/, which allows editing; a file inside cannot have less/)
+  const editFileHint = editFile.querySelector('.hint')
+  assert.equal(editFileHint.textContent, 'inherits Edit from edit/; a file cannot have less')
+  assert.equal(editFileHint.title, 'inside edit/, which allows editing; a file inside cannot have less')
 
   // Inside a folder that allows deleting, nothing below can have less than Edit and delete.
   const fullSub = rowFor('full/sub')
   assert.equal(fullSub.querySelector('select'), null)
   assert.equal(fullSub.querySelector('.level-fixed').textContent, 'Edit and delete')
-  assert.match(fullSub.textContent, /inside full\/, which allows editing and deleting; a folder inside cannot have less/)
+  const fullSubHint = fullSub.querySelector('.hint')
+  assert.equal(fullSubHint.textContent, 'inherits Edit and delete from full/; a folder cannot have less')
+  assert.equal(fullSubHint.title, 'inside full/, which allows editing and deleting; a folder inside cannot have less')
   const fullFile = rowFor('full/file.txt')
   assert.equal(fullFile.querySelector('select'), null)
   assert.equal(fullFile.querySelector('.level-fixed').textContent, 'Edit')
-  assert.match(fullFile.textContent, /inside full\/, which allows editing and deleting; a file cannot have delete on its own/)
+  const fullFileHint = fullFile.querySelector('.hint')
+  assert.equal(fullFileHint.textContent, 'inherits Edit from full/; a file cannot have delete on its own')
+  assert.equal(fullFileHint.title, 'inside full/, which allows editing and deleting; a file cannot have delete on its own')
 
   // A folder that allows adding new files blocks Hidden on its direct children.
   assert.deepEqual(optionsFor('adding/sub').map(el => el.value), ['read', 'add', 'edit', 'full'])
@@ -1842,11 +1848,15 @@ test('dashboard: staging a parent immediately constrains its children', async ()
   assert.equal(ownRow.querySelector('select'), null)
   assert.ok(ownRow.querySelector('.level-fixed').className.includes('level-warning'))
   assert.equal(ownRow.querySelector('.level-fixed').textContent, 'Read only')
-  assert.match(ownRow.textContent, /Saved level Read only is not allowed inside src\/, which now allows editing; choose Edit or Reset/)
+  const ownWarning = ownRow.querySelector('.warning')
+  assert.equal(ownWarning.textContent, 'Saved Read only is not allowed inside src/ (allows editing); choose Edit or Reset')
+  assert.equal(ownWarning.title, 'Saved level Read only is not allowed inside src/, which now allows editing; choose Edit or Reset')
   assert.ok(ownRow.querySelector('.reset'))
   assert.equal(plainRow.querySelector('select'), null)
   assert.equal(plainRow.querySelector('.level-fixed').textContent, 'Edit')
-  assert.match(plainRow.textContent, /inside src\/, which allows editing; a file inside cannot have less/)
+  const plainHint = plainRow.querySelector('.hint')
+  assert.equal(plainHint.textContent, 'inherits Edit from src/; a file cannot have less')
+  assert.equal(plainHint.title, 'inside src/, which allows editing; a file inside cannot have less')
   await h.flush()
 })
 
@@ -1877,8 +1887,9 @@ test('dashboard: the project root does not offer Add new files while a top-level
   const rootRow = h.all('.row').find(el => el.dataset.path === '')
   assert.equal(rootRow.querySelector('select'), null, 'only Read only is legal at the root, so it is shown as text')
   assert.equal(rootRow.querySelector('.level-fixed').textContent, 'Read only')
-  assert.match(rootRow.textContent, /secret\.txt is hidden at the top level, so the root cannot allow adding new files/)
-  assert.match(rootRow.textContent, /show every top-level name or hide it below a folder/)
+  const rootHint = rootRow.querySelector('.hint')
+  assert.equal(rootHint.textContent, 'secret.txt is hidden at the top level; show every top-level name or hide it below a folder')
+  assert.equal(rootHint.title, 'secret.txt is hidden at the top level, so the root cannot allow adding new files; show every top-level name or hide it below a folder')
 })
 
 test('dashboard: the review lists descendant conflicts, disables saving and resets each one', async () => {
@@ -2026,7 +2037,9 @@ test('dashboard: a create-locked folder offers no Add new files level and shows 
   assert.ok(select)
   assert.ok(!select.children.some(el => el.value === 'add'), 'Add new files is not offered on a create-locked folder')
   assert.deepEqual(select.children.map(el => el.value), ['hidden', 'read', 'edit', 'full'])
-  assert.ok(row.textContent.includes(reason), 'the reason it cannot add files is visible on the row')
+  const createHint = row.querySelector('.hint')
+  assert.equal(createHint.textContent, 'use Edit, not Add new files, here')
+  assert.equal(createHint.title, reason, 'the full reason is kept in the hint title')
 })
 
 test('dashboard: a locked row shows its access level with a lock marker and the visible reason', async () => {
@@ -2083,7 +2096,9 @@ test('dashboard: Reset on an explicit rule stages the inherited rights', async (
   const row = h.all('.row').find(el => el.dataset.path === 'src')
   assert.ok(row)
   assert.ok(row.querySelector('.level-rule'), 'an explicit rule is highlighted')
-  assert.match(row.textContent, /own rule; Reset returns to Read only \(project default\)/)
+  const resetHint = row.querySelector('.hint')
+  assert.equal(resetHint.textContent, 'own rule · Reset → Read only')
+  assert.equal(resetHint.title, 'own rule; Reset returns to Read only (project default)')
   const reset = row.querySelector('.reset')
   assert.ok(reset)
   h.click(reset)
@@ -2232,11 +2247,130 @@ test('dashboard: a denied-attempt badge in the tree jumps to the denied list', a
   const badge = row.querySelector('.denied-badge')
   assert.ok(badge)
   assert.equal(badge.textContent, '2 denied')
+  assert.equal(badge.getAttribute('aria-label'), 'Show 2 denied file attempts for ro.txt')
+  const rootRow = h.all('.row').find(el => el.dataset.path === '')
+  assert.equal(rootRow.querySelector('.denied-badge'), null, 'a rendered path keeps its count off the parent')
   h.click(badge)
   const target = h.byId('files-denied')
   assert.ok(h.scrollCalls.includes(target), 'the badge scrolled to the denied list')
   assert.equal(h.focusedElement, target, 'the badge moved focus to the denied list')
   assert.match(target.textContent, /Policy evaluation denied 2 file attempts/)
+})
+
+test('dashboard: denied attempts without a row roll up to the nearest rendered ancestor', async () => {
+  const detail = uiDetail()
+  detail.fileOperations = [{ zone: 'project', byOp: {}, notInView: [], denied: [
+    { path: '/tmp/proj/docs/x.md', op: 'write', kind: 'refused', rule: 'read-only', fix: 'add write', count: 1 },
+    { path: 'missing/deep.txt', op: 'create', kind: 'refused', rule: 'read-only', fix: 'add create', count: 2 },
+    { path: '/elsewhere/secret.txt', op: 'write', kind: 'refused', rule: 'outside', fix: 'leave', count: 5 },
+  ], omitted: 0 }]
+  const { harness: h } = bootDashboard({
+    sessions: [uiSummary('sess-1')],
+    details: { 'sess-1': detail },
+    lists: {
+      'sess-1:': {
+        entries: [
+          listEntry({ name: 'docs', path: 'docs', isDir: true, expandable: true, rights: { read: true, write: false, delete: false, create: false } }),
+          listEntry({ name: 'a.txt', path: 'a.txt', rights: { read: true, write: false, delete: false, create: false } }),
+        ],
+        create: false, read: true,
+      },
+    },
+  })
+  await h.flush()
+  await clickTab(h, 'Files')
+  const rowFor = path => {
+    const row = h.all('.row').find(el => el.dataset.path === path)
+    assert.ok(row, `row for ${path === '' ? 'project root' : path}`)
+    return row
+  }
+  const docsBadge = rowFor('docs').querySelector('.denied-badge')
+  assert.ok(docsBadge, 'the collapsed folder row carries the denial for a path inside it')
+  assert.equal(docsBadge.textContent, '1 denied inside')
+  assert.match(docsBadge.getAttribute('aria-label'), /inside docs/)
+  assert.equal(rowFor('docs').querySelectorAll('.denied-badge').length, 1)
+  const rootBadge = rowFor('').querySelector('.denied-badge')
+  assert.ok(rootBadge, 'a denial with no folder row rolls up to the project root')
+  assert.equal(rootBadge.textContent, '2 denied inside')
+  assert.match(rootBadge.getAttribute('aria-label'), /project root/)
+  assert.ok(!rootBadge.getAttribute('aria-label').includes('docs'), 'each denial is counted on one row only')
+  assert.equal(rootBadge.textContent.includes('5'), false, 'a denial outside the project is ignored')
+})
+
+test('dashboard: a denial on a rendered path stays on its own row and not on its parent', async () => {
+  const detail = uiDetail()
+  detail.fileOperations = [{ zone: 'project', byOp: { write: ['docs/ro.txt'] }, notInView: [], denied: [
+    { path: '/tmp/proj/docs/ro.txt', op: 'write', kind: 'refused', rule: 'read-only', fix: 'add write', count: 2 },
+  ], omitted: 0 }]
+  const { harness: h } = bootDashboard({
+    sessions: [uiSummary('sess-1')],
+    details: { 'sess-1': detail },
+    lists: {
+      'sess-1:': {
+        entries: [
+          listEntry({ name: 'docs', path: 'docs', isDir: true, expandable: true, rights: { read: true, write: true, delete: false, create: false } }),
+        ],
+        create: false, read: true,
+      },
+      'sess-1:docs': {
+        entries: [
+          listEntry({ name: 'ro.txt', path: 'docs/ro.txt', source: 'inherited', rights: { read: true, write: true, delete: false, create: false } }),
+        ],
+        create: false, read: true,
+      },
+    },
+  })
+  await h.flush()
+  await clickTab(h, 'Files')
+  const docsRow = h.all('.row').find(el => el.dataset.path === 'docs')
+  assert.ok(docsRow)
+  h.click(docsRow.querySelector('.caret'))
+  await h.flush()
+  const fileRow = h.all('.row').find(el => el.dataset.path === 'docs/ro.txt')
+  assert.ok(fileRow, 'the child row is rendered once the folder expands')
+  const badge = fileRow.querySelector('.denied-badge')
+  assert.ok(badge)
+  assert.equal(badge.textContent, '2 denied')
+  assert.equal(badge.getAttribute('aria-label'), 'Show 2 denied file attempts for docs/ro.txt')
+  const docsAfter = h.all('.row').find(el => el.dataset.path === 'docs')
+  assert.equal(docsAfter.querySelector('.denied-badge'), null, 'the parent does not also count a rendered child')
+  const rootRow = h.all('.row').find(el => el.dataset.path === '')
+  assert.equal(rootRow.querySelector('.denied-badge'), null, 'the root does not count a rendered path')
+})
+
+test('dashboard: row hints sit in the access container and keep the full sentence in their title', async () => {
+  const { harness: h } = bootDashboard({
+    sessions: [uiSummary('sess-1')],
+    details: { 'sess-1': uiDetail() },
+    lists: {
+      'sess-1:': {
+        entries: [
+          listEntry({ name: 'src', path: 'src', isDir: true, expandable: true, source: 'rule', rights: { read: true, write: true, delete: true, create: false } }),
+          listEntry({
+            name: 'node_modules', path: 'node_modules', isDir: true, expandable: true,
+            rights: { read: true, write: true, delete: true, create: false },
+            createLocked: 'create is not supported here; use write to allow changes throughout the folder',
+          }),
+        ],
+        create: false, read: true,
+      },
+    },
+  })
+  await h.flush()
+  await clickTab(h, 'Files')
+  const srcRow = h.all('.row').find(el => el.dataset.path === 'src')
+  const srcSelect = srcRow.querySelector('select')
+  const srcHint = srcRow.querySelector('.hint')
+  assert.ok(srcSelect && srcHint)
+  assert.equal(srcHint.parentNode, srcSelect.parentNode, 'the hint shares the access container with the select')
+  assert.equal(srcHint.parentNode.className, 'access')
+  assert.equal(srcHint.textContent, 'own rule · Reset → Read only')
+  assert.equal(srcHint.title, 'own rule; Reset returns to Read only (project default)')
+  const lockedRow = h.all('.row').find(el => el.dataset.path === 'node_modules')
+  const lockedHint = lockedRow.querySelector('.hint')
+  assert.ok(lockedHint)
+  assert.equal(lockedHint.textContent, 'use Edit, not Add new files, here')
+  assert.equal(lockedHint.title, 'create is not supported here; use write to allow changes throughout the folder')
 })
 
 test('dashboard: staged changes are reviewed with the restart preview, saved with one action, and discardable as a batch', async () => {

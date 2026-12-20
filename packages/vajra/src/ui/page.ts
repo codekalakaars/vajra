@@ -141,9 +141,10 @@ ${systemCss}
   .name { font-family: ui-monospace, monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left; }
   .caret { display: inline-block; width: 18px; padding: 0; border: none; background: transparent; color: var(--muted); cursor: pointer; font: inherit; text-align: center; }
   .kids { margin-left: 18px; border-left: 1px solid var(--line); padding-left: 8px; }
-  .access { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-width: 0; text-align: left; }
-  .access select { max-width: 100%; font-size: 13px; padding: 3px 6px; }
-  .access .hint { font-size: 11px; overflow-wrap: anywhere; }
+  .access { display: flex; flex-wrap: nowrap; gap: 6px; align-items: center; min-width: 0; text-align: left; }
+  .access select { max-width: 100%; font-size: 13px; padding: 3px 6px; flex: none; }
+  .access button, .access .badge, .access .level-fixed, .access .level-locked { flex: none; }
+  .access .hint { flex: 1 1 auto; min-width: 0; font-size: 11px; overflow-wrap: anywhere; }
   .access .hint.warning { color: var(--warn); }
   .level-fixed { font-size: 13px; }
   .level-fixed.level-warning { color: var(--warn); font-weight: 600; }
@@ -165,6 +166,8 @@ ${systemCss}
   .perm-unsaved button { font-size: 12px; padding: 2px 8px; }
   @media (max-width: 640px) {
     .head, .row { grid-template-columns: 1fr; }
+    .access { flex-wrap: wrap; }
+    .access .hint { flex-basis: 100%; }
     .kv .k { min-width: 104px; }
   }
   .empty { padding: 24px 8px; color: var(--muted); }
@@ -1652,11 +1655,16 @@ ${systemScript}
   function deniedCountsByPath(detail) {
     var counts = Object.create(null);
     var project = detail && detail.session && detail.session.project ? detail.session.project : '';
+    var projectRoot = project.replace(/\\/+$/g, '');
     ((detail && detail.fileOperations) || []).forEach(function (attempt) {
       (attempt.denied || []).forEach(function (entry) {
         if (!entry || typeof entry.path !== 'string') return;
         var path = entry.path;
-        if (project && path.indexOf(project + '/') === 0) path = path.slice(project.length + 1);
+        if (path.charAt(0) === '/') {
+          // Recorded paths are absolute or project-relative; absolute paths outside the project have no row to count on.
+          if (!projectRoot || path.indexOf(projectRoot + '/') !== 0) return;
+          path = path.slice(projectRoot.length + 1);
+        }
         path = path.replace(/^\\/+|\\/+$/g, '');
         counts[path] = (counts[path] || 0) + (typeof entry.count === 'number' && entry.count > 0 ? entry.count : 1);
       });
