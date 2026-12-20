@@ -298,7 +298,7 @@ test('the Git access control saves only validated modes through the control sock
   const before = readFileSync(join(root, '.vajra.json'), 'utf-8')
   assert.equal((await call('/api/git', { method: 'POST', body: { git: 'writable' } })).status, 400)
   assert.equal(readFileSync(join(root, '.vajra.json'), 'utf-8'), before)
-  assert.match(extractDashboardScript(), /control\/draft\/git/, 'the dashboard stages the Git mode through the control socket route')
+  assert.match(extractDashboardScript(), /control\/settings/, 'the dashboard changes the Git setting through the control socket settings route')
   assert.match(extractDashboardScript(), /control\/draft\/save/, 'the dashboard saves a staged batch through the control socket route')
 })
 
