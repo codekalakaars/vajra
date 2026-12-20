@@ -280,7 +280,7 @@ test('Allow on a refused activity host goes through the existing network allow, 
   assert.equal(body.hosts.find(h => h.target === 'api.example:443').reason, null, 'an allowed-only host carries none')
 
   const script = renderUiPage('abc').match(/<script nonce="abc">([\s\S]*)<\/script>/)[1]
-  assert.match(script, /control\/allow', \{ host: host\.target \}/, 'the dashboard offers the same one-click allow for a refused activity host')
+  assert.match(script, /control\/allow', \{ host: entry\.target \}/, 'the dashboard offers the same one-click allow for a refused activity host')
 
   const res = await call('/api/network/allow-denied', { method: 'POST', body: { host: refused.target } })
   assert.equal(res.status, 200)
