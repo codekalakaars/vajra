@@ -7,7 +7,7 @@ import type { ChangeReport } from '../session/change.js'
 import type { RestartPreview } from '../session/preview.js'
 import { boundPanelActivity, boundPanelOverload, loadRunningActivity, runningBlockedFiles, runningOverload, type PanelActivity, type PanelOverload } from './activity.js'
 import { modeConfirmation, networkAllowTop, networkModeTop, offerableTargets, saveNetworkAllow, saveNetworkMode, summariseDenials } from './network.js'
-import { blockedFileAllow, cleanGitMode, cleanRelative, draftBeforeRights, draftBeforeRightsTop, draftConflict, draftTopWith, gitTopWith, listFolder, loadPanelPolicy, loadPolicyTop, policyProblem, policyText, readPanelPolicyObject, RightsError, rightsTopWith, sameRights, saveDraftChanges, saveGitMode, saveRights, validateDraftRights, validateDraftRightsTop, type DraftRightsChange, type GitMode, type PanelPreset, type Rights, type SessionPolicyStore } from './rights.js'
+import { blockedFileAllow, cleanGitMode, cleanRelative, draftBeforeRights, draftBeforeRightsTop, draftConflict, draftTopWith, findInProject, gitTopWith, listFolder, loadPanelPolicy, loadPolicyTop, policyProblem, policyText, readPanelPolicyObject, RightsError, rightsTopWith, sameRights, saveDraftChanges, saveGitMode, saveRights, validateDraftRights, validateDraftRightsTop, type DraftRightsChange, type GitMode, type PanelPreset, type Rights, type SessionPolicyStore } from './rights.js'
 import type { ProjectPolicy } from '../guard/project-policy.js'
 import { checkSettingName, parseSettingValue, settingDef, SettingsError, type SettingName, type SettingValue } from '../settings/registry.js'
 import type { SettingsView } from './settings.js'
@@ -262,6 +262,12 @@ export async function startControlServer(options: ControlServerOptions): Promise
         const rel = cleanRelative(url.searchParams.get('path') ?? '')
         const loaded = loadedNow()
         return send(res, 200, { entries: listFolder(options.projectRoot, rel, loaded.config, new Set(loaded.create)), create: rel === '' ? loaded.create.includes('') : undefined, read: rel === '' ? loaded.config.default.read : undefined })
+      }
+      if (req.method === 'GET' && url.pathname === '/api/find') {
+        // Read-only: names matching the search text, and the folders above them as the tree lists
+        // them, judged against the same pending policy as /api/list. Nothing is written here.
+        const loaded = loadedNow()
+        return send(res, 200, findInProject(options.projectRoot, url.searchParams.get('q') ?? '', loaded.config, new Set(loaded.create)))
       }
       if (req.method === 'GET' && url.pathname === '/api/rules') {
         // Read-only: every explicit rule in the session's pending policy, so the dashboard can

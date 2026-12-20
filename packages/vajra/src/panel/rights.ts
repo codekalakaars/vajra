@@ -118,6 +118,68 @@ export function listFolder(projectRoot: string, rel: string, config: Permissions
   return entries.sort((a, b) => Number(b.isDir) - Number(a.isDir) || a.name.localeCompare(b.name))
 }
 
+// Both caps keep one search cheap enough for the dashboard to repeat on every poll of a large project.
+export const FIND_MAX_MATCHES = 200
+export const FIND_MAX_SCANNED = 50_000
+export const FIND_MAX_QUERY = 200
+
+export interface FindResult {
+  matches: { path: string; isDir: boolean }[]
+  // Every folder above a match, listed as the tree lists it, so the dashboard can open the path to
+  // each match and edit it in place without one request per folder.
+  folders: Record<string, Entry[]>
+  truncated: boolean
+}
+
+// Finding a file or folder by name without opening every folder by hand. The walk sees the project as
+// the tree does: breadth first so shallow matches come first, never through a symbolic link, never into
+// .git or a dependency folder (their contents only inherit the folder's rights and can number in the
+// hundreds of thousands), and no deeper than the tree can open. Text with a slash matches the whole
+// relative path; otherwise only the name, so "src" finds the src folders rather than everything in them.
+export function findInProject(projectRoot: string, rawQuery: unknown, config: PermissionsConfig, create: CreateSet = new Set()): FindResult {
+  if (typeof rawQuery !== 'string') throw new RightsError('search text must be a string')
+  const query = rawQuery.trim().toLowerCase()
+  if (query === '' || query.length > FIND_MAX_QUERY || query.includes('\0')) throw new RightsError(`search text must be 1 to ${FIND_MAX_QUERY} characters`)
+  const byPath = query.includes('/')
+  const matches: { path: string; isDir: boolean }[] = []
+  const queue = ['']
+  let scanned = 0
+  let truncated = false
+  for (let next = 0; next < queue.length && !truncated; next += 1) {
+    const rel = queue[next] as string
+    let dirents
+    try {
+      dirents = readdirSync(rel === '' ? projectRoot : join(projectRoot, rel), { withFileTypes: true })
+    } catch {
+      // A folder removed or made unreadable mid-walk is skipped; the search answers for the rest.
+      continue
+    }
+    dirents.sort((a, b) => a.name.localeCompare(b.name))
+    for (const dirent of dirents) {
+      scanned += 1
+      if (scanned > FIND_MAX_SCANNED) { truncated = true; break }
+      const path = rel === '' ? dirent.name : `${rel}/${dirent.name}`
+      // A Dirent describes the link itself, so a symbolic link to a folder is never walked.
+      const isDir = dirent.isDirectory()
+      if ((byPath ? path : dirent.name).toLowerCase().includes(query)) {
+        if (matches.length >= FIND_MAX_MATCHES) { truncated = true; break }
+        matches.push({ path, isDir })
+      }
+      if (isDir && !NOT_WALKED.has(dirent.name) && depth(path) <= MAX_DEPTH) queue.push(path)
+    }
+  }
+  // No prototype, so a folder named __proto__ is just another key.
+  const folders: Record<string, Entry[]> = Object.create(null)
+  for (const match of matches) {
+    const parts = match.path.split('/')
+    for (let end = 1; end < parts.length; end += 1) {
+      const folder = parts.slice(0, end).join('/')
+      if (!(folder in folders)) folders[folder] = listFolder(projectRoot, folder, config, create)
+    }
+  }
+  return { matches, folders, truncated }
+}
+
 // The panel must start from the policy a session is actually running (balanced), not the file loader's read-only default, or its first edit would write a file that silently drops the balanced rights and env filtering at the restart.
 export type PanelPreset = 'balanced' | 'review'
 

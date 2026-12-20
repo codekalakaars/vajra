@@ -9,6 +9,13 @@ once the first release is published.
 
 ### Added
 
+- **Find a file or folder in the Files tab.** A search box above the permission
+  tree finds a name anywhere in the project and narrows the tree to the matches,
+  with the folders above them opened, so access can be changed in place without
+  opening folders by hand. The session walks the project itself (read-only
+  `GET /api/find` on its control socket, forwarded as `/control/find`), never
+  through a symbolic link or into `.git`, `node_modules` or `target`, capped at
+  200 matches. The filter under the tree is now labelled **Filter changes**.
 - **Collapsible dashboard sidebar.** The session list has its own module
   (`ui/sidebar.ts`) and a collapse toggle, also on the `[` shortcut: collapsed
   it becomes a slim rail with just the toggle and a running-count dot, while

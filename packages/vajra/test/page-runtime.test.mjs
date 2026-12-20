@@ -107,7 +107,7 @@ function uiControl(overrides = {}) {
   }
 }
 
-function bootDashboard({ sessions, details = {}, control = null, posts = {}, statuses = null, networks = null, lists = null, rules = null, confirm = () => true } = {}) {
+function bootDashboard({ sessions, details = {}, control = null, posts = {}, statuses = null, networks = null, lists = null, rules = null, finds = null, confirm = () => true } = {}) {
   const isErrorShape = value => value !== null && typeof value === 'object' && 'status' in value && 'body' in value
   const controlFor = id => {
     const value = typeof control === 'function' ? control(id) : control?.[id] ?? uiControl()
@@ -214,6 +214,8 @@ function bootDashboard({ sessions, details = {}, control = null, posts = {}, sta
       const path = new URLSearchParams(m[2] ?? '').get('path') ?? ''
       return listFor(decodeURIComponent(m[1]), path)
     }
+    m = url.match(/^\/api\/sessions\/([^/]+)\/control\/find\?q=(.*)$/)
+    if (m) return typeof finds === 'function' ? finds(decodeURIComponent(m[1]), decodeURIComponent(m[2])) : { matches: [], folders: {}, truncated: false }
     m = url.match(/^\/api\/sessions\/([^/]+)\/control\/rules$/)
     if (m) return rulesFor(decodeURIComponent(m[1]))
     m = url.match(/^\/api\/sessions\/([^/]+)\/control\/allow$/)
@@ -969,13 +971,13 @@ test('dashboard: the files tab filters by text, shows denied-only, and totals po
   assert.match(h.visibleText(), /2 blocked attempts \(policy evaluation\)/)
   assert.match(h.visibleText(), /Created: 1/)
 
-  const box = h.document.querySelectorAll('input').find(el => el.placeholder === 'Filter files')
+  const box = h.document.querySelectorAll('input').find(el => el.placeholder === 'Filter changes')
   assert.ok(box)
   h.input(box, 'ro.txt')
   await h.flush()
   assert.match(h.visibleText(), /write ro\.txt/)
   assert.ok(!h.visibleText().includes('Created:'), 'change groups with no match are hidden while filtering')
-  assert.equal(h.focusedElement?.placeholder, 'Filter files')
+  assert.equal(h.focusedElement?.placeholder, 'Filter changes')
 
   h.input(h.focusedElement, '')
   await h.flush()
@@ -3434,4 +3436,60 @@ test('dashboard: a change the session applied live says so, and nothing waits fo
   assert.deepEqual(settingsPosts(h).map(call => call.body), [{ name: 'clipboardImages', value: false }])
   assert.match(h.textOf('banner-text'), /Applied clipboard images off now, with no restart\./)
   assert.equal(h.buttons('Apply and restart shell').length, 0)
+})
+
+test('dashboard: the search above the file tree narrows it to the matches and opens the folders on the way', async () => {
+  const asked = []
+  const { harness: h } = bootDashboard({
+    sessions: [uiSummary('sess-1')],
+    details: { 'sess-1': uiDetail() },
+    finds: (_id, q) => {
+      asked.push(q)
+      if (q !== 'page') return { matches: [], folders: {}, truncated: false }
+      return {
+        matches: [{ path: 'src/ui/page.ts', isDir: false }],
+        folders: {
+          src: [listEntry({ name: 'ui', path: 'src/ui', isDir: true, expandable: true, rights: { read: true, write: true, delete: true, create: false } }), listEntry({ name: 'other.ts', path: 'src/other.ts', rights: { read: true, write: true, delete: true, create: false } })],
+          'src/ui': [listEntry({ name: 'page.ts', path: 'src/ui/page.ts', rights: { read: true, write: true, delete: true, create: false } })],
+        },
+        truncated: false,
+      }
+    },
+  })
+  await h.flush()
+  await clickTab(h, 'Files')
+  const box = () => h.document.querySelectorAll('input').find(el => el.placeholder === 'Find a file or folder')
+  assert.ok(box(), 'the search box is shown')
+  // The box sits above the tree it narrows.
+  const tree = h.document.getElementById('perm-tree')
+  assert.ok(tree.parentNode.children.indexOf(box().parentNode) < tree.parentNode.children.indexOf(tree))
+
+  const typedInto = box()
+  h.input(typedInto, 'page')
+  await h.flush()
+  // The session is asked only once the typing pauses, and the box being typed in is not replaced meanwhile.
+  assert.equal(asked.length, 0)
+  assert.equal(box(), typedInto)
+  await h.runTimeouts()
+  await h.flush()
+  assert.deepEqual(asked, ['page'])
+  assert.match(h.visibleText(), /1 match\b/)
+  const treeText = h.textOf('perm-tree')
+  assert.match(treeText, /page\.ts/, 'the match is drawn inside its opened folders')
+  assert.match(treeText, /ui\//)
+  assert.doesNotMatch(treeText, /a\.txt/, 'rows that do not lead to a match are left out')
+  assert.doesNotMatch(treeText, /other\.ts/)
+  const matched = h.all('.row').find(row => row.dataset.path === 'src/ui/page.ts')
+  assert.match(matched.className, /\bmatch\b/)
+  // The found row keeps its access control, so it can be changed in place.
+  assert.ok(accessSelect(h, 'src/ui/page.ts'))
+  // A poll's rebuild hands focus back to the box being typed in.
+  h.document.activeElement = box()
+  await h.flush()
+  assert.equal(h.focusedElement?.placeholder, 'Find a file or folder')
+
+  h.click(h.button('Clear'))
+  await h.flush()
+  assert.match(h.textOf('perm-tree'), /a\.txt/, 'clearing shows the whole tree again')
+  assert.equal(box().value, '')
 })
