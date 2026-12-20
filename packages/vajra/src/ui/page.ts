@@ -115,13 +115,28 @@ ${systemCss}
   .head { color: var(--muted); font-size: 12px; border-bottom: 1px solid var(--line); padding-bottom: 6px; }
   .name { font-family: ui-monospace, monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left; }
   .caret { display: inline-block; width: 18px; padding: 0; border: none; background: transparent; color: var(--muted); cursor: pointer; font: inherit; text-align: center; }
-  .kids { margin-left: 18px; border-left: 1px solid var(--line); padding-left: 8px; }
+  /* Nesting indents only the name column, so every row's access control starts at the same place
+     however deep the path is; a long name is cut with an ellipsis and its row's title shows it whole.
+     The faint lines drawn in the indent stand in for the old nested borders. */
+  .kids { margin: 0; padding: 0; border: none; }
+  .row .name { background-image: repeating-linear-gradient(to right, var(--line) 0 1px, transparent 1px 18px); background-repeat: no-repeat; background-position: 8px 0; background-size: 0 100%; }
+  .row.d1 .name { padding-left: 18px; background-size: 18px 100%; }
+  .row.d2 .name { padding-left: 36px; background-size: 36px 100%; }
+  .row.d3 .name { padding-left: 54px; background-size: 54px 100%; }
+  .row.d4 .name { padding-left: 72px; background-size: 72px 100%; }
+  .row.d5 .name { padding-left: 90px; background-size: 90px 100%; }
+  .row.d6 .name { padding-left: 108px; background-size: 108px 100%; }
+  .row.d7 .name { padding-left: 126px; background-size: 126px 100%; }
+  .row.d8 .name { padding-left: 144px; background-size: 144px 100%; }
+  .row.d9 .name { padding-left: 162px; background-size: 162px 100%; }
   /* Wraps as a whole: a hint that cannot fit beside the select moves below it instead of shrinking to a sliver that splits words. */
   .access { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-width: 0; text-align: left; }
   .access select { max-width: 100%; font-size: 13px; padding: 3px 6px; flex: none; }
   .access button, .access .badge, .access .level-fixed, .access .level-locked { flex: none; }
   .access .hint { flex: 1 1 180px; min-width: 0; font-size: 11px; overflow-wrap: break-word; }
   .access .hint.warning { color: var(--warn); }
+  /* One width for every access choice (a file offers fewer levels than a folder), so the column reads as one straight line. */
+  select.level { width: 152px; flex: 0 0 152px; }
   .level-fixed { font-size: 13px; }
   .level-fixed.level-warning { color: var(--warn); font-weight: 600; }
   .level-rule { border-color: var(--accent); font-weight: 600; }

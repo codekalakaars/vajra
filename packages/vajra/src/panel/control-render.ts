@@ -410,11 +410,15 @@ export const CONTROL_RENDER_JS: string = String.raw`
   }
   function ctlRightsRow(entry, opts, kids, parentRights, parentHasRule, ancestors, deniedMarkers) {
     var wrap = document.createElement('div');
-    var line = document.createElement('div'); line.className = 'row' + (entry.locked ? ' locked' : '') + (entry.root ? ' root-row' : '') + (opts.search && opts.search.matches[entry.path] ? ' match' : '');
+    // Depth sets only the name column's indent (class d1..d9), so access controls line up in one column.
+    var depth = entry.root || !entry.path ? 0 : Math.min(entry.path.split('/').length - 1, 9);
+    var line = document.createElement('div'); line.className = 'row' + (depth ? ' d' + depth : '') + (entry.locked ? ' locked' : '') + (entry.root ? ' root-row' : '') + (opts.search && opts.search.matches[entry.path] ? ' match' : '');
     // The row can be focused when the summary sends the user to it, without joining the tab order.
     line.setAttribute('tabindex', '-1');
     line.setAttribute('data-path', entry.path);
-    var name = document.createElement('span'); name.className = 'name'; name.title = entry.locked || (entry.root ? 'Project root (new files at top level)' : entry.path);
+    // Hovering shows the whole path, since a deep or long name is cut to fit its column; the lock
+    // reason is already written on the row itself.
+    var name = document.createElement('span'); name.className = 'name'; name.title = entry.root ? 'Project root (new files at top level)' : entry.path + (entry.isDir ? '/' : '');
     // The expander is a real button, so it is focusable and Enter/Space operable like every other control here.
     var caret;
     if (entry.expandable && !entry.root) {

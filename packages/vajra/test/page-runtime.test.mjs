@@ -3481,6 +3481,12 @@ test('dashboard: the search above the file tree narrows it to the matches and op
   assert.doesNotMatch(treeText, /other\.ts/)
   const matched = h.all('.row').find(row => row.dataset.path === 'src/ui/page.ts')
   assert.match(matched.className, /\bmatch\b/)
+  // Depth indents only the name column (d2 for src/ui/page.ts), so access controls stay in one column,
+  // and hovering the possibly cut name shows the whole path.
+  assert.match(matched.className, /\bd2\b/)
+  const matchedName = matched.children.find(el => el.className === 'name')
+  assert.equal(matchedName.title, 'src/ui/page.ts')
+  assert.equal(h.all('.row').find(row => row.dataset.path === 'src/ui').children.find(el => el.className === 'name').title, 'src/ui/')
   // The found row keeps its access control, so it can be changed in place.
   assert.ok(accessSelect(h, 'src/ui/page.ts'))
   // A poll's rebuild hands focus back to the box being typed in.
