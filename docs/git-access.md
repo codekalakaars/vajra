@@ -20,6 +20,11 @@ committing is something you opt into.
 | `remote add`, `push -u`, upstream setup, `submodule add`, `worktree add` | Fail | Fail |
 | `.git/config`, hooks, attributes, alternates | Read-only | Read-only |
 
+Git changes a working file by removing the old one and writing a new one. So
+`switch`, `checkout`, `merge`, `rebase`, `restore`, `stash` and `reset --hard` also
+need `delete` on the folders whose files they change. With `write` alone they stop
+with `unable to unlink old`; `add`, `commit`, `branch` and `tag` do not need it.
+
 A checkout `.vajra.json` is never read at launch, so it cannot switch commit
 mode on. Everything here was tested on Linux with Git 2.43.0, through the real
 bubblewrap, Landlock and seccomp stack.
