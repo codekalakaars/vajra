@@ -762,10 +762,13 @@ ceiling: the most any helper may get.
   agent can write.
 - A helper works on a private copy of the last commit: uncommitted changes are
   not in it, nor is `node_modules`.
-- A request beyond the ceiling waits for your answer in the dashboard. Open the
-  session there to see it. A headless session refuses it.
+- A request beyond the ceiling waits for your answer in the dashboard. Its
+  session is marked in the list; open it to answer. A headless session refuses
+  the request.
 - The project is not changed. When the session ends, Vajra prints where each
-  patch is and the command that applies it. Read it first.
+  patch is and the command that applies it. Read it first. A patch is kept for 30
+  days, then removed when a later `--delegate` session starts.
+- Claude is told which hosts a helper was refused, so it can ask for them.
 - **What a helper reads can come back to Claude**, and that includes OpenCode's
   own login and saved conversations.
 

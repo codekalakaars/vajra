@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { rmSync, writeFileSync } from 'node:fs'
+import { rmSync, rmdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { safe } from '../activity/sanitize.js'
@@ -15,7 +15,8 @@ import { ResultRefused, collectResult, type Change } from './result.js'
 // Runs one approved helper from start to end, on the host: its copy, its own ordinary Vajra session, and the patch from what it left.
 
 const MAX_OUTPUT_BYTES = 16 * 1024 * 1024
-const KEPT_ERRORS = 4096
+const KEPT_ERRORS = 64 * 1024
+const MAX_HOSTS_TOLD = 10
 const KILL_AFTER_MS = 15_000
 const DRAIN_MS = 10_000
 
@@ -46,6 +47,12 @@ export function helperPolicy(request: DelegateRequest): Record<string, unknown> 
     network: { mode: 'restricted', presets: [...presets], allow: [...request.hosts] },
     env: { mode: 'filtered' },
   }
+}
+
+// The hosts the helper's session was refused. The helper can print such a line itself, which gains it nothing: this is only ever text for the main agent, like the reply.
+export function refusedHosts(stderr: string): string[] {
+  const hosts = [...stderr.matchAll(/^vajra: network denied ([a-z0-9.-]{1,253}:\d{1,5}) /gm)].map(match => match[1] as string)
+  return [...new Set(hosts)].slice(0, MAX_HOSTS_TOLD)
 }
 
 interface Ran {
@@ -126,7 +133,9 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
         if (ran.code === 124) return { kind: 'limit', message: 'the helper went over a memory, process or disk limit and was stopped' }
         if (ran.code === 125 || ran.code === 127 || ran.code === null) return { kind: 'not-started', message: 'the helper\'s session could not be started; the user can see why in Vajra' }
         const reply = adapter.reply(ran.stdout)
-        if (ran.code !== 0 || reply.error !== null) return { kind: 'agent-failed', message: reply.error ?? `${request.agent} ended with exit code ${ran.code}` }
+        const refused = refusedHosts(ran.stderr)
+        const network = refused.length === 0 ? '' : `; the network refused it ${refused.join(', ')}`
+        if (ran.code !== 0 || reply.error !== null) return { kind: refused.length === 0 ? 'agent-failed' : 'blocked', message: `${reply.error ?? `${request.agent} ended with exit code ${ran.code}`}${network}` }
         if (!ran.clean) return { kind: 'agent-failed', message: 'the helper\'s session did not end cleanly, so its files were not read' }
         rmSync(taskFile, { force: true })
         const { patch, changes } = await collectResult(copy, { write: request.write, hide: options.hide })
@@ -134,7 +143,7 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
         writeFileSync(patchFile, patch, { mode: 0o600, flag: 'wx' })
         options.publish(id, { summary: reply.text ?? '(the helper gave no closing message)', patch })
         options.finished?.(id, { patchFile, changes })
-        return { kind: 'ok', message: changes.length === 0 ? 'the helper finished and changed nothing' : `the helper finished and changed ${changes.length} ${changes.length === 1 ? 'file' : 'files'}` }
+        return { kind: 'ok', message: `${changes.length === 0 ? 'the helper finished and changed nothing' : `the helper finished and changed ${changes.length} ${changes.length === 1 ? 'file' : 'files'}`}${network}` }
       } catch (error) {
         options.tell(id, safe(error instanceof Error ? error.message : String(error)))
         if (error instanceof ResultRefused) return { kind: 'result-refused', message: 'what the helper left could not be handed on safely; the user can see why in Vajra' }
@@ -145,6 +154,8 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
         // Only the patch is kept.
         for (const path of [work, join(dir, 'record.git'), ...(cache === null ? [] : [cache])]) removeTree(path)
         rmSync(join(dir, 'policy.json'), { force: true })
+        // Fails, as it should, when there is a patch in it.
+        try { rmdirSync(dir) } catch { /* kept */ }
       }
     }
     return { done: run(), stop }

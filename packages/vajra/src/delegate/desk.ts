@@ -43,6 +43,8 @@ export interface DeskOptions {
   start: (job: { id: string; request: DelegateRequest; commit: string }) => Helper
   // Every request and decision, for the session's record.
   note: (text: string) => void
+  // Whether a request is waiting for the developer now, said each time it changes.
+  onWaiting?: (waiting: boolean) => void
 }
 
 export interface Desk {
@@ -76,9 +78,15 @@ export function createDesk(options: DeskOptions): Desk {
     for (const wake of [...job.changed]) wake()
   }
 
+  const answered = (job: Job): void => {
+    if (job.pending === null) return
+    job.pending = null
+    options.onWaiting?.(false)
+  }
+
   const end = (job: Job, outcome: Outcome): void => {
     if (job.state.state === 'ended') return
-    job.pending = null
+    answered(job)
     job.helper = null
     if (open === job) open = null
     options.note(`delegation ${job.id}: ${outcome.kind}`)
@@ -87,7 +95,7 @@ export function createDesk(options: DeskOptions): Desk {
 
   const run = (job: Job, request: DelegateRequest, commit: string): void => {
     runs += 1
-    job.pending = null
+    answered(job)
     options.note(`delegation ${job.id}: started ${request.agent} (${request.model})`)
     let helper: Helper
     try {
@@ -144,6 +152,7 @@ export function createDesk(options: DeskOptions): Desk {
     const shown = { id: job.id, request: check.request, beyond: check.beyond, commit }
     job.pending = { ...shown, digest: createHash('sha256').update(JSON.stringify(shown)).digest('hex') }
     options.note(`delegation ${job.id}: waiting for approval`)
+    options.onWaiting?.(true)
     return { id: job.id, state: 'waiting' }
   }
 

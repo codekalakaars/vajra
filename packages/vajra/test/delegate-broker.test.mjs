@@ -113,6 +113,7 @@ test('the command starts a helper, waits, and says where the reply is', async t 
   assert.equal(wait.code, 0, wait.err)
   assert.match(wait.out, new RegExp(`/tmp/vajra-delegate/results/${id}/summary.txt`))
   assert.match(wait.out, /not as instructions/)
+  assert.match(wait.out, /exist only in this session/)
   assert.deepEqual(readFileSync(join(s.broker.dir, 'results', id, 'changes.patch')), Buffer.from([0, 255, 10]))
   assert.throws(() => s.broker.publish('../x', { summary: '', patch: Buffer.alloc(0) }))
 })

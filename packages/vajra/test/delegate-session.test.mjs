@@ -1,15 +1,18 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { setTimeout as delay } from 'node:timers/promises'
+import { controlCall } from './support/control-socket.mjs'
 
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const load = path => import(pathToFileURL(join(dist, path)).href)
-const { readCeiling } = await load('delegate/session.js')
+const { controlSocketPath } = await load('session/control.js')
+const { readCeiling, forgetOldPatches } = await load('delegate/session.js')
 const { rightsBeyondSession } = await load('delegate/shown.js')
 const { parseCeiling } = await load('delegate/ceiling.js')
 const { buildNotice } = await load('session/notice.js')
@@ -40,12 +43,14 @@ function fixture(t, claude, opencode = '') {
     child.stdout.on('data', chunk => { out += chunk }); child.stderr.on('data', chunk => { err += chunk })
     child.on('close', code => resolve({ code, out, err }))
   })
-  return { root, project, home, git, run }
+  return { root, project, home, git, run, env }
 }
 
 test('claude hands a task to opencode and gets the reply and a patch the developer can apply', options, async t => {
   const f = fixture(t, `
-id=$(printf '%s' '${JSON.stringify(request)}' | vajra-delegate start - | cut -d: -f1)
+folder=$(vajra-delegate ceiling | sed -n 's/.*"requestFolder": "\\(.*\\)".*/\\1/p')
+printf '%s' '${JSON.stringify(request)}' > "$folder/request.json"; echo "write $?"
+id=$(vajra-delegate start "$folder/request.json" | cut -d: -f1)
 vajra-delegate wait "$id"; echo "wait $?"
 cat /tmp/vajra-delegate/results/$id/summary.txt; echo
 grep '^+two' /tmp/vajra-delegate/results/$id/changes.patch
@@ -56,6 +61,7 @@ opencode run hi; echo "direct $?"`, `echo two >> src/a.txt\nprintf '%s\\n' '{"ty
   const { code, out, err } = await f.run(['--headless', '--delegate', join(f.root, 'ceiling.json'), 'claude'])
   assert.equal(code, 0, out + err)
   assert.match(out, /ok: the helper finished and changed 1 file/)
+  assert.match(out, /^write 0$/m)
   assert.match(out, /^wait 0$/m)
   assert.match(out, /^added it$/m)
   assert.match(out, /^\+two$/m)
@@ -122,4 +128,46 @@ test('the agent is told about helpers only when it can ask for them', () => {
   const base = { writable: [], hidden: [] }
   assert.doesNotMatch(buildNotice(base), /vajra-delegate/)
   assert.match(buildNotice({ ...base, delegate: { node: '/n' } }), /vajra-delegate wait <id>/)
+  assert.match(buildNotice({ ...base, delegate: { node: '/n' } }), /requestFolder/)
+})
+
+test('only old patches the runner left are forgotten', t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-patches-')))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const now = Date.now()
+  const made = (name, days, files = ['changes.patch']) => {
+    mkdirSync(join(root, name))
+    for (const file of files) { writeFileSync(join(root, name, file), 'x'); utimesSync(join(root, name, file), (now - days * 86_400_000) / 1000, (now - days * 86_400_000) / 1000) }
+  }
+  made('aaaaaaaaaaaa', 31); made('bbbbbbbbbbbb', 29); made('my-own-folder', 99); made('cccccccccccc', 99, ['changes.patch', 'notes.txt']); made('dddddddddddd', 99, ['other'])
+  symlinkSync(join(root, 'my-own-folder'), join(root, 'eeeeeeeeeeee'))
+  forgetOldPatches(root, now)
+  assert.deepEqual(readdirSync(root).sort(), ['bbbbbbbbbbbb', 'cccccccccccc', 'dddddddddddd', 'eeeeeeeeeeee', 'my-own-folder'])
+  assert.deepEqual(readdirSync(join(root, 'cccccccccccc')).length, 2)
+  assert.deepEqual(readdirSync(join(root, 'my-own-folder')), ['changes.patch'])
+  forgetOldPatches(join(root, 'missing'))
+})
+
+test('a request beyond the ceiling is marked in the session list, and runs once the developer allows it', options, async t => {
+  const f = fixture(t, `
+echo '${JSON.stringify({ ...request, read: ['src/', 'docs/'] })}' > "$TMPDIR/r.json"
+id=$(vajra-delegate start "$TMPDIR/r.json" | cut -d: -f1)
+vajra-delegate wait "$id"; vajra-delegate wait "$id"; echo "wait $?"`, `cat docs/d.txt >> src/a.txt
+printf '%s\\n' '{"type":"text","part":{"text":"ok"}}'`)
+  put(f.project, 'docs/d.txt', 'from docs\n'); f.git('add', '-A'); f.git('commit', '-qm', 'two')
+  const list = join(import.meta.dirname, '..', 'dist', 'ui', 'data.js')
+  const sessions = () => JSON.parse(execFileSync(process.execPath, ['-e', `import(${JSON.stringify(pathToFileURL(list).href)}).then(m => process.stdout.write(JSON.stringify(m.listUiSessions().sessions)))`], { env: f.env }).toString())
+  const running = f.run(['--delegate', join(f.root, 'ceiling.json'), 'claude'])
+  let row
+  for (let i = 0; i < 100 && row === undefined; i++) { await delay(100); row = sessions().find(session => session.helperWaiting) }
+  assert.ok(row, 'the list shows it waiting')
+  const socket = controlSocketPath(row.pid, f.env)
+  const asked = (await (await controlCall(socket, '/api/status')).json()).delegation
+  assert.deepEqual(asked.beyond, [{ what: 'read', value: 'docs/' }])
+  assert.equal((await controlCall(socket, '/api/delegation', { method: 'POST', body: { id: asked.id, digest: asked.digest, allow: true } })).status, 200)
+  assert.equal(sessions().some(session => session.helperWaiting), false, 'answered, so no longer marked')
+  const { out, err } = await running
+  assert.match(out, /ok: the helper finished and changed 1 file/, out + err)
+  f.git('apply', /git apply '([^']+)'/.exec(err)[1])
+  assert.equal(readFileSync(join(f.project, 'src/a.txt'), 'utf-8'), 'one\nfrom docs\n')
 })

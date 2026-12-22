@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 
 const load = path => import(pathToFileURL(join(import.meta.dirname, '..', 'dist', path)).href)
-const { createRunner, helperPolicy } = await load('delegate/run.js')
+const { createRunner, helperPolicy, refusedHosts } = await load('delegate/run.js')
 const { HELPER_ADAPTERS, MAX_SUMMARY_BYTES } = await load('delegate/adapters.js')
 const { lastCommit } = await load('delegate/copy.js')
 const { probeBubblewrap } = await load('view/launch.js')
@@ -91,7 +91,7 @@ ${say('done')}`)
   t.after(() => server.close())
   const file = join(f.root, 'bin/opencode')
   writeFileSync(file, readFileSync(file, 'utf-8').replace('__PORT__', String(server.address().port)))
-  assert.equal((await f.start().done).kind, 'ok', f.told.join('\n'))
+  assert.deepEqual(await f.start().done, { kind: 'ok', message: 'the helper finished and changed 1 file; the network refused it example.com:443' }, f.told.join('\n'))
   const patch = f.published.get('abcdefabcdef').patch.toString()
   assert.match(patch, /^\+fetch 7$/m)
   assert.match(patch, /^\+host 7$/m)
@@ -114,7 +114,7 @@ test('a failing agent comes back with its own reason and nothing else from its o
   const f = await fixture(t, `echo x > src/x.txt\nprintf '%s\\n' '${JSON.stringify(event)}'\nexit 1`)
   assert.deepEqual(await f.start().done, { kind: 'agent-failed', message: 'provider.limit: Free limit reached' })
   assert.equal(f.published.size, 0)
-  assert.deepEqual(readdirSync(join(f.helpers, 'abcdefabcdef')), [])
+  assert.equal(existsSync(join(f.helpers, 'abcdefabcdef')), false)
 })
 
 test('an unsafe result is refused, and only the developer is told where', options, async t => {
@@ -166,4 +166,16 @@ test('OpenCode output is read line by line, whatever else is in it', () => {
   const long = reply(lines({ type: 'text', part: { text: '\u00e9'.repeat(MAX_SUMMARY_BYTES) } })).text
   assert.ok(Buffer.byteLength(long) < MAX_SUMMARY_BYTES + 100 && !long.includes('\ufffd'))
   assert.deepEqual(command('m', '/f').slice(0, 2), ['opencode', 'run'])
+})
+
+test('a helper that fails after a refused host comes back as blocked', options, async t => {
+  const f = await fixture(t, `curl -s https://example.com || node -e 'fetch("https://example.com").catch(() => 0)'; exit 3`)
+  assert.deepEqual(await f.start().done, { kind: 'blocked', message: 'opencode ended with exit code 3; the network refused it example.com:443' }, f.told.join('\n'))
+  assert.equal(existsSync(join(f.helpers, 'abcdefabcdef')), false, 'a helper with no patch leaves no folder')
+})
+
+test('refused hosts are plain names, each once and only a few', () => {
+  const line = host => `vajra: network denied ${host} (not in the allowlist)`
+  assert.deepEqual(refusedHosts([line('a.example:443'), line('a.example:443'), line('b.example:80'), 'x ' + line('c.example:1'), line('\u001b[31mbad:443'), line('two words:443')].join('\n')), ['a.example:443', 'b.example:80'])
+  assert.equal(refusedHosts(Array.from({ length: 50 }, (_, i) => line(`h${i}.example:443`)).join('\n')).length, 10)
 })

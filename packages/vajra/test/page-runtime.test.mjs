@@ -3612,3 +3612,12 @@ test('dashboard: with no request waiting there is no card', async () => {
   await h.flush()
   assert.doesNotMatch(h.textOf('detail'), /asks for a helper/)
 })
+
+test('a helper request in a session that is not selected shows on its row', async () => {
+  const { harness: h } = bootDashboard({ sessions: [uiSummary('sess-1'), uiSummary('sess-2', { helperWaiting: true })], details: { 'sess-1': uiDetail() } })
+  await h.flush()
+  assert.match(h.textOf('session-list'), /helper waiting for your answer/)
+  const { harness: quiet } = bootDashboard({ sessions: [uiSummary('sess-1')], details: { 'sess-1': uiDetail() } })
+  await quiet.flush()
+  assert.doesNotMatch(quiet.textOf('session-list'), /helper waiting/)
+})

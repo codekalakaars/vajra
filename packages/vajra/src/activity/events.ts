@@ -82,6 +82,8 @@ export interface SessionMeta {
   allowlistSize?: number | null
   procStartTime?: string
   policyHash?: string
+  // A helper request is waiting for the developer's answer in the dashboard.
+  helperWaiting?: true
   overload?: { level: 'warning' | 'critical'; why: string;   actsAt?: number }
   cgroup?: {
     mode: 'auto' | 'explicit' | 'off'

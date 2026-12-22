@@ -177,3 +177,17 @@ test('every decision is noted', async () => {
   assert.deepEqual(d.notes.map(note => note.replace(id, 'ID')), ['delegation ID: waiting for approval', 'delegation ID: allowed once by the developer', 'delegation ID: started opencode (m)', 'delegation ID: ok'])
   assert.equal(await d.wait('unknown', 10), null)
 })
+
+test('the dashboard list hears when a request starts and stops waiting, however it ends', async () => {
+  for (const settle of [(d, id) => d.decide(id, d.pending().digest, true), (d, id) => d.decide(id, d.pending().digest, false), (d, id) => d.stop(id), d => d.close()]) {
+    const heard = []
+    const d = desk({ onWaiting: waiting => heard.push(waiting) })
+    const { id } = await d.submit(outside)
+    assert.deepEqual(heard, [true])
+    await settle(d, id)
+    assert.deepEqual(heard, [true, false])
+  }
+  const heard = []
+  await desk({ onWaiting: waiting => heard.push(waiting) }).submit(inside)
+  assert.deepEqual(heard, [], 'a request inside the ceiling never waits')
+})

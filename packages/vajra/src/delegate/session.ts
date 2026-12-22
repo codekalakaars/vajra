@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync } from 'node:fs'
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync, rmdirSync, unlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import { safe } from '../activity/sanitize.js'
@@ -16,6 +16,7 @@ import { createRunner } from './run.js'
 // Everything one session needs to hand tasks to helpers, made when it starts with --delegate and closed with it.
 
 const MAX_CEILING_BYTES = 1024 * 1024
+const PATCH_DAYS = 30
 
 export interface DelegationSession {
   desk: Desk
@@ -75,6 +76,23 @@ function describeChanges(id: string, file: string, changes: readonly Change[]): 
   ]
 }
 
+// Patches nobody applied would otherwise pile up. Only what the runner itself leaves is touched: a folder with a delegation's name holding a patch and nothing else.
+export function forgetOldPatches(root: string, now = Date.now()): void {
+  let names: string[] = []
+  try { names = readdirSync(root) } catch { return }
+  for (const name of names) {
+    if (!/^[0-9a-f]{12}$/.test(name)) continue
+    const dir = join(root, name)
+    try {
+      const patch = join(dir, 'changes.patch')
+      if (!lstatSync(dir).isDirectory() || now - lstatSync(patch).mtimeMs < PATCH_DAYS * 86_400_000) continue
+      if (readdirSync(dir).length !== 1) continue
+      unlinkSync(patch)
+      rmdirSync(dir)
+    } catch { /* not a finished delegation, or already gone */ }
+  }
+}
+
 export async function openDelegation(options: {
   file: string
   projectRoot: string
@@ -84,6 +102,7 @@ export async function openDelegation(options: {
   // What this session's own agent may do, for saying what helpers have beyond it.
   own: ConfigView
   note: (text: string) => void
+  onWaiting?: (waiting: boolean) => void
   env?: NodeJS.ProcessEnv
 }): Promise<DelegationSession> {
   const env = options.env ?? process.env
@@ -97,6 +116,8 @@ export async function openDelegation(options: {
   const root = join(data, 'vajra', 'delegations')
   if (inside(existingRealPath(root), realpathSync(options.projectRoot))) throw new DelegateError('--delegate: the folder for helpers\' copies is inside the project; set XDG_DATA_HOME to a folder outside it')
 
+  forgetOldPatches(root)
+
   const left: string[] = []
   let broker: DelegateBroker | null = null
   const desk = createDesk({
@@ -104,6 +125,7 @@ export async function openDelegation(options: {
     base: () => lastCommit(options.projectRoot),
     canApprove: () => !options.headless,
     note: options.note,
+    ...(options.onWaiting !== undefined ? { onWaiting: options.onWaiting } : {}),
     start: createRunner({
       project: options.projectRoot, root, hide: ceiling.hide, home: options.home, env,
       publish: (id, files) => { broker?.publish(id, files) },

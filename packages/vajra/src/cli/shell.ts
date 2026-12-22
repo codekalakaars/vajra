@@ -843,6 +843,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
       delegation = await (await import('../delegate/session.js')).openDelegation({
         file: options.delegate, projectRoot, agent: request.kind === 'command' ? request.agent : undefined, headless, home: process.env.HOME ?? homedir(),
         own: { default: own.default, files: own.files }, note: text => { currentActivityLog()?.note(text) },
+        onWaiting: waiting => { currentActivityLog()?.setHelperWaiting(waiting) },
       })
       for (const line of delegation.messages) process.stderr.write(displayLine(`vajra: ${line}`))
     }
@@ -869,6 +870,8 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
       controlsReady = true
       learnSessionStarted = true
       control ??= await startControlOnce()
+      // A restart opens a new record, and a request may still be waiting from before it.
+      if (delegation !== null && delegation.desk.pending() !== null) currentActivityLog()?.setHelperWaiting(true)
       if (pendingSignal !== null) {
         const early = pendingSignal
         pendingSignal = null
