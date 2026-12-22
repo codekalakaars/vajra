@@ -1,7 +1,7 @@
 {
   "name": "vajra-monorepo",
   "private": true,
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "Vajra: confine a shell so an AI coding agent running inside it cannot go haywire",
   "license": "Apache-2.0",
   "repository": {

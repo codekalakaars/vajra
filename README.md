@@ -16,7 +16,7 @@ start rather than run a weaker sandbox.
 
 ## Install
 
-Vajra 0.0.1 is experimental. It needs Linux on x86_64 or arm64 with glibc,
+Vajra 0.0.2 is experimental. It needs Linux on x86_64 or arm64 with glibc,
 Node 22.13 or later and bubblewrap:
 
 ```bash
@@ -76,8 +76,9 @@ Good to know:
 - **No policy file needed, and a checkout one does not count.** Only the
   current directory is confined, under the balanced preset (or your
   configuration) in memory: it is read-only, except that new files can be
-  created in its root (unless a hidden secret sits directly there). Give one session more with `--allow-write`,
-  `--allow-delete` or `--deny-read`, reuse an earlier session's grants with
+  created in its root (unless a hidden secret sits directly there). Let one session edit a folder with
+  `--allow-edit <path>` (or set single rights with `--allow-write`,
+  `--allow-delete` and `--deny-read`), reuse an earlier session's grants with
   `--permissions-from <session>`, or apply a policy file for that run alone
   with `--policy <path>` (passing the flag is the consent; the source and
   its hash are recorded with the session). `vajra init` prints or exports a
@@ -115,6 +116,9 @@ The [quick start](docs/quickstart.md) walks through it, and the
   [docs/network-policy.md](docs/network-policy.md).
 - **Git metadata** — read-only by default, with credential-scrubbed config;
   commit mode is an explicit opt-in (see [docs/git-access.md](docs/git-access.md)).
+- **Commands you did not intend, as a guard against mistakes** — publishing a
+  package or changing infrastructure (`npm publish`, `terraform apply`) is
+  refused until you allow it. See [docs/command-rules.md](docs/command-rules.md).
 - **The machine's resources, partially** — overload protection and a
   disk-growth cap are on by default, so a runaway session is stopped
   (exit 124) instead of filling the disk or starving the machine. See
@@ -146,6 +150,13 @@ Read this before trusting Vajra with an agent you do not trust:
   variables).
 - **Names and metadata inside granted directories are visible**, and a
   pathname Unix socket inside a granted directory remains reachable.
+- **A command rule with words stops mistakes, not a determined agent.** The
+  full path, another tool or a few lines of code get round `npm publish`. Keep
+  the registry off the allowlist if publishing must be impossible.
+- **An image you copy can be read by the agent** while you are at the keyboard,
+  unless you start with `--no-clipboard-images`. Clipboard text is never read.
+- **A helper's reading can come back to Claude** (`--delegate`, experimental),
+  OpenCode's own login and saved conversations included.
 - **Git commit mode** lets the agent move any branch, and some hidden Git
   state is detected after the fact rather than prevented.
 - **The dashboard token is powerful, and sits on a command line.** Anyone
@@ -175,7 +186,7 @@ that proves it, and the residual risks — is in
 - [Quick start](docs/quickstart.md) — install, first run,
   allowing a host, restarting a session.
 - [Command reference](docs/cli.md) — every command, flag and exit code.
-- [Supported systems](docs/support.md) — the 0.0.1 support promise:
+- [Supported systems](docs/support.md) — the 0.0.2 support promise:
   kernel, architecture, agents and ecosystems.
 - [Session policy](docs/project-policy.md) — the policy-file format you can
   pass for one run with `--policy`, and why a checkout `.vajra.json` is
@@ -184,6 +195,8 @@ that proves it, and the residual risks — is in
   every project (`vajra config`).
 - [Session settings](docs/settings.md) — defaults for new sessions, global and
   per project, and one session's own choices in the dashboard (`vajra settings`).
+- [Command rules](docs/command-rules.md) — which commands are refused at first,
+  and how to block or allow one.
 - [Agents](docs/agents.md) and [measured agent hosts](docs/agent-hosts.md)
   — what each profile grants and reaches.
 - [Network policy](docs/network-policy.md), [ecosystems](docs/ecosystems.md),
