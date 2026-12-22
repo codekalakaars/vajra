@@ -167,6 +167,9 @@ running.
 | Every package | `pnpm test:all` |
 | The [evals](evals.md) | from `packages/vajra`: `node evals/run-evals.mjs` |
 
+From the repository root, `pnpm test:rust` runs the Rust addon's Cargo tests, and
+`pnpm lint` runs Clippy on all Rust targets and treats warnings as errors.
+
 Always use `run-suite.sh` for the full suite. It takes a machine-wide lock so
 only one full run happens at a time, runs at low priority with limited
 parallelism (`VAJRA_TEST_CONCURRENCY`, default 4), and has an idle watchdog
