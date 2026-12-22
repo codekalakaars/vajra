@@ -64,6 +64,7 @@ export interface EgressProxy {
   readonly socketPath: string
   readonly stats: ProxyStats
   addAllow(entries: readonly string[]): void
+  removeAllow(entries: readonly string[]): void
   close(): Promise<void>
 }
 
@@ -130,6 +131,13 @@ function requirePrivateDirectory(socketPath: string): void {
   if (uid !== undefined && info.uid !== uid) {
     throw new Error(`refusing to start the egress proxy: ${directory} is owned by uid ${info.uid}, not ${uid}`)
   }
+}
+
+interface Route {
+  client: Socket
+  upstreams: Set<Socket>
+  open: boolean
+  revoked: boolean
 }
 
 const TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
@@ -328,6 +336,8 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
   const onUnexpectedClose = options.onUnexpectedClose ?? (() => {})
   const stats: ProxyStats = { connections: 0, allowed: 0, denied: 0, failed: 0, active: 0 }
   const sockets = new Set<Socket>()
+  // The requests under way and the open tunnels for each named host, so removing the host can end them.
+  const routes = new Map<string, Set<Route>>()
   let closing = false
 
   const track = (socket: Socket): Socket => {
@@ -347,10 +357,31 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
     }
   }
 
-  const connectOne = (address: string, family: number, port: number): Promise<Socket> => new Promise((resolve, reject) => {
+  // Follows one request from the allowlist check until its client is gone. Revoking is remembered on the request, so removing a host and adding it back does not let through one that was under way.
+  const follow = (target: string, client: Socket): Route => {
+    const route: Route = { client, upstreams: new Set(), open: false, revoked: false }
+    const held = routes.get(target) ?? new Set<Route>()
+    routes.set(target, held)
+    held.add(route)
+    client.once('close', () => {
+      held.delete(route)
+      if (held.size === 0 && routes.get(target) === held) routes.delete(target)
+    })
+    return route
+  }
+
+  // An open tunnel is cut. A request still being connected loses its attempts and is then answered with a refusal.
+  const revoke = (route: Route): void => {
+    route.revoked = true
+    for (const upstream of route.upstreams) upstream.destroy(new Error('the host was removed from the allowlist'))
+    if (route.open) route.client.destroy()
+  }
+
+  const connectOne = (address: string, family: number, port: number, onSocket?: (socket: Socket) => void): Promise<Socket> => new Promise((resolve, reject) => {
     let socket: Socket
     try {
       socket = track(connector({ address, port, family }))
+      onSocket?.(socket)
     } catch (error) {
       reject(error instanceof Error ? error : new Error(String(error)))
       return
@@ -513,10 +544,14 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
         finish(403, `Denied port ${port}; only TCP ${ALLOWED_PORTS.join(', ')} is permitted.\n`, host, port)
         return
       }
-      if (options.learn !== true && !allow.has(`${host}:${port}`)) {
+      const refuse = (): void => {
         finish(403, `Denied ${host}:${port}; add it to this session's network allowlist in the dashboard (vajra ui).\n`, host, port)
+      }
+      if (options.learn !== true && !allow.has(`${host}:${port}`)) {
+        refuse()
         return
       }
+      const route = follow(`${host}:${port}`, client)
 
       let records: readonly ResolvedAddress[]
       try {
@@ -534,6 +569,10 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
           port,
           'failed',
         )
+        return
+      }
+      if (route.revoked) {
+        refuse()
         return
       }
       if (!Array.isArray(records) || records.length === 0) {
@@ -557,11 +596,17 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
       let lastError: Error | null = null
       for (const record of checked) {
         try {
-          upstream = await connectOne(record.address, record.family, port)
+          upstream = await connectOne(record.address, record.family, port, socket => route.upstreams.add(socket))
           break
         } catch (error) {
           lastError = error instanceof Error ? error : new Error(String(error))
+          if (route.revoked || closing) break
         }
+      }
+      if (route.revoked) {
+        upstream?.destroy()
+        refuse()
+        return
       }
       if (upstream === null) {
         const timedOut = lastError !== null && /timed out/.test(lastError.message)
@@ -579,6 +624,7 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
         return
       }
 
+      route.open = true
       client.setTimeout(0)
       const remainder = data.subarray(end + 4)
       try {
@@ -659,6 +705,12 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
     addAllow(entries: readonly string[]): void {
       for (const entry of entries) {
         if (isValidLiveAllowEntry(entry)) allow.add(entry)
+      }
+    },
+    removeAllow(entries: readonly string[]): void {
+      for (const entry of entries) {
+        if (!allow.delete(entry)) continue
+        for (const route of routes.get(entry) ?? []) revoke(route)
       }
     },
     async close(): Promise<void> {

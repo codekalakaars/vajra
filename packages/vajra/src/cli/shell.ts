@@ -389,19 +389,22 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         command: request.kind === 'command' ? redactArgv(request.command) : null,
         overrides: { ...(options.grants ?? noGrants()), from: options.permissionsFrom ?? null, network: options.networkMode ?? null, git: options.gitMode ?? null },
       }
+      // Each revision starts from the one before it: a settings change must not bring back a host removed since the start, nor a network change an old setting.
+      let latest: PermissionRecord = permissions
+      const revise = (changes: Partial<PermissionRecord>): void => {
+        const next: PermissionRecord = { ...latest, policySource: 'dashboard', ...changes }
+        recordPermissions(activityRoot(), sessionId, next)
+        latest = next
+      }
       const recordNetwork = (policy: NetworkPolicy): void => {
         const rule = { mode: policy.mode, presets: [...policy.presets], allow: [...policy.allow] }
-        recordPermissions(activityRoot(), sessionId, {
-          ...permissions,
-          policySource: 'dashboard',
-          rules: { ...(permissions.rules as Record<string, unknown>), network: rule },
-          network: { ...permissions.network, hosts: [...policy.effective] },
+        revise({
+          rules: { ...(latest.rules as Record<string, unknown>), network: rule },
+          network: { ...latest.network, hosts: [...policy.effective] },
         })
       }
       const recordSettings = (resolved: ResolvedSettings): void => {
-        recordPermissions(activityRoot(), sessionId, {
-          ...permissions,
-          policySource: 'dashboard',
+        revise({
           settings: Object.fromEntries(SETTINGS.map(def => [def.name, { value: resolved[def.name].value, source: resolved[def.name].source }])),
           // The broker still exists after a live "off", but the session can no longer be handed an image, which is what this field says.
           ...(permissions.clipboard === undefined ? {} : { clipboard: { images: permissions.clipboard.images && resolved.clipboardImages.value !== false } }),
@@ -744,11 +747,13 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
           const checked = checkChange()
           if (!controlsReady || session === undefined || network.current === null || checked.report.kind !== 'live' || checked.pending === null) return false
           try { session.recordNetwork(checked.pending) } catch { return false }
-          if (!network.addAllow(checked.report.added)) return false
+          const { added, removed = [] } = checked.report
+          if (!network.removeAllow(removed) || !network.addAllow(added)) return false
           session.applied = checked.pendingText
           session.network = checked.pending
           try { session.refreshNotice?.([...checked.pending.effective]) } catch {}
-          if (checked.report.added.length > 0) currentActivityLog()?.note(`network allowlist extended while the session ran (no restart): ${checked.report.added.join(', ')}`)
+          if (added.length > 0) currentActivityLog()?.note(`network allowlist extended while the session ran (no restart): ${added.join(', ')}`)
+          if (removed.length > 0) currentActivityLog()?.note(`network allowlist reduced while the session ran (no restart): ${removed.join(', ')}`)
           return true
         },
         ready: () => controlsReady,

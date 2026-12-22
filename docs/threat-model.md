@@ -451,14 +451,14 @@ used at launch still refuses rules the kernel cannot express.
 - The dashboard's forwarded edit routes need its authentication, and the session refuses edits while the shell is starting.
 - An entry the parser would refuse is ignored, by one shared predicate (`isValidLiveAllowEntry`): not a lowercase DNS name (a punycode or single-label name is one, and is accepted) on an allowed port written without a leading zero, and never an IP literal in any spelling, an uppercase or trailing-dot spelling, or an over-long label;
 - the session's reported allowlist contains only entries that predicate accepted.
-- Only additions are live
+- Additions and removals are live. A removed host is refused from the next CONNECT on, including one whose lookup or connection was under way, and its open tunnels are closed. In learning mode neither is live
 
-*Tests:* `packages/vajra/test/network-proxy.test.mjs` (`addAllow`, `addAllow accepts exactly the entries the policy parser accepts`, `a network session reports only the live entries addAllow actually accepted`), `packages/vajra/test/network-isolation.test.mjs` (a real shell is refused, extended by the host, then let through, and nothing else is added), `packages/vajra/test/control-live.test.mjs`, `packages/vajra/test/live-session.test.mjs`
+*Tests:* `packages/vajra/test/network-proxy.test.mjs` (`addAllow`, `addAllow accepts exactly the entries the policy parser accepts`, `a network session reports only the live entries addAllow actually accepted`, `removeAllow`), `packages/vajra/test/network-isolation.test.mjs` (a real shell is refused, extended by the host, then let through, and nothing else is added), `packages/vajra/test/control-live.test.mjs`, `packages/vajra/test/live-session.test.mjs`
 
 **Reach a session's control socket from the shell, or make the dashboard talk to a socket that is not the session's**
 
 - the socket is mode 0600 in a 0700 directory owned by the user under the state directory, which the view does not contain;
-- the dashboard contacts it only after verifying the recorded pid (owner, a `vajra` command line, start time), forwards only an explicit allowlist of calls (status, activity, folder list, rights, git, the three network writes and apply) with each request's fields checked and each answer rebuilt field by field, and bounds time and size;
+- the dashboard contacts it only after verifying the recorded pid (owner, a `vajra` command line, start time), forwards only an explicit allowlist of calls (status, activity, folder list, rights, git, the four network writes and apply) with each request's fields checked and each answer rebuilt field by field, and bounds time and size;
 - a path that exists and is not a socket is refused;
 
 *Tests:* `packages/vajra/test/control-live.test.mjs` (the socket, its mode, no TCP port, a page fetch refused, removal on close, a non-socket refused), `packages/vajra/test/live-session.test.mjs` (a running session owns no TCP listening socket), `packages/vajra/test/ui-control.test.mjs` (a real session: seen, allowed live, applied; a dead or unknown session refused; from inside the shell the control directory and socket are `ENOENT`), `packages/vajra/test/ui-control-forward.test.mjs` (every forwarded route reaches only its own session route with only known fields; wrong token/Host/Origin, an unknown session and an unverifiable one forward nothing), `packages/vajra/test/control-dir.test.mjs` (the control directory is private, dead sockets are swept, a planted link is never followed)

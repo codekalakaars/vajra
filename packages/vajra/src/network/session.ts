@@ -32,6 +32,7 @@ export interface NetworkSession {
   readonly learning: boolean
   readonly learned: readonly string[]
   addAllow(entries: readonly string[]): void
+  removeAllow(entries: readonly string[]): void
   close(): Promise<void>
   closeSync(): void
 }
@@ -162,7 +163,7 @@ export async function startNetworkSession(options: NetworkSessionOptions): Promi
     forgetKilled()
   }
 
-  const effective = [...options.allow]
+  let effective = [...options.allow]
   return {
     socketPath,
     get allow(): readonly string[] { return [...effective] },
@@ -170,6 +171,11 @@ export async function startNetworkSession(options: NetworkSessionOptions): Promi
       if (closed) return
       proxy.addAllow(entries)
       for (const entry of entries) if (isValidLiveAllowEntry(entry) && !effective.includes(entry)) effective.push(entry)
+    },
+    removeAllow(entries: readonly string[]): void {
+      if (closed) return
+      proxy.removeAllow(entries)
+      effective = effective.filter(entry => !entries.includes(entry))
     },
     denials,
     learning: options.learn === true,
@@ -207,6 +213,12 @@ export class NetworkSessionManager {
   addAllow(entries: readonly string[]): boolean {
     if (this.session === null) return false
     this.session.addAllow(entries)
+    return true
+  }
+
+  removeAllow(entries: readonly string[]): boolean {
+    if (this.session === null) return false
+    this.session.removeAllow(entries)
     return true
   }
 

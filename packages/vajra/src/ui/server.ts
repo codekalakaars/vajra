@@ -1113,6 +1113,13 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
           const picked = pickPostAnswer(answer)
           return send(res, picked.status, picked.body)
         }
+        if (req.method === 'POST' && action === 'network/remove') {
+          const body = await readJson(req)
+          const host = requiredString(body, 'host', 512)
+          const answer = await callControl(pid, 'POST', '/api/network/remove', { host })
+          const picked = pickPostAnswer(answer)
+          return send(res, picked.status, picked.body)
+        }
         if (req.method === 'POST' && action === 'network/mode') {
           const body = await readJson(req)
           const mode = requiredString(body, 'mode', 32)

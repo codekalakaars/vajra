@@ -9,6 +9,11 @@ once the first release is published.
 
 ### Added
 
+- **Remove a host while the session runs.** The dashboard's Network tab has
+  **Remove** beside each allowed host. It asks first, then the proxy refuses the
+  host at once and closes its open connections, with no restart, and the change
+  is recorded as a permissions revision. Taking one host out of a preset keeps
+  the preset's other hosts. Before this, a removal waited for a restart.
 - **Find a file or folder in the Files tab.** A search box above the permission
   tree finds a name anywhere in the project and narrows the tree to the matches,
   with the folders above them opened, so access can be changed in place without
