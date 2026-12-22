@@ -742,13 +742,17 @@ this is on can read an image you have copied whenever it asks, so use
 ## Handing a task to a helper
 
 **Experimental.** `vajra --delegate <file> claude` lets Claude ask Vajra to run
-OpenCode as a helper. The option goes before the agent's name. The file is the
-ceiling: the most any helper may get.
+OpenCode or Codex as a helper. The option goes before the agent's name. The ceiling
+file lists the helpers and models that can run without your approval. Codex runs
+with its workspace-write sandbox inside Vajra.
 
 ```json
 {
   "version": 1,
-  "helpers": { "opencode": ["opencode-go/subq-savant-1.4-free"] },
+  "helpers": {
+    "opencode": ["opencode-go/subq-savant-1.4-free"],
+    "codex": ["your-codex-model"]
+  },
   "read": ["src/", "test/", "package.json"],
   "write": ["test/"],
   "hide": ["src/keys/"],
@@ -758,9 +762,11 @@ ceiling: the most any helper may get.
 }
 ```
 
+Replace `your-codex-model` with a model available to your Codex installation.
+
 - The file is read once, and is refused inside the project or in a folder the
   agent can write, one you granted in your configuration included.
-- Folders you granted OpenCode in your configuration are not given to a helper.
+- A helper runs without the extra folders you granted that agent in your configuration.
 - A helper is not started if it could reach the project some other way, such as a
   project inside `~/.cache/opencode`, or a `PATH` folder that holds the project.
   Vajra names the folder.
@@ -773,8 +779,8 @@ ceiling: the most any helper may get.
   patch is and the command that applies it. Read it first. A patch is kept for 30
   days, then removed when a later `--delegate` session starts.
 - Claude is told which hosts a helper was refused, so it can ask for them.
-- **What a helper reads can come back to Claude**, and that includes OpenCode's
-  own login and saved conversations.
+- **What a helper reads can come back to Claude**, including the helper's own
+  login and saved conversations.
 
 ## Session permissions
 
