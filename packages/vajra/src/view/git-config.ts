@@ -119,7 +119,7 @@ export function discoverGitConfigProtection(
   const hookFolders = new Set<string>()
   const changeable = (path: string): boolean => {
     const to = followPath(path)
-    return [...to.links, to.end].some(item => [...writable, ...creatable].some(root => overlaps(projectRoot, root, item)))
+    return [...to.through, to.end].some(item => [...writable, ...creatable].some(root => overlaps(projectRoot, root, item)))
   }
   const hasUnresolvedSubmodule = repos.some(repo => repo.gitDir && !repo.worktree)
   for (const repo of uniqueRepos(repos)) {
@@ -146,9 +146,9 @@ export function discoverGitConfigProtection(
             throw new GitConfigProtectionError(`cannot resolve relative core.hooksPath from ${setting.origin}; a submodule worktree pointer does not safely identify every project path`)
           }
           const target = isAbsolute(value) ? value : `${repo.worktree ?? repo.cwd}${sep}${value}`
-          if (repo.readOnly && !changeable(target)) { hookFolders.add(resolve(target)); continue }
+          if (repo.readOnly && !changeable(target)) { hookFolders.add(target); continue }
           addTarget(target, 'directory', `core.hooksPath from ${setting.origin}`, projectRoot, policy, writable, hidden, paths, warnings)
-          hookFolders.add(resolve(target))
+          hookFolders.add(target)
         }
       }
     }
@@ -187,32 +187,34 @@ function gitDirsOf(repo: GitConfigRepo): string[] {
 }
 
 interface Followed {
-  links: string[]
+  /** The links on the way, and the folders the path left again by `..`: whoever can replace one of them decides where it leads. */
+  through: string[]
   end: string
   kind: 'file' | 'directory' | 'other' | 'missing'
 }
 
-/** Resolves a path one name at a time, keeping every link on the way: whoever can replace one of them decides where the path leads. */
+/** Resolves a path one name at a time, as the kernel does. */
 function followPath(path: string): Followed {
-  const links: string[] = []
+  let links = 0
+  const through: string[] = []
   const pending = path.split(sep).filter(Boolean)
   let current: string = sep
   while (pending.length > 0) {
     const part = pending.shift() as string
     if (part === '.') continue
-    if (part === '..') { current = dirname(current); continue }
+    if (part === '..') { through.push(current); current = dirname(current); continue }
     const next = join(current, part)
     const info = inspect(() => lstatSync(next), next)
-    if (info === null) return { links, end: join(next, ...pending), kind: 'missing' }
+    if (info === null) return { through, end: join(next, ...pending), kind: 'missing' }
     if (!info.isSymbolicLink()) { current = next; continue }
-    links.push(next)
-    if (links.length > 40) return { links, end: next, kind: 'missing' }
+    through.push(next)
+    if (++links > 40) return { through, end: next, kind: 'missing' }
     const target = readlinkSync(next)
     if (isAbsolute(target)) current = sep
     pending.unshift(...target.split(sep).filter(Boolean))
   }
   const info = statSync(current)
-  return { links, end: current, kind: info.isFile() ? 'file' : info.isDirectory() ? 'directory' : 'other' }
+  return { through, end: current, kind: info.isFile() ? 'file' : info.isDirectory() ? 'directory' : 'other' }
 }
 
 /** Null when the path is not there. Any other failure could hide a hook, so it stops the start. */
@@ -235,12 +237,14 @@ function addHookLinks(
   targets: Set<string>,
   warnings: Set<string>,
 ): void {
+  // A writable folder is a mount itself, and so is each folder above a hooks folder: neither can be replaced.
+  const replaceable = (path: string): boolean => writable.some(root => resolve(projectRoot, root) !== path && inside(resolve(projectRoot, root), path)) && ![...isHookFolder].some(folder => inside(path, folder) || folder === dirname(path))
   const within = (roots: readonly string[], path: string): boolean => roots.some(root => inside(resolve(projectRoot, root), path))
   const followed = [...folders].map(folder => ({ folder, to: followPath(folder) }))
   const isHookFolder = new Set(followed.map(({ to }) => to.end))
   const add = (shown: string, to: Followed, own: string | null, kind: 'file' | 'directory'): void => {
-    const changeable = to.links.find(link => link !== own && !isHookFolder.has(dirname(link)) && within(writable, link))
-    if (changeable !== undefined) throw new GitConfigProtectionError(`the Git hook ${shown} passes through the link ${changeable}, which is in a writable folder and cannot be kept read-only; point the hook straight at its script, or make that folder read-only`)
+    const changeable = to.through.find(path => path !== own && replaceable(path))
+    if (changeable !== undefined) throw new GitConfigProtectionError(`the Git hook ${shown} passes through ${changeable}, which is in a writable folder and cannot be kept read-only; point the hook straight at its script, or make that folder read-only`)
     if (!inside(projectRoot, to.end) || isHookFolder.has(dirname(to.end))) return
     if (to.kind === 'missing') {
       if (within([...writable, ...creatable], to.end)) throw new GitConfigProtectionError(`the Git hook ${shown} links to ${to.end}, which is missing and could be created during the session; create it first, or remove the link`)
@@ -250,10 +254,11 @@ function addHookLinks(
     if (to.kind !== kind) {
       throw new GitConfigProtectionError(`the Git hook ${shown} links to ${to.end}, which is not a ${kind} and could be replaced during the session; remove the link, or make that folder read-only`)
     }
+    if (kind === 'file' && statSync(to.end).nlink > 1) throw new GitConfigProtectionError(`the Git hook ${shown} links to ${to.end}, which has a second name (a hard link) that would stay writable; replace it with a copy of itself`)
     addTarget(to.end, kind, `the Git hook ${shown}`, projectRoot, policy, writable, hidden, targets, warnings)
   }
   for (const { folder, to } of followed) {
-    if (to.links.length > 0) add(folder, to, null, 'directory')
+    if (to.through.length > 0) add(folder, to, null, 'directory')
     if (to.kind !== 'directory') continue
     for (const name of inspect(() => readdirSync(to.end), to.end) ?? []) {
       const hook = join(to.end, name)

@@ -164,13 +164,20 @@ export function planView(projectReal: string, config: PermissionsConfig, create:
   const repos = scanned.repos
   // These pins are mounted after the writable binds; mounting them before would let the writable bind cover them again.
   const linkedCommit = linked !== null && gitMode === 'commit'
-  const protectedGit = linkedCommit
-    ? [...new Set([...scanned.paths, ...(linked as LinkedWorktree).protectedBinds])].sort()
-    : scanned.paths
-  if (linkedCommit) ensureLinkedCommitPieces(linked as LinkedWorktree)
   const nested = timingMeasure('nested-git-config-scan', () => collectNestedRepos(projectReal, hidden, scanned.roots))
   const known = new Set(repos.map(repo => repo.worktree ?? repo.cwd))
   const leading = writable.length + creatable.length > 0 ? nested.repos.filter(repo => !known.has(repo.cwd)) : []
+  const scannedPaths = new Set(scanned.paths)
+  for (const { gitDir, cwd } of leading) {
+    // The folder of the repository is read-only, but its Git folder, kept apart, is in a writable one.
+    if (gitDir === undefined || !writable.some(rel => gitDir.startsWith(`${join(projectReal, rel)}${sep}`)) || [...scannedPaths].some(path => gitDir.startsWith(`${path}${sep}`))) continue
+    for (const path of protectedGitPaths(gitDir, repos, cwd, projectReal, hidden)) scannedPaths.add(path)
+  }
+  const gitPins = [...scannedPaths].sort()
+  const protectedGit = linkedCommit
+    ? [...new Set([...gitPins, ...(linked as LinkedWorktree).protectedBinds])].sort()
+    : gitPins
+  if (linkedCommit) ensureLinkedCommitPieces(linked as LinkedWorktree)
   let configProtection = { paths: [] as string[], warnings: [] as string[], configFiles: [] as string[], hookTargets: [] as string[] }
   try {
     configProtection = timingMeasure('git-config-protection', () => discoverGitConfigProtection(projectReal, [...repos, ...leading], config, writable, hidden, gitMode === 'commit', creatable))

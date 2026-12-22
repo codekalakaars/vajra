@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -103,7 +103,7 @@ for (const [mode, extra] of MODES) {
     chain.hook('tools/v1.sh')
     chain.link('../tools/v1.sh', 'scripts/current')
     chain.link('../../scripts/current', '.git/hooks/pre-commit')
-    refused(chain, /hook .*pre-commit.* passes through the link .*scripts\/current/s)
+    refused(chain, /hook .*pre-commit.* passes through .*scripts\/current/s)
 
     const folder = fixture(t, { 'scripts/': FULL }, extra)
     folder.file('scripts/dir/a.txt')
@@ -268,4 +268,48 @@ test('files can be changed, renamed and moved beside a protected path', { skip }
   fx.git(fx.root, 'config', 'core.hooksPath', 'src/ci/hooks')
   const result = fx.session('set -e; git add src; git commit -qm one; git mv src/ci/a.txt src/ci/c.txt; git mv src/b.txt src/d.txt; mv src/d.txt src/ci/d.txt; rm src/ci/c.txt; mkdir src/ci/new; echo x > src/ci/new/x; rm -r src/ci/new; git add -A src; git commit -qm two; git switch -qc side HEAD~1; echo fine')
   assert.match(result.stdout, /^fine$/m, result.stderr)
+})
+
+test('a linked script with a second name refuses to start, because the other name would still be writable', { skip }, t => {
+  const fx = fixture(t, { 'src/': FULL })
+  fx.hook('src/check.sh')
+  linkSync(join(fx.root, 'src/check.sh'), join(fx.root, 'src/other.sh'))
+  fx.link('../../src/check.sh', '.git/hooks/pre-commit')
+  refused(fx, /src\/check\.sh.* hard link/s)
+})
+
+test('a Git folder kept apart in a writable folder is protected like any other', { skip }, t => {
+  const fx = fixture(t, { 'src/': FULL })
+  fx.file('src/a.txt')
+  fx.file('vendor/repo/a.txt')
+  const repo = join(fx.root, 'vendor/repo')
+  fx.git(repo, 'init', '-q', '--separate-git-dir', join(fx.root, 'src/meta'))
+  const result = fx.session(`mv src/meta src/moved && cp -r src/moved src/meta; ${fx.evil('src/meta/hooks/pre-commit')}; echo x >> src/meta/config`)
+  assert.doesNotMatch(result.stderr, /GIT SECURITY FAILURE/)
+  assert.deepEqual(fx.hostCommit(repo), { ran: false, status: 0, stderr: '' })
+})
+
+test('a path that leaves a linked or writable folder by .. is followed as the kernel does', { skip }, t => {
+  const folder = fixture(t, { 'src/': FULL })
+  folder.hook('src/check.sh')
+  folder.file('vendor/real/subdir/a.txt')
+  folder.file('vendor/repo/a.txt')
+  folder.git(join(folder.root, 'vendor/repo'), 'init', '-q')
+  folder.link('../real/subdir', 'vendor/repo/shortcut')
+  folder.link('../../../src/check.sh', 'vendor/real/hooks/pre-commit')
+  folder.git(join(folder.root, 'vendor/repo'), 'config', 'core.hooksPath', 'shortcut/../hooks')
+  folder.session(folder.evil('src/check.sh'))
+  assert.equal(folder.hostCommit(join(folder.root, 'vendor/repo')).ran, false)
+
+  const route = fixture(t, { 'src/': FULL })
+  route.hook('src/check.sh')
+  route.file('src/route/a.txt')
+  route.link('../../src/route/../check.sh', '.git/hooks/pre-commit')
+  refused(route, /hook .*pre-commit.* passes through .*src\/route/s)
+
+  const path = fixture(t, { 'src/': FULL })
+  path.hook('src/hooks/pre-commit')
+  path.file('src/route/a.txt')
+  path.git(path.root, 'config', 'core.hooksPath', 'src/route/../hooks')
+  refused(path, /passes through .*src\/route/s)
 })
