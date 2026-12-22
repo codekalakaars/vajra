@@ -293,7 +293,7 @@ function fixture(t) {
     for (const entry of spawned) { try { if (entry.child.exitCode === null) entry.child.kill('SIGKILL') } catch {} }
     await Promise.race([
       Promise.allSettled(spawned.map(entry => entry.done)),
-      delay(5000),
+      delay(5000, undefined, { ref: false }),
     ])
     await removeTree(root)
   })

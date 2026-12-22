@@ -137,7 +137,7 @@ test('ui with zero sessions: empty list, empty-state page, unknown detail is 404
   assert.equal((await ui.call('/api/sessions/20260101-000000-aaaa')).status, 404)
 
   ui.child.kill('SIGINT')
-  const end = await Promise.race([ui.exited, delay(10_000).then(() => null)])
+  const end = await Promise.race([ui.exited, delay(10_000, undefined, { ref: false }).then(() => null)])
   assert.ok(end !== null, 'ui did not exit on SIGINT')
 })
 
@@ -336,7 +336,7 @@ test('ui stop ends a real headless session, verified against /proc', { skip: ski
   assert.ok(listed && sessionId, 'the dashboard never listed the running session')
   const stopped = await ui.call(`/api/sessions/${sessionId}/stop`, { method: 'POST', body: {} })
   assert.equal(stopped.status, 200, await stopped.clone().text())
-  const end = await Promise.race([exited, delay(10_000).then(() => null)])
+  const end = await Promise.race([exited, delay(10_000, undefined, { ref: false }).then(() => null)])
   assert.ok(end !== null, 'the real session did not exit after the dashboard stop')
   assert.ok(await waitFor(() => processGone(child.pid)), 'the outer process is still there after stop')
 })
@@ -474,6 +474,6 @@ test('ui moves to a following port when the asked port is taken, and warns', asy
   assert.equal(page.status, 200)
   await page.text()
   ui.child.kill('SIGTERM')
-  const end = await Promise.race([ui.exited, delay(10_000).then(() => null)])
+  const end = await Promise.race([ui.exited, delay(10_000, undefined, { ref: false }).then(() => null)])
   assert.ok(end !== null, 'ui did not exit on SIGTERM')
 })
