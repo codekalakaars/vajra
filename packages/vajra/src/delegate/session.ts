@@ -128,6 +128,8 @@ export async function openDelegation(options: {
   forgetOldPatches(root)
 
   const left: string[] = []
+  // The folder of the socket is added once it exists.
+  const keepOut = [...agentStateFolders]
   let broker: DelegateBroker | null = null
   const desk = createDesk({
     ceiling,
@@ -136,13 +138,14 @@ export async function openDelegation(options: {
     note: options.note,
     ...(options.onWaiting !== undefined ? { onWaiting: options.onWaiting } : {}),
     start: createRunner({
-      project: options.projectRoot, root, hide: ceiling.hide, home: options.home, env, keepOut: agentStateFolders,
+      project: options.projectRoot, root, hide: ceiling.hide, home: options.home, env, keepOut,
       publish: (id, files) => { broker?.publish(id, files) },
       tell: (id, detail) => { options.note(`delegation ${id}: ${safe(detail).slice(0, 2000)}`) },
       finished: (id, result) => { if (result.changes.length > 0) left.push(...describeChanges(id, result.patchFile, prefix, result.changes)) },
     }),
   })
   broker = startDelegateBroker({ parent: tmpdir(), ceiling, desk })
+  keepOut.push(broker.dir)
   const helpers = [...ceiling.helpers].map(([agent, models]) => `${agent} (${models.join(', ')})`).join(', ')
   const made = broker
   return {

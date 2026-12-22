@@ -113,7 +113,7 @@ export interface SessionLaunchOptions {
   sessionPolicySource?: SessionPolicySource
   sessionPolicyHash?: string
   noConfigGrants?: boolean
-  // Folders this session must not reach, checked against everything it would be granted.
+  // Folders this session must not reach, checked against everything mounted for it.
   keepOut?: readonly string[]
   // Where an imported policy came from, for the startup line only (never read, never part of what a resolution is reused for).
   sessionPolicyOrigin?: string
@@ -507,13 +507,20 @@ export function loadLaunchPolicy(projectRoot: string, options: LaunchPolicyOptio
   }
 }
 
-// The last word on a helper's view, whichever way a folder got into it: nothing it can write may overlap a folder it must not reach, and nothing it can read may hold one. A readable folder inside one is left alone: that is where its program may be installed.
-export function refuseReach(keepOut: readonly string[], grants: { readOnly: readonly string[]; readWrite: readonly string[] }): void {
-  const holds = (folder: string, path: string): boolean => path === folder || path.startsWith(`${folder}/`)
-  for (const wanted of keepOut) {
-    const kept = realPathAnywhere(wanted)
-    const found = grants.readWrite.find(path => holds(path, kept) || holds(kept, path)) ?? grants.readOnly.find(path => holds(path, kept))
-    if (found !== undefined) throw new Error(`vajra: this session would reach ${kept} through ${found}, which it must not; refusing to start`)
+// The last word on a helper's view: read from the mounts bubblewrap is about to make, so it holds for every way a folder can get in. Nothing writable may overlap a folder the session must not reach, and nothing readable may hold one. A readable folder inside one is left alone: that is where its program may be installed.
+export function refuseReach(keepOut: readonly string[], bwrapArgs: readonly string[]): void {
+  if (keepOut.length === 0) return
+  const holds = (folder: string, path: string): boolean => folder === '/' || path === folder || path.startsWith(`${folder}/`)
+  const end = bwrapArgs.indexOf('--')
+  for (const [index, flag] of bwrapArgs.slice(0, end < 0 ? undefined : end).entries()) {
+    if (!flag.startsWith('--') || !/bind|overlay/.test(flag)) continue
+    // Another kind of mount would need reading in its own way, so it is refused until someone adds it here.
+    if (flag !== '--bind' && flag !== '--ro-bind') throw new Error(`vajra: this session uses ${flag}, which cannot be checked against the folders it must not reach; refusing to start`)
+    const source = realPathAnywhere(bwrapArgs[index + 1] as string)
+    for (const wanted of keepOut) {
+      const kept = realPathAnywhere(wanted)
+      if (holds(source, kept) || (flag === '--bind' && holds(kept, source))) throw new Error(`vajra: this session would reach ${kept} through ${source}, which it must not; refusing to start`)
+    }
   }
 }
 
@@ -674,7 +681,6 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   const askDirs = [...(broker === null ? [] : [CLIP_DIR]), ...(options.delegateDir === undefined ? [] : [DELEGATE_DIR])]
   const grantPolicy = buildShellGuardPolicy(projectRoot, cacheDir, tmpDir, rawShellEnv, [SHIM_DIR, ...askDirs], runtimePackages, direct ? launchCommand ?? null : null, options.agent, linkedReadPaths, { read: [...resolution.grantRead, ...askDirs], write: resolution.grantWrite }, linkedWritePaths)
   const grants = existingShellGrantPaths(grantPolicy, home, tmpDir)
-  refuseReach(options.keepOut ?? [], grants)
   // Folders whose registration files must not exist in the shell (OpenCode's background service): rebuilt in
   // the view from a tmpfs with only the staying entries bound back, so a registration written on the host
   // during the session is as invisible as one that was there at launch. A folder outside HOME cannot be
@@ -1034,6 +1040,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   let args: string[]
   try {
     args = bubblewrapArgs({ projectRoot, view, command: inner, readOnlyGrants: viewReadOnlyGrants.filter(path => path !== SHIM_DIR && !linkedGrantPaths.has(path)), readWriteGrants, viewAliases: symlinkAliases, home: { source: homeStage, dest: home }, readOnlyMounts, concealedDirs: concealedMounts, redirectedMounts, workingDir, ...(restricted ? { network: { socketPath: (options.network as NetworkSession).socketPath, sandboxSocketPath: SANDBOX_EGRESS_SOCKET, ...(inbound === undefined ? {} : { inboundDir: inbound.dir }) } } : {}), ...(createdCgroup === undefined ? {} : { cgroup: { source: createdCgroup.path, dest: SANDBOX_CGROUP_DIR } }) })
+    refuseReach(options.keepOut ?? [], args)
   } catch (error) {
     createdCgroup?.cleanup()
     throw error

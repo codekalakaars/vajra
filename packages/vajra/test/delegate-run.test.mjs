@@ -11,6 +11,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 const load = path => import(pathToFileURL(join(import.meta.dirname, '..', 'dist', path)).href)
 const { createRunner, helperEnvironment, helperPolicy, refusedHosts } = await load('delegate/run.js')
 const { HELPER_ADAPTERS, MAX_SUMMARY_BYTES } = await load('delegate/adapters.js')
+const { refuseReach } = await load('cli/session-launch.js')
 const { lastCommit } = await load('delegate/copy.js')
 const { probeBubblewrap } = await load('view/launch.js')
 const view = probeBubblewrap()
@@ -270,4 +271,23 @@ test('a PATH folder that holds the project keeps the helper from starting', opti
     assert.match(f.told.join('\n'), /would reach .*\/code\/repo through .*\/code, which it must not/, extra)
     f.told.length = 0
   }
+})
+
+test('every mount is checked, whichever part of the launch added it', () => {
+  const args = (...mounts) => ['--unshare-pid', ...mounts, '--chdir', '/w', '--', 'sh', '--bind', '/p', '/p']
+  const refused = (...mounts) => assert.throws(() => refuseReach(['/p/q'], args(...mounts)), /refusing to start/, mounts.join(' '))
+  refused('--ro-bind', '/p', '/elsewhere'); refused('--ro-bind', '/p/q', '/x'); refused('--ro-bind', '/', '/')
+  refused('--bind', '/p', '/p'); refused('--bind', '/p/q/r', '/x'); refused('--ro-bind', '/usr', '/usr', '--bind', '/p/q', '/x')
+  refused('--ro-bind-try', '/usr', '/usr'); refused('--dev-bind', '/usr', '/usr'); refused('--overlay-src', '/usr')
+  refuseReach(['/p/q'], args('--ro-bind', '/usr', '/usr', '--bind', '/p/q-other', '/x', '--ro-bind', '/p/q/r', '/p/q/r'))
+  refuseReach([], args('--bind', '/p', '/p'))
+})
+
+test('a project inside Vajra\'s own copy of OpenCode\'s state is out of reach', options, async t => {
+  const f = await fixture(t, `touch src/ran\n${say('done')}`)
+  const state = join(f.home, '.local/state/vajra/opencode-state')
+  mkdirSync(state, { recursive: true }); chmodSync(join(f.home, '.local/state/vajra'), 0o700); chmodSync(state, 0o700)
+  mkdirSync(join(f.home, '.local/state/opencode'), { recursive: true }); cpSync(f.project, join(state, 'repo'), { recursive: true })
+  assert.equal((await f.start({}, { project: join(state, 'repo') }).done).kind, 'not-started')
+  assert.match(f.told.join('\n'), /would reach .*opencode-state\/repo through/)
 })

@@ -220,3 +220,14 @@ id=$(vajra-delegate start "$TMPDIR/r.json" | cut -d: -f1); vajra-delegate wait "
   assert.match(out, /^wait 1$/m, out + err)
   assert.match(out + err, /not-started: the helper's session could not be started/)
 })
+
+test('a session keeps its helpers away from its own request socket', options, async t => {
+  const f = fixture(t, `
+printf '%s' '${JSON.stringify(request)}' > "$TMPDIR/r.json"
+id=$(vajra-delegate start "$TMPDIR/r.json" | cut -d: -f1); vajra-delegate wait "$id"; echo "wait $?"`, 'touch src/ran')
+  f.env.TMPDIR = join(f.home, '.cache/opencode/tmp')
+  mkdirSync(f.env.TMPDIR, { recursive: true })
+  const { out, err } = await f.run(['--headless', '--delegate', join(f.root, 'ceiling.json'), 'claude'])
+  assert.match(out, /^wait 1$/m, out + err)
+  assert.match(out + err, /not-started: the helper's session could not be started/)
+})
