@@ -21,6 +21,7 @@ New here? Read the [quick start](quickstart.md).
 | [Session settings](settings.md) | Defaults for new sessions (global and per project), and one session's own choices |
 | [Learn mode](learn.md) | Build file rights from what a run tried to do |
 | [Network policy](network-policy.md) | Understand the allowlist and the proxy |
+| [Command rules](command-rules.md) | Block or allow commands such as `npm publish` |
 | [Git access](git-access.md) | Understand read-only and commit mode |
 | [Ecosystems](ecosystems.md) | See what each language toolchain gets |
 | [Caches](caches.md) | Package manager caches and build output |

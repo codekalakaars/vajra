@@ -87,6 +87,7 @@ export interface SessionRunOptions {
   learn?: boolean
   learnWrite?: boolean
   limits?: Limits
+  commands?: import('../guard/command-policy.js').CommandsPolicy
   overload?: { enabled?: boolean; limits: Partial<OverloadLimits> }
   trace?: boolean
   traceExecOnly?: boolean
@@ -276,6 +277,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
     settings: settingsInput,
     ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
     ...(options.gitMode !== undefined ? { gitCommit: true } : {}),
+    ...(options.commands !== undefined ? { commands: options.commands } : {}),
     ...(options.grants !== undefined ? { grants: options.grants } : {}),
     ...(options.preset !== undefined ? { preset: options.preset } : {}),
     ...(request.kind === 'command' ? { command: request.command, ...(request.agent !== undefined ? { agent: request.agent } : {}) } : {}),
@@ -359,6 +361,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         ...(options.learn ? { learn: true } : {}),
         ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
         ...(options.gitMode !== undefined ? { gitCommit: true } : {}),
+        ...(options.commands !== undefined ? { commands: options.commands } : {}),
         ...(options.grants !== undefined ? { grants: options.grants } : {}),
         ...(options.clipboardBroker !== undefined ? { clipboardBroker: options.clipboardBroker } : {}),
         ...policyInput,
@@ -634,6 +637,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
   const resolveNow = (request: SessionRequest): LaunchPolicyResolution => loadLaunchPolicy(projectRoot, {
     ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
     ...(options.gitMode !== undefined ? { gitCommit: true } : {}),
+    ...(options.commands !== undefined ? { commands: options.commands } : {}),
     ...(options.grants !== undefined ? { grants: options.grants } : {}),
     ...(options.preset !== undefined ? { preset: options.preset } : {}),
     ...(request.kind === 'command' ? { command: request.command, ...(request.agent !== undefined ? { agent: request.agent } : {}) } : {}),
@@ -1066,6 +1070,7 @@ async function finishLearnRun(projectRoot: string, options: SessionRunOptions, r
       ...(options.preset !== undefined ? { preset: options.preset } : {}),
       ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
       ...(options.gitMode !== undefined ? { gitCommit: true } : {}),
+      ...(options.commands !== undefined ? { commands: options.commands } : {}),
       ...(options.grants !== undefined ? { grants: options.grants } : {}),
       ...(request.kind === 'command' ? { command: request.command, ...(request.agent !== undefined ? { agent: request.agent } : {}) } : {}),
       ...(request.kind === 'shell' && request.agent !== undefined ? { agent: request.agent } : {}),
@@ -1156,6 +1161,7 @@ function startRecording(projectRoot: string, request: SessionRequest, options: S
     const loaded = resolution ?? loadLaunchPolicy(projectRoot, {
       ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
       ...(options.gitMode !== undefined ? { gitCommit: true } : {}),
+      ...(options.commands !== undefined ? { commands: options.commands } : {}),
       ...(options.grants !== undefined ? { grants: options.grants } : {}),
       ...(options.preset !== undefined ? { preset: options.preset } : {}),
       ...(request.kind === 'command' ? { command: request.command } : {}),

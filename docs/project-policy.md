@@ -37,6 +37,7 @@ read at launch** — a cloned repository cannot configure your session.
 | `paths` | Rights for single files and folders |
 | `git` | `"read-only"` (default) or `"commit"` |
 | `network`, `env`, `overload`, `limits` | See the sections below |
+| `commands` | `block` and `allow` lists of [command rules](command-rules.md), added to the built-in list and your configuration |
 
 **Rules for `paths`**
 

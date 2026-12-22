@@ -92,6 +92,8 @@ after `run` takes the value after `run`.
 | `--allow-write <path>` | Let this session write to a path in the project (repeatable) |
 | `--allow-delete <path>` | Let this session delete in a path in the project (repeatable) |
 | `--deny-read <path>` | Hide a path in the project from this session (repeatable) |
+| `--block-command <rule>` | Refuse a command in this session, such as `terraform` or `"npm publish"` (repeatable; [command rules](command-rules.md)) |
+| `--allow-command <rule>` | Allow a command a rule blocks, written as the rule is (repeatable) |
 | `--permissions-from <session>` | Reuse another session's three grants above, from this project only |
 | `--policy <path>` | Apply this policy file for one session only: a regular file (not a link) of at most 1 MiB, read once as a snapshot. Passing the flag is your consent; the file's keys apply as given (no floor, no trust prompt, no historical record), keys it omits fall back to your configuration and the defaults, and the source and SHA-256 are recorded with the session. Cannot be combined with `--preset` |
 
@@ -540,6 +542,7 @@ and notes anything it could not gather.
 ```
 vajra why [--session <session>] [--project <dir>] [--op <operation>] [--agent <list>] [--network open|restricted] [--json] <path>
 vajra why [--session <session>] [--project <dir>] [--op <operation>] [--agent <list>] [--network open|restricted] [--json] <host>:<port>
+vajra why [--session <session>] [--project <dir>] [--agent <list>] [--json] --command <command>
 ```
 
 Answers without starting a session, using the same policy a real start would
@@ -551,6 +554,8 @@ checkout `.vajra.json` is not read).
   `bin` folder under home on `PATH` it over-reports, and it calls `~/.rustup`
   not granted although a session can read it.
 - **A host:** allowed or refused, what allowed it, and how to add it.
+- **`--command <command>`:** whether a [command rule](command-rules.md) refuses
+  this command, which rule, and how to allow it. Quote it as one plain command.
 - **`--op <operation>`** (the long spelling is accepted too): check one operation instead of plain readability —
   `read`, `write`, `create`, `delete` or `execute` for a path, `connect` for a
   host. The verdict evaluates Vajra's policy. Ordinary filesystem permissions,

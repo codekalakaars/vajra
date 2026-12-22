@@ -65,6 +65,12 @@ This session only: also let the command delete inside this project folder (repea
 .B \-\-deny\-read <path>
 This session only: leave this project path out of the shell (repeatable)
 .TP
+.B \-\-block\-command <rule>
+This session only: refuse this command, named as a program ("terraform") or a program and its first words ("npm publish"); repeatable. A program is also refused by its full path; a rule with words is checked by name and stops mistakes, not a determined agent
+.TP
+.B \-\-allow\-command <rule>
+This session only: allow a command a rule blocks, written as the rule is (repeatable). Vajra blocks publishing packages and changing infrastructure unless you allow it
+.TP
 .B \-\-permissions\-from <session>
 Also give the \-\-allow\-write, \-\-allow\-delete and \-\-deny\-read grants an earlier session of this project had (a session id, a session name or "last")
 .TP
@@ -161,15 +167,18 @@ Print every row as JSON for scripts (cannot be combined with \-\-fix)
 Print help for this command and exit.
 .SS vajra why
 .TP
-.B vajra why [options] <target>
-Say what a confined agent could do with one path or one host, and which rule decided it, without starting a session; with \-\-session, what a running session could do
+.B vajra why [options] [target]
+Say what a confined agent could do with one path, one host or one command, and which rule decided it, without starting a session; with \-\-session, what a running session could do
 .PP
 Arguments:
 .TP
-.I <target>
+.I [target]
 A path (relative to the project working directory, absolute, or ~/...) or a host:port such as api.example.com:443
 .PP
 Options:
+.TP
+.B \-\-command <command>
+Ask about one command instead, quoted as you would type it ("npm publish \-\-tag beta"): whether a command rule refuses it, which one, and how to allow it
 .TP
 .B \-\-session <session>
 Answer for this running session (a session id, its name, or a unique prefix, as in vajra status) instead of a fresh launch: its own project, answered from its recorded rules snapshot when one was kept (falling back to an estimate from current settings for older records). Says which it used, and when the record does not keep something
@@ -244,7 +253,7 @@ Arguments:
 default, claude, opencode or codex
 .TP
 .I <key>
-one of preset, git, tracing, clipboardImages, network.mode, network.preset, network.allow, env.mode, env.allow, env.deny, grants.read, grants.write, overload.maxMemory, overload.maxCpu, overload.graceSeconds, overload.enabled, limits.maxDisk, limits.maxProcesses
+one of preset, git, tracing, clipboardImages, network.mode, network.preset, network.allow, env.mode, env.allow, env.deny, grants.read, grants.write, overload.maxMemory, overload.maxCpu, overload.graceSeconds, overload.enabled, limits.maxDisk, limits.maxProcesses, commands.block, commands.allow
 .TP
 .I <value>
 the value; preset/allow entries are added to, not replaced
@@ -264,7 +273,7 @@ Arguments:
 default, claude, opencode or codex
 .TP
 .I <key>
-one of preset, git, tracing, clipboardImages, network.mode, network.preset, network.allow, env.mode, env.allow, env.deny, grants.read, grants.write, overload.maxMemory, overload.maxCpu, overload.graceSeconds, overload.enabled, limits.maxDisk, limits.maxProcesses
+one of preset, git, tracing, clipboardImages, network.mode, network.preset, network.allow, env.mode, env.allow, env.deny, grants.read, grants.write, overload.maxMemory, overload.maxCpu, overload.graceSeconds, overload.enabled, limits.maxDisk, limits.maxProcesses, commands.block, commands.allow
 .TP
 .I [value]
 for list keys, the entry to remove; omit to remove the whole list
@@ -728,6 +737,12 @@ This session only: also let the command delete inside this project folder (repea
 .TP
 .B \-\-deny\-read <path>
 This session only: leave this project path out of the shell (repeatable)
+.TP
+.B \-\-block\-command <rule>
+This session only: refuse this command, named as a program ("terraform") or a program and its first words ("npm publish"); repeatable. A program is also refused by its full path; a rule with words is checked by name and stops mistakes, not a determined agent
+.TP
+.B \-\-allow\-command <rule>
+This session only: allow a command a rule blocks, written as the rule is (repeatable). Vajra blocks publishing packages and changing infrastructure unless you allow it
 .TP
 .B \-\-permissions\-from <session>
 Also give the \-\-allow\-write, \-\-allow\-delete and \-\-deny\-read grants an earlier session of this project had (a session id, a session name or "last")
