@@ -42,6 +42,7 @@ Each table lists attacks, what stops them and the tests that show it (paths are 
 | Read or write another project | The view and Landlock | `test/view-invisible.test.mjs`<br>`test/guard.test.mjs` |
 | Read another agent's login | Per-agent profile. **With `--delegate`, a helper can hand its own login back**: see [Helpers](#helpers-and-their-logins) | `test/run-command.test.mjs`<br>`test/delegate-run.test.mjs` |
 | Run commands outside the sandbox through OpenCode's background server | Private server always; its state folder not mounted (a Vajra-owned copy instead) and its registration files hidden in the config view; `--server` refused | `test/opencode-service.test.mjs` |
+| Reach the files of Codex's background service, which runs outside the sandbox | Its two folders covered with empty temporary ones; the session refused if they cannot be | `test/codex-service.test.mjs` |
 | Read the record of what a session was allowed (`vajra.db`) | The state directory is not in the view; the file is created mode 0600 | `test/session-permissions.test.mjs` |
 | Carry a one-session grant into the next session | A grant is recorded with its session and is not written to `.vajra.json`; only `--permissions-from` in the same project reuses it | `test/session-permissions.test.mjs` |
 | Run a program you blocked, by its name or the full path of a copy on `PATH` | A refusal first on `PATH`, and mounted read-only over the installed file | `test/command-rules-session.test.mjs` |
@@ -88,6 +89,14 @@ Each table lists attacks, what stops them and the tests that show it (paths are 
 - per-agent profile and view
 
 *Tests:* `packages/vajra/test/run-command.test.mjs` (only the chosen agent's state is in the view; the others are `ENOENT`)
+
+**Reach the files of Codex's background service, which runs outside the sandbox**
+
+- `app-server-control` and `app-server-daemon` in the Codex home are covered with empty temporary folders. Files the host adds there during a session stay out of view.
+- A missing one is created empty on the host. If either is a link or a file, or cannot be covered, the session does not start.
+- Not tested: the host deleting or replacing one of these folders during a session.
+
+*Tests:* `packages/vajra/test/codex-service.test.mjs` (existing, missing and later-filled folders empty in a real sandbox, with `CODEX_HOME` too; other saves reach the host; a link or a file refused)
 
 **Attach to OpenCode's background server outside the sandbox, so its commands run on the host**
 

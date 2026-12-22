@@ -524,6 +524,49 @@ export function refuseReach(keepOut: readonly string[], bwrapArgs: readonly stri
   }
 }
 
+// A bind of the Codex home preserves ordinary saves, including rename. A child mount on that
+// bind needs a real directory at its destination, even if the host service has never run.
+function preparePrivateServiceDirs(paths: readonly string[], projectRoot: string, writableBinds: readonly string[]): string[] {
+  const mounts = paths.flatMap(path => {
+    let parent: string
+    try {
+      parent = realpathSync(dirname(path))
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+      throw new Error(`vajra: cannot resolve the parent of ${path}; refusing to start: ${error}`)
+    }
+    const dest = join(parent, basename(path))
+    if ((!writableBinds.includes(parent) && parent !== projectRoot && !isUnder(projectRoot, parent)) ||
+        projectRoot === dest || isUnder(dest, projectRoot)) {
+      throw new Error(`vajra: cannot cover the Codex service directory ${dest} in the session view; refusing to start`)
+    }
+    return [dest]
+  })
+  const directoryExists = (path: string): boolean => {
+    try {
+      if (lstatSync(path).isDirectory()) return true
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+      throw new Error(`vajra: cannot inspect service directory ${path}; refusing to start: ${error}`)
+    }
+    throw new Error(`vajra: Codex service path ${path} must be a directory and cannot be a symbolic link; refusing to start`)
+  }
+  // Validate both existing paths before creating either mountpoint.
+  for (const path of mounts.filter(path => !directoryExists(path))) {
+    const mask = process.umask(0o077)
+    try {
+      mkdirSync(path, { mode: 0o700 })
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || !directoryExists(path)) {
+        throw new Error(`vajra: cannot create service directory ${path}; refusing to start: ${error}`)
+      }
+    } finally {
+      process.umask(mask)
+    }
+  }
+  return mounts
+}
+
 export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: string[] | null, options: SessionLaunchOptions = {}): SessionLaunch {
   // Verify what will be exec'd, at the exec point: re-opened and fstat-ed here against this project, so a candidate swapped or planted since resolution refuses the launch rather than being run.
   const verifiedBwrapPath = resolveBwrapForLaunch(bwrapPath, { projectRoot, env: process.env })
@@ -681,6 +724,15 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   const askDirs = [...(broker === null ? [] : [CLIP_DIR]), ...(options.delegateDir === undefined ? [] : [DELEGATE_DIR])]
   const grantPolicy = buildShellGuardPolicy(projectRoot, cacheDir, tmpDir, rawShellEnv, [SHIM_DIR, ...askDirs], runtimePackages, direct ? launchCommand ?? null : null, options.agent, linkedReadPaths, { read: [...resolution.grantRead, ...askDirs], write: resolution.grantWrite }, linkedWritePaths)
   const grants = existingShellGrantPaths(grantPolicy, home, tmpDir)
+  const privateServiceMounts = preparePrivateServiceDirs(
+    grantPolicy.privateServiceDirs,
+    projectRoot,
+    grants.readWrite,
+  )
+  // Landlock's rule on the host-backed parent does not reach the tmpfs mounted at each child.
+  for (const path of privateServiceMounts) {
+    if (grants.readWrite.includes(dirname(path)) && !grantPolicy.readWrite.includes(path)) grantPolicy.readWrite.push(path)
+  }
   // Folders whose registration files must not exist in the shell (OpenCode's background service): rebuilt in
   // the view from a tmpfs with only the staying entries bound back, so a registration written on the host
   // during the session is as invisible as one that was there at launch. A folder outside HOME cannot be
@@ -1039,7 +1091,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   })()
   let args: string[]
   try {
-    args = bubblewrapArgs({ projectRoot, view, command: inner, readOnlyGrants: viewReadOnlyGrants.filter(path => path !== SHIM_DIR && !linkedGrantPaths.has(path)), readWriteGrants, viewAliases: symlinkAliases, home: { source: homeStage, dest: home }, readOnlyMounts, concealedDirs: concealedMounts, redirectedMounts, workingDir, ...(restricted ? { network: { socketPath: (options.network as NetworkSession).socketPath, sandboxSocketPath: SANDBOX_EGRESS_SOCKET, ...(inbound === undefined ? {} : { inboundDir: inbound.dir }) } } : {}), ...(createdCgroup === undefined ? {} : { cgroup: { source: createdCgroup.path, dest: SANDBOX_CGROUP_DIR } }) })
+    args = bubblewrapArgs({ projectRoot, view, command: inner, readOnlyGrants: viewReadOnlyGrants.filter(path => path !== SHIM_DIR && !linkedGrantPaths.has(path)), readWriteGrants, viewAliases: symlinkAliases, home: { source: homeStage, dest: home }, readOnlyMounts, concealedDirs: concealedMounts, redirectedMounts, privateServiceMounts, workingDir, ...(restricted ? { network: { socketPath: (options.network as NetworkSession).socketPath, sandboxSocketPath: SANDBOX_EGRESS_SOCKET, ...(inbound === undefined ? {} : { inboundDir: inbound.dir }) } } : {}), ...(createdCgroup === undefined ? {} : { cgroup: { source: createdCgroup.path, dest: SANDBOX_CGROUP_DIR } }) })
     refuseReach(options.keepOut ?? [], args)
   } catch (error) {
     createdCgroup?.cleanup()
