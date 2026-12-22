@@ -165,6 +165,8 @@ once the first release is published.
 
 ### Fixed
 
+- **Faster connections when an address does not answer.** The egress proxy tried a host's addresses one at a time and waited 10 seconds for each. It now starts the next after a quarter of a second, alternates IPv6 and IPv4, and keeps the first that answers. Every address is still checked before any is tried.
+- **Forwarded ports serve 64 connections, not 32.** `--publish` and `--allow-loopback` counted both ends of each connection towards their limit.
 - **Files tab: denied attempts for paths without a row and row hints.** A denial whose exact path is not in the rendered permission tree now counts on the nearest rendered ancestor (or the project root) as a **N denied inside** badge, while a rendered path keeps its own **N denied** badge and is not double-counted on its parent; row hints share the access line with the select and Reset, use shorter visible wording, and keep the full sentence in their title.
 - Starting a session when the dashboard is already open in a browser tab now says so in one line instead of printing nothing, and `vajra status` names `vajra ui --open` to open the running dashboard signed in.
 

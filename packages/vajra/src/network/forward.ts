@@ -74,6 +74,17 @@ function tracked(sockets: Set<Socket>, socket: Socket): Socket {
   return socket
 }
 
+// Counts clients only: each one also has a socket on the far side, which is tracked for closing but does not use up a place.
+function admit(sockets: Set<Socket>, clients: Set<Socket>, client: Socket): boolean {
+  tracked(sockets, client)
+  if (clients.size >= MAX_CONNECTIONS) {
+    client.destroy()
+    return false
+  }
+  tracked(clients, client)
+  return true
+}
+
 export interface OutwardForwardOptions {
   onWarning?: (line: string) => void
 }
@@ -89,9 +100,9 @@ export async function startOutwardForward(
   const authorityFor = (viaFamily: LoopbackFamily): string =>
     viaFamily === 6 || !named.includes(4) ? `[::1]:${port}` : `127.0.0.1:${port}`
   const sockets = new Set<Socket>()
+  const clients = new Set<Socket>()
   const handle = (viaFamily: LoopbackFamily) => (client: Socket): void => {
-    tracked(sockets, client)
-    if (sockets.size > MAX_CONNECTIONS) { client.destroy(); return }
+    if (!admit(sockets, clients, client)) return
     client.pause()
     const upstream = tracked(sockets, createConnection({ path: proxySocket, allowHalfOpen: true }))
     let header = Buffer.alloc(0)
@@ -158,9 +169,9 @@ export async function startOutwardForward(
 
 export async function startInwardListener(socketPath: string, port: number): Promise<Forwarder> {
   const sockets = new Set<Socket>()
+  const clients = new Set<Socket>()
   const server = createServer({ allowHalfOpen: true }, client => {
-    tracked(sockets, client)
-    if (sockets.size > MAX_CONNECTIONS) { client.destroy(); return }
+    if (!admit(sockets, clients, client)) return
     const upstream = tracked(sockets, createConnection({ host: '127.0.0.1', port, allowHalfOpen: true }))
     pipeBoth(client, upstream)
   })
@@ -171,9 +182,9 @@ export async function startInwardListener(socketPath: string, port: number): Pro
 
 export async function startPublishedPort(port: number, socketPath: string): Promise<Forwarder> {
   const sockets = new Set<Socket>()
+  const clients = new Set<Socket>()
   const server = createServer({ allowHalfOpen: true }, client => {
-    tracked(sockets, client)
-    if (sockets.size > MAX_CONNECTIONS) { client.destroy(); return }
+    if (!admit(sockets, clients, client)) return
     const upstream = tracked(sockets, createConnection({ path: socketPath, allowHalfOpen: true }))
     pipeBoth(client, upstream)
   })
