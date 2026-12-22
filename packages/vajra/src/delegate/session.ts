@@ -115,7 +115,8 @@ export async function openDelegation(options: {
   const env = options.env ?? process.env
   // The other agents' profiles, and a second session of the same agent, need work of their own first.
   if (options.agent !== 'claude') throw new DelegateError('--delegate works with `vajra --delegate <file> claude` only, for now')
-  const agentFolders = [...AGENTS.filter(agent => agent.name === options.agent).flatMap(agent => agent.write({ home: options.home, env })), ...options.writable]
+  const agentStateFolders = AGENTS.filter(agent => agent.name === options.agent).flatMap(agent => agent.write({ home: options.home, env }))
+  const agentFolders = [...agentStateFolders, ...options.writable]
   const { ceiling, hash } = readCeiling(options.file, options.projectRoot, agentFolders)
   // Said now, rather than at the first request.
   await lastCommit(options.projectRoot).catch(() => { throw new DelegateError('--delegate needs a project with at least one Git commit: a helper works on a copy of the last one') })
@@ -135,7 +136,7 @@ export async function openDelegation(options: {
     note: options.note,
     ...(options.onWaiting !== undefined ? { onWaiting: options.onWaiting } : {}),
     start: createRunner({
-      project: options.projectRoot, root, hide: ceiling.hide, home: options.home, env,
+      project: options.projectRoot, root, hide: ceiling.hide, home: options.home, env, keepOut: agentStateFolders,
       publish: (id, files) => { broker?.publish(id, files) },
       tell: (id, detail) => { options.note(`delegation ${id}: ${safe(detail).slice(0, 2000)}`) },
       finished: (id, result) => { if (result.changes.length > 0) left.push(...describeChanges(id, result.patchFile, prefix, result.changes)) },

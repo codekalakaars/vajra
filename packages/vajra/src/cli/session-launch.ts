@@ -113,6 +113,8 @@ export interface SessionLaunchOptions {
   sessionPolicySource?: SessionPolicySource
   sessionPolicyHash?: string
   noConfigGrants?: boolean
+  // Folders this session must not reach, checked against everything it would be granted.
+  keepOut?: readonly string[]
   // Where an imported policy came from, for the startup line only (never read, never part of what a resolution is reused for).
   sessionPolicyOrigin?: string
   /** Bind git config files unscrubbed: credentials in them become readable in the shell. */
@@ -505,6 +507,16 @@ export function loadLaunchPolicy(projectRoot: string, options: LaunchPolicyOptio
   }
 }
 
+// The last word on a helper's view, whichever way a folder got into it: nothing it can write may overlap a folder it must not reach, and nothing it can read may hold one. A readable folder inside one is left alone: that is where its program may be installed.
+export function refuseReach(keepOut: readonly string[], grants: { readOnly: readonly string[]; readWrite: readonly string[] }): void {
+  const holds = (folder: string, path: string): boolean => path === folder || path.startsWith(`${folder}/`)
+  for (const wanted of keepOut) {
+    const kept = realPathAnywhere(wanted)
+    const found = grants.readWrite.find(path => holds(path, kept) || holds(kept, path)) ?? grants.readOnly.find(path => holds(path, kept))
+    if (found !== undefined) throw new Error(`vajra: this session would reach ${kept} through ${found}, which it must not; refusing to start`)
+  }
+}
+
 export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: string[] | null, options: SessionLaunchOptions = {}): SessionLaunch {
   // Verify what will be exec'd, at the exec point: re-opened and fstat-ed here against this project, so a candidate swapped or planted since resolution refuses the launch rather than being run.
   const verifiedBwrapPath = resolveBwrapForLaunch(bwrapPath, { projectRoot, env: process.env })
@@ -662,6 +674,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   const askDirs = [...(broker === null ? [] : [CLIP_DIR]), ...(options.delegateDir === undefined ? [] : [DELEGATE_DIR])]
   const grantPolicy = buildShellGuardPolicy(projectRoot, cacheDir, tmpDir, rawShellEnv, [SHIM_DIR, ...askDirs], runtimePackages, direct ? launchCommand ?? null : null, options.agent, linkedReadPaths, { read: [...resolution.grantRead, ...askDirs], write: resolution.grantWrite }, linkedWritePaths)
   const grants = existingShellGrantPaths(grantPolicy, home, tmpDir)
+  refuseReach(options.keepOut ?? [], grants)
   // Folders whose registration files must not exist in the shell (OpenCode's background service): rebuilt in
   // the view from a tmpfs with only the staying entries bound back, so a registration written on the host
   // during the session is as invisible as one that was there at launch. A folder outside HOME cannot be

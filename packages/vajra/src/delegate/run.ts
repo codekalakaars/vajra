@@ -28,6 +28,8 @@ export interface RunnerOptions {
   hide: readonly string[]
   home: string
   env?: NodeJS.ProcessEnv
+  // Folders beside the project no helper may reach: the main agent's own.
+  keepOut?: readonly string[]
   // Makes the reply readable to the main agent.
   publish: (id: string, files: { summary: string; patch: Buffer }) => void
   // For the developer only: may name paths the main agent was not given.
@@ -143,7 +145,7 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
         const policy = join(dir, 'policy.json')
         writeFileSync(policy, JSON.stringify(helperPolicy(request)), { mode: 0o600, flag: 'wx' })
         const ran = await session([
-          'run', '--headless', '--stop-with-parent', '--no-config-grants', '--project', work, '--policy', policy, '--agent', request.agent, '--name', `helper-${id}`,
+          'run', '--headless', '--stop-with-parent', '--no-config-grants', ...[options.project, ...(options.keepOut ?? [])].flatMap(path => ['--keep-out', path]), '--project', work, '--policy', policy, '--agent', request.agent, '--name', `helper-${id}`,
           '--', ...adapter.command(request.model, taskFile),
         ], request.minutes * (options.minuteMs ?? 60_000))
         if (ran.stderr.trim() !== '') options.tell(id, ran.stderr.trim())

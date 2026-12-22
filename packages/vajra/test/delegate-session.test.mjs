@@ -209,3 +209,14 @@ vajra-delegate start "$TMPDIR/r.json"; echo "start $?"`)
   assert.match(out, /^start 1$/m, out + err)
   assert.match(out + err, /nobody can approve it/)
 })
+
+test('a session keeps its helpers away from claude\'s own folder', options, async t => {
+  const f = fixture(t, `
+printf '%s' '${JSON.stringify(request)}' > "$TMPDIR/r.json"
+id=$(vajra-delegate start "$TMPDIR/r.json" | cut -d: -f1); vajra-delegate wait "$id"; echo "wait $?"`, 'touch src/ran')
+  mkdirSync(join(f.home, '.claude/opencode'))
+  f.env.XDG_CACHE_HOME = join(f.home, '.claude')
+  const { out, err } = await f.run(['--headless', '--delegate', join(f.root, 'ceiling.json'), 'claude'])
+  assert.match(out, /^wait 1$/m, out + err)
+  assert.match(out + err, /not-started: the helper's session could not be started/)
+})

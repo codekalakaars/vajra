@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -239,5 +239,35 @@ test('a helper whose own data or settings are inside the project is not started'
     assert.equal((await f.start().done).kind, 'not-started', key)
     assert.match(f.told.join('\n'), /is inside the project, where a helper must not reach/, key)
     assert.equal(existsSync(f.helpers), false, key)
+  }
+})
+
+test('a project inside a folder the helper\'s agent can write is out of reach', options, async t => {
+  const f = await fixture(t, `echo x > '__OWN__/repo/src/planted'; touch src/ran\n${say('done')}`)
+  const own = join(f.home, '.cache/opencode')
+  mkdirSync(own, { recursive: true }); cpSync(f.project, join(own, 'repo'), { recursive: true })
+  const file = join(f.root, 'bin/opencode')
+  writeFileSync(file, readFileSync(file, 'utf-8').replace('__OWN__', own))
+  assert.equal((await f.start({}, { project: join(own, 'repo') }).done).kind, 'not-started')
+  assert.match(f.told.join('\n'), /would reach .*\/repo through .*\.cache\/opencode, which it must not/)
+  assert.equal(existsSync(join(own, 'repo/src/planted')), false)
+})
+
+test('a helper that would reach the main agent\'s own folder is not started', options, async t => {
+  const f = await fixture(t, say('done'))
+  mkdirSync(join(f.home, '.claude/opencode'))
+  f.env.XDG_CACHE_HOME = join(f.home, '.claude')
+  assert.equal((await f.start({}, { keepOut: [join(f.home, '.claude')] }).done).kind, 'not-started')
+  assert.match(f.told.join('\n'), /which it must not/)
+})
+
+test('a PATH folder that holds the project keeps the helper from starting', options, async t => {
+  const f = await fixture(t, `touch src/ran\n${say('done')}`)
+  mkdirSync(join(f.root, 'code/bin'), { recursive: true }); cpSync(f.project, join(f.root, 'code/repo'), { recursive: true })
+  for (const extra of ['code', 'code/bin']) {
+    f.env.PATH = `${join(f.root, 'bin')}:${join(f.root, extra)}:/usr/bin:/bin`
+    assert.equal((await f.start({}, { project: join(f.root, 'code/repo') }).done).kind, 'not-started', extra)
+    assert.match(f.told.join('\n'), /would reach .*\/code\/repo through .*\/code, which it must not/, extra)
+    f.told.length = 0
   }
 })

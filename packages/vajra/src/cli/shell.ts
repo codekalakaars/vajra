@@ -80,6 +80,7 @@ export interface SessionRunOptions {
   stopWithParent?: boolean
   // Set for a helper's session: see LaunchPolicyOptions.noConfigGrants.
   noConfigGrants?: boolean
+  keepOut?: string[]
   publishPorts?: number[]
   networkMode?: 'open' | 'restricted'
   gitMode?: 'commit'
@@ -370,6 +371,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         ...(options.commands !== undefined ? { commands: options.commands } : {}),
         ...(options.grants !== undefined ? { grants: options.grants } : {}),
         ...(options.noConfigGrants === true ? { noConfigGrants: true } : {}),
+        ...(options.keepOut !== undefined ? { keepOut: options.keepOut } : {}),
         ...(options.clipboardBroker !== undefined ? { clipboardBroker: options.clipboardBroker } : {}),
         ...(options.delegation !== undefined ? { delegateDir: options.delegation.dir } : {}),
         ...policyInput,

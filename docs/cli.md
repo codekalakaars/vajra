@@ -761,6 +761,9 @@ ceiling: the most any helper may get.
 - The file is read once, and is refused inside the project or in a folder the
   agent can write, one you granted in your configuration included.
 - Folders you granted OpenCode in your configuration are not given to a helper.
+- A helper is not started if it could reach the project some other way, such as a
+  project inside `~/.cache/opencode`, or a `PATH` folder that holds the project.
+  Vajra names the folder.
 - A helper works on a private copy of the last commit: files that are
   not committed, usually `node_modules` among them, are not in it.
 - A request beyond the ceiling waits for your answer in the dashboard. Its
