@@ -38,7 +38,8 @@ function ceilingAnswer(ceiling: Ceiling): Answer {
 
 export function startDelegateBroker(options: { parent: string; ceiling: Ceiling; desk: Desk }): DelegateBroker {
   const { ceiling, desk } = options
-  const dir = mkdtempSync(join(options.parent, 'vajra-delegate-'))
+  // A full path: TMPDIR may be relative, and a helper's session starts from another folder.
+  const dir = realpathSync(mkdtempSync(join(options.parent, 'vajra-delegate-')))
   chmodSync(dir, 0o700)
   const results = join(dir, 'results')
   mkdirSync(results, { mode: 0o700 })

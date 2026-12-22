@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process'
 import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 
@@ -56,6 +56,14 @@ test('the folder and socket are the owner\'s only', async t => {
   assert.equal(lstatSync(s.socket).mode & 0o777, 0o600)
   s.broker.close()
   assert.ok(!existsSync(s.broker.dir))
+})
+
+test('the folder is a full path, also when the temporary folder is not', t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-broker-')))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const made = startDelegateBroker({ parent: relative(process.cwd(), root), ceiling, desk: {} })
+  t.after(() => made.close())
+  assert.equal(dirname(made.dir), root)
 })
 
 test('the agent\'s socket has no way to approve or to see what is waiting', async t => {
