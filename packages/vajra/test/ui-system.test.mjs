@@ -329,7 +329,7 @@ test('GET /api/system over a spawned dashboard: same auth as the other routes, a
 
   const wantedPort = await freePort()
   assert.notEqual(wantedPort, 7717)
-  const child = track(spawn(process.execPath, [cli, 'ui', '--port', String(wantedPort)], {
+  const child = track(spawn(process.execPath, [cli, 'ui', '--foreground', '--port', String(wantedPort)], {
     cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'],
   }))
   const exited = new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal })))
@@ -420,6 +420,7 @@ test('GET /api/system over a spawned dashboard: same auth as the other routes, a
   child.kill('SIGTERM')
   const end = await Promise.race([exited, delay(10_000).then(() => null)])
   assert.ok(end !== null, 'ui did not exit on SIGTERM')
+  await assert.rejects(fetch(base + '/'), 'the dashboard still answers after its process was stopped')
 })
 
 function systemFixture(overrides = {}) {
