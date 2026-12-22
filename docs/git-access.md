@@ -71,6 +71,36 @@ folder that is inside the project. Each is printed.
   through a symlink, it refuses to start.
 - In commit mode, if Git cannot read the config, it refuses to start.
 
+### Hooks that are links
+
+A hook, or a whole hooks folder, can be a symbolic link to a script in your
+project. If the script is in a folder the policy makes writable, Vajra keeps
+that script read-only for the session and prints its path. It refuses to start
+if the link:
+
+- goes through another link, or out of a folder by `..`, in a writable folder;
+- leads to something missing that the agent could create;
+- leads to a script that has a second name (a hard link), or that the policy
+  makes writable by name.
+
+Any link in a hooks folder whose name has a hyphen counts as a hook, as Git's own
+names do.
+
+**Not covered**
+
+- **What a hook calls.** If your hook runs another script, such as
+  `./scripts/check.sh`, the agent can edit that one wherever it may write.
+- **Repositories Vajra does not look for:** bare ones, and ones inside a
+  read-only folder that cannot be listed or whose name starts with a dot.
+
+### Folders above a protected path
+
+The agent cannot rename or remove a folder that has a protected path somewhere
+beneath it, so it cannot put a copy of its own in that place. Other files in such
+a folder can still be changed as the policy allows. One thing differs: a program
+that moves a file into or out of the folder by renaming it, such as `git mv`,
+fails with `Invalid cross-device link`. `mv` works, because it copies instead.
+
 ### Placeholders left in your repository
 
 A read-only mount needs something to mount over, so commit mode leaves empty

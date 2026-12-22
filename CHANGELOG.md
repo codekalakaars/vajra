@@ -9,6 +9,13 @@ once the first release is published.
 
 ### Security
 
+- **Scripts that a Git hook links to are kept read-only.** A hook that is a
+  symbolic link to a script in a writable folder could be changed through that
+  script, and your next Git command ran the result outside the sandbox. Vajra now
+  keeps the script read-only and says so, or refuses to start where it cannot.
+- **Folders above a protected Git path stay in place.** With `delete` on a
+  folder, a command could rename a folder that held a read-only hooks folder,
+  included config file or repository, and make a new one at the same place.
 - **`write` without `delete` now holds beside other folders.** Giving any folder
   `delete`, or turning Git commit mode on, also let the command delete, rename and
   replace files in folders that only had `write`. In commit mode, Git commands that
