@@ -7,6 +7,7 @@ import { parseNetworkPolicy, type NetworkPolicy } from './network-policy.js'
 import { parseEnvPolicy, type EnvMode, type EnvPolicy } from './env-policy.js'
 import { parseOverloadPolicy, type OverloadSettings } from './overload-policy.js'
 import { parseLimitsPolicy, type LimitsSettings } from './limits-policy.js'
+import { parseCommandsPolicy, type CommandLayer, type CommandsPolicy } from './command-policy.js'
 import { parseSettingValue, SettingsError } from '../settings/registry.js'
 
 export { floorLimits } from './limits-policy.js'
@@ -19,7 +20,7 @@ export { PolicyFileError }
 export const USER_CONFIG_AGENTS: readonly AgentName[] = AGENTS.map(agent => agent.name)
 
 const TOP_KEYS = new Set(['version', 'default', 'agents'])
-const SETTING_KEYS = new Set(['preset', 'network', 'env', 'grants', 'git', 'overload', 'limits', 'tracing', 'clipboardImages'])
+const SETTING_KEYS = new Set(['preset', 'network', 'env', 'grants', 'git', 'overload', 'limits', 'tracing', 'clipboardImages', 'commands'])
 const GRANT_KEYS = new Set(['read', 'write'])
 
 const SYSTEM_DIRS = ['/usr', '/etc', '/var', '/bin', '/sbin', '/opt', '/proc', '/sys', '/dev', '/run', '/tmp']
@@ -57,6 +58,7 @@ export interface UserSettings {
   limits?: LimitsSettings
   tracing?: 'off' | 'exec' | 'full' | 'reads'
   clipboardImages?: boolean
+  commands?: CommandsPolicy
   specified: boolean
 }
 
@@ -89,6 +91,8 @@ export interface EffectiveUserSettings {
   tracingSource?: string
   clipboardImages?: boolean
   clipboardImagesSource?: string
+  // The command rules of each section that has any, the default first, so a rule can say which one it came from.
+  commands: CommandLayer[]
   defaultContributed: boolean
   agentContributed: boolean
 }
@@ -159,7 +163,7 @@ const emptySettings = (): UserSettings => ({
 function parseSettings(value: unknown, path: string, where: string, home: string): UserSettings {
   const record = plainObject(value, path, where)
   for (const key of Object.keys(record)) {
-    if (!SETTING_KEYS.has(key)) fail(path, `unknown key "${key}" in ${where}; known keys are preset, network, env, grants, git, overload, limits, tracing, clipboardImages`)
+    if (!SETTING_KEYS.has(key)) fail(path, `unknown key "${key}" in ${where}; known keys are preset, network, env, grants, git, overload, limits, tracing, clipboardImages, commands`)
   }
   const out = emptySettings()
   out.specified = Object.keys(record).length > 0
@@ -211,6 +215,7 @@ function parseSettings(value: unknown, path: string, where: string, home: string
       throw error
     }
   }
+  if (record.commands !== undefined) out.commands = parseCommandsPolicy(record.commands, path, `${where}.commands`)
   out.grants = parseGrants(record.grants, path, `${where}.grants`, home)
   return out
 }
@@ -372,6 +377,10 @@ export function effectiveUserSettings(config: UserConfig, agent: AgentName | nul
     grantsWrite: [
       ...base.grants.write.map(path => ({ path, source: 'default' })),
       ...(agent === null ? [] : (over?.grants.write ?? []).filter(p => !base.grants.write.includes(p)).map(path => ({ path, source: agentLabel as string }))),
+    ],
+    commands: [
+      ...(base.commands === undefined ? [] : [{ source: 'default', ...base.commands }]),
+      ...(over?.commands === undefined ? [] : [{ source: agentLabel as string, ...over.commands }]),
     ],
     defaultContributed: base.specified,
     agentContributed: over?.specified ?? false,

@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -26,7 +26,9 @@ import { compactPaths, displaySafe, labelledLines, listLines, proseLines, termin
 import { ensureProjectCache, projectCacheDir } from '../session/caches.js'
 import { ensureVajraOpencodeState, realPathAnywhere } from '../session/opencode-state.js'
 import { auditGitStateAgainstPrevious, formatGitAudit, readGitAuditSnapshot, snapshotGitState, writeGitAuditSnapshot, type GitAuditSnapshot } from '../session/git-audit.js'
-import { OPENCODE_CAPTURE_FILE, SHIM_DIR, refreshNotice, writeClipboardShims, writeNotice, type NoticeInput } from '../session/notice.js'
+import { BUILT_IN_COMMANDS, resolveCommandRules, type CommandRule, type CommandsPolicy } from '../guard/command-policy.js'
+import { commandMasks, programInstalled, writeCommandShims } from '../session/command-shims.js'
+import { OPENCODE_CAPTURE_FILE, SHIM_DIR, refreshNotice, writeBlockedCommands, writeClipboardShims, writeNotice, type NoticeInput } from '../session/notice.js'
 import type { NetworkSession } from '../network/session.js'
 import { dedupeLoopbackEndpoints, loopbackEndpointText, type LoopbackEndpoint } from '../network/forward.js'
 import { bubblewrapArgs, SANDBOX_EGRESS_SOCKET } from '../view/launch.js'
@@ -116,6 +118,8 @@ export interface SessionLaunchOptions {
   publishPorts?: readonly number[]
   networkMode?: 'open' | 'restricted'
   gitCommit?: boolean
+  // The rules typed for this run (--block-command, --allow-command); they win over every other layer.
+  commands?: CommandsPolicy
   grants?: SessionGrants
   settings?: LaunchPolicyOptions['settings']
   // A passed-in resolution is used only when its recorded inputs match this call's preset, command, agent and network mode; anything else resolves fresh, so a resolution can never be reused across a policy edit or a different command.
@@ -152,6 +156,8 @@ export interface LaunchPolicyResolution {
   overload: OverloadSettings
   limits: LimitsSettings
   limitSources: { maxDisk: LimitSource; maxProcesses: LimitSource }
+  // Every command rule in force and the layer it came from, in deciding order.
+  commands: CommandRule[]
   configName: string | null
   user: EffectiveUserSettings | null
   userConfig: UserConfig | null
@@ -186,8 +192,8 @@ export interface ProjectConsent {
   line: string | null
 }
 
-function resolutionInputsKey(options: { preset?: 'balanced' | 'review'; command?: readonly string[]; agent?: string; networkMode?: 'open' | 'restricted'; gitCommit?: boolean; grants?: SessionGrants; settings?: LaunchPolicyOptions['settings']; sessionPolicy?: Record<string, unknown>; sessionPolicySource?: SessionPolicySource; sessionPolicyHash?: string }): string {
-  return JSON.stringify([options.settings === undefined ? null : [options.settings.session ?? null, options.settings.cli ?? null, options.settings.project ?? null, options.settings.headless === true], options.preset ?? null, options.command ?? null, options.agent ?? null, options.networkMode ?? null, options.gitCommit === true, options.grants ?? null, options.sessionPolicy === undefined ? null : [options.sessionPolicySource ?? 'imported', hashPolicyBytes(JSON.stringify(options.sessionPolicy)), options.sessionPolicyHash ?? null]])
+function resolutionInputsKey(options: { preset?: 'balanced' | 'review'; command?: readonly string[]; agent?: string; networkMode?: 'open' | 'restricted'; gitCommit?: boolean; commands?: CommandsPolicy; grants?: SessionGrants; settings?: LaunchPolicyOptions['settings']; sessionPolicy?: Record<string, unknown>; sessionPolicySource?: SessionPolicySource; sessionPolicyHash?: string }): string {
+  return JSON.stringify([options.settings === undefined ? null : [options.settings.session ?? null, options.settings.cli ?? null, options.settings.project ?? null, options.settings.headless === true], options.preset ?? null, options.command ?? null, options.agent ?? null, options.networkMode ?? null, options.gitCommit === true, options.commands ?? null, options.grants ?? null, options.sessionPolicy === undefined ? null : [options.sessionPolicySource ?? 'imported', hashPolicyBytes(JSON.stringify(options.sessionPolicy)), options.sessionPolicyHash ?? null]])
 }
 
 interface DetectionReuse {
@@ -213,6 +219,8 @@ export interface LaunchPolicyOptions {
   agent?: string
   networkMode?: 'open' | 'restricted'
   gitCommit?: boolean
+  // The rules typed for this run (--block-command, --allow-command); they win over every other layer.
+  commands?: CommandsPolicy
   grants?: SessionGrants
   // Per-session settings (see settings/registry.ts). `session` is what the dashboard's Settings tab set for this one session and wins over everything, flags included; `cli` carries the recording and overload flags typed for this run (--network and --git arrive as networkMode and gitCommit); `project` is for tests, since the stored project defaults are otherwise read from the state directory here.
   settings?: { session?: SettingValues; cli?: { trace?: boolean; traceExecOnly?: boolean; traceReads?: boolean; overloadEnabled?: boolean; clipboardImages?: boolean }; project?: SettingValues; headless?: boolean }
@@ -471,6 +479,12 @@ export function loadLaunchPolicy(projectRoot: string, options: LaunchPolicyOptio
     overload: policy.overload,
     limits: policy.limits,
     limitSources,
+    commands: resolveCommandRules([
+      { source: 'built-in', ...BUILT_IN_COMMANDS },
+      ...(user?.commands ?? []),
+      { source: 'policy', ...policy.commands },
+      { source: 'flag', ...(options.commands ?? {}) },
+    ]),
     configName,
     user,
     userConfig,
@@ -491,6 +505,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     ...(options.agent !== undefined ? { agent: options.agent } : {}),
     ...(options.networkMode !== undefined ? { networkMode: options.networkMode } : {}),
     ...(options.gitCommit !== undefined ? { gitCommit: options.gitCommit } : {}),
+    ...(options.commands !== undefined ? { commands: options.commands } : {}),
     ...(options.grants !== undefined ? { grants: options.grants } : {}),
     ...(options.settings !== undefined ? { settings: options.settings } : {}),
     ...(options.sessionPolicy !== undefined ? { sessionPolicy: options.sessionPolicy, ...(options.sessionPolicySource !== undefined ? { sessionPolicySource: options.sessionPolicySource } : {}), ...(options.sessionPolicyHash !== undefined ? { sessionPolicyHash: options.sessionPolicyHash } : {}) } : {}),
@@ -882,13 +897,35 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
       ...(restricted && !learning ? { network: { mode: 'restricted' as const, allow: [...policy.network.effective] } } : {}),
     ...(direct && chosen.length === 1 ? {} : { agents: chosen.map(profile => profile.name) }),
       ...(broker === null ? {} : { clipboard: { node: nodeBinary } }),
+      // The agent is told what it could run into: every rule the developer wrote, and a built-in one only when its program is installed.
+      commands: resolution.commands.filter(rule => rule.source !== 'built-in' || programInstalled(rule.rule.split(' ')[0] as string, process.env.PATH ?? '')),
     }
     writeNotice(shims, noticeInput)
-  } else if (broker !== null) {
-    // Without the notice there are still the shims that reach the broker.
-    writeClipboardShims(shims, nodeBinary)
+  } else {
+    // Without the notice there are still the refusals and the shims that reach the broker.
+    writeBlockedCommands(shims)
+    if (broker !== null) writeClipboardShims(shims, nodeBinary)
   }
   const noticeBase = noticeInput
+  // Written whether or not the notice is: --no-notice leaves out what the agent is told, not what is refused.
+  writeCommandShims(shims, resolution.commands, { pathValue: process.env.PATH ?? '' })
+  const viewRoots = [...grants.readOnly, ...grants.readWrite, '/usr', '/etc', '/bin', '/sbin', '/lib', '/lib64']
+  let commandMounts: ReturnType<typeof commandMasks>
+  try {
+    commandMounts = commandMasks(resolution.commands, {
+      shimDir: shims,
+      pathValue: process.env.PATH ?? '',
+      projectRoot,
+      visible: path => viewRoots.some(root => path === root || path.startsWith(`${root}/`)),
+    })
+  } catch (error) {
+    // A rule over something the session needs stops the start here, before the helper that clears these exists.
+    for (const dir of [shims, tmpSource]) rmSync(dir, { recursive: true, force: true })
+    scrubStore.cleanup()
+    throw error
+  }
+  const { masks, notes: maskNotes } = commandMounts
+  messages.push(...maskNotes.flatMap(note => proseLines(`vajra: warning: ${displaySafe(note)}`, outputWidth).map(line => `${line}\n`)))
 
   const readOnlyMounts = [
     { source: shims, dest: SHIM_DIR },
@@ -896,6 +933,8 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     ...(gitAudit ? [{ source: auditFile, dest: auditFile }] : []),
     // Scrubbed global git config copies, laid over the real grants at the same paths; the plan's own mounts ride in view.args after these because the project binds they overlay are laid there too.
     ...globalScrubMounts,
+    // Over the tool folders mounted before these, so a program blocked whole is refused by its full path as well.
+    ...masks.map(({ source, dest }) => ({ source, dest })),
   ].filter(mount => existsSync(mount.source))
   // The linked worktree's pieces are mounted by the view plan, never as generic grants: a generic bind of a writable piece would land before the plan's read-only pins over it.
   const linkedGrantPaths = new Set([...(linkedWorktree?.grants ?? []), ...linkedWritePaths, ...(linkedCommit && linkedWorktree ? [join(linkedWorktree.commonDir, 'logs'), ...linkedWorktree.protectedBinds] : [])])
@@ -976,6 +1015,8 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
       },
       env: { mode: policy.env.mode, allow: [...policy.env.allow], deny: [...policy.env.deny] },
       git: policy.git,
+      commands: resolution.commands,
+      commandMasks: masks.map(({ program, dest }) => ({ program, dest })),
       clipboard: { images: broker !== null },
       view: { writable: [...view.writable], creatable: [...view.creatable], hidden: [...view.hidden] },
       kernel: { project: policy.kernel, readOnly: [...grants.readOnly], readWrite: [...grants.readWrite], cache: cacheDir, tmp: tmpDir },

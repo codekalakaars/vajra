@@ -143,7 +143,7 @@ running_files() {
 # Vajra processes of this checkout, begun since the runner started, that left its group: a dashboard detaches on purpose, so a test that starts one in the background has to stop it. Another session on this checkout could be listed too, so they are named and never killed.
 detached_processes() {
   ps -eo pid=,etimes=,pgid=,args= 2>/dev/null \
-    | VAJRA_CLI="$PWD/dist/cli/index.js" awk -v group="$runner_pid" -v age="$((SECONDS - runner_started + 1))" '$2 <= age && $3 != group && index($0, ENVIRON["VAJRA_CLI"]) { sub(/^ +/, ""); print "  " substr($0, 1, 200) }'
+    | VAJRA_CLI="$PWD/dist/cli/index.js" awk -v group="$runner_pid" -v age="$((SECONDS - runner_started + 1))" '$2 <= age && $3 != group && index($0, ENVIRON["VAJRA_CLI"]) { sub(/^ +/, ""); print "  " substr($0, 1, 400) }'
 }
 
 report_leftovers() {

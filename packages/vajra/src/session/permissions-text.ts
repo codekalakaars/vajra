@@ -16,6 +16,7 @@ export function describePermissions(record: PermissionRecord, safe: (text: strin
     `network: ${network.mode}${network.mode === 'open' ? '' : `: ${list(network.hosts)}`}`,
     ...(network.loopback?.length ? [`host loopback: ${list(network.loopback)}`] : []),
     ...(network.published?.length ? [`published ports: ${network.published.join(', ')}`] : []),
+    ...commandLines(record, safe),
     `outside the project, read: ${list(kernel.readOnly)}`,
     `outside the project, read and write: ${list(kernel.readWrite)}`,
     `tool cache: ${safe(kernel.cache)}`,
@@ -33,6 +34,12 @@ export function describePermissions(record: PermissionRecord, safe: (text: strin
     ...(consent.looser.length > 0 ? [`looser than the defaults: ${list(consent.looser)} (${consent.trusted ? 'you had trusted this file' : 'not applied'})`] : []),
     ...record.ignored.map(line => `ignored: ${safe(line.replace(/^vajra: ignored /, ''))}`),
   ]
+}
+
+function commandLines(record: PermissionRecord, safe: (text: string) => string): string[] {
+  if (!Array.isArray(record.commands)) return []
+  const of = (effect: string): string => record.commands!.filter(rule => rule.effect === effect).map(rule => `${safe(String(rule.rule))}${rule.source === 'built-in' ? '' : ` (${safe(String(rule.source))})`}`).sort().join(', ')
+  return [`blocked commands: ${of('block') || 'none'}`, ...(of('allow') === '' ? [] : [`allowed commands: ${of('allow')}`])]
 }
 
 // Every setting that was not simply its built-in value, with the layer that decided it. The record's own words are checked

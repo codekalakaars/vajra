@@ -25,6 +25,10 @@ export interface PermissionRecord {
   network: { mode: string; hosts: string[]; loopback?: string[]; published?: number[] }
   env: { mode: string; allow: string[]; deny: string[] }
   git: string
+  // The command rules in force and the layer each came from. Absent in rows recorded before they existed.
+  commands?: { rule: string; effect: 'block' | 'allow'; source: string }[]
+  // The installed files a refusal was mounted over, and the blocked program each belongs to.
+  commandMasks?: { program: string; dest: string }[]
   // Whether this session could be handed an image the developer copied. Absent in rows recorded before the setting existed.
   clipboard?: { images: boolean }
   view: { writable: string[]; creatable: string[]; hidden: string[] }

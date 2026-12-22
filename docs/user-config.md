@@ -52,6 +52,7 @@ shell cannot see it (tested). No file is fine: the built-in defaults apply.
 | `git` | | `"commit"` or `"read-only"` ([git-access.md](git-access.md)) |
 | `overload` | [overload](project-policy.md#the-overload-key) | |
 | `limits` | [limits](project-policy.md#the-limits-key) | |
+| `commands` | `block` and `allow` lists of [command rules](command-rules.md) | An agent's section is applied after the default |
 | `tracing` | | `"off"`, `"exec"`, `"full"` or `"reads"`: what a session records (a [session setting](settings.md)); `--trace` and the other recording flags beat it for one run |
 | `clipboardImages` | | `true` or `false`: whether a session can be handed an image you copy ([settings.md](settings.md#clipboardimages)); `--no-clipboard-images` beats it for one run |
 
@@ -140,7 +141,7 @@ hosts separately, and never prints a variable's value.
 **Keys for `set`:** `preset`, `git`, `tracing`, `clipboardImages`, `network.mode`, `network.preset`, `network.allow`,
 `env.mode`, `env.allow`, `env.deny`, `grants.read`, `grants.write`,
 `overload.maxMemory`, `overload.maxCpu`, `overload.graceSeconds`,
-`overload.enabled`, `limits.maxDisk`, `limits.maxProcesses`. List keys add.
+`overload.enabled`, `limits.maxDisk`, `limits.maxProcesses`, `commands.block`, `commands.allow`. List keys add.
 
 - Adding a host or preset implies `restricted`; adding `env.allow` implies
   `filtered`.

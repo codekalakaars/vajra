@@ -9,6 +9,14 @@ once the first release is published.
 
 ### Added
 
+- **Command rules.** Commands that publish a package or change infrastructure
+  (`npm publish`, `terraform apply` and similar) are now refused in a session,
+  with the rule and how to allow it; the agent is told it can run everything else
+  without asking. Add or allow rules with `--block-command`, `--allow-command`,
+  `vajra config set default commands.block` or a policy file, and ask with
+  `vajra why --command`. A blocked program is also refused by its full path.
+  A rule with words stops mistakes, not a determined agent: see
+  [docs/command-rules.md](docs/command-rules.md).
 - **How much data went to each host.** The activity record now counts the bytes
   sent to and received from every host reached through the proxy, while the
   connection is still open. `vajra activity show`, `tail` and `export` and the
