@@ -718,7 +718,7 @@ test('a helper request is passed on whole or not at all, and an answer carries o
   const long = 'x'.repeat(60 * 1024)
   const good = {
     id: 'abc123', digest: 'd'.repeat(64), commit: 'c'.repeat(40), junk: 'drop me', beyond: [{ what: 'read', value: 'docs/\u202e' }],
-    request: { task: `one\n${long}\u001b[2J`, agent: 'opencode', model: 'm', read: ['docs/'], write: [], hosts: [], minutes: 5, junk: 'drop me' },
+    request: { task: `one\n\t${long}\u001b[2J`, agent: 'opencode', model: 'm', read: ['docs/'], write: [], hosts: [], minutes: 5, junk: 'drop me' },
   }
   let pending = good
   const received = []
@@ -737,7 +737,7 @@ test('a helper request is passed on whole or not at all, and an answer carries o
   const seen = async value => { pending = value; return (await (await ui.call(at('/status'))).json()).delegation }
 
   const shown = await seen(good)
-  assert.equal(shown.task, `one\n${long}\\x1b[2J`, 'the task is never cut short, and its control characters are visible')
+  assert.equal(shown.task, `one\n\t${long}\\x1b[2J`, 'the task is never cut short, and its control characters are visible')
   assert.deepEqual(shown.beyond, [{ what: 'read', value: 'docs/\\u202e' }])
   assert.ok(!JSON.stringify(shown).includes('drop me'))
   for (const bad of [

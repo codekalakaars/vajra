@@ -49,7 +49,8 @@ export interface DeskOptions {
 
 export interface Desk {
   submit: (value: unknown) => Promise<Submitted>
-  wait: (id: string, ms: number) => Promise<State | null>
+  // `gone` ends the wait early, when nobody is listening any more.
+  wait: (id: string, ms: number, gone?: AbortSignal) => Promise<State | null>
   stop: (id: string) => boolean
   pending: () => Pending | null
   decide: (id: string, digest: string, allow: boolean) => boolean
@@ -186,10 +187,10 @@ export function createDesk(options: DeskOptions): Desk {
       else turnAway(job, { kind: 'denied', message: 'the developer did not allow this request' })
       return true
     },
-    wait: (id, ms) => {
+    wait: (id, ms, gone) => {
       const job = jobs.get(id)
       if (job === undefined) return Promise.resolve(null)
-      if (job.state.state === 'ended' || ms <= 0) return Promise.resolve(job.state)
+      if (job.state.state === 'ended' || ms <= 0 || gone?.aborted === true) return Promise.resolve(job.state)
       const before = job.state
       return new Promise(resolve => {
         const wake = (): void => {
@@ -199,10 +200,12 @@ export function createDesk(options: DeskOptions): Desk {
         const finish = (): void => {
           clearTimeout(timer)
           job.changed.delete(wake)
+          gone?.removeEventListener('abort', finish)
           resolve(job.state)
         }
         const timer = setTimeout(finish, ms)
         job.changed.add(wake)
+        gone?.addEventListener('abort', finish)
       })
     },
     close: async () => {

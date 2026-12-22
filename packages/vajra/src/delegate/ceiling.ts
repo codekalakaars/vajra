@@ -1,3 +1,4 @@
+import { safe } from '../activity/sanitize.js'
 import { describeValue } from '../guard/policy-error.js'
 import { parseNetworkPolicy } from '../guard/network-policy.js'
 import { AGENTS, type AgentName } from '../guard/agents.js'
@@ -90,6 +91,7 @@ function path(entry: string, label: string): string {
     if (part.toLowerCase() === '.git') fail('is Git\'s own folder, which a helper never gets')
     if (!safeComponent(part)) fail('is not a plain path inside the project')
   }
+  if (safe(entry) !== entry) fail('has a character that cannot be shown')
   if (parts.length === 1 && parts[0]?.toLowerCase() === '.vajra.json') fail('is a policy file, which a helper never gets')
   return entry
 }
@@ -184,7 +186,8 @@ function parseRequest(value: unknown): DelegateRequest {
   const top = record(value, 'the request', REQUEST_KEYS)
   if (typeof top.task !== 'string' || top.task.trim() === '') throw new DelegateError('"task" must say what to do')
   if (Buffer.byteLength(top.task) > MAX_TASK_BYTES) throw new DelegateError(`"task" is larger than ${MAX_TASK_BYTES / 1024} KiB`)
-  if (top.task.includes('\u0000')) throw new DelegateError('"task" contains a NUL character')
+  // The developer may have to approve this text, so it holds nothing that would be shown as something else or not at all.
+  if (top.task.split(/[\n\t]/).some(part => safe(part) !== part)) throw new DelegateError('"task" has an invisible or control character; only spaces, tabs and new lines are allowed')
   const read = paths(top.read, '"read"', true)
   return {
     task: top.task,

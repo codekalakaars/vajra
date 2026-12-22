@@ -86,7 +86,7 @@ ${systemCss}
   .ctl-banner.problem { border-color: var(--bad); }
   .delegation { border-color: var(--warn); }
   .delegation h3 { margin: 0 0 6px; }
-  .delegation ul { margin: 4px 0; padding-left: 20px; overflow-wrap: anywhere; }
+  .delegation ul { margin: 4px 0; padding-left: 20px; white-space: pre-wrap; overflow-wrap: anywhere; }
   .delegation pre { margin: 4px 0 10px; padding: 8px; max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid var(--line); border-radius: 8px; }
   .delegation .actions { justify-content: flex-start; }
   /* The review of staged (unsaved) file and Git changes, in the Files tab where they were made. */
@@ -1113,14 +1113,16 @@ ${SIDEBAR_JS}
     box.appendChild(el('h3', '', 'The agent asks for a helper with more than you allowed'));
     var names = { agent: 'Helper', model: 'Model', read: 'Read', write: 'Change', host: 'Reach host', minutes: 'Run for (minutes)', runs: 'Helper number' };
     var list = el('ul');
-    asked.beyond.forEach(function (entry) { list.appendChild(el('li', '', names[entry.what] + ': ' + entry.value)); });
+    asked.beyond.forEach(function (entry) { list.appendChild(el('li', '', names[entry.what] + ': ' + (entry.what === 'read' || entry.what === 'write' ? JSON.stringify(entry.value) : entry.value))); });
     box.appendChild(el('div', '', 'Not in your ceiling:'));
     box.appendChild(list);
     box.appendChild(el('div', '', 'The whole request:'));
     var all = el('ul');
     all.appendChild(el('li', '', 'Helper: ' + asked.agent + ', model ' + asked.model));
-    all.appendChild(el('li', '', 'Can read: ' + asked.read.join(', ')));
-    all.appendChild(el('li', '', 'Can change, in its own copy: ' + (asked.write.length ? asked.write.join(', ') : 'nothing')));
+    // One path a line and quoted: a name may hold commas and spaces.
+    asked.read.forEach(function (path) { all.appendChild(el('li', '', 'Can read: ' + JSON.stringify(path))); });
+    asked.write.forEach(function (path) { all.appendChild(el('li', '', 'Can change, in its own copy: ' + JSON.stringify(path))); });
+    if (!asked.write.length) all.appendChild(el('li', '', 'Can change: nothing'));
     all.appendChild(el('li', '', 'Can reach: its model' + (asked.hosts.length ? ', ' + asked.hosts.join(', ') : ' only')));
     all.appendChild(el('li', '', 'For up to ' + asked.minutes + ' minutes, from commit ' + asked.commit.slice(0, 12)));
     box.appendChild(all);

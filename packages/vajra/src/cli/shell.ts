@@ -78,6 +78,8 @@ export interface SessionRunOptions {
   loopbackPorts?: LoopbackEndpoint[]
   parentLoopback?: boolean
   stopWithParent?: boolean
+  // Set for a helper's session: see LaunchPolicyOptions.noConfigGrants.
+  noConfigGrants?: boolean
   publishPorts?: number[]
   networkMode?: 'open' | 'restricted'
   gitMode?: 'commit'
@@ -282,6 +284,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
     ...(options.gitMode !== undefined ? { gitCommit: true } : {}),
     ...(options.commands !== undefined ? { commands: options.commands } : {}),
     ...(options.grants !== undefined ? { grants: options.grants } : {}),
+    ...(options.noConfigGrants === true ? { noConfigGrants: true } : {}),
     ...(options.preset !== undefined ? { preset: options.preset } : {}),
     ...(request.kind === 'command' ? { command: request.command, ...(request.agent !== undefined ? { agent: request.agent } : {}) } : {}),
     ...(request.kind === 'shell' && request.agent !== undefined ? { agent: request.agent } : {}),
@@ -366,6 +369,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         ...(options.gitMode !== undefined ? { gitCommit: true } : {}),
         ...(options.commands !== undefined ? { commands: options.commands } : {}),
         ...(options.grants !== undefined ? { grants: options.grants } : {}),
+        ...(options.noConfigGrants === true ? { noConfigGrants: true } : {}),
         ...(options.clipboardBroker !== undefined ? { clipboardBroker: options.clipboardBroker } : {}),
         ...(options.delegation !== undefined ? { delegateDir: options.delegation.dir } : {}),
         ...policyInput,
@@ -644,6 +648,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
     ...(options.gitMode !== undefined ? { gitCommit: true } : {}),
     ...(options.commands !== undefined ? { commands: options.commands } : {}),
     ...(options.grants !== undefined ? { grants: options.grants } : {}),
+    ...(options.noConfigGrants === true ? { noConfigGrants: true } : {}),
     ...(options.preset !== undefined ? { preset: options.preset } : {}),
     ...(request.kind === 'command' ? { command: request.command, ...(request.agent !== undefined ? { agent: request.agent } : {}) } : {}),
     ...(request.kind === 'shell' && request.agent !== undefined ? { agent: request.agent } : {}),
@@ -736,6 +741,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
 
   let control: Awaited<ReturnType<(typeof import('../panel/control-server.js'))['startControlServer']>> | null = null
   let controlAttempted = false
+  let controlFailed = false
   let delegation: import('../delegate/session.js').DelegationSession | null = null
   const startControlOnce = async (): Promise<typeof control> => {
     if (headless || controlAttempted) return null
@@ -778,6 +784,10 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
       })
     } catch (error) {
       process.stderr.write(displayLine(`vajra: warning: the dashboard cannot control this session (${error instanceof Error ? error.message : String(error)}); the session runs without it\n`))
+      controlFailed = true
+      // Asked before it was known that nobody can answer.
+      const asked = delegation?.desk.pending() ?? null
+      if (asked !== null) delegation?.desk.decide(asked.id, asked.digest, false)
       return null
     }
   }
@@ -839,10 +849,13 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
   let stopWatchingDashboard: (() => void) | null = null
   try {
     if (options.delegate !== undefined) {
-      const own = resolveNow(request).policy.config
+      const resolution = resolveNow(request)
+      const own = resolution.policy.config
       delegation = await (await import('../delegate/session.js')).openDelegation({
         file: options.delegate, projectRoot, agent: request.kind === 'command' ? request.agent : undefined, headless, home: process.env.HOME ?? homedir(),
         own: { default: own.default, files: own.files }, note: text => { currentActivityLog()?.note(text) },
+        writable: [...resolution.grantWrite, projectCacheDir(projectRoot, resolution.home)],
+        canApprove: () => !headless && !controlFailed,
         onWaiting: waiting => { currentActivityLog()?.setHelperWaiting(waiting) },
       })
       for (const line of delegation.messages) process.stderr.write(displayLine(`vajra: ${line}`))
@@ -1093,6 +1106,7 @@ async function finishLearnRun(projectRoot: string, options: SessionRunOptions, r
       ...(options.gitMode !== undefined ? { gitCommit: true } : {}),
       ...(options.commands !== undefined ? { commands: options.commands } : {}),
       ...(options.grants !== undefined ? { grants: options.grants } : {}),
+      ...(options.noConfigGrants === true ? { noConfigGrants: true } : {}),
       ...(request.kind === 'command' ? { command: request.command, ...(request.agent !== undefined ? { agent: request.agent } : {}) } : {}),
       ...(request.kind === 'shell' && request.agent !== undefined ? { agent: request.agent } : {}),
       ...sessionPolicyOptions(policyState),
@@ -1184,6 +1198,7 @@ function startRecording(projectRoot: string, request: SessionRequest, options: S
       ...(options.gitMode !== undefined ? { gitCommit: true } : {}),
       ...(options.commands !== undefined ? { commands: options.commands } : {}),
       ...(options.grants !== undefined ? { grants: options.grants } : {}),
+      ...(options.noConfigGrants === true ? { noConfigGrants: true } : {}),
       ...(options.preset !== undefined ? { preset: options.preset } : {}),
       ...(request.kind === 'command' ? { command: request.command } : {}),
       ...(agent !== undefined ? { agent } : {}),

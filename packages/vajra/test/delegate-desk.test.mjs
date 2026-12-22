@@ -3,9 +3,9 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-const load = name => import(pathToFileURL(join(import.meta.dirname, '..', 'dist', 'delegate', name)).href)
-const { createDesk, MAX_TURNED_AWAY } = await load('desk.js')
-const { parseCeiling } = await load('ceiling.js')
+const load = path => import(pathToFileURL(join(import.meta.dirname, '..', 'dist', path)).href)
+const { createDesk, MAX_TURNED_AWAY } = await load('delegate/desk.js')
+const { parseCeiling } = await load('delegate/ceiling.js')
 
 const ceiling = parseCeiling({ version: 1, helpers: { opencode: ['m'] }, read: ['src/'], write: ['src/'], hide: ['src/keys/'], maxMinutes: 5, maxRuns: 2 })
 const inside = { task: 'do it', agent: 'opencode', model: 'm', read: ['src/'], write: [], minutes: 5 }

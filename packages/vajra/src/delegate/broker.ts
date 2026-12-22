@@ -50,7 +50,7 @@ export function startDelegateBroker(options: { parent: string; ceiling: Ceiling;
     return { ok: true, id, state: 'ended', outcome: state.outcome, ...(published.has(id) ? { folder: `${DELEGATE_DIR}/results/${id}` } : {}) }
   }
 
-  const answer = async (request: Record<string, unknown>): Promise<Answer> => {
+  const answer = async (request: Record<string, unknown>, gone: AbortSignal): Promise<Answer> => {
     if (request.op === 'ceiling') return ceilingAnswer(ceiling)
     if (request.op === 'start') {
       const submitted = await desk.submit(request.request)
@@ -60,13 +60,14 @@ export function startDelegateBroker(options: { parent: string; ceiling: Ceiling;
     const id = request.id
     if (typeof id !== 'string' || !ID.test(id)) return { ok: false, error: 'that is not a helper id' }
     if (request.op === 'stop') return desk.stop(id) ? { ok: true, id } : { ok: false, error: 'no running or waiting helper has that id' }
-    const state = await desk.wait(id, MAX_WAIT_MS)
+    const state = await desk.wait(id, MAX_WAIT_MS, gone)
     return state === null ? { ok: false, error: 'no helper has that id' } : stateAnswer(id, state)
   }
 
   const server = createServer(socket => {
     sockets.add(socket)
-    socket.on('close', () => sockets.delete(socket))
+    const gone = new AbortController()
+    socket.on('close', () => { sockets.delete(socket); gone.abort() })
     socket.on('error', () => {})
     const reply = (value: Answer): void => { if (!socket.destroyed) socket.end(`${JSON.stringify(value)}\n`) }
     // Time runs from the connection, not from the last byte, so a request sent a byte at a time cannot hold a place.
@@ -90,7 +91,7 @@ export function startDelegateBroker(options: { parent: string; ceiling: Ceiling;
       let request: unknown
       try { request = JSON.parse(Buffer.concat(chunks).toString('utf-8')) } catch { return reply({ ok: false, error: 'the request is not valid JSON' }) }
       if (typeof request !== 'object' || request === null || Array.isArray(request)) return reply({ ok: false, error: 'the request must be an object' })
-      answer(request as Record<string, unknown>).then(reply, () => reply({ ok: false, error: 'the request could not be handled' }))
+      answer(request as Record<string, unknown>, gone.signal).then(reply, () => reply({ ok: false, error: 'the request could not be handled' }))
     })
   })
   server.maxConnections = MAX_CONNECTIONS

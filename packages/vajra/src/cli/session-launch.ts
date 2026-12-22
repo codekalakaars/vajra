@@ -112,6 +112,7 @@ export interface SessionLaunchOptions {
   sessionPolicy?: Record<string, unknown>
   sessionPolicySource?: SessionPolicySource
   sessionPolicyHash?: string
+  noConfigGrants?: boolean
   // Where an imported policy came from, for the startup line only (never read, never part of what a resolution is reused for).
   sessionPolicyOrigin?: string
   /** Bind git config files unscrubbed: credentials in them become readable in the shell. */
@@ -196,8 +197,8 @@ export interface ProjectConsent {
   line: string | null
 }
 
-function resolutionInputsKey(options: { preset?: 'balanced' | 'review'; command?: readonly string[]; agent?: string; networkMode?: 'open' | 'restricted'; gitCommit?: boolean; commands?: CommandsPolicy; grants?: SessionGrants; settings?: LaunchPolicyOptions['settings']; sessionPolicy?: Record<string, unknown>; sessionPolicySource?: SessionPolicySource; sessionPolicyHash?: string }): string {
-  return JSON.stringify([options.settings === undefined ? null : [options.settings.session ?? null, options.settings.cli ?? null, options.settings.project ?? null, options.settings.headless === true], options.preset ?? null, options.command ?? null, options.agent ?? null, options.networkMode ?? null, options.gitCommit === true, options.commands ?? null, options.grants ?? null, options.sessionPolicy === undefined ? null : [options.sessionPolicySource ?? 'imported', hashPolicyBytes(JSON.stringify(options.sessionPolicy)), options.sessionPolicyHash ?? null]])
+function resolutionInputsKey(options: { preset?: 'balanced' | 'review'; command?: readonly string[]; agent?: string; networkMode?: 'open' | 'restricted'; gitCommit?: boolean; commands?: CommandsPolicy; grants?: SessionGrants; settings?: LaunchPolicyOptions['settings']; sessionPolicy?: Record<string, unknown>; sessionPolicySource?: SessionPolicySource; sessionPolicyHash?: string; noConfigGrants?: boolean }): string {
+  return JSON.stringify([options.settings === undefined ? null : [options.settings.session ?? null, options.settings.cli ?? null, options.settings.project ?? null, options.settings.headless === true], options.preset ?? null, options.command ?? null, options.agent ?? null, options.networkMode ?? null, options.gitCommit === true, options.commands ?? null, options.grants ?? null, options.sessionPolicy === undefined ? null : [options.sessionPolicySource ?? 'imported', hashPolicyBytes(JSON.stringify(options.sessionPolicy)), options.sessionPolicyHash ?? null], options.noConfigGrants === true])
 }
 
 interface DetectionReuse {
@@ -218,6 +219,8 @@ const sameLimits = (a: LimitsSettings, b: LimitsSettings): boolean =>
 export type SessionPolicySource = 'imported' | 'dashboard'
 
 export interface LaunchPolicyOptions {
+  // Leaves out the folders granted in the user configuration (grants.read, grants.write).
+  noConfigGrants?: boolean
   preset?: 'balanced' | 'review'
   command?: readonly string[]
   agent?: string
@@ -306,7 +309,9 @@ export function loadLaunchPolicy(projectRoot: string, options: LaunchPolicyOptio
   const agentName = direct && chosen.length === 1 ? chosen[0]!.name : null
 
   const userConfig = loadUserConfig(userConfigPath(process.env), process.env)
-  const user = userConfig === null ? null : effectiveUserSettings(userConfig, agentName)
+  const configured = userConfig === null ? null : effectiveUserSettings(userConfig, agentName)
+  // A helper gets its copy and nothing else, so folders the developer granted this agent for their own sessions are left out.
+  const user = configured !== null && options.noConfigGrants === true ? { ...configured, grantsRead: [], grantsWrite: [] } : configured
   if (userConfig !== null && user !== null) {
     validateGrantsForSession(user, {
       home,
@@ -512,6 +517,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     ...(options.commands !== undefined ? { commands: options.commands } : {}),
     ...(options.grants !== undefined ? { grants: options.grants } : {}),
     ...(options.settings !== undefined ? { settings: options.settings } : {}),
+    ...(options.noConfigGrants === true ? { noConfigGrants: true } : {}),
     ...(options.sessionPolicy !== undefined ? { sessionPolicy: options.sessionPolicy, ...(options.sessionPolicySource !== undefined ? { sessionPolicySource: options.sessionPolicySource } : {}), ...(options.sessionPolicyHash !== undefined ? { sessionPolicyHash: options.sessionPolicyHash } : {}) } : {}),
   }
   const resolution = options.resolution !== undefined && options.resolution.resolutionKey === resolutionInputsKey(launchOptions)

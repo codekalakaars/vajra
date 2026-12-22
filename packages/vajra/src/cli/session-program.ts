@@ -91,6 +91,7 @@ export interface CliSessionOptions {
   allowLoopback?: LoopbackEndpoint[]
   allowParentLoopback?: boolean
   stopWithParent?: boolean
+  configGrants?: boolean
   publish?: number[]
   maxProcesses?: number
   maxMemory?: number
@@ -169,6 +170,7 @@ export function addSessionOptions<T extends Command>(command: T): T {
     .option('--no-trace', 'Do not record commands or file operations: turn off the recording an interactive session does by default')
     .option('--trace-exec', 'Record only which commands the session runs (no file operations and no denied-file verdicts); off for headless runs unless asked')
     .option('--delegate <file>', 'Let Claude hand tasks to confined helpers, within the limits in this file (`vajra --delegate <file> claude`). The file is read once, and must be outside the project')
+    .addOption(new Option('--no-config-grants', 'Leave out the folders granted in the user configuration (Vajra starts a helper this way)').hideHelp())
     .option('--no-clipboard-images', 'Do not let this session receive an image you copy (on by default: Ctrl+V in Claude Code, and vajra-paste for other agents)')
     .option('--trace-reads', 'With --trace, also record files read (much more output; implies --trace)')
     .option('--allow-home-project', 'Allow the project to be the home directory itself (prints a warning)') as T
@@ -237,6 +239,7 @@ export function sessionOptions(options: CliSessionOptions) {
     ...(options.allowLoopback !== undefined && options.allowLoopback.length > 0 ? { loopbackPorts: options.allowLoopback } : {}),
     ...(options.allowParentLoopback ? { parentLoopback: true } : {}),
     ...(options.stopWithParent ? { stopWithParent: true } : {}),
+    ...(options.configGrants === false ? { noConfigGrants: true } : {}),
     ...(options.publish !== undefined && options.publish.length > 0 ? { publishPorts: options.publish } : {}),
     ...(options.maxProcesses !== undefined || options.maxDisk !== undefined ? { limits: { ...(options.maxProcesses !== undefined ? { maxProcesses: options.maxProcesses } : {}), ...(options.maxDisk !== undefined ? { maxDiskBytes: options.maxDisk } : {}) } } : {}),
     ...(options.overloadGuard === false || options.maxMemory !== undefined || options.maxCpu !== undefined || options.overloadGrace !== undefined

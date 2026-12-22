@@ -6,10 +6,10 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-const load = name => import(pathToFileURL(join(import.meta.dirname, '..', 'dist', 'delegate', name)).href)
-const { makeCopy, lastCommit } = await load('copy.js')
-const { collectResult, ResultRefused, runsLater } = await load('result.js')
-const { DelegateError } = await load('ceiling.js')
+const load = path => import(pathToFileURL(join(import.meta.dirname, '..', 'dist', path)).href)
+const { makeCopy, lastCommit } = await load('delegate/copy.js')
+const { collectResult, ResultRefused, runsLater } = await load('delegate/result.js')
+const { DelegateError } = await load('delegate/ceiling.js')
 
 const cleanEnv = { PATH: process.env.PATH, HOME: '/nonexistent', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' }
 const git = (cwd, args, input) => execFileSync('git', args, { cwd, env: cleanEnv, input, stdio: ['pipe', 'pipe', 'pipe'] })

@@ -463,7 +463,7 @@ function pickDelegation(value: unknown): Record<string, unknown> | null {
     beyond.push({ what: entry.what, value: safe(entry.value) })
   }
   if (beyond.length === 0) return null
-  return { id, digest, commit, beyond, task: task.split('\n').map(line => safe(line)).join('\n'), agent: safe(agent), model: safe(model), read, write, hosts, minutes }
+  return { id, digest, commit, beyond, task: task.replace(/[^\n\t]+/g, part => safe(part)), agent: safe(agent), model: safe(model), read, write, hosts, minutes }
 }
 
 function pickStatus(body: Record<string, unknown>): Record<string, unknown> {

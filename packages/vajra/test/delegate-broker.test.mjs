@@ -8,11 +8,11 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 
-const load = name => import(pathToFileURL(join(import.meta.dirname, '..', 'dist', 'delegate', name)).href)
-const { startDelegateBroker, MAX_LINE_BYTES } = await load('broker.js')
-const { writeDelegateShim } = await load('client.js')
-const { createDesk } = await load('desk.js')
-const { parseCeiling, MAX_TASK_BYTES } = await load('ceiling.js')
+const load = path => import(pathToFileURL(join(import.meta.dirname, '..', 'dist', path)).href)
+const { startDelegateBroker, MAX_LINE_BYTES } = await load('delegate/broker.js')
+const { writeDelegateShim } = await load('delegate/client.js')
+const { createDesk } = await load('delegate/desk.js')
+const { parseCeiling, MAX_TASK_BYTES } = await load('delegate/ceiling.js')
 
 const ceiling = parseCeiling({ version: 1, helpers: { opencode: ['m'] }, read: ['src/'], hide: ['src/keys/'], maxMinutes: 5, maxRuns: 9 })
 const inside = { task: 'do it', agent: 'opencode', model: 'm', read: ['src/'], write: [], minutes: 5 }
@@ -82,9 +82,10 @@ test('malformed, oversized and unfinished requests start nothing', async t => {
 
 test('the largest task allowed gets through, however it is written in JSON', async t => {
   const s = await session(t)
-  const { code } = await s.cli(['start', '-'], JSON.stringify({ ...inside, task: '\u0001'.repeat(MAX_TASK_BYTES) }))
-  assert.equal(code, 0)
-  assert.equal(s.started[0].job.request.task.length, MAX_TASK_BYTES)
+  // Six characters for each byte of the task, the most JSON can spend.
+  const answer = await s.raw(`{"op":"start","request":${JSON.stringify(inside).replace('do it', '\\u0061'.repeat(MAX_TASK_BYTES))}}\n`)
+  assert.equal(answer.ok, true, answer.error)
+  assert.equal(s.started[0].job.request.task, 'a'.repeat(MAX_TASK_BYTES))
 })
 
 test('several requests at once start one helper, and too many connections do not stop the session answering later', async t => {
@@ -151,4 +152,20 @@ test('closing ends a wait that is still open', { timeout: 5000 }, async t => {
   await delay(50)
   s.broker.close()
   assert.equal(await waiting, null)
+})
+
+test('a wait ends with its connection', async t => {
+  const s = await session(t)
+  const { id } = await s.ask({ op: 'start', request: inside })
+  const ended = []
+  const wait = s.desk.wait
+  s.desk.wait = (...args) => { const out = wait(...args); out.then(() => ended.push(args[0])); return out }
+  const client = net.connect(s.socket)
+  client.on('error', () => {})
+  client.write(JSON.stringify({ op: 'wait', id }) + '\n')
+  await delay(50)
+  assert.deepEqual(ended, [])
+  client.destroy()
+  for (let i = 0; i < 50 && ended.length === 0; i++) await delay(10)
+  assert.deepEqual(ended, [id])
 })

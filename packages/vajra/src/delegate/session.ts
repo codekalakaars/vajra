@@ -8,7 +8,7 @@ import { rightsBeyondSession } from './shown.js'
 import { AGENTS } from '../guard/agents.js'
 import { existingRealPath, startDelegateBroker, type DelegateBroker } from './broker.js'
 import { DelegateError, parseCeiling, type Ceiling } from './ceiling.js'
-import { lastCommit } from './copy.js'
+import { lastCommit, projectPrefix } from './copy.js'
 import { createDesk, type Desk } from './desk.js'
 import type { Change } from './result.js'
 import { createRunner } from './run.js'
@@ -47,13 +47,13 @@ export function readCeiling(path: string, projectRoot: string, agentFolders: rea
     const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
     try {
       const info = fstatSync(fd)
-      if (!info.isFile() || info.size > MAX_CEILING_BYTES) throw new Error('not usable')
+      if (!info.isFile() || info.nlink !== 1 || info.size > MAX_CEILING_BYTES) throw new Error('not usable')
       bytes = readFileSync(fd)
     } finally {
       closeSync(fd)
     }
   } catch {
-    fail('is not a regular file of at most 1 MiB that can be read (a link is not followed)')
+    fail('is not a regular file of at most 1 MiB that can be read (a link is not followed, and it may have no second name)')
   }
   let value: unknown
   try { value = JSON.parse(bytes.toString('utf-8')) } catch { fail('is not valid JSON') }
@@ -64,7 +64,10 @@ export function readCeiling(path: string, projectRoot: string, agentFolders: rea
   }
 }
 
-function describeChanges(id: string, file: string, changes: readonly Change[]): string[] {
+const quoted = (text: string): string => `'${text.replace(/'/g, `'\\''`)}'`
+
+// `prefix` is where the project is in its repository. Without it Git reads the patch's paths from the top of the repository, matches nothing here and still reports success.
+function describeChanges(id: string, file: string, prefix: string, changes: readonly Change[]): string[] {
   const names = (list: readonly Change[]): string => list.slice(0, 10).map(change => safe(change.path)).join(', ') + (list.length > 10 ? `, and ${list.length - 10} more` : '')
   const later = changes.filter(change => change.runsLater)
   const runnable = changes.filter(change => change.newlyExecutable)
@@ -72,7 +75,7 @@ function describeChanges(id: string, file: string, changes: readonly Change[]): 
     `helper ${id} changed ${changes.length} ${changes.length === 1 ? 'file' : 'files'}: ${names(changes)}`,
     ...(later.length > 0 ? [`  look closely at these, which tools may run by themselves: ${names(later)}`] : []),
     ...(runnable.length > 0 ? [`  now executable: ${names(runnable)}`] : []),
-    `  read it, then apply it in the project with: git apply '${file.replace(/'/g, `'\\''`)}'`,
+    `  read it, then apply it in the project with: git apply ${prefix === '' ? '' : `--directory=${quoted(prefix)} `}${quoted(file)}`,
   ]
 }
 
@@ -101,6 +104,10 @@ export async function openDelegation(options: {
   home: string
   // What this session's own agent may do, for saying what helpers have beyond it.
   own: ConfigView
+  // Folders this session's agent may write beside the project and its own state: grants of the user configuration, and its tool caches.
+  writable: readonly string[]
+  // False when nobody could answer: a headless session, or one the dashboard cannot control.
+  canApprove: () => boolean
   note: (text: string) => void
   onWaiting?: (waiting: boolean) => void
   env?: NodeJS.ProcessEnv
@@ -108,10 +115,11 @@ export async function openDelegation(options: {
   const env = options.env ?? process.env
   // The other agents' profiles, and a second session of the same agent, need work of their own first.
   if (options.agent !== 'claude') throw new DelegateError('--delegate works with `vajra --delegate <file> claude` only, for now')
-  const agentFolders = AGENTS.filter(agent => agent.name === options.agent).flatMap(agent => agent.write({ home: options.home, env }))
+  const agentFolders = [...AGENTS.filter(agent => agent.name === options.agent).flatMap(agent => agent.write({ home: options.home, env })), ...options.writable]
   const { ceiling, hash } = readCeiling(options.file, options.projectRoot, agentFolders)
   // Said now, rather than at the first request.
   await lastCommit(options.projectRoot).catch(() => { throw new DelegateError('--delegate needs a project with at least one Git commit: a helper works on a copy of the last one') })
+  const prefix = await projectPrefix(options.projectRoot)
   const data = env.XDG_DATA_HOME !== undefined && isAbsolute(env.XDG_DATA_HOME) ? env.XDG_DATA_HOME : join(options.home, '.local/share')
   const root = join(data, 'vajra', 'delegations')
   if (inside(existingRealPath(root), realpathSync(options.projectRoot))) throw new DelegateError('--delegate: the folder for helpers\' copies is inside the project; set XDG_DATA_HOME to a folder outside it')
@@ -123,14 +131,14 @@ export async function openDelegation(options: {
   const desk = createDesk({
     ceiling,
     base: () => lastCommit(options.projectRoot),
-    canApprove: () => !options.headless,
+    canApprove: options.canApprove,
     note: options.note,
     ...(options.onWaiting !== undefined ? { onWaiting: options.onWaiting } : {}),
     start: createRunner({
       project: options.projectRoot, root, hide: ceiling.hide, home: options.home, env,
       publish: (id, files) => { broker?.publish(id, files) },
       tell: (id, detail) => { options.note(`delegation ${id}: ${safe(detail).slice(0, 2000)}`) },
-      finished: (id, result) => { if (result.changes.length > 0) left.push(...describeChanges(id, result.patchFile, result.changes)) },
+      finished: (id, result) => { if (result.changes.length > 0) left.push(...describeChanges(id, result.patchFile, prefix, result.changes)) },
     }),
   })
   broker = startDelegateBroker({ parent: tmpdir(), ceiling, desk })

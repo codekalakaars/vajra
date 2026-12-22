@@ -1,12 +1,13 @@
 import { spawn } from 'node:child_process'
 import { rmSync, rmdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { safe } from '../activity/sanitize.js'
 import { AGENTS } from '../guard/agents.js'
 import { projectCacheDir } from '../session/caches.js'
 import { removeTree } from '../session/remove-tree.js'
 import { HELPER_ADAPTERS } from './adapters.js'
+import { existingRealPath } from './broker.js'
 import { DelegateError, type DelegateRequest } from './ceiling.js'
 import { makeCopy } from './copy.js'
 import type { Helper, Outcome } from './desk.js'
@@ -55,6 +56,16 @@ export function refusedHosts(stderr: string): string[] {
   return [...new Set(hosts)].slice(0, MAX_HOSTS_TOLD)
 }
 
+// Every folder on PATH can be read in a session, so one inside the project (.venv/bin, node_modules/.bin) would show the helper the real project.
+export function helperEnvironment(env: NodeJS.ProcessEnv, project: string): NodeJS.ProcessEnv {
+  const real = existingRealPath(project)
+  const outside = (entry: string): boolean => {
+    const path = existingRealPath(entry)
+    return entry.startsWith('/') && path !== real && !path.startsWith(`${real}/`)
+  }
+  return { ...env, PATH: (env.PATH ?? '').split(delimiter).filter(outside).join(delimiter), VAJRA_DASHBOARD: '0' }
+}
+
 interface Ran {
   code: number | null
   stdout: string
@@ -74,7 +85,7 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
 
     const session = (args: string[], limitMs: number): Promise<Ran & { late: boolean }> => new Promise(resolve => {
       const cli = join(fileURLToPath(import.meta.url), '..', '..', 'cli', 'index.js')
-      const child = spawn(process.execPath, [cli, ...args], { cwd: '/', env: { ...(options.env ?? process.env), VAJRA_DASHBOARD: '0' }, stdio: ['ignore', 'pipe', 'pipe'] })
+      const child = spawn(process.execPath, [cli, ...args], { cwd: '/', env: helperEnvironment(options.env ?? process.env, options.project), stdio: ['ignore', 'pipe', 'pipe'] })
       const out: Buffer[] = []
       let size = 0
       let errors = ''
@@ -123,7 +134,7 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
         const policy = join(dir, 'policy.json')
         writeFileSync(policy, JSON.stringify(helperPolicy(request)), { mode: 0o600, flag: 'wx' })
         const ran = await session([
-          'run', '--headless', '--stop-with-parent', '--project', work, '--policy', policy, '--agent', request.agent, '--name', `helper-${id}`,
+          'run', '--headless', '--stop-with-parent', '--no-config-grants', '--project', work, '--policy', policy, '--agent', request.agent, '--name', `helper-${id}`,
           '--', ...adapter.command(request.model, taskFile),
         ], request.minutes * (options.minuteMs ?? 60_000))
         if (ran.stderr.trim() !== '') options.tell(id, ran.stderr.trim())

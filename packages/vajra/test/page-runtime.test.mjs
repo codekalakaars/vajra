@@ -3588,9 +3588,9 @@ test('dashboard: a waiting helper request is shown as text, with what is beyond 
   const { harness: h } = bootDashboard({ sessions: [uiSummary('sess-1')], details: { 'sess-1': uiDetail() }, statuses: { 'sess-1': { delegation: askedFor() } } })
   await h.flush()
   const text = h.textOf('delegation')
-  assert.ok(text.includes('Read: ' + HOSTILE) && text.includes('<b>second</b>'), 'the agent\'s words are shown as they are')
+  assert.ok(text.includes('Read: ' + JSON.stringify(HOSTILE)) && text.includes('<b>second</b>'), 'the agent\'s words are shown as they are')
   assert.ok(text.indexOf('Not in your ceiling') < text.indexOf('The whole request') && text.indexOf('The whole request') < text.indexOf('first'))
-  assert.match(text, /Can change, in its own copy: src\/auth\//)
+  assert.match(text, /Can change, in its own copy: "src\/auth\/"/)
   assert.match(text, /its model only/)
   assert.equal(delegationPosts(h).length, 0)
 })
@@ -3620,4 +3620,13 @@ test('a helper request in a session that is not selected shows on its row', asyn
   const { harness: quiet } = bootDashboard({ sessions: [uiSummary('sess-1')], details: { 'sess-1': uiDetail() } })
   await quiet.flush()
   assert.doesNotMatch(quiet.textOf('session-list'), /helper waiting/)
+})
+
+test('dashboard: two requests that differ only in how paths are split do not look the same', async () => {
+  const shown = async read => {
+    const { harness: h } = bootDashboard({ sessions: [uiSummary('sess-1')], details: { 'sess-1': uiDetail() }, statuses: { 'sess-1': { delegation: askedFor({ read }) } } })
+    await h.flush()
+    return h.textOf('delegation')
+  }
+  assert.notEqual(await shown(['a, b/']), await shown(['a', 'b/']))
 })

@@ -104,3 +104,13 @@ test('malformed ceilings are refused', () => {
 test('a message never carries control characters from the request', () => {
   assert.doesNotMatch(check({ read: ['src/\u001b[2J\n'], write: [] }).reason, /[\u0000-\u001f]/)
 })
+
+test('nothing in a request can look like something else when it is shown for approval', () => {
+  const made = parseCeiling({ version: 1, helpers: { opencode: ['m'] }, read: ['src/'], maxMinutes: 5, maxRuns: 1 })
+  const asked = { task: 'go', agent: 'opencode', model: 'm', read: ['src/'], minutes: 1 }
+  for (const bad of ['a\u0000', 'a\rb', 'a\u001b[2J', 'a\u202eb', 'a\u200bb', 'a\u0085b']) {
+    assert.match(checkRequest(made, { ...asked, task: bad }, 0).reason, /invisible or control/, JSON.stringify(bad))
+  }
+  for (const bad of ['src/a\u202eb', 'src/a\u200bb/']) assert.match(checkRequest(made, { ...asked, read: [bad] }, 0).reason, /cannot be shown/)
+  assert.equal(checkRequest(made, { ...asked, task: 'one\n\ttwo \\x09 caf\u00e9' }, 0).kind, 'fits')
+})

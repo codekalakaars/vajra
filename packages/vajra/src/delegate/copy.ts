@@ -78,6 +78,11 @@ export async function lastCommit(project: string): Promise<string> {
   return (await git(project, ['rev-parse', '--verify', '--end-of-options', 'HEAD^{commit}'], { maxBytes: 1024 })).toString('utf-8').trim()
 }
 
+// The project's folder inside its repository, ending in /, or nothing when it is the top.
+export async function projectPrefix(project: string): Promise<string> {
+  return (await git(project, ['rev-parse', '--show-prefix'], { maxBytes: 16 * 1024 })).toString('utf-8').replace(/\n$/, '')
+}
+
 // `commit` is the one lastCommit gave when the request arrived, so what is copied is what was asked about even if the project has moved on.
 // `dir` must not exist yet and must be outside anything a session can reach. It is removed again if any step fails.
 export async function makeCopy(options: { project: string; commit: string; dir: string; read: readonly string[]; write: readonly string[]; hide: readonly string[] }): Promise<HelperCopy> {

@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 
 const load = path => import(pathToFileURL(join(import.meta.dirname, '..', 'dist', path)).href)
-const { createRunner, helperPolicy, refusedHosts } = await load('delegate/run.js')
+const { createRunner, helperEnvironment, helperPolicy, refusedHosts } = await load('delegate/run.js')
 const { HELPER_ADAPTERS, MAX_SUMMARY_BYTES } = await load('delegate/adapters.js')
 const { lastCommit } = await load('delegate/copy.js')
 const { probeBubblewrap } = await load('view/launch.js')
@@ -40,7 +40,7 @@ async function fixture(t, script) {
   const start = (request = {}, over = {}) => createRunner({
     project, root: helpers, hide: ['src/keys/'], home, env, tell: (_id, text) => told.push(text), publish: (id, files) => published.set(id, files), ...over,
   })({ id: 'abcdefabcdef', commit, request: { task: 'the task\n', agent: 'opencode', model: 'free/model', read: ['src/', 'lib/'], write: ['src/'], hosts: [], minutes: 1, ...request } })
-  return { root, project, home, helpers, git, published, told, start }
+  return { root, project, home, helpers, git, published, told, start, env }
 }
 
 test('a helper does its task in its own sandbox and hands back a reply and a patch', options, async t => {
@@ -178,4 +178,35 @@ test('refused hosts are plain names, each once and only a few', () => {
   const line = host => `vajra: network denied ${host} (not in the allowlist)`
   assert.deepEqual(refusedHosts([line('a.example:443'), line('a.example:443'), line('b.example:80'), 'x ' + line('c.example:1'), line('\u001b[31mbad:443'), line('two words:443')].join('\n')), ['a.example:443', 'b.example:80'])
   assert.equal(refusedHosts(Array.from({ length: 50 }, (_, i) => line(`h${i}.example:443`)).join('\n')).length, 10)
+})
+
+test('folders and programs from the developer\'s own configuration are not passed on to a helper', options, async t => {
+  const f = await fixture(t, `
+echo x > '__PROJECT__/src/planted'; echo "write $?" > src/seen.txt
+cat '__PROJECT__/src/a.txt'; echo "read $?" >> src/seen.txt
+cat '__ROOT__/shared/s.txt'; echo "shared $?" >> src/seen.txt
+${say('done')}`)
+  const file = join(f.root, 'bin/opencode')
+  writeFileSync(file, readFileSync(file, 'utf-8').replaceAll('__PROJECT__', f.project).replaceAll('__ROOT__', f.root))
+  put(f.root, 'shared/s.txt', 'shared\n')
+  put(f.home, '.config/vajra/config.json', JSON.stringify({ version: 1, agents: { opencode: { grants: { write: [f.project], read: [join(f.root, 'shared')] } } } }))
+  chmodSync(join(f.home, '.config/vajra'), 0o700); chmodSync(join(f.home, '.config/vajra/config.json'), 0o600)
+  assert.equal((await f.start().done).kind, 'ok', f.told.join('\n'))
+  const patch = f.published.get('abcdefabcdef').patch.toString()
+  for (const what of ['write', 'read', 'shared']) assert.match(patch, new RegExp(`^\\+${what} [1-9]`, 'm'), patch)
+  assert.equal(existsSync(join(f.project, 'src/planted')), false)
+})
+
+test('a PATH folder inside the project does not show the helper the project', options, async t => {
+  const f = await fixture(t, `
+cat '__PROJECT__/tools/t.txt'; echo "tools $?" > src/seen.txt
+${say('done')}`)
+  const file = join(f.root, 'bin/opencode')
+  writeFileSync(file, readFileSync(file, 'utf-8').replace('__PROJECT__', f.project))
+  put(f.project, 'tools/t.txt', 'tool\n')
+  symlinkSync(join(f.project, 'tools'), join(f.root, 'linked'))
+  f.env.PATH = `${join(f.project, 'tools')}:${join(f.root, 'linked')}:${f.env.PATH}`
+  assert.equal((await f.start().done).kind, 'ok', f.told.join('\n'))
+  assert.match(f.published.get('abcdefabcdef').patch.toString(), /^\+tools [1-9]/m)
+  assert.deepEqual(helperEnvironment({ PATH: `${f.project}/x:rel:${f.project}-other:/usr/bin` }, f.project).PATH.split(':'), [`${f.project}-other`, '/usr/bin'])
 })

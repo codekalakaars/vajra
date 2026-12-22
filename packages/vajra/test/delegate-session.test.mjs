@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync, utimesSync } from 'node:fs'
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -112,7 +112,8 @@ test('a ceiling the agent could change, or that is not a plain file, is refused'
   symlinkSync(join(f.project, 'ceiling.json'), join(f.root, 'into-project.json'))
   symlinkSync(f.project, join(f.root, 'folder-link'))
   execFileSync('mkfifo', [join(f.root, 'pipe')])
-  for (const path of [join(f.project, 'ceiling.json'), join(f.root, 'folder-link/ceiling.json'), join(f.home, '.claude/ceiling.json'), join(f.root, 'link.json'), join(f.root, 'into-project.json'), join(f.root, 'bad.json'), join(f.root, 'odd.json'), join(f.root, 'pipe'), join(f.root, 'none'), f.root]) {
+  put(f.root, 'twice.json', JSON.stringify(ceiling)); linkSync(join(f.root, 'twice.json'), join(f.root, 'second-name.json'))
+  for (const path of [join(f.project, 'ceiling.json'), join(f.root, 'folder-link/ceiling.json'), join(f.home, '.claude/ceiling.json'), join(f.root, 'link.json'), join(f.root, 'into-project.json'), join(f.root, 'bad.json'), join(f.root, 'odd.json'), join(f.root, 'pipe'), join(f.root, 'twice.json'), join(f.root, 'none'), f.root]) {
     assert.throws(() => read(path), /^Error: --delegate /, path)
   }
 })
@@ -170,4 +171,41 @@ printf '%s\\n' '{"type":"text","part":{"text":"ok"}}'`)
   assert.match(out, /ok: the helper finished and changed 1 file/, out + err)
   f.git('apply', /git apply '([^']+)'/.exec(err)[1])
   assert.equal(readFileSync(join(f.project, 'src/a.txt'), 'utf-8'), 'one\nfrom docs\n')
+})
+
+test('a ceiling the agent can write through a grant of the developer\'s own configuration is refused', options, async t => {
+  const f = fixture(t, 'echo ran')
+  put(f.root, 'shared/ceiling.json', JSON.stringify(ceiling))
+  put(f.home, '.config/vajra/config.json', JSON.stringify({ version: 1, agents: { claude: { grants: { write: [join(f.root, 'shared')] } } } }))
+  chmodSync(join(f.home, '.config/vajra'), 0o700); chmodSync(join(f.home, '.config/vajra/config.json'), 0o600)
+  const { code, out, err } = await f.run(['--headless', '--delegate', join(f.root, 'shared/ceiling.json'), 'claude'])
+  assert.equal(code, 125, out + err)
+  assert.match(err, /a folder the agent can write/)
+  assert.doesNotMatch(out, /ran/)
+})
+
+test('the command that applies a patch works when the project is one folder of a bigger repository', options, async t => {
+  const f = fixture(t, `
+printf '%s' '${JSON.stringify(request)}' > "$TMPDIR/r.json"
+id=$(vajra-delegate start "$TMPDIR/r.json" | cut -d: -f1); vajra-delegate wait "$id"`, `echo two >> src/a.txt\nprintf '%s\\n' '{"type":"text","part":{"text":"ok"}}'`)
+  const pkg = join(f.project, "it's a pkg")
+  put(pkg, 'src/a.txt', 'one\n'); f.git('add', '-A'); f.git('commit', '-qm', 'two')
+  const { out, err } = await f.run(['--project', pkg, '--headless', '--delegate', join(f.root, 'ceiling.json'), 'claude'])
+  const command = /with: (git apply .*)$/m.exec(err)?.[1]
+  assert.ok(command, out + err)
+  execFileSync('/bin/sh', ['-c', command], { cwd: pkg })
+  assert.equal(readFileSync(join(pkg, 'src/a.txt'), 'utf-8'), 'one\ntwo\n')
+  assert.equal(readFileSync(join(f.project, 'src/a.txt'), 'utf-8'), 'one\n')
+})
+
+test('when the dashboard cannot control the session, a request beyond the ceiling is not left waiting', options, async t => {
+  const f = fixture(t, `
+printf '%s' '${JSON.stringify({ ...request, read: ['docs/'], write: [] })}' > "$TMPDIR/r.json"
+sleep 1
+vajra-delegate start "$TMPDIR/r.json"; echo "start $?"`)
+  f.env.XDG_STATE_HOME = join(f.root, 'state'.padEnd(120, 'x'))
+  const { out, err } = await f.run(['--delegate', join(f.root, 'ceiling.json'), 'claude'])
+  assert.match(err, /the dashboard cannot control this session/)
+  assert.match(out, /^start 1$/m, out + err)
+  assert.match(out + err, /nobody can approve it/)
 })
