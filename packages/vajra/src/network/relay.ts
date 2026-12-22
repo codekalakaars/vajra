@@ -6,6 +6,7 @@ import { createServer, createConnection, type Server, type Socket } from 'node:n
 export interface RelayOptions {
   socketPath: string
   maxConnections?: number
+  quietAfterEndMs?: number
 }
 
 export interface Relay {
@@ -14,6 +15,7 @@ export interface Relay {
 }
 
 const DEFAULT_MAX_CONNECTIONS = 64
+const DEFAULT_QUIET_AFTER_END_MS = 10000
 
 export async function startRelay(options: RelayOptions): Promise<Relay> {
   if (typeof options.socketPath !== 'string' || options.socketPath === '') {
@@ -23,6 +25,8 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
   if (!Number.isInteger(maxConnections) || maxConnections < 1) {
     throw new Error('the relay connection limit must be a positive integer')
   }
+
+  const quietMs = options.quietAfterEndMs ?? DEFAULT_QUIET_AFTER_END_MS
 
   const sockets = new Set<Socket>()
   let active = 0
@@ -69,6 +73,8 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
     upstream.on('close', () => {
       if (!client.writableEnded && !client.destroyed) client.destroy()
     })
+    // The proxy has said all it will, and the client has been sent all of it. A client that never closes its own side would keep one of the relay's slots for good, so it is dropped once it goes quiet; one still uploading is not.
+    client.once('finish', () => client.setTimeout(quietMs, kill))
     client.pipe(upstream)
     upstream.pipe(client)
   }

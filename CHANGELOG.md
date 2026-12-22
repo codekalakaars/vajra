@@ -165,6 +165,7 @@ once the first release is published.
 
 ### Fixed
 
+- **Abandoned connections no longer use up the shell's network.** The egress proxy and the relay in the shell each serve 64 connections at once. A program that connected and left without a full request, or that was refused and never closed its side, kept its place for the rest of the session, so a port check in a loop could cut the shell off. Both now give the place back.
 - **Files tab: denied attempts for paths without a row and row hints.** A denial whose exact path is not in the rendered permission tree now counts on the nearest rendered ancestor (or the project root) as a **N denied inside** badge, while a rendered path keeps its own **N denied** badge and is not double-counted on its parent; row hints share the access line with the select and Reset, use shorter visible wording, and keep the full sentence in their title.
 - Starting a session when the dashboard is already open in a browser tab now says so in one line instead of printing nothing, and `vajra status` names `vajra ui --open` to open the running dashboard signed in.
 

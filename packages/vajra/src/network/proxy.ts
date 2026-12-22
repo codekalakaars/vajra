@@ -49,6 +49,7 @@ export interface ProxyLimits {
   dnsTimeoutMs: number
   connectTimeoutMs: number
   idleTimeoutMs: number
+  refusalLingerMs: number
   maxConnections: number
 }
 
@@ -88,6 +89,7 @@ const DEFAULT_LIMITS: ProxyLimits = {
   dnsTimeoutMs: 5000,
   connectTimeoutMs: 10000,
   idleTimeoutMs: 120000,
+  refusalLingerMs: 1000,
   maxConnections: 64,
 }
 
@@ -286,7 +288,7 @@ function loopbackTarget(
   return null
 }
 
-function reply(socket: Socket, status: number, message: string): void {
+function reply(socket: Socket, status: number, message: string, lingerMs: number): void {
   if (socket.destroyed) return
   socket.end(
     `HTTP/1.1 ${status} ${statusText(status)}\r\n` +
@@ -296,6 +298,10 @@ function reply(socket: Socket, status: number, message: string): void {
     '\r\n' +
     message,
   )
+  // The sockets are half-open, so ending ours does not close the connection: a refused client that never closes its side would keep its slot for good.
+  const timer = setTimeout(() => socket.destroy(), lingerMs)
+  timer.unref?.()
+  socket.once('close', () => clearTimeout(timer))
 }
 
 function statusText(status: number): string {
@@ -437,7 +443,7 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
       finished = true
       detachHeader()
       decide(host, port, false, kind, message.trim())
-      reply(client, status, message)
+      reply(client, status, message, limits.refusalLingerMs)
     }
     const onData = (chunk: Buffer): void => {
       if (handling || finished) return
@@ -458,6 +464,8 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
       if (handling || finished) return
       handling = true
       detachHeader()
+      // No request can follow, and a half-open socket does not close by itself: without this, each port check would keep one of the proxy's slots for the rest of the session.
+      client.destroy()
     }
     const onEarlyError = (): void => {
       if (handling || finished) return
@@ -601,7 +609,7 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
       client.on('error', () => client.destroy())
       stats.connections++
       decide('', 0, false, 'denied', 'The egress proxy is at its connection limit; try again later.')
-      reply(client, 503, 'The egress proxy is at its connection limit; try again later.\n')
+      reply(client, 503, 'The egress proxy is at its connection limit; try again later.\n', limits.refusalLingerMs)
       return
     }
     handle(client)

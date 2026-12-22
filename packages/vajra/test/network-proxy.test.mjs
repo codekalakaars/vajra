@@ -721,3 +721,35 @@ test('a network session reports only the live entries addAllow actually accepted
   ])
   assert.deepEqual(session.allow, ['good.example:443', 'intranet:443'])
 })
+
+test('a client that ends or vanishes before a complete header gives its slot back', async t => {
+  const { socketPath, proxy: instance } = await proxy(t, { limits: { maxConnections: 4, headerTimeoutMs: 60000 } })
+  const leave = {
+    'ends without a byte': socket => socket.end(),
+    'is destroyed without a byte': socket => socket.destroy(),
+    'ends inside the header': socket => socket.end('CONNECT example.com:443 HT'),
+  }
+  for (const [name, go] of Object.entries(leave)) {
+    for (let round = 0; round < 4; round++) {
+      const client = await openClient(socketPath)
+      client.on('error', () => {})
+      client.resume()
+      go(client)
+      await closed(client)
+    }
+    await waitForNoActive(instance)
+    const next = replyOf(await exchange(socketPath, 'CONNECT other.example:443 HTTP/1.1\r\n\r\n'))
+    assert.equal(next.status, 403, `the proxy still answers after a client that ${name}`)
+  }
+})
+
+test('a refused client that never closes its side does not keep its slot', async t => {
+  const { socketPath, proxy: instance } = await proxy(t, { limits: { refusalLingerMs: 100 } })
+  const client = net.connect({ path: socketPath, allowHalfOpen: true })
+  t.after(() => client.destroy())
+  client.on('error', () => {})
+  const read = reader(client)
+  client.write('CONNECT other.example:443 HTTP/1.1\r\n\r\n')
+  assert.match(await read.readHeader(), /^HTTP\/1\.1 403/, 'the refusal is delivered before the connection is dropped')
+  await waitForNoActive(instance)
+})
