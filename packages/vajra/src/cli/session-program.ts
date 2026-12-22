@@ -4,7 +4,8 @@ import { parseCount, parseSize } from '../session/guardrails.js'
 import { parseLoopbackEndpoint, parsePort, type LoopbackEndpoint } from '../network/forward.js'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { readFileSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
+import type { SessionGrants } from '../session/permissions-db.js'
 import { parseSessionName } from '../activity/name.js'
 import { AGENTS, resolveAgents, type AgentName } from '../guard/agents.js'
 import { COMPLETION_USAGE } from './completion.js'
@@ -63,6 +64,7 @@ function agentChoiceOk(choice: string | undefined, usage: string): boolean {
 
 export interface CliSessionOptions {
   allowWrite?: string[]
+  allowEdit?: string[]
   blockCommand?: string[]
   allowCommand?: string[]
   allowDelete?: string[]
@@ -117,6 +119,7 @@ export function addSessionOptions<T extends Command>(command: T): T {
     }))
     .addOption(new Option('--preset <name>', 'The in-memory policy: balanced (the vajra init proposal; the default) or review (read-only). Nothing is read from or written to the project; cannot be combined with --policy').choices(['balanced', 'review']))
     .option('--policy <file>', 'This run only: use the rights in this saved policy file (for example .vajra.json) instead of the in-memory preset. The file is read once when the session starts, as a regular file (not a link), checked, and applied as given: naming it is your consent, so review it first. A .vajra.json in the project is never read unless you name it here')
+    .option('--allow-edit <path>', 'This session only: let the command edit in this project folder with any tool: change, create, replace and delete files there. A single file can be changed, not deleted (repeatable). Short for --allow-write and, for a folder, --allow-delete', collect)
     .option('--allow-write <path>', 'This session only: also let the command write this project path (relative to the project root; repeatable). Recorded with the session\'s permissions', collect)
     .option('--allow-delete <path>', 'This session only: also let the command delete inside this project folder (repeatable)', collect)
     .option('--deny-read <path>', 'This session only: leave this project path out of the shell (repeatable)', collect)
@@ -181,6 +184,22 @@ function withRootOptions(root: Command, command: Command): CliSessionOptions {
   return merged as unknown as CliSessionOptions
 }
 
+// --allow-edit is only a shorter way to type the two grants, so what is recorded, reused and checked stays the same. A file takes write alone: delete is a right on its folder.
+function pathGrants(options: CliSessionOptions): SessionGrants {
+  const edit = options.allowEdit ?? []
+  const project = resolve(options.project ?? process.cwd())
+  const isFolder = (path: string): boolean => {
+    if (path.endsWith('/')) return true
+    try { return statSync(resolve(project, path)).isDirectory() } catch { return false }
+  }
+  const merge = (first: readonly string[], second: readonly string[]): string[] => [...new Set([...first, ...second])]
+  return {
+    allowWrite: merge(options.allowWrite ?? [], edit),
+    allowDelete: merge(options.allowDelete ?? [], edit.filter(isFolder)),
+    denyRead: options.denyRead ?? [],
+  }
+}
+
 // Checked here, before anything starts, so a refused rule names the flag it was typed with.
 function commandFlags(block: string[], allow: string[]): CommandsPolicy {
   parseCommandsPolicy({ block }, 'vajra', '--block-command')
@@ -199,8 +218,8 @@ export function sessionOptions(options: CliSessionOptions) {
     ...(options.name !== undefined ? { name: options.name } : {}),
     ...(options.preset !== undefined ? { preset: options.preset } : {}),
     ...(options.agent !== undefined ? { agent: options.agent } : {}),
-    ...(options.allowWrite !== undefined || options.allowDelete !== undefined || options.denyRead !== undefined
-      ? { grants: { allowWrite: options.allowWrite ?? [], allowDelete: options.allowDelete ?? [], denyRead: options.denyRead ?? [] } }
+    ...(options.allowEdit !== undefined || options.allowWrite !== undefined || options.allowDelete !== undefined || options.denyRead !== undefined
+      ? { grants: pathGrants(options) }
       : {}),
     ...(options.blockCommand !== undefined || options.allowCommand !== undefined
       ? { commands: commandFlags(options.blockCommand ?? [], options.allowCommand ?? []) }
@@ -267,7 +286,7 @@ const USAGES: Readonly<Record<string, string>> = {
   manpage: 'Usage: vajra manpage',
 }
 
-const ANY_VALUE_OPTIONS = new Set(['--project', '--allow-write', '--allow-delete', '--deny-read', '--block-command', '--allow-command', '--permissions-from', '--policy', '--preset', '--network', '--allow-loopback', '--publish', '--max-processes', '--max-disk', '--max-memory', '--max-cpu', '--overload-grace', '--cgroup-dir', '--name', '--agent', '--format', '--output', '--keep', '--older-than', '--max-size', '--steps', '--port', '--git', '--session', '--op', '--operation'])
+const ANY_VALUE_OPTIONS = new Set(['--project', '--allow-edit', '--allow-write', '--allow-delete', '--deny-read', '--block-command', '--allow-command', '--permissions-from', '--policy', '--preset', '--network', '--allow-loopback', '--publish', '--max-processes', '--max-disk', '--max-memory', '--max-cpu', '--overload-grace', '--cgroup-dir', '--name', '--agent', '--format', '--output', '--keep', '--older-than', '--max-size', '--steps', '--port', '--git', '--session', '--op', '--operation'])
 
 export function usageFor(argv: string[]): string {
   const words: string[] = []
@@ -388,7 +407,7 @@ export function buildSessionProgram(): Command {
   return program
 }
 
-const VALUE_OPTIONS = new Set(['--project', '--allow-write', '--allow-delete', '--deny-read', '--block-command', '--allow-command', '--permissions-from', '--policy', '--preset', '--network', '--allow-loopback', '--publish', '--max-processes', '--max-disk', '--max-memory', '--max-cpu', '--overload-grace', '--cgroup-dir', '--name', '--agent', '--op', '--operation', '--session', '--git'])
+const VALUE_OPTIONS = new Set(['--project', '--allow-edit', '--allow-write', '--allow-delete', '--deny-read', '--block-command', '--allow-command', '--permissions-from', '--policy', '--preset', '--network', '--allow-loopback', '--publish', '--max-processes', '--max-disk', '--max-memory', '--max-cpu', '--overload-grace', '--cgroup-dir', '--name', '--agent', '--op', '--operation', '--session', '--git'])
 
 const SESSION_WORDS = new Set(['run', ...AGENTS.map(agent => agent.name)])
 

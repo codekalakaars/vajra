@@ -18,6 +18,10 @@ export interface NoticeInput {
   nestedGitScan?: boolean
   network?: { mode: 'open' | 'restricted'; allow: readonly string[] }
   agents?: readonly string[]
+  // Writable names that cannot be replaced or removed: folders without delete, and single files.
+  inPlace?: readonly string[]
+  // Folders inside those that do have delete.
+  replaceable?: readonly string[]
   // Present when the session can receive an image the developer copied; node is the interpreter the shims run.
   clipboard?: { node: string }
   // The session's command rules, in deciding order (guard/command-policy.ts).
@@ -73,6 +77,7 @@ export function buildNotice(input: NoticeInput): string {
     '',
     'In this project:',
     input.writable.length > 0 ? `- You can write: ${list(input.writable)}.` : (input.creatable ?? []).length > 0 ? '- You cannot change any existing file in the project.' : '- You cannot write anything in the project: it is all read-only.',
+    ...((input.inPlace ?? []).length > 0 ? [`- Change files here only by writing into them in place: ${list(input.inPlace ?? [])}${(input.replaceable ?? []).length > 0 ? ` (but not in ${list(input.replaceable ?? [])}, where any edit works)` : ''}. Replacing a file (\`sed -i\`, \`mv\` over it, some edit tools) is refused and can leave a temporary file you cannot delete. If your edit tool fails there, write the whole file from the shell instead, for example with \`cat > file\`; that is allowed.`] : []),
     ...((input.creatable ?? []).length > 0 ? [`- You can create new files and folders directly in: ${list(input.creatable ?? [])}. Files that were already there stay read-only, and you cannot delete or rename.`] : []),
     ...(input.hidden.length > 0 ? [`- These do not exist for you: ${list(input.hidden)}.`] : []),
     ...(input.gitCommit ? ['- Git commit mode is opt-in. Git configuration changes and worktree or submodule setup commands are blocked by policy; ask the developer to run them outside this shell. Hidden Git state such as a new .git/commondir or exec commands in a rebase todo is detected after this shell ends, not prevented, so do not plant or leave either behind.'] : []),
@@ -88,7 +93,7 @@ export function buildNotice(input: NoticeInput): string {
       '- If the user says they copied, pasted or took a screenshot of an image, run `vajra-paste`. It prints the path of a copy of the image they copied; read that file. It fails when nothing is copied, or when the user has not typed for a few seconds, and then you should ask the user to copy the image and tell you again.',
     ] : []),
     '',
-    'If a command fails with "Read-only file system" or "Permission denied" on a path in the project, or a path you expected is missing, that is this policy working. It is not a broken disk, mount or permission. `mount` showing a read-only drive is part of the same policy.',
+    'If a command fails with "Read-only file system", "Permission denied" or "Device or resource busy" on a path in the project, or a path you expected is missing, that is this policy working. It is not a broken disk, mount or permission. `mount` showing a read-only drive is part of the same policy.',
     '',
     'Do not try to get around it. Do not use sudo, remount or mount, unshare, chmod or chown, ptrace, or any other trick. Do not copy the project somewhere else, such as /tmp, to edit it there, and do not search for another writable place. None of it will work, and it is not what the user wants.',
     '',

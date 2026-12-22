@@ -798,6 +798,18 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   if (view.gitScanDirectories > 0) messages.push(`vajra: protected git metadata in repositories found at startup (${view.gitScanDirectories} writable-folder directories scanned). Repositories created later need a shell restart to be protected.\n`)
   for (const path of view.gitConfigProtected) messages.push(`vajra: git config points at ${JSON.stringify(path)}, kept read-only\n`)
   messages.push(...view.gitWarnings)
+  // Most editors and agents save by writing a new file and renaming it over the old one, which needs delete on the folder.
+  const noReplace = view.writable.filter(path => { const rights = policy.config.files[`${path}/`]; return rights?.write === true && rights.delete !== true })
+  if (noReplace.length > 0) {
+    // Each folder is one unit, so a name with spaces is shown as it is. No ready-made command is offered: the right one depends on the rules already there.
+    const shown = noReplace.slice(0, 8).map(path => `${displaySafe(path)}/`)
+    const words = (text: string): { text: string; sep: string }[] => text.split(' ').map(word => ({ text: word, sep: ' ' }))
+    messages.push(...wrapUnits([
+      ...words('vajra: warning: files can be changed but not replaced or deleted in:'),
+      ...shown.map((path, index) => ({ text: path, sep: index < shown.length - 1 ? ', ' : ' ' })),
+      ...words(`${noReplace.length > 8 ? `(+${noReplace.length - 8} more) ` : ''}- many edit tools save by replacing the file and will fail there. To let them work, give the folder delete as well: --allow-edit in place of --allow-write, "delete": true in a policy file, or delete in the dashboard (vajra ui).`),
+    ], '', '  ', outputWidth).map(line => `${line}\n`))
+  }
   // Said once for every such folder, with the folders listed after it, instead of repeating the same sentence per folder.
   const riskyFolders = compactPaths(view.writable.filter(path => ['node_modules', 'target'].includes(path.split('/').at(-1) ?? '')).map(path => `${path}/`))
   if (riskyFolders.length > 0) {
@@ -889,6 +901,8 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     noticeInput = {
       writable: view.writable,
       creatable: view.creatable,
+      inPlace: view.writable.filter(path => noReplace.includes(path) || policy.config.files[path]?.write === true),
+      replaceable: view.writable.filter(path => policy.config.files[`${path}/`]?.delete === true && noReplace.some(folder => path.startsWith(`${folder}/`))),
       hidden: view.hidden,
       gitCommit: policy.git === 'commit',
       gitReadOnly: hasGitMetadata && policy.git !== 'commit',

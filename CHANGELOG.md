@@ -17,6 +17,10 @@ once the first release is published.
 
 ### Added
 
+- **`--allow-edit <path>`.** Lets a session work in a folder with any edit tool:
+  it gives write and delete together. With `--allow-write` alone, agents that
+  save by replacing a file fail and leave a temporary file behind; a session now
+  warns about such folders, and the agent is told to write in place there.
 - **Command rules.** Commands that publish a package or change infrastructure
   (`npm publish`, `terraform apply` and similar) are now refused in a session,
   with the rule and how to allow it; the agent is told it can run everything else

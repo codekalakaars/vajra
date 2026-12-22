@@ -103,6 +103,13 @@ it.
 
 Tested in `packages/vajra/test/write-forms.test.mjs`.
 
+**`write` without `delete`** changes a file only in place. Tools that save by
+renaming a new file over the old one (`sed -i`, many editors and agents) fail
+there, and leave a new file they cannot remove. Give a folder both rights
+(`--allow-edit`) for normal work. A single file with `write` can also only be
+changed in place, whatever its folder allows. The session warns about such
+folders at the start, and the agent is told how to write there.
+
 **`write`** includes named pipes and unix sockets, which tools such as language
 servers and gpg-agent create. Device nodes are always refused, as is a rename
 that would leave one behind.

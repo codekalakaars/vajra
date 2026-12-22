@@ -9,7 +9,7 @@
 .fi
 .SH DESCRIPTION
 Vajra confines a shell so an AI coding agent running inside it cannot act outside a policy. With no command, vajra opens an interactive shell confined to the current project. vajra run runs one command confined, with only its own agent state, and inherits its stdin, stdout and stderr unchanged, so stdout carries exactly the command's output and Vajra's own messages go to stderr only. vajra <agent> is shorthand for vajra run \-\-agent <agent> \-\- <binary>, and everything after the agent name is passed to the agent unchanged; Vajra's own flags go before the agent name, or before \-\- on vajra run.
-Vajra confines the current directory by default. The balanced preset leaves existing project files and folders read\-only, hides detected secrets, and allows new names at the root unless a hidden name blocks it. Use \-\-allow\-write, \-\-allow\-delete or \-\-deny\-read to change the rights for one session. Use \-\-permissions\-from to reuse explicit grants from a session in the same project. Review an existing policy before selecting it with \-\-policy <path> for a run. Dashboard changes stay within the selected session and apply on restart, except eligible network additions that apply live. See the permissions history with vajra session permissions. Vajra refuses policies the kernel cannot express exactly.
+Vajra confines the current directory by default. The balanced preset leaves existing project files and folders read\-only, hides detected secrets, and allows new names at the root unless a hidden name blocks it. Use \-\-allow\-edit <path> to let an agent work in a folder for one session, or \-\-allow\-write, \-\-allow\-delete and \-\-deny\-read for one right each. Use \-\-permissions\-from to reuse explicit grants from a session in the same project. Review an existing policy before selecting it with \-\-policy <path> for a run. Dashboard changes stay within the selected session and apply on restart, except eligible network additions that apply live. See the permissions history with vajra session permissions. Vajra refuses policies the kernel cannot express exactly.
 .SH COMMANDS
 .SS vajra
 .TP
@@ -55,6 +55,9 @@ Choices: balanced, review.
 .TP
 .B \-\-policy <file>
 This run only: use the rights in this saved policy file (for example .vajra.json) instead of the in\-memory preset. The file is read once when the session starts, as a regular file (not a link), checked, and applied as given: naming it is your consent, so review it first. A .vajra.json in the project is never read unless you name it here
+.TP
+.B \-\-allow\-edit <path>
+This session only: let the command edit in this project folder with any tool: change, create, replace and delete files there. A single file can be changed, not deleted (repeatable). Short for \-\-allow\-write and, for a folder, \-\-allow\-delete
 .TP
 .B \-\-allow\-write <path>
 This session only: also let the command write this project path (relative to the project root; repeatable). Recorded with the session's permissions
@@ -728,6 +731,9 @@ Choices: balanced, review.
 .TP
 .B \-\-policy <file>
 This run only: use the rights in this saved policy file (for example .vajra.json) instead of the in\-memory preset. The file is read once when the session starts, as a regular file (not a link), checked, and applied as given: naming it is your consent, so review it first. A .vajra.json in the project is never read unless you name it here
+.TP
+.B \-\-allow\-edit <path>
+This session only: let the command edit in this project folder with any tool: change, create, replace and delete files there. A single file can be changed, not deleted (repeatable). Short for \-\-allow\-write and, for a folder, \-\-allow\-delete
 .TP
 .B \-\-allow\-write <path>
 This session only: also let the command write this project path (relative to the project root; repeatable). Recorded with the session's permissions
