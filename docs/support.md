@@ -2,15 +2,15 @@
 
 Run `vajra doctor`: it checks your machine and exits 1 if Vajra cannot run.
 
-**On this page:** [Support promise](#support-promise-for-001) ·
+**On this page:** [Support promise](#support-promise-for-002) ·
 [Requirements](#requirements) · [Kernels](#landlock-abi-and-kernels) ·
 [Old kernels](#what-vajra-does-on-a-kernel-below-the-floor) ·
 [Installing](#installing-without-a-build-toolchain) ·
 [State files](#state-files-and-upgrades) · [Testing](#what-has-been-tested)
 
-## Support promise for 0.0.1
+## Support promise for 0.0.2
 
-0.0.1 is the first public release of the CLI, and it is experimental.
+0.0.2 is the second public release of the CLI, and it is experimental.
 
 ### Supported
 
@@ -20,12 +20,14 @@ Run `vajra doctor`: it checks your machine and exits 1 if Vajra cannot run.
 | Tools | `bubblewrap` (only 0.9.0 measured, no version floor), Node 22.13+; building also needs pnpm and Rust |
 | Agents | Claude Code, OpenCode, Codex, with their measured [host lists](agent-hosts.md). Other hosts are allowed by adding `host:443` |
 | Ecosystems (measured) | Node (npm, pnpm; yarn and bun via the npm preset), Python pip, Go, Rust (`cargo fetch`), Maven and Gradle (Maven Central; the Gradle plugin portal is not proven enough), Composer, Deno, C/C++ with make or cmake. See [ecosystems.md](ecosystems.md) |
-| CLI | Every command in [cli.md](cli.md), explicit policy files (`--policy`), your configuration, the dashboard, restricted networking and loopback, read-only Git with opt-in commit mode, activity and permissions records, overload protection and disk caps |
+| CLI | Every command in [cli.md](cli.md), explicit policy files (`--policy`), your configuration, the dashboard, restricted networking and loopback, read-only Git with opt-in commit mode, activity and permissions records, [session settings](settings.md), [command rules](command-rules.md), pasting an image, overload protection and disk caps |
 
 ### Experimental
 
 These may change or be removed without notice.
 
+- **Helpers (`--delegate <file>`).** Claude hands a task to OpenCode in a sandbox
+  of its own. See [cli.md](cli.md#handing-a-task-to-a-helper).
 - **cgroup2 kernel limits.** Automatic where your machine delegates a cgroup to
   you (usual on systemd; `vajra doctor` reports it), or with `--cgroup-dir`.
   Limits processes by default, and memory and CPU only if you set them. Never

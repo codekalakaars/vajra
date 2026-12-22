@@ -1,6 +1,6 @@
 {
   "name": "@codekalakaars/vajra-native-linux-arm64-gnu",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "Prebuilt native addon for Vajra: Linux arm64 with glibc",
   "license": "Apache-2.0",
   "repository": {

@@ -2,10 +2,24 @@
 
 All notable changes to Vajra are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
-aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
-once the first release is published.
+aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+## [0.0.2] - 2026-12-22
+
+The second release, still an experimental one. If you used 0.0.1, four things
+behave differently:
+
+- A checkout's `.vajra.json` is no longer read when a session starts. Review it
+  and pass it with `--policy .vajra.json`, or use the session's own settings.
+- Node 22.13 or later is required.
+- A folder with only `write` keeps its files from being deleted, renamed or
+  replaced, also when another folder has `delete` or Git commit mode is on. Use
+  `--allow-edit <path>` for folders an agent should edit. In commit mode, Git
+  commands that replace working files need `delete` on those folders.
+- Commands that publish or change infrastructure, such as `npm publish` and
+  `terraform apply`, are refused unless you allow them.
 
 ### Security
 

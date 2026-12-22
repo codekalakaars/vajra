@@ -1,6 +1,6 @@
 {
   "name": "@codekalakaars/vajra-sandbox",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "File policy, secret masking and process guards for confining a shell",
   "license": "Apache-2.0",
   "publishConfig": {

@@ -2,12 +2,12 @@
 
 ## Scope
 
-Vajra is a Linux CLI that confines a command, or a shell, to a project directory. The confinement combines a bubblewrap filesystem view, Landlock file rules from `.vajra.json`, a seccomp filter, and an optional private network namespace with an allowlisting egress proxy. **Vajra supports Linux only (x86_64 and arm64)**: on any other platform, including Windows, the CLI refuses to start rather than running unconfined.
+Vajra is a Linux CLI that confines a command, or a shell, to a project directory. The confinement combines a bubblewrap filesystem view, Landlock file rules from the session policy, a seccomp filter, and an optional private network namespace with an allowlisting egress proxy. **Vajra supports Linux only (x86_64 and arm64)**: on any other platform, including Windows, the CLI refuses to start rather than running unconfined.
 
 In scope, and welcome:
 
 - escaping the filesystem policy of `vajra` on Linux, including reaching a path that the policy, the view or the built-in rules should deny;
-- a `.vajra.json` that is accepted but not enforced as written;
+- a session policy, or a policy file passed with `--policy`, that is accepted but not enforced as written;
 - an escape from restricted network mode, including reaching a host outside the allowlist, a private address through DNS, or the host's loopback or filesystem sockets;
 - a way for the confined shell to reach a session's control socket, change its rules through it, or obtain the dashboard token from inside the sandbox;
 - a secret value surviving `redact` in the native API;
@@ -18,15 +18,11 @@ The attacker model, the layer that stops each attack, and the test for each clai
 Not in scope:
 
 - unsupported platforms, including Windows, musl systems and other architectures. There is no build, no CI run and no package published for them, and a start attempt is rejected outright;
-- files inside the project being readable by the confined command by default. The project starts read-only, not unreadable; `.vajra.json` can hide paths with `"read": false`;
+- files inside the project being readable by the confined command by default. The project starts read-only, not unreadable; `--deny-read` or a policy's `"read": false` hides paths;
 - the environment being passed through unchanged, or an allowed network host being usable as a data channel. Both are stated limitations, not escapes;
 - a malicious developer, kernel exploits, side channels, malicious code the agent writes that the developer later runs unsandboxed, or supply-chain attacks through installed packages. These are non-goals in the threat model.
 
 ## Verifying a Release
-
-Nothing has been published to npm yet (see [docs/releasing.md](docs/releasing.md));
-this section describes how a published release can be verified once one
-exists, and matches what the packaging scripts produce today.
 
 Each release is accompanied by `SHA256SUMS` and a CycloneDX SBOM
 (`vajra-sbom.cyclonedx.json`) listing the five published packages with
@@ -41,8 +37,9 @@ from npm:
    recorded at publish time.
 2. Download `SHA256SUMS` from the corresponding GitHub release — a
    copy obtained independently of the tarballs themselves.
-3. In the directory holding the tarballs, run `sha256sum -c SHA256SUMS`.
-   Every line must report `OK`.
+3. In the directory holding the tarballs, run
+   `sha256sum --ignore-missing -c SHA256SUMS`. Every file you downloaded must
+   report `OK`.
 4. Open the SBOM and confirm it names the same five packages at the
    same version, with the hashes you just verified.
 

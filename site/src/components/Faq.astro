@@ -54,6 +54,15 @@
         </p>
       </li>
       <li class="faq-item">
+        <h3>Can the agent publish a package by mistake?</h3>
+        <p>
+          Commands such as <code>npm publish</code> and
+          <code>terraform apply</code> are refused until you allow them, and
+          the agent is told why. This stops mistakes, not a determined agent;
+          see <a href="/docs/commands#command-rules">command rules</a>.
+        </p>
+      </li>
+      <li class="faq-item">
         <h3>Can the agent still send my code somewhere?</h3>
         <p>
           To a host on the allowlist, yes — that is what an allowed host is.
@@ -85,11 +94,11 @@
       <li class="faq-item">
         <h3>Can rights change without restarting the session?</h3>
         <p>
-          Only network additions: Allow takes effect on the next attempt
-          with no restart and is recorded as a new permissions revision.
-          Removing a host, switching mode, and file-right or Git changes
-          update the session&rsquo;s pending rules and apply when the shell
-          restarts, which resumes the agent; no checkout file is written.
+          Allowed hosts can: allowing or removing one works at once, and
+          removing also closes its open connections. Switching network mode,
+          and file-right or Git changes, apply when the shell restarts, which
+          resumes the agent. Every change is recorded as a permissions
+          revision; no checkout file is written.
         </p>
       </li>
     </ul>

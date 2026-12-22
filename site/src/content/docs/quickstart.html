@@ -1,12 +1,13 @@
 <p><a href="/">← Back to Vajra home</a></p>
 <h1>Quickstart</h1>
-<p class="lead">From checking your machine to a first confined agent run in a few commands. Vajra is Linux only (x86_64 and arm64), kernel 6.2 or later (Landlock ABI 3), with bubblewrap and Node 22 or later — see <a href="/docs/troubleshooting#requirements">Requirements</a>.</p>
+<p class="lead">From checking your machine to a first confined agent run in a few commands. Vajra is Linux only (x86_64 and arm64), kernel 6.2 or later (Landlock ABI 3), with bubblewrap and Node 22.13 or later — see <a href="/docs/troubleshooting#requirements">Requirements</a>.</p>
 
-<nav class="on-this-page" aria-label="On this page"><p class="on-this-page-title">On this page</p><ul><li><a href="#install">Install from a checkout</a></li><li><a href="#doctor-first">Check the machine</a></li><li><a href="#first-run">First run</a></li><li><a href="#startup-lines">Reading the startup lines</a></li><li><a href="#refused-host">When a host is refused</a></li><li><a href="#save-policy">Propose a policy, see what happened</a></li></ul></nav>
-<h2 id="install">Install from a checkout</h2>
-<p>To use Vajra, install the release with <code>npm install -g @codekalakaars/vajra</code> (see the <a href="/download">Download</a> page). To run your own build from a checkout instead:</p>
+<nav class="on-this-page" aria-label="On this page"><p class="on-this-page-title">On this page</p><ul><li><a href="#install">Install</a></li><li><a href="#doctor-first">Check the machine</a></li><li><a href="#first-run">First run</a></li><li><a href="#startup-lines">Reading the startup lines</a></li><li><a href="#refused-host">When a host is refused</a></li><li><a href="#save-policy">Propose a policy, see what happened</a></li></ul></nav>
+<h2 id="install">Install</h2>
+<div class="codeblock"><pre><code>npm install -g @codekalakaars/vajra</code></pre></div>
+<p>That installs the release with its prebuilt native addon (see the <a href="/download">Download</a> page). To run your own build from a checkout instead:</p>
 <div class="codeblock"><pre><code>pnpm install:global</code></pre></div>
-<p>That builds everything and installs a <code>vajra-local</code> launcher at <code>~/.local/bin/vajra-local</code> that runs the checkout, so it can sit beside an npm-installed <code>vajra</code> (both use the same state and configuration folders); run it as <code>vajra-local doctor</code>, <code>vajra-local claude</code> and so on. No root is needed, and rebuilding updates the installed command. You need Node 22 or later, pnpm and a Rust toolchain (for the native addon).</p>
+<p>That builds everything and installs a <code>vajra-local</code> launcher at <code>~/.local/bin/vajra-local</code> that runs the checkout, so it can sit beside an npm-installed <code>vajra</code> (both use the same state and configuration folders); run it as <code>vajra-local doctor</code>, <code>vajra-local claude</code> and so on. No root is needed, and rebuilding updates the installed command. You need Node 22.13 or later, pnpm and a Rust toolchain (for the native addon).</p>
 
 <h2 id="doctor-first">Check the machine</h2>
 <div class="codeblock"><pre><code>vajra doctor</code></pre></div>
@@ -27,7 +28,7 @@ vajra run -- make test   # one command, confined</code></pre></div>
 <p>Scope it explicitly when that matters, for example <code>vajra --agent claude,codex</code>; the startup line names who is granted and who is not.</p>
 <p>A direct run (<code>vajra claude</code>) grants only that one agent and creates its missing state directories.</p>
 <p>Nothing is written and no checkout file is read: the balanced policy that <code>vajra init</code> proposes applies in memory for this run (filtered environment and restricted network included).</p>
-<p>That default is read-only: the agent can create new files in the project root (unless a hidden secret such as <code>.env</code> sits directly there), but cannot change or delete existing ones. Give a running session more in the <a href="/docs/dashboard">dashboard</a>, use <code>--allow-write</code>, <code>--allow-delete</code> or <code>--deny-read</code> for this session, or pass a saved policy with <code>--policy &lt;path&gt;</code>. Installs and builds need their output folders and lockfiles writable too.</p>
+<p>That default is read-only: the agent can create new files in the project root (unless a hidden secret such as <code>.env</code> sits directly there), but cannot change or delete existing ones. Give a running session more in the <a href="/docs/dashboard">dashboard</a>, let this session edit a folder with <code>--allow-edit &lt;path&gt;</code> (for example <code>vajra --allow-edit src claude</code>), hide a path with <code>--deny-read</code>, or pass a saved policy with <code>--policy &lt;path&gt;</code>. Installs and builds need their output folders and lockfiles writable too.</p>
 <p><code>--preset review</code> gives a completely read-only project (no root create) instead; it cannot be combined with <code>--policy</code> and, without an <code>env</code> setting in your configuration, passes your environment through with a warning.</p>
 <p>A <code>.vajra.json</code> that came with a cloned project is simply not read at launch, whatever <code>vajra trust</code> (a legacy file-management record) says. To use a reviewed file for one run, pass it explicitly with <code>--policy &lt;path&gt;</code>.</p>
 
