@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import { lstatSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync } from 'node:fs'
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { PermissionsConfig } from '@codekalakaars/vajra-sandbox'
 
 export class GitConfigProtectionError extends Error {}
@@ -9,6 +9,8 @@ export interface GitConfigRepo {
   cwd: string
   gitDir?: string
   worktree?: string
+  /** In a folder the command cannot change: only what leads from it into a writable one matters. */
+  readOnly?: boolean
 }
 
 export function discoverSubmoduleGitRepos(projectRoot: string, rootGitDir: string): GitConfigRepo[] {
@@ -115,6 +117,10 @@ export function discoverGitConfigProtection(
   const warnings = new Set<string>()
   const configFiles = new Set<string>()
   const hookFolders = new Set<string>()
+  const changeable = (path: string): boolean => {
+    const to = followPath(path)
+    return [...to.links, to.end].some(item => [...writable, ...creatable].some(root => overlaps(projectRoot, root, item)))
+  }
   const hasUnresolvedSubmodule = repos.some(repo => repo.gitDir && !repo.worktree)
   for (const repo of uniqueRepos(repos)) {
     for (const gitDir of gitDirsOf(repo)) hookFolders.add(join(gitDir, 'hooks'))
@@ -125,7 +131,7 @@ export function discoverGitConfigProtection(
         : ['-C', repo.cwd, 'config']
     const listed = runGit([...baseArgs, '--list', '--show-origin', '--includes', '-z'], repo.cwd)
     if (!listed.ok) {
-      if (strict) throw new GitConfigProtectionError(`cannot read the effective Git configuration for ${repo.cwd}: ${listed.error}`)
+      if (strict && !repo.readOnly) throw new GitConfigProtectionError(`cannot read the effective Git configuration for ${repo.cwd}: ${listed.error}`)
       continue
     }
     const settings = parseConfigList(listed.stdout)
@@ -136,10 +142,11 @@ export function discoverGitConfigProtection(
       if (setting.key === 'core.hookspath') {
         const normalized = typePath(repo, setting.origin, setting.key)
         for (const value of normalized) {
-          if (!isAbsolute(value) && (repo.gitDir && !repo.worktree || hasUnresolvedSubmodule)) {
+          if (!isAbsolute(value) && (repo.gitDir && !repo.worktree || hasUnresolvedSubmodule && !repo.readOnly)) {
             throw new GitConfigProtectionError(`cannot resolve relative core.hooksPath from ${setting.origin}; a submodule worktree pointer does not safely identify every project path`)
           }
           const target = isAbsolute(value) ? value : `${repo.worktree ?? repo.cwd}${sep}${value}`
+          if (repo.readOnly && !changeable(target)) { hookFolders.add(resolve(target)); continue }
           addTarget(target, 'directory', `core.hooksPath from ${setting.origin}`, projectRoot, policy, writable, hidden, paths, warnings)
           hookFolders.add(resolve(target))
         }
@@ -151,6 +158,7 @@ export function discoverGitConfigProtection(
       const converted = includePaths(repo, origin)
       for (const raw of converted) {
         const target = isAbsolute(raw) ? raw : `${dirname(origin)}${sep}${raw}`
+        if (repo.readOnly && !changeable(target)) continue
         addTarget(target, 'file', `Git include path from ${origin}`, projectRoot, policy, writable, hidden, paths, warnings)
       }
     }
@@ -194,7 +202,7 @@ function followPath(path: string): Followed {
     if (part === '.') continue
     if (part === '..') { current = dirname(current); continue }
     const next = join(current, part)
-    const info = tryStat(next)
+    const info = inspect(() => lstatSync(next), next)
     if (info === null) return { links, end: join(next, ...pending), kind: 'missing' }
     if (!info.isSymbolicLink()) { current = next; continue }
     links.push(next)
@@ -205,6 +213,15 @@ function followPath(path: string): Followed {
   }
   const info = statSync(current)
   return { links, end: current, kind: info.isFile() ? 'file' : info.isDirectory() ? 'directory' : 'other' }
+}
+
+/** Null when the path is not there. Any other failure could hide a hook, so it stops the start. */
+function inspect<T>(read: () => T, path: string): T | null {
+  try { return read() } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT' || code === 'ENOTDIR') return null
+    throw new GitConfigProtectionError(`cannot inspect ${path} for Git hooks (${code ?? String(error)}); refusing to start without knowing where they lead`)
+  }
 }
 
 // A read-only hooks folder keeps the link, not the script it leads to. Where that script is in a folder the command can change, it is kept read-only too; where that cannot be done, the session does not start.
@@ -231,8 +248,6 @@ function addHookLinks(
     }
     if (!writable.some(item => overlaps(projectRoot, item, to.end))) return
     if (to.kind !== kind) {
-      // Every name Git runs has a hyphen or is `update`. Another one, such as a folder of helpers, is not a hook.
-      if (kind === 'file' && !/-|^update$/.test(basename(shown))) return
       throw new GitConfigProtectionError(`the Git hook ${shown} links to ${to.end}, which is not a ${kind} and could be replaced during the session; remove the link, or make that folder read-only`)
     }
     addTarget(to.end, kind, `the Git hook ${shown}`, projectRoot, policy, writable, hidden, targets, warnings)
@@ -240,11 +255,10 @@ function addHookLinks(
   for (const { folder, to } of followed) {
     if (to.links.length > 0) add(folder, to, null, 'directory')
     if (to.kind !== 'directory') continue
-    let names: string[]
-    try { names = readdirSync(to.end) } catch { continue }
-    for (const name of names) {
+    for (const name of inspect(() => readdirSync(to.end), to.end) ?? []) {
       const hook = join(to.end, name)
-      if (name.endsWith('.sample') || !tryStat(hook)?.isSymbolicLink()) continue
+      // Every name Git runs has a hyphen or is `update`, and none has a dot.
+      if (!/^[^.]*-[^.]*$|^update$/.test(name) || !inspect(() => lstatSync(hook), hook)?.isSymbolicLink()) continue
       add(hook, followPath(hook), hook, 'file')
     }
   }

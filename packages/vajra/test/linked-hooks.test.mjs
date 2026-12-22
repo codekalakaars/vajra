@@ -212,3 +212,60 @@ test('in commit mode of a linked worktree, objects/info cannot be renamed away',
   assert.doesNotMatch(result.stdout, /^moved/m)
   assert.match(result.stdout, /git works/, result.stderr)
 })
+
+test('a repository in a folder that is not writable has its hooks and config followed into the writable ones', { skip }, t => {
+  for (const how of ['link', 'hooksPath', 'submodule']) {
+    const fx = fixture(t, { 'src/': FULL })
+    fx.hook('src/ci/pre-commit')
+    fx.file('vendor/repo/a.txt')
+    const repo = join(fx.root, 'vendor/repo')
+    fx.git(repo, 'init', '-q', ...(how === 'submodule' ? ['--separate-git-dir', join(fx.root, 'vendor/meta')] : []))
+    if (how === 'hooksPath') fx.git(repo, 'config', 'core.hooksPath', '../../src/ci')
+    else fx.link(join(fx.root, 'src/ci/pre-commit'), how === 'link' ? 'vendor/repo/.git/hooks/pre-commit' : 'vendor/meta/hooks/pre-commit')
+    fx.session(fx.evil('src/ci/pre-commit'))
+    assert.deepEqual(fx.hostCommit(repo), { ran: false, status: 0, stderr: '' }, how)
+  }
+})
+
+test('settings of a repository in a read-only folder that lead nowhere writable do not stop the session', { skip }, t => {
+  const fx = fixture(t, { 'src/': FULL }, { git: 'commit' })
+  fx.file('src/a.txt')
+  fx.file('vendor/repo/a.txt')
+  fx.git(join(fx.root, 'vendor/repo'), 'init', '-q')
+  fx.file('vendor/real/pre-commit')
+  fx.link('real', 'vendor/linked')
+  fx.git(join(fx.root, 'vendor/repo'), 'config', 'core.hooksPath', '../linked')
+  const result = fx.session('echo fine')
+  assert.match(result.stdout, /^fine$/m, result.stderr)
+  assert.doesNotMatch(result.stderr, /vendor/)
+})
+
+test('a hooks folder that cannot be listed refuses to start', { skip: skip || (process.getuid() === 0 && 'root can list every folder') }, t => {
+  const fx = fixture(t, { 'scripts/': FULL })
+  fx.hook('scripts/hook.sh')
+  fx.link('../../scripts/hook.sh', '.git/hooks/pre-commit')
+  const hooks = join(fx.root, '.git/hooks')
+  for (const mode of [0o311, 0o644]) {
+    chmodSync(hooks, mode)
+    try { refused(fx, /cannot inspect .*\.git\/hooks/) } finally { chmodSync(hooks, 0o755) }
+  }
+})
+
+test('a link in a hooks folder that Git does not run as a hook is left alone', { skip }, t => {
+  const fx = fixture(t, { 'src/': FULL })
+  fx.file('src/README.md')
+  fx.link('../../src/README.md', '.git/hooks/README')
+  fx.link('../../src/later.md', '.git/hooks/NOTES')
+  const result = fx.session('echo more >> src/README.md && echo fine')
+  assert.match(result.stdout, /^fine$/m, result.stderr)
+})
+
+test('files can be changed, renamed and moved beside a protected path', { skip }, t => {
+  const fx = fixture(t, { 'src/': FULL }, { git: 'commit' })
+  fx.hook('src/ci/hooks/pre-commit')
+  fx.file('src/ci/a.txt')
+  fx.file('src/b.txt')
+  fx.git(fx.root, 'config', 'core.hooksPath', 'src/ci/hooks')
+  const result = fx.session('set -e; git add src; git commit -qm one; git mv src/ci/a.txt src/ci/c.txt; git mv src/b.txt src/d.txt; mv src/d.txt src/ci/d.txt; rm src/ci/c.txt; mkdir src/ci/new; echo x > src/ci/new/x; rm -r src/ci/new; git add -A src; git commit -qm two; git switch -qc side HEAD~1; echo fine')
+  assert.match(result.stdout, /^fine$/m, result.stderr)
+})
