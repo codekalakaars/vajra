@@ -418,7 +418,7 @@ test('GET /api/system over a spawned dashboard: same auth as the other routes, a
   assert.ok(!html.includes('innerHTML'), 'the strip script must not build HTML')
 
   child.kill('SIGTERM')
-  const end = await Promise.race([exited, delay(10_000).then(() => null)])
+  const end = await Promise.race([exited, delay(10_000, undefined, { ref: false }).then(() => null)])
   assert.ok(end !== null, 'ui did not exit on SIGTERM')
   await assert.rejects(fetch(base + '/'), 'the dashboard still answers after its process was stopped')
 })

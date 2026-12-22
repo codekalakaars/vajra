@@ -5,6 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { freePort } from './support/lifecycle.mjs'
 
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
@@ -31,7 +32,7 @@ test('removeTree removes a tree whose directories were chmod\'ed to 0, never fol
   assert.equal(removeTree(join(root, 'never-existed')), true)
 })
 
-test('a program that chmods its TMPDIR subtree and the inbound directory to 0 cannot crash the teardown or leave the proxy directory', { skip }, t => {
+test('a program that chmods its TMPDIR subtree and the inbound directory to 0 cannot crash the teardown or leave the proxy directory', { skip }, async t => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-teardown-')))
   t.after(() => {
     const walk = dir => { try { chmodSync(dir, 0o700); for (const name of readdirSync(dir)) walk(join(dir, name)) } catch {} }
@@ -44,7 +45,7 @@ test('a program that chmods its TMPDIR subtree and the inbound directory to 0 ca
   for (const dir of [project, home, hostTmp]) mkdirSync(dir)
   const env = { ...process.env, HOME: home, TMPDIR: hostTmp, XDG_STATE_HOME: join(root, 'state'), XDG_RUNTIME_DIR: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' }
   delete env.DISPLAY; delete env.WAYLAND_DISPLAY; delete env.XAUTHORITY
-  const result = spawnSync('node', [cli, 'run', '--no-browser', '--headless', '--publish', '47391', '--agent', 'none', '--', 'sh', '-c',
+  const result = spawnSync('node', [cli, 'run', '--no-browser', '--headless', '--publish', String(await freePort()), '--agent', 'none', '--', 'sh', '-c',
     'mkdir -p "$TMPDIR/sub/deeper" && echo x > "$TMPDIR/sub/deeper/f" && chmod 0 "$TMPDIR/sub/deeper" "$TMPDIR/sub" && chmod 0 /tmp/.vajra-inbound && echo ran'],
   { cwd: project, env, encoding: 'utf-8', timeout: 60_000 })
   assert.equal(result.status, 0, result.stderr)

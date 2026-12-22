@@ -89,7 +89,7 @@ test('SIGTERM that arrives while the session is still starting ends it too, inst
     const exited = new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal })))
     await delay(wait)
     child.kill('SIGTERM')
-    const result = await Promise.race([exited, delay(8000).then(() => 'still running')])
+    const result = await Promise.race([exited, delay(8000, undefined, { ref: false }).then(() => 'still running')])
     const left = related(fx.root).map(p => `${p.pid} ${p.cmd}`)
     if (result === 'still running') child.kill('SIGKILL')
     assert.notEqual(result, 'still running', `after SIGTERM at +${wait} ms vajra kept running with:\n${left.join('\n')}\n${output}`)
