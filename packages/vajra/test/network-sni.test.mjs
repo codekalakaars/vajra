@@ -262,3 +262,22 @@ test('SNI: the size limit gives the same answer however the bytes are read, and 
     assert.equal(read(followed, size), 'name', `tunnel bytes after the hello, read ${size} at a time`)
   }
 })
+
+test('SNI: a refused handshake counts no bytes, and an accepted one counts its hello once', async t => {
+  const traffic = []
+  const { socketPath, proxy } = await fixture(t, { options: { onTraffic: entry => traffic.push(entry) } })
+  const refused = await tunnel(t, socketPath)
+  refused.write(clientHello('blocked.example'))
+  await readAll(refused)
+  await settled(proxy)
+  assert.deepEqual(traffic, [])
+
+  const hello = clientHello('allowed.example')
+  const accepted = await tunnel(t, socketPath)
+  accepted.write(hello)
+  await readAll(accepted, hello.length)
+  accepted.destroy()
+  await settled(proxy)
+  await new Promise(resolve => setTimeout(resolve, 50))
+  assert.deepEqual(traffic, [{ host: 'allowed.example', port: 443, sent: hello.length, received: hello.length }])
+})

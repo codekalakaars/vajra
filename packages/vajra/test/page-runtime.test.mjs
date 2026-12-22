@@ -3499,3 +3499,16 @@ test('dashboard: the search above the file tree narrows it to the matches and op
   assert.match(h.textOf('perm-tree'), /a\.txt/, 'clearing shows the whole tree again')
   assert.equal(box().value, '')
 })
+
+test('dashboard: All traffic shows how much data went each way, and nothing when it was not recorded', async () => {
+  const host = (name, extra) => ({ host: name, port: 443, target: `${name}:443`, allowed: 1, denied: 0, failed: 0, offerable: false, ...extra })
+  const { harness: h } = bootDashboard({
+    sessions: [uiSummary('sess-1')],
+    details: { 'sess-1': uiDetail({}, { hosts: [host('big.example', { sent: 5 * 1024 * 1024, received: 1536 }), host('old.example', { sent: null, received: null })] }) },
+  })
+  await h.flush()
+  await clickTab(h, 'Network')
+  const rows = h.all('.rowline').map(row => row.textContent)
+  assert.match(rows.find(text => text.includes('big.example')), /sent 5 MiB · received 1\.5 KiB/)
+  assert.doesNotMatch(rows.find(text => text.includes('old.example')), /sent|received/)
+})

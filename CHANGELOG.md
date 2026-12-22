@@ -9,6 +9,11 @@ once the first release is published.
 
 ### Added
 
+- **How much data went to each host.** The activity record now counts the bytes
+  sent to and received from every host reached through the proxy, while the
+  connection is still open. `vajra activity show`, `tail` and `export` and the
+  dashboard's **All traffic** list show them. This makes a large upload visible;
+  it does not block one.
 - **Find a file or folder in the Files tab.** A search box above the permission
   tree finds a name anywhere in the project and narrows the tree to the matches,
   with the folders above them opened, so access can be changed in place without

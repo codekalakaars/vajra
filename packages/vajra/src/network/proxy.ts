@@ -43,6 +43,14 @@ export interface ProxyDecision {
   reason: string
 }
 
+/** Bytes passed on since the last report for one connection, TLS overhead included. */
+export interface ProxyTraffic {
+  host: string
+  port: number
+  sent: number
+  received: number
+}
+
 export interface ProxyLimits {
   maxHeaderBytes: number
   maxHeaderCount: number
@@ -53,6 +61,7 @@ export interface ProxyLimits {
   connectStaggerMs: number
   idleTimeoutMs: number
   refusalLingerMs: number
+  trafficReportMs: number
   maxConnections: number
 }
 
@@ -81,6 +90,7 @@ export interface EgressProxyOptions {
   resolver?: Resolver
   connector?: Connector
   onDecision?: (decision: ProxyDecision) => void
+  onTraffic?: (traffic: ProxyTraffic) => void
   onUnexpectedClose?: () => void
   limits?: Partial<ProxyLimits>
 }
@@ -95,6 +105,7 @@ const DEFAULT_LIMITS: ProxyLimits = {
   connectStaggerMs: 250,
   idleTimeoutMs: 120000,
   refusalLingerMs: 1000,
+  trafficReportMs: 5000,
   maxConnections: 64,
 }
 
@@ -354,6 +365,7 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
   const onUnexpectedClose = options.onUnexpectedClose ?? (() => {})
   const stats: ProxyStats = { connections: 0, allowed: 0, denied: 0, failed: 0, active: 0 }
   const sockets = new Set<Socket>()
+  const meters = new Set<() => void>()
   let closing = false
 
   const track = (socket: Socket): Socket => {
@@ -456,7 +468,31 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
     next()
   })
 
-  const tunnel = (client: Socket, upstream: Socket): void => {
+  // Reported while a connection is open as well as when it closes, so a long upload shows before it ends.
+  const meter = (upstream: Socket, host: string, port: number): void => {
+    const onTraffic = options.onTraffic
+    if (onTraffic === undefined) return
+    let sent = 0
+    let received = 0
+    const report = (): void => {
+      const delta = { host, port, sent: upstream.bytesWritten - sent, received: upstream.bytesRead - received }
+      if (delta.sent <= 0 && delta.received <= 0) return
+      sent += delta.sent
+      received += delta.received
+      try { onTraffic(delta) } catch {}
+    }
+    const timer = setInterval(report, limits.trafficReportMs)
+    timer.unref?.()
+    meters.add(report)
+    upstream.once('close', () => {
+      clearInterval(timer)
+      meters.delete(report)
+      report()
+    })
+  }
+
+  const tunnel = (client: Socket, upstream: Socket, host: string, port: number): void => {
+    meter(upstream, host, port)
     let closed = false
     const kill = (): void => {
       if (closed) return
@@ -525,7 +561,7 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
       }
       if (!settle()) return
       upstream.write(Buffer.concat(held))
-      tunnel(client, upstream)
+      tunnel(client, upstream, host, port)
     }
     const onData = (chunk: Buffer): void => take(chunk)
     const onGone = (): void => {
@@ -645,7 +681,7 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
         }
         finished = true
         decide(loopback.address, loopback.port, true, 'allowed', 'allowed')
-        tunnel(client, upstream)
+        tunnel(client, upstream, loopback.address, loopback.port)
         return
       }
       if (target.kind === 'ip') {
@@ -788,6 +824,8 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
     },
     async close(): Promise<void> {
       closing = true
+      // Now, not on each socket's close event: the session's record is finished right after this.
+      for (const report of meters) report()
       const closed = new Promise<void>(resolve => server.close(() => resolve()))
       for (const socket of sockets) socket.destroy()
       sockets.clear()

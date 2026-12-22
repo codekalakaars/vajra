@@ -73,7 +73,7 @@ Stable: keys may be added, never removed, renamed or retyped.
 | `session.sources` | `{net, exec, files, changes}`: what was recording |
 | `session.liveChanges` | Changes were computed now |
 | `filesChanged` | `{created, modified, deleted}` |
-| `hosts.reached`, `.refused`, `.failed` | `{host, port, allowed, denied, failed, reason}` |
+| `hosts.reached`, `.refused`, `.failed` | `{host, port, allowed, denied, failed, reason, sent, received}`; the last two are bytes, and absent when they were not recorded |
 | `commands` | `{total, programs: [{name, count}], lines}`, or `null` if not traced |
 | `fileOperations` | `{zone, byOp, notInView, denied}`, or `null`. Each denial is `{path, op, kind, rule, fix, count}`; `kind` is `hidden` or `refused` |
 | `notes` | Notes, in order |
@@ -107,7 +107,7 @@ The record says which sources were on.
 
 | Source | Records | When |
 |--------|---------|------|
-| Network proxy | Hosts and ports: allowed, denied or failed | Restricted or learning network only. Open network: not observed |
+| Network proxy | Hosts and ports: allowed, denied or failed, and the bytes sent and received (TLS overhead included; updated about every 15 seconds while a connection is open) | Restricted or learning network only. Open network: not observed |
 | Before/after comparison | Files created, modified, deleted; commits show via Git's `HEAD`, `index` | Always. Build and dependency folders count as one entry each |
 | Tracing | Commands; with `--trace`, file writes; with `--trace-reads`, reads | Commands by default interactively (`--no-trace` turns off). Headless needs a `--trace*` flag |
 

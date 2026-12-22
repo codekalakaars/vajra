@@ -836,3 +836,38 @@ test('closing the proxy during a dial starts no other, and is not recorded as a 
   assert.deepEqual(decisions, [])
   client.destroy()
 })
+
+test('bytes are reported per host while a tunnel is open, and exactly once in all', async t => {
+  const upstream = await echoServer(t)
+  const total = { sent: 0, received: 0 }
+  const seen = new Set()
+  const { socketPath, proxy: instance } = await proxy(t, {
+    connector: () => net.connect({ host: '127.0.0.1', port: upstream.port }),
+    limits: { trafficReportMs: 50 },
+    onTraffic: ({ host, port, sent, received }) => { seen.add(`${host}:${port}`); total.sent += sent; total.received += received },
+  })
+  const size = 300_000 + HELLO.length
+  const start = async first => {
+    const client = await openClient(socketPath)
+    client.on('error', () => {})
+    const read = reader(client)
+    client.write('CONNECT example.com:443 HTTP/1.1\r\n\r\n')
+    await read.readHeader()
+    client.write(first)
+    await read.waitFor(data => data.length >= first.length)
+    return client
+  }
+  const client = await start(Buffer.concat([HELLO, randomBytes(300_000)]))
+  await delay(200)
+  assert.deepEqual(total, { sent: size, received: size }, 'reported before the tunnel closes')
+  client.destroy()
+  await waitForNoActive(instance)
+  await delay(100)
+  assert.deepEqual(total, { sent: size, received: size }, 'closing does not count them again')
+
+  await start(HELLO)
+  const closing = instance.close()
+  assert.deepEqual(total, { sent: size + HELLO.length, received: size + HELLO.length }, 'close reports what is left before it returns')
+  await closing
+  assert.deepEqual([...seen], ['example.com:443'])
+})

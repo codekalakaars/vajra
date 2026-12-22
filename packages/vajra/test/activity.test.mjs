@@ -148,6 +148,17 @@ test('summaries count commands, hosts and attempts, and tallies replace repeats'
   assert.deepEqual(summary.changes.created, ['src/x.ts'])
 })
 
+test('byte totals come from the latest tally, and a record without them says nothing about data', () => {
+  const net = extra => ({ kind: 'net', t: 1, host: 'a.example', port: 443, outcome: 'allowed', ...extra })
+  const hosts = events => summarize(events).hosts[0]
+  const summed = hosts([net(), net({ count: 1, tally: true, sent: 100, received: 7 }), net({ count: 2, tally: true, sent: 5000, received: 7 })])
+  assert.deepEqual([summed.allowed, summed.sent, summed.received], [2, 5000, 7])
+  const old = hosts([net(), net({ count: 3, tally: true })])
+  assert.ok(!('sent' in old) && !('received' in old))
+  const odd = hosts([net({ count: 1, tally: true, sent: 'lots', received: NaN })])
+  assert.ok(!('sent' in odd) && !('received' in odd))
+})
+
 test('suggestions name denied hosts, learning results, open-network advice and changed folders', () => {
   const denied = suggest(summarize([{ kind: 'net', t: 1, host: 'cdn.example', port: 443, outcome: 'denied' }]), 'claude', 'restricted')
   assert.match(denied[0].command, /^vajra config set claude network\.allow cdn\.example:443$/)

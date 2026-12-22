@@ -10,6 +10,7 @@ import {
   type EgressProxy,
   type EgressProxyOptions,
   type ProxyDecision,
+  type ProxyTraffic,
   type Resolver,
 } from './proxy.js'
 import type { LoopbackEndpoint } from './forward.js'
@@ -42,6 +43,7 @@ export interface NetworkSessionOptions {
   learned?: Set<string>
   loopbackPorts?: readonly (number | LoopbackEndpoint)[]
   onDecision?: (decision: ProxyDecision) => void
+  onTraffic?: (traffic: ProxyTraffic) => void
   resolver?: Resolver
   connector?: Connector
   write?: (line: string) => void
@@ -140,6 +142,7 @@ export async function startNetworkSession(options: NetworkSessionOptions): Promi
       ...(options.resolver ? { resolver: options.resolver } : {}),
       ...(options.connector ? { connector: options.connector } : {}),
       onDecision: reportDenial,
+      ...(options.onTraffic ? { onTraffic: options.onTraffic } : {}),
       onUnexpectedClose: () => {
         // The shell keeps its private namespace with no route out; opening anything would turn a broken proxy into an unrestricted session, so this only reports.
         if (proxyLost || closed) return
