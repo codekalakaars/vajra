@@ -56,13 +56,15 @@ export function refusedHosts(stderr: string): string[] {
   return [...new Set(hosts)].slice(0, MAX_HOSTS_TOLD)
 }
 
+function isInside(path: string, folder: string): boolean {
+  const real = existingRealPath(folder)
+  const found = existingRealPath(path)
+  return found === real || found.startsWith(`${real}/`)
+}
+
 // Every folder on PATH can be read in a session, so one inside the project (.venv/bin, node_modules/.bin) would show the helper the real project.
 export function helperEnvironment(env: NodeJS.ProcessEnv, project: string): NodeJS.ProcessEnv {
-  const real = existingRealPath(project)
-  const outside = (entry: string): boolean => {
-    const path = existingRealPath(entry)
-    return entry.startsWith('/') && path !== real && !path.startsWith(`${real}/`)
-  }
+  const outside = (entry: string): boolean => entry.startsWith('/') && !isInside(entry, project)
   return { ...env, PATH: (env.PATH ?? '').split(delimiter).filter(outside).join(delimiter), VAJRA_DASHBOARD: '0' }
 }
 
@@ -120,6 +122,13 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
     const run = async (): Promise<Outcome> => {
       const adapter = HELPER_ADAPTERS[request.agent]
       if (adapter === undefined) return { kind: 'not-started', message: `${request.agent} cannot be run as a helper yet` }
+      // The agent's own folders are open to it, some for writing, so none may be part of the project.
+      const places = { home: options.home, env: options.env ?? process.env }
+      const own = AGENTS.filter(agent => agent.name === request.agent).flatMap(agent => [...agent.read(places), ...agent.write(places)]).find(path => isInside(path, options.project))
+      if (own !== undefined) {
+        options.tell(id, `${own} belongs to ${request.agent} and is inside the project, where a helper must not reach; move it out of the project`)
+        return { kind: 'not-started', message: 'the helper\'s session could not be started; the user can see why in Vajra' }
+      }
       const dir = join(options.root, id)
       const work = join(dir, 'work')
       let cache: string | null = null

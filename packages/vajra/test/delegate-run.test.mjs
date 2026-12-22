@@ -210,3 +210,34 @@ ${say('done')}`)
   assert.match(f.published.get('abcdefabcdef').patch.toString(), /^\+tools [1-9]/m)
   assert.deepEqual(helperEnvironment({ PATH: `${f.project}/x:rel:${f.project}-other:/usr/bin` }, f.project).PATH.split(':'), [`${f.project}-other`, '/usr/bin'])
 })
+
+test('of the project, a helper sees only a folder its own program is in', options, async t => {
+  const f = await fixture(t, 'exit 1')
+  put(f.project, 'tools/opencode', `#!/bin/sh
+cat '${f.project}/tools/near.txt'; echo "program $?" > src/seen.txt
+cat '${f.project}/src/a.txt'; echo "rest $?" >> src/seen.txt
+echo x > '${f.project}/tools/planted'; echo "write $?" >> src/seen.txt
+${say('done')}
+`)
+  chmodSync(join(f.project, 'tools/opencode'), 0o755)
+  put(f.project, 'tools/near.txt', 'near\n')
+  rmSync(join(f.root, 'bin/opencode')); symlinkSync(join(f.project, 'tools/opencode'), join(f.root, 'bin/opencode'))
+  const outcome = await f.start().done
+  assert.equal(outcome.kind, 'ok', `${outcome.message}\n${f.told.join('\n')}`)
+  const seen = f.published.get('abcdefabcdef').patch.toString()
+  assert.match(seen, /^\+program 0$/m)
+  assert.match(seen, /^\+rest [1-9]/m)
+  assert.match(seen, /^\+write [1-9]/m)
+})
+
+test('a helper whose own data or settings are inside the project is not started', options, async t => {
+  for (const key of ['XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'OPENCODE_CONFIG_DIR']) {
+    const f = await fixture(t, `touch src/ran\n${say('done')}`)
+    mkdirSync(join(f.project, 'own/opencode'), { recursive: true })
+    symlinkSync(join(f.project, 'own'), join(f.home, 'own'))
+    f.env[key] = join(f.home, 'own')
+    assert.equal((await f.start().done).kind, 'not-started', key)
+    assert.match(f.told.join('\n'), /is inside the project, where a helper must not reach/, key)
+    assert.equal(existsSync(f.helpers), false, key)
+  }
+})
