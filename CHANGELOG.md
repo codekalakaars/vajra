@@ -17,6 +17,11 @@ once the first release is published.
 
 ### Added
 
+- **Helpers (experimental).** `vajra --delegate <file> claude` lets Claude hand a
+  task to OpenCode in a sandbox of its own, within limits you write in the file.
+  A request beyond them waits for your answer in the dashboard. The helper works
+  on a copy of the last commit, and you apply its patch yourself. What a helper
+  reads, its own login included, can come back to Claude.
 - **`--allow-edit <path>`.** Lets a session work in a folder with any edit tool:
   it gives write and delete together. With `--allow-write` alone, agents that
   save by replacing a file fail and leave a temporary file behind; a session now
