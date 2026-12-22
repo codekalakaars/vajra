@@ -1,0 +1,152 @@
+import { spawn } from 'node:child_process'
+import { rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { safe } from '../activity/sanitize.js'
+import { AGENTS } from '../guard/agents.js'
+import { projectCacheDir } from '../session/caches.js'
+import { removeTree } from '../session/remove-tree.js'
+import { HELPER_ADAPTERS } from './adapters.js'
+import { DelegateError, type DelegateRequest } from './ceiling.js'
+import { makeCopy } from './copy.js'
+import type { Helper, Outcome } from './desk.js'
+import { ResultRefused, collectResult, type Change } from './result.js'
+
+// Runs one approved helper from start to end, on the host: its copy, its own ordinary Vajra session, and the patch from what it left.
+
+const MAX_OUTPUT_BYTES = 16 * 1024 * 1024
+const KEPT_ERRORS = 4096
+const KILL_AFTER_MS = 15_000
+const DRAIN_MS = 10_000
+
+export interface RunnerOptions {
+  project: string
+  // Where each helper gets a folder. Outside the project and every session's view.
+  root: string
+  hide: readonly string[]
+  home: string
+  env?: NodeJS.ProcessEnv
+  // Makes the reply readable to the main agent.
+  publish: (id: string, files: { summary: string; patch: Buffer }) => void
+  // For the developer only: may name paths the main agent was not given.
+  tell: (id: string, detail: string) => void
+  finished?: (id: string, result: { patchFile: string; changes: readonly Change[] }) => void
+  // How long a helper may run is the request's minutes; a test makes the minute shorter.
+  minuteMs?: number
+}
+
+// Every key is stated: one left out would be filled in from the developer's own configuration.
+export function helperPolicy(request: DelegateRequest): Record<string, unknown> {
+  const presets = AGENTS.find(agent => agent.name === request.agent)?.networkPresets ?? []
+  return {
+    version: 1,
+    git: 'read-only',
+    default: { read: true, write: false, delete: false },
+    paths: Object.fromEntries(request.write.map(path => [path, { write: true, delete: true }])),
+    network: { mode: 'restricted', presets: [...presets], allow: [...request.hosts] },
+    env: { mode: 'filtered' },
+  }
+}
+
+interface Ran {
+  code: number | null
+  stdout: string
+  stderr: string
+  // Every process holding the session's output has gone, which is what makes its files safe to read.
+  clean: boolean
+}
+
+export function createRunner(options: RunnerOptions): (job: { id: string; request: DelegateRequest; commit: string }) => Helper {
+  return ({ id, request, commit }) => {
+    let stopped = false
+    let terminate: (() => void) | null = null
+    const stop = (): void => {
+      stopped = true
+      terminate?.()
+    }
+
+    const session = (args: string[], limitMs: number): Promise<Ran & { late: boolean }> => new Promise(resolve => {
+      const cli = join(fileURLToPath(import.meta.url), '..', '..', 'cli', 'index.js')
+      const child = spawn(process.execPath, [cli, ...args], { cwd: '/', env: { ...(options.env ?? process.env), VAJRA_DASHBOARD: '0' }, stdio: ['ignore', 'pipe', 'pipe'] })
+      const out: Buffer[] = []
+      let size = 0
+      let errors = ''
+      let late = false
+      let settled = false
+      const settle = (ran: Ran): void => {
+        if (settled) return
+        settled = true
+        clearTimeout(limit)
+        terminate = null
+        resolve({ ...ran, late })
+      }
+      const text = (): string => Buffer.concat(out).toString('utf-8')
+      // Vajra passes the first signal on and ends the sandbox itself; the second is for a Vajra that does not.
+      terminate = () => {
+        child.kill('SIGTERM')
+        setTimeout(() => { if (!settled) child.kill('SIGKILL') }, KILL_AFTER_MS).unref()
+      }
+      const limit = setTimeout(() => { late = true; terminate?.() }, limitMs)
+      child.stdout.on('data', (chunk: Buffer) => {
+        size += chunk.length
+        // Read on and forget, so a helper that prints without end neither blocks nor fills this process.
+        if (size <= MAX_OUTPUT_BYTES) out.push(chunk)
+      })
+      child.stderr.on('data', (chunk: Buffer) => { errors = (errors + chunk.toString('utf-8')).slice(-KEPT_ERRORS) })
+      child.on('error', error => settle({ code: null, stdout: '', stderr: error.message, clean: false }))
+      child.on('exit', code => { setTimeout(() => settle({ code, stdout: text(), stderr: errors, clean: false }), DRAIN_MS).unref() })
+      child.on('close', code => settle({ code, stdout: text(), stderr: errors, clean: true }))
+      if (stopped) terminate()
+    })
+
+    const run = async (): Promise<Outcome> => {
+      const adapter = HELPER_ADAPTERS[request.agent]
+      if (adapter === undefined) return { kind: 'not-started', message: `${request.agent} cannot be run as a helper yet` }
+      const dir = join(options.root, id)
+      const work = join(dir, 'work')
+      let cache: string | null = null
+      try {
+        const copy = await makeCopy({ project: options.project, commit, dir, read: request.read, write: request.write, hide: options.hide })
+        if (stopped) return { kind: 'stopped', message: 'the helper was stopped before it started' }
+        cache = projectCacheDir(work, options.home)
+        // The project folder itself is read-only to the helper, so the task stays as it was approved.
+        const taskName = `VAJRA-TASK-${id}.md`
+        const taskFile = join(work, taskName)
+        writeFileSync(taskFile, request.task, { mode: 0o400, flag: 'wx' })
+        const policy = join(dir, 'policy.json')
+        writeFileSync(policy, JSON.stringify(helperPolicy(request)), { mode: 0o600, flag: 'wx' })
+        const ran = await session([
+          'run', '--headless', '--stop-with-parent', '--project', work, '--policy', policy, '--agent', request.agent, '--name', `helper-${id}`,
+          '--', ...adapter.command(request.model, taskFile),
+        ], request.minutes * (options.minuteMs ?? 60_000))
+        if (ran.stderr.trim() !== '') options.tell(id, ran.stderr.trim())
+        if (stopped) return { kind: 'stopped', message: 'the helper was stopped' }
+        if (ran.late) return { kind: 'limit', message: `the helper was still working after ${request.minutes} minutes and was stopped` }
+        // Vajra's own exit codes: 124 is a limit it enforced, 125 a session it would not start.
+        if (ran.code === 124) return { kind: 'limit', message: 'the helper went over a memory, process or disk limit and was stopped' }
+        if (ran.code === 125 || ran.code === 127 || ran.code === null) return { kind: 'not-started', message: 'the helper\'s session could not be started; the user can see why in Vajra' }
+        const reply = adapter.reply(ran.stdout)
+        if (ran.code !== 0 || reply.error !== null) return { kind: 'agent-failed', message: reply.error ?? `${request.agent} ended with exit code ${ran.code}` }
+        if (!ran.clean) return { kind: 'agent-failed', message: 'the helper\'s session did not end cleanly, so its files were not read' }
+        rmSync(taskFile, { force: true })
+        const { patch, changes } = await collectResult(copy, { write: request.write, hide: options.hide })
+        const patchFile = join(dir, 'changes.patch')
+        writeFileSync(patchFile, patch, { mode: 0o600, flag: 'wx' })
+        options.publish(id, { summary: reply.text ?? '(the helper gave no closing message)', patch })
+        options.finished?.(id, { patchFile, changes })
+        return { kind: 'ok', message: changes.length === 0 ? 'the helper finished and changed nothing' : `the helper finished and changed ${changes.length} ${changes.length === 1 ? 'file' : 'files'}` }
+      } catch (error) {
+        options.tell(id, safe(error instanceof Error ? error.message : String(error)))
+        if (error instanceof ResultRefused) return { kind: 'result-refused', message: 'what the helper left could not be handed on safely; the user can see why in Vajra' }
+        // A path of the request that is not in the commit: the agent named it, so it may hear about it.
+        if (error instanceof DelegateError && cache === null) return { kind: 'not-started', message: safe(error.message).slice(0, 1000) }
+        return { kind: 'not-started', message: 'the helper could not be run; the user can see why in Vajra' }
+      } finally {
+        // Only the patch is kept.
+        for (const path of [work, join(dir, 'record.git'), ...(cache === null ? [] : [cache])]) removeTree(path)
+        rmSync(join(dir, 'policy.json'), { force: true })
+      }
+    }
+    return { done: run(), stop }
+  }
+}
