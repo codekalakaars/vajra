@@ -91,6 +91,8 @@ export interface GitConfigProtection {
   configFiles: string[]
   /** The ones of `paths` that a Git hook links to. */
   hookTargets: string[]
+  /** Every file that Git runs or reads its settings from, inside the project or not. A second name of one must not be writable. */
+  sources: string[]
 }
 
 interface Setting {
@@ -112,18 +114,29 @@ export function discoverGitConfigProtection(
   hidden: ReadonlySet<string>,
   strict: boolean,
   creatable: readonly string[] = [],
+  pinned: readonly string[] = [],
 ): GitConfigProtection {
   const paths = new Set<string>()
   const warnings = new Set<string>()
   const configFiles = new Set<string>()
   const hookFolders = new Set<string>()
+  const routes = new Set<string>()
+  const files = new Set(globalConfigFiles())
+  const sources = new Set<string>()
   const changeable = (path: string): boolean => {
     const to = followPath(path)
     return [...to.through, to.end].some(item => [...writable, ...creatable].some(root => overlaps(projectRoot, root, item)))
   }
   const hasUnresolvedSubmodule = repos.some(repo => repo.gitDir && !repo.worktree)
   for (const repo of uniqueRepos(repos)) {
-    for (const gitDir of gitDirsOf(repo)) hookFolders.add(join(gitDir, 'hooks'))
+    const pointer = join(repo.worktree ?? repo.cwd, '.git')
+    const pointsAt = pointerTarget(pointer)
+    if (pointsAt !== null) routes.add(pointsAt)
+    sources.add(pointer)
+    for (const gitDir of gitDirsOf(repo)) {
+      hookFolders.add(join(gitDir, 'hooks'))
+      for (const name of ['config', 'config.worktree', 'commondir', 'info/attributes', 'objects/info/alternates', 'objects/info/http-alternates']) sources.add(join(gitDir, name))
+    }
     const baseArgs = repo.worktree
       ? ['-C', repo.worktree, 'config']
       : repo.gitDir
@@ -139,58 +152,99 @@ export function discoverGitConfigProtection(
     for (const setting of settings) {
       const origin = originFile(setting.origin, repo.cwd)
       if (origin) origins.add(origin)
-      if (setting.key === 'core.hookspath') {
-        const normalized = typePath(repo, setting.origin, setting.key)
-        for (const value of normalized) {
-          if (!isAbsolute(value) && (repo.gitDir && !repo.worktree || hasUnresolvedSubmodule && !repo.readOnly)) {
-            throw new GitConfigProtectionError(`cannot resolve relative core.hooksPath from ${setting.origin}; a submodule worktree pointer does not safely identify every project path`)
-          }
-          const target = isAbsolute(value) ? value : `${repo.worktree ?? repo.cwd}${sep}${value}`
-          if (repo.readOnly && !changeable(target)) { hookFolders.add(target); continue }
-          addTarget(target, 'directory', `core.hooksPath from ${setting.origin}`, projectRoot, policy, writable, hidden, paths, warnings)
-          hookFolders.add(target)
+      if (setting.key === 'core.hookspath') protectHooksPath(typePath(repo, setting.origin, setting.key), setting.origin)
+    }
+
+    const queue: { file: string; soft: boolean }[] = []
+    const protectIncludes = (file: string, active: boolean, soft: boolean): void => {
+      const includes = includePaths(repo, file, active)
+      const loaded = includes.some(include => include.condition === 'gitdir') ? loadedFrom(repo, file) : null
+      for (const include of includes) {
+        const target = isAbsolute(include.path) ? include.path : `${dirname(file)}${sep}${include.path}`
+        if (!repo.readOnly || changeable(target)) {
+          routes.add(target)
+          attempt(soft, () => addTarget(target, 'file', `Git include path from ${file}`, projectRoot, policy, writable, hidden, paths, warnings))
         }
+        files.add(target)
+        // Whether a gitdir condition holds is settled by where the repository is, so Git's answer now is the answer. The others can come true later.
+        if (include.condition !== 'gitdir' || loaded === null || loaded.has(followPath(target).end)) queue.push({ file: target, soft: soft || include.condition === 'hasconfig' })
+      }
+    }
+    for (const origin of origins) {
+      configFiles.add(origin)
+      files.add(origin)
+      protectIncludes(origin, true, false)
+    }
+    const inUse = new Set([...origins].map(origin => followPath(origin).end))
+    const read = new Set<string>()
+    for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
+      const { file, soft } = next
+      const { end } = followPath(file)
+      if (inUse.has(end) || read.has(`${soft}${end}`)) continue
+      read.add(`${soft}${end}`)
+      protectHooksPath(hooksPathsIn(repo, file), `file:${file}`, soft)
+      protectIncludes(file, false, soft)
+    }
+
+    // Only the developer can add the remote that a hasconfig condition asks for, so what does not fit there is said and does not stop the session.
+    function attempt(soft: boolean, protect: () => void): void {
+      try { protect() } catch (error) {
+        if (!soft || !(error instanceof GitConfigProtectionError)) throw error
+        warnings.add(`vajra: warning: not protected, because a Git include that waits for a remote is not in use: ${error.message}\n`)
       }
     }
 
-    for (const origin of origins) configFiles.add(origin)
-    for (const origin of origins) {
-      const converted = includePaths(repo, origin)
-      for (const raw of converted) {
-        const target = isAbsolute(raw) ? raw : `${dirname(origin)}${sep}${raw}`
-        if (repo.readOnly && !changeable(target)) continue
-        addTarget(target, 'file', `Git include path from ${origin}`, projectRoot, policy, writable, hidden, paths, warnings)
-      }
+    function protectHooksPath(values: readonly string[], origin: string, soft = false): void {
+      for (const value of values) attempt(soft, () => {
+        if (!isAbsolute(value) && (repo.gitDir && !repo.worktree || hasUnresolvedSubmodule && !repo.readOnly)) {
+          throw new GitConfigProtectionError(`cannot resolve relative core.hooksPath from ${origin}; a submodule worktree pointer does not safely identify every project path`)
+        }
+        const target = isAbsolute(value) ? value : `${repo.worktree ?? repo.cwd}${sep}${value}`
+        if (!repo.readOnly || changeable(target)) addTarget(target, 'directory', `core.hooksPath from ${origin}`, projectRoot, policy, writable, hidden, paths, warnings)
+        hookFolders.add(target)
+      })
     }
   }
   const hookTargets = new Set<string>()
   // The .git of each of these is pinned, so the folder it is in stays in place, and so does every folder above.
   const kept = repos.filter(repo => !repo.readOnly).map(repo => repo.worktree ?? repo.cwd)
-  addHookLinks(hookFolders, kept, projectRoot, policy, writable, creatable, hidden, hookTargets, warnings)
+  addLinked({ hookFolders, files, routes, pinned, kept, projectRoot, policy, writable, creatable, hidden, paths, hookTargets, sources, warnings })
   // One that is an included config file as well stays that: it has its credentials removed, which a script must not.
   for (const path of hookTargets) if (paths.has(path)) hookTargets.delete(path); else paths.add(path)
-  return { paths: [...paths].sort(), warnings: [...warnings].sort(), configFiles: [...configFiles].sort(), hookTargets: [...hookTargets].sort() }
+  return { paths: [...paths].sort(), warnings: [...warnings].sort(), configFiles: [...configFiles].sort(), hookTargets: [...hookTargets].sort(), sources: [...sources].sort() }
 }
 
 /** The Git directories whose hooks run for this repository: its own, and the common one of a linked worktree. */
 function gitDirsOf(repo: GitConfigRepo): string[] {
-  let gitDir = repo.gitDir
-  if (gitDir === undefined) {
-    const dotGit = join(repo.worktree ?? repo.cwd, '.git')
-    gitDir = dotGit
-    try {
-      const match = lstatSync(dotGit).isFile() ? /^gitdir:\s*(.+)\s*$/m.exec(readFileSync(dotGit, 'utf8')) : null
-      if (match) gitDir = resolve(dirname(dotGit), match[1] as string)
-    } catch {}
-  }
+  const dotGit = join(repo.worktree ?? repo.cwd, '.git')
+  const gitDir = repo.gitDir ?? resolve(pointerTarget(dotGit) ?? dotGit)
   const found = [gitDir]
   try { found.push(resolve(gitDir, readFileSync(join(gitDir, 'commondir'), 'utf8').trim())) } catch {}
   return found
 }
 
+/** Where a `.git` file says the Git folder is, with any `..` left in. */
+function pointerTarget(dotGit: string): string | null {
+  try {
+    const match = lstatSync(dotGit).isFile() ? /^gitdir:\s*(.+)\s*$/m.exec(readFileSync(dotGit, 'utf8')) : null
+    if (!match) return null
+    const target = match[1] as string
+    return isAbsolute(target) ? target : `${dirname(dotGit)}${sep}${target}`
+  } catch { return null }
+}
+
+/** Git reads these whatever the repository is. An empty one is not in the list Git prints, and could be filled. */
+function globalConfigFiles(): string[] {
+  const { HOME, XDG_CONFIG_HOME, GIT_CONFIG_GLOBAL } = process.env
+  if (GIT_CONFIG_GLOBAL) return isAbsolute(GIT_CONFIG_GLOBAL) ? [GIT_CONFIG_GLOBAL] : []
+  const xdg = XDG_CONFIG_HOME || (HOME ? join(HOME, '.config') : '')
+  return [...(HOME ? [join(HOME, '.gitconfig')] : []), ...(xdg ? [join(xdg, 'git', 'config')] : [])].filter(isAbsolute)
+}
+
 interface Followed {
   /** The links on the way, and the folders the path left again by `..`: whoever can replace one of them decides where it leads. */
   through: string[]
+  /** Where it leads, or the first name on the way that is missing: whoever can create that one decides the rest. */
   end: string
   kind: 'file' | 'directory' | 'other' | 'missing'
 }
@@ -207,7 +261,7 @@ function followPath(path: string): Followed {
     if (part === '..') { through.push(current); current = dirname(current); continue }
     const next = join(current, part)
     const info = inspect(() => lstatSync(next), next)
-    if (info === null) return { through, end: join(next, ...pending), kind: 'missing' }
+    if (info === null) return { through, end: next, kind: 'missing' }
     if (!info.isSymbolicLink()) { current = next; continue }
     through.push(next)
     if (++links > 40) return { through, end: next, kind: 'missing' }
@@ -224,50 +278,106 @@ function inspect<T>(read: () => T, path: string): T | null {
   try { return read() } catch (error) {
     const code = (error as NodeJS.ErrnoException).code
     if (code === 'ENOENT' || code === 'ENOTDIR') return null
-    throw new GitConfigProtectionError(`cannot inspect ${path} for Git hooks (${code ?? String(error)}); refusing to start without knowing where they lead`)
+    throw new GitConfigProtectionError(`cannot inspect ${path} for Git hooks and settings (${code ?? String(error)}); refusing to start without knowing where they lead`)
   }
 }
 
-// A read-only hooks folder keeps the link, not the script it leads to. Where that script is in a folder the command can change, it is kept read-only too; where that cannot be done, the session does not start.
-function addHookLinks(
-  folders: ReadonlySet<string>,
-  kept: readonly string[],
-  projectRoot: string,
-  policy: PermissionsConfig,
-  writable: readonly string[],
-  creatable: readonly string[],
-  hidden: ReadonlySet<string>,
-  targets: Set<string>,
-  warnings: Set<string>,
-): void {
-  // A writable folder is a mount itself, and so is each folder above a hooks folder or a repository: none can be replaced.
-  const replaceable = (path: string): boolean => writable.some(root => resolve(projectRoot, root) !== path && inside(resolve(projectRoot, root), path)) && ![...isHookFolder].some(folder => inside(path, folder) || folder === dirname(path)) && !kept.some(folder => inside(path, folder))
+interface LinkedOptions {
+  hookFolders: ReadonlySet<string>
+  /** Files Git reads settings from, now or once a condition holds. */
+  files: ReadonlySet<string>
+  /** Paths written in a config or `.git` file that must keep leading where they lead now. */
+  routes: ReadonlySet<string>
+  pinned: readonly string[]
+  kept: readonly string[]
+  projectRoot: string
+  policy: PermissionsConfig
+  writable: readonly string[]
+  creatable: readonly string[]
+  hidden: ReadonlySet<string>
+  paths: Set<string>
+  hookTargets: Set<string>
+  sources: Set<string>
+  warnings: Set<string>
+}
+
+// A read-only hooks folder keeps the link, not the script it leads to, and the same goes for a config file. Where the target is in a folder the command can change, it is kept read-only too; where that cannot be done, the session does not start.
+function addLinked({ hookFolders, files, routes, pinned, kept, projectRoot, policy, writable, creatable, hidden, paths, hookTargets, sources, warnings }: LinkedOptions): void {
+  const fixed = [...pinned, ...paths]
+  // A writable folder is a mount itself, and so is each folder above a hooks folder, a repository or a pin: none can be replaced, nor can what is beneath a pin.
+  const replaceable = (path: string): boolean => writable.some(root => resolve(projectRoot, root) !== path && inside(resolve(projectRoot, root), path)) && ![...isHookFolder].some(folder => inside(path, folder) || folder === dirname(path)) && !kept.some(folder => inside(path, folder)) && !fixed.some(pin => inside(path, pin) || inside(pin, path))
   const within = (roots: readonly string[], path: string): boolean => roots.some(root => inside(resolve(projectRoot, root), path))
-  const followed = [...folders].map(folder => ({ folder, to: followPath(folder) }))
+  const followed = [...hookFolders].map(folder => ({ folder, to: followPath(folder) }))
   const isHookFolder = new Set(followed.map(({ to }) => to.end))
-  const add = (shown: string, to: Followed, own: string | null, kind: 'file' | 'directory'): void => {
+  const checkRoute = (shown: string, to: Followed, own: string | null): void => {
     const changeable = to.through.find(path => path !== own && replaceable(path))
-    if (changeable !== undefined) throw new GitConfigProtectionError(`the Git hook ${shown} passes through ${changeable}, which is in a writable folder and cannot be kept read-only; point the hook straight at its script, or make that folder read-only`)
+    if (changeable !== undefined) throw new GitConfigProtectionError(`${shown} passes through ${changeable}, which is in a writable folder and cannot be kept read-only; name the file by its direct path, or make that folder read-only`)
+  }
+  const add = (shown: string, to: Followed, own: string | null, kind: 'file' | 'directory', targets: Set<string>): void => {
+    checkRoute(shown, to, own)
+    if (to.kind === 'file') sources.add(to.end)
     if (!inside(projectRoot, to.end) || isHookFolder.has(dirname(to.end))) return
     if (to.kind === 'missing') {
-      if (within([...writable, ...creatable], to.end)) throw new GitConfigProtectionError(`the Git hook ${shown} links to ${to.end}, which is missing and could be created during the session; create it first, or remove the link`)
+      if (within([...writable, ...creatable], to.end)) throw new GitConfigProtectionError(`${shown} links to ${to.end}, which is missing and could be created during the session; create it first, or remove the link`)
       return
     }
     if (!writable.some(item => overlaps(projectRoot, item, to.end))) return
     if (to.kind !== kind) {
-      throw new GitConfigProtectionError(`the Git hook ${shown} links to ${to.end}, which is not a ${kind} and could be replaced during the session; remove the link, or make that folder read-only`)
+      throw new GitConfigProtectionError(`${shown} links to ${to.end}, which is not a ${kind} and could be replaced during the session; remove the link, or make that folder read-only`)
     }
-    if (kind === 'file' && statSync(to.end).nlink > 1) throw new GitConfigProtectionError(`the Git hook ${shown} links to ${to.end}, which has a second name (a hard link) that would stay writable; replace it with a copy of itself`)
-    addTarget(to.end, kind, `the Git hook ${shown}`, projectRoot, policy, writable, hidden, targets, warnings)
+    addTarget(to.end, kind, shown, projectRoot, policy, writable, hidden, targets, warnings)
+  }
+  for (const path of routes) checkRoute(`the Git setting that names ${path}`, followPath(path), null)
+  for (const file of files) {
+    const to = followPath(file)
+    checkRoute(`the Git config file ${file}`, to, null)
+    if (to.kind === 'file') sources.add(to.end)
+    // One that is missing and not a link has been dealt with where it is named.
+    if (fixed.includes(to.end) || (to.kind === 'missing' && to.through.length === 0)) continue
+    add(`the Git config file ${file}`, to, null, 'file', paths)
   }
   for (const { folder, to } of followed) {
-    if (to.through.length > 0) add(folder, to, null, 'directory')
+    if (to.through.length > 0) add(`the Git hook ${folder}`, to, null, 'directory', hookTargets)
     if (to.kind !== 'directory') continue
+    for (const file of filesBeneath(to.end)) sources.add(file)
     for (const name of inspect(() => readdirSync(to.end), to.end) ?? []) {
       const hook = join(to.end, name)
       // Every name Git runs has a hyphen or is `update`, and none has a dot.
       if (!/^[^.]*-[^.]*$|^update$/.test(name) || !inspect(() => lstatSync(hook), hook)?.isSymbolicLink()) continue
-      add(hook, followPath(hook), hook, 'file')
+      add(`the Git hook ${hook}`, followPath(hook), hook, 'file', hookTargets)
+    }
+  }
+}
+
+/** Every real file at or beneath a path, without following links or entering what `skip` names. */
+function* filesBeneath(path: string, skip: (path: string) => boolean = () => false): Generator<string> {
+  const stack = [path]
+  for (let next = stack.pop(); next !== undefined; next = stack.pop()) {
+    const current = next
+    if (skip(current)) continue
+    const info = inspect(() => lstatSync(current), current)
+    if (info?.isFile()) yield current
+    else if (info?.isDirectory()) for (const name of inspect(() => readdirSync(current), current) ?? []) stack.push(join(current, name))
+  }
+}
+
+// A read-only mount protects a name, not the file behind it: a second name (a hard link) in a writable folder still changes it. Looking for one means reading every writable folder, so that is done only when some file has one.
+export function refuseWritableSecondNames(sources: readonly string[], writable: readonly string[], readOnly: readonly string[]): void {
+  const identity = (path: string): { id: string; names: bigint } | null => {
+    const info = inspect(() => lstatSync(path, { bigint: true }), path)
+    return info?.isFile() ? { id: `${info.dev}:${info.ino}`, names: info.nlink } : null
+  }
+  const shared = new Map<string, string>()
+  for (const path of sources) {
+    const file = identity(path)
+    if (file !== null && file.names > 1n) shared.set(file.id, path)
+  }
+  if (shared.size === 0) return
+  const pins = new Set(readOnly)
+  for (const root of writable) {
+    for (const path of filesBeneath(root, item => pins.has(item))) {
+      const source = shared.get(identity(path)?.id ?? '')
+      if (source !== undefined) throw new GitConfigProtectionError(`${source}, which Git runs or reads its settings from, has a second name (a hard link) that would stay writable: ${path}; replace that one with a copy of itself, or make its folder read-only`)
     }
   }
 }
@@ -334,23 +444,44 @@ function typePath(repo: GitConfigRepo, origin: string, key: string): string[] {
   return (result.stdout ?? '').split('\0').filter(Boolean)
 }
 
-function includePaths(repo: GitConfigRepo, origin: string): string[] {
+/** The `core.hooksPath` values in a file that is not in use now. One that Git cannot read has none: Git would stop at it as well. */
+function hooksPathsIn(repo: GitConfigRepo, file: string): string[] {
+  const result = spawnSync('git', ['config', '--type=path', '-z', '--file', file, '--get-all', 'core.hooksPath'], { cwd: repo.cwd, encoding: 'utf8', env: process.env, maxBuffer: 1024 * 1024 })
+  return result.status === 0 ? (result.stdout ?? '').split('\0').filter(Boolean) : []
+}
+
+/** Where the files lead that Git loads for this repository when it starts from this one. Null when Git cannot say. */
+function loadedFrom(repo: GitConfigRepo, file: string): Set<string> | null {
+  const from = repo.worktree ? ['-C', repo.worktree] : repo.gitDir ? ['--git-dir', repo.gitDir] : ['-C', repo.cwd]
+  const listed = runGit([...from, 'config', '--file', resolve(file), '--includes', '--list', '--show-origin', '-z'], repo.cwd)
+  if (!listed.ok) return null
+  return new Set(parseConfigList(listed.stdout).flatMap(({ origin }) => originFile(origin, repo.worktree ?? repo.cwd) ?? []).map(origin => followPath(origin).end))
+}
+
+interface Include {
+  path: string
+  condition: 'gitdir' | 'hasconfig' | 'other' | null
+}
+
+function includePaths(repo: GitConfigRepo, origin: string, active: boolean): Include[] {
   const result = spawnSync('git', ['config', '--type=path', '--file', origin, '--null', '--get-regexp', '^(include\\.path|includeif\\..*\\.path)$'], {
     cwd: repo.cwd,
     encoding: 'utf8',
     env: process.env,
     maxBuffer: 1024 * 1024,
   })
-  if (result.status === 1) return []
+  if (result.status === 1 || (result.status !== 0 && !active)) return []
   if (result.status !== 0) {
     throw new GitConfigProtectionError(`Git could not resolve include paths from ${origin}: ${(result.stderr || result.error?.message || `exit status ${result.status}`).trim()}`)
   }
-  const values: string[] = []
+  const values: Include[] = []
   for (const item of (result.stdout ?? '').split('\0')) {
     const divider = item.indexOf('\n')
-    if (divider >= 0) values.push(item.slice(divider + 1))
+    if (divider < 0 || divider === item.length - 1) continue
+    const condition = /^includeif\.(gitdir|hasconfig)?/i.exec(item)
+    values.push({ path: item.slice(divider + 1), condition: condition === null ? null : ((condition[1]?.toLowerCase() ?? 'other') as 'gitdir' | 'hasconfig' | 'other') })
   }
-  return values.filter(Boolean)
+  return values
 }
 
 function addTarget(

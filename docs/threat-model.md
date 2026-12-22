@@ -608,6 +608,7 @@ used at launch still refuses rules the kernel cannot express.
 |--------|------------|------|
 | Plant a hook or config for you to run later | Read-only binds and scan | `test/workflow.test.mjs` |
 | Edit the script a hook links to, or rename a folder above a protected path and make a new one | The script is mounted read-only, and each folder above is mounted in place. **Scripts that a hook calls are not covered** | `test/linked-hooks.test.mjs` |
+| Change a config file or hook through a second name (hard link), a linked `~/.gitconfig`, a `..` in an include path, or a conditional include not in use yet | The file is mounted read-only, or the session does not start. **A `hasconfig` include whose hooks folder cannot be pinned gives a warning only** | `test/linked-hooks.test.mjs` |
 | Plant `commondir` or a rebase `exec` | **Detected only** | `test/workflow.test.mjs` |
 | Write to a worktree's main repository | Pointer validated, read-only pieces | `test/linked-worktree.test.mjs` |
 | From a worktree in commit mode, plant hooks or config | Read-only. **Moving any branch is accepted** | `test/linked-worktree.test.mjs` |
