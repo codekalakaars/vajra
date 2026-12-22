@@ -1,6 +1,6 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type Socket } from 'node:net'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import type { Ceiling } from './ceiling.js'
 import type { Desk, State } from './desk.js'
 
@@ -14,6 +14,13 @@ export const MAX_LINE_BYTES = 512 * 1024
 const MAX_CONNECTIONS = 8
 const REQUEST_TIMEOUT_MS = 10_000
 const ID = /^[0-9a-f]{12}$/
+
+// Where a path really is, also when its last parts do not exist yet.
+export function existingRealPath(path: string): string {
+  try { return realpathSync(path) } catch {}
+  const parent = dirname(path)
+  return parent === path ? path : join(existingRealPath(parent), basename(path))
+}
 
 export type Answer = Record<string, unknown> & { ok: boolean }
 

@@ -44,6 +44,8 @@ import { readProjectDefaults } from '../session/settings-db.js'
 import { resolveSettings, SETTINGS, SOURCE_TEXT, settingText, type ResolvedSettings, type SettingValues } from '../settings/registry.js'
 import { cliSettingValues, globalSettingValues } from '../settings/layers.js'
 import { currentActivityLog } from '../activity/session.js'
+import { DELEGATE_DIR } from '../delegate/broker.js'
+import { writeDelegateShim } from '../delegate/client.js'
 import { CLIP_DIR, TYPING_WINDOW_MS, startBroker, terminalInputAge, type Broker } from '../session/clipboard.js'
 import { cpuMaxValue, parsePidsEvents, resolveSessionCgroup, SANDBOX_CGROUP_DIR, type CgroupLimits, type CgroupMode, type CreatedCgroup } from '../session/cgroup.js'
 
@@ -130,6 +132,8 @@ export interface SessionLaunchOptions {
   traceExecOnly?: boolean
   // Returns the run's clipboard broker, made the first time it is asked for and kept for the whole run, so the images it saved last through a restart. Not given to a headless run.
   clipboardBroker?: () => Broker
+  // The folder of this run's delegation broker, when it was started with --delegate.
+  delegateDir?: string
 }
 
 export interface LaunchPolicyResolution {
@@ -648,7 +652,9 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
       : linkedWorktree.grants
     : []
   const linkedWritePaths = linkedCommit && linkedWorktree ? linkedWorktree.writableGrants : []
-  const grantPolicy = buildShellGuardPolicy(projectRoot, cacheDir, tmpDir, rawShellEnv, broker === null ? [SHIM_DIR] : [SHIM_DIR, CLIP_DIR], runtimePackages, direct ? launchCommand ?? null : null, options.agent, linkedReadPaths, { read: [...resolution.grantRead, ...(broker === null ? [] : [CLIP_DIR])], write: resolution.grantWrite }, linkedWritePaths)
+  // Folders holding a socket the shell may ask something of Vajra through.
+  const askDirs = [...(broker === null ? [] : [CLIP_DIR]), ...(options.delegateDir === undefined ? [] : [DELEGATE_DIR])]
+  const grantPolicy = buildShellGuardPolicy(projectRoot, cacheDir, tmpDir, rawShellEnv, [SHIM_DIR, ...askDirs], runtimePackages, direct ? launchCommand ?? null : null, options.agent, linkedReadPaths, { read: [...resolution.grantRead, ...askDirs], write: resolution.grantWrite }, linkedWritePaths)
   const grants = existingShellGrantPaths(grantPolicy, home, tmpDir)
   // Folders whose registration files must not exist in the shell (OpenCode's background service): rebuilt in
   // the view from a tmpfs with only the staying entries bound back, so a registration written on the host
@@ -911,6 +917,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
       ...(restricted && !learning ? { network: { mode: 'restricted' as const, allow: [...policy.network.effective] } } : {}),
     ...(direct && chosen.length === 1 ? {} : { agents: chosen.map(profile => profile.name) }),
       ...(broker === null ? {} : { clipboard: { node: nodeBinary } }),
+      ...(options.delegateDir === undefined ? {} : { delegate: { node: nodeBinary } }),
       // The agent is told what it could run into: every rule the developer wrote, and a built-in one only when its program is installed.
       commands: resolution.commands.filter(rule => rule.source !== 'built-in' || programInstalled(rule.rule.split(' ')[0] as string, process.env.PATH ?? '')),
     }
@@ -919,6 +926,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     // Without the notice there are still the refusals and the shims that reach the broker.
     writeBlockedCommands(shims)
     if (broker !== null) writeClipboardShims(shims, nodeBinary)
+    if (options.delegateDir !== undefined) writeDelegateShim(shims, nodeBinary)
   }
   const noticeBase = noticeInput
   // Written whether or not the notice is: --no-notice leaves out what the agent is told, not what is refused.
@@ -944,6 +952,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   const readOnlyMounts = [
     { source: shims, dest: SHIM_DIR },
     ...(broker === null ? [] : [{ source: broker.dir, dest: CLIP_DIR }]),
+    ...(options.delegateDir === undefined ? [] : [{ source: options.delegateDir, dest: DELEGATE_DIR }]),
     ...(gitAudit ? [{ source: auditFile, dest: auditFile }] : []),
     // Scrubbed global git config copies, laid over the real grants at the same paths; the plan's own mounts ride in view.args after these because the project binds they overlay are laid there too.
     ...globalScrubMounts,
@@ -970,7 +979,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   const homeStage = stageHome(home, homeEntries, homeAliases)
 
   // If Vajra is killed (SIGKILL cannot be caught) these would stay behind: a helper removes them when this process is gone.
-  const forgetKilled = removeIfKilled([shims, tmpSource, homeStage, ...(broker === null ? [] : [broker.dir]), ...(scrubStore.directory ? [scrubStore.directory] : [])])
+  const forgetKilled = removeIfKilled([shims, tmpSource, homeStage, ...(broker === null ? [] : [broker.dir]), ...(options.delegateDir === undefined ? [] : [options.delegateDir]), ...(scrubStore.directory ? [scrubStore.directory] : [])])
 
   let createdCgroup: CreatedCgroup | undefined
   let cgroupUnavailable: SessionLaunch['cgroupUnavailable']

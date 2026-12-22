@@ -104,6 +104,7 @@ export interface CliSessionOptions {
   traceExec?: boolean
   traceReads?: boolean
   clipboardImages?: boolean
+  delegate?: string
 }
 
 const collect = (value: string, previous: string[] = []): string[] => [...previous, value]
@@ -167,6 +168,7 @@ export function addSessionOptions<T extends Command>(command: T): T {
     .option('--trace', 'Record which commands the session runs and which files it writes, so settings can be tuned from what the agent really did (off by default: each file write costs about 0.2 ms; denied attempts are marked with the deciding rule)')
     .option('--no-trace', 'Do not record commands or file operations: turn off the recording an interactive session does by default')
     .option('--trace-exec', 'Record only which commands the session runs (no file operations and no denied-file verdicts); off for headless runs unless asked')
+    .option('--delegate <file>', 'Let Claude hand tasks to confined helpers, within the limits in this file (`vajra --delegate <file> claude`). The file is read once, and must be outside the project')
     .option('--no-clipboard-images', 'Do not let this session receive an image you copy (on by default: Ctrl+V in Claude Code, and vajra-paste for other agents)')
     .option('--trace-reads', 'With --trace, also record files read (much more output; implies --trace)')
     .option('--allow-home-project', 'Allow the project to be the home directory itself (prints a warning)') as T
@@ -244,6 +246,7 @@ export function sessionOptions(options: CliSessionOptions) {
     ...(options.traceExec ? { traceExecOnly: true } : {}),
     ...(options.traceReads ? { traceReads: true } : {}),
     ...(options.clipboardImages === false ? { clipboardImages: false } : {}),
+    ...(options.delegate !== undefined ? { delegate: options.delegate } : {}),
     ...(options.allowUnscrubbedGitConfig ? { allowUnscrubbedGitConfig: true } : {}),
     ...(options.git !== undefined ? { gitMode: 'commit' as const } : {}),
     ...(options.cgroupDir !== undefined ? { cgroupDir: options.cgroupDir } : {}),
