@@ -28,6 +28,8 @@ export interface PanelActivityHost {
   failed: number
   reason: string | null
   offerable: boolean
+  sent: number | null
+  received: number | null
 }
 
 export interface PanelBlockedFile {
@@ -111,6 +113,11 @@ function boundedList(values: readonly string[], max: number): { kept: string[]; 
   return { kept, omitted: values.length - kept.length }
 }
 
+/** Null, not zero, when a record has no byte counts: the page must not say that nothing was sent. */
+export function bytesOf(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : null
+}
+
 function count(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0
 }
@@ -143,6 +150,8 @@ export function boundPanelActivity(activity: PanelActivity): PanelActivity {
       failed: count(host?.failed),
       reason: typeof host?.reason === 'string' && host.reason !== '' ? boundedString(host.reason) : null,
       offerable: offerable.has(`${typeof host?.host === 'string' ? host.host : ''}:${port}`) && target === `${name}:${port}`,
+      sent: bytesOf(host?.sent),
+      received: bytesOf(host?.received),
     }
   })
 
@@ -252,6 +261,8 @@ export function toPanelActivity(summary: Summary, info: PanelActivityInfo): Pane
       denied: host.denied,
       failed: host.failed,
       reason: host.reason ?? null,
+      sent: host.sent ?? null,
+      received: host.received ?? null,
       offerable: false,
     })),
     changes: {

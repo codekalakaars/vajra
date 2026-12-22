@@ -205,3 +205,62 @@ test('the relay closes connections beyond its cap instead of queueing them', asy
   assert.equal(thirdClosed, true)
   assert.ok(upstreams.length <= 2, 'no upstream is opened past the cap')
 })
+
+test('a client that never closes gives its relay slot back once the proxy has closed, after the whole answer', async t => {
+  const { upstreamPath } = fixture(t)
+  const answer = Buffer.alloc(4 * 1024 * 1024, 'a')
+  await listenUnix(t, upstreamPath, upstream => {
+    upstream.on('error', () => {})
+    upstream.end(answer, () => upstream.destroy())
+  })
+  const relay = await startRelay({ socketPath: upstreamPath, maxConnections: 1, quietAfterEndMs: 100 })
+  t.after(() => relay.close())
+  const open = allowHalfOpen => {
+    const socket = connect({ port: relay.port, host: '127.0.0.1', allowHalfOpen })
+    t.after(() => socket.destroy())
+    socket.on('error', () => {})
+    return socket
+  }
+
+  const holding = open(true)
+  // Slow to start reading: the limit must count from the answer being written out, not from the proxy closing.
+  await delay(400)
+  let received = 0
+  holding.on('data', chunk => { received += chunk.length })
+  await new Promise(resolve => { holding.once('end', resolve); holding.once('close', resolve) })
+  assert.equal(received, answer.length, 'nothing of the answer is cut off')
+
+  const deadline = Date.now() + 5000
+  let served = false
+  while (!served && Date.now() < deadline) {
+    const next = open(false)
+    served = await new Promise(resolve => { next.once('data', () => resolve(true)); next.once('close', () => resolve(false)) })
+    next.destroy()
+    if (!served) await delay(50)
+  }
+  assert.equal(served, true, 'the only slot is free again while the first client still holds its side open')
+})
+
+test('a client still uploading after the upstream has ended its side is not cut off', async t => {
+  const { directory } = fixture(t)
+  const path = join(directory, 'half.sock')
+  let uploaded = 0
+  const server = createServer({ allowHalfOpen: true }, upstream => {
+    upstream.on('error', () => {})
+    upstream.on('data', chunk => { uploaded += chunk.length })
+    upstream.end('done talking')
+  })
+  await new Promise(resolve => server.listen(path, resolve))
+  t.after(() => new Promise(resolve => server.close(() => resolve())))
+  const relay = await startRelay({ socketPath: path, quietAfterEndMs: 300 })
+  t.after(() => relay.close())
+  const client = connect({ port: relay.port, host: '127.0.0.1', allowHalfOpen: true })
+  client.on('error', () => {})
+  client.resume()
+  await new Promise(resolve => client.once('end', resolve))
+  for (let i = 0; i < 20; i++) { client.write('x'); await delay(50) }
+  client.end()
+  const deadline = Date.now() + 5000
+  while (uploaded < 20 && Date.now() < deadline) await delay(20)
+  assert.equal(uploaded, 20)
+})

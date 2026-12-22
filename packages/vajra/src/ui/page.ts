@@ -370,6 +370,7 @@ ${CONTROL_RENDER_JS}
   var savingDraft = false;
   var draftSaveError = null;
   var controlAddHostDraft = '';
+  var controlRemoveHost = null;
   var controlListsError = null;
   // The Files tab's search: the text typed, and the session's last answer for it (kept with the text it
   // answered, so a reply that arrives after the user typed more is never shown as the new result).
@@ -640,6 +641,7 @@ ${systemScript}
     savingDraft = false;
     draftSaveError = null;
     controlAddHostDraft = '';
+    controlRemoveHost = null;
     controlListsError = null;
     treeSearch = '';
     controlFind = null;
@@ -2094,12 +2096,14 @@ ${SIDEBAR_JS}
     var data = controlNetwork;
     var applied = data.applied, pending = data.pending;
     var shown = ctlEffectiveNetwork(data);
+    // A removal that waits for the restart has changed nothing yet, so the count is of what runs.
+    var reachable = ctlRemovedHosts(applied, pending).length ? applied : shown;
     var statusRow = el('div', 'status-line');
-    statusRow.appendChild(el('span', 'network-status', ctlNetworkStatusText(shown)));
+    statusRow.appendChild(el('span', 'network-status', data.learning ? 'Learning \u2014 every host is let through and recorded' : ctlNetworkStatusText(reachable)));
     statusRow.appendChild(settingsTabButton('Change in Settings'));
     into.appendChild(statusRow);
     if (data.problem) line(into, 'The rules cannot be used: ' + data.problem, 'muted');
-    ctlRenderNetworkHosts(into, shown);
+    ctlRenderNetworkHosts(into, shown, shown && shown.mode === 'restricted' && !data.learning ? function (row, host) { renderHostRemoval(row, host, forId); } : null);
     ctlRenderNetworkDiff(into, applied, pending);
     var pendingMode = pending ? pending.mode : applied ? applied.mode : 'open';
     var addRow = el('div', 'add-host-row');
@@ -2138,6 +2142,46 @@ ${SIDEBAR_JS}
     into.appendChild(addRow);
   }
 
+  // The same wording as formatSize on the command line.
+  function dataSize(bytes) {
+    var units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+    var value = bytes, unit = 0;
+    while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit += 1; }
+    if (unit === 0) return Math.round(value) + ' B';
+    return (value >= 100 ? String(Math.round(value)) : value.toFixed(1).replace(/\\.0$/, '')) + ' ' + units[unit];
+  }
+
+  // Two steps, because it ends whatever is using the host: the first press only asks. The question lives in a variable, so the poll rebuild keeps it.
+  function renderHostRemoval(row, host, forId) {
+    if (controlRemoveHost !== host) {
+      var ask = el('button', 'secondary', 'Remove');
+      ask.type = 'button';
+      ask.setAttribute('aria-label', 'Remove host ' + host);
+      ask.onclick = function () { controlRemoveHost = host; if (lastDetail) renderDetail(lastDetail); };
+      row.appendChild(ask);
+      return;
+    }
+    row.appendChild(el('span', 'muted', 'Open connections to it are closed.'));
+    var confirm = el('button', '', 'Remove host');
+    confirm.type = 'button';
+    confirm.setAttribute('aria-label', 'Confirm removing host ' + host);
+    confirm.onclick = function () {
+      confirm.disabled = true;
+      controlRemoveHost = null;
+      api('/api/sessions/' + encodeURIComponent(forId) + '/control/network/remove', { host: host }).then(function (result) {
+        if (forId !== selectedId) return;
+        show(result && result.live ? 'Removed ' + host + ' now, with no restart. Its open connections are closed.' : 'Saved without ' + host + ', but the running shell can still reach it until the restart the session needs.', false);
+        pollDetail();
+      }, function (error) { if (forId !== selectedId) return; show(error.message, true); pollDetail(); });
+    };
+    row.appendChild(confirm);
+    var keep = el('button', 'secondary', 'Keep');
+    keep.type = 'button';
+    keep.setAttribute('aria-label', 'Keep host ' + host);
+    keep.onclick = function () { controlRemoveHost = null; if (lastDetail) renderDetail(lastDetail); };
+    row.appendChild(keep);
+  }
+
   function renderNetwork(into, detail) {
     renderNetworkRules(into, detail);
     renderControlDenials(into, detail, controlNetwork ? (controlNetwork.denials || []) : []);
@@ -2168,6 +2212,8 @@ ${SIDEBAR_JS}
       if (host.allowed) bits.push('allowed ' + host.allowed + ' time' + (host.allowed === 1 ? '' : 's'));
       if (host.denied) bits.push('refused ' + host.denied + ' time' + (host.denied === 1 ? '' : 's'));
       if (host.failed) bits.push('failed ' + host.failed + ' time' + (host.failed === 1 ? '' : 's'));
+      if (typeof host.sent === 'number') bits.push('sent ' + dataSize(host.sent));
+      if (typeof host.received === 'number') bits.push('received ' + dataSize(host.received));
       row.appendChild(el('span', 'muted', bits.join(' · ')));
       if (host.reason && (host.denied || host.failed)) row.appendChild(el('span', 'muted', host.reason));
       traffic.appendChild(row);

@@ -159,6 +159,7 @@ Each table lists attacks, what stops them and the tests that show it (paths are 
 | Connect to a host abstract socket | Landlock ABI 6, or restricted mode. **Open gap** below Linux 6.12 in open mode | `test/abstract-socket.test.mjs` |
 | Reach host loopback or LAN | Private network namespace | `test/network-isolation.test.mjs` |
 | Reach a host not on the list | Egress proxy | `test/network-isolation.test.mjs`<br>`test/network-proxy.test.mjs` |
+| Reach another site through an allowed host's shared address | The TLS server name must be the CONNECT host. **Partly**: not a name inside the encryption | `test/network-sni.test.mjs` |
 | Make an allowed name resolve to a private address | Proxy checks and pins the address | `test/network-proxy.test.mjs` |
 | Smuggle a second request into CONNECT | Proxy parser | `test/network-proxy.test.mjs` |
 | Reach Docker, D-Bus or other host sockets | `/run` is not mounted | `test/view-invisible.test.mjs` |
@@ -205,6 +206,14 @@ Each table lists attacks, what stops them and the tests that show it (paths are 
 - host egress proxy
 
 *Tests:* `packages/vajra/test/network-isolation.test.mjs`, `packages/vajra/test/network-proxy.test.mjs`
+
+**Reach a site that is not in the allowlist through an allowed host that shares its address (a CDN)**
+
+- the proxy passes nothing on until it has read one complete TLS ClientHello whose only server name is the CONNECT host; another name, no name, more than one, a hello the name cannot be read from, or a protocol that is not TLS is refused, in learning mode too;
+- named loopback ports are exempt, because the address there is the host's own;
+- **not stopped**: a name the proxy does not read. The HTTP `Host` header inside the encrypted connection, Encrypted Client Hello, and a changed name in the second hello after a server's retry request reach another site if the CDN accepts them
+
+*Tests:* `packages/vajra/test/network-sni.test.mjs` (hand-made and real TLS clients; the upstream records every byte it receives, and a refused hello delivers none). What is not stopped is not tested
 
 **Make an allowed name resolve to loopback, a private range or another special-use address**
 
@@ -451,14 +460,14 @@ used at launch still refuses rules the kernel cannot express.
 - The dashboard's forwarded edit routes need its authentication, and the session refuses edits while the shell is starting.
 - An entry the parser would refuse is ignored, by one shared predicate (`isValidLiveAllowEntry`): not a lowercase DNS name (a punycode or single-label name is one, and is accepted) on an allowed port written without a leading zero, and never an IP literal in any spelling, an uppercase or trailing-dot spelling, or an over-long label;
 - the session's reported allowlist contains only entries that predicate accepted.
-- Only additions are live
+- Additions and removals are live unless a restart is already pending; the dashboard then says the host can still be reached. A removed host is refused from the next CONNECT on, including one whose lookup or connection was under way, and its open tunnels are closed. A learning run lets every host through, so it refuses a removal
 
-*Tests:* `packages/vajra/test/network-proxy.test.mjs` (`addAllow`, `addAllow accepts exactly the entries the policy parser accepts`, `a network session reports only the live entries addAllow actually accepted`), `packages/vajra/test/network-isolation.test.mjs` (a real shell is refused, extended by the host, then let through, and nothing else is added), `packages/vajra/test/control-live.test.mjs`, `packages/vajra/test/live-session.test.mjs`
+*Tests:* `packages/vajra/test/network-proxy.test.mjs` (`addAllow`, `addAllow accepts exactly the entries the policy parser accepts`, `a network session reports only the live entries addAllow actually accepted`, `removeAllow`), `packages/vajra/test/network-isolation.test.mjs` (a real shell is refused, extended by the host, then let through, and nothing else is added), `packages/vajra/test/control-live.test.mjs`, `packages/vajra/test/live-session.test.mjs`
 
 **Reach a session's control socket from the shell, or make the dashboard talk to a socket that is not the session's**
 
 - the socket is mode 0600 in a 0700 directory owned by the user under the state directory, which the view does not contain;
-- the dashboard contacts it only after verifying the recorded pid (owner, a `vajra` command line, start time), forwards only an explicit allowlist of calls (status, activity, folder list, rights, git, the three network writes and apply) with each request's fields checked and each answer rebuilt field by field, and bounds time and size;
+- the dashboard contacts it only after verifying the recorded pid (owner, a `vajra` command line, start time), forwards only an explicit allowlist of calls (status, activity, folder list, rights, git, the four network writes and apply) with each request's fields checked and each answer rebuilt field by field, and bounds time and size;
 - a path that exists and is not a socket is refused;
 
 *Tests:* `packages/vajra/test/control-live.test.mjs` (the socket, its mode, no TCP port, a page fetch refused, removal on close, a non-socket refused), `packages/vajra/test/live-session.test.mjs` (a running session owns no TCP listening socket), `packages/vajra/test/ui-control.test.mjs` (a real session: seen, allowed live, applied; a dead or unknown session refused; from inside the shell the control directory and socket are `ENOENT`), `packages/vajra/test/ui-control-forward.test.mjs` (every forwarded route reaches only its own session route with only known fields; wrong token/Host/Origin, an unknown session and an unverifiable one forward nothing), `packages/vajra/test/control-dir.test.mjs` (the control directory is private, dead sockets are swept, a planted link is never followed)

@@ -6,7 +6,7 @@ import type { NetworkDenial } from '../network/session.js'
 import type { ChangeReport } from '../session/change.js'
 import type { RestartPreview } from '../session/preview.js'
 import { boundPanelActivity, boundPanelOverload, loadRunningActivity, runningBlockedFiles, runningOverload, type PanelActivity, type PanelOverload } from './activity.js'
-import { modeConfirmation, networkAllowTop, networkModeTop, offerableTargets, saveNetworkAllow, saveNetworkMode, summariseDenials } from './network.js'
+import { modeConfirmation, networkAllowTop, networkModeTop, networkRemoveTop, offerableTargets, saveNetworkAllow, saveNetworkMode, saveNetworkRemove, summariseDenials } from './network.js'
 import { blockedFileAllow, cleanGitMode, cleanRelative, draftBeforeRights, draftBeforeRightsTop, draftConflict, draftTopWith, findInProject, gitTopWith, listFolder, loadPanelPolicy, loadPolicyTop, policyProblem, policyText, readPanelPolicyObject, RightsError, rightsTopWith, sameRights, saveDraftChanges, saveGitMode, saveRights, validateDraftRights, validateDraftRightsTop, type DraftRightsChange, type GitMode, type PanelPreset, type Rights, type SessionPolicyStore } from './rights.js'
 import type { ProjectPolicy } from '../guard/project-policy.js'
 import { checkSettingName, parseSettingValue, settingDef, SettingsError, type SettingName, type SettingValue } from '../settings/registry.js'
@@ -19,6 +19,10 @@ import type { SettingsView } from './settings.js'
 
 export interface PanelNetwork {
   applied: NetworkPolicy | null
+  /** What the next start would use, with this run's flags and settings applied. */
+  pending?: NetworkPolicy | null
+  /** A learning run lets every host through, whatever its list says. */
+  learning?: boolean
   denials: readonly NetworkDenial[]
 }
 
@@ -375,12 +379,14 @@ export async function startControlServer(options: ControlServerOptions): Promise
         let pending: NetworkPolicy | null = null
         let problem: string | null = null
         try {
-          pending = loadedNow().network
+          // What the next start would use, flags and settings included, when the session can say; the policy alone otherwise.
+          pending = state?.pending ?? loadedNow().network
         } catch (error) {
           problem = error instanceof Error ? error.message : String(error)
         }
         return send(res, 200, {
           applied: state?.applied ?? null,
+          learning: state?.learning === true,
           pending,
           problem,
           denials: summariseDenials(state?.denials ?? []),
@@ -399,11 +405,24 @@ export async function startControlServer(options: ControlServerOptions): Promise
         // false and the host waits for the restart that applies the pending policy.
         let network: NetworkPolicy
         if (store !== undefined) {
-          const result = networkAllowTop(store.get(), body.host)
+          const result = networkAllowTop(store.get(), body.host, options.network?.()?.pending)
           store.replace(result.top)
           network = result.network
         } else {
           network = saveNetworkAllow(options.projectRoot, body.host, options.preset)
+        }
+        return send(res, 200, { ok: true, network, live: options.applyLive?.() ?? false })
+      }
+      if (req.method === 'POST' && url.pathname === '/api/network/remove') {
+        const body = await readJson(req)
+        if (options.network?.()?.learning === true) throw new RightsError('this is a learning run, which lets every host through, so there is no allowlist to remove from')
+        let network: NetworkPolicy
+        if (store !== undefined) {
+          const result = networkRemoveTop(store.get(), body.host, options.network?.()?.pending)
+          store.replace(result.top)
+          network = result.network
+        } else {
+          network = saveNetworkRemove(options.projectRoot, body.host, options.preset)
         }
         return send(res, 200, { ok: true, network, live: options.applyLive?.() ?? false })
       }
@@ -417,7 +436,7 @@ export async function startControlServer(options: ControlServerOptions): Promise
         }
         let network: NetworkPolicy
         if (store !== undefined) {
-          const result = networkAllowTop(store.get(), entry)
+          const result = networkAllowTop(store.get(), entry, options.network?.()?.pending)
           store.replace(result.top)
           network = result.network
         } else {

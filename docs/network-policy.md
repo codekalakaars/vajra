@@ -32,8 +32,14 @@ approved host:443
 - No IP literals, wildcards or subdomains.
 - It resolves names itself and refuses loopback, private, link-local and
   special-use answers. It connects to the address it checked.
-- It rejects ambiguous or body-bearing requests, limits headers to 8 KiB, has
-  DNS, connect and header timeouts, and never reads the TLS stream.
+- It rejects ambiguous or body-bearing requests, limits headers to 8 KiB, and has
+  DNS, connect, header and TLS-hello timeouts.
+- The first thing sent to a named host must be a TLS ClientHello whose server
+  name (SNI) is the CONNECT host. Another name, no name, more than one, a
+  hello it cannot read the name from, or a protocol that is not TLS (SSH on port
+  443, for example) is refused before any byte reaches the host. It does not check
+  the rest of the hello. It reads nothing after that hello and decrypts nothing.
+  Loopback ports you name are exempt: they carry any protocol.
 
 **Fail closed.** If the namespace, relay, socket or proxy cannot be set up, the
 session refuses to start. The banner is printed only after all of them work and
@@ -93,9 +99,10 @@ versioned data: they are never fetched or updated while a shell runs.
 `vajra config show` and the [dashboard](dashboard.md) show the resulting
 list.
 
-**Changing it while running:** adding a host in the dashboard works at once
-and appends a permissions revision. Removing a host or switching mode waits for
-a restart.
+**Changing it while running:** adding or removing a host in the dashboard works
+at once and appends a permissions revision. Removing a host also closes its open
+connections. If a restart is already pending, or the session is a learning run,
+neither is live, and the dashboard says so. Switching mode waits for a restart.
 
 ### Agent presets
 
@@ -203,6 +210,11 @@ After an ordinary session, `vajra activity suggest` turns its refusals into
 
 - **An allowed host is a data channel.** The agent can send anything it can read
   to it. Filtering cannot judge whether a request is appropriate.
+- **Another site behind the same address.** Many sites share one CDN address, and
+  the proxy checks only the server name in the first TLS hello. What it cannot
+  see can still name another site there, if the CDN accepts it: the HTTP `Host`
+  header inside the encrypted connection, Encrypted Client Hello, or a changed
+  name in the second hello after a server's retry request.
 - The proxy sees names, addresses and timing, not paths, headers or content.
 - The proxy resolves DNS on the host, so your resolver sees the names. Rebinding
   is stopped by pinning a checked address; a compromised resolver is not.
@@ -226,10 +238,10 @@ After an ordinary session, `vajra activity suggest` turns its refusals into
 In open mode the shell still shares pathname sockets in granted directories and
 all abstract sockets.
 
-Code: `packages/vajra/src/network/` (`proxy.ts`, `session.ts`, `relay.ts`,
-`address.ts`), `src/view/launch.ts`, `src/cli/shell-inner.ts`,
+Code: `packages/vajra/src/network/` (`proxy.ts`, `client-hello.ts`, `session.ts`,
+`relay.ts`, `address.ts`), `src/view/launch.ts`, `src/cli/shell-inner.ts`,
 `src/cli/shell.ts` and `src/guard/network-policy.ts`. Tests:
-`network-isolation`, `network-proxy`, `network-relay`, `network-policy`,
+`network-isolation`, `network-proxy`, `network-sni`, `network-relay`, `network-policy`,
 `panel-network` and `session-notice` in `packages/vajra/test/`.
 
 ## Prototype evidence

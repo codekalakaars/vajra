@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { isValidDnsName, looksLikeIpLiteral } from '../network/address.js'
 import type { NetworkDenial } from '../network/session.js'
-import { parseNetworkPolicy, type NetworkMode, type NetworkPolicy } from '../guard/network-policy.js'
+import { NETWORK_PRESETS, parseNetworkPolicy, type NetworkMode, type NetworkPolicy } from '../guard/network-policy.js'
 import { POLICY_FILE } from '../guard/project-policy.js'
 import { checkedPolicyText, panelBaseNetwork, readPanelPolicyObject, RightsError, writePolicyFile, type PanelPreset } from './rights.js'
 
@@ -41,20 +41,43 @@ function networkOf(top: Record<string, unknown>): unknown {
   return top.network === undefined ? panelBaseNetwork() : top.network
 }
 
+// The list an edit starts from. When --network or the Settings tab restricts a session whose own policy is open, that list is not in the policy yet, so the one the session resolves to is written down with the edit.
+function listToEdit(top: Record<string, unknown>, resolved: NetworkPolicy | null): NetworkPolicy {
+  const own = parseNetworkPolicy(networkOf(top))
+  return own.mode !== 'restricted' && resolved?.mode === 'restricted' ? resolved : own
+}
+
 // The same two edits worked out against a pending top instead of the file, for the per-session
 // store: the caller replaces the store's policy with the returned top (which validates it), and
 // a live allow addition is then applied to the running proxy by the session, with its durable
 // permissions record, exactly as the file save below was applied before.
-export function networkAllowTop(top: Record<string, unknown>, rawEntry: unknown): { top: Record<string, unknown>; network: NetworkPolicy } {
+export function networkAllowTop(top: Record<string, unknown>, rawEntry: unknown, resolved: NetworkPolicy | null = null): { top: Record<string, unknown>; network: NetworkPolicy } {
   if (typeof rawEntry !== 'string') throw new RightsError('"host" must be a string')
   const entry = rawEntry
-  const current = parseNetworkPolicy(networkOf(top))
+  const current = listToEdit(top, resolved)
   if (current.mode !== 'restricted') {
     throw new RightsError('the network is open, so there is no allowlist to add to. Switch the mode to restricted first')
   }
   if (current.allow.includes(entry)) throw new RightsError(`${JSON.stringify(entry)} is already in the allowlist`)
   parseNetworkPolicy({ mode: 'restricted', allow: [entry] })
   const nextNetwork = networkObject('restricted', current.presets, [...current.allow, entry])
+  return { top: { ...top, version: 1, network: nextNetwork }, network: parseNetworkPolicy(nextNetwork) }
+}
+
+// A preset is a fixed list, so taking one of its hosts away replaces the preset with the hosts that are left.
+export function networkRemoveTop(top: Record<string, unknown>, rawEntry: unknown, resolved: NetworkPolicy | null = null): { top: Record<string, unknown>; network: NetworkPolicy } {
+  if (typeof rawEntry !== 'string') throw new RightsError('"host" must be a string')
+  const current = listToEdit(top, resolved)
+  if (current.mode !== 'restricted') {
+    throw new RightsError('the network is open, so there is no allowlist to remove from. Switch the mode to restricted first')
+  }
+  if (!current.effective.includes(rawEntry)) throw new RightsError(`${JSON.stringify(rawEntry)} is not in the allowlist`)
+  const holds = (preset: string): boolean => (NETWORK_PRESETS[preset] ?? []).includes(rawEntry)
+  const presets = current.presets.filter(preset => !holds(preset))
+  const covered = new Set(presets.flatMap(preset => [...(NETWORK_PRESETS[preset] ?? [])]))
+  const left = current.presets.filter(holds).flatMap(preset => [...(NETWORK_PRESETS[preset] ?? [])]).filter(host => !covered.has(host))
+  const allow = [...new Set([...current.allow, ...left])].filter(host => host !== rawEntry)
+  const nextNetwork = networkObject('restricted', presets, allow)
   return { top: { ...top, version: 1, network: nextNetwork }, network: parseNetworkPolicy(nextNetwork) }
 }
 
@@ -78,6 +101,12 @@ export function networkModeTop(top: Record<string, unknown>, rawMode: unknown, c
 
 export function saveNetworkAllow(projectRoot: string, rawEntry: unknown, preset: PanelPreset | undefined = undefined): NetworkPolicy {
   const result = networkAllowTop(readTop(projectRoot, preset), rawEntry)
+  writePolicyFile(projectRoot, result.top, preset)
+  return result.network
+}
+
+export function saveNetworkRemove(projectRoot: string, rawEntry: unknown, preset: PanelPreset | undefined = undefined): NetworkPolicy {
+  const result = networkRemoveTop(readTop(projectRoot, preset), rawEntry)
   writePolicyFile(projectRoot, result.top, preset)
   return result.network
 }

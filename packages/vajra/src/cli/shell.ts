@@ -5,7 +5,7 @@ import { constants as signalConstants } from 'node:os'
 import { currentCapabilities, judgeEnforcement } from '../guard/enforcement.js'
 import type { NetworkPolicy } from '../guard/network-policy.js'
 import { NetworkSessionManager } from '../network/session.js'
-import { finishActivity, getOrStartActivityLog, recordCgroup, recordCgroupLimitHit, recordNet, recordOverload } from '../activity/session.js'
+import { finishActivity, getOrStartActivityLog, recordCgroup, recordCgroupLimitHit, recordNet, recordOverload, recordTraffic } from '../activity/session.js'
 import type { SessionMeta } from '../activity/events.js'
 import { redactArgv } from '../activity/events.js'
 import { sessionSummaryLines } from '../activity/session-summary.js'
@@ -319,11 +319,11 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
       // Fail closed before anything starts: a restricted policy without a working namespace or proxy must refuse, never fall back to the shared network.
       if (options.learnNetwork) {
         timingMeasure('netns-probe', () => requireNetworkNamespace(bwrap))
-        await timingMeasureAsync('network-start', () => network.restart({ allow: [], learn: true, loopbackPorts, onDecision: recordDecision, write: terminalWrite }))
+        await timingMeasureAsync('network-start', () => network.restart({ allow: [], learn: true, loopbackPorts, onDecision: recordDecision, onTraffic: recordTraffic, write: terminalWrite }))
       } else if (policy.network.mode === 'restricted') {
         timingMeasure('netns-probe', () => requireNetworkNamespace(bwrap))
         const named = resolution.chosen.length === 1 ? resolution.chosen[0]?.name : undefined
-        await timingMeasureAsync('network-start', () => network.restart({ allow: policy.network.effective, loopbackPorts, onDecision: recordDecision, write: terminalWrite, ...(named !== undefined ? { agent: named } : {}) }))
+        await timingMeasureAsync('network-start', () => network.restart({ allow: policy.network.effective, loopbackPorts, onDecision: recordDecision, onTraffic: recordTraffic, write: terminalWrite, ...(named !== undefined ? { agent: named } : {}) }))
       } else {
         await network.close()
       }
@@ -389,19 +389,22 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         command: request.kind === 'command' ? redactArgv(request.command) : null,
         overrides: { ...(options.grants ?? noGrants()), from: options.permissionsFrom ?? null, network: options.networkMode ?? null, git: options.gitMode ?? null },
       }
+      // Each revision starts from the one before it: a settings change must not bring back a host removed since the start, nor a network change an old setting.
+      let latest: PermissionRecord = permissions
+      const revise = (changes: Partial<PermissionRecord>): void => {
+        const next: PermissionRecord = { ...latest, policySource: 'dashboard', ...changes }
+        recordPermissions(activityRoot(), sessionId, next)
+        latest = next
+      }
       const recordNetwork = (policy: NetworkPolicy): void => {
         const rule = { mode: policy.mode, presets: [...policy.presets], allow: [...policy.allow] }
-        recordPermissions(activityRoot(), sessionId, {
-          ...permissions,
-          policySource: 'dashboard',
-          rules: { ...(permissions.rules as Record<string, unknown>), network: rule },
-          network: { ...permissions.network, hosts: [...policy.effective] },
+        revise({
+          rules: { ...(latest.rules as Record<string, unknown>), network: rule },
+          network: { ...latest.network, hosts: [...policy.effective] },
         })
       }
       const recordSettings = (resolved: ResolvedSettings): void => {
-        recordPermissions(activityRoot(), sessionId, {
-          ...permissions,
-          policySource: 'dashboard',
+        revise({
           settings: Object.fromEntries(SETTINGS.map(def => [def.name, { value: resolved[def.name].value, source: resolved[def.name].source }])),
           // The broker still exists after a live "off", but the session can no longer be handed an image, which is what this field says.
           ...(permissions.clipboard === undefined ? {} : { clipboard: { images: permissions.clipboard.images && resolved.clipboardImages.value !== false } }),
@@ -713,9 +716,10 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
     // Nothing to apply when the running session already has this value; the choice is kept for the restart and the record.
     if (session.settings[name].value === next || !settingsState.tryLive(name, next)) return 'restart'
     // The handler took it: the running session now has the value, so it is recorded as a revision and is no longer pending.
-    const resolved = resolveNow(session.request).settings
-    try { session.recordSettings(resolved) } catch { return 'restart' }
-    session.settings = { ...session.settings, [name]: resolved[name] }
+    // Only this one: another setting may be waiting for the restart, and the record says what is running.
+    const running = { ...session.settings, [name]: resolveNow(session.request).settings[name] }
+    try { session.recordSettings(running) } catch { return 'restart' }
+    session.settings = running
     return 'live'
   }
 
@@ -744,18 +748,20 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
           const checked = checkChange()
           if (!controlsReady || session === undefined || network.current === null || checked.report.kind !== 'live' || checked.pending === null) return false
           try { session.recordNetwork(checked.pending) } catch { return false }
-          if (!network.addAllow(checked.report.added)) return false
+          const { added, removed = [] } = checked.report
+          if (!network.removeAllow(removed) || !network.addAllow(added)) return false
           session.applied = checked.pendingText
           session.network = checked.pending
           try { session.refreshNotice?.([...checked.pending.effective]) } catch {}
-          if (checked.report.added.length > 0) currentActivityLog()?.note(`network allowlist extended while the session ran (no restart): ${checked.report.added.join(', ')}`)
+          if (added.length > 0) currentActivityLog()?.note(`network allowlist extended while the session ran (no restart): ${added.join(', ')}`)
+          if (removed.length > 0) currentActivityLog()?.note(`network allowlist reduced while the session ran (no restart): ${removed.join(', ')}`)
           return true
         },
         ready: () => controlsReady,
         preview: () => (current ? restartPreview(current.pid, current.request.kind === 'shell' ? { kind: 'shell' } : { kind: 'command', command: current.request.command }) : null),
         network: () => current === undefined
           ? null
-          : { applied: current.network, denials: network.current?.denials ?? [] },
+          : { applied: current.network, pending: checkChange().pending, learning: options.learnNetwork === true, denials: network.current?.denials ?? [] },
       })
     } catch (error) {
       process.stderr.write(displayLine(`vajra: warning: the dashboard cannot control this session (${error instanceof Error ? error.message : String(error)}); the session runs without it\n`))

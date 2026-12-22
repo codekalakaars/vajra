@@ -8,7 +8,7 @@ import { redactArgv, type ActivityEvent } from './events.js'
 import { findSession, readEvents, type StoredSession } from './log.js'
 import { safe } from './sanitize.js'
 import { sessionDisplayName } from './name.js'
-import { deniedFileAttempts, summarize, type Summary } from './summary.js'
+import { deniedFileAttempts, summarize, trafficText, type Summary } from './summary.js'
 
 // Every recorded string is untrusted (agent-chosen file/host/command names, or a hand-edited log): validate events, skip malformed ones, and re-run argv redaction before quoting any of them.
 // Markdown output escapes recorded text, so a hostile name cannot forge headings, table cells or markup.
@@ -215,8 +215,8 @@ function renderMarkdown(loaded: LoadedExport, now = Date.now()): string {
   } else {
     const total = reached.reduce((sum, host) => sum + host.allowed, 0)
     lines.push(`${reached.length} host${reached.length === 1 ? '' : 's'} reached, ${total} connection${total === 1 ? '' : 's'} allowed.`, '')
-    lines.push('| Host | Port | Allowed | Denied | Failed |', '| --- | --- | --- | --- | --- |')
-    for (const host of reached) lines.push(`| ${mdInline(host.host)} | ${host.port} | ${host.allowed} | ${host.denied} | ${host.failed} |`)
+    lines.push('| Host | Port | Allowed | Denied | Failed | Data |', '| --- | --- | --- | --- | --- | --- |')
+    for (const host of reached) lines.push(`| ${mdInline(host.host)} | ${host.port} | ${host.allowed} | ${host.denied} | ${host.failed} | ${trafficText(host) || 'not recorded'} |`)
     lines.push('')
   }
 

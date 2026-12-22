@@ -84,8 +84,8 @@ Good to know:
   proposal (`--print`, `--json`); writing a `.vajra.json` is an explicit
   compatibility step only.
 - **Dashboard edits stay inside the session.** Drafts apply in the same
-  session — rights and Git changes restart it, a network allow addition
-  applies live — and every start, restart and live host addition appends a
+  session — rights and Git changes restart it, adding or removing
+  a network host applies live — and every start, restart and live host change appends a
   permissions revision (`vajra session permissions`). Neither the dashboard
   nor a session writes a checkout file.
 - **A dashboard opens** when you start a session in a terminal. Configure,

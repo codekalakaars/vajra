@@ -9,6 +9,16 @@ once the first release is published.
 
 ### Added
 
+- **How much data went to each host.** The activity record now counts the bytes
+  sent to and received from every host reached through the proxy, while the
+  connection is still open. `vajra activity show`, `tail` and `export` and the
+  dashboard's **All traffic** list show them. This makes a large upload visible;
+  it does not block one.
+- **Remove a host while the session runs.** The dashboard's Network tab has
+  **Remove** beside each allowed host. It asks first, then the proxy refuses the
+  host at once and closes its open connections, with no restart, and the change
+  is recorded as a permissions revision. Taking one host out of a preset keeps
+  the preset's other hosts. Before this, a removal waited for a restart.
 - **Find a file or folder in the Files tab.** A search box above the permission
   tree finds a name anywhere in the project and narrows the tree to the matches,
   with the folders above them opened, so access can be changed in place without
@@ -165,6 +175,10 @@ once the first release is published.
 
 ### Fixed
 
+- **Abandoned connections no longer use up the shell's network.** The egress proxy and the relay in the shell each serve 64 connections at once. A program that connected and left without a full request, or that was refused and never closed its side, kept its place for the rest of the session, so a port check in a loop could cut the shell off. Both now give the place back.
+- **An allowed host no longer opens other sites on the same address.** The egress proxy now reads the server name in the first TLS message and refuses the connection unless it is the host that was allowed. Before, a site that shared a CDN with an allowed host could be reached through it. A connection to a named host must now be TLS; ports named with `--allow-loopback` still carry anything. `docs/network-policy.md` lists what this cannot see.
+- **Faster connections when an address does not answer.** The egress proxy tried a host's addresses one at a time and waited 10 seconds for each. It now starts the next after a quarter of a second, alternates IPv6 and IPv4, and keeps the first that answers. Every address is still checked before any is tried.
+- **Forwarded ports serve 64 connections, not 32.** `--publish` and `--allow-loopback` counted both ends of each connection towards their limit.
 - **Files tab: denied attempts for paths without a row and row hints.** A denial whose exact path is not in the rendered permission tree now counts on the nearest rendered ancestor (or the project root) as a **N denied inside** badge, while a rendered path keeps its own **N denied** badge and is not double-counted on its parent; row hints share the access line with the select and Reset, use shorter visible wording, and keep the full sentence in their title.
 - Starting a session when the dashboard is already open in a browser tab now says so in one line instead of printing nothing, and `vajra status` names `vajra ui --open` to open the running dashboard signed in.
 

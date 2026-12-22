@@ -6,6 +6,7 @@ import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { clientHello } from './support/client-hello.mjs'
 
 const dist = join(import.meta.dirname, '..', 'dist')
 const { startEgressProxy, ALLOWED_PORTS } = await import(pathToFileURL(join(dist, 'network', 'proxy.js')).href)
@@ -14,6 +15,8 @@ const { startNetworkSession } = await import(pathToFileURL(join(dist, 'network',
 
 const PUBLIC = '93.184.216.34'
 const PUBLIC2 = '93.184.216.35'
+// A tunnel to a named host opens with a TLS hello for that host, or the proxy refuses it (network-sni.test.mjs).
+const HELLO = clientHello('example.com')
 
 const resolverOf = (...addresses) => async () => addresses.map(address => ({
   address,
@@ -202,6 +205,9 @@ test('an allowed CONNECT tunnels bytes both ways through the checked address', a
   client.write('CONNECT example.com:443 HTTP/1.1\r\n\r\n')
   const head = await read.readHeader()
   assert.match(head, /^HTTP\/1\.1 200 Connection Established\r\n/)
+  client.write(HELLO)
+  await read.waitFor(data => data.equals(HELLO))
+  read.take()
   client.write('hello both ways')
   await read.waitFor(data => data.toString() === 'hello both ways')
   client.end()
@@ -216,7 +222,7 @@ test('a large payload survives backpressure and a half-close', async t => {
   const { socketPath } = await proxy(t, {
     connector: () => net.connect({ host: '127.0.0.1', port: upstream.port }),
   })
-  const payload = randomBytes(1024 * 1024)
+  const payload = Buffer.concat([HELLO, randomBytes(1024 * 1024)])
 
   const client = await openClient(socketPath)
   const read = reader(client)
@@ -237,14 +243,14 @@ test('a pipelined second CONNECT is tunneled, never interpreted', async t => {
   const second = 'CONNECT evil.example:443 HTTP/1.1\r\n\r\n'
   const client = await openClient(socketPath)
   const read = reader(client)
-  client.write(`CONNECT example.com:443 HTTP/1.1\r\n\r\n${second}`)
+  client.write(Buffer.concat([Buffer.from('CONNECT example.com:443 HTTP/1.1\r\n\r\n'), HELLO, Buffer.from(second)]))
   const head = await read.readHeader()
   assert.match(head, /^HTTP\/1\.1 200/)
   await read.waitFor(data => data.toString().includes('evil.example'))
   client.end()
   await closed(client)
-  const echoed = read.take().toString()
-  assert.equal(echoed, second)
+  const echoed = read.take()
+  assert.ok(echoed.equals(Buffer.concat([HELLO, Buffer.from(second)])))
   assert.match(head, /^HTTP\/1\.1 200 Connection Established\r\n\r\n$/, 'only the first request was answered')
 })
 
@@ -253,7 +259,7 @@ test('binary tunnel bytes in the same read as CONNECT are not parsed as headers'
   const { socketPath } = await proxy(t, {
     connector: () => net.connect({ host: '127.0.0.1', port: upstream.port }),
   })
-  const payload = randomBytes(4096)
+  const payload = Buffer.concat([HELLO, randomBytes(4096)])
   const client = await openClient(socketPath)
   const read = reader(client)
   client.write(Buffer.concat([Buffer.from('CONNECT example.com:443 HTTP/1.1\r\n\r\n', 'latin1'), payload]))
@@ -412,6 +418,8 @@ test('the idle timeout tears down a tunnel that goes quiet', async t => {
   const read = reader(client)
   client.write('CONNECT example.com:443 HTTP/1.1\r\n\r\n')
   assert.match(await read.readHeader(), /^HTTP\/1\.1 200/)
+  client.write(HELLO)
+  await read.waitFor(data => data.equals(HELLO))
   await closed(client, 3000)
 })
 
@@ -626,6 +634,7 @@ test('a client that resets mid-stream does not crash the proxy', async t => {
   const read = reader(first)
   first.write('CONNECT example.com:443 HTTP/1.1\r\n\r\n')
   assert.match(await read.readHeader(), /^HTTP\/1\.1 200/)
+  first.write(HELLO)
   first.write('some bytes')
   first.destroy()
   await waitForNoActive(instance)
@@ -634,6 +643,9 @@ test('a client that resets mid-stream does not crash the proxy', async t => {
   const secondRead = reader(second)
   second.write('CONNECT example.com:443 HTTP/1.1\r\n\r\n')
   assert.match(await secondRead.readHeader(), /^HTTP\/1\.1 200/)
+  second.write(HELLO)
+  await secondRead.waitFor(data => data.equals(HELLO))
+  secondRead.take()
   second.write('still alive')
   await secondRead.waitFor(data => data.toString() === 'still alive')
   second.end()
@@ -720,4 +732,296 @@ test('a network session reports only the live entries addAllow actually accepted
     `${'a'.repeat(64)}.example:443`,
   ])
   assert.deepEqual(session.allow, ['good.example:443', 'intranet:443'])
+})
+
+test('a client that ends or vanishes before a complete header gives its slot back', async t => {
+  const { socketPath, proxy: instance } = await proxy(t, { limits: { maxConnections: 4, headerTimeoutMs: 60000 } })
+  const leave = {
+    'ends without a byte': socket => socket.end(),
+    'is destroyed without a byte': socket => socket.destroy(),
+    'ends inside the header': socket => socket.end('CONNECT example.com:443 HT'),
+  }
+  for (const [name, go] of Object.entries(leave)) {
+    for (let round = 0; round < 4; round++) {
+      const client = await openClient(socketPath)
+      client.on('error', () => {})
+      client.resume()
+      go(client)
+      await closed(client)
+    }
+    await waitForNoActive(instance)
+    const next = replyOf(await exchange(socketPath, 'CONNECT other.example:443 HTTP/1.1\r\n\r\n'))
+    assert.equal(next.status, 403, `the proxy still answers after a client that ${name}`)
+  }
+})
+
+test('a refused client that never closes its side does not keep its slot', async t => {
+  const { socketPath, proxy: instance } = await proxy(t, { limits: { refusalLingerMs: 100 } })
+  const client = net.connect({ path: socketPath, allowHalfOpen: true })
+  t.after(() => client.destroy())
+  client.on('error', () => {})
+  const read = reader(client)
+  client.write('CONNECT other.example:443 HTTP/1.1\r\n\r\n')
+  assert.match(await read.readHeader(), /^HTTP\/1\.1 403/, 'the refusal is delivered before the connection is dropped')
+  await waitForNoActive(instance)
+})
+
+test('a dead address listed first does not hold up a working one', async t => {
+  const upstream = await echoServer(t)
+  const dead = []
+  const { socketPath } = await proxy(t, {
+    resolver: resolverOf('2606:4700::1', '2606:4700::2', '2606:4700::3', PUBLIC),
+    connector: ({ address }) => {
+      if (address === PUBLIC) return net.connect({ host: '127.0.0.1', port: upstream.port })
+      const socket = new net.Socket()
+      dead.push(socket)
+      return socket
+    },
+  })
+  const client = await openClient(socketPath)
+  const read = reader(client)
+  const started = Date.now()
+  client.write('CONNECT example.com:443 HTTP/1.1\r\n\r\n')
+  assert.match(await read.readHeader(), /^HTTP\/1\.1 200/)
+  assert.ok(Date.now() - started < 1500, `took ${Date.now() - started} ms`)
+  assert.equal(dead.length, 1, 'the other family is tried second')
+  assert.ok(dead.every(socket => socket.destroyed), 'the attempt that lost is dropped at once')
+  client.destroy()
+})
+
+test('every address is checked before any is tried, and one connection is kept when several answer', async t => {
+  const upstream = await echoServer(t)
+  const tried = []
+  const slowly = ({ address }) => {
+    tried.push(address)
+    const socket = new net.Socket()
+    setTimeout(() => { if (!socket.destroyed) socket.connect({ host: '127.0.0.1', port: upstream.port }) }, 600)
+    return socket
+  }
+  const refused = await proxy(t, { resolver: resolverOf(PUBLIC, PUBLIC2, '10.0.0.1'), connector: slowly })
+  assert.equal(replyOf(await exchange(refused.socketPath, 'CONNECT example.com:443 HTTP/1.1\r\n\r\n')).status, 403)
+  assert.deepEqual(tried, [])
+
+  let live = 0
+  upstream.server.on('connection', socket => { live++; socket.on('close', () => { live-- }) })
+  const { socketPath, proxy: instance } = await proxy(t, { resolver: resolverOf(PUBLIC, PUBLIC2), connector: slowly })
+  const client = await openClient(socketPath)
+  const read = reader(client)
+  client.write('CONNECT example.com:443 HTTP/1.1\r\n\r\n')
+  assert.match(await read.readHeader(), /^HTTP\/1\.1 200/)
+  assert.deepEqual(tried, [PUBLIC, PUBLIC2])
+  await delay(700)
+  assert.equal(live, 1)
+  assert.equal(instance.stats.allowed, 1)
+  client.destroy()
+})
+
+test('closing the proxy during a dial starts no other, and is not recorded as a failed host', async t => {
+  const tried = []
+  const decisions = []
+  let dialled
+  const dialling = new Promise(resolve => { dialled = resolve })
+  const { proxy: instance, socketPath } = await proxy(t, {
+    resolver: resolverOf(PUBLIC, PUBLIC2),
+    connector: ({ address }) => { tried.push(address); dialled(); return new net.Socket() },
+    onDecision: decision => decisions.push(decision),
+  })
+  const client = await openClient(socketPath)
+  client.on('error', () => {})
+  client.write('CONNECT example.com:443 HTTP/1.1\r\n\r\n')
+  await dialling
+  await instance.close()
+  await delay(400)
+  assert.deepEqual(tried, [PUBLIC])
+  assert.deepEqual(decisions, [])
+  client.destroy()
+})
+
+test('bytes are reported per host while a tunnel is open, and exactly once in all', async t => {
+  const upstream = await echoServer(t)
+  const total = { sent: 0, received: 0 }
+  const seen = new Set()
+  const { socketPath, proxy: instance } = await proxy(t, {
+    connector: () => net.connect({ host: '127.0.0.1', port: upstream.port }),
+    limits: { trafficReportMs: 50 },
+    onTraffic: ({ host, port, sent, received }) => { seen.add(`${host}:${port}`); total.sent += sent; total.received += received },
+  })
+  const size = 300_000 + HELLO.length
+  const start = async first => {
+    const client = await openClient(socketPath)
+    client.on('error', () => {})
+    const read = reader(client)
+    client.write('CONNECT example.com:443 HTTP/1.1\r\n\r\n')
+    await read.readHeader()
+    client.write(first)
+    await read.waitFor(data => data.length >= first.length)
+    return client
+  }
+  const client = await start(Buffer.concat([HELLO, randomBytes(300_000)]))
+  await delay(200)
+  assert.deepEqual(total, { sent: size, received: size }, 'reported before the tunnel closes')
+  client.destroy()
+  await waitForNoActive(instance)
+  await delay(100)
+  assert.deepEqual(total, { sent: size, received: size }, 'closing does not count them again')
+
+  await start(HELLO)
+  const closing = instance.close()
+  assert.deepEqual(total, { sent: size + HELLO.length, received: size + HELLO.length }, 'close reports what is left before it returns')
+  await closing
+  assert.deepEqual([...seen], ['example.com:443'])
+})
+
+test('removeAllow refuses the next CONNECT and closes the open connections to that host only', async t => {
+  const upstream = await echoServer(t)
+  const { proxy: instance, socketPath } = await proxy(t, {
+    allow: ['example.com:443', 'kept.example:443'],
+    connector: () => net.connect({ host: '127.0.0.1', port: upstream.port }),
+  })
+  const open = async host => {
+    const client = await openClient(socketPath)
+    client.on('error', () => {})
+    t.after(() => client.destroy())
+    const read = reader(client)
+    client.write(`CONNECT ${host}:443 HTTP/1.1\r\n\r\n`)
+    return { client, head: await read.readHeader(), read }
+  }
+  const removed = await open('example.com')
+  const second = await open('example.com')
+  const kept = await open('kept.example')
+  for (const { head } of [removed, second, kept]) assert.match(head, /^HTTP\/1\.1 200/)
+
+  instance.removeAllow(['example.com:443', 'never.listed:443'])
+  await Promise.all([closed(removed.client), closed(second.client)])
+  assert.match((await open('example.com')).head, /^HTTP\/1\.1 403/)
+  assert.equal(kept.client.destroyed, false)
+  assert.match((await open('kept.example')).head, /^HTTP\/1\.1 200/)
+
+  instance.addAllow(['example.com:443'])
+  assert.match((await open('example.com')).head, /^HTTP\/1\.1 200/, 'a removed host can be added again')
+})
+
+test('a host removed while its connection is still being made is refused', async t => {
+  const upstream = await echoServer(t)
+  let dialled
+  const dialling = new Promise(resolve => { dialled = resolve })
+  let looked
+  const looking = new Promise(resolve => { looked = resolve })
+  const sockets = []
+  const during = async (overrides, reached) => {
+    const { proxy: instance, socketPath } = await proxy(t, overrides)
+    const answer = exchange(socketPath, 'CONNECT example.com:443 HTTP/1.1\r\n\r\n')
+    await reached
+    instance.removeAllow(['example.com:443'])
+    return replyOf(await answer)
+  }
+  let dialledAfterLookup = false
+  const lookup = await during({
+    resolver: async () => { looked(); await delay(100); return [{ address: PUBLIC, family: 4 }] },
+    connector: () => { dialledAfterLookup = true; return net.connect({ host: '127.0.0.1', port: upstream.port }) },
+  }, looking)
+  assert.equal(lookup.status, 403)
+  assert.equal(dialledAfterLookup, false, 'a removed host is not contacted once the lookup returns')
+  const connect = await during({
+    connector: () => {
+      const socket = new net.Socket()
+      sockets.push(socket)
+      setTimeout(() => { if (!socket.destroyed) socket.connect({ host: '127.0.0.1', port: upstream.port }) }, 100)
+      dialled()
+      return socket
+    },
+  }, dialling)
+  assert.equal(connect.status, 403)
+  assert.ok(sockets.every(socket => socket.destroyed))
+})
+
+test('removing a host drops the connection being dialled for it, and tries no other address, even if it is added back', async t => {
+  for (const addBack of [false, true]) {
+    const tried = []
+    let dialled
+    const dialling = new Promise(resolve => { dialled = resolve })
+    const { proxy: instance, socketPath } = await proxy(t, {
+      resolver: resolverOf(PUBLIC, PUBLIC2),
+      connector: ({ address }) => {
+        const socket = new net.Socket()
+        tried.push({ address, socket })
+        dialled()
+        return socket
+      },
+    })
+    const answer = exchange(socketPath, 'CONNECT example.com:443 HTTP/1.1\r\n\r\n')
+    await dialling
+    instance.removeAllow(['example.com:443'])
+    if (addBack) instance.addAllow(['example.com:443'])
+    assert.equal(tried[0].socket.destroyed, true, 'dropped at once')
+    assert.equal(replyOf(await answer).status, 403)
+    assert.deepEqual(tried.map(entry => entry.address), [PUBLIC])
+    await waitForNoActive(instance)
+  }
+})
+
+test('removing a host drops every racing dial for it and starts none of the waiting ones', async t => {
+  const dials = []
+  let twoDialled
+  const racing = new Promise(resolve => { twoDialled = resolve })
+  const { proxy: instance, socketPath } = await proxy(t, {
+    resolver: resolverOf(PUBLIC, PUBLIC2, '93.184.216.36'),
+    limits: { connectStaggerMs: 60 },
+    connector: ({ address }) => {
+      const socket = new net.Socket()
+      dials.push({ address, socket })
+      if (dials.length === 2) twoDialled()
+      return socket
+    },
+  })
+  const answer = exchange(socketPath, 'CONNECT example.com:443 HTTP/1.1\r\n\r\n')
+  await racing
+  instance.removeAllow(['example.com:443'])
+  assert.ok(dials.every(dial => dial.socket.destroyed), 'both are dropped at once')
+  assert.equal(replyOf(await answer).status, 403)
+  await delay(150)
+  assert.equal(dials.length, 2)
+  await waitForNoActive(instance)
+})
+
+test('removing a host during its name lookup answers at once, and records a refusal even if the lookup then fails', async t => {
+  let fail
+  const decisions = []
+  let looked
+  const looking = new Promise(resolve => { looked = resolve })
+  const { proxy: instance, socketPath } = await proxy(t, {
+    resolver: () => new Promise((_, reject) => { fail = reject; looked() }),
+    onDecision: decision => decisions.push(decision.kind),
+  })
+  const answer = exchange(socketPath, 'CONNECT example.com:443 HTTP/1.1\r\n\r\n', 1000)
+  await looking
+  instance.removeAllow(['example.com:443'])
+  instance.addAllow(['example.com:443'])
+  assert.equal(replyOf(await answer).status, 403)
+  fail(new Error('lookup failed'))
+  await waitForNoActive(instance)
+  assert.deepEqual(decisions, ['denied'])
+})
+
+test('an upload goes on after the server has ended its side', async t => {
+  let uploaded = 0
+  const server = net.createServer({ allowHalfOpen: true }, socket => {
+    socket.on('error', () => {})
+    socket.on('data', chunk => { uploaded += chunk.length })
+    socket.end('done talking')
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise(resolve => server.close(resolve)))
+  const { port } = server.address()
+  const { proxy: instance, socketPath } = await proxy(t, { loopbackPorts: [port] })
+  const client = net.connect({ path: socketPath, allowHalfOpen: true })
+  t.after(() => client.destroy())
+  client.on('error', () => {})
+  client.write(`CONNECT 127.0.0.1:${port} HTTP/1.1\r\n\r\n`)
+  client.resume()
+  await new Promise(resolve => client.once('end', resolve))
+  for (let i = 0; i < 10; i++) { client.write('xx'); await delay(20) }
+  client.end()
+  await waitForNoActive(instance)
+  assert.equal(uploaded, 20)
 })

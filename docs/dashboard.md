@@ -168,7 +168,7 @@ paths, processes, command lines, environment or mount table.
 | **Find a file or folder** (Files tab) | The box above the tree searches the whole project by name (or by path, when the text has a slash) and narrows the tree to the matches and the folders leading to them, opened, so a file deep in a large project can be found and its access changed in place. Opening a found folder shows everything inside it. The search never follows a symbolic link and never looks inside `.git`, `node_modules` or `target` (their contents inherit the folder's access), stops at the depth the tree can open, and shows at most 200 matches, saying when there are more. **Clear** shows the whole tree again. The box below the tree, **Filter changes**, filters only the changed files and blocked attempts. |
 | **Reset** (Files tab) | On a path with its own explicit rule, stages the rights it would inherit from its folder (or the project default) so the session can remove the path's own rule; it saves nothing until you save the batch. Paths that inherit their rights say where they inherit from instead. |
 | **Git access** (Settings tab) | Read-only or commit mode; the Files tab shows **Git: read only · change in Settings** and links there. A Git change already staged in a batch still appears in the review panel. |
-| **Network** (Network tab) | One status line and the host list grouped by preset, **Blocked hosts** with **Allow** and a folded `vajra config set …` command, **Add a host**, and a collapsed **All traffic** section. Mode changes are the **Network** setting in the Settings tab, where its loosening sentence is confirmed first. Allowing a host works at once and records a permissions revision; removing a host or switching mode waits for a restart, and **Waiting for restart** lists that difference. |
+| **Network** (Network tab) | One status line and the host list grouped by preset, **Blocked hosts** with **Allow** and a folded `vajra config set …` command, **Add a host**, **Remove** beside each host, and a collapsed **All traffic** section. Mode changes are the **Network** setting in the Settings tab, where its loosening sentence is confirmed first. Allowing or removing a host works at once and records a permissions revision; switching mode waits for a restart, and **Waiting for restart** lists that difference. |
 | **Save changes and restart shell** | In the Files tab's review panel, while changes are staged: lists every staged right with its old and new access level and the Git change, why a restart is needed, and the preview (what resumes, what ends), then puts the batch into this session's pending rules together and restarts. A failed save shows its message in the review beside the Save button as well as in the banner, with the `.vajra.json: ` prefix stripped from the display. **Discard unsaved changes** beside it forgets the batch and leaves the pending rules unchanged. |
 | **Apply and restart shell** | Shown when a change already in this session's pending rules needs a restart, with the reasons and the restart preview (what resumes, what ends). **Apply the network change now** is shown instead when only a live host change is pending. Neither is offered while file or Git changes are merely staged. |
 | **Restart session** | Restarts it under this session's pending rules and resumes the agent. The button reads **Restart to apply the new rules** when the pending rules differ from the running shell. |
@@ -280,10 +280,12 @@ list. The network mode is the **Network** setting in Settings (the status line
 links there). **Allow** adds exactly that `host:443` for a valid lowercase DNS
 name on port 443: the agent's next attempt works, with no restart. The add box
 accepts one such entry; an invalid one is refused and the pending rules are left
-unchanged. Only additions are live — removing a host or switching mode waits for
-a restart, because an open connection is not cut quietly and a running shell
-cannot move into or out of its network namespace — and a host added while a
-restart is already pending waits for that restart too. Switching to open mode
+unchanged. **Remove** beside a host asks first, then refuses the host from the next
+connection on and closes the open ones, with no restart. Removing a host that
+came from a preset keeps the preset's other hosts. Switching mode waits for a
+restart, because a running shell cannot move into or out of its network
+namespace, and a host added or removed while a restart is already pending waits
+for that restart too: until then the shell can still reach a removed host. Switching to open mode
 clears `presets` and `allow`, which open mode does not accept.
 
 Before restarting, the preview tells you why a restart is needed (rights

@@ -10,6 +10,7 @@ import { request as httpRequest } from 'node:http'
 import { controlSocketPath } from '../session/control.js'
 import { renderUiPage } from './page.js'
 import { findUiSession, getUiSession, listUiSessions } from './data.js'
+import { bytesOf } from '../panel/activity.js'
 import { sessionExport, type ExportFormat } from '../activity/export.js'
 import { collectSystemSnapshot } from './system.js'
 import { checkSettingName, isSettingName, parseSettingValue, settingDef, SettingsError, SETTING_LAYERS, SOURCE_TEXT, type SettingName, type SettingSource, type SettingValue } from '../settings/registry.js'
@@ -489,6 +490,7 @@ function pickNetwork(body: Record<string, unknown>): Record<string, unknown> {
   const confirm = recordOf(body.confirm)
   return {
     applied: pickNetworkPolicy(body.applied),
+    learning: body.learning === true,
     pending: pickNetworkPolicy(body.pending),
     problem: shownText(body.problem),
     denials: pickDenials(body.denials),
@@ -567,6 +569,8 @@ function pickActivity(body: Record<string, unknown>): Record<string, unknown> {
       failed: countOf(host.failed),
       reason: shownText(host.reason),
       offerable: host.offerable === true,
+      sent: bytesOf(host.sent),
+      received: bytesOf(host.received),
     })
   }
   const changes = recordOf(body.changes)
@@ -1110,6 +1114,13 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
           const body = await readJson(req)
           const host = requiredString(body, 'host', 512)
           const answer = await callControl(pid, 'POST', '/api/network/allow', { host })
+          const picked = pickPostAnswer(answer)
+          return send(res, picked.status, picked.body)
+        }
+        if (req.method === 'POST' && action === 'network/remove') {
+          const body = await readJson(req)
+          const host = requiredString(body, 'host', 512)
+          const answer = await callControl(pid, 'POST', '/api/network/remove', { host })
           const picked = pickPostAnswer(answer)
           return send(res, picked.status, picked.body)
         }

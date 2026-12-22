@@ -1,6 +1,7 @@
 import { basename } from 'node:path'
 import type { ActivityEvent, FileOp, Zone } from './events.js'
 import { networkAllowCommand } from '../guard/network-policy.js'
+import { formatSize } from './retention.js'
 
 export interface CommandSummary {
   programs: { name: string; count: number }[]
@@ -15,6 +16,9 @@ export interface HostSummary {
   denied: number
   failed: number
   reason?: string
+  /** Bytes passed on to and from the host, TLS overhead included. Absent when they were not recorded. */
+  sent?: number
+  received?: number
 }
 
 export interface FileAttemptSummary {
@@ -46,6 +50,12 @@ export interface Summary {
   notes: string[]
 }
 
+/** "sent 1.2 MiB, received 3 KiB", or nothing when the record has no byte counts. */
+export function trafficText(host: { sent?: number | null; received?: number | null }): string {
+  if (typeof host.sent !== 'number' && typeof host.received !== 'number') return ''
+  return `sent ${formatSize(host.sent ?? 0)}, received ${formatSize(host.received ?? 0)}`
+}
+
 export function summarize(events: readonly ActivityEvent[]): Summary {
   const programCounts = new Map<string, number>()
   const lines: string[] = []
@@ -69,6 +79,10 @@ export function summarize(events: readonly ActivityEvent[]): Summary {
       if (host === undefined) { host = { host: event.host, port: event.port, allowed: 0, denied: 0, failed: 0 }; hostMap.set(key, host) }
       if (event.tally === true) host[event.outcome] = Math.max(host[event.outcome], event.count ?? 0)
       else host[event.outcome] += 1
+      for (const way of ['sent', 'received'] as const) {
+        const bytes = event[way]
+        if (event.tally === true && typeof bytes === 'number' && Number.isFinite(bytes)) host[way] = Math.max(host[way] ?? 0, bytes)
+      }
       if (host.reason === undefined && event.outcome !== 'allowed' && typeof event.reason === 'string' && event.reason !== '') host.reason = event.reason
     } else if (event.kind === 'change') {
       changes[event.op].push(event.path)
