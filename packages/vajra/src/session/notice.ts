@@ -61,7 +61,7 @@ function commandNotice(rules: NoticeInput['commands']): string[] {
     'Commands:',
     '- You can run any other command without asking: the sandbox already limits what it can reach.',
     `- These are refused: ${list(blocked)}${allowed.length > 0 ? `, except ${list(allowed)}` : ''}.`,
-    '- If you need a refused command, do not look for another way to do the same thing. Say which command and why, and let the user run it or allow it.',
+    '- If you need a refused command, do not look for another way to do the same thing. Say which command and why. The dashboard cannot allow a command: the user runs it outside this sandbox, or starts a new session with --allow-command and the rule in quotes.',
   ]
 }
 

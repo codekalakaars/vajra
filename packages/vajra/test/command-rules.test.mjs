@@ -330,6 +330,13 @@ test('the notice lists the refused commands, says the rest are free to run, and 
   assert.match(buildNotice({ ...base, commands: rulesOf(Array.from({ length: 100 }, (_, i) => `tool${i}`)) }), /and 70 more/)
 })
 
+// A real Codex session told its user to allow `npm publish` in the dashboard, which has no such control.
+test('the notice says how a refused command is really allowed, and that the dashboard cannot', () => {
+  const text = buildNotice({ writable: ['src'], hidden: [], commands: rulesOf(['npm publish']) })
+  assert.match(text, /The dashboard cannot allow a command/)
+  assert.match(text, /new session with --allow-command/)
+})
+
 test('the old refusals stay, and a rule for one of them does not replace its answer', (t) => {
   const { shims, pathValue, write, run } = fixture(t)
   writeNotice(shims, { writable: [], hidden: [] })

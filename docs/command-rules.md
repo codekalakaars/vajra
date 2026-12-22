@@ -19,7 +19,9 @@ Commands whose effect leaves your machine and cannot be taken back:
 
 `npm publish --dry-run`, `pnpm publish --dry-run` and `cargo publish --dry-run`
 run, unless another word on the line could turn the dry run off (`false`,
-`--no-dry-run`, `--dry-run=...`); then the command is refused. Git is not in the list, because [Git access](git-access.md) and the
+`--no-dry-run`, `--dry-run=...`); then the command is refused. An npm dry run
+still runs the package's own scripts, such as `prepublishOnly` and `publish`.
+Git is not in the list, because [Git access](git-access.md) and the
 [network policy](network-policy.md) already decide what a push can do.
 
 The agent is told the rules when it starts, and that it may run everything else
