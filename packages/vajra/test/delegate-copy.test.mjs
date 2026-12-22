@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const load = name => import(pathToFileURL(join(import.meta.dirname, '..', 'dist', 'delegate', name)).href)
-const { makeCopy } = await load('copy.js')
+const { makeCopy, lastCommit } = await load('copy.js')
 const { collectResult, ResultRefused, runsLater } = await load('result.js')
 const { DelegateError } = await load('ceiling.js')
 
@@ -39,7 +39,7 @@ function project(t, extra = () => {}) {
   return { base, root }
 }
 const rights = { read: ['src/', 'package.json'], write: ['src/auth/'], hide: ['src/keys/'] }
-const copyOf = ({ base, root }, over = {}) => makeCopy({ project: root, dir: join(base, 'copy'), ...rights, ...over })
+const copyOf = async ({ base, root }, over = {}) => makeCopy({ project: root, commit: await lastCommit(root), dir: join(base, 'copy'), ...rights, ...over })
 const files = (root, rel = '') => readdirSync(join(root, rel), { withFileTypes: true }).flatMap(entry => {
   const path = rel === '' ? entry.name : `${rel}/${entry.name}`
   return path === '.git' ? [] : entry.isDirectory() ? files(root, path) : [path]
@@ -138,9 +138,19 @@ test('a missing path, a file asked for as a folder and a failed copy are refused
   assert.ok(!existsSync(join(p.base, 'copy')))
 })
 
+test('the copy is of the commit that was asked about, not of a later one', async t => {
+  const p = project(t)
+  const commit = await lastCommit(p.root)
+  put(p.root, 'src/auth/login.ts', 'LATER\n')
+  git(p.root, ['commit', '-qam', 'later'])
+  const copy = await copyOf(p, { commit })
+  assert.equal(readFileSync(join(copy.work, 'src/auth/login.ts'), 'utf-8'), 'one\ntwo\nthree\n')
+  await assert.rejects(copyOf({ ...p, base: join(p.base, 'other') }, { commit: 'HEAD' }), DelegateError)
+})
+
 test('a project that is a folder inside a repository gets only that folder', async t => {
   const p = project(t)
-  const copy = await makeCopy({ project: join(p.root, 'src'), dir: join(p.base, 'copy'), read: ['auth/'], write: ['auth/'], hide: [] })
+  const copy = await makeCopy({ project: join(p.root, 'src'), commit: await lastCommit(p.root), dir: join(p.base, 'copy'), read: ['auth/'], write: ['auth/'], hide: [] })
   assert.deepEqual(files(copy.work), ['auth/data.bin', 'auth/gone.ts', 'auth/login.ts', 'auth/tool.sh'])
 })
 

@@ -74,10 +74,15 @@ function mustExist(entries: readonly TreeEntry[], wanted: readonly string[]): vo
   }
 }
 
+export async function lastCommit(project: string): Promise<string> {
+  return (await git(project, ['rev-parse', '--verify', '--end-of-options', 'HEAD^{commit}'], { maxBytes: 1024 })).toString('utf-8').trim()
+}
+
+// `commit` is the one lastCommit gave when the request arrived, so what is copied is what was asked about even if the project has moved on.
 // `dir` must not exist yet and must be outside anything a session can reach. It is removed again if any step fails.
-export async function makeCopy(options: { project: string; dir: string; read: readonly string[]; write: readonly string[]; hide: readonly string[] }): Promise<HelperCopy> {
-  const { project, dir, read, write, hide } = options
-  const commit = (await git(project, ['rev-parse', '--verify', '--end-of-options', 'HEAD^{commit}'], { maxBytes: 1024 })).toString('utf-8').trim()
+export async function makeCopy(options: { project: string; commit: string; dir: string; read: readonly string[]; write: readonly string[]; hide: readonly string[] }): Promise<HelperCopy> {
+  const { project, commit, dir, read, write, hide } = options
+  if (!/^[0-9a-f]{40,64}$/.test(commit)) throw new DelegateError('the commit to copy is not a full commit id')
   const tree = await listTree(project, commit)
   mustExist(tree, [...read, ...write])
 
