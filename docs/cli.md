@@ -89,12 +89,13 @@ after `run` takes the value after `run`.
 
 | Option | Effect |
 |--------|--------|
-| `--allow-write <path>` | Let this session write to a path in the project (repeatable) |
+| `--allow-edit <path>` | Let this session edit in a folder with any tool: change, create, replace and delete files there. A single file can be changed, not deleted (repeatable) |
+| `--allow-write <path>` | Let this session write to a path in the project, without deleting or replacing files there (repeatable) |
 | `--allow-delete <path>` | Let this session delete in a path in the project (repeatable) |
 | `--deny-read <path>` | Hide a path in the project from this session (repeatable) |
 | `--block-command <rule>` | Refuse a command in this session, such as `terraform` or `"npm publish"` (repeatable; [command rules](command-rules.md)) |
 | `--allow-command <rule>` | Allow a command a rule blocks, written as the rule is (repeatable) |
-| `--permissions-from <session>` | Reuse another session's three grants above, from this project only |
+| `--permissions-from <session>` | Reuse another session's path grants above, from this project only |
 | `--policy <path>` | Apply this policy file for one session only: a regular file (not a link) of at most 1 MiB, read once as a snapshot. Passing the flag is your consent; the file's keys apply as given (no floor, no trust prompt, no historical record), keys it omits fall back to your configuration and the defaults, and the source and SHA-256 are recorded with the session. Cannot be combined with `--preset` |
 
 **Network**
@@ -149,7 +150,10 @@ can read. See [Pasting an image](#pasting-an-image).
 
 **Session permissions.** A checkout `.vajra.json` is never read at launch.
 `--allow-write`, `--allow-delete` and `--deny-read` give this one session a
-right on top of the preset/configuration policy. Paths are relative to the
+right on top of the preset/configuration policy. `--allow-edit` is short for
+`--allow-write` and, on a folder, `--allow-delete`, and is recorded as those
+two: most editors and agents save by renaming a new file over the old one, which
+needs both. Paths are relative to the
 project; a folder gets a trailing `/`. They go through the same checks as a
 policy file, so a right the kernel cannot express exactly (such as delete with
 no write) is refused at startup, never loosened. Nothing is written to any

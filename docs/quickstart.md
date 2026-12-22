@@ -91,8 +91,9 @@ By default the **balanced** policy applies in memory and nothing is written:
 the agent can read the current directory and create new files in its root
 (unless a hidden secret such as `.env` sits directly in that root), but cannot
 change or delete existing files. For one session, give rights on the
-command line (`--allow-write <path>`, `--allow-delete <path>`,
-`--deny-read <path>`, each repeatable), reuse an earlier session's grants
+command line (`--allow-edit <path>` is what an agent needs to work in a
+folder; `--allow-write`, `--allow-delete` and `--deny-read` give one right
+each; all are repeatable), reuse an earlier session's grants
 (`--permissions-from <id|name|last>`), or apply a policy file for that run
 alone (`--policy <path>`; passing the flag is your consent, and the source
 and its hash are recorded with the session). Make folders writable for a

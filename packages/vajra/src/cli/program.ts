@@ -35,9 +35,9 @@ Start here:
 A checkout .vajra.json is not read at launch. The balanced preset protects existing project files
 and folders as read-only and can create new names at the project root when no hidden name blocks
 it. The restricted network reaches the agent's model API and the package registries the project
-uses. For one session, grant rights with --allow-write, --allow-delete or
---deny-read, reuse an earlier session's grants with --permissions-from, or apply a policy file
-with --policy <path>. Dashboard drafts apply inside the same session (rights and Git changes
+uses. For one session, let the agent work in a folder with --allow-edit, or give one right with
+--allow-write, --allow-delete or --deny-read; reuse an earlier session's grants with
+--permissions-from, or apply a policy file with --policy <path>. Dashboard drafts apply inside the same session (rights and Git changes
 restart it; a network allow addition applies live) and touch no checkout file.
 Docs: docs/quickstart.md in the Vajra repository.`)
 
