@@ -25,6 +25,7 @@ export interface ShellGuardPolicy extends GuardPolicy {
   // .redirectSource): `dir` is the folder's path in the shell, `source` the owned folder on this machine.
   // The host folder at `dir` is not bound; Landlock grants `dir`, which resolves to the owned folder there.
   redirectedDirs: { dir: string; source: string }[]
+  privateServiceDirs: string[]
 }
 
 function concealedNames(dir: string, hide: (name: string) => boolean): string[] {
@@ -144,7 +145,8 @@ export function buildShellGuardPolicy(projectDir: string, cacheDir: string, tmpD
     }
     return { name: profile.name, paths: [...new Set(paths)] }
   })
-  return { ...policy, viewAliases, agentState, concealedDirs: concealedDirs.map(({ dir, writable, entries }) => ({ dir, writable, entries })), redirectedDirs }
+  const privateServiceDirs = profiles.flatMap(profile => profile.privateServiceDirs?.({ home, env }) ?? [])
+  return { ...policy, viewAliases, agentState, concealedDirs: concealedDirs.map(({ dir, writable, entries }) => ({ dir, writable, entries })), redirectedDirs, privateServiceDirs }
 }
 
 // A grant that is or contains the private HOME/tmp must not become a bind over the private mount; Landlock keeps the rule, the view simply omits the path.

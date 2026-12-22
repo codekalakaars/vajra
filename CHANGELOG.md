@@ -9,6 +9,9 @@ once the first release is published.
 
 ### Security
 
+- **Codex's background service files stay out of a session.** Two folders in the
+  Codex home, `app-server-control` and `app-server-daemon`, are now empty inside.
+  Logins, settings and history still save as before.
 - **`write` without `delete` now holds beside other folders.** Giving any folder
   `delete`, or turning Git commit mode on, also let the command delete, rename and
   replace files in folders that only had `write`. In commit mode, Git commands that
