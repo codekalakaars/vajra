@@ -879,7 +879,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   const scrubWarning = scrubStore.warningLine()
   if (scrubWarning) messages.push(scrubWarning)
   if (view.gitScanDirectories > 0) messages.push(`vajra: protected git metadata in repositories found at startup (${view.gitScanDirectories} writable-folder directories scanned). Repositories created later need a shell restart to be protected.\n`)
-  for (const path of view.gitConfigProtected) messages.push(`vajra: git config points at ${JSON.stringify(path)}, kept read-only\n`)
+  for (const path of view.gitConfigProtected) messages.push(view.gitHookTargets?.includes(path) ? `vajra: a Git hook links to ${JSON.stringify(path)}, kept read-only\n` : `vajra: git config points at ${JSON.stringify(path)}, kept read-only\n`)
   messages.push(...view.gitWarnings)
   // Most editors and agents save by writing a new file and renaming it over the old one, which needs delete on the folder.
   const noReplace = view.writable.filter(path => { const rights = policy.config.files[`${path}/`]; return rights?.write === true && rights.delete !== true })
@@ -970,6 +970,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
           || auditMessages.includes(line)
           || view.gitWarnings.includes(line)
           || line.startsWith('vajra: git config points at')
+          || line.startsWith('vajra: a Git hook links to')
           || line.startsWith('vajra: cgroup:')
       }
       if (keeping) kept.push(line)

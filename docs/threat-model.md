@@ -607,6 +607,7 @@ used at launch still refuses rules the kernel cannot express.
 | Attack | Stopped by | Test |
 |--------|------------|------|
 | Plant a hook or config for you to run later | Read-only binds and scan | `test/workflow.test.mjs` |
+| Edit the script a hook links to, or rename a folder above a protected path and make a new one | The script is mounted read-only, and each folder above is mounted in place. **Scripts that a hook calls are not covered** | `test/linked-hooks.test.mjs` |
 | Plant `commondir` or a rebase `exec` | **Detected only** | `test/workflow.test.mjs` |
 | Write to a worktree's main repository | Pointer validated, read-only pieces | `test/linked-worktree.test.mjs` |
 | From a worktree in commit mode, plant hooks or config | Read-only. **Moving any branch is accepted** | `test/linked-worktree.test.mjs` |

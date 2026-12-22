@@ -9,6 +9,13 @@ once the first release is published.
 
 ### Security
 
+- **Scripts that a Git hook links to are kept read-only.** A hook that is a
+  symbolic link to a script in a writable folder could be changed through that
+  script, and your next Git command ran the result outside the sandbox. Vajra now
+  keeps the script read-only and says so, or refuses to start where it cannot.
+- **Folders above a protected Git path stay in place.** With `delete` on a
+  folder, a command could rename a folder that held a read-only hooks folder,
+  included config file or repository, and make a new one at the same place.
 - **Codex's background service files stay out of a session.** Two folders in the
   Codex home, `app-server-control` and `app-server-daemon`, are now empty inside.
   Logins, settings and history still save as before.
