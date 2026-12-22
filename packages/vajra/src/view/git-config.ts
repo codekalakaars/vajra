@@ -157,15 +157,17 @@ export function discoverGitConfigProtection(
 
     const queue: { file: string; soft: boolean }[] = []
     const protectIncludes = (file: string, active: boolean, soft: boolean): void => {
-      for (const include of includePaths(repo, file, active)) {
+      const includes = includePaths(repo, file, active)
+      const loaded = includes.some(include => include.condition === 'gitdir') ? loadedFrom(repo, file) : null
+      for (const include of includes) {
         const target = isAbsolute(include.path) ? include.path : `${dirname(file)}${sep}${include.path}`
         if (!repo.readOnly || changeable(target)) {
           routes.add(target)
           attempt(soft, () => addTarget(target, 'file', `Git include path from ${file}`, projectRoot, policy, writable, hidden, paths, warnings))
         }
         files.add(target)
-        // Whether a gitdir condition holds is settled by where the repository is, and Git has listed the file if it does, when it was asked from there. The others can come true later.
-        if (include.condition !== 'gitdir' || !active || (repo.gitDir && !repo.worktree)) queue.push({ file: target, soft: soft || include.condition === 'hasconfig' })
+        // Whether a gitdir condition holds is settled by where the repository is, so Git's answer now is the answer. The others can come true later.
+        if (include.condition !== 'gitdir' || loaded === null || loaded.has(followPath(target).end)) queue.push({ file: target, soft: soft || include.condition === 'hasconfig' })
       }
     }
     for (const origin of origins) {
@@ -302,8 +304,8 @@ interface LinkedOptions {
 // A read-only hooks folder keeps the link, not the script it leads to, and the same goes for a config file. Where the target is in a folder the command can change, it is kept read-only too; where that cannot be done, the session does not start.
 function addLinked({ hookFolders, files, routes, pinned, kept, projectRoot, policy, writable, creatable, hidden, paths, hookTargets, sources, warnings }: LinkedOptions): void {
   const fixed = [...pinned, ...paths]
-  // A writable folder is a mount itself, and so is each folder above a hooks folder, a repository or a pin: none can be replaced.
-  const replaceable = (path: string): boolean => writable.some(root => resolve(projectRoot, root) !== path && inside(resolve(projectRoot, root), path)) && ![...isHookFolder].some(folder => inside(path, folder) || folder === dirname(path)) && ![...kept, ...fixed].some(folder => inside(path, folder))
+  // A writable folder is a mount itself, and so is each folder above a hooks folder, a repository or a pin: none can be replaced, nor can what is beneath a pin.
+  const replaceable = (path: string): boolean => writable.some(root => resolve(projectRoot, root) !== path && inside(resolve(projectRoot, root), path)) && ![...isHookFolder].some(folder => inside(path, folder) || folder === dirname(path)) && !kept.some(folder => inside(path, folder)) && !fixed.some(pin => inside(path, pin) || inside(pin, path))
   const within = (roots: readonly string[], path: string): boolean => roots.some(root => inside(resolve(projectRoot, root), path))
   const followed = [...hookFolders].map(folder => ({ folder, to: followPath(folder) }))
   const isHookFolder = new Set(followed.map(({ to }) => to.end))
@@ -446,6 +448,14 @@ function typePath(repo: GitConfigRepo, origin: string, key: string): string[] {
 function hooksPathsIn(repo: GitConfigRepo, file: string): string[] {
   const result = spawnSync('git', ['config', '--type=path', '-z', '--file', file, '--get-all', 'core.hooksPath'], { cwd: repo.cwd, encoding: 'utf8', env: process.env, maxBuffer: 1024 * 1024 })
   return result.status === 0 ? (result.stdout ?? '').split('\0').filter(Boolean) : []
+}
+
+/** Where the files lead that Git loads for this repository when it starts from this one. Null when Git cannot say. */
+function loadedFrom(repo: GitConfigRepo, file: string): Set<string> | null {
+  const from = repo.worktree ? ['-C', repo.worktree] : repo.gitDir ? ['--git-dir', repo.gitDir] : ['-C', repo.cwd]
+  const listed = runGit([...from, 'config', '--file', resolve(file), '--includes', '--list', '--show-origin', '-z'], repo.cwd)
+  if (!listed.ok) return null
+  return new Set(parseConfigList(listed.stdout).flatMap(({ origin }) => originFile(origin, repo.worktree ?? repo.cwd) ?? []).map(origin => followPath(origin).end))
 }
 
 interface Include {

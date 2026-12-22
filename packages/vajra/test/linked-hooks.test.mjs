@@ -552,3 +552,22 @@ test('a home config that links through a replaceable folder to a protected file 
   symlinkSync(`${fx.root}/src/route/../x.conf`, join(fx.home, '.gitconfig'))
   refused(fx, /\.gitconfig passes through .*src\/route/s)
 })
+
+test('a nested gitdir condition for another project does not stop the session', { skip }, t => {
+  const fx = fixture(t, { 'src/': FULL })
+  fx.file('src/a.txt')
+  writeFileSync(join(fx.home, '.gitconfig'), '[includeIf "onbranch:release"]\n\tpath = release\n')
+  writeFileSync(join(fx.home, 'release'), '[includeIf "gitdir:~/work/"]\n\tpath = work\n')
+  writeFileSync(join(fx.home, 'work'), '[core]\n\thooksPath = .workhooks\n')
+  const result = fx.session('echo fine')
+  assert.match(result.stdout, /^fine$/m, result.stderr)
+})
+
+test('an include may pass through a folder inside a protected one', { skip }, t => {
+  const fx = fixture(t, { 'src/': FULL })
+  fx.file('src/hooks/teams/base/a.txt')
+  fx.file('src/hooks/teams/settings', '[core]\n\tabbrev = 12\n')
+  fx.git(fx.root, 'config', 'core.hooksPath', 'src/hooks')
+  fx.git(fx.root, 'config', 'include.path', '../src/hooks/teams/base/../settings')
+  assert.match(fx.session('git config core.abbrev').stdout, /^12$/m)
+})
