@@ -263,7 +263,8 @@ function liveSession(t, { flags = [], script, extraEnv = {} }) {
   return { fx, lines, until, listed, open }
 }
 
-const PASTER = 'echo x >> out/runs; while true; do if vajra-paste >/dev/null 2>out/err; then echo ok >> out/pastes; else echo fail >> out/pastes; fi; timeout --foreground 0.2 head -n 1 >/dev/null 2>&1; done'
+// The error text is only ever added to, and before the result is noted, so a reader never sees it emptied by the next paste.
+const PASTER = 'echo x >> out/runs; while true; do if err=$(vajra-paste 2>&1 >/dev/null); then echo ok >> out/pastes; else echo "$err" >> out/err; echo fail >> out/pastes; fi; timeout --foreground 0.2 head -n 1 >/dev/null 2>&1; done'
 
 test('clipboard images turn off and back on in a running session with no restart, and each change is a revision', { skip, timeout: 120_000 }, async t => {
   const { fx, lines, until, open } = liveSession(t, { script: PASTER })

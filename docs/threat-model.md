@@ -567,6 +567,7 @@ used at launch still refuses rules the kernel cannot express.
 
 - a signal to Vajra goes to the confined command;
 - `bwrap --die-with-parent` and the PID namespace take everything down when Vajra is killed;
+- if bubblewrap's outer process dies before that link is in place, Vajra, or its cleanup helper when Vajra was killed too, finds the sandbox left behind and ends it;
 - `--stop-with-parent` (implied by `--allow-parent-loopback`) ends the session within half a second of the parent going, with SIGKILL 5 s later.
 - An agent that ignores SIGTERM sent to Vajra is not escalated by Vajra itself
 

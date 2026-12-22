@@ -97,6 +97,38 @@ test('SIGTERM that arrives while the session is still starting ends it too, inst
   }
 })
 
+// Bubblewrap ties its inner process to the outer one only once the view is built. The cases below land inside that gap on purpose: they act the moment the inner process exists.
+const children = pid => { try { return readFileSync(`/proc/${pid}/task/${pid}/children`, 'utf8').split(' ').filter(Boolean).map(Number) } catch { return [] } }
+const commandLine = pid => { try { return readFileSync(`/proc/${pid}/cmdline`, 'utf8') } catch { return '' } }
+// With both gone at once, only the helper that outlives Vajra is left to end it.
+for (const victims of [['bubblewrap'], ['vajra'], ['bubblewrap', 'vajra']]) {
+  test(`SIGKILL to ${victims.join(' and ')} while the view is still being built: nothing survives and the program never starts`, { skip, timeout: HARD }, async t => {
+    for (let round = 0; round < 5; round++) {
+      const fx = fixture(t)
+      fake(fx, 'lifeagent', '#!/bin/sh\necho started > out/started\nwhile :; do sleep 1; done\n')
+      const child = spawn(process.execPath, [cli, 'run', '--headless', '--project', fx.project, '--policy', join(fx.project, '.vajra.json'), '--agent', 'none', '--network', 'restricted', '--', 'lifeagent'], { cwd: fx.project, env: fx.env, stdio: 'ignore' })
+      const exited = new Promise(resolve => child.once('exit', resolve))
+      // A tight loop with no waiting: the gap is a few milliseconds, too short for a timer to land in.
+      let monitor = null
+      let inner = null
+      const deadline = Date.now() + 20_000
+      while (inner === null && Date.now() < deadline) {
+        if (monitor === null) {
+          for (const pid of children(child.pid)) {
+            // Only the real launch has an inner guard on its command line; the probes before it do not.
+            if (commandLine(pid).includes('shell-inner.js') && commandLine(pid).includes('--die-with-parent')) monitor = pid
+          }
+        } else inner = children(monitor)[0] ?? null
+      }
+      assert.ok(inner !== null, 'the inner bubblewrap process was seen')
+      for (const victim of victims) process.kill(victim === 'vajra' ? child.pid : monitor, 'SIGKILL')
+      await exited
+      await until(() => related(fx.root).length === 0, `nothing left in round ${round}`, 10_000, () => related(fx.root).map(p => `${p.pid} ppid ${p.ppid} ${p.cmd.slice(0, 200)}`).join('\n'))
+      assert.equal(existsSync(join(fx.project, 'out', 'started')), false, 'the program was never started')
+    }
+  })
+}
+
 for (const flag of ['--allow-parent-loopback', '--stop-with-parent']) {
   test(`the program that started vajra run dies without a signal (SIGKILL): ${flag} takes the session down with it`, { skip, timeout: HARD }, async t => {
     const fx = fixture(t)
@@ -130,4 +162,25 @@ console.log('registered'); setInterval(() => {}, 1000)`
   await delay(300)
   assert.ok(existsSync(theirs), 'a directory without a Vajra name is refused and left alone')
   assert.ok(existsSync(normal), 'a directory taken off the list is left alone')
+})
+
+test('ending a sandbox touches only bubblewrap started with that launch\'s own home folder, whatever its file is called', { skip, timeout: HARD }, async t => {
+  const { endSandbox } = await import(pathToFileURL(join(dist, 'session', 'end-sandbox.js')).href)
+  const start = (command, args) => {
+    const proc = spawn(command, args, { argv0: 'renamed-bubblewrap', stdio: ['ignore', 'pipe', 'inherit'] })
+    t.after(() => { proc.kill('SIGKILL') })
+    return new Promise((resolve, reject) => { proc.once('error', reject); proc.stdout.once('data', () => resolve(proc)) })
+  }
+  const sandbox = home => start(view.path, ['--die-with-parent', '--unshare-pid', '--ro-bind', '/', '/', '--setenv', 'STAGE', home, 'sh', '-c', 'echo up; sleep 1000'])
+  const mine = '/tmp/vajra-home-AbCd12'
+  const [target, otherHome, noVajraName, otherProgram] = await Promise.all([
+    sandbox(mine),
+    sandbox('/tmp/vajra-home-Zz9Zz9'),
+    sandbox('/tmp/precious'),
+    start(process.execPath, ['-e', 'console.log(1); setInterval(() => {}, 1000)', '--', '--die-with-parent', mine]),
+  ])
+  assert.equal(endSandbox('/tmp/precious'), true, 'a folder without a Vajra name is refused')
+  assert.equal(endSandbox(mine), true)
+  await until(() => target.signalCode === 'SIGKILL', 'the sandbox to be ended', 5_000)
+  for (const [name, proc] of Object.entries({ otherHome, noVajraName, otherProgram })) assert.equal(proc.signalCode, null, `${name} is left running`)
 })

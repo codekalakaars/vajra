@@ -16,7 +16,7 @@ const skip = view.works && netns.works ? false : `bubblewrap or a private networ
 
 const ASKER = `
 import net from 'node:net'
-import { writeFileSync, appendFileSync } from 'node:fs'
+import { writeFileSync, appendFileSync, renameSync } from 'node:fs'
 const proxy = new URL(process.env.HTTPS_PROXY)
 appendFileSync('src/runs', 'x\\n')
 const ask = () => new Promise(resolve => {
@@ -27,7 +27,8 @@ const ask = () => new Promise(resolve => {
   socket.on('data', chunk => { header += chunk.toString('latin1'); if (header.includes('\\r\\n\\r\\n')) { socket.destroy(); resolve(header.split('\\r\\n')[0]) } })
   socket.on('error', error => resolve('error:' + error.code))
 })
-for (;;) { writeFileSync('src/last', await ask()); await new Promise(r => setTimeout(r, 200)) }
+// Written aside and renamed, so a reader never sees the file half written.
+for (;;) { writeFileSync('src/last.new', await ask()); renameSync('src/last.new', 'src/last'); await new Promise(r => setTimeout(r, 200)) }
 `
 
 async function setup(t) {

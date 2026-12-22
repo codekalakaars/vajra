@@ -483,6 +483,8 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
           const attempt = async (what: string, step: () => void | Promise<void>): Promise<void> => {
             try { await step() } catch (error) { process.stderr.write(displayLine(`vajra: warning: ${what} failed during teardown: ${error instanceof Error ? error.message : String(error)}\n`)) }
           }
+          // First, so that nothing confined is still running while the rest is taken away from under it.
+          await attempt('ending the sandbox', () => { if (!launch.endLeftovers()) throw new Error('a sandbox process is still running') })
           for (const forwarder of published) await attempt('closing a published port', () => forwarder.close())
           if (traceHandle !== null) await attempt('stopping the trace', () => (traceHandle as { stop: () => Promise<void> }).stop())
           await attempt('removing the session directories', () => launch.cleanup())
