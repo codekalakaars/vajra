@@ -16,7 +16,7 @@ Profiles: [`agents.ts`](../packages/vajra/src/guard/agents.ts). Tests:
 | `vajra run -- claude …` | That agent only |
 | `--agent claude,codex` | Exactly those |
 | `vajra` (plain shell) | Every installed agent (all if none is found) |
-| `--agent all` | All, with a warning; creates nothing |
+| `--agent all` | All, with a warning; creates no agent home directories |
 | Any other command | None |
 
 Another agent's folder does not exist inside the sandbox, so one agent cannot
@@ -39,6 +39,13 @@ later. See [cli.md](cli.md).
   warning.
 - OpenCode cannot edit its own settings or add plugins; Claude cannot rewrite its
   install. Codex also runs its own sandbox inside this one.
+- Codex's `app-server-control` and `app-server-daemon` directories are mounted
+  empty in each session, so host service files stay outside and session files
+  written there are temporary. Ordinary login, settings, history and session
+  files still save to the Codex home. If the Codex home exists, Vajra creates
+  any missing service directories there as empty owner-only mountpoints
+  (mode `0700`). Existing directories keep their contents and permissions.
+  Vajra refuses to start if either mount cannot be set up.
 - Run one Claude session at a time: it updates `~/.claude.json` in place, because
   the home folder is closed to lock and temporary files.
 - OpenCode always runs with its own private server inside the sandbox

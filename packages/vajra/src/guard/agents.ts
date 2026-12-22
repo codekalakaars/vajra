@@ -17,6 +17,8 @@ export interface AgentProfile {
   setEnv?: Readonly<Record<string, string>>
   // Files inside a granted folder that must not exist in the shell at all: the view rebuilds the folder without them, whatever appears there during the session.
   concealed?: (env: AgentEnv) => readonly ConcealedFiles[]
+  // Service directories covered by empty, writable mounts in the session view.
+  privateServiceDirs?: (env: AgentEnv) => readonly string[]
 }
 
 export interface ConcealedFiles {
@@ -40,6 +42,10 @@ export interface AgentEnv {
 function overridden(e: AgentEnv, variable: string): string | null {
   const value = e.env[variable]
   return value && value.startsWith('/') ? value : null
+}
+
+function codexHome(e: AgentEnv): string {
+  return overridden(e, 'CODEX_HOME') ?? join(e.home, '.codex')
 }
 
 function xdg(e: AgentEnv, variable: string, fallback: string): string {
@@ -139,7 +145,8 @@ export const AGENTS: readonly AgentProfile[] = [
     name: 'codex',
     networkPresets: ['openai', 'chatgpt'],
     commands: ['codex'],
-    write: e => [overridden(e, 'CODEX_HOME') ?? join(e.home, '.codex')],
+    write: e => [codexHome(e)],
+    privateServiceDirs: e => ['app-server-control', 'app-server-daemon'].map(name => join(codexHome(e), name)),
     read: () => [],
     env: ['OPENAI_*', 'CODEX_*'],
     note: 'it also applies a sandbox of its own, which stacks inside this one',

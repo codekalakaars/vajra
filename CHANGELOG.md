@@ -16,6 +16,9 @@ once the first release is published.
 - **Folders above a protected Git path stay in place.** With `delete` on a
   folder, a command could rename a folder that held a read-only hooks folder,
   included config file or repository, and make a new one at the same place.
+- **Codex's background service files stay out of a session.** Two folders in the
+  Codex home, `app-server-control` and `app-server-daemon`, are now empty inside.
+  Logins, settings and history still save as before.
 - **`write` without `delete` now holds beside other folders.** Giving any folder
   `delete`, or turning Git commit mode on, also let the command delete, rename and
   replace files in folders that only had `write`. In commit mode, Git commands that
@@ -207,6 +210,12 @@ once the first release is published.
 
 ### Fixed
 
+- **A session no longer prints over earlier terminal output.** In some terminals
+  (seen in tmux), once a full-screen program had run in a `vajra` shell, every
+  later prompt was written over the output above it. The lines Vajra prints when
+  an agent restarts or ends had the same fault.
+- **The dashboard says what Edit on a folder does not allow.** Many edit tools save
+  by replacing the file, which needs **Edit and delete**.
 - **No false `GIT SECURITY FAILURE` when commit mode is first turned on.** The empty
   placeholder files Vajra makes for it were reported as changed. Anything with
   content, and any change during a session, is still reported.

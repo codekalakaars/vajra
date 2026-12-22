@@ -223,7 +223,8 @@ const promptCommand = ((): string | undefined => {
   const existing = env.PROMPT_COMMAND
   if (existing !== undefined && existing !== '') parts.push(existing)
   else parts.push(sessionBashPromptCommand(sessionName))
-  if (process.stdout.isTTY === true) parts.push(`printf '\\033[?1049l\\033[?25h\\033[?2004l\\033[?1000l\\033[?1006l\\033[m'`)
+  // 1049h before 1049l, or every prompt after a full-screen program is printed over earlier output (see resetTerminal in shell.ts).
+  if (process.stdout.isTTY === true) parts.push(`printf '\\033[?1049h\\033[?1049l\\033[?25h\\033[?2004l\\033[?1000l\\033[?1006l\\033[m'`)
   return parts.join('; ')
 })()
 const command = testCommand !== undefined
