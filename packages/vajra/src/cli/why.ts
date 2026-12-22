@@ -1144,15 +1144,17 @@ function judgeCommandText(text: string, workingDir: string, projectRoot: string,
   const answer: CommandAnswer = { kind: 'command', command: text, allowed: true, rule: null, source: null, fix: null, note: null }
   const never = 'it can never work in this sandbox, so it cannot be allowed'
   const refuse = (rule: CommandRule): CommandAnswer => NEVER_COMMANDS.includes(rule.rule) ? { ...answer, allowed: false, rule: rule.rule, source: rule.source, note: never } : ({ ...answer, allowed: false, rule: rule.rule, source: rule.source, fix: `--allow-command ${shellQuote(rule.rule)}, for one session; vajra config set default commands.allow ${shellQuote(rule.rule)}, for every session` })
+  const masksNow = (): { program: string; dest: string }[] => {
+    const roots = [...grants.readOnly, ...grants.readWrite, '/usr', '/etc', '/bin', '/sbin', '/lib', '/lib64']
+    return held ?? commandMasks(rules, { shimDir: SHIM_DIR, pathValue: process.env.PATH ?? '', projectRoot, visible: path => roots.some(root => covers(root, path)) }).masks
+  }
   if (typed.includes('/')) {
     // Started by path, so no name is looked up: only a file masked for a program blocked whole refuses.
     // Followed as typed: folding a ".." first would name another file than the one that would start.
     const asTyped = isAbsolute(typed) ? typed : `${workingDir}/${typed}`
     let target: string
     try { target = realpathSync.native(asTyped) } catch { target = resolvedSpelling(resolve(asTyped)) }
-    const roots = [...grants.readOnly, ...grants.readWrite, '/usr', '/etc', '/bin', '/sbin', '/lib', '/lib64']
-    const masks = held ?? commandMasks(rules, { shimDir: SHIM_DIR, pathValue: process.env.PATH ?? '', projectRoot, visible: path => roots.some(root => covers(root, path)) }).masks
-    const mask = masks.find(entry => entry.dest === target)
+    const mask = masksNow().find(entry => entry.dest === target)
     const rule = mask === undefined ? undefined : rules.find(entry => entry.rule === mask.program)
     if (rule !== undefined) return refuse(rule)
     const byName = judgeCommand([basename(typed), ...words.slice(1)], rules)
@@ -1162,6 +1164,21 @@ function judgeCommandText(text: string, workingDir: string, projectRoot: string,
     return { ...answer, allowed: false, rule: typed, source: 'sandbox', note: never }
   }
   const verdict = judgeCommand(words, rules)
+  if (verdict.allowed) {
+    // Another name for a masked file (python3.12 when python3 is blocked) meets the refusal there. A session's own masks are asked first, whatever this terminal's PATH is.
+    const recordedMask = held?.find(entry => basename(entry.dest) === typed)
+    const recordedRule = recordedMask === undefined ? undefined : rules.find(entry => entry.rule === recordedMask.program)
+    if (recordedRule !== undefined) return refuse(recordedRule)
+    for (const dir of (process.env.PATH ?? '').split(':')) {
+      if (!isAbsolute(dir)) continue
+      let target: string
+      try { target = realpathSync.native(`${dir}/${typed}`) } catch { continue }
+      const masked = masksNow().find(entry => entry.dest === target)
+      const rule = masked === undefined ? undefined : rules.find(entry => entry.rule === masked.program)
+      if (rule !== undefined) return refuse(rule)
+      break
+    }
+  }
   if (!verdict.allowed) return refuse(verdict.rule as CommandRule)
   return verdict.rule === null ? answer : { ...answer, rule: verdict.rule.rule, source: verdict.rule.source }
 }

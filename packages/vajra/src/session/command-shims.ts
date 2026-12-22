@@ -1,6 +1,6 @@
 import { accessSync, chmodSync, constants, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, isAbsolute, join } from 'node:path'
-import { commandRulesFor, doubtfulForms, NEVER_COMMANDS, OFF_WORDS, ruleWords, VALUE_OPTIONS, VALUE_WORDS, type CommandRule } from '../guard/command-policy.js'
+import { commandRulesFor, doubtfulForms, NEVER_COMMANDS, OFF_WORDS, PLAIN_OPTIONS, ruleWords, VALUE_OPTIONS, VALUE_WORDS, type CommandRule } from '../guard/command-policy.js'
 
 // The scripts that answer for a program with command rules. Every word a rule or an option list puts in a script was checked against a plain-character pattern (guard/command-policy.ts), and it is still quoted here.
 
@@ -64,41 +64,52 @@ function checked(program: string, rules: readonly CommandRule[]): string {
   const eased = [...new Set(own.filter(rule => rule.effect === 'allow').flatMap(optionsOf))]
   const slotOf = (option: string): number => options.indexOf(option) + 1
   const takesValue = VALUE_OPTIONS[program] ?? []
-  const slots = Array.from({ length: Math.max(1, ...own.map(rule => namedOf(rule).length)) }, (_, index) => index + 1)
+  const takesNone = PLAIN_OPTIONS[program] ?? []
   // One chain in deciding order: the first rule that matches ends it, and an allowed one falls through to the program.
   const conditions = own.map((rule, index) => {
-    const named = namedOf(rule).map((word, position) => `[ "$vajra_w${position + 1}" = ${quoted(`=${word}`)} ]`)
+    const named = namedOf(rule).length === 0 ? [] : [`[ "$vajra_k${index + 1}" = ${namedOf(rule).length} ]`]
     const flagged = optionsOf(rule).map(word => rule.effect === 'block' ? `[ -n "$vajra_f${slotOf(word)}" ]` : `[ "$vajra_f${slotOf(word)}" = exact ] && [ -z "$vajra_d${slotOf(word)}" ]`)
     return `${index === 0 ? 'if' : 'elif'} ${[...named, ...flagged].join(' && ') || ':'}; then\n${rule.effect === 'block' ? refusal(rule) : ':\n'}`
   })
   const doubts = eased.map(option => `  case "$vajra_a" in ${[...OFF_WORDS.map(quoted), `${quoted(option)}=*`, ...doubtfulForms(option).flatMap(form => [quoted(form), `${quoted(form)}=*`])].join('|')}) vajra_d${slotOf(option)}=1 ;; esac\n`)
   const seen = options.map((option, index) => `    case "$vajra_a" in ${quoted(option)}) vajra_f${index + 1}=exact ;; ${quoted(option)}=*) vajra_f${index + 1}=\${vajra_f${index + 1}:-value} ;; esac\n`)
-  // The same walk as matches() in guard/command-policy.ts. Each word is kept with a leading "=", so an empty word is not mistaken for a missing one.
-  return `${HEADER}${slots.map(slot => `vajra_w${slot}=`).join(' ')} ${options.map((_, index) => `vajra_f${index + 1}= vajra_d${index + 1}=`).join(' ')}
-vajra_n=0 vajra_skip= vajra_ended= vajra_after=
+  // How far each rule's words have been found: a count, or x once the command cannot be the one it names.
+  const steps = own.map((rule, index) => {
+    const named = namedOf(rule)
+    if (named.length === 0) return ''
+    const found = named.map((word, position) => `${quoted(`${position}=${word}`)}) vajra_k${index + 1}=${position + 1} ;;`)
+    const other = rule.effect === 'block' ? `[ -n "$vajra_perhaps" ] || vajra_k${index + 1}=x` : `vajra_k${index + 1}=x`
+    const step = `case "$vajra_k${index + 1}=$vajra_a" in ${found.join(' ')} ${named.length}=*|x=*) ;; *) ${other} ;; esac`
+    // An allowed use needs every word to be certain, so a doubtful one ends it unless its words were already found.
+    return rule.effect === 'block' ? `  ${step}\n` : `  if [ -n "$vajra_perhaps" ] && [ "$vajra_k${index + 1}" != ${named.length} ]; then vajra_k${index + 1}=x; else ${step}; fi\n`
+  })
+  // The same walk as matches() in guard/command-policy.ts.
+  return `${HEADER}${own.map((_, index) => `vajra_k${index + 1}=0`).join(' ')} ${options.map((_, index) => `vajra_f${index + 1}= vajra_d${index + 1}=`).join(' ')}
+vajra_next=word vajra_ended= vajra_after=
 for vajra_a in "$@"; do
-${doubts.join('')}  if [ -n "$vajra_skip" ]; then vajra_skip= vajra_after=; continue; fi
-  vajra_option=
+${doubts.join('')}  vajra_kind=$vajra_next vajra_was=$vajra_after vajra_next=word vajra_after= vajra_option= vajra_perhaps=
+  [ "$vajra_kind" = value ] && continue
   if [ -z "$vajra_ended" ]; then
     case "$vajra_a" in
-      --) vajra_ended=1 vajra_after=; continue ;;
+      --) vajra_ended=1; continue ;;
       -) ;;
       -*) vajra_option=1 ;;
     esac
   fi
   if [ -n "$vajra_option" ]; then
-${seen.join('')}${takesValue.length === 0 ? '' : `    case "$vajra_a" in ${takesValue.map(quoted).join('|')}) vajra_skip=1 ;; esac\n`}    vajra_after=1
+${seen.join('')}    vajra_after=1
+    case "$vajra_a" in
+${takesValue.length === 0 ? '' : `      ${takesValue.map(quoted).join('|')}) vajra_next=value ;;\n`}      *=*|--no-*) ;;
+${takesNone.length === 0 ? '' : `      ${takesNone.map(quoted).join('|')}) ;;\n`}      *) vajra_next=perhaps ;;
+    esac
     continue
   fi
-  if [ -n "$vajra_after" ]; then
-    vajra_after=
+  if [ -n "$vajra_was" ]; then
     case "$vajra_a" in ${VALUE_WORDS.join('|')}) continue ;; esac
   fi
-  vajra_n=$((vajra_n + 1))
-  case $vajra_n in
-${slots.map(slot => `    ${slot}) vajra_w${slot}="=$vajra_a" ;;`).join('\n')}
-  esac
-done
+  [ "$vajra_kind" = perhaps ] && vajra_perhaps=1
+  case "$vajra_a" in +*) continue ;; esac
+${steps.join('')}done
 ${conditions.join('')}fi
 ${start(program)}`
 }

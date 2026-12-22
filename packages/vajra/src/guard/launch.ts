@@ -58,7 +58,12 @@ function probe(path: string): PathProbe | null {
 }
 
 export function findExecutable(name: string, pathValue: string): string | null {
-  const candidates = name.includes('/') ? [resolve(name)] : pathValue.split(delimiter).filter(isAbsolute).map(dir => join(dir, name))
+  // Folding a ".." away before following links can name another file than the one that would start, so its folder is resolved by the kernel first. The last name is kept: programs such as setarch and rbash act on the name they are started by.
+  const spelled = (path: string): string => {
+    if (!path.split('/').includes('..')) return resolve(path)
+    try { return join(realpathSync.native(dirname(path)), basename(path)) } catch { return path }
+  }
+  const candidates = name.includes('/') ? [spelled(isAbsolute(name) ? name : `${process.cwd()}/${name}`)] : pathValue.split(delimiter).filter(isAbsolute).map(dir => spelled(`${dir}/${name}`))
   for (const candidate of candidates) {
     try {
       accessSync(candidate, constants.X_OK)

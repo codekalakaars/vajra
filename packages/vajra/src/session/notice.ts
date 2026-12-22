@@ -1,7 +1,7 @@
 import { chmodSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { OPENCODE_NO_STANDALONE_SUBCOMMANDS, OPENCODE_VALUE_FLAGS } from '../guard/opencode-args.js'
-import { NEVER_COMMANDS, type CommandRule } from '../guard/command-policy.js'
+import { NEVER_COMMANDS, ruleWithin, type CommandRule } from '../guard/command-policy.js'
 import { CLIP_CLIENT_SOURCE } from './clipboard-client.js'
 
 export const SHIM_DIR = '/tmp/vajra-shims'
@@ -55,7 +55,7 @@ function commandNotice(rules: NoticeInput['commands']): string[] {
     .sort((a, b) => Number(a.source === 'built-in') - Number(b.source === 'built-in') || (a.rule < b.rule ? -1 : 1)).map(rule => rule.rule)
   const blocked = of('block')
   if (blocked.length === 0) return []
-  const allowed = of('allow').filter(rule => blocked.some(block => rule.startsWith(`${block} `)))
+  const allowed = of('allow').filter(rule => blocked.some(block => rule !== block && ruleWithin(rule, block)))
   return [
     '',
     'Commands:',

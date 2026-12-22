@@ -138,6 +138,16 @@ test('why for a running session uses the files that session masked, not this ter
   assert.equal(answer.status, 1)
 })
 
+test('another name for a masked file is refused, and why says so', { skip }, (t) => {
+  const f = fixture(t)
+  writeFileSync(join(f.bin, 'vjpy3.12'), '#!/bin/sh\necho RAN\n')
+  chmodSync(join(f.bin, 'vjpy3.12'), 0o755)
+  symlinkSync('vjpy3.12', join(f.bin, 'vjpy3'))
+  f.vajra(['config', 'set', 'default', 'commands.block', 'vjpy3'])
+  assert.doesNotMatch(f.run([], 'vjpy3.12 -V').stdout, /RAN/)
+  assert.equal(f.vajra(['why', '--command', 'vjpy3.12 -V']).status, 1)
+})
+
 test('vajra config adds, shows and removes rules', (t) => {
   const f = fixture(t)
   assert.equal(f.vajra(['config', 'set', 'default', 'commands.block', 'terraform apply']).status, 0)

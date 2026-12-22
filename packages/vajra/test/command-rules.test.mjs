@@ -30,7 +30,8 @@ test('a rule is a program or a program and its first words, and anything else is
 })
 
 test('a rule cannot name what the session itself needs, or give back what the sandbox never allows', () => {
-  for (const name of ['sh', 'node', 'bash', 'env']) assert.throws(() => parseCommandsPolicy({ block: [name] }, 'f', 'w'), /the session itself needs/, name)
+  for (const name of ['sh', 'node', 'bash', 'env', 'cat']) assert.throws(() => parseCommandsPolicy({ block: [name] }, 'f', 'w'), /the session itself needs/, name)
+  for (const name of ['kill', 'echo hi', 'test']) assert.throws(() => parseCommandsPolicy({ block: [name] }, 'f', 'w'), /built into the shell/, name)
   for (const name of ['claude --resume', 'opencode run', 'codex exec', 'xclip', 'wl-paste', 'vajra-paste']) assert.throws(() => parseCommandsPolicy({ block: [name] }, 'f', 'w'), /Vajra's own launcher/, name)
   for (const name of ['notice.md', 'blocked.txt', 'clip-client.mjs', 'codex-instructions']) assert.throws(() => parseCommandsPolicy({ block: [name] }, 'f', 'w'), /Vajra's own/, name)
   for (const name of ['sudo', 'mount', 'unshare -r']) assert.throws(() => parseCommandsPolicy({ allow: [name] }, 'f', 'w'), /can never work in this sandbox/, name)
@@ -49,12 +50,16 @@ test('the more exact rule decides, and a block wins a tie', () => {
   assert.equal(allowed('npm publish --dry-run', rules), true)
   assert.equal(allowed('npm publish --tag x', rules), false)
   assert.equal(allowed('git push origin --force', rules), false, 'same length: the block wins')
+  const git = rulesOf(['git'], ['git status'])
+  assert.equal(allowed('git status -s', git), true)
+  assert.equal(allowed('git --no-pager status', git), true)
+  assert.equal(allowed('git --attr-source status version', git), false, 'status may be the value of that option')
 })
 
 test('an allowed dry run holds only when it is plainly on', () => {
   const rules = resolveCommandRules([{ source: 'built-in', ...BUILT_IN_COMMANDS }])
-  for (const text of ['npm publish --dry-run', 'npm publish --tag x --dry-run', 'npm --dry-run publish', 'cargo publish --dry-run -p x', 'pnpm publish --dry-run --no-git-checks', 'npm --color run publish', 'npm --color always run publish', 'npm run x -- publish']) assert.equal(allowed(text, rules), true, text)
-  for (const text of ['npm publish --dry-run=false', 'npm publish --dry-run false', 'npm publish --dry-run --no-dry-run', 'npm publish --no-dry-run --dry-run', 'npm publish --dry-run --no-dry', 'npm publish --dry-run --dry=false', 'npm publish --dry-run --dry-run=0', 'npm publish --dry-run=true', 'npm publish -- --dry-run', 'npm publish --tag --dry-run', 'npm --scope org publish', 'npm --color always publish', 'npm --color publish', 'npm -- publish', 'npm publish --dry-run --color --no-dry-run', 'npm publish --dry-run -no-dry-run', 'npm publish --dry-run --dry false', 'npm publish --dry-run --tag false']) assert.equal(allowed(text, rules), false, text)
+  for (const text of ['npm publish --dry-run', 'npm publish --tag x --dry-run', 'npm --dry-run publish', 'cargo publish --dry-run -p x', 'cargo +stable publish --dry-run', 'pnpm publish --dry-run --no-git-checks', 'npm --color run publish', 'npm --color always run publish', 'npm run x -- publish', 'npm publish --dry-run -d', 'npm --silent run publish', 'npm --no-audit run publish', 'npm view publish', 'cargo +nightly build', 'pnpm -r run publish']) assert.equal(allowed(text, rules), true, text)
+  for (const text of ['npm publish --dry-run=false', 'npm publish --dry-run false', 'npm publish --dry-run --no-dry-run', 'npm publish --no-dry-run --dry-run', 'npm publish --dry-run --no-dry', 'npm publish --dry-run --dry=false', 'npm publish --dry-run --dry-run=0', 'npm publish --dry-run=true', 'npm publish -- --dry-run', 'npm publish --tag --dry-run', 'npm --scope org publish', 'npm --color always publish', 'npm --color publish', 'npm -- publish', 'npm publish --dry-run --color --no-dry-run', 'npm publish --dry-run -no-dry-run', 'npm publish --dry-run --dry false', 'npm publish --dry-run --tag false', 'npm --provenance-file bundle.json publish', 'npm --reg https://r.example publish', 'cargo +nightly publish', 'npm --some-new-option value publish']) assert.equal(allowed(text, rules), false, text)
 })
 
 test('blocking a program in a later layer ends what an earlier one allowed within it', () => {
@@ -68,6 +73,8 @@ test('a later block ends an earlier exception however its words are ordered', ()
   const rules = resolveCommandRules([{ source: 'default', allow: ['git push origin --force', 'git push origin'] }, { source: 'flag', block: ['git push --force'] }])
   assert.equal(allowed('git push origin --force', rules), false)
   assert.equal(allowed('git push origin', rules), true)
+  const swallowed = resolveCommandRules([{ source: 'default', allow: ['npm --workspace publish'] }, { source: 'flag', block: ['npm publish'] }])
+  assert.equal(allowed('npm --workspace foo publish', swallowed), false)
 })
 
 test('a later layer overrides the same rule in an earlier one, and says where the deciding rule came from', () => {
@@ -191,7 +198,7 @@ test('the script and the judge give the same answer for the same words', (t) => 
   for (const name of programs) install(name, 'echo RAN')
   const rules = rulesOf(['npm publish', 'git push --force', 'git push -f', 'gh repo delete', 'terraform', 'npm --global'], ['npm publish --dry-run', 'terraform plan', 'git push origin', 'git push --force --dry-run'])
   write(rules)
-  const words = ['publish', 'push', 'repo', 'delete', 'plan', 'origin', '--force', '-f', '--force=1', '--dry-run', '--dry-run', '--dry-run=false', '--no-dry-run', '--no-dry', '--dry=0', 'false', '--global', '--registry', '-C', '-c', '-R', '--', '-m', 'x', '', '-', 'a b']
+  const words = ['publish', 'push', 'repo', 'delete', 'plan', 'origin', '--force', '-f', '--force=1', '--dry-run', '--dry-run', '--dry-run=false', '--no-dry-run', '--no-dry', '--dry=0', 'false', '--global', '--registry', '--unknown', '--no-audit', '-d', '+x', 'always', '-C', '-c', '-R', '--', '-m', 'x', '', '-', 'a b']
   let seed = 7
   const pick = n => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n }
   let refusals = 0
@@ -293,6 +300,15 @@ test('mount: listing works until it is blocked, and the lookup reads no patterns
   assert.throws(() => parseCommandsPolicy({ block: ['mount -l'] }, 'f', 'w'), /not needed/)
 })
 
+test('a program found through ".." keeps the name it is started by', async (t) => {
+  const { findExecutable } = await load('guard/launch.js')
+  const { root, bin, install } = fixture(t)
+  install('multi3')
+  symlinkSync('multi3', join(bin, 'asname'))
+  mkdirSync(join(root, 'side'))
+  assert.equal(findExecutable('asname', `${root}/side/../my tools`), join(bin, 'asname'))
+})
+
 test('a hard link found on PATH counts as another name for the same file', (t) => {
   const { root, bin, install, shims } = fixture(t)
   linkSync(install('real2'), join(bin, 'twin2'))
@@ -310,6 +326,7 @@ test('the notice lists the refused commands, says the rest are free to run, and 
   assert.match(text, /except "npm publish --dry-run"/)
   assert.match(text, /do not look for another way/i)
   assert.doesNotMatch(buildNotice(base), /Commands:/)
+  assert.match(buildNotice({ ...base, commands: rulesOf(['git push --force'], ['git push origin main --force']) }), /except "git push origin main --force"/)
   assert.match(buildNotice({ ...base, commands: rulesOf(Array.from({ length: 100 }, (_, i) => `tool${i}`)) }), /and 70 more/)
 })
 

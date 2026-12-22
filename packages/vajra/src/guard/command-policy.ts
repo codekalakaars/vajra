@@ -38,7 +38,7 @@ export const BUILT_IN_COMMANDS: CommandsPolicy = {
   allow: ['npm publish --dry-run', 'pnpm publish --dry-run', 'cargo publish --dry-run'],
 }
 
-// Options that take the next word as their value, so that word is not mistaken for a subcommand. Only the ones people type before a subcommand; a missing one means a command is let through, never that an ordinary one is refused.
+// Options that always take the next word as their value, so that word is certainly not a subcommand. No list is complete: a word after an option named in neither list may be either, and a blocking rule then takes it to be a value (see matches).
 export const VALUE_OPTIONS: Readonly<Record<string, readonly string[]>> = {
   npm: ['--scope', '--location', '--omit', '--include', '--globalconfig', '--script-shell', '--node-options', '--cafile', '--proxy', '--https-proxy', '--noproxy', '--registry', '--prefix', '-C', '--userconfig', '--cache', '--loglevel', '--workspace', '-w', '--tag', '--otp', '--access'],
   pnpm: ['--reporter', '--config-dir', '--store-dir', '--registry', '--dir', '-C', '--filter', '-F', '--loglevel', '--tag', '--otp', '--access'],
@@ -55,12 +55,24 @@ export const VALUE_OPTIONS: Readonly<Record<string, readonly string[]>> = {
   pulumi: ['-C', '--cwd', '--color', '-s', '--stack'],
 }
 
+// Options known to take no value, so the word after them is a subcommand: "npm --silent run publish" runs a script. Every --no-... option is one as well.
+export const PLAIN_OPTIONS: Readonly<Record<string, readonly string[]>> = {
+  npm: ['-s', '--silent', '-q', '--quiet', '-d', '-dd', '--verbose', '-g', '--global', '-y', '--yes', '-f', '--force', '--json', '--dry-run', '--color', '--workspaces', '-ws', '--offline', '--prefer-offline', '--ignore-scripts', '--if-present'],
+  pnpm: ['-s', '--silent', '-r', '--recursive', '-w', '--workspace-root', '-g', '--global', '--dry-run', '--color', '--offline', '--if-present'],
+  yarn: ['-s', '--silent', '--offline', '--json', '--verbose'],
+  bun: ['--silent', '--dry-run', '--bun', '-b'],
+  cargo: ['-v', '-vv', '--verbose', '-q', '--quiet', '--locked', '--offline', '--frozen', '--dry-run'],
+  git: ['-p', '-P', '--paginate', '--bare', '--literal-pathspecs', '-v'],
+}
+
 const MAX_WORDS = 6
 const MAX_LENGTH = 120
 const MAX_RULES = 200
 const PROGRAM = /^[A-Za-z0-9_][A-Za-z0-9._+-]*$/
 const PLAIN = /^[A-Za-z0-9@%+=:,._/-]+$/
-const SESSION_PROGRAMS = new Set(['sh', 'dash', 'bash', 'node', 'env', 'bwrap', 'vajra'])
+const SESSION_PROGRAMS = new Set(['sh', 'dash', 'bash', 'node', 'env', 'bwrap', 'vajra', 'cat', 'dirname'])
+// Built into sh, bash or zsh: the shell answers these itself and never looks for a file, so a rule would promise what it cannot do.
+const SHELL_BUILTINS = new Set(['alias', 'bg', 'bind', 'break', 'builtin', 'caller', 'cd', 'command', 'compgen', 'complete', 'continue', 'declare', 'dirs', 'disown', 'echo', 'enable', 'eval', 'exec', 'exit', 'export', 'false', 'fc', 'fg', 'getopts', 'hash', 'help', 'history', 'jobs', 'kill', 'let', 'local', 'logout', 'popd', 'printf', 'pushd', 'pwd', 'read', 'readonly', 'return', 'set', 'shift', 'shopt', 'source', 'suspend', 'test', 'time', 'times', 'trap', 'true', 'type', 'typeset', 'ulimit', 'umask', 'unalias', 'unset', 'wait'])
 const LAUNCHERS = new Set(['claude', 'opencode', 'codex'])
 const LAUNCHER_FILES = new Set(['notice.md', 'codex-instructions', 'blocked.txt', 'clip-client.mjs', 'xclip', 'wl-paste', 'vajra-paste'])
 
@@ -79,6 +91,7 @@ function parseRule(raw: unknown, effect: 'block' | 'allow', fail: (message: stri
   if (!PROGRAM.test(program)) return fail(`rule ${shown} must start with a program name`)
   if (LAUNCHER_FILES.has(program) || (LAUNCHERS.has(program) && words.length > 1)) return fail(`rule ${shown} names one of Vajra's own launcher files; block an agent whole, or not at all`)
   if (SESSION_PROGRAMS.has(program)) return fail(`rule ${shown} names ${program}, which the session itself needs`)
+  if (SHELL_BUILTINS.has(program)) return fail(`rule ${shown} names ${program}, which is built into the shell, so a rule cannot stop it`)
   if (effect === 'block' && words.length > 1 && NEVER_COMMANDS.includes(program)) return fail(`rule ${shown} is not needed: ${program} can never work in this sandbox`)
   if (effect === 'allow' && NEVER_COMMANDS.includes(program)) return fail(`rule ${shown} cannot be allowed: ${program} can never work in this sandbox`)
   return rule
@@ -112,38 +125,63 @@ export const OFF_WORDS = ['false', 'no', '0', 'null']
 export function doubtfulForms(option: string): string[] {
   const name = option.replace(/^--?/, '')
   const starts = Array.from({ length: name.length }, (_, index) => name.slice(0, index + 1))
-  return ['-', '--'].flatMap(dash => starts.flatMap(start => [`${dash}no-${start}`, `${dash}${start}`])).filter(form => form !== option)
+  return ['-', '--'].flatMap(dash => starts.flatMap(start => [`${dash}no-${start}`, `${dash}${start}`]))
+    // One dash and one letter is a different option (npm's -d only sets how much it prints).
+    .filter(form => form !== option && !/^-[a-z]$/.test(form))
 }
 
 // Words that are only ever the value of the option before them ("npm --color always publish"), never a subcommand.
 export const VALUE_WORDS = ['always', 'never', 'auto', 'true', 'false', 'null']
 
+const namedWords = (rule: string): string[] => ruleWords(rule).slice(1).filter(word => !word.startsWith('-'))
+const optionWords = (rule: string): string[] => ruleWords(rule).slice(1).filter(word => word.startsWith('-'))
+
+// Whether every command the first rule names is one the second names too. Judged on the rules themselves, not by reading one as a command, where an option could swallow the word after it.
+export function ruleWithin(narrow: string, wide: string): boolean {
+  const named = namedWords(narrow)
+  return ruleWords(narrow)[0] === ruleWords(wide)[0]
+    && namedWords(wide).every((word, index) => named[index] === word)
+    && optionWords(wide).every(option => optionWords(narrow).includes(option))
+}
+
 function matches(words: readonly string[], rule: string, effect: CommandRule['effect']): boolean {
   const [program, ...args] = words
   const takesValue = VALUE_OPTIONS[program as string] ?? []
-  const positional: string[] = []
+  const takesNone = PLAIN_OPTIONS[program as string] ?? []
+  const named = namedWords(rule)
   const flags: string[] = []
-  let skip = false
+  let found = 0
+  let failed = false
   let ended = false
+  // What the word after the last option is: certainly its value, perhaps its value, or a word of its own.
+  let next: 'value' | 'perhaps' | 'word' = 'word'
   let afterOption = false
   for (const arg of args) {
-    if (skip) { skip = false; afterOption = false; continue }
-    if (!ended && arg === '--') { ended = true; afterOption = false; continue }
+    const kind = next
+    const after = afterOption
+    next = 'word'
+    afterOption = false
+    if (kind === 'value') continue
+    if (!ended && arg === '--') { ended = true; continue }
     if (!ended && arg.startsWith('-') && arg !== '-') {
       flags.push(arg)
-      skip = takesValue.includes(arg)
       afterOption = true
+      next = takesValue.includes(arg) ? 'value' : arg.includes('=') || arg.startsWith('--no-') || takesNone.includes(arg) ? 'word' : 'perhaps'
       continue
     }
-    if (!(afterOption && VALUE_WORDS.includes(arg))) positional.push(arg)
-    afterOption = false
+    if (after && VALUE_WORDS.includes(arg)) continue
+    if (failed || found === named.length) continue
+    // "+nightly" is cargo's toolchain, before the subcommand.
+    if (arg.startsWith('+')) continue
+    // In doubt a block still matches and an allowed use does not, even when the doubtful word is the right one.
+    if (effect === 'allow' && kind === 'perhaps') failed = true
+    else if (arg === named[found]) found += 1
+    else if (kind !== 'perhaps') failed = true
   }
-  const wanted = ruleWords(rule).slice(1)
-  const options = wanted.filter(word => word.startsWith('-'))
-  return wanted.filter(word => !word.startsWith('-')).every((word, index) => positional[index] === word)
-    && options.every(option => effect === 'block'
-      ? flags.some(flag => flag === option || flag.startsWith(`${option}=`))
-      : flags.includes(option) && !args.some(arg => OFF_WORDS.includes(arg) || arg.startsWith(`${option}=`) || doubtfulForms(option).some(form => arg === form || arg.startsWith(`${form}=`))))
+  if (failed || found < named.length) return false
+  return optionWords(rule).every(option => effect === 'block'
+    ? flags.some(flag => flag === option || flag.startsWith(`${option}=`))
+    : flags.includes(option) && !args.some(arg => OFF_WORDS.includes(arg) || arg.startsWith(`${option}=`) || doubtfulForms(option).some(form => arg === form || arg.startsWith(`${form}=`))))
 }
 
 // Later layers win for the same rule, and blocking a rule also ends what an earlier layer allowed within it: "block npm" in the configuration is not left with the built-in dry run. The result is in deciding order: more words first, and a block before an allow of the same length, so the first rule that matches is the answer.
@@ -152,7 +190,7 @@ export function resolveCommandRules(layers: readonly CommandLayer[]): CommandRul
   for (const { source, block = [], allow = [] } of layers) {
     for (const rule of allow) rules.set(rule, { rule, effect: 'allow', source })
     for (const rule of block) {
-      for (const [known, held] of rules) if (held.effect === 'allow' && held.source !== source && known !== rule && ruleWords(known)[0] === ruleWords(rule)[0] && matches(ruleWords(known), rule, 'block')) rules.delete(known)
+      for (const [known, held] of rules) if (held.effect === 'allow' && held.source !== source && known !== rule && ruleWithin(known, rule)) rules.delete(known)
       rules.set(rule, { rule, effect: 'block', source })
     }
   }
