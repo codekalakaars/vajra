@@ -98,7 +98,8 @@ test('installs vajra-local, not vajra, and leaves an npm vajra symlink and the n
   // The installed launcher actually runs this checkout.
   const version = spawnSync(installed, ['--version'], { encoding: 'utf-8', env: fx.env, timeout: 60_000 })
   assert.equal(version.status, 0, version.stderr)
-  assert.match(version.stdout, /0\.0\.1/)
+  const { version: expected } = JSON.parse(readFileSync(join(repoRoot, 'packages', 'vajra', 'package.json'), 'utf-8'))
+  assert.equal(version.stdout.trim(), expected)
 })
 
 test('installs to ~/.local/bin/vajra-local by default under a throwaway HOME', t => {
