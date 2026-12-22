@@ -296,6 +296,30 @@ test('pty: an agent killed mid-screen inside the shell leaves a sane prompt', { 
   assertSaneTermios(await pty.termios())
 })
 
+// Leaving the alternate screen a second time makes a terminal restore a cursor it saved earlier (seen in tmux), so
+// what follows is printed over the text above it. Entering it first saves the cursor where it is now.
+const LEAVES_ALONE = /(?<!\x1b\[\?1049h)\x1b\[\?1049l/
+
+test('pty: Vajra\'s own screen reset keeps the cursor where the agent left it', { skip }, async t => {
+  const fx = fixture(t)
+  const agent = start(t, fx, ['claude'])
+  await fakeReady(agent)
+  agent.write('q')
+  assert.equal((await agent.waitExit(30_000)).code, 0)
+  const after = agent.output().split('FAKEAGENT BYE')[1]
+  assert.ok(after.includes('\x1b[?1049l'), 'the reset is still sent')
+  assert.doesNotMatch(after, LEAVES_ALONE)
+
+  const pty = start(t, fx, ['--name', 'ptytest'])
+  await shellPrompt(pty)
+  pty.write('echo ONE$((1))\r')
+  await pty.waitFor(() => /ONE1[\s\S]*vajra\(ptytest\):/.test(pty.output()), 'the next prompt', 15_000)
+  pty.write('exit 0\r')
+  assert.equal((await pty.waitExit(30_000)).code, 0)
+  assert.ok(pty.output().includes('\x1b[?1049l'), 'the prompt still resets the screen')
+  assert.doesNotMatch(pty.output(), LEAVES_ALONE)
+})
+
 test('pty: SIGTERM to vajra reaches the agent, which restores the screen itself', { skip }, async t => {
   const fx = fixture(t)
   const pty = start(t, fx, ['claude'])

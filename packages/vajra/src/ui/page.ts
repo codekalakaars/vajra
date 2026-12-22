@@ -1708,6 +1708,10 @@ ${SIDEBAR_JS}
     if ((draft.rights || []).some(function (entry) { return entry.isDir && entry.path !== ''; })) {
       line(box, 'Folder changes can affect items inside. Their rows show saved rights unless those items are also staged.', 'muted');
     }
+    var noReplace = (draft.rights || []).filter(function (entry) { return entry.isDir && entry.path !== '' && ctlLevelOf(true, entry.after, false) === 'edit'; });
+    if (noReplace.length) {
+      line(box, 'Many edit tools save by replacing the file, which Edit does not allow: ' + noReplace.map(function (entry) { return entry.path + '/'; }).join(', ') + '. Choose Edit and delete if the agent should work there normally.');
+    }
     if (draft.git) line(box, 'Git access: ' + gitWord(draft.git.from) + ' \\u2192 ' + gitWord(draft.git.to), 'mono');
     var explanation = ctlChangeDetail({ reasons: draft.reasons || [] }, status.preview);
     if (explanation) line(box, explanation);

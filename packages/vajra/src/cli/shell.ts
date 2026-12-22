@@ -244,9 +244,11 @@ function reusedGrants(selector: string, projectRoot: string, typed: SessionGrant
   return { allowWrite: merge(earlier.grants.allowWrite, typed.allowWrite), allowDelete: merge(earlier.grants.allowDelete, typed.allowDelete), denyRead: merge(earlier.grants.denyRead, typed.denyRead) }
 }
 
+// Entering the alternate screen first saves the cursor where it is. Without that, leaving a screen the agent has already left
+// moves the cursor back to an older place (seen in tmux), and what follows is printed over the agent's last lines.
 function resetTerminal(): void {
   if (!process.stdout.isTTY) return
-  try { process.stdout.write('\x1b[?1049l\x1b[?25h\x1b[?2004l\x1b[?1000l\x1b[?1006l\x1b[0m\r\n', () => {}) } catch {}
+  try { process.stdout.write('\x1b[?1049h\x1b[?1049l\x1b[?25h\x1b[?2004l\x1b[?1000l\x1b[?1006l\x1b[0m\r\n', () => {}) } catch {}
   spawnSync('sh', ['-c', "trap '' TTOU TTIN; exec stty sane"], { stdio: 'inherit' })
 }
 

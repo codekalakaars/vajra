@@ -2620,6 +2620,20 @@ test('dashboard: row hints sit in the access container and keep the full sentenc
   assert.equal(lockedHint.title, 'create is not supported here; use write to allow changes throughout the folder')
 })
 
+test('dashboard: the review says when a folder gets Edit without delete, which many edit tools cannot use', async () => {
+  const right = (path, isDir, write, del) => ({ path, isDir, before: { read: true, write: false, delete: false, create: false }, after: { read: true, write, delete: del, create: false } })
+  const review = async rights => {
+    const control = { 'sess-1': uiControl({ draft: { rights, git: null, reasons: ['rights changed (a path rule)'], conflict: null }, preview: { agent: 'claude', resume: 'claude --continue', dropped: [], others: [] } }) }
+    const { harness: h } = bootDashboard({ sessions: [uiSummary('sess-1')], details: { 'sess-1': uiDetail() }, control })
+    await h.flush()
+    h.click(h.button('Review unsaved changes'))
+    await h.flush()
+    return h.textOf('draft-review')
+  }
+  assert.match(await review([right('docs', true, true, false), right('src', true, true, true), right('lib', true, true, false)]), /save by replacing the file, which Edit does not allow: docs\/, lib\/\. Choose Edit and delete/)
+  for (const fine of [right('src', true, true, true), right('src', true, false, false), right('a.txt', false, true, false)]) assert.doesNotMatch(await review([fine]), /save by replacing/)
+})
+
 test('dashboard: staged changes are reviewed with the restart preview, saved with one action, and discardable as a batch', async () => {
   const draft = {
     rights: [{ path: 'a.txt', isDir: false, before: { read: true, write: false, delete: false, create: false }, after: { read: true, write: true, delete: false, create: false } }],

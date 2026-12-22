@@ -200,6 +200,12 @@ once the first release is published.
 
 ### Fixed
 
+- **A session no longer prints over earlier terminal output.** In some terminals
+  (seen in tmux), once a full-screen program had run in a `vajra` shell, every
+  later prompt was written over the output above it. The lines Vajra prints when
+  an agent restarts or ends had the same fault.
+- **The dashboard says what Edit on a folder does not allow.** Many edit tools save
+  by replacing the file, which needs **Edit and delete**.
 - **No false `GIT SECURITY FAILURE` when commit mode is first turned on.** The empty
   placeholder files Vajra makes for it were reported as changed. Anything with
   content, and any change during a session, is still reported.

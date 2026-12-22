@@ -166,7 +166,7 @@ export const CONTROL_RENDER_JS: string = String.raw`
     if (key === 'hidden') return 'Hidden: the agent cannot see or read this path at all.';
     if (key === 'read') return isDir ? 'Read only: the agent can read this folder and its contents but cannot change, add or remove anything here.' : 'Read only: the agent can read this file but cannot change or remove it.';
     if (key === 'add') return 'Add new files: the agent can create files and folders here but cannot change or remove existing ones.';
-    if (key === 'edit') return isDir ? 'Edit: the agent can read, change existing files and add new ones here, but cannot delete anything.' : 'Edit: the agent can read and change this file, but cannot delete it.';
+    if (key === 'edit') return isDir ? 'Edit: the agent can read, change existing files and add new ones here, but cannot delete or replace anything. Many edit tools save by replacing the file and need Edit and delete.' : 'Edit: the agent can read and change this file, but cannot delete it.';
     return 'Edit and delete: the agent can read, change, add and delete files and folders here.';
   }
   function ctlLevelOf(isDir, rights, isRoot) {
