@@ -237,7 +237,9 @@ applied onto the pending policy as it stands, keeping that edit.
 In **File permissions** the columns are **Path** and **Agent access**, with
 one row per file and folder. Each editable row offers the levels that apply:
 folders can be Hidden, Read only, Add new files, Edit or Edit and delete;
-files stop at Edit; the project root chooses Read only or Add new files. The
+files stop at Edit; the project root chooses Read only or Add new files. Many
+edit tools save by replacing the file, so a folder an agent should work in
+normally needs Edit and delete; the review panel says so for a folder at Edit. The
 tree offers only levels the policy loader and view planner accept: a child
 cannot lose its folder's Edit or Edit and delete, a folder that allows adding
 new files blocks Hidden on its direct children, and the root drops Add new
