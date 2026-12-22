@@ -554,7 +554,7 @@ test('9. two dashboards started at the same instant: exactly one wins and the re
       const reported = pair.filter(u => /already running/.test(u.text))
       return started.length === 1 && reported.length === 1 ? { started, reported } : null
     }, `round ${round}: one dashboard to win and the other to report it`, 20_000, () => pair.map(u => u.text).join('\n---\n'))
-    const loserExit = await Promise.race([winner.reported[0].exited, delay(10_000).then(() => null)])
+    const loserExit = await Promise.race([winner.reported[0].exited, delay(10_000, undefined, { ref: false }).then(() => null)])
     assert.ok(loserExit !== null, 'the losing dashboard did not exit')
     assert.equal(loserExit.code, 0, `the losing dashboard exited ${loserExit.code}: ${winner.reported[0].text}`)
     const record = JSON.parse(readFileSync(uiFile, 'utf-8'))

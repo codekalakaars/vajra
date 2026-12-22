@@ -84,7 +84,7 @@ export function spawnPty({ argv, cwd, env, cols = 80, rows = 24 }) {
     }),
     waitExit: (ms = 30_000) => Promise.race([
       exitPromise,
-      delay(ms).then(() => { throw new Error(`timed out waiting for the pty command to exit\n--- output ---\n${pty.output()}`) }),
+      delay(ms, undefined, { ref: false }).then(() => { throw new Error(`timed out waiting for the pty command to exit\n--- output ---\n${pty.output()}`) }),
     ]),
     exited: () => exitInfo,
     async waitFor(predicate, what, ms = 30_000) {

@@ -129,7 +129,7 @@ test('status lists a running session and stop ends it (outer process gone)', { s
   const stopped = fx.run(['stop', view.id])
   assert.equal(stopped.status, 0, `${stopped.stdout}\n${stopped.stderr}`)
   assert.match(stopped.stdout, /Stopped/)
-  const end = await Promise.race([exited, delay(10_000).then(() => null)])
+  const end = await Promise.race([exited, delay(10_000, undefined, { ref: false }).then(() => null)])
   assert.ok(end !== null, 'the vajra run process did not exit after stop')
   assert.ok(await waitFor(() => processGone(child.pid)), 'the outer process is still there after stop')
 

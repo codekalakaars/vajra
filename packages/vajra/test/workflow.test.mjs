@@ -511,7 +511,7 @@ test('missing includes warn and pin their nearest safe parent; an explicit writa
 test('a Git config reference that traverses a symlink refuses startup', { skip }, t => {
   const root = project(t)
   commitMode(root)
-  const outside = join(dirname(root), 'vajra-config-outside.conf')
+  const outside = `${root}-outside.conf`
   writeFileSync(outside, '[core]\n hooksPath = /tmp/hooks\n')
   t.after(() => rmSync(outside, { force: true }))
   symlinkSync(outside, join(root, 'src', 'linked.conf'))
