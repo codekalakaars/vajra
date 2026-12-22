@@ -871,3 +871,115 @@ test('bytes are reported per host while a tunnel is open, and exactly once in al
   await closing
   assert.deepEqual([...seen], ['example.com:443'])
 })
+
+test('removeAllow refuses the next CONNECT and closes the open connections to that host only', async t => {
+  const upstream = await echoServer(t)
+  const { proxy: instance, socketPath } = await proxy(t, {
+    allow: ['example.com:443', 'kept.example:443'],
+    connector: () => net.connect({ host: '127.0.0.1', port: upstream.port }),
+  })
+  const open = async host => {
+    const client = await openClient(socketPath)
+    client.on('error', () => {})
+    t.after(() => client.destroy())
+    const read = reader(client)
+    client.write(`CONNECT ${host}:443 HTTP/1.1\r\n\r\n`)
+    return { client, head: await read.readHeader(), read }
+  }
+  const removed = await open('example.com')
+  const second = await open('example.com')
+  const kept = await open('kept.example')
+  for (const { head } of [removed, second, kept]) assert.match(head, /^HTTP\/1\.1 200/)
+
+  instance.removeAllow(['example.com:443', 'never.listed:443'])
+  await Promise.all([closed(removed.client), closed(second.client)])
+  assert.match((await open('example.com')).head, /^HTTP\/1\.1 403/)
+  assert.equal(kept.client.destroyed, false)
+  assert.match((await open('kept.example')).head, /^HTTP\/1\.1 200/)
+
+  instance.addAllow(['example.com:443'])
+  assert.match((await open('example.com')).head, /^HTTP\/1\.1 200/, 'a removed host can be added again')
+})
+
+test('a host removed while its connection is still being made is refused', async t => {
+  const upstream = await echoServer(t)
+  let dialled
+  const dialling = new Promise(resolve => { dialled = resolve })
+  let looked
+  const looking = new Promise(resolve => { looked = resolve })
+  const sockets = []
+  const during = async (overrides, reached) => {
+    const { proxy: instance, socketPath } = await proxy(t, overrides)
+    const answer = exchange(socketPath, 'CONNECT example.com:443 HTTP/1.1\r\n\r\n')
+    await reached
+    instance.removeAllow(['example.com:443'])
+    return replyOf(await answer)
+  }
+  let dialledAfterLookup = false
+  const lookup = await during({
+    resolver: async () => { looked(); await delay(100); return [{ address: PUBLIC, family: 4 }] },
+    connector: () => { dialledAfterLookup = true; return net.connect({ host: '127.0.0.1', port: upstream.port }) },
+  }, looking)
+  assert.equal(lookup.status, 403)
+  assert.equal(dialledAfterLookup, false, 'a removed host is not contacted once the lookup returns')
+  const connect = await during({
+    connector: () => {
+      const socket = new net.Socket()
+      sockets.push(socket)
+      setTimeout(() => { if (!socket.destroyed) socket.connect({ host: '127.0.0.1', port: upstream.port }) }, 100)
+      dialled()
+      return socket
+    },
+  }, dialling)
+  assert.equal(connect.status, 403)
+  assert.ok(sockets.every(socket => socket.destroyed))
+})
+
+test('removing a host drops the connection being dialled for it, and tries no other address, even if it is added back', async t => {
+  for (const addBack of [false, true]) {
+    const tried = []
+    let dialled
+    const dialling = new Promise(resolve => { dialled = resolve })
+    const { proxy: instance, socketPath } = await proxy(t, {
+      resolver: resolverOf(PUBLIC, PUBLIC2),
+      connector: ({ address }) => {
+        const socket = new net.Socket()
+        tried.push({ address, socket })
+        dialled()
+        return socket
+      },
+    })
+    const answer = exchange(socketPath, 'CONNECT example.com:443 HTTP/1.1\r\n\r\n')
+    await dialling
+    instance.removeAllow(['example.com:443'])
+    if (addBack) instance.addAllow(['example.com:443'])
+    assert.equal(tried[0].socket.destroyed, true, 'dropped at once')
+    assert.equal(replyOf(await answer).status, 403)
+    assert.deepEqual(tried.map(entry => entry.address), [PUBLIC])
+    await waitForNoActive(instance)
+  }
+})
+
+test('removing a host drops every racing dial for it and starts none of the waiting ones', async t => {
+  const dials = []
+  let twoDialled
+  const racing = new Promise(resolve => { twoDialled = resolve })
+  const { proxy: instance, socketPath } = await proxy(t, {
+    resolver: resolverOf(PUBLIC, PUBLIC2, '93.184.216.36'),
+    limits: { connectStaggerMs: 60 },
+    connector: ({ address }) => {
+      const socket = new net.Socket()
+      dials.push({ address, socket })
+      if (dials.length === 2) twoDialled()
+      return socket
+    },
+  })
+  const answer = exchange(socketPath, 'CONNECT example.com:443 HTTP/1.1\r\n\r\n')
+  await racing
+  instance.removeAllow(['example.com:443'])
+  assert.ok(dials.every(dial => dial.socket.destroyed), 'both are dropped at once')
+  assert.equal(replyOf(await answer).status, 403)
+  await delay(150)
+  assert.equal(dials.length, 2)
+  await waitForNoActive(instance)
+})

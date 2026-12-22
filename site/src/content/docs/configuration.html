@@ -64,7 +64,7 @@
 <tr><td><code>--policy &lt;path&gt;</code></td><td>One session, as given (omitted keys from configuration/defaults); no trust prompt; source and SHA-256 recorded in the session&rsquo;s permission revisions. Cannot combine with <code>--preset</code>.</td></tr>
 <tr><td><code>--preset balanced|review</code></td><td>One in-memory preset, over your configuration&rsquo;s <code>preset</code>; nothing written.</td></tr>
 <tr><td>Your configuration</td><td>Per-agent and default settings; applies with the preset and fills keys a <code>--policy</code> file omits.</td></tr>
-<tr><td>Dashboard edits</td><td>Only the selected running session&rsquo;s pending rules; rights/Git restart it, a network allow addition applies live; each change appends a permissions revision. No checkout file.</td></tr>
+<tr><td>Dashboard edits</td><td>Only the selected running session&rsquo;s pending rules; rights/Git restart it, adding or removing a network host applies live; each change appends a permissions revision. No checkout file.</td></tr>
 <tr><td>Legacy <code>vajra trust</code></td><td>Records the SHA-256 of a checkout <code>.vajra.json</code> for file management only; it authorises nothing because that file is never read at launch. Use <code>--policy &lt;path&gt;</code> or the dashboard instead.</td></tr>
 </tbody></table></div>
 <div class="callout"><p><strong>When your configuration contributed</strong> to a session, the startup line ends with <code>config: &lt;agent&gt;</code> (or <code>config: default</code>).</p></div>

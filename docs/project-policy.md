@@ -140,9 +140,9 @@ exactly what is enforced.
 
 - An empty restricted list is allowed: no hosts at all.
 - Tools that ignore the proxy variables get no network.
-- **While running**, adding a host in the dashboard applies at once and is
-  recorded as a new permissions revision. Removing one, or switching mode,
-  waits for a restart.
+- **While running**, adding or removing a host in the dashboard applies at once
+  and is recorded as a new permissions revision. Switching mode waits for a
+  restart.
 
 ## The `env` key
 

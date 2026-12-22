@@ -281,3 +281,24 @@ test('SNI: a refused handshake counts no bytes, and an accepted one counts its h
   await new Promise(resolve => setTimeout(resolve, 50))
   assert.deepEqual(traffic, [{ host: 'allowed.example', port: 443, sent: hello.length, received: hello.length }])
 })
+
+test('SNI: removing a host cuts a tunnel whose handshake is half sent, and one that is under way', async t => {
+  const hello = clientHello('allowed.example')
+  const waiting = await fixture(t)
+  const half = await tunnel(t, waiting.socketPath)
+  half.write(hello.subarray(0, 30))
+  await new Promise(resolve => setTimeout(resolve, 50))
+  waiting.proxy.removeAllow(['allowed.example:443'])
+  await readAll(half)
+  await settled(waiting.proxy)
+  assert.equal(Buffer.concat(waiting.received).length, 0)
+  assert.deepEqual(waiting.decisions.map(decision => decision.kind), ['allowed'], 'the cut is not recorded as a failure of the host')
+
+  const open = await fixture(t)
+  const socket = await tunnel(t, open.socketPath)
+  const echoed = readAll(socket, hello.length)
+  socket.write(hello)
+  await echoed
+  open.proxy.removeAllow(['allowed.example:443'])
+  await settled(open.proxy)
+})

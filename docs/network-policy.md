@@ -98,9 +98,9 @@ versioned data: they are never fetched or updated while a shell runs.
 `vajra config show` and the [dashboard](dashboard.md) show the resulting
 list.
 
-**Changing it while running:** adding a host in the dashboard works at once
-and appends a permissions revision. Removing a host or switching mode waits for
-a restart.
+**Changing it while running:** adding or removing a host in the dashboard works
+at once and appends a permissions revision. Removing a host also closes its open
+connections. Switching mode waits for a restart.
 
 ### Agent presets
 

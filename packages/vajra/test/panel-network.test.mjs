@@ -99,6 +99,36 @@ test('a typed allow refuses everything the parser refuses, and leaves the file u
   assert.equal((await call('/api/network/allow', { method: 'POST', body: { host: 7 } })).status, 400)
 })
 
+test('removing a host takes it out, splits a preset it came from, and refuses what is not listed', async (t) => {
+  const { call, root, file } = await panel(t, { policy: { ...restrictedPolicy, network: { mode: 'restricted', presets: ['maven', 'gradle'], allow: ['allowed.example:443'] } } })
+  const remove = host => call('/api/network/remove', { method: 'POST', body: { host } })
+  const before = loadProjectPolicy(root).network.effective
+  const without = (...hosts) => before.filter(host => !hosts.includes(host))
+
+  assert.equal((await remove('allowed.example:443')).status, 200)
+  assert.deepEqual(savedNetwork(root), { mode: 'restricted', presets: ['maven', 'gradle'] })
+
+  assert.equal((await remove('services.gradle.org:443')).status, 200)
+  assert.deepEqual(savedNetwork(root), { mode: 'restricted', presets: ['maven'], allow: ['plugins.gradle.org:443'] })
+  assert.deepEqual(loadProjectPolicy(root).network.effective, without('allowed.example:443', 'services.gradle.org:443'), 'the hosts the presets shared stay')
+
+  const kept = readFile(file)
+  for (const host of ['allowed.example:443', 'never.example:443', '*', '', 7]) {
+    assert.equal((await remove(host)).status, 400, String(host))
+    assert.equal(readFile(file), kept)
+  }
+  for (const host of loadProjectPolicy(root).network.effective) assert.equal((await remove(host)).status, 200)
+  assert.deepEqual(loadProjectPolicy(root).network.effective, [])
+  assert.equal(loadProjectPolicy(root).network.mode, 'restricted', 'an empty list is still restricted')
+})
+
+test('removing a host while the network is open is refused', async (t) => {
+  const { call } = await panel(t, { policy: { version: 1, paths: {} } })
+  const res = await call('/api/network/remove', { method: 'POST', body: { host: 'a.example:443' } })
+  assert.equal(res.status, 400)
+  assert.match((await res.json()).error, /network is open/)
+})
+
 test('adding a host while the file says open is refused and changes nothing', async (t) => {
   const open = { version: 1, paths: {} }
   const { call, file } = await panel(t, { policy: open })

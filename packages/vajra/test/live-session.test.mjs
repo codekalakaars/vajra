@@ -119,6 +119,55 @@ test('an Allow is applied to the running session with no restart; a rights chang
   assert.deepEqual(stillPending.change.added, ['third.example:443'])
 })
 
+test('a removed host is refused by the running session at once, with no restart, and the removal is recorded', { skip }, async t => {
+  const probe = `
+import net from 'node:net'
+import { appendFileSync, writeFileSync } from 'node:fs'
+const proxy = new URL(process.env.HTTPS_PROXY)
+const ask = () => new Promise(resolve => {
+  const socket = net.connect(Number(proxy.port), proxy.hostname)
+  socket.setTimeout(8000, () => { socket.destroy(); resolve('timeout') })
+  socket.on('connect', () => socket.write('CONNECT first.example:443 HTTP/1.1\\r\\n\\r\\n'))
+  socket.on('data', chunk => { socket.destroy(); resolve(chunk.toString().split('\\r')[0]) })
+  socket.on('error', error => resolve(error.code))
+})
+for (;;) { appendFileSync('src/answers', await ask() + '\\n'); await new Promise(r => setTimeout(r, 100)) }
+`.replaceAll('\\\\', '\\')
+  const s = await session(t, `echo ${Buffer.from(probe).toString('base64')} | base64 -d > src/probe.mjs; node src/probe.mjs`)
+  const answers = () => { try { return readFileSync(join(s.project, 'src', 'answers'), 'utf-8').trim().split('\n') } catch { return [] } }
+  const until = async check => { for (let i = 0; i < 300 && !check(); i++) await delay(50); return check() }
+  // The name does not exist, so while it is listed the proxy answers that it cannot reach it, which is not a refusal.
+  assert.ok(await until(() => answers().some(line => /^HTTP\/1\.1 50[24]/.test(line))), `${answers()}\n${s.stderr()}`)
+  assert.ok(!answers().some(line => /403/.test(line)))
+
+  const removed = (await s.call('/api/network/remove', { host: 'first.example:443' })).body
+  assert.equal(removed.live, true, JSON.stringify(removed))
+  assert.ok(await until(() => / 403 /.test(answers().at(-1))), answers().slice(-3).join('\n'))
+  assert.equal(s.child.exitCode, null)
+  assert.equal((await s.call('/api/status')).body.change.kind, 'none')
+  assert.deepEqual((await s.call('/api/network')).body.applied.effective, [])
+  assert.deepEqual(s.recorded().permissions.at(-1).record.network.hosts, [])
+})
+
+test('a settings change after a removal records the network as it now is, and a removal keeps the changed setting', { skip }, async t => {
+  const s = await session(t)
+  for (let i = 0; i < 200 && !existsSync(join(s.project, 'src', 'ready')); i++) await delay(50)
+  assert.equal((await s.call('/api/network/allow', { host: 'second.example:443' })).body.live, true)
+  assert.equal((await s.call('/api/network/remove', { host: 'first.example:443' })).body.live, true)
+  assert.equal((await s.call('/api/settings', { name: 'clipboardImages', value: false })).body.live, true)
+  assert.equal((await s.call('/api/network/allow', { host: 'third.example:443' })).body.live, true)
+  const records = s.recorded().permissions.map(row => row.record)
+  assert.deepEqual(records.map(record => [...record.network.hosts].sort()), [
+    ['first.example:443'],
+    ['first.example:443', 'second.example:443'],
+    ['second.example:443'],
+    ['second.example:443'],
+    ['second.example:443', 'third.example:443'],
+  ])
+  assert.deepEqual(records.at(-2).rules.network.allow, ['second.example:443'])
+  assert.equal(records.at(-1).settings.clipboardImages.value, false)
+})
+
 test('Apply restarts only when a restart is needed', { skip }, async t => {
   const s = await session(t)
   for (let i = 0; i < 200 && !existsSync(join(s.project, 'src', 'ready')); i++) await delay(50)

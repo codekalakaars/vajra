@@ -33,15 +33,21 @@ export const CONTROL_RENDER_JS: string = String.raw`
   function ctlEffectiveNetwork(data) {
     return (data && data.pending) || (data && data.applied) || null;
   }
+  // Hosts taken off the pending rules that the running shell can still reach.
+  function ctlRemovedHosts(applied, pending) {
+    if (!applied || !pending || applied.mode !== 'restricted' || pending.mode !== 'restricted') return [];
+    var kept = pending.effective || [];
+    return (applied.effective || []).filter(function (host) { return kept.indexOf(host) < 0; });
+  }
   // One plain status line instead of a field list: who can the agent reach right now?
-  function ctlNetworkStatusText(network) {
+  function ctlNetworkStatusText(network, stillReachable) {
     if (!network) return 'No network rules yet';
     if (network.mode === 'open') return 'Open \u2014 the agent shares your network';
-    var count = (network.effective || []).length;
+    var count = (network.effective || []).length + (stillReachable || 0);
     return 'Restricted \u2014 the agent can reach ' + count + ' host' + (count === 1 ? '' : 's');
   }
   // The host list directly, grouped under the preset that allows each host; hosts the developer added themselves are marked.
-  function ctlRenderNetworkHosts(into, network) {
+  function ctlRenderNetworkHosts(into, network, removal) {
     if (!network) return;
     if (network.mode === 'open') { ctlLine(into, 'Network restrictions are off in open mode.', 'muted'); return; }
     var presets = network.presets || [];
@@ -81,6 +87,7 @@ export const CONTROL_RENDER_JS: string = String.raw`
         var row = ctlEl('div', 'host-row');
         row.appendChild(ctlEl('span', 'mono', host));
         if (allow.indexOf(host) >= 0) row.appendChild(ctlEl('span', 'badge host-added', 'added by you'));
+        if (removal) removal(row, host);
         box.appendChild(row);
       });
       into.appendChild(box);
@@ -104,6 +111,10 @@ export const CONTROL_RENDER_JS: string = String.raw`
     if (presetsRemoved.length) lines.push('Presets removed: ' + presetsRemoved.map(function (p) { return ctlPresetLabel(p); }).join(', '));
     if (allowAdded.length) lines.push('Hosts added: ' + allowAdded.join(', '));
     if (allowRemoved.length) lines.push('Hosts removed: ' + allowRemoved.join(', '));
+    var removed = ctlRemovedHosts(applied, pending);
+    var unnamed = removed.filter(function (h) { return allowRemoved.indexOf(h) < 0; });
+    if (unnamed.length) lines.push('Hosts removed: ' + unnamed.join(', '));
+    if (removed.length) lines.push(removed.join(', ') + ' can still be reached until the restart.');
     if (!lines.length) {
       var effApplied = applied.effective || [], effPending = pending.effective || [];
       var effAdded = effPending.filter(function (h) { return effApplied.indexOf(h) < 0; });

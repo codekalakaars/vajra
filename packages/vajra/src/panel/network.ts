@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { isValidDnsName, looksLikeIpLiteral } from '../network/address.js'
 import type { NetworkDenial } from '../network/session.js'
-import { parseNetworkPolicy, type NetworkMode, type NetworkPolicy } from '../guard/network-policy.js'
+import { NETWORK_PRESETS, parseNetworkPolicy, type NetworkMode, type NetworkPolicy } from '../guard/network-policy.js'
 import { POLICY_FILE } from '../guard/project-policy.js'
 import { checkedPolicyText, panelBaseNetwork, readPanelPolicyObject, RightsError, writePolicyFile, type PanelPreset } from './rights.js'
 
@@ -58,6 +58,23 @@ export function networkAllowTop(top: Record<string, unknown>, rawEntry: unknown)
   return { top: { ...top, version: 1, network: nextNetwork }, network: parseNetworkPolicy(nextNetwork) }
 }
 
+// A preset is a fixed list, so taking one of its hosts away replaces the preset with the hosts that are left.
+export function networkRemoveTop(top: Record<string, unknown>, rawEntry: unknown): { top: Record<string, unknown>; network: NetworkPolicy } {
+  if (typeof rawEntry !== 'string') throw new RightsError('"host" must be a string')
+  const current = parseNetworkPolicy(networkOf(top))
+  if (current.mode !== 'restricted') {
+    throw new RightsError('the network is open, so there is no allowlist to remove from. Switch the mode to restricted first')
+  }
+  if (!current.effective.includes(rawEntry)) throw new RightsError(`${JSON.stringify(rawEntry)} is not in the allowlist`)
+  const holds = (preset: string): boolean => (NETWORK_PRESETS[preset] ?? []).includes(rawEntry)
+  const presets = current.presets.filter(preset => !holds(preset))
+  const covered = new Set(presets.flatMap(preset => [...(NETWORK_PRESETS[preset] ?? [])]))
+  const left = current.presets.filter(holds).flatMap(preset => [...(NETWORK_PRESETS[preset] ?? [])]).filter(host => !covered.has(host))
+  const allow = [...new Set([...current.allow, ...left])].filter(host => host !== rawEntry)
+  const nextNetwork = networkObject('restricted', presets, allow)
+  return { top: { ...top, version: 1, network: nextNetwork }, network: parseNetworkPolicy(nextNetwork) }
+}
+
 export function networkModeTop(top: Record<string, unknown>, rawMode: unknown, confirmation: unknown): { top: Record<string, unknown>; network: NetworkPolicy } {
   if (rawMode !== 'open' && rawMode !== 'restricted') throw new RightsError('"mode" must be "open" or "restricted"')
   const mode: NetworkMode = rawMode
@@ -78,6 +95,12 @@ export function networkModeTop(top: Record<string, unknown>, rawMode: unknown, c
 
 export function saveNetworkAllow(projectRoot: string, rawEntry: unknown, preset: PanelPreset | undefined = undefined): NetworkPolicy {
   const result = networkAllowTop(readTop(projectRoot, preset), rawEntry)
+  writePolicyFile(projectRoot, result.top, preset)
+  return result.network
+}
+
+export function saveNetworkRemove(projectRoot: string, rawEntry: unknown, preset: PanelPreset | undefined = undefined): NetworkPolicy {
+  const result = networkRemoveTop(readTop(projectRoot, preset), rawEntry)
   writePolicyFile(projectRoot, result.top, preset)
   return result.network
 }

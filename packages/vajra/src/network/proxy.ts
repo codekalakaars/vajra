@@ -77,6 +77,7 @@ export interface EgressProxy {
   readonly socketPath: string
   readonly stats: ProxyStats
   addAllow(entries: readonly string[]): void
+  removeAllow(entries: readonly string[]): void
   close(): Promise<void>
 }
 
@@ -163,7 +164,13 @@ function requirePrivateDirectory(socketPath: string): void {
 
 // A fatal unrecognized_name alert, so a TLS client reports a refused name instead of a dropped connection.
 const NAME_ALERT = Buffer.from([21, 3, 1, 0, 2, 2, 112])
-const ALERT_LINGER_MS = 1000
+
+interface Route {
+  client: Socket
+  upstreams: Set<Socket>
+  open: boolean
+  revoked: boolean
+}
 
 const TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
 
@@ -366,6 +373,8 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
   const stats: ProxyStats = { connections: 0, allowed: 0, denied: 0, failed: 0, active: 0 }
   const sockets = new Set<Socket>()
   const meters = new Set<() => void>()
+  // The requests under way and the open tunnels for each named host, so removing the host can end them.
+  const routes = new Map<string, Set<Route>>()
   let closing = false
 
   const track = (socket: Socket): Socket => {
@@ -383,6 +392,26 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
     } catch {
       // A logging callback must never take the proxy down.
     }
+  }
+
+  // Follows one request from the allowlist check until its client is gone. Revoking is remembered on the request, so removing a host and adding it back does not let through one that was under way.
+  const follow = (target: string, client: Socket): Route => {
+    const route: Route = { client, upstreams: new Set(), open: false, revoked: false }
+    const held = routes.get(target) ?? new Set<Route>()
+    routes.set(target, held)
+    held.add(route)
+    client.once('close', () => {
+      held.delete(route)
+      if (held.size === 0 && routes.get(target) === held) routes.delete(target)
+    })
+    return route
+  }
+
+  // An open tunnel is cut. A request still being connected loses its attempts and is then answered with a refusal.
+  const revoke = (route: Route): void => {
+    route.revoked = true
+    for (const upstream of route.upstreams) upstream.destroy(new Error('the host was removed from the allowlist'))
+    if (route.open) route.client.destroy()
   }
 
   const connectOne = (address: string, family: number, port: number, onSocket?: (socket: Socket) => void): Promise<Socket> => new Promise((resolve, reject) => {
@@ -429,10 +458,10 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
     if (socket.readyState === 'open' && (socket.remoteAddress !== undefined || socket.remotePort !== undefined)) connected()
   })
 
-  // Tries the checked addresses in turn without waiting out a dead one: the next starts when one fails or after a short delay, the first to answer is kept, and the rest are dropped.
-  const connectFirst = (records: readonly ResolvedAddress[], port: number): Promise<Socket> => new Promise((resolve, reject) => {
+  // Tries the checked addresses in turn without waiting out a dead one: the next starts when one fails or after a short delay, the first to answer is kept, and the rest are dropped. Closing the proxy or removing the host ends it.
+  const connectFirst = (records: readonly ResolvedAddress[], port: number, route: Route): Promise<Socket> => new Promise((resolve, reject) => {
     const queue = alternateFamilies(records)
-    const attempts = new Set<Socket>()
+    const stopped = (): boolean => closing || route.revoked
     let pending = 0
     let settled = false
     let stagger: NodeJS.Timeout | undefined
@@ -440,8 +469,8 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
       clearTimeout(stagger)
       const record = queue.shift()
       if (record === undefined) return
-      if (closing) {
-        if (pending === 0) reject(new Error('the proxy is closing'))
+      if (stopped()) {
+        if (pending === 0) reject(new Error('the connection was given up'))
         return
       }
       if (queue.length > 0) {
@@ -449,19 +478,19 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
         stagger.unref?.()
       }
       pending++
-      connectOne(record.address, record.family, port, socket => attempts.add(socket)).then(socket => {
+      connectOne(record.address, record.family, port, socket => route.upstreams.add(socket)).then(socket => {
         if (settled) {
           socket.destroy()
           return
         }
         settled = true
         clearTimeout(stagger)
-        for (const other of attempts) if (other !== socket) other.destroy()
+        for (const other of route.upstreams) if (other !== socket) other.destroy()
         resolve(socket)
       }, error => {
         pending--
         if (settled) return
-        if (queue.length > 0 && !closing) next()
+        if (queue.length > 0 && !stopped()) next()
         else if (pending === 0) reject(error)
       })
     }
@@ -517,7 +546,7 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
   }
 
   // The CONNECT name only picks the address. Many hosts share one address, and the server there goes by the name in the TLS handshake, so that name has to be the allowed one before any byte is passed on.
-  const checkHello = (client: Socket, upstream: Socket, host: string, port: number, first: Buffer): void => {
+  const checkHello = (client: Socket, upstream: Socket, host: string, port: number, first: Buffer, route: Route): void => {
     const reader = new ClientHelloReader()
     const held: Buffer[] = []
     let settled = false
@@ -535,14 +564,15 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
     // Recorded as 'failed', not 'denied': the dashboard offers to allow a denied host, and this one already is.
     const refuse = (reason: string, tls: boolean): void => {
       if (!settle()) return
-      if (!closing) decide(host, port, false, 'failed', `Refused a connection through ${host}:${port}: ${reason}.`)
+      // A handshake cut short because the proxy closed or the host was removed says nothing about the host.
+      if (!closing && !route.revoked) decide(host, port, false, 'failed', `Refused a connection through ${host}:${port}: ${reason}.`)
       upstream.destroy()
       if (client.destroyed) return
       if (tls) client.end(NAME_ALERT)
       else client.end()
       // Whatever else it sends is dropped, and reading on is how its close is noticed.
       client.resume()
-      const linger = setTimeout(() => client.destroy(), ALERT_LINGER_MS)
+      const linger = setTimeout(() => client.destroy(), limits.refusalLingerMs)
       linger.unref?.()
       client.once('close', () => clearTimeout(linger))
     }
@@ -614,7 +644,8 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
       if (finished) return
       finished = true
       detachHeader()
-      decide(host, port, false, kind, message.trim())
+      // Closing the proxy destroys its attempts, which must not be recorded as a host that did not answer.
+      if (!closing) decide(host, port, false, kind, message.trim())
       reply(client, status, message, limits.refusalLingerMs)
     }
     const onData = (chunk: Buffer): void => {
@@ -693,10 +724,14 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
         finish(403, `Denied port ${port}; only TCP ${ALLOWED_PORTS.join(', ')} is permitted.\n`, host, port)
         return
       }
-      if (options.learn !== true && !allow.has(`${host}:${port}`)) {
+      const refuse = (): void => {
         finish(403, `Denied ${host}:${port}; add it to this session's network allowlist in the dashboard (vajra ui).\n`, host, port)
+      }
+      if (options.learn !== true && !allow.has(`${host}:${port}`)) {
+        refuse()
         return
       }
+      const route = follow(`${host}:${port}`, client)
 
       let records: readonly ResolvedAddress[]
       try {
@@ -714,6 +749,10 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
           port,
           'failed',
         )
+        return
+      }
+      if (route.revoked) {
+        refuse()
         return
       }
       if (!Array.isArray(records) || records.length === 0) {
@@ -735,12 +774,19 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
 
       let upstream: Socket
       try {
-        upstream = await connectFirst(checked, port)
+        upstream = await connectFirst(checked, port, route)
       } catch (error) {
-        // Closing the proxy destroys its attempts, which must not be recorded as a host that did not answer.
-        if (closing) return
+        if (route.revoked) {
+          refuse()
+          return
+        }
         const message = error instanceof Error ? error.message : String(error)
         finish(/timed out/.test(message) ? 504 : 502, `Could not connect to ${host}:${port}: ${message}.\n`, host, port, 'failed')
+        return
+      }
+      if (route.revoked) {
+        upstream.destroy()
+        refuse()
         return
       }
       if (client.destroyed) {
@@ -748,11 +794,12 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
         return
       }
 
+      route.open = true
       client.setTimeout(0)
       finished = true
       client.write('HTTP/1.1 200 Connection Established\r\n\r\n')
       decide(host, port, true, 'allowed', 'allowed')
-      checkHello(client, upstream, host, port, data.subarray(end + 4))
+      checkHello(client, upstream, host, port, data.subarray(end + 4), route)
     }
   }
 
@@ -820,6 +867,12 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
     addAllow(entries: readonly string[]): void {
       for (const entry of entries) {
         if (isValidLiveAllowEntry(entry)) allow.add(entry)
+      }
+    },
+    removeAllow(entries: readonly string[]): void {
+      for (const entry of entries) {
+        if (!allow.delete(entry)) continue
+        for (const route of routes.get(entry) ?? []) revoke(route)
       }
     },
     async close(): Promise<void> {

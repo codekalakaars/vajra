@@ -2744,6 +2744,48 @@ test('dashboard: the Network tab shows a status line, grouped hosts, a restart d
   assert.equal(tabButton(h, 'Settings').className, 'tab active', 'the status line links to the Settings tab')
 })
 
+test('dashboard: a removal that waits for a restart says the host can still be reached', async () => {
+  const { harness: h } = bootDashboard({
+    sessions: [uiSummary('sess-1')],
+    details: { 'sess-1': uiDetail() },
+    control: { 'sess-1': uiControl({
+      applied: { mode: 'restricted', presets: ['npm'], allow: [], effective: ['registry.npmjs.org:443'] },
+      pending: { mode: 'restricted', presets: [], allow: [], effective: [] },
+    }) },
+  })
+  await h.flush()
+  await clickTab(h, 'Network')
+  const text = h.visibleText()
+  assert.match(text, /Restricted — the agent can reach 1 host/)
+  assert.match(text, /Hosts removed: registry\.npmjs\.org:443/)
+  assert.match(text, /can still be reached until the restart/)
+})
+
+test('dashboard: removing a host asks first, then posts it to its own route', async () => {
+  const rules = { mode: 'restricted', presets: [], allow: ['a.example:443', 'b.example:443'], effective: ['a.example:443', 'b.example:443'] }
+  const { harness: h } = bootDashboard({ sessions: [uiSummary('sess-1')], details: { 'sess-1': uiDetail() }, control: { 'sess-1': uiControl({ applied: rules, pending: rules }) } })
+  await h.flush()
+  await clickTab(h, 'Network')
+  const labelled = label => h.all('button').filter(button => button.getAttribute('aria-label') === label)
+  const posts = () => h.fetchCalls.filter(c => c.url === '/api/sessions/sess-1/control/network/remove')
+
+  h.click(labelled('Remove host b.example:443')[0])
+  await h.flush()
+  assert.equal(posts().length, 0, 'the first press only asks')
+  assert.match(h.visibleText(), /Open connections to it are closed/)
+  assert.equal(labelled('Confirm removing host a.example:443').length, 0)
+
+  h.click(labelled('Keep host b.example:443')[0])
+  await h.flush()
+  assert.equal(labelled('Confirm removing host b.example:443').length, 0)
+
+  h.click(labelled('Remove host b.example:443')[0])
+  await h.flush()
+  h.click(labelled('Confirm removing host b.example:443')[0])
+  await h.flush()
+  assert.deepEqual(posts().map(c => c.body), [{ host: 'b.example:443' }])
+})
+
 test('dashboard: identical network rules show the host list directly, without an applied/pending block', async () => {
   const rules = { mode: 'restricted', presets: ['opencode-go'], allow: ['api.example.com:443'], effective: ['api.example.com:443', 'models.opencode.ai:443', 'opencode.ai:443'] }
   const { harness: h } = bootDashboard({
