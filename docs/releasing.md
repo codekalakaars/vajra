@@ -22,7 +22,8 @@ Replace `X.Y.Z` with the version, for example `0.0.2`.
 - Name the new version in `README.md`, `docs/support.md`, and the website:
   `site/src/config/site-config.mjs`, `site/src/data/pages.mjs`,
   `site/src/pages/download.astro` and `site/src/components/Hero.astro`. Update
-  any page that describes what changed.
+  any page that describes what changed, and add the release to the changelog
+  page, `site/src/pages/changelog.astro` (the site check fails without it).
 - These must pass:
 
   ```bash

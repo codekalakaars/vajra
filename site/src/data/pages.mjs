@@ -101,3 +101,4 @@ export const DOCS_PAGES = [
 // descriptions, kept here so the generated llms files have one source too.
 export const HOME_PAGE = { label: "Home", file: "index.html", description: "Vajra is a Linux command-line tool that confines a shell so an AI coding agent cannot act outside one project folder, using bubblewrap, Landlock, seccomp and a restricted network." };
 export const DOWNLOAD_PAGE = { label: "Download", file: "download.html", title: "Download Vajra", description: "Install Vajra 0.0.2, an experimental release, from npm or from source, with its checksums and SBOM." };
+export const CHANGELOG_PAGE = { label: "Changelog", file: "changelog.html", title: "Vajra changelog", description: "The main changes in each Vajra release: what is new, what behaves differently, security fixes and links to the full list." };
