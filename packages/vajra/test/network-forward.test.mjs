@@ -92,3 +92,14 @@ test('a forwarded loopback port serves 64 clients at once', async t => {
   t.after(() => forwarder.close())
   await checkLimit(t, { port, host: '127.0.0.1' })
 })
+
+test('a forwarded connection is closed when the proxy ends without answering', async t => {
+  const path = place(t)
+  await listen(t, socket => socket.end(), [path])
+  const port = await freePort()
+  const forwarder = await startOutwardForward(port, path)
+  t.after(() => forwarder.close())
+  const { served } = visit(t, { port, host: '127.0.0.1' })
+  const timeout = new Promise(resolve => setTimeout(() => resolve('still open'), 1500))
+  assert.equal(await Promise.race([served, timeout]), false)
+})

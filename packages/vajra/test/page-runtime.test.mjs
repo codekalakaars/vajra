@@ -2761,6 +2761,24 @@ test('dashboard: a removal that waits for a restart says the host can still be r
   assert.match(text, /can still be reached until the restart/)
 })
 
+test('dashboard: a host replaced by another counts once until the restart', async () => {
+  const rules = host => ({ mode: 'restricted', presets: [], allow: [host], effective: [host] })
+  const { harness: h } = bootDashboard({ sessions: [uiSummary('sess-1')], details: { 'sess-1': uiDetail() }, control: { 'sess-1': uiControl({ applied: rules('old.example:443'), pending: rules('new.example:443') }) } })
+  await h.flush()
+  await clickTab(h, 'Network')
+  assert.match(h.visibleText(), /Restricted — the agent can reach 1 host(?!s)/)
+})
+
+test('dashboard: a learning run says every host is let through and offers no removal', async () => {
+  const rules = { mode: 'restricted', presets: [], allow: ['a.example:443'], effective: ['a.example:443'] }
+  const { harness: h } = bootDashboard({ sessions: [uiSummary('sess-1')], details: { 'sess-1': uiDetail() }, control: { 'sess-1': uiControl({ applied: rules, pending: rules }) }, networks: { 'sess-1': { learning: true } } })
+  await h.flush()
+  await clickTab(h, 'Network')
+  assert.match(h.visibleText(), /Learning — every host is let through/)
+  assert.doesNotMatch(h.visibleText(), /the agent can reach/)
+  assert.equal(h.all('button').filter(button => (button.getAttribute('aria-label') ?? '').startsWith('Remove host')).length, 0)
+})
+
 test('dashboard: removing a host asks first, then posts it to its own route', async () => {
   const rules = { mode: 'restricted', presets: [], allow: ['a.example:443', 'b.example:443'], effective: ['a.example:443', 'b.example:443'] }
   const { harness: h } = bootDashboard({ sessions: [uiSummary('sess-1')], details: { 'sess-1': uiDetail() }, control: { 'sess-1': uiControl({ applied: rules, pending: rules }) } })

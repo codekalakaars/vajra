@@ -983,3 +983,45 @@ test('removing a host drops every racing dial for it and starts none of the wait
   assert.equal(dials.length, 2)
   await waitForNoActive(instance)
 })
+
+test('removing a host during its name lookup answers at once, and records a refusal even if the lookup then fails', async t => {
+  let fail
+  const decisions = []
+  let looked
+  const looking = new Promise(resolve => { looked = resolve })
+  const { proxy: instance, socketPath } = await proxy(t, {
+    resolver: () => new Promise((_, reject) => { fail = reject; looked() }),
+    onDecision: decision => decisions.push(decision.kind),
+  })
+  const answer = exchange(socketPath, 'CONNECT example.com:443 HTTP/1.1\r\n\r\n', 1000)
+  await looking
+  instance.removeAllow(['example.com:443'])
+  instance.addAllow(['example.com:443'])
+  assert.equal(replyOf(await answer).status, 403)
+  fail(new Error('lookup failed'))
+  await waitForNoActive(instance)
+  assert.deepEqual(decisions, ['denied'])
+})
+
+test('an upload goes on after the server has ended its side', async t => {
+  let uploaded = 0
+  const server = net.createServer({ allowHalfOpen: true }, socket => {
+    socket.on('error', () => {})
+    socket.on('data', chunk => { uploaded += chunk.length })
+    socket.end('done talking')
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise(resolve => server.close(resolve)))
+  const { port } = server.address()
+  const { proxy: instance, socketPath } = await proxy(t, { loopbackPorts: [port] })
+  const client = net.connect({ path: socketPath, allowHalfOpen: true })
+  t.after(() => client.destroy())
+  client.on('error', () => {})
+  client.write(`CONNECT 127.0.0.1:${port} HTTP/1.1\r\n\r\n`)
+  client.resume()
+  await new Promise(resolve => client.once('end', resolve))
+  for (let i = 0; i < 10; i++) { client.write('xx'); await delay(20) }
+  client.end()
+  await waitForNoActive(instance)
+  assert.equal(uploaded, 20)
+})

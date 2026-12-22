@@ -126,7 +126,8 @@ function alternateFamilies(records: readonly ResolvedAddress[]): ResolvedAddress
   return out
 }
 
-const defaultConnector: Connector = ({ address, port, family }) => connect({ host: address, port, family })
+// Half-open like the client's side: a server that has said all it will may still be receiving.
+const defaultConnector: Connector = ({ address, port, family }) => connect({ host: address, port, family, allowHalfOpen: true })
 
 type HeaderInspection =
   | { kind: 'complete'; end: number }
@@ -170,6 +171,7 @@ interface Route {
   upstreams: Set<Socket>
   open: boolean
   revoked: boolean
+  onRevoke: () => void
 }
 
 const TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
@@ -396,7 +398,7 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
 
   // Follows one request from the allowlist check until its client is gone. Revoking is remembered on the request, so removing a host and adding it back does not let through one that was under way.
   const follow = (target: string, client: Socket): Route => {
-    const route: Route = { client, upstreams: new Set(), open: false, revoked: false }
+    const route: Route = { client, upstreams: new Set(), open: false, revoked: false, onRevoke: () => {} }
     const held = routes.get(target) ?? new Set<Route>()
     routes.set(target, held)
     held.add(route)
@@ -410,6 +412,7 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
   // An open tunnel is cut. A request still being connected loses its attempts and is then answered with a refusal.
   const revoke = (route: Route): void => {
     route.revoked = true
+    route.onRevoke()
     for (const upstream of route.upstreams) upstream.destroy(new Error('the host was removed from the allowlist'))
     if (route.open) route.client.destroy()
   }
@@ -735,12 +738,20 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
 
       let records: readonly ResolvedAddress[]
       try {
-        records = await withTimeout(
-          Promise.resolve().then(() => resolver(host)),
-          limits.dnsTimeoutMs,
-          `DNS lookup for ${host} timed out`,
-        )
+        records = await Promise.race([
+          withTimeout(
+            Promise.resolve().then(() => resolver(host)),
+            limits.dnsTimeoutMs,
+            `DNS lookup for ${host} timed out`,
+          ),
+          // A lookup cannot be cancelled, but the answer to the client need not wait for it.
+          new Promise<never>((_, reject) => { route.onRevoke = () => reject(new Error('the host was removed from the allowlist')) }),
+        ])
       } catch (error) {
+        if (route.revoked) {
+          refuse()
+          return
+        }
         const timedOut = error instanceof Error && /timed out/.test(error.message)
         finish(
           timedOut ? 504 : 502,

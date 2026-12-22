@@ -40,10 +40,10 @@ export const CONTROL_RENDER_JS: string = String.raw`
     return (applied.effective || []).filter(function (host) { return kept.indexOf(host) < 0; });
   }
   // One plain status line instead of a field list: who can the agent reach right now?
-  function ctlNetworkStatusText(network, stillReachable) {
+  function ctlNetworkStatusText(network) {
     if (!network) return 'No network rules yet';
     if (network.mode === 'open') return 'Open \u2014 the agent shares your network';
-    var count = (network.effective || []).length + (stillReachable || 0);
+    var count = (network.effective || []).length;
     return 'Restricted \u2014 the agent can reach ' + count + ' host' + (count === 1 ? '' : 's');
   }
   // The host list directly, grouped under the preset that allows each host; hosts the developer added themselves are marked.

@@ -109,6 +109,9 @@ export async function startOutwardForward(
     const fail = (): void => { client.destroy(); upstream.destroy() }
     upstream.on('error', fail)
     client.on('error', fail)
+    // Half-open sockets do not close by themselves, so a proxy that ends without an answer would leave the client waiting for good.
+    upstream.once('end', fail)
+    upstream.once('close', fail)
     const authority = authorityFor(viaFamily)
     upstream.once('connect', () => upstream.write(`CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n\r\n`))
     const onData = (chunk: Buffer): void => {
@@ -120,6 +123,8 @@ export async function startOutwardForward(
       }
       upstream.removeListener('data', onData)
       if (!/^HTTP\/1\.[01] 200 /.test(header.subarray(0, end).toString('latin1'))) { fail(); return }
+      upstream.removeListener('end', fail)
+      upstream.removeListener('close', fail)
       // Bytes after the proxy's answer belong to the tunnel already.
       const rest = header.subarray(end + 4)
       if (rest.length > 0) client.write(rest)

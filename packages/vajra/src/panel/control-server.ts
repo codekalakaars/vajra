@@ -19,6 +19,10 @@ import type { SettingsView } from './settings.js'
 
 export interface PanelNetwork {
   applied: NetworkPolicy | null
+  /** What the next start would use, with this run's flags and settings applied. */
+  pending?: NetworkPolicy | null
+  /** A learning run lets every host through, whatever its list says. */
+  learning?: boolean
   denials: readonly NetworkDenial[]
 }
 
@@ -375,12 +379,14 @@ export async function startControlServer(options: ControlServerOptions): Promise
         let pending: NetworkPolicy | null = null
         let problem: string | null = null
         try {
-          pending = loadedNow().network
+          // What the next start would use, flags and settings included, when the session can say; the policy alone otherwise.
+          pending = state?.pending ?? loadedNow().network
         } catch (error) {
           problem = error instanceof Error ? error.message : String(error)
         }
         return send(res, 200, {
           applied: state?.applied ?? null,
+          learning: state?.learning === true,
           pending,
           problem,
           denials: summariseDenials(state?.denials ?? []),
@@ -399,7 +405,7 @@ export async function startControlServer(options: ControlServerOptions): Promise
         // false and the host waits for the restart that applies the pending policy.
         let network: NetworkPolicy
         if (store !== undefined) {
-          const result = networkAllowTop(store.get(), body.host)
+          const result = networkAllowTop(store.get(), body.host, options.network?.()?.pending)
           store.replace(result.top)
           network = result.network
         } else {
@@ -409,9 +415,10 @@ export async function startControlServer(options: ControlServerOptions): Promise
       }
       if (req.method === 'POST' && url.pathname === '/api/network/remove') {
         const body = await readJson(req)
+        if (options.network?.()?.learning === true) throw new RightsError('this is a learning run, which lets every host through, so there is no allowlist to remove from')
         let network: NetworkPolicy
         if (store !== undefined) {
-          const result = networkRemoveTop(store.get(), body.host)
+          const result = networkRemoveTop(store.get(), body.host, options.network?.()?.pending)
           store.replace(result.top)
           network = result.network
         } else {
@@ -429,7 +436,7 @@ export async function startControlServer(options: ControlServerOptions): Promise
         }
         let network: NetworkPolicy
         if (store !== undefined) {
-          const result = networkAllowTop(store.get(), entry)
+          const result = networkAllowTop(store.get(), entry, options.network?.()?.pending)
           store.replace(result.top)
           network = result.network
         } else {

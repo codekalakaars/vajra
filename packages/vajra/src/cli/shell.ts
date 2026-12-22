@@ -716,9 +716,10 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
     // Nothing to apply when the running session already has this value; the choice is kept for the restart and the record.
     if (session.settings[name].value === next || !settingsState.tryLive(name, next)) return 'restart'
     // The handler took it: the running session now has the value, so it is recorded as a revision and is no longer pending.
-    const resolved = resolveNow(session.request).settings
-    try { session.recordSettings(resolved) } catch { return 'restart' }
-    session.settings = { ...session.settings, [name]: resolved[name] }
+    // Only this one: another setting may be waiting for the restart, and the record says what is running.
+    const running = { ...session.settings, [name]: resolveNow(session.request).settings[name] }
+    try { session.recordSettings(running) } catch { return 'restart' }
+    session.settings = running
     return 'live'
   }
 
@@ -760,7 +761,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
         preview: () => (current ? restartPreview(current.pid, current.request.kind === 'shell' ? { kind: 'shell' } : { kind: 'command', command: current.request.command }) : null),
         network: () => current === undefined
           ? null
-          : { applied: current.network, denials: network.current?.denials ?? [] },
+          : { applied: current.network, pending: checkChange().pending, learning: options.learnNetwork === true, denials: network.current?.denials ?? [] },
       })
     } catch (error) {
       process.stderr.write(displayLine(`vajra: warning: the dashboard cannot control this session (${error instanceof Error ? error.message : String(error)}); the session runs without it\n`))

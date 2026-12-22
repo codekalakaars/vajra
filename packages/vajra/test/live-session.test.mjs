@@ -16,17 +16,17 @@ const view = probeBubblewrap()
 const netns = view.path === null ? { works: false, detail: 'no bubblewrap' } : probeNetworkNamespace(view.path)
 const skip = view.works && netns.works ? false : `bubblewrap or a private network namespace is unavailable here: ${view.detail}; ${netns.detail}`
 
-async function session(t, script = 'touch src/ready; sleep 60 & sleep 61 & wait') {
+async function session(t, script = 'touch src/ready; sleep 60 & sleep 61 & wait', { network = { mode: 'restricted', allow: ['first.example:443'] }, flags = [] } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-live-')))
   const project = join(root, 'project')
   const home = join(root, 'home')
   mkdirSync(join(project, 'src'), { recursive: true })
   mkdirSync(home, { recursive: true })
   writeFileSync(join(project, 'package.json'), '{}\n')
-  writeFileSync(join(project, '.vajra.json'), JSON.stringify({ version: 1, default: { create: true }, env: { mode: 'filtered' }, network: { mode: 'restricted', allow: ['first.example:443'] }, paths: { 'src/': { write: true, delete: true } } }))
+  writeFileSync(join(project, '.vajra.json'), JSON.stringify({ version: 1, default: { create: true }, env: { mode: 'filtered' }, network, paths: { 'src/': { write: true, delete: true } } }))
   const env = { ...process.env, HOME: home, XDG_STATE_HOME: join(root, 'state'), XDG_CONFIG_HOME: '', XDG_CACHE_HOME: '', XDG_DATA_HOME: '', XDG_RUNTIME_DIR: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', DISPLAY: '', WAYLAND_DISPLAY: '', XAUTHORITY: '' }
   delete env.VAJRA_HEADLESS
-  const child = spawn(process.execPath, [cli, 'run', '--policy', '.vajra.json', '--agent', 'none', '--', 'sh', '-c', script], { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] })
+  const child = spawn(process.execPath, [cli, 'run', '--policy', '.vajra.json', '--agent', 'none', ...flags, '--', 'sh', '-c', script], { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] })
   let stderr = ''
   child.stderr.on('data', chunk => { stderr += chunk })
   t.after(async () => {
@@ -166,6 +166,47 @@ test('a settings change after a removal records the network as it now is, and a 
   ])
   assert.deepEqual(records.at(-2).rules.network.allow, ['second.example:443'])
   assert.equal(records.at(-1).settings.clipboardImages.value, false)
+})
+
+const started = async s => {
+  for (let i = 0; i < 200 && !existsSync(join(s.project, 'src', 'ready')); i++) await delay(50)
+  assert.ok(existsSync(join(s.project, 'src', 'ready')), s.stderr())
+}
+
+test('a live settings change records only itself, not another setting that waits for the restart', { skip }, async t => {
+  const s = await session(t)
+  await started(s)
+  const before = s.recorded().permissions.at(-1).record.settings.tracing.value
+  const waiting = (await s.call('/api/settings', { name: 'tracing', value: before === 'off' ? 'exec' : 'off' })).body
+  assert.equal(waiting.live, false)
+  assert.equal((await s.call('/api/settings', { name: 'clipboardImages', value: false })).body.live, true)
+  const record = s.recorded().permissions.at(-1).record
+  assert.equal(record.settings.clipboardImages.value, false)
+  assert.equal(record.settings.tracing.value, before, 'tracing still runs as it did')
+})
+
+test('a host is removed live when --network restricted replaced an open policy', { skip }, async t => {
+  const s = await session(t, undefined, { network: { mode: 'open' }, flags: ['--network', 'restricted'] })
+  await started(s)
+  const before = (await s.call('/api/network')).body
+  assert.equal(before.applied.mode, 'restricted')
+  assert.ok(before.applied.effective.includes('registry.npmjs.org:443'))
+  assert.deepEqual(before.pending.effective, before.applied.effective, 'nothing is waiting, so the page shows what runs')
+  const removed = await s.call('/api/network/remove', { host: 'registry.npmjs.org:443' })
+  assert.equal(removed.status, 200, JSON.stringify(removed.body))
+  assert.equal(removed.body.live, true)
+  const after = (await s.call('/api/network')).body
+  assert.deepEqual(after.applied.effective, before.applied.effective.filter(host => host !== 'registry.npmjs.org:443'))
+  assert.equal(after.applied.mode, 'restricted')
+})
+
+test('a learning run lets every host through, so it offers and accepts no removal', { skip }, async t => {
+  const s = await session(t, undefined, { flags: ['--learn-network'] })
+  await started(s)
+  assert.equal((await s.call('/api/network')).body.learning, true)
+  const refused = await s.call('/api/network/remove', { host: 'first.example:443' })
+  assert.equal(refused.status, 400)
+  assert.match(refused.body.error, /learning/)
 })
 
 test('Apply restarts only when a restart is needed', { skip }, async t => {

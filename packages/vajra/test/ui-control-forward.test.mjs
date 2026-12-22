@@ -371,6 +371,7 @@ test('every forwarded control route reaches the session with only its known fiel
   assert.equal((await ui.call(at('/allow'), { method: 'POST', body: { host: 'refused.example:443', evil: 1 } })).status, 200)
   assert.equal((await ui.call(at('/network/allow-denied'), { method: 'POST', body: { host: 'refused.example:443' } })).status, 200)
   assert.equal((await ui.call(at('/network/allow'), { method: 'POST', body: { host: 'new.example:443', evil: 1 } })).status, 200)
+  assert.equal((await ui.call(at('/network/remove'), { method: 'POST', body: { host: 'old.example:443', evil: 1 } })).status, 200)
   assert.equal((await ui.call(at('/network/mode'), { method: 'POST', body: { mode: 'open', confirm: 'OPEN TEXT', evil: 1 } })).status, 200)
   const applied = await ui.call(at('/apply'), { method: 'POST', body: { anything: 'ignored' } })
   assert.equal(applied.status, 202)
@@ -395,6 +396,7 @@ test('every forwarded control route reaches the session with only its known fiel
     'POST /api/network/allow-denied',
     'POST /api/network/allow-denied',
     'POST /api/network/allow',
+    'POST /api/network/remove',
     'POST /api/network/mode',
     'POST /api/apply',
   ], 'each route forwarded to exactly its session route, with no extra query or path')
@@ -405,6 +407,7 @@ test('every forwarded control route reaches the session with only its known fiel
   assert.deepEqual(fake.received.find(r => r.url === '/api/draft/git').body, { git: 'commit' })
   assert.deepEqual(fake.received.find(r => r.url === '/api/draft/discard').body, {})
   assert.deepEqual(fake.received.find(r => r.url === '/api/draft/save').body, {})
+  assert.deepEqual(fake.received.find(r => r.url === '/api/network/remove').body, { host: 'old.example:443' })
   assert.deepEqual(fake.received.find(r => r.url === '/api/network/mode').body, { mode: 'open', confirm: 'OPEN TEXT' })
   assert.deepEqual(fake.received.find(r => r.url === '/api/apply').body, {}, 'apply forwards an empty object, whatever the caller sent')
   for (const post of fake.received.filter(r => r.method === 'POST')) {

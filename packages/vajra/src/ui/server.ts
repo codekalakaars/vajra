@@ -490,6 +490,7 @@ function pickNetwork(body: Record<string, unknown>): Record<string, unknown> {
   const confirm = recordOf(body.confirm)
   return {
     applied: pickNetworkPolicy(body.applied),
+    learning: body.learning === true,
     pending: pickNetworkPolicy(body.pending),
     problem: shownText(body.problem),
     denials: pickDenials(body.denials),

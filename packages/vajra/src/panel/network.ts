@@ -41,14 +41,20 @@ function networkOf(top: Record<string, unknown>): unknown {
   return top.network === undefined ? panelBaseNetwork() : top.network
 }
 
+// The list an edit starts from. When --network or the Settings tab restricts a session whose own policy is open, that list is not in the policy yet, so the one the session resolves to is written down with the edit.
+function listToEdit(top: Record<string, unknown>, resolved: NetworkPolicy | null): NetworkPolicy {
+  const own = parseNetworkPolicy(networkOf(top))
+  return own.mode !== 'restricted' && resolved?.mode === 'restricted' ? resolved : own
+}
+
 // The same two edits worked out against a pending top instead of the file, for the per-session
 // store: the caller replaces the store's policy with the returned top (which validates it), and
 // a live allow addition is then applied to the running proxy by the session, with its durable
 // permissions record, exactly as the file save below was applied before.
-export function networkAllowTop(top: Record<string, unknown>, rawEntry: unknown): { top: Record<string, unknown>; network: NetworkPolicy } {
+export function networkAllowTop(top: Record<string, unknown>, rawEntry: unknown, resolved: NetworkPolicy | null = null): { top: Record<string, unknown>; network: NetworkPolicy } {
   if (typeof rawEntry !== 'string') throw new RightsError('"host" must be a string')
   const entry = rawEntry
-  const current = parseNetworkPolicy(networkOf(top))
+  const current = listToEdit(top, resolved)
   if (current.mode !== 'restricted') {
     throw new RightsError('the network is open, so there is no allowlist to add to. Switch the mode to restricted first')
   }
@@ -59,9 +65,9 @@ export function networkAllowTop(top: Record<string, unknown>, rawEntry: unknown)
 }
 
 // A preset is a fixed list, so taking one of its hosts away replaces the preset with the hosts that are left.
-export function networkRemoveTop(top: Record<string, unknown>, rawEntry: unknown): { top: Record<string, unknown>; network: NetworkPolicy } {
+export function networkRemoveTop(top: Record<string, unknown>, rawEntry: unknown, resolved: NetworkPolicy | null = null): { top: Record<string, unknown>; network: NetworkPolicy } {
   if (typeof rawEntry !== 'string') throw new RightsError('"host" must be a string')
-  const current = parseNetworkPolicy(networkOf(top))
+  const current = listToEdit(top, resolved)
   if (current.mode !== 'restricted') {
     throw new RightsError('the network is open, so there is no allowlist to remove from. Switch the mode to restricted first')
   }

@@ -2096,12 +2096,14 @@ ${SIDEBAR_JS}
     var data = controlNetwork;
     var applied = data.applied, pending = data.pending;
     var shown = ctlEffectiveNetwork(data);
+    // A removal that waits for the restart has changed nothing yet, so the count is of what runs.
+    var reachable = ctlRemovedHosts(applied, pending).length ? applied : shown;
     var statusRow = el('div', 'status-line');
-    statusRow.appendChild(el('span', 'network-status', ctlNetworkStatusText(shown, ctlRemovedHosts(applied, pending).length)));
+    statusRow.appendChild(el('span', 'network-status', data.learning ? 'Learning \u2014 every host is let through and recorded' : ctlNetworkStatusText(reachable)));
     statusRow.appendChild(settingsTabButton('Change in Settings'));
     into.appendChild(statusRow);
     if (data.problem) line(into, 'The rules cannot be used: ' + data.problem, 'muted');
-    ctlRenderNetworkHosts(into, shown, shown && shown.mode === 'restricted' ? function (row, host) { renderHostRemoval(row, host, forId); } : null);
+    ctlRenderNetworkHosts(into, shown, shown && shown.mode === 'restricted' && !data.learning ? function (row, host) { renderHostRemoval(row, host, forId); } : null);
     ctlRenderNetworkDiff(into, applied, pending);
     var pendingMode = pending ? pending.mode : applied ? applied.mode : 'open';
     var addRow = el('div', 'add-host-row');
