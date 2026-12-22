@@ -48,6 +48,7 @@ marker_file=$(mktemp "${TMPDIR:-/tmp}/.vajra-suite-start.XXXXXX") || { rm -f "$l
 runner_pid=""
 tail_pid=""
 runner_cgroup=""
+runner_started=0
 cleaning=0
 
 # Read /proc/<pid>/stat fields 3/4/5; the comm in parentheses may contain spaces, so strip up to the last ')'.
@@ -139,7 +140,15 @@ running_files() {
   return $((1 - found))
 }
 
+# Vajra processes of this checkout, begun since the runner started, that left its group: a dashboard detaches on purpose, so a test that starts one in the background has to stop it. Another session on this checkout could be listed too, so they are named and never killed.
+detached_processes() {
+  ps -eo pid=,etimes=,pgid=,args= 2>/dev/null \
+    | VAJRA_CLI="$PWD/dist/cli/index.js" awk -v group="$runner_pid" -v age="$((SECONDS - runner_started + 1))" '$2 <= age && $3 != group && index($0, ENVIRON["VAJRA_CLI"]) { sub(/^ +/, ""); print "  " substr($0, 1, 200) }'
+}
+
 report_leftovers() {
+  local detached
+  detached=$(detached_processes)
   local gpids count=0 tmpcount cgcount=0 tmpdirs cgdirs="" pid
   gpids=$(group_pids "$runner_pid")
   for pid in $gpids; do count=$((count + 1)); done
@@ -154,6 +163,7 @@ report_leftovers() {
     if [ -n "$gpids" ]; then printf '  group pids: %s\n' "$(echo $gpids | cut -c1-200)"; fi
     if [ -n "$tmpdirs" ]; then echo "$tmpdirs" | sed 's/^/  temp: /'; fi
     if [ -n "$cgdirs" ]; then echo "$cgdirs" | sed 's/^/  cgroup: /'; fi
+    if [ -n "$detached" ]; then echo "vajra suite: still running after this run, in the background (pid, seconds, group, command); stop them if a test left them:"; echo "$detached"; fi
   } >&2
 }
 
@@ -203,6 +213,7 @@ else
   setsid bash -c "$close_lock; exec \"\$@\"" _ nice -n 10 node --test --test-concurrency="${VAJRA_TEST_CONCURRENCY:-4}" --test-timeout=300000 --test-reporter=spec "${files[@]}" >>"$log_file" 2>&1 &
 fi
 runner_pid=$!
+runner_started=$SECONDS
 runner_cgroup=$(awk -F: '/^0::/{print $3}' "/proc/$runner_pid/cgroup" 2>/dev/null || true)
 
 bash -c "$close_lock; exec tail -F -s 0.2 -n +1 \"\$1\"" _ "$log_file" 2>/dev/null &
