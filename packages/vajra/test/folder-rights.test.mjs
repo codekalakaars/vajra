@@ -184,8 +184,14 @@ test('a hook that becomes executable is reported, during a session and between t
   writeFileSync(hook, '#!/bin/sh\nexit 0\n', { mode: 0o644 })
   const before = snapshotGitState(root)
   assert.deepEqual(auditGitState(root, before), [])
+  const reported = from => { for (const audit of [auditGitState, auditGitStateAgainstPrevious]) assert.deepEqual(audit(root, from).map(f => f.path), [join(root, '.git', 'hooks')]) }
   chmodSync(hook, 0o755)
-  for (const audit of [auditGitState, auditGitStateAgainstPrevious]) assert.deepEqual(audit(root, before).map(f => f.path), [join(root, '.git', 'hooks')])
+  reported(before)
+  // Executable for others only: the owner's Git does not run it until the owner's own bit is set.
+  chmodSync(hook, 0o655)
+  const othersOnly = snapshotGitState(root)
+  chmodSync(hook, 0o755)
+  reported(othersOnly)
 })
 
 test('commit mode in the main checkout and in a linked worktree by turns reports nothing', { skip }, t => {
@@ -201,4 +207,21 @@ test('commit mode in the main checkout and in a linked worktree by turns reports
   for (const fx of [main, linked, main, linked]) assert.doesNotMatch(launch(fx).stderr, /GIT SECURITY FAILURE/)
   writeFileSync(join(main.root, '.git', 'info', 'attributes'), '* filter=x\n')
   assert.match(launch(linked).stderr, /GIT SECURITY FAILURE: \S+info/, 'one with content is reported')
+})
+
+test('a missing info folder that commit mode makes for its placeholder is not reported, and one with content is', t => {
+  const main = fixture(t, {}, ['a.txt'])
+  const root = `${main.root}-linked`
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  git(main.root, 'worktree', 'add', '-q', root)
+  const info = join(main.root, '.git', 'info')
+  rmSync(info, { recursive: true, force: true })
+  const before = snapshotGitState(root)
+  const between = () => auditGitStateAgainstPrevious(root, before).map(f => f.path)
+  mkdirSync(info)
+  writeFileSync(join(info, 'attributes'), '')
+  assert.deepEqual(between(), [])
+  assert.ok(auditGitState(root, before).some(f => f.path === info), 'during a session it is a finding')
+  writeFileSync(join(info, 'attributes'), '* filter=x\n')
+  assert.ok(between().includes(info))
 })

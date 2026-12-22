@@ -23,7 +23,7 @@ export interface GitAuditFinding {
 const protectedNames = ['config', 'config.worktree', 'hooks', 'info/attributes', 'objects/info/alternates', 'objects/info/http-alternates']
 
 // What commit mode leaves empty where it was missing, so there is something to mount over (view/plan.ts). The dashboard and `vajra why` make them too, with no session to record it.
-const placeholderNames = ['config', 'config.worktree', 'hooks', 'info/attributes', 'objects/info/alternates', 'objects/info/http-alternates']
+const placeholderNames = ['config', 'config.worktree', 'hooks', 'info', 'info/attributes', 'objects/info/alternates', 'objects/info/http-alternates']
 const EMPTY = digest('')
 
 function commonDirOf(gitDir: string): string | null {
@@ -301,8 +301,8 @@ function hashPath(path: string, output: Record<string, string>): void {
           else if (info.isSymbolicLink()) entries.push(`${child}\0link:${readlinkSync(child)}`)
           // An empty placeholder made for commit mode in another worktree of the same repository.
           else if (info.isFile() && info.size === 0 && (name === 'config.worktree' || (name === 'attributes' && basename(dir) === 'info'))) continue
-          // Git runs a hook only when it is executable, so turning that on is a change as much as new content is.
-          else entries.push(`${child}\0${(info.mode & 0o111) === 0 ? '' : 'x:'}${digest(readFileSync(child))}`)
+          // Git runs a hook only when it is executable by the user running Git, so each execute bit is recorded: turning one on is a change as much as new content is.
+          else entries.push(`${child}\0${(info.mode & 0o111).toString(8)}:${digest(readFileSync(child))}`)
         }
       }
       walk(path)
