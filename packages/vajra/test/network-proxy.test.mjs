@@ -721,3 +721,37 @@ test('a network session reports only the live entries addAllow actually accepted
   ])
   assert.deepEqual(session.allow, ['good.example:443', 'intranet:443'])
 })
+
+test('bytes are reported per host while a tunnel is open, and exactly once in all', async t => {
+  const upstream = await echoServer(t)
+  const total = { sent: 0, received: 0 }
+  const seen = new Set()
+  const { socketPath, proxy: instance } = await proxy(t, {
+    connector: () => net.connect({ host: '127.0.0.1', port: upstream.port }),
+    limits: { trafficReportMs: 50 },
+    onTraffic: ({ host, port, sent, received }) => { seen.add(`${host}:${port}`); total.sent += sent; total.received += received },
+  })
+  const start = async first => {
+    const client = await openClient(socketPath)
+    client.on('error', () => {})
+    const read = reader(client)
+    client.write('CONNECT example.com:443 HTTP/1.1\r\n\r\n')
+    await read.readHeader()
+    client.write(first)
+    await read.waitFor(data => data.length >= first.length)
+    return client
+  }
+  const client = await start(randomBytes(300_000))
+  await delay(200)
+  assert.deepEqual(total, { sent: 300_000, received: 300_000 }, 'reported before the tunnel closes')
+  client.destroy()
+  await waitForNoActive(instance)
+  await delay(100)
+  assert.deepEqual(total, { sent: 300_000, received: 300_000 }, 'closing does not count them again')
+
+  await start(Buffer.from('last'))
+  const closing = instance.close()
+  assert.deepEqual(total, { sent: 300_004, received: 300_004 }, 'close reports what is left before it returns')
+  await closing
+  assert.deepEqual([...seen], ['example.com:443'])
+})

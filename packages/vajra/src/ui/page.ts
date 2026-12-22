@@ -2138,6 +2138,15 @@ ${SIDEBAR_JS}
     into.appendChild(addRow);
   }
 
+  // The same wording as formatSize on the command line.
+  function dataSize(bytes) {
+    var units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+    var value = bytes, unit = 0;
+    while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit += 1; }
+    if (unit === 0) return Math.round(value) + ' B';
+    return (value >= 100 ? String(Math.round(value)) : value.toFixed(1).replace(/\\.0$/, '')) + ' ' + units[unit];
+  }
+
   function renderNetwork(into, detail) {
     renderNetworkRules(into, detail);
     renderControlDenials(into, detail, controlNetwork ? (controlNetwork.denials || []) : []);
@@ -2168,6 +2177,8 @@ ${SIDEBAR_JS}
       if (host.allowed) bits.push('allowed ' + host.allowed + ' time' + (host.allowed === 1 ? '' : 's'));
       if (host.denied) bits.push('refused ' + host.denied + ' time' + (host.denied === 1 ? '' : 's'));
       if (host.failed) bits.push('failed ' + host.failed + ' time' + (host.failed === 1 ? '' : 's'));
+      if (typeof host.sent === 'number') bits.push('sent ' + dataSize(host.sent));
+      if (typeof host.received === 'number') bits.push('received ' + dataSize(host.received));
       row.appendChild(el('span', 'muted', bits.join(' · ')));
       if (host.reason && (host.denied || host.failed)) row.appendChild(el('span', 'muted', host.reason));
       traffic.appendChild(row);

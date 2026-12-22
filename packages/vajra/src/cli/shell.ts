@@ -5,7 +5,7 @@ import { constants as signalConstants } from 'node:os'
 import { currentCapabilities, judgeEnforcement } from '../guard/enforcement.js'
 import type { NetworkPolicy } from '../guard/network-policy.js'
 import { NetworkSessionManager } from '../network/session.js'
-import { finishActivity, getOrStartActivityLog, recordCgroup, recordCgroupLimitHit, recordNet, recordOverload } from '../activity/session.js'
+import { finishActivity, getOrStartActivityLog, recordCgroup, recordCgroupLimitHit, recordNet, recordOverload, recordTraffic } from '../activity/session.js'
 import type { SessionMeta } from '../activity/events.js'
 import { redactArgv } from '../activity/events.js'
 import { sessionSummaryLines } from '../activity/session-summary.js'
@@ -319,11 +319,11 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
       // Fail closed before anything starts: a restricted policy without a working namespace or proxy must refuse, never fall back to the shared network.
       if (options.learnNetwork) {
         timingMeasure('netns-probe', () => requireNetworkNamespace(bwrap))
-        await timingMeasureAsync('network-start', () => network.restart({ allow: [], learn: true, loopbackPorts, onDecision: recordDecision, write: terminalWrite }))
+        await timingMeasureAsync('network-start', () => network.restart({ allow: [], learn: true, loopbackPorts, onDecision: recordDecision, onTraffic: recordTraffic, write: terminalWrite }))
       } else if (policy.network.mode === 'restricted') {
         timingMeasure('netns-probe', () => requireNetworkNamespace(bwrap))
         const named = resolution.chosen.length === 1 ? resolution.chosen[0]?.name : undefined
-        await timingMeasureAsync('network-start', () => network.restart({ allow: policy.network.effective, loopbackPorts, onDecision: recordDecision, write: terminalWrite, ...(named !== undefined ? { agent: named } : {}) }))
+        await timingMeasureAsync('network-start', () => network.restart({ allow: policy.network.effective, loopbackPorts, onDecision: recordDecision, onTraffic: recordTraffic, write: terminalWrite, ...(named !== undefined ? { agent: named } : {}) }))
       } else {
         await network.close()
       }

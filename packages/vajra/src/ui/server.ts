@@ -10,6 +10,7 @@ import { request as httpRequest } from 'node:http'
 import { controlSocketPath } from '../session/control.js'
 import { renderUiPage } from './page.js'
 import { findUiSession, getUiSession, listUiSessions } from './data.js'
+import { bytesOf } from '../panel/activity.js'
 import { sessionExport, type ExportFormat } from '../activity/export.js'
 import { collectSystemSnapshot } from './system.js'
 import { checkSettingName, isSettingName, parseSettingValue, settingDef, SettingsError, SETTING_LAYERS, SOURCE_TEXT, type SettingName, type SettingSource, type SettingValue } from '../settings/registry.js'
@@ -567,6 +568,8 @@ function pickActivity(body: Record<string, unknown>): Record<string, unknown> {
       failed: countOf(host.failed),
       reason: shownText(host.reason),
       offerable: host.offerable === true,
+      sent: bytesOf(host.sent),
+      received: bytesOf(host.received),
     })
   }
   const changes = recordOf(body.changes)
