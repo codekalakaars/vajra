@@ -209,7 +209,7 @@ Each table lists attacks, what stops them and the tests that show it (paths are 
 
 **Reach a site that is not in the allowlist through an allowed host that shares its address (a CDN)**
 
-- the proxy passes nothing on until it has read one complete TLS ClientHello whose only server name is the CONNECT host; another name, no name, a repeated or malformed one, or a protocol that is not TLS is refused, in learning mode too;
+- the proxy passes nothing on until it has read one complete TLS ClientHello whose only server name is the CONNECT host; another name, no name, more than one, a hello the name cannot be read from, or a protocol that is not TLS is refused, in learning mode too;
 - named loopback ports are exempt, because the address there is the host's own;
 - **not stopped**: a name the proxy does not read. The HTTP `Host` header inside the encrypted connection, Encrypted Client Hello, and a changed name in the second hello after a server's retry request reach another site if the CDN accepts them
 
@@ -460,7 +460,7 @@ used at launch still refuses rules the kernel cannot express.
 - The dashboard's forwarded edit routes need its authentication, and the session refuses edits while the shell is starting.
 - An entry the parser would refuse is ignored, by one shared predicate (`isValidLiveAllowEntry`): not a lowercase DNS name (a punycode or single-label name is one, and is accepted) on an allowed port written without a leading zero, and never an IP literal in any spelling, an uppercase or trailing-dot spelling, or an over-long label;
 - the session's reported allowlist contains only entries that predicate accepted.
-- Additions and removals are live. A removed host is refused from the next CONNECT on, including one whose lookup or connection was under way, and its open tunnels are closed. In learning mode neither is live
+- Additions and removals are live unless a restart is already pending; the dashboard then says the host can still be reached. A removed host is refused from the next CONNECT on, including one whose lookup or connection was under way, and its open tunnels are closed. A learning run lets every host through, so it refuses a removal
 
 *Tests:* `packages/vajra/test/network-proxy.test.mjs` (`addAllow`, `addAllow accepts exactly the entries the policy parser accepts`, `a network session reports only the live entries addAllow actually accepted`, `removeAllow`), `packages/vajra/test/network-isolation.test.mjs` (a real shell is refused, extended by the host, then let through, and nothing else is added), `packages/vajra/test/control-live.test.mjs`, `packages/vajra/test/live-session.test.mjs`
 

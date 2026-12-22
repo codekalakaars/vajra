@@ -35,9 +35,10 @@ approved host:443
 - It rejects ambiguous or body-bearing requests, limits headers to 8 KiB, and has
   DNS, connect, header and TLS-hello timeouts.
 - The first thing sent to a named host must be a TLS ClientHello whose server
-  name (SNI) is the CONNECT host. Another name, no name, a malformed hello or a
-  protocol that is not TLS (SSH on port 443, for example) is refused before any
-  byte reaches the host. It reads nothing after that hello and decrypts nothing.
+  name (SNI) is the CONNECT host. Another name, no name, more than one, a
+  hello it cannot read the name from, or a protocol that is not TLS (SSH on port
+  443, for example) is refused before any byte reaches the host. It does not check
+  the rest of the hello. It reads nothing after that hello and decrypts nothing.
   Loopback ports you name are exempt: they carry any protocol.
 
 **Fail closed.** If the namespace, relay, socket or proxy cannot be set up, the
@@ -100,7 +101,8 @@ list.
 
 **Changing it while running:** adding or removing a host in the dashboard works
 at once and appends a permissions revision. Removing a host also closes its open
-connections. Switching mode waits for a restart.
+connections. If a restart is already pending, or the session is a learning run,
+neither is live, and the dashboard says so. Switching mode waits for a restart.
 
 ### Agent presets
 
