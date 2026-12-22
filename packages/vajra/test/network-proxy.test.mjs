@@ -765,3 +765,74 @@ test('a refused client that never closes its side does not keep its slot', async
   assert.match(await read.readHeader(), /^HTTP\/1\.1 403/, 'the refusal is delivered before the connection is dropped')
   await waitForNoActive(instance)
 })
+
+test('a dead address listed first does not hold up a working one', async t => {
+  const upstream = await echoServer(t)
+  const dead = []
+  const { socketPath } = await proxy(t, {
+    resolver: resolverOf('2606:4700::1', '2606:4700::2', '2606:4700::3', PUBLIC),
+    connector: ({ address }) => {
+      if (address === PUBLIC) return net.connect({ host: '127.0.0.1', port: upstream.port })
+      const socket = new net.Socket()
+      dead.push(socket)
+      return socket
+    },
+  })
+  const client = await openClient(socketPath)
+  const read = reader(client)
+  const started = Date.now()
+  client.write('CONNECT example.com:443 HTTP/1.1\r\n\r\n')
+  assert.match(await read.readHeader(), /^HTTP\/1\.1 200/)
+  assert.ok(Date.now() - started < 1500, `took ${Date.now() - started} ms`)
+  assert.equal(dead.length, 1, 'the other family is tried second')
+  assert.ok(dead.every(socket => socket.destroyed), 'the attempt that lost is dropped at once')
+  client.destroy()
+})
+
+test('every address is checked before any is tried, and one connection is kept when several answer', async t => {
+  const upstream = await echoServer(t)
+  const tried = []
+  const slowly = ({ address }) => {
+    tried.push(address)
+    const socket = new net.Socket()
+    setTimeout(() => { if (!socket.destroyed) socket.connect({ host: '127.0.0.1', port: upstream.port }) }, 600)
+    return socket
+  }
+  const refused = await proxy(t, { resolver: resolverOf(PUBLIC, PUBLIC2, '10.0.0.1'), connector: slowly })
+  assert.equal(replyOf(await exchange(refused.socketPath, 'CONNECT example.com:443 HTTP/1.1\r\n\r\n')).status, 403)
+  assert.deepEqual(tried, [])
+
+  let live = 0
+  upstream.server.on('connection', socket => { live++; socket.on('close', () => { live-- }) })
+  const { socketPath, proxy: instance } = await proxy(t, { resolver: resolverOf(PUBLIC, PUBLIC2), connector: slowly })
+  const client = await openClient(socketPath)
+  const read = reader(client)
+  client.write('CONNECT example.com:443 HTTP/1.1\r\n\r\n')
+  assert.match(await read.readHeader(), /^HTTP\/1\.1 200/)
+  assert.deepEqual(tried, [PUBLIC, PUBLIC2])
+  await delay(700)
+  assert.equal(live, 1)
+  assert.equal(instance.stats.allowed, 1)
+  client.destroy()
+})
+
+test('closing the proxy during a dial starts no other, and is not recorded as a failed host', async t => {
+  const tried = []
+  const decisions = []
+  let dialled
+  const dialling = new Promise(resolve => { dialled = resolve })
+  const { proxy: instance, socketPath } = await proxy(t, {
+    resolver: resolverOf(PUBLIC, PUBLIC2),
+    connector: ({ address }) => { tried.push(address); dialled(); return new net.Socket() },
+    onDecision: decision => decisions.push(decision),
+  })
+  const client = await openClient(socketPath)
+  client.on('error', () => {})
+  client.write('CONNECT example.com:443 HTTP/1.1\r\n\r\n')
+  await dialling
+  await instance.close()
+  await delay(400)
+  assert.deepEqual(tried, [PUBLIC])
+  assert.deepEqual(decisions, [])
+  client.destroy()
+})

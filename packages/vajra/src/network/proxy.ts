@@ -50,6 +50,7 @@ export interface ProxyLimits {
   dnsTimeoutMs: number
   connectTimeoutMs: number
   helloTimeoutMs: number
+  connectStaggerMs: number
   idleTimeoutMs: number
   refusalLingerMs: number
   maxConnections: number
@@ -91,6 +92,7 @@ const DEFAULT_LIMITS: ProxyLimits = {
   dnsTimeoutMs: 5000,
   connectTimeoutMs: 10000,
   helloTimeoutMs: 10000,
+  connectStaggerMs: 250,
   idleTimeoutMs: 120000,
   refusalLingerMs: 1000,
   maxConnections: 64,
@@ -99,6 +101,17 @@ const DEFAULT_LIMITS: ProxyLimits = {
 const defaultResolver: Resolver = async host => {
   const rows = await lookup(host, { all: true, verbatim: true })
   return rows.map(row => ({ address: row.address, family: row.family }))
+}
+
+// Alternates IPv6 and IPv4, keeping the resolver's order within each and its first choice first: a family that does not work here then costs one step, not one for each of its addresses.
+function alternateFamilies(records: readonly ResolvedAddress[]): ResolvedAddress[] {
+  const first = records.filter(record => record.family === records[0]?.family)
+  const second = records.filter(record => record.family !== records[0]?.family)
+  const out: ResolvedAddress[] = []
+  for (let index = 0; index < Math.max(first.length, second.length); index++) {
+    for (const list of [first, second]) if (list[index] !== undefined) out.push(list[index] as ResolvedAddress)
+  }
+  return out
 }
 
 const defaultConnector: Connector = ({ address, port, family }) => connect({ host: address, port, family })
@@ -360,10 +373,11 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
     }
   }
 
-  const connectOne = (address: string, family: number, port: number): Promise<Socket> => new Promise((resolve, reject) => {
+  const connectOne = (address: string, family: number, port: number, onSocket?: (socket: Socket) => void): Promise<Socket> => new Promise((resolve, reject) => {
     let socket: Socket
     try {
       socket = track(connector({ address, port, family }))
+      onSocket?.(socket)
     } catch (error) {
       reject(error instanceof Error ? error : new Error(String(error)))
       return
@@ -381,6 +395,7 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
       clearTimeout(timer)
       socket.removeListener('connect', connected)
       socket.removeListener('error', failed)
+      socket.removeListener('close', closed)
     }
     const connected = (): void => {
       if (done) return
@@ -395,9 +410,50 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
       socket.destroy()
       reject(error)
     }
+    const closed = (): void => failed(new Error(`connection to ${address}:${port} was closed`))
     socket.once('connect', connected)
+    socket.once('close', closed)
     socket.once('error', failed)
     if (socket.readyState === 'open' && (socket.remoteAddress !== undefined || socket.remotePort !== undefined)) connected()
+  })
+
+  // Tries the checked addresses in turn without waiting out a dead one: the next starts when one fails or after a short delay, the first to answer is kept, and the rest are dropped.
+  const connectFirst = (records: readonly ResolvedAddress[], port: number): Promise<Socket> => new Promise((resolve, reject) => {
+    const queue = alternateFamilies(records)
+    const attempts = new Set<Socket>()
+    let pending = 0
+    let settled = false
+    let stagger: NodeJS.Timeout | undefined
+    const next = (): void => {
+      clearTimeout(stagger)
+      const record = queue.shift()
+      if (record === undefined) return
+      if (closing) {
+        if (pending === 0) reject(new Error('the proxy is closing'))
+        return
+      }
+      if (queue.length > 0) {
+        stagger = setTimeout(next, limits.connectStaggerMs)
+        stagger.unref?.()
+      }
+      pending++
+      connectOne(record.address, record.family, port, socket => attempts.add(socket)).then(socket => {
+        if (settled) {
+          socket.destroy()
+          return
+        }
+        settled = true
+        clearTimeout(stagger)
+        for (const other of attempts) if (other !== socket) other.destroy()
+        resolve(socket)
+      }, error => {
+        pending--
+        if (settled) return
+        if (queue.length > 0 && !closing) next()
+        else if (pending === 0) reject(error)
+      })
+    }
+    next()
   })
 
   const tunnel = (client: Socket, upstream: Socket): void => {
@@ -641,25 +697,14 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
         checked.push({ address: record.address, family: record.family })
       }
 
-      let upstream: Socket | null = null
-      let lastError: Error | null = null
-      for (const record of checked) {
-        try {
-          upstream = await connectOne(record.address, record.family, port)
-          break
-        } catch (error) {
-          lastError = error instanceof Error ? error : new Error(String(error))
-        }
-      }
-      if (upstream === null) {
-        const timedOut = lastError !== null && /timed out/.test(lastError.message)
-        finish(
-          timedOut ? 504 : 502,
-          `Could not connect to ${host}:${port}${lastError ? `: ${lastError.message}` : ''}.\n`,
-          host,
-          port,
-          'failed',
-        )
+      let upstream: Socket
+      try {
+        upstream = await connectFirst(checked, port)
+      } catch (error) {
+        // Closing the proxy destroys its attempts, which must not be recorded as a host that did not answer.
+        if (closing) return
+        const message = error instanceof Error ? error.message : String(error)
+        finish(/timed out/.test(message) ? 504 : 502, `Could not connect to ${host}:${port}: ${message}.\n`, host, port, 'failed')
         return
       }
       if (client.destroyed) {
