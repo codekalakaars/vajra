@@ -6,6 +6,15 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- **More Git setups are protected.** In four uncommon setups, a command could
+  change what your next Git command ran outside the sandbox: an include path that
+  leaves a writable folder by `..`; a hook or config file with a second name (a
+  hard link) in a writable folder; a hooks folder or file named by a conditional
+  include that is not in use yet; and a `~/.gitconfig` that links into a writable
+  folder. Vajra now keeps the files read-only, or refuses to start and says why.
+
 ## [0.0.2] - 2026-12-22
 
 The second release, still an experimental one. If you used 0.0.1, four things
