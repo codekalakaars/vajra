@@ -153,7 +153,8 @@ can read. See [Pasting an image](#pasting-an-image).
 right on top of the preset/configuration policy. `--allow-edit` is short for
 `--allow-write` and, on a folder, `--allow-delete`, and is recorded as those
 two: most editors and agents save by renaming a new file over the old one, which
-needs both. Paths are relative to the
+needs both. A file inside that also has a rule of its own can still only be
+changed in place. Paths are relative to the
 project; a folder gets a trailing `/`. They go through the same checks as a
 policy file, so a right the kernel cannot express exactly (such as delete with
 no write) is refused at startup, never loosened. Nothing is written to any

@@ -110,18 +110,27 @@ test('--deny-read inside an edited folder is judged as with the two flags', { sk
 
 test('a folder with write alone is named in a warning with the option that helps, and in the notice', { skip }, t => {
   const f = fixture(t)
-  mkdirSync(join(f.project, 'my lib'))
-  const result = f.run(['--allow-write', 'my lib', '--allow-write', 'src', '--allow-delete', 'src', '--allow-write', 'package.json'], 'cat "$VAJRA_NOTICE_FILE"')
+  mkdirSync(join(f.project, 'my  lib'))
+  const result = f.run(['--allow-write', 'my  lib', '--allow-write', 'src', '--allow-delete', 'src', '--allow-write', 'package.json'], 'cat "$VAJRA_NOTICE_FILE"')
   const said = flat(result.stderr)
   assert.match(said, WARNING)
-  assert.match(said, /deleted in: my lib\/\. /, 'only the folder without delete')
-  assert.match(said, /--allow-edit 'my lib'/)
+  assert.match(result.stderr, /my  lib\/ /, 'the name is shown as it is')
+  assert.match(said, /deleted in: my lib\/ - /, 'only the folder without delete')
+  assert.match(said, /--allow-edit in place of --allow-write/)
   const line = result.stdout.split('\n').find(text => /in place/.test(text)) ?? ''
-  assert.match(line, /"my lib"/)
+  assert.match(line, /"my  lib"/)
   assert.match(line, /"package\.json"/)
   assert.doesNotMatch(line, /"src"/)
   assert.match(flat(f.run(['--no-notice', '--allow-write', 'src'], 'true').stderr), WARNING, 'the warning is for the developer, so it does not depend on the notice')
   assert.doesNotMatch(flat(f.run([], 'true').stderr), WARNING, 'nothing is writable')
+})
+
+test('a folder inside it that has delete is named as the exception', { skip }, t => {
+  const f = fixture(t)
+  mkdirSync(join(f.project, 'src', 'gen'))
+  writeFileSync(join(f.project, 'src', 'gen', 'g.txt'), 'old\n')
+  const result = f.run(['--allow-write', 'src', '--allow-delete', 'src/gen'], 'sed -i s/old/new/ src/gen/g.txt && cat "$VAJRA_NOTICE_FILE"')
+  assert.match(result.stdout, /in place: "src" \(but not in "src\/gen", where any edit works\)/, result.stderr)
 })
 
 test('the notice says how to change such a file, and says nothing when there is none', () => {
