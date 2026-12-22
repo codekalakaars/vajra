@@ -440,6 +440,32 @@ function pickDraft(value: unknown): Record<string, unknown> | null {
   }
 }
 
+const DELEGATION_WHAT = new Set(['agent', 'model', 'read', 'write', 'host', 'minutes', 'runs'])
+
+// The person approves what is shown here, so nothing is cut short: a request that cannot be shown whole is not offered at all.
+function pickDelegation(value: unknown): Record<string, unknown> | null {
+  const pending = recordOf(value)
+  const request = recordOf(pending?.request)
+  if (pending === null || request === null || !Array.isArray(pending.beyond)) return null
+  const texts = (list: unknown): string[] | null => (Array.isArray(list) && list.length <= 200 && list.every(item => typeof item === 'string' && item.length <= 1024) ? list.map(item => safe(item as string)) : null)
+  const read = texts(request.read)
+  const write = texts(request.write)
+  const hosts = texts(request.hosts)
+  const { id, digest, commit } = pending
+  const { task, agent, model, minutes } = request
+  if (read === null || write === null || hosts === null || typeof minutes !== 'number') return null
+  if (typeof id !== 'string' || !/^[0-9a-f]{1,64}$/.test(id) || typeof digest !== 'string' || !/^[0-9a-f]{64}$/.test(digest) || typeof commit !== 'string' || !/^[0-9a-f]{40,64}$/.test(commit)) return null
+  if (typeof task !== 'string' || task.length > 64 * 1024 || typeof agent !== 'string' || typeof model !== 'string' || agent.length > 200 || model.length > 200) return null
+  const beyond: { what: string; value: string }[] = []
+  for (const item of pending.beyond) {
+    const entry = recordOf(item)
+    if (entry === null || typeof entry.what !== 'string' || !DELEGATION_WHAT.has(entry.what) || typeof entry.value !== 'string' || entry.value.length > 1024) return null
+    beyond.push({ what: entry.what, value: safe(entry.value) })
+  }
+  if (beyond.length === 0) return null
+  return { id, digest, commit, beyond, task: task.split('\n').map(line => safe(line)).join('\n'), agent: safe(agent), model: safe(model), read, write, hosts, minutes }
+}
+
 function pickStatus(body: Record<string, unknown>): Record<string, unknown> {
   const pending = body.pending === true
   return {
@@ -452,6 +478,7 @@ function pickStatus(body: Record<string, unknown>): Record<string, unknown> {
     agent: shownText(body.agent),
     problem: shownText(body.problem),
     overload: pickOverload(body.overload),
+    delegation: pickDelegation(body.delegation),
   }
 }
 
@@ -1121,6 +1148,13 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
           const body = await readJson(req)
           const host = requiredString(body, 'host', 512)
           const answer = await callControl(pid, 'POST', '/api/network/remove', { host })
+          const picked = pickPostAnswer(answer)
+          return send(res, picked.status, picked.body)
+        }
+        if (req.method === 'POST' && action === 'delegation') {
+          const body = await readJson(req)
+          const forwarded = { id: requiredString(body, 'id', 64), digest: requiredString(body, 'digest', 64), allow: requiredBool(body, 'allow') }
+          const answer = await callControl(pid, 'POST', '/api/delegation', forwarded)
           const picked = pickPostAnswer(answer)
           return send(res, picked.status, picked.body)
         }
