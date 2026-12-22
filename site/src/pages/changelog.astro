@@ -1,0 +1,83 @@
+---
+import PageLayout from '../layouts/PageLayout.astro'
+import { CHANGELOG_PAGE } from '../data/pages.mjs'
+
+// One <section class="log" id="vX.Y.Z"> per release, newest first: what a user
+// needs to know, not every change. The full list is CHANGELOG.md, linked from
+// each release. scripts/check.mjs fails when a release there has no section here.
+const REPO = 'https://github.com/codekalakaars/vajra'
+---
+
+<PageLayout title={CHANGELOG_PAGE.title} description={CHANGELOG_PAGE.description}>
+<p class="eyebrow">Changelog</p>
+<h1>What changed in Vajra</h1>
+<p class="lead">The main changes in each release. Vajra is <strong>experimental</strong>, so a new version can change how it behaves.</p>
+
+<section class="log" id="v0.0.2" aria-labelledby="v0.0.2-title">
+<div class="log-head">
+<h2 id="v0.0.2-title">0.0.2</h2>
+<p class="log-date"><time datetime="2026-12-22">22 December 2026</time></p>
+<p class="log-links"><a target="_blank" rel="noopener noreferrer" href={`${REPO}/releases/tag/v0.0.2`}>Release notes</a><a target="_blank" rel="noopener noreferrer" href={`${REPO}/blob/v0.0.2/CHANGELOG.md`}>Every change</a></p>
+</div>
+<div class="log-body">
+<p class="log-summary">Permissions for each session, rules for risky commands, a reworked dashboard and the first helpers. It includes security fixes, so please upgrade from 0.0.1.</p>
+
+<h3>If you used 0.0.1</h3>
+<ul>
+<li>A checkout&rsquo;s <code>.vajra.json</code> is no longer read when a session starts. Review it and pass it with <code>--policy .vajra.json</code>, or use the session&rsquo;s own settings.</li>
+<li>Node 22.13 or later is required.</li>
+<li>In a folder with only <code>write</code>, files can no longer be deleted, renamed or replaced, even when another folder has <code>delete</code> or Git commit mode is on. Use <code>--allow-edit &lt;path&gt;</code> for folders an agent should edit.</li>
+<li>Commands that publish or change infrastructure, such as <code>npm publish</code> and <code>terraform apply</code>, are refused unless you allow them.</li>
+</ul>
+
+<h3>New</h3>
+<ul>
+<li><strong>Helpers (experimental).</strong> With <code>vajra --delegate &lt;file&gt; claude</code>, Claude can hand a task to OpenCode in a sandbox of its own, within limits you write in the file. The helper works on a copy of the last commit, and you apply its patch yourself. What a helper reads, its own login included, can come back to Claude.</li>
+<li><strong>Session permissions.</strong> Set what one session can do with <code>--allow-edit</code>, <code>--allow-write</code>, <code>--allow-delete</code> and <code>--deny-read</code>, or reuse an earlier session&rsquo;s with <code>--permissions-from</code>.</li>
+<li><strong>Command rules.</strong> Add or allow rules with <code>--block-command</code> and <code>--allow-command</code>. A rule with words, such as <code>npm publish</code>, stops mistakes, not a determined agent.</li>
+<li><strong>Settings and defaults.</strong> The dashboard and <code>vajra settings</code> set the network mode, recording and other settings for a session, a project or everywhere.</li>
+<li><strong>Live network control.</strong> See how much data went to and from each host, and remove an allowed host while the session runs.</li>
+<li><strong>Pasting an image.</strong> Copy a screenshot and paste it into an agent inside Vajra. It is on by default; <code>--no-clipboard-images</code> turns it off.</li>
+</ul>
+
+<h3>Changed</h3>
+<ul>
+<li><strong>A reworked dashboard.</strong> It opens on an overview of what the agent can do, what was blocked and what happened. Files, Network, Activity and Settings have their own tabs.</li>
+<li><strong>Plainer file access.</strong> Each folder has one choice, from Hidden to Edit and delete, and a search box finds files in the project.</li>
+</ul>
+
+<h3>Security</h3>
+<ul>
+<li>Scripts that a Git hook links to are kept read-only, and folders above a protected Git path stay in place.</li>
+<li><code>delete</code> on one folder no longer reaches folders that only have <code>write</code>.</li>
+<li>An allowed host no longer opens other sites on the same address.</li>
+<li>Codex&rsquo;s background service files stay out of a session.</li>
+</ul>
+
+<h3>Fixed</h3>
+<ul>
+<li>A session no longer prints over earlier terminal output, as it did in some terminals.</li>
+<li>Abandoned connections no longer use up the session&rsquo;s network.</li>
+<li>Connections are faster when one of a host&rsquo;s addresses does not answer.</li>
+</ul>
+</div>
+</section>
+
+<section class="log" id="v0.0.1" aria-labelledby="v0.0.1-title">
+<div class="log-head">
+<h2 id="v0.0.1-title">0.0.1</h2>
+<p class="log-date"><time datetime="2026-12-13">13 December 2026</time></p>
+<p class="log-links"><a target="_blank" rel="noopener noreferrer" href={`${REPO}/releases/tag/v0.0.1`}>Release notes</a><a target="_blank" rel="noopener noreferrer" href={`${REPO}/blob/v0.0.1/CHANGELOG.md`}>Every change</a></p>
+</div>
+<div class="log-body">
+<p class="log-summary">The first release, for Claude Code, OpenCode and Codex on Linux.</p>
+<ul>
+<li><strong>Three layers.</strong> The agent runs behind a bubblewrap view, Landlock rules and a seccomp filter. If a layer cannot be enforced, Vajra refuses to start.</li>
+<li><strong>A restricted network</strong> by default.</li>
+<li><strong>Read-only Git</strong> unless you turn on commit mode.</li>
+<li><strong>An activity record</strong> of what a session changed and which hosts it reached.</li>
+<li><strong>A local dashboard</strong> to change rights and restart sessions.</li>
+</ul>
+</div>
+</section>
+</PageLayout>

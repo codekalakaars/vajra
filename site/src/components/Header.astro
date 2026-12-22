@@ -14,6 +14,7 @@ import Wordmark from './Wordmark.astro'
         <li><a href="/docs/overview">Docs</a></li>
         <li class="hide-narrow"><a href="/docs/quickstart">Quickstart</a></li>
         <li><a href="/download">Download</a></li>
+        <li class="hide-medium"><a href="/changelog">Changelog</a></li>
         <li><a target="_blank" rel="noopener noreferrer" href="https://github.com/codekalakaars/vajra">GitHub</a></li>
       </ul>
     </nav>
@@ -80,7 +81,12 @@ import Wordmark from './Wordmark.astro'
     color: var(--ink);
   }
 
-  /* No hamburger: on narrow screens only Quickstart goes. */
+  /* No hamburger: Changelog goes first (the footer has it), then Quickstart. */
+  @media (max-width: 48rem) {
+    .hide-medium {
+      display: none;
+    }
+  }
   @media (max-width: 40rem) {
     .hide-narrow {
       display: none;

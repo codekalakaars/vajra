@@ -847,3 +847,28 @@ body:has(.docs-layout) { --measure: 87.5rem; }
 .on-this-page-inner { scrollbar-width: none; }
 .docs-sidebar::-webkit-scrollbar,
 .on-this-page-inner::-webkit-scrollbar { display: none; }
+
+/* Changelog: the version stays beside its changes while they are read. */
+.log {
+  display: grid;
+  gap: 1.5rem;
+  margin-top: 3rem;
+  padding-top: 2rem;
+  border-top: 1px solid var(--line-strong);
+  scroll-margin-top: 5rem;
+}
+.container .log h2 { margin: 0; padding: 0; border: 0; font-size: var(--step-3); line-height: 1; letter-spacing: -0.04em; }
+.container .log-date { margin: 0.9rem 0 0; font: 400 var(--step--1)/1.4 var(--font-mono); color: var(--ink-2); }
+.container .log-links { display: flex; flex-wrap: wrap; gap: 0.25rem 1.25rem; margin: 0.9rem 0 0; font-size: 0.9375rem; }
+.container .log-summary { font-size: var(--step-1); line-height: 1.6; color: var(--ink); margin: 0; }
+.container .log h3 { margin: 2.25rem 0 0; }
+/* A flag that breaks after its dashes reads as another flag. */
+.log code { white-space: nowrap; }
+.log ul { max-width: 44rem; margin-top: 1rem; }
+.log li { position: relative; padding-left: 1.4rem; margin-top: 0.8rem; color: var(--ink-2); }
+/* The logo's diamond, as on the section labels. */
+.log li::before { content: ''; position: absolute; left: 0.1rem; top: 0.65em; width: 0.35rem; height: 0.35rem; background: var(--ink-3); transform: rotate(45deg); }
+@media (min-width: 60rem) {
+  .log { grid-template-columns: minmax(0, 4fr) minmax(0, 8fr); gap: 3rem; }
+  .log-head { position: sticky; top: 7rem; align-self: start; }
+}
