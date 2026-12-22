@@ -8,6 +8,7 @@ import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { runInView, runInViewAsync } from './support/run-in-view.mjs'
 import { controlCall } from './support/control-socket.mjs'
+import { clientHello } from './support/client-hello.mjs'
 
 const dist = join(import.meta.dirname, '..', 'dist')
 const { probeBubblewrap, probeNetworkNamespace, requireNetworkNamespace } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
@@ -92,7 +93,9 @@ console.log('no-proxy:' + process.env.NO_PROXY)
 console.log('node-fetch-proxy:' + process.env.NODE_USE_ENV_PROXY)
 console.log('guard:' + process.env.VAJRA_GUARD)
 const socket = net.connect(Number(proxy.port), proxy.hostname)
+const hello = Buffer.from('${clientHello('allowed.test').toString('base64')}', 'base64')
 let header = ''
+let echoed = Buffer.alloc(0)
 let phase = 'header'
 socket.setTimeout(5000, () => { console.log('timeout:' + phase); socket.destroy() })
 socket.on('connect', () => socket.write('CONNECT allowed.test:443 HTTP/1.1\\r\\nHost: allowed.test:443\\r\\n\\r\\n'))
@@ -102,10 +105,13 @@ socket.on('data', chunk => {
     if (!header.includes('\\r\\n\\r\\n')) return
     console.log('header:' + JSON.stringify(header.split('\\r\\n')[0]))
     phase = 'echo'
-    socket.write('ping-through')
+    socket.write(Buffer.concat([hello, Buffer.from('ping-through')]))
     return
   }
-  console.log('echo:' + chunk.toString())
+  echoed = Buffer.concat([echoed, chunk])
+  if (echoed.length < hello.length + 'ping-through'.length) return
+  console.log('hello-intact:' + echoed.subarray(0, hello.length).equals(hello))
+  console.log('echo:' + echoed.subarray(hello.length).toString())
   socket.end()
 })
 socket.on('error', error => console.log('error:' + error.code))
@@ -115,6 +121,7 @@ socket.on('close', () => {})
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stderr, /vajra: network: restricted to allowed\.test:443/)
   assert.match(result.stdout, /header:"HTTP\/1\.1 200 Connection Established"/)
+  assert.match(result.stdout, /hello-intact:true/)
   assert.match(result.stdout, /echo:ping-through/)
   assert.match(result.stdout, new RegExp(`guard:${root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`))
   assert.match(result.stdout, /node-fetch-proxy:1/)

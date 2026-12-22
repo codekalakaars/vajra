@@ -6,6 +6,7 @@ import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { clientHello } from './support/client-hello.mjs'
 
 const dist = join(import.meta.dirname, '..', 'dist')
 const { startEgressProxy, ALLOWED_PORTS } = await import(pathToFileURL(join(dist, 'network', 'proxy.js')).href)
@@ -14,6 +15,8 @@ const { startNetworkSession } = await import(pathToFileURL(join(dist, 'network',
 
 const PUBLIC = '93.184.216.34'
 const PUBLIC2 = '93.184.216.35'
+// A tunnel to a named host opens with a TLS hello for that host, or the proxy refuses it (network-sni.test.mjs).
+const HELLO = clientHello('example.com')
 
 const resolverOf = (...addresses) => async () => addresses.map(address => ({
   address,
@@ -202,6 +205,9 @@ test('an allowed CONNECT tunnels bytes both ways through the checked address', a
   client.write('CONNECT example.com:443 HTTP/1.1\r\n\r\n')
   const head = await read.readHeader()
   assert.match(head, /^HTTP\/1\.1 200 Connection Established\r\n/)
+  client.write(HELLO)
+  await read.waitFor(data => data.equals(HELLO))
+  read.take()
   client.write('hello both ways')
   await read.waitFor(data => data.toString() === 'hello both ways')
   client.end()
@@ -216,7 +222,7 @@ test('a large payload survives backpressure and a half-close', async t => {
   const { socketPath } = await proxy(t, {
     connector: () => net.connect({ host: '127.0.0.1', port: upstream.port }),
   })
-  const payload = randomBytes(1024 * 1024)
+  const payload = Buffer.concat([HELLO, randomBytes(1024 * 1024)])
 
   const client = await openClient(socketPath)
   const read = reader(client)
@@ -237,14 +243,14 @@ test('a pipelined second CONNECT is tunneled, never interpreted', async t => {
   const second = 'CONNECT evil.example:443 HTTP/1.1\r\n\r\n'
   const client = await openClient(socketPath)
   const read = reader(client)
-  client.write(`CONNECT example.com:443 HTTP/1.1\r\n\r\n${second}`)
+  client.write(Buffer.concat([Buffer.from('CONNECT example.com:443 HTTP/1.1\r\n\r\n'), HELLO, Buffer.from(second)]))
   const head = await read.readHeader()
   assert.match(head, /^HTTP\/1\.1 200/)
   await read.waitFor(data => data.toString().includes('evil.example'))
   client.end()
   await closed(client)
-  const echoed = read.take().toString()
-  assert.equal(echoed, second)
+  const echoed = read.take()
+  assert.ok(echoed.equals(Buffer.concat([HELLO, Buffer.from(second)])))
   assert.match(head, /^HTTP\/1\.1 200 Connection Established\r\n\r\n$/, 'only the first request was answered')
 })
 
@@ -253,7 +259,7 @@ test('binary tunnel bytes in the same read as CONNECT are not parsed as headers'
   const { socketPath } = await proxy(t, {
     connector: () => net.connect({ host: '127.0.0.1', port: upstream.port }),
   })
-  const payload = randomBytes(4096)
+  const payload = Buffer.concat([HELLO, randomBytes(4096)])
   const client = await openClient(socketPath)
   const read = reader(client)
   client.write(Buffer.concat([Buffer.from('CONNECT example.com:443 HTTP/1.1\r\n\r\n', 'latin1'), payload]))
@@ -412,6 +418,8 @@ test('the idle timeout tears down a tunnel that goes quiet', async t => {
   const read = reader(client)
   client.write('CONNECT example.com:443 HTTP/1.1\r\n\r\n')
   assert.match(await read.readHeader(), /^HTTP\/1\.1 200/)
+  client.write(HELLO)
+  await read.waitFor(data => data.equals(HELLO))
   await closed(client, 3000)
 })
 
@@ -626,6 +634,7 @@ test('a client that resets mid-stream does not crash the proxy', async t => {
   const read = reader(first)
   first.write('CONNECT example.com:443 HTTP/1.1\r\n\r\n')
   assert.match(await read.readHeader(), /^HTTP\/1\.1 200/)
+  first.write(HELLO)
   first.write('some bytes')
   first.destroy()
   await waitForNoActive(instance)
@@ -634,6 +643,9 @@ test('a client that resets mid-stream does not crash the proxy', async t => {
   const secondRead = reader(second)
   second.write('CONNECT example.com:443 HTTP/1.1\r\n\r\n')
   assert.match(await secondRead.readHeader(), /^HTTP\/1\.1 200/)
+  second.write(HELLO)
+  await secondRead.waitFor(data => data.equals(HELLO))
+  secondRead.take()
   second.write('still alive')
   await secondRead.waitFor(data => data.toString() === 'still alive')
   second.end()

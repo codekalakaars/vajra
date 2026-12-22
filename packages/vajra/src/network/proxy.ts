@@ -3,6 +3,7 @@ import { createServer, connect, isIP, type Server, type Socket } from 'node:net'
 import { lookup } from 'node:dns/promises'
 import { dirname } from 'node:path'
 import { blockedAddress, isValidDnsName, looksLikeIpLiteral } from './address.js'
+import { ClientHelloReader } from './client-hello.js'
 import type { LoopbackEndpoint } from './forward.js'
 
 export type { LoopbackEndpoint }
@@ -48,6 +49,7 @@ export interface ProxyLimits {
   headerTimeoutMs: number
   dnsTimeoutMs: number
   connectTimeoutMs: number
+  helloTimeoutMs: number
   idleTimeoutMs: number
   refusalLingerMs: number
   maxConnections: number
@@ -88,6 +90,7 @@ const DEFAULT_LIMITS: ProxyLimits = {
   headerTimeoutMs: 5000,
   dnsTimeoutMs: 5000,
   connectTimeoutMs: 10000,
+  helloTimeoutMs: 10000,
   idleTimeoutMs: 120000,
   refusalLingerMs: 1000,
   maxConnections: 64,
@@ -133,6 +136,10 @@ function requirePrivateDirectory(socketPath: string): void {
     throw new Error(`refusing to start the egress proxy: ${directory} is owned by uid ${info.uid}, not ${uid}`)
   }
 }
+
+// A fatal unrecognized_name alert, so a TLS client reports a refused name instead of a dropped connection.
+const NAME_ALERT = Buffer.from([21, 3, 1, 0, 2, 2, 112])
+const ALERT_LINGER_MS = 1000
 
 const TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
 
@@ -417,6 +424,79 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
     upstream.pipe(client)
   }
 
+  // The CONNECT name only picks the address. Many hosts share one address, and the server there goes by the name in the TLS handshake, so that name has to be the allowed one before any byte is passed on.
+  const checkHello = (client: Socket, upstream: Socket, host: string, port: number, first: Buffer): void => {
+    const reader = new ClientHelloReader()
+    const held: Buffer[] = []
+    let settled = false
+    const settle = (): boolean => {
+      if (settled) return false
+      settled = true
+      clearTimeout(timer)
+      client.pause()
+      client.removeListener('data', onData)
+      client.removeListener('end', onGone)
+      client.removeListener('close', onGone)
+      upstream.removeListener('close', onUpstreamGone)
+      return true
+    }
+    // Recorded as 'failed', not 'denied': the dashboard offers to allow a denied host, and this one already is.
+    const refuse = (reason: string, tls: boolean): void => {
+      if (!settle()) return
+      if (!closing) decide(host, port, false, 'failed', `Refused a connection through ${host}:${port}: ${reason}.`)
+      upstream.destroy()
+      if (client.destroyed) return
+      if (tls) client.end(NAME_ALERT)
+      else client.end()
+      // Whatever else it sends is dropped, and reading on is how its close is noticed.
+      client.resume()
+      const linger = setTimeout(() => client.destroy(), ALERT_LINGER_MS)
+      linger.unref?.()
+      client.once('close', () => clearTimeout(linger))
+    }
+    const take = (chunk: Buffer): void => {
+      if (settled || chunk.length === 0) return
+      held.push(chunk)
+      const result = reader.push(chunk)
+      if (result.kind === 'wait') return
+      if (result.kind === 'refused') {
+        refuse(result.reason, result.tls)
+        return
+      }
+      if (result.name !== host) {
+        refuse(`its TLS handshake names ${result.name}`, true)
+        return
+      }
+      if (!settle()) return
+      upstream.write(Buffer.concat(held))
+      tunnel(client, upstream)
+    }
+    const onData = (chunk: Buffer): void => take(chunk)
+    const onGone = (): void => {
+      if (held.length > 0) {
+        refuse('it ended inside its TLS handshake', true)
+        return
+      }
+      // Nothing was sent: a port check, not a refusal.
+      if (!settle()) return
+      client.destroy()
+      upstream.destroy()
+    }
+    const onUpstreamGone = (): void => {
+      if (settle()) client.destroy()
+    }
+    const timer = setTimeout(() => refuse('it sent no complete TLS handshake in time', false), limits.helloTimeoutMs)
+    timer.unref?.()
+    upstream.on('error', () => upstream.destroy())
+    upstream.once('close', onUpstreamGone)
+    client.on('error', () => client.destroy())
+    client.once('end', onGone)
+    client.once('close', onGone)
+    client.on('data', onData)
+    take(first)
+    if (!settled) client.resume()
+  }
+
   const handle = (client: Socket): void => {
     stats.connections++
     stats.active++
@@ -588,18 +668,10 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
       }
 
       client.setTimeout(0)
-      const remainder = data.subarray(end + 4)
-      try {
-        client.write('HTTP/1.1 200 Connection Established\r\n\r\n')
-        if (remainder.length > 0) upstream.write(remainder)
-      } catch {
-        client.destroy()
-        upstream.destroy()
-        return
-      }
       finished = true
+      client.write('HTTP/1.1 200 Connection Established\r\n\r\n')
       decide(host, port, true, 'allowed', 'allowed')
-      tunnel(client, upstream)
+      checkHello(client, upstream, host, port, data.subarray(end + 4))
     }
   }
 
