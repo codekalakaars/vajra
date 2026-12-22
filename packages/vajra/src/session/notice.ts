@@ -1,6 +1,7 @@
 import { chmodSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { OPENCODE_NO_STANDALONE_SUBCOMMANDS, OPENCODE_VALUE_FLAGS } from '../guard/opencode-args.js'
+import { NEVER_COMMANDS, type CommandRule } from '../guard/command-policy.js'
 import { CLIP_CLIENT_SOURCE } from './clipboard-client.js'
 
 export const SHIM_DIR = '/tmp/vajra-shims'
@@ -19,6 +20,8 @@ export interface NoticeInput {
   agents?: readonly string[]
   // Present when the session can receive an image the developer copied; node is the interpreter the shims run.
   clipboard?: { node: string }
+  // The session's command rules, in deciding order (guard/command-policy.ts).
+  commands?: readonly CommandRule[]
 }
 
 function word(path: string): string {
@@ -46,6 +49,22 @@ function networkNotice(network: NoticeInput['network']): string[] {
   ]
 }
 
+function commandNotice(rules: NoticeInput['commands']): string[] {
+  // The developer's own rules first, so they are never the ones a long list cuts off.
+  const of = (effect: CommandRule['effect']): string[] => (rules ?? []).filter(rule => rule.effect === effect)
+    .sort((a, b) => Number(a.source === 'built-in') - Number(b.source === 'built-in') || (a.rule < b.rule ? -1 : 1)).map(rule => rule.rule)
+  const blocked = of('block')
+  if (blocked.length === 0) return []
+  const allowed = of('allow').filter(rule => blocked.some(block => rule.startsWith(`${block} `)))
+  return [
+    '',
+    'Commands:',
+    '- You can run any other command without asking: the sandbox already limits what it can reach.',
+    `- These are refused: ${list(blocked)}${allowed.length > 0 ? `, except ${list(allowed)}` : ''}.`,
+    '- If you need a refused command, do not look for another way to do the same thing. Say which command and why, and let the user run it or allow it.',
+  ]
+}
+
 export function buildNotice(input: NoticeInput): string {
   const lines = [
     'VAJRA SANDBOX NOTICE',
@@ -62,6 +81,7 @@ export function buildNotice(input: NoticeInput): string {
     ...(input.nestedGitScan ? ['- Git metadata in repositories found in writable folders was protected at shell startup. Repositories created later need a shell restart to be protected.'] : []),
     '- Everything else is read-only.',
     ...networkNotice(input.network),
+    ...commandNotice(input.commands),
     ...(input.clipboard !== undefined ? [
       '',
       'Images:',
@@ -79,9 +99,12 @@ export function buildNotice(input: NoticeInput): string {
 }
 
 function finder(program: string): string {
-  return `here=$(cd "$(dirname "$0")" && pwd)
+  // Builtins only: with no dirname on PATH this folder would be unknown, and the script would find and start itself for ever.
+  return `case "$0" in */*) here=\${0%/*} ;; *) here=. ;; esac
+here=$(cd "$here" && pwd)
 real=
 old_ifs=$IFS
+set -f
 IFS=:
 for dir in $PATH; do
   [ -z "$dir" ] && continue
@@ -89,6 +112,7 @@ for dir in $PATH; do
   if [ -x "$dir/${program}" ] && [ ! -d "$dir/${program}" ]; then real="$dir/${program}"; break; fi
 done
 IFS=$old_ifs
+set +f
 [ -n "$real" ] || { echo "vajra: ${program} was not found on PATH" >&2; exit 127; }
 `
 }
@@ -528,7 +552,7 @@ export function tomlString(text: string): string {
   return JSON.stringify(text).replace(/\x7f/g, '\\u007f')
 }
 
-export const BLOCKED_COMMANDS = ['sudo', 'doas', 'su', 'mount', 'umount', 'fusermount', 'fusermount3', 'unshare', 'nsenter', 'chroot']
+export const BLOCKED_COMMANDS = NEVER_COMMANDS
 
 const MOUNT_LISTS = '[ "$#" -eq 0 ] || { [ "$#" -eq 1 ] && { [ "$1" = "-l" ] || [ "$1" = "--help" ] || [ "$1" = "-V" ]; }; }'
 
@@ -557,18 +581,27 @@ export function refreshNotice(dir: string, input: NoticeInput): void {
   }
 }
 
-export function writeNotice(dir: string, input: NoticeInput): void {
-  const notice = buildNotice(input)
-  writeFileSync(join(dir, 'notice.md'), notice, { mode: 0o444 })
-  writeFileSync(join(dir, 'codex-instructions'), tomlString(notice), { mode: 0o444 })
-  writeFileSync(join(dir, 'blocked.txt'), BLOCKED_MESSAGE, { mode: 0o444 })
-  const launchers = input.agents === undefined ? LAUNCHERS : Object.fromEntries(Object.entries(LAUNCHERS).filter(([name]) => input.agents!.includes(name)))
-  const scripts = { ...launchers, ...Object.fromEntries(BLOCKED_COMMANDS.map(command => [command, blocker(command)])) }
+function writeScripts(dir: string, scripts: Record<string, string>): void {
   for (const [name, script] of Object.entries(scripts)) {
     const file = join(dir, name)
     writeFileSync(file, script)
     chmodSync(file, 0o555)
   }
+}
+
+// The answers for sudo, mount and the like. Not part of the notice: a session started with --no-notice gets them too.
+export function writeBlockedCommands(dir: string): void {
+  writeFileSync(join(dir, 'blocked.txt'), BLOCKED_MESSAGE, { mode: 0o444 })
+  writeScripts(dir, Object.fromEntries(BLOCKED_COMMANDS.map(command => [command, blocker(command)])))
+}
+
+export function writeNotice(dir: string, input: NoticeInput): void {
+  const notice = buildNotice(input)
+  writeFileSync(join(dir, 'notice.md'), notice, { mode: 0o444 })
+  writeFileSync(join(dir, 'codex-instructions'), tomlString(notice), { mode: 0o444 })
+  const launchers = input.agents === undefined ? LAUNCHERS : Object.fromEntries(Object.entries(LAUNCHERS).filter(([name]) => input.agents!.includes(name)))
+  writeScripts(dir, launchers)
+  writeBlockedCommands(dir)
   if (input.clipboard !== undefined) writeClipboardShims(dir, input.clipboard.node)
 }
 

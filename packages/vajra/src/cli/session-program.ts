@@ -1,4 +1,5 @@
 import { Command, InvalidArgumentError, Option } from 'commander'
+import { parseCommandsPolicy, type CommandsPolicy } from '../guard/command-policy.js'
 import { parseCount, parseSize } from '../session/guardrails.js'
 import { parseLoopbackEndpoint, parsePort, type LoopbackEndpoint } from '../network/forward.js'
 import { dirname, resolve } from 'node:path'
@@ -62,6 +63,8 @@ function agentChoiceOk(choice: string | undefined, usage: string): boolean {
 
 export interface CliSessionOptions {
   allowWrite?: string[]
+  blockCommand?: string[]
+  allowCommand?: string[]
   allowDelete?: string[]
   denyRead?: string[]
   permissionsFrom?: string
@@ -117,6 +120,8 @@ export function addSessionOptions<T extends Command>(command: T): T {
     .option('--allow-write <path>', 'This session only: also let the command write this project path (relative to the project root; repeatable). Recorded with the session\'s permissions', collect)
     .option('--allow-delete <path>', 'This session only: also let the command delete inside this project folder (repeatable)', collect)
     .option('--deny-read <path>', 'This session only: leave this project path out of the shell (repeatable)', collect)
+    .option('--block-command <rule>', 'This session only: refuse this command, named as a program ("terraform") or a program and its first words ("npm publish"); repeatable. A program is also refused by its full path; a rule with words is checked by name and stops mistakes, not a determined agent', collect)
+    .option('--allow-command <rule>', 'This session only: allow a command a rule blocks, written as the rule is (repeatable). Vajra blocks publishing packages and changing infrastructure unless you allow it', collect)
     .option('--permissions-from <session>', 'Also give the --allow-write, --allow-delete and --deny-read grants an earlier session of this project had (a session id, a session name or "last")')
     .option('--no-notice', 'Do not install the per-agent launcher shims; the agent argv is exactly what was passed')
     .addOption(new Option('--network <mode>', 'This run only: open (no network restriction) or restricted (the default: only the agent\'s model API and the registries of what the project uses)').choices(['open', 'restricted']))
@@ -167,9 +172,20 @@ export function addSessionOptions<T extends Command>(command: T): T {
 function withRootOptions(root: Command, command: Command): CliSessionOptions {
   const merged: Record<string, unknown> = { ...root.opts() }
   for (const [key, value] of Object.entries(command.opts())) {
-    if (command.getOptionValueSource(key) === 'cli' || root.getOptionValueSource(key) !== 'cli') merged[key] = value
+    const typed = command.getOptionValueSource(key) === 'cli'
+    const before = merged[key]
+    // A repeatable option typed both before and after the subcommand is one list: keeping only the later part would silently drop a --deny-read or --block-command.
+    if (typed && root.getOptionValueSource(key) === 'cli' && Array.isArray(before) && Array.isArray(value)) merged[key] = [...before, ...value]
+    else if (typed || root.getOptionValueSource(key) !== 'cli') merged[key] = value
   }
   return merged as unknown as CliSessionOptions
+}
+
+// Checked here, before anything starts, so a refused rule names the flag it was typed with.
+function commandFlags(block: string[], allow: string[]): CommandsPolicy {
+  parseCommandsPolicy({ block }, 'vajra', '--block-command')
+  parseCommandsPolicy({ allow }, 'vajra', '--allow-command')
+  return parseCommandsPolicy({ block, allow }, 'vajra', '--block-command and --allow-command')
 }
 
 export function sessionOptions(options: CliSessionOptions) {
@@ -185,6 +201,9 @@ export function sessionOptions(options: CliSessionOptions) {
     ...(options.agent !== undefined ? { agent: options.agent } : {}),
     ...(options.allowWrite !== undefined || options.allowDelete !== undefined || options.denyRead !== undefined
       ? { grants: { allowWrite: options.allowWrite ?? [], allowDelete: options.allowDelete ?? [], denyRead: options.denyRead ?? [] } }
+      : {}),
+    ...(options.blockCommand !== undefined || options.allowCommand !== undefined
+      ? { commands: commandFlags(options.blockCommand ?? [], options.allowCommand ?? []) }
       : {}),
     ...(options.permissionsFrom !== undefined ? { permissionsFrom: options.permissionsFrom } : {}),
     ...(options.policy !== undefined ? { policy: options.policy } : {}),
@@ -248,7 +267,7 @@ const USAGES: Readonly<Record<string, string>> = {
   manpage: 'Usage: vajra manpage',
 }
 
-const ANY_VALUE_OPTIONS = new Set(['--project', '--allow-write', '--allow-delete', '--deny-read', '--permissions-from', '--policy', '--preset', '--network', '--allow-loopback', '--publish', '--max-processes', '--max-disk', '--max-memory', '--max-cpu', '--overload-grace', '--cgroup-dir', '--name', '--agent', '--format', '--output', '--keep', '--older-than', '--max-size', '--steps', '--port', '--git', '--session', '--op', '--operation'])
+const ANY_VALUE_OPTIONS = new Set(['--project', '--allow-write', '--allow-delete', '--deny-read', '--block-command', '--allow-command', '--permissions-from', '--policy', '--preset', '--network', '--allow-loopback', '--publish', '--max-processes', '--max-disk', '--max-memory', '--max-cpu', '--overload-grace', '--cgroup-dir', '--name', '--agent', '--format', '--output', '--keep', '--older-than', '--max-size', '--steps', '--port', '--git', '--session', '--op', '--operation'])
 
 export function usageFor(argv: string[]): string {
   const words: string[] = []
@@ -369,7 +388,7 @@ export function buildSessionProgram(): Command {
   return program
 }
 
-const VALUE_OPTIONS = new Set(['--project', '--allow-write', '--allow-delete', '--deny-read', '--permissions-from', '--policy', '--preset', '--network', '--allow-loopback', '--publish', '--max-processes', '--max-disk', '--max-memory', '--max-cpu', '--overload-grace', '--cgroup-dir', '--name', '--agent', '--op', '--operation', '--session', '--git'])
+const VALUE_OPTIONS = new Set(['--project', '--allow-write', '--allow-delete', '--deny-read', '--block-command', '--allow-command', '--permissions-from', '--policy', '--preset', '--network', '--allow-loopback', '--publish', '--max-processes', '--max-disk', '--max-memory', '--max-cpu', '--overload-grace', '--cgroup-dir', '--name', '--agent', '--op', '--operation', '--session', '--git'])
 
 const SESSION_WORDS = new Set(['run', ...AGENTS.map(agent => agent.name)])
 

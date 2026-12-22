@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url'
 import { Command, Option } from 'commander'
 import { AGENTS, UnknownAgentError, agentScopeLine, resolveAgents, type AgentProfile } from '../guard/agents.js'
 import { POLICY_FILE } from '../guard/project-policy.js'
+import { CommandTextError, judgeCommand, NEVER_COMMANDS, splitCommand, type CommandRule } from '../guard/command-policy.js'
+import { commandMasks } from '../session/command-shims.js'
 import { NETWORK_PRESETS, networkAllowHint } from '../guard/network-policy.js'
 import { safe } from '../activity/sanitize.js'
 import { briefSafe } from './display.js'
@@ -30,7 +32,7 @@ export const WHY_EXIT_ALLOWED = 0
 export const WHY_EXIT_REFUSED = 1
 export const WHY_EXIT_USAGE = 125
 
-const USAGE = 'Usage: vajra why [--session <session>] [--project <dir>] [--op <operation>] [--agent <list>] [--network open|restricted] [--json] <path|host:port>'
+const USAGE = 'Usage: vajra why [--session <session>] [--project <dir>] [--op <operation>] [--agent <list>] [--network open|restricted] [--json] <path|host:port> | --command <command>'
 
 type NetworkModeChoice = 'open' | 'restricted'
 type HostNetworkMode = NetworkModeChoice | 'learning'
@@ -39,6 +41,7 @@ export const WHY_OPERATIONS = ['read', 'write', 'create', 'delete', 'execute', '
 export type WhyOperation = (typeof WHY_OPERATIONS)[number]
 
 interface WhyOptions {
+  command?: string
   agent?: string
   network?: NetworkModeChoice
   json?: boolean
@@ -1108,6 +1111,73 @@ function printHost(answer: HostAnswer, scope: string): void {
   if (typeof answer.fix !== 'string' && answer.hint !== null) printWrapped(`  hint: ${safe(answer.hint)}`, process.stdout)
 }
 
+interface CommandAnswer {
+  kind: 'command'
+  command: string
+  allowed: boolean
+  rule: string | null
+  source: string | null
+  fix: string | null
+  note: string | null
+  session?: SessionInfo
+}
+
+const LISTS_MOUNTS = new Set(['-l', '--help', '-V'])
+
+// The rules a session recorded, or null when it kept none this build can read; a wrong row must not become a verdict.
+function recordedCommands(record: unknown): CommandRule[] | null {
+  const held = isPlainRecord(record) ? record.commands : undefined
+  if (!Array.isArray(held)) return null
+  const usable = held.every(rule => isPlainRecord(rule) && typeof rule.rule === 'string' && typeof rule.source === 'string' && (rule.effect === 'block' || rule.effect === 'allow'))
+  return usable ? held as CommandRule[] : null
+}
+
+// The files the session really masked. Worked out again from this terminal's PATH they could differ from what is mounted.
+function recordedMasks(record: unknown): { program: string; dest: string }[] | null {
+  const held = isPlainRecord(record) ? record.commandMasks : undefined
+  return Array.isArray(held) && held.every(mask => isPlainRecord(mask) && typeof mask.program === 'string' && typeof mask.dest === 'string') ? held as { program: string; dest: string }[] : null
+}
+
+function judgeCommandText(text: string, workingDir: string, projectRoot: string, rules: readonly CommandRule[], grants: RealGrants, held: { program: string; dest: string }[] | null): CommandAnswer {
+  const words = splitCommand(text)
+  const typed = words[0] as string
+  const answer: CommandAnswer = { kind: 'command', command: text, allowed: true, rule: null, source: null, fix: null, note: null }
+  const never = 'it can never work in this sandbox, so it cannot be allowed'
+  const refuse = (rule: CommandRule): CommandAnswer => NEVER_COMMANDS.includes(rule.rule) ? { ...answer, allowed: false, rule: rule.rule, source: rule.source, note: never } : ({ ...answer, allowed: false, rule: rule.rule, source: rule.source, fix: `--allow-command ${shellQuote(rule.rule)}, for one session; vajra config set default commands.allow ${shellQuote(rule.rule)}, for every session` })
+  if (typed.includes('/')) {
+    // Started by path, so no name is looked up: only a file masked for a program blocked whole refuses.
+    // Followed as typed: folding a ".." first would name another file than the one that would start.
+    const asTyped = isAbsolute(typed) ? typed : `${workingDir}/${typed}`
+    let target: string
+    try { target = realpathSync.native(asTyped) } catch { target = resolvedSpelling(resolve(asTyped)) }
+    const roots = [...grants.readOnly, ...grants.readWrite, '/usr', '/etc', '/bin', '/sbin', '/lib', '/lib64']
+    const masks = held ?? commandMasks(rules, { shimDir: SHIM_DIR, pathValue: process.env.PATH ?? '', projectRoot, visible: path => roots.some(root => covers(root, path)) }).masks
+    const mask = masks.find(entry => entry.dest === target)
+    const rule = mask === undefined ? undefined : rules.find(entry => entry.rule === mask.program)
+    if (rule !== undefined) return refuse(rule)
+    const byName = judgeCommand([basename(typed), ...words.slice(1)], rules)
+    return byName.allowed ? answer : { ...answer, note: `"${byName.rule?.rule}" is checked when the program is started by name; a full path is not checked by that rule` }
+  }
+  if (NEVER_COMMANDS.includes(typed) && !(typed === 'mount' && (words.length === 1 || (words.length === 2 && LISTS_MOUNTS.has(words[1] as string))))) {
+    return { ...answer, allowed: false, rule: typed, source: 'sandbox', note: never }
+  }
+  const verdict = judgeCommand(words, rules)
+  if (!verdict.allowed) return refuse(verdict.rule as CommandRule)
+  return verdict.rule === null ? answer : { ...answer, rule: verdict.rule.rule, source: verdict.rule.source }
+}
+
+function printCommand(answer: CommandAnswer, scope: string): void {
+  const lines = [
+    `${safe(answer.command)}: ${answer.allowed ? 'allowed' : 'refused'}`,
+    `rule: ${answer.rule === null ? 'none; a command no rule names runs' : `${safe(answer.rule)} (${safe(answer.source ?? '')})`}`,
+    ...(answer.fix === null ? [] : [`to allow it: ${answer.fix}`]),
+    ...(answer.note === null ? [] : [`note: ${safe(answer.note)}`]),
+    ...(answer.allowed ? ['note: this is about the command only; what it may read, write and reach is decided separately'] : []),
+    scope,
+  ]
+  for (const line of lines) printWrapped(line, process.stdout, { indent: '  ' })
+}
+
 function parseHostTarget(target: string): { host: string; port: number } | 'invalid' | null {
   const match = /^([^:\s/]+):([0-9]+)$/.exec(target)
   if (match === null) {
@@ -1129,8 +1199,17 @@ function parseHostTarget(target: string): { host: string; port: number } | 'inva
   return { host, port }
 }
 
-function runWhy(target: string, options: WhyOptions): number {
-  if (target.trim() === '') return usageError('a path or host:port is required')
+function runWhy(given: string | undefined, options: WhyOptions): number {
+  if (options.command !== undefined) {
+    if (given !== undefined) return usageError('--command asks about a command; leave out the path or host:port')
+    if (options.operation !== undefined) return usageError('--op/--operation is for a path or a host:port, not for --command')
+    try { splitCommand(options.command) } catch (error) {
+      if (error instanceof CommandTextError) return usageError(`--command: ${error.message}`)
+      throw error
+    }
+  }
+  const target = given ?? ''
+  if (options.command === undefined && target.trim() === '') return usageError('a path or host:port is required, or --command')
   if (options.session !== undefined && options.session.trim() === '') return usageError('--session needs a session id or name (see vajra status)')
   if (options.agent !== undefined && options.session !== undefined) {
     return usageError('--agent cannot be combined with --session: the session record decides which agents it was granted, and --agent here would answer for a different launch')
@@ -1291,6 +1370,22 @@ function runWhy(target: string, options: WhyOptions): number {
     return parts.join(' ')
   }
 
+  if (options.command !== undefined) {
+    try {
+      const recorded = sessionCtx?.recorded == null ? null : recordedCommands(sessionCtx.recorded.record)
+      const answer = judgeCommandText(options.command, workingDir, projectRoot, recorded ?? resolution.commands, realGrants(ctx), recorded === null ? null : recordedMasks(sessionCtx?.recorded?.record))
+      if (sessionCtx !== null) {
+        answer.session = sessionCtx.info
+        if (recorded === null) answer.note = [answer.note, 'this session kept no command rules in its record, so this is the answer for a new session'].filter(Boolean).join('; ')
+      }
+      if (options.json === true) console.log(JSON.stringify(answer, null, 2))
+      else printCommand(answer, scopeLine)
+      return answer.allowed ? WHY_EXIT_ALLOWED : WHY_EXIT_REFUSED
+    } catch (error) {
+      return usageError(error instanceof Error ? error.message : String(error))
+    }
+  }
+
   const expanded = expandTilde(target, resolution.home)
   const absolute = isAbsolute(expanded) ? resolve(expanded) : resolve(workingDir, expanded)
   let isExistingPath = false
@@ -1332,9 +1427,10 @@ function runWhy(target: string, options: WhyOptions): number {
 
 export function whyCommand(): Command {
   return new Command('why')
-    .description('Say what a confined agent could do with one path or one host, and which rule decided it, without starting a session; with --session, what a running session could do')
+    .description('Say what a confined agent could do with one path, one host or one command, and which rule decided it, without starting a session; with --session, what a running session could do')
     .allowExcessArguments(false)
-    .argument('<target>', 'A path (relative to the project working directory, absolute, or ~/...) or a host:port such as api.example.com:443')
+    .argument('[target]', 'A path (relative to the project working directory, absolute, or ~/...) or a host:port such as api.example.com:443')
+    .option('--command <command>', 'Ask about one command instead, quoted as you would type it ("npm publish --tag beta"): whether a command rule refuses it, which one, and how to allow it')
     .option('--session <session>', 'Answer for this running session (a session id, its name, or a unique prefix, as in vajra status) instead of a fresh launch: its own project, answered from its recorded rules snapshot when one was kept (falling back to an estimate from current settings for older records). Says which it used, and when the record does not keep something')
     .option('--project <path>', 'Project root for an offline answer, instead of the current directory (with --session it must name that session\'s project)')
     .addOption(new Option('--op|--operation <operation>', 'Check this operation instead of plain readability: for a path read, write, create, delete or execute; for a host:port connect. A refusal names the deciding rule and how to allow it').choices([...WHY_OPERATIONS]))
@@ -1342,7 +1438,7 @@ export function whyCommand(): Command {
     .addOption(new Option('--network <mode>', 'Answer for this run only: open or restricted, replacing every other source (not with --session)').choices(['open', 'restricted']))
     .option('--json', 'Print the answer as JSON with stable keys')
     .addHelpText('after', `\nWith --op, exit 0 says that operation is allowed and 1 that it is refused, with the rule and the fix printed. With --session, 1 also covers a verdict the session's record cannot confirm (printed as unknown for this session).\n\nExit codes:\n  0  allowed or visible\n  1  refused or hidden, an unknown or stale session, or a verdict that cannot be confirmed for the named session\n  125  usage error, or a policy a launch would refuse\n\n${USAGE}\n`)
-    .action((target: string, options: WhyOptions, command: Command) => {
+    .action((target: string | undefined, options: WhyOptions, command: Command) => {
       // `vajra --project <dir> why ...` names the project before the subcommand, as it does for a
       // session start; honour it when --project was not given after why.
       if (options.project === undefined) {

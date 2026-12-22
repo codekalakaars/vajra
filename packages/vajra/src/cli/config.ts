@@ -1,4 +1,5 @@
 import { Command } from 'commander'
+import { BUILT_IN_COMMANDS, parseCommandsPolicy } from '../guard/command-policy.js'
 import { existsSync } from 'node:fs'
 import { applyRegistrySetting, clearRegistrySetting, nested, parseCandidate, prune, readExistingRaw, sectionOf, storedSectionKey, writeCandidate, type SectionName } from '../guard/user-config-write.js'
 import { effectiveAllowList, NETWORK_PRESETS } from '../guard/network-policy.js'
@@ -28,7 +29,7 @@ import {
 
 // Writes are atomic (a private temp file renamed over the target), refused through a symlink, and validated with the same loader a session uses before anything replaces the file, so a set can never leave a configuration startup would refuse.
 
-const SET_KEYS = ['preset', 'git', 'tracing', 'clipboardImages', 'network.mode', 'network.preset', 'network.allow', 'env.mode', 'env.allow', 'env.deny', 'grants.read', 'grants.write', 'overload.maxMemory', 'overload.maxCpu', 'overload.graceSeconds', 'overload.enabled', 'limits.maxDisk', 'limits.maxProcesses'] as const
+const SET_KEYS = ['preset', 'git', 'tracing', 'clipboardImages', 'network.mode', 'network.preset', 'network.allow', 'env.mode', 'env.allow', 'env.deny', 'grants.read', 'grants.write', 'overload.maxMemory', 'overload.maxCpu', 'overload.graceSeconds', 'overload.enabled', 'limits.maxDisk', 'limits.maxProcesses', 'commands.block', 'commands.allow'] as const
 const UNSET_KEYS = SET_KEYS
 
 
@@ -164,6 +165,21 @@ function applySet(top: Record<string, unknown>, section: SectionName, key: strin
       nested(target, 'limits').maxProcesses = count
       return
     }
+    case 'commands.block':
+    case 'commands.allow': {
+      const effect = key === 'commands.block' ? 'block' : 'allow'
+      const other = effect === 'block' ? 'allow' : 'block'
+      const rule = parseCommandsPolicy({ [effect]: [value] }, path, `"${key}"`)[effect][0] as string
+      const commands = nested(target, 'commands')
+      // The same rule cannot be both, and setting one is how a person changes their mind about the other.
+      if (Array.isArray(commands[other])) {
+        const kept = (commands[other] as unknown[]).filter(entry => entry !== rule)
+        if (kept.length === 0) delete commands[other]
+        else commands[other] = kept
+      }
+      addToList(commands, effect, rule)
+      return
+    }
     case 'grants.read':
     case 'grants.write': {
       const kind = key === 'grants.read' ? 'read' : 'write'
@@ -226,6 +242,8 @@ function applyUnset(top: Record<string, unknown>, section: SectionName, key: str
     case 'overload.enabled': scalarOrList(nestedExisting(target, 'overload', fail), 'enabled', true); return
     case 'limits.maxDisk': scalarOrList(nestedExisting(target, 'limits', fail), 'maxDisk', true); return
     case 'limits.maxProcesses': scalarOrList(nestedExisting(target, 'limits', fail), 'maxProcesses', true); return
+    case 'commands.block': scalarOrList(nestedExisting(target, 'commands', fail), 'block', false); return
+    case 'commands.allow': scalarOrList(nestedExisting(target, 'commands', fail), 'allow', false); return
     default: fail(`unknown key "${key}"; unset accepts ${UNSET_KEYS.join(', ')}`)
   }
 }
@@ -316,6 +334,11 @@ function showLines(config: UserConfig | null, env: Readonly<Record<string, strin
   const grants = (list: { path: string; source: string }[]): string => list.length === 0 ? 'none (source: built-in)' : list.map(g => `${g.path} (source: ${g.source})`).join(', ')
   lines.push(`grants.read: ${grants(effective?.grantsRead ?? [])}`)
   lines.push(`grants.write: ${grants(effective?.grantsWrite ?? [])}`)
+  for (const effect of ['block', 'allow'] as const) {
+    const layers = (effective?.commands ?? []).filter(layer => (layer[effect]?.length ?? 0) > 0)
+    lines.push(`commands.${effect}: ${layers.length === 0 ? 'none (source: built-in)' : layers.flatMap(layer => (layer[effect] ?? []).map(rule => `${rule} (source: ${layer.source})`)).join(', ')}`)
+  }
+  lines.push(`commands.built-in: ${BUILT_IN_COMMANDS.block.join(', ')}`)
   const overload = effective?.overload
   const overloadSources = effective?.overloadSources
   lines.push(`overload.enabled: ${overload?.enabled ?? true} (source: ${from(overloadSources?.enabled)})`)

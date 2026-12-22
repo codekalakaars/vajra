@@ -77,7 +77,7 @@ export function parseCandidate(top: Record<string, unknown>, path: string): User
 
 export function prune(top: Record<string, unknown>): void {
   const pruneSection = (section: Record<string, unknown>): void => {
-    for (const key of ['network', 'env', 'grants', 'overload', 'limits']) {
+    for (const key of ['network', 'env', 'grants', 'overload', 'limits', 'commands']) {
       const inner = section[key]
       if (inner !== undefined && typeof inner === 'object' && inner !== null && !Array.isArray(inner) && Object.keys(inner).length === 0) delete section[key]
     }
