@@ -164,7 +164,9 @@ export function discoverGitConfigProtection(
     }
   }
   const hookTargets = new Set<string>()
-  addHookLinks(hookFolders, projectRoot, policy, writable, creatable, hidden, hookTargets, warnings)
+  // The .git of each of these is pinned, so the folder it is in stays in place, and so does every folder above.
+  const kept = repos.filter(repo => !repo.readOnly).map(repo => repo.worktree ?? repo.cwd)
+  addHookLinks(hookFolders, kept, projectRoot, policy, writable, creatable, hidden, hookTargets, warnings)
   // One that is an included config file as well stays that: it has its credentials removed, which a script must not.
   for (const path of hookTargets) if (paths.has(path)) hookTargets.delete(path); else paths.add(path)
   return { paths: [...paths].sort(), warnings: [...warnings].sort(), configFiles: [...configFiles].sort(), hookTargets: [...hookTargets].sort() }
@@ -229,6 +231,7 @@ function inspect<T>(read: () => T, path: string): T | null {
 // A read-only hooks folder keeps the link, not the script it leads to. Where that script is in a folder the command can change, it is kept read-only too; where that cannot be done, the session does not start.
 function addHookLinks(
   folders: ReadonlySet<string>,
+  kept: readonly string[],
   projectRoot: string,
   policy: PermissionsConfig,
   writable: readonly string[],
@@ -237,8 +240,8 @@ function addHookLinks(
   targets: Set<string>,
   warnings: Set<string>,
 ): void {
-  // A writable folder is a mount itself, and so is each folder above a hooks folder: neither can be replaced.
-  const replaceable = (path: string): boolean => writable.some(root => resolve(projectRoot, root) !== path && inside(resolve(projectRoot, root), path)) && ![...isHookFolder].some(folder => inside(path, folder) || folder === dirname(path))
+  // A writable folder is a mount itself, and so is each folder above a hooks folder or a repository: none can be replaced.
+  const replaceable = (path: string): boolean => writable.some(root => resolve(projectRoot, root) !== path && inside(resolve(projectRoot, root), path)) && ![...isHookFolder].some(folder => inside(path, folder) || folder === dirname(path)) && !kept.some(folder => inside(path, folder))
   const within = (roots: readonly string[], path: string): boolean => roots.some(root => inside(resolve(projectRoot, root), path))
   const followed = [...folders].map(folder => ({ folder, to: followPath(folder) }))
   const isHookFolder = new Set(followed.map(({ to }) => to.end))

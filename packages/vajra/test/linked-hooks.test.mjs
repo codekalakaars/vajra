@@ -313,3 +313,21 @@ test('a path that leaves a linked or writable folder by .. is followed as the ke
   path.git(path.root, 'config', 'core.hooksPath', 'src/route/../hooks')
   refused(path, /passes through .*src\/route/s)
 })
+
+test('a repository in a writable folder may name its hooks folder by .., and cannot be swapped to change where that leads', { skip }, t => {
+  for (const separate of [false, true]) {
+    const fx = fixture(t, { 'src/': FULL })
+    fx.hook('src/hooks/pre-commit')
+    fx.file('src/repo/a.txt')
+    fx.hook('src/evil/hooks/pre-commit')
+    fx.file('src/evil/repo/a.txt')
+    const repo = join(fx.root, 'src/repo')
+    mkdirSync(join(fx.root, '.git/modules'))
+    assert.equal(fx.git(repo, 'init', '-q', ...(separate ? ['--separate-git-dir', join(fx.root, '.git/modules/x')] : [])).status, 0)
+    fx.git(repo, 'config', 'core.hooksPath', '../hooks')
+    const result = fx.session(`${fx.evil('src/evil/hooks/pre-commit')}; cp -a src/repo/. src/evil/repo; mv src/repo src/old && ln -s evil/repo src/repo && echo swapped; echo ended`)
+    assert.match(result.stdout, /^ended$/m, result.stderr)
+    assert.doesNotMatch(result.stdout, /swapped/)
+    assert.deepEqual(fx.hostCommit(repo), { ran: false, status: 0, stderr: '' })
+  }
+})
