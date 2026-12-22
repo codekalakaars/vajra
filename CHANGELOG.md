@@ -7,6 +7,14 @@ once the first release is published.
 
 ## [Unreleased]
 
+### Security
+
+- **`write` without `delete` now holds beside other folders.** Giving any folder
+  `delete`, or turning Git commit mode on, also let the command delete, rename and
+  replace files in folders that only had `write`. In commit mode, Git commands that
+  replace working files (`switch`, `merge`, `rebase`, `restore`) therefore need
+  `delete` on those folders now.
+
 ### Added
 
 - **`--allow-edit <path>`.** Lets a session work in a folder with any edit tool:
@@ -187,6 +195,12 @@ once the first release is published.
 
 ### Fixed
 
+- **No false `GIT SECURITY FAILURE` when commit mode is first turned on.** The empty
+  placeholder files Vajra makes for it were reported as changed. Anything with
+  content, and any change during a session, is still reported.
+  The same goes for using it in a main checkout and a linked worktree by turns.
+- **A Git hook that becomes executable is now reported** by the Git audit, not only one
+  whose content changed.
 - **Abandoned connections no longer use up the shell's network.** The egress proxy and the relay in the shell each serve 64 connections at once. A program that connected and left without a full request, or that was refused and never closed its side, kept its place for the rest of the session, so a port check in a loop could cut the shell off. Both now give the place back.
 - **An allowed host no longer opens other sites on the same address.** The egress proxy now reads the server name in the first TLS message and refuses the connection unless it is the host that was allowed. Before, a site that shared a CDN with an allowed host could be reached through it. A connection to a named host must now be TLS; ports named with `--allow-loopback` still carry anything. `docs/network-policy.md` lists what this cannot see.
 - **Faster connections when an address does not answer.** The egress proxy tried a host's addresses one at a time and waited 10 seconds for each. It now starts the next after a quarter of a second, alternates IPv6 and IPv4, and keeps the first that answers. Every address is still checked before any is tried.

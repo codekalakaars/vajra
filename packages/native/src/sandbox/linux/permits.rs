@@ -131,9 +131,10 @@ pub(crate) fn apply_per_file_rules(
         );
     }
 
+    // Removing a file is a right on its folder. Only a rule for a file passes it up: a folder's own rule already covers what is in it, and the parent's grant would reach every folder beside it, those without delete included.
     let mut parent_needs_delete: std::collections::HashSet<std::path::PathBuf> = std::collections::HashSet::new();
     for (file_path, file_perm) in &perms.files {
-        if file_perm.delete {
+        if file_perm.delete && !file_path.ends_with('/') && !project_dir.join(file_path).is_dir() {
             if let Some(parent) = Path::new(file_path).parent() {
                 let abs_parent = if parent.as_os_str().is_empty() {
                     project_dir.to_path_buf()
@@ -183,11 +184,12 @@ pub(crate) fn apply_per_file_rules(
                 entry.path()
             };
 
+            // A backslash is an ordinary character in a Linux file name. Read as a separator, a file named `out\x` would take the rights of the folder `out/` and pass its delete to the real parent.
             let rel = path
                 .strip_prefix(project_dir)
                 .unwrap_or(&path)
                 .to_string_lossy()
-                .replace('\\', "/");
+                .into_owned();
 
             let is_dir = if file_type.is_symlink() {
                 path.is_dir()

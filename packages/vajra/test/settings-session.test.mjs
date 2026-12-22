@@ -234,6 +234,9 @@ test('clipboard images follow the setting: on by built-in, and a project default
 // ---- Live changes: the two settings a running session can take with no restart ----
 
 function liveSession(t, { flags = [], script, extraEnv = {} }) {
+  // Cleanups run in the order they are added, and the fixture's kills the terminal: the typing has to stop before that, or it writes to a closed pipe.
+  let typing
+  t.after(() => clearInterval(typing))
   const fx = fixture(t)
   mkdirSync(join(fx.project, 'out'))
   mkdirSync(join(fx.root, 'bin'))
@@ -244,8 +247,8 @@ function liveSession(t, { flags = [], script, extraEnv = {} }) {
   Object.assign(fx.env, extraEnv)
   // On a real terminal, because the clipboard broker serves an image only while the terminal has had input. A line is typed into it every couple of seconds, and the scripts that paste read it, which is what keeps it fresh.
   const pty = spawnPty({ argv: [process.execPath, cli, 'run', '--agent', 'none', ...flags, '--allow-write', 'out', '--', 'sh', '-c', script], cwd: fx.project, env: fx.env })
-  const typing = setInterval(() => { try { pty.write('x\n') } catch {} }, 2000)
-  t.after(() => { clearInterval(typing); pty.kill() })
+  typing = setInterval(() => { try { pty.write('x\n') } catch {} }, 2000)
+  t.after(() => pty.kill())
   fx.children.push(pty.proc)
   const lines = file => (existsSync(join(fx.project, 'out', file)) ? readFileSync(join(fx.project, 'out', file), 'utf-8').split('\n').filter(Boolean) : [])
   const until = async (predicate, what) => { for (let i = 0; i < 400; i++) { if (await predicate()) return; await delay(50) } assert.fail(`timed out waiting for ${what}`) }
