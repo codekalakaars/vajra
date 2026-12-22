@@ -159,6 +159,7 @@ Each table lists attacks, what stops them and the tests that show it (paths are 
 | Connect to a host abstract socket | Landlock ABI 6, or restricted mode. **Open gap** below Linux 6.12 in open mode | `test/abstract-socket.test.mjs` |
 | Reach host loopback or LAN | Private network namespace | `test/network-isolation.test.mjs` |
 | Reach a host not on the list | Egress proxy | `test/network-isolation.test.mjs`<br>`test/network-proxy.test.mjs` |
+| Reach another site through an allowed host's shared address | The TLS server name must be the CONNECT host. **Partly**: not a name inside the encryption | `test/network-sni.test.mjs` |
 | Make an allowed name resolve to a private address | Proxy checks and pins the address | `test/network-proxy.test.mjs` |
 | Smuggle a second request into CONNECT | Proxy parser | `test/network-proxy.test.mjs` |
 | Reach Docker, D-Bus or other host sockets | `/run` is not mounted | `test/view-invisible.test.mjs` |
@@ -205,6 +206,14 @@ Each table lists attacks, what stops them and the tests that show it (paths are 
 - host egress proxy
 
 *Tests:* `packages/vajra/test/network-isolation.test.mjs`, `packages/vajra/test/network-proxy.test.mjs`
+
+**Reach a site that is not in the allowlist through an allowed host that shares its address (a CDN)**
+
+- the proxy passes nothing on until it has read one complete TLS ClientHello whose only server name is the CONNECT host; another name, no name, a repeated or malformed one, or a protocol that is not TLS is refused, in learning mode too;
+- named loopback ports are exempt, because the address there is the host's own;
+- **not stopped**: a name the proxy does not read. The HTTP `Host` header inside the encrypted connection, Encrypted Client Hello, and a changed name in the second hello after a server's retry request reach another site if the CDN accepts them
+
+*Tests:* `packages/vajra/test/network-sni.test.mjs` (hand-made and real TLS clients; the upstream records every byte it receives, and a refused hello delivers none). What is not stopped is not tested
 
 **Make an allowed name resolve to loopback, a private range or another special-use address**
 

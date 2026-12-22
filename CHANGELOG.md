@@ -165,6 +165,7 @@ once the first release is published.
 
 ### Fixed
 
+- **An allowed host no longer opens other sites on the same address.** The egress proxy now reads the server name in the first TLS message and refuses the connection unless it is the host that was allowed. Before, a site that shared a CDN with an allowed host could be reached through it. A connection to a named host must now be TLS; ports named with `--allow-loopback` still carry anything. `docs/network-policy.md` lists what this cannot see.
 - **Files tab: denied attempts for paths without a row and row hints.** A denial whose exact path is not in the rendered permission tree now counts on the nearest rendered ancestor (or the project root) as a **N denied inside** badge, while a rendered path keeps its own **N denied** badge and is not double-counted on its parent; row hints share the access line with the select and Reset, use shorter visible wording, and keep the full sentence in their title.
 - Starting a session when the dashboard is already open in a browser tab now says so in one line instead of printing nothing, and `vajra status` names `vajra ui --open` to open the running dashboard signed in.
 

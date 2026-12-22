@@ -6,6 +6,7 @@ import { createServer, connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { clientHello } from './support/client-hello.mjs'
 import { runInView, runInViewAsync } from './support/run-in-view.mjs'
 
 const dist = join(import.meta.dirname, '..', 'dist')
@@ -419,11 +420,14 @@ public class Foo {
       BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII));
       String status = in.readLine();
       if (status != null && status.contains("200")) {
-        out.write("ping-through".getBytes(StandardCharsets.US_ASCII));
+        byte[] hello = java.util.Base64.getDecoder().decode("${clientHello('allowed.test').toString('base64')}");
+        byte[] ping = "ping-through".getBytes(StandardCharsets.US_ASCII);
+        out.write(hello);
+        out.write(ping);
         out.flush();
-        byte[] buf = new byte[64];
-        int n = socket.getInputStream().read(buf);
-        return status + " echo:" + (n < 0 ? "" : new String(buf, 0, n, StandardCharsets.US_ASCII));
+        byte[] echoed = socket.getInputStream().readNBytes(hello.length + ping.length);
+        boolean intact = echoed.length >= hello.length && java.util.Arrays.equals(hello, java.util.Arrays.copyOf(echoed, hello.length));
+        return status + " echo:" + (intact ? new String(echoed, hello.length, echoed.length - hello.length, StandardCharsets.US_ASCII) : "hello changed");
       }
       return String.valueOf(status);
     }
