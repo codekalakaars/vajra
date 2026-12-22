@@ -18,7 +18,7 @@
    href assets/site-config.js fills in at view time (still the "#"
    placeholder) stays "#" in the Markdown, as it does in the static HTML. */
 import { decodeEntities, headingText } from './search-index.mjs';
-import { DOCS_PAGES, DOWNLOAD_PAGE, HOME_PAGE } from '../data/pages.mjs';
+import { CHANGELOG_PAGE, DOCS_PAGES, DOWNLOAD_PAGE, HOME_PAGE } from '../data/pages.mjs';
 const VOID = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr']);
 const INLINE_TAGS = new Set(['a', 'abbr', 'b', 'code', 'em', 'i', 'img', 's', 'small', 'span', 'strong', 'sub', 'sup', 'u', 'br', 'wbr']);
 const SKIP_TAGS = new Set(['script', 'style', 'noscript', 'header', 'footer', 'aside', 'form', 'button', 'svg', 'input', 'select', 'textarea']);
@@ -150,12 +150,13 @@ function splitHref(href) {
 
 // Normalise an internal link target to a site-relative path without a leading
 // slash, in root form: "docs/<slug>" for a docs page, "" for home,
-// "download" for the download page, or the resolved path for anything else
+// "download" or "changelog" for those pages, or the resolved path for anything else
 // (resolved from docs/, where the article bodies live).
 function rootPath(clean, docsSet) {
   const path = clean.replace(/^\//, '');
   if (path === '' || path === 'index.html') return '';
   if (path === 'download' || path === 'download.html') return 'download';
+  if (path === 'changelog' || path === 'changelog.html') return 'changelog';
   const docsMatch = path.match(/^(?:docs\/)?([a-z0-9-]+)(?:\.html)?$/);
   if (docsMatch && docsSet.has(docsMatch[1])) return 'docs/' + docsMatch[1];
   const parts = ['docs'];
@@ -527,7 +528,7 @@ export function buildMarkdownFiles(fragments) {
   }
   const leadSource = fragments.overview || fragments[DOCS_PAGES[0].slug] || '';
   const lead = leadParagraph(leadSource);
-  const sitePages = [HOME_PAGE, DOWNLOAD_PAGE].filter((p) => p.description);
+  const sitePages = [HOME_PAGE, DOWNLOAD_PAGE, CHANGELOG_PAGE].filter((p) => p.description);
   files.push({ file: 'llms.txt', text: renderLlmsTxt(entries, lead, sitePages) });
   files.push({ file: 'llms-full.txt', text: renderLlmsFull(entries, lead) });
   return files;

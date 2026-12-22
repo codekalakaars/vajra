@@ -46,7 +46,7 @@
 //   headings match its HTML headings; robots.txt allows crawling; _headers
 //   keeps the strict security headers (no hash, no unsafe-inline) and sets a
 //   Content-Type, and nothing else, for every generated text file; no docs,
-//   download or 404 page (or generated text file) mentions an unsupported
+//   download, changelog or 404 page (or generated text file) mentions an unsupported
 //   platform/agent; placeholder/config keys named in pages exist in
 //   src/config/site-config.mjs; and "vajra <command>" headings match the
 //   built CLI's --help when that CLI is present.
@@ -384,8 +384,17 @@ for (const file of allFiles.filter((path) => path.endsWith('.css'))) {
   }
 
   const contentPage = (name) => join(distDir, name);
-  const contentPages = ['download.html', '404.html', ...docsSlugs.map((s) => `docs/${s}.html`)];
+  const contentPages = ['download.html', 'changelog.html', '404.html', ...docsSlugs.map((s) => `docs/${s}.html`)];
   const readDist = (rel) => (existsSync(contentPage(rel)) ? readFileSync(contentPage(rel), 'utf8') : '');
+
+  // The changelog page has a section for every release in CHANGELOG.md, in the
+  // same order, and the newest is the version the site offers.
+  {
+    const released = [...readFileSync(join(siteRoot, '..', 'CHANGELOG.md'), 'utf8').matchAll(/^## \[(\d+\.\d+\.\d+)\] - (\S+)/gm)].map((m) => `${m[1]} ${m[2]}`);
+    const shown = [...readDist('changelog.html').matchAll(/<section class="log" id="v([^"]+)"[\s\S]*?<time datetime="([^"]+)"/g)].map((m) => `${m[1]} ${m[2]}`);
+    if (shown.join() !== released.join()) fail(`changelog.html: releases must match CHANGELOG.md (${released.join(', ')}), found: ${shown.join(', ') || 'none'}`);
+    if (shown[0]?.split(' ')[0] !== SITE_CONFIG.version) fail(`changelog.html: the newest release must be ${SITE_CONFIG.version}, the version in src/config/site-config.mjs`);
+  }
 
   // Every content page: lang, title, meta description, main landmark, one
   // h1, and a noscript note (search/copy/config links are JS-hidden there).

@@ -10,6 +10,7 @@ are generated from the same sources by Astro endpoints.
 |---------|--------|
 | `/` | `src/pages/index.astro` |
 | `/download` | `src/pages/download.astro` (through `src/layouts/PageLayout.astro`) |
+| `/changelog` | `src/pages/changelog.astro` (through `PageLayout`) |
 | `/404.html` | `src/pages/404.astro` (through `PageLayout`) |
 | `/docs/<name>` | `src/pages/docs/[slug].astro` rendering `src/content/docs/<name>.html` through `src/layouts/DocsLayout.astro` |
 | `/docs/<name>.md`, `/llms.txt`, `/llms-full.txt`, `/robots.txt` | Endpoints in `src/pages/` (`docs/[slug].md.ts`, `llms.txt.ts`, `llms-full.txt.ts`, `robots.txt.ts`), generated from the article fragments by `src/lib/markdown.mjs` |
@@ -151,7 +152,9 @@ sources) checks the built `dist/` and fails if:
   in the generated `.md`/`.txt` files and `url(…)` references in dist
   stylesheets checked by the same rules, and search-index entry URLs and
   heading ids checked against their pages;
-- a docs, download or 404 page lacks `lang`, title, meta description, a
+- the changelog page does not list the releases in the repository's
+  `CHANGELOG.md`, or its newest one is not the configured version;
+- a docs, download, changelog or 404 page lacks `lang`, title, meta description, a
   `<main id="main">` landmark, exactly one `h1`, or a `<noscript>` note, or
   has unbalanced tags;
 - any page lacks its canonical link or matching Open Graph/Twitter card tags,
@@ -258,6 +261,7 @@ src/layouts/DocsLayout.astro  Docs chrome: sidebar, article, prev/next (imports 
 src/layouts/PageLayout.astro  Download/404 chrome (imports docs.css)
 src/pages/index.astro       Home page
 src/pages/download.astro    Download page
+src/pages/changelog.astro   Changelog page: the main changes, one section per release
 src/pages/404.astro         404 page
 src/pages/docs/[slug].astro One docs page per DOCS_PAGES entry
 src/pages/docs/[slug].md.ts Markdown endpoint per docs page
