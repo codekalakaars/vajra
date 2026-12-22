@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, rmdirSync, writeFileSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
 import { cpus, tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
@@ -511,4 +511,19 @@ test('SIGKILL of the outer process still removes the automatic session cgroup (d
   while (ours().length > 0 && Date.now() < cleanupDeadline) await delay(100)
   assert.deepEqual(ours(), [], 'no session cgroup remains under the user subtree after SIGKILL')
   assert.ok(!sessionLeafs(parentDir).includes(leaf))
+})
+
+test('SIGKILL the moment the session cgroup is made still gets it removed: the helper knows the path before it exists', { skip: autoSkip }, async t => {
+  const parentDir = realAutoProbe.parentDir
+  const script = `const { createSessionCgroup, nodeCgroupFs } = await import(${JSON.stringify(pathToFileURL(join(dist, 'session', 'cgroup.js')).href)})
+const fs = { ...nodeCgroupFs, mkdir: path => { nodeCgroupFs.mkdir(path); console.log(path); process.kill(process.pid, 'SIGKILL') } }
+createSessionCgroup({ parentDir: ${JSON.stringify(parentDir)}, limits: { maxProcesses: 100 }, fs })`
+  const died = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 30_000 })
+  assert.equal(died.signal, 'SIGKILL', died.stderr)
+  const path = died.stdout.trim()
+  assert.ok(path.startsWith(`${parentDir}/`), `the cgroup was made: ${path}`)
+  t.after(() => { try { rmdirSync(path) } catch {} })
+  const deadline = Date.now() + 10_000
+  while (existsSync(path) && Date.now() < deadline) await delay(50)
+  assert.equal(existsSync(path), false, 'the helper removed the cgroup')
 })
