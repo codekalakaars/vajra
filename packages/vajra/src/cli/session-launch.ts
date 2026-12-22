@@ -20,6 +20,7 @@ import { OPENCODE_SERVER_REFUSAL, opencodeStandaloneArgs } from '../guard/openco
 import { buildConfinedEnv } from '../guard/env-policy.js'
 import { createAgentState } from '../session/agent-state.js'
 import { removeTree } from '../session/remove-tree.js'
+import { endSandbox } from '../session/end-sandbox.js'
 import { removeIfKilled } from '../session/reaper.js'
 import { compactPaths, displaySafe, labelledLines, listLines, proseLines, terminalWidth, wrapUnits } from './display.js'
 import { ensureProjectCache, projectCacheDir } from '../session/caches.js'
@@ -72,6 +73,8 @@ export interface SessionLaunch {
   env: NodeJS.ProcessEnv
   view: ViewPlan
   messages: string[]
+  // Ends what bubblewrap may have left behind when its outer process died early; false when something is still running.
+  endLeftovers: () => boolean
   cleanup: () => void
   gitAudit: GitAuditSnapshot | null
   gitConfigScrubbed: ScrubbedConfigMount[]
@@ -1023,6 +1026,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     messages,
     ...(noticeBase !== null && restricted && !learning ? { refreshNotice: (allow: readonly string[]) => refreshNotice(shims, { ...noticeBase, network: { mode: 'restricted' as const, allow } }) } : {}),
     opencodeSessionCapture: join(tmpSource, OPENCODE_CAPTURE_FILE),
+    endLeftovers: () => endSandbox(homeStage),
     cleanup: () => {
       scrubStore.cleanup()
       for (const path of [shims, tmpSource, homeStage]) if (!removeTree(path)) process.stderr.write(`vajra: warning: could not remove ${displaySafe(path)}\n`)
