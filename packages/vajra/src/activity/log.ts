@@ -195,6 +195,13 @@ export class ActivityLog {
     try { writeAtomic(join(this.dir, 'meta.json'), JSON.stringify(this.meta)) } catch {}
   }
 
+  setHelperWaiting(waiting: boolean): void {
+    if (this.fd === null || (this.meta.helperWaiting === true) === waiting) return
+    if (waiting) this.meta.helperWaiting = true
+    else delete this.meta.helperWaiting
+    try { writeAtomic(join(this.dir, 'meta.json'), JSON.stringify(this.meta)) } catch {}
+  }
+
   setPolicyHash(hash: string): void {
     if (this.fd === null || this.meta.policyHash === hash) return
     this.meta.policyHash = hash

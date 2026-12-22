@@ -31,6 +31,8 @@ export interface PermissionRecord {
   commandMasks?: { program: string; dest: string }[]
   // Whether this session could be handed an image the developer copied. Absent in rows recorded before the setting existed.
   clipboard?: { images: boolean }
+  // The ceiling for helpers this session was started with. Absent when it could ask for none.
+  delegate?: { sha256: string }
   view: { writable: string[]; creatable: string[]; hidden: string[] }
   kernel: { project: unknown; readOnly: string[]; readWrite: string[]; cache: string; tmp: string }
   ignored: string[]

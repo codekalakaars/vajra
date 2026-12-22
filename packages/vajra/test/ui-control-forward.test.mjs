@@ -708,3 +708,49 @@ test('defaults for new sessions are written by the dashboard for the session\'s 
   assert.equal((await ui.raw(`/api/sessions/${id}/defaults`, { Authorization: `Bearer ${ui.token}`, Host: `127.0.0.1:${ui.port}`, Origin: 'http://evil.example' }, 'POST', { scope: 'project', name: 'tracing', value: 'off' })).status, 403)
   assert.deepEqual(stored(), { network: 'open' })
 })
+
+test('a helper request is passed on whole or not at all, and an answer carries only its own fields', async t => {
+  const fx = fixture(t)
+  const verified = await fx.spawnDashboard(['--new'])
+  const id = '20260101-000100-f0de'
+  fx.record(id, { pid: verified.pid, procStartTime: procStartTime(verified.pid) })
+  assert.ok(prepareControlDir(fx.env) !== null)
+  const long = 'x'.repeat(60 * 1024)
+  const good = {
+    id: 'abc123', digest: 'd'.repeat(64), commit: 'c'.repeat(40), junk: 'drop me', beyond: [{ what: 'read', value: 'docs/\u202e' }],
+    request: { task: `one\n\t${long}\u001b[2J`, agent: 'opencode', model: 'm', read: ['docs/'], write: [], hosts: [], minutes: 5, junk: 'drop me' },
+  }
+  let pending = good
+  const received = []
+  const server = createServer((req, res) => {
+    let body = ''
+    req.on('data', chunk => { body += chunk })
+    req.on('end', () => {
+      if (req.method === 'POST') received.push({ url: req.url, body: JSON.parse(body) })
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify(req.method === 'POST' ? { ok: true, junk: 'drop me' } : { git: 'read-only', delegation: pending }))
+    })
+  })
+  await listenSocket(t, server, controlSocketPath(verified.pid, fx.env))
+  const ui = await fx.spawnDashboard()
+  const at = suffix => `/api/sessions/${id}/control${suffix}`
+  const seen = async value => { pending = value; return (await (await ui.call(at('/status'))).json()).delegation }
+
+  const shown = await seen(good)
+  assert.equal(shown.task, `one\n\t${long}\\x1b[2J`, 'the task is never cut short, and its control characters are visible')
+  assert.deepEqual(shown.beyond, [{ what: 'read', value: 'docs/\\u202e' }])
+  assert.ok(!JSON.stringify(shown).includes('drop me'))
+  for (const bad of [
+    null, 'x', { ...good, beyond: [] }, { ...good, beyond: [{ what: 'root', value: 'x' }] }, { ...good, digest: 'short' }, { ...good, commit: 'HEAD' }, { ...good, request: null },
+    { ...good, request: { ...good.request, read: Array(201).fill('a/') } }, { ...good, request: { ...good.request, read: ['x'.repeat(1025)] } },
+    { ...good, request: { ...good.request, task: 'x'.repeat(64 * 1024 + 1) } }, { ...good, request: { ...good.request, write: 'src/' } },
+  ]) assert.equal(await seen(bad), null)
+
+  const answer = { id: 'abc123', digest: 'd'.repeat(64), allow: true }
+  const sent = await ui.call(at('/delegation'), { method: 'POST', body: { ...answer, junk: 1 } })
+  assert.deepEqual(await sent.json(), { ok: true })
+  assert.deepEqual(received, [{ url: '/api/delegation', body: answer }])
+  assert.equal((await ui.call(at('/delegation'), { method: 'POST', body: { ...answer, allow: 'yes' } })).status, 400)
+  assert.equal((await ui.call(at('/delegation'), { method: 'POST', body: answer, token: null })).status, 401)
+  assert.equal(received.length, 1, 'neither of those reached the session')
+})

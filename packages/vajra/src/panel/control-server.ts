@@ -11,6 +11,7 @@ import { blockedFileAllow, cleanGitMode, cleanRelative, draftBeforeRights, draft
 import type { ProjectPolicy } from '../guard/project-policy.js'
 import { checkSettingName, parseSettingValue, settingDef, SettingsError, type SettingName, type SettingValue } from '../settings/registry.js'
 import type { SettingsView } from './settings.js'
+import type { Desk } from '../delegate/desk.js'
 
 // A session's rule changes only through this private Unix socket, which the dashboard reaches after
 // verifying the session's process. The socket file's permissions (0600, in a 0700 state directory the
@@ -51,6 +52,8 @@ export interface ControlServerOptions {
   overload?: () => PanelOverload | null
   // The session's own settings (see settings/registry.ts): the shell supplies how they are read and changed, and this server only validates what arrives and answers. Without it the routes answer 404.
   settings?: SettingsPort
+  // The delegation request waiting for the developer, and the one place it is answered. The agent's own socket is another one, with no way to answer. Without it the routes answer 404.
+  delegation?: Pick<Desk, 'pending' | 'decide'>
 }
 
 export interface SettingsPort {
@@ -260,7 +263,7 @@ export async function startControlServer(options: ControlServerOptions): Promise
         const staged = draftView()
         // A staged batch restarts the shell when saved, exactly like a change already on disk, so
         // the preview of what resumes and what ends is offered for it too, before anything is saved.
-        return send(res, 200, { project: options.projectRoot, git, pending: change.kind !== 'none', change, preview: change.kind === 'restart' || staged !== null ? options.preview?.() ?? null : null, draft: staged, agent: options.agent(), problem, overload })
+        return send(res, 200, { project: options.projectRoot, git, pending: change.kind !== 'none', change, preview: change.kind === 'restart' || staged !== null ? options.preview?.() ?? null : null, draft: staged, agent: options.agent(), problem, overload, delegation: options.delegation?.pending() ?? null })
       }
       if (req.method === 'GET' && url.pathname === '/api/list') {
         const rel = cleanRelative(url.searchParams.get('path') ?? '')
@@ -477,6 +480,14 @@ export async function startControlServer(options: ControlServerOptions): Promise
           how = options.settings.set(name, value)
         }
         return send(res, 200, { ok: true, live: how === 'live', restarted: false, ...options.settings.view() })
+      }
+      if (req.method === 'POST' && url.pathname === '/api/delegation') {
+        if (options.delegation === undefined) return send(res, 404, { error: 'this session does not hand tasks to helpers' })
+        const body = await readJson(req)
+        if (typeof body.id !== 'string' || typeof body.digest !== 'string') throw new RightsError('the answer must name the request it is for')
+        // The digest names exactly what was shown, so an answer can never land on another request.
+        if (!options.delegation.decide(body.id, body.digest, flag(body, 'allow'))) return send(res, 409, { error: 'that request is no longer waiting for an answer' })
+        return send(res, 200, { ok: true })
       }
       if (req.method === 'POST' && url.pathname === '/api/apply') {
         await readJson(req)

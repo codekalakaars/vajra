@@ -40,7 +40,7 @@ Each table lists attacks, what stops them and the tests that show it (paths are 
 | Use a file the launcher left open | Descriptors are closed | `test/fd-inheritance.test.mjs` |
 | Use the shared host `/tmp` (read another user's or session's files, plant a file there, run a dropped binary) | The view mounts a private tmpfs at `/tmp`; only the session's own `TMPDIR` folder is writable, and Landlock does not allow running anything in it | `test/private-tmp.test.mjs`<br>`test/guard.test.mjs` |
 | Read or write another project | The view and Landlock | `test/view-invisible.test.mjs`<br>`test/guard.test.mjs` |
-| Read another agent's login | Per-agent profile | `test/run-command.test.mjs` |
+| Read another agent's login | Per-agent profile. **With `--delegate`, a helper can hand its own login back**: see [Helpers](#helpers-and-their-logins) | `test/run-command.test.mjs`<br>`test/delegate-run.test.mjs` |
 | Run commands outside the sandbox through OpenCode's background server | Private server always; its state folder not mounted (a Vajra-owned copy instead) and its registration files hidden in the config view; `--server` refused | `test/opencode-service.test.mjs` |
 | Read the record of what a session was allowed (`vajra.db`) | The state directory is not in the view; the file is created mode 0600 | `test/session-permissions.test.mjs` |
 | Carry a one-session grant into the next session | A grant is recorded with its session and is not written to `.vajra.json`; only `--permissions-from` in the same project reuses it | `test/session-permissions.test.mjs` |
@@ -795,6 +795,15 @@ These are outside the security model:
 - The plain `vajra` shell grants the installed agents by default (every agent when none is detected) or an explicit `--agent <list>`;
 - `--agent all` does the same deliberately on any launch.
 - A shell started directly (`vajra run -- sh`) gets no agent state. `test/shell-agents.test.mjs` proves a two-agent list keeps the other two logins out of the view.
+
+#### Helpers and their logins
+
+- With `--delegate`, the main agent writes the task of a helper that runs with its own agent's login and saved conversations in view.
+- A helper that is told to, or misled into it, can copy either into its reply or its patch, and so to the main agent. The ceiling limits which committed files Vajra copies without your approval. Vajra does not check replies or patches for secrets.
+- The main agent can then send what it received to any host its own session allows.
+- The helper is a separate session with a filtered copy of the last commit. It gets OpenCode's profile, not the main agent's. Before launch, Vajra compares the resolved source paths of bind mounts with the project, the main agent's state paths and the request socket's folder. It rejects writable path overlaps and readable sources containing a protected path. This comparison does not detect every filesystem alias, such as a file with a second name (a hard link). A project subfolder mounted read-only, such as an installation directory, can still be read through that mount.
+- `test/delegate-run.test.mjs` checks ordinary isolation, this check, and a stand-in for OpenCode installed inside the project. `test/delegate-session.test.mjs` checks the main agent's folder and the socket's. `test/delegate-copy.test.mjs` checks that uncommitted changes are not copied. Vajra or Node installed inside the project is not tested.
+- Without `--delegate` there are no helpers. A session given several agents' profiles still sees all their logins, as described above.
 
 #### Sockets in granted folders
 

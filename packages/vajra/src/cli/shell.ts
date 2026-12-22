@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
-import { constants as signalConstants } from 'node:os'
+import { constants as signalConstants, homedir } from 'node:os'
 import { currentCapabilities, judgeEnforcement } from '../guard/enforcement.js'
 import type { NetworkPolicy } from '../guard/network-policy.js'
 import { NetworkSessionManager } from '../network/session.js'
@@ -78,6 +78,9 @@ export interface SessionRunOptions {
   loopbackPorts?: LoopbackEndpoint[]
   parentLoopback?: boolean
   stopWithParent?: boolean
+  // Set for a helper's session: see LaunchPolicyOptions.noConfigGrants.
+  noConfigGrants?: boolean
+  keepOut?: string[]
   publishPorts?: number[]
   networkMode?: 'open' | 'restricted'
   gitMode?: 'commit'
@@ -94,6 +97,9 @@ export interface SessionRunOptions {
   traceReads?: boolean
   clipboardImages?: boolean
   clipboardBroker?: () => import('../session/clipboard.js').Broker
+  // The ceiling file typed with --delegate, and what was made from it for this run.
+  delegate?: string
+  delegation?: { dir: string; ceilingHash: string }
   cgroupDir?: string
   cgroupMode?: CgroupMode
 }
@@ -279,6 +285,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
     ...(options.gitMode !== undefined ? { gitCommit: true } : {}),
     ...(options.commands !== undefined ? { commands: options.commands } : {}),
     ...(options.grants !== undefined ? { grants: options.grants } : {}),
+    ...(options.noConfigGrants === true ? { noConfigGrants: true } : {}),
     ...(options.preset !== undefined ? { preset: options.preset } : {}),
     ...(request.kind === 'command' ? { command: request.command, ...(request.agent !== undefined ? { agent: request.agent } : {}) } : {}),
     ...(request.kind === 'shell' && request.agent !== undefined ? { agent: request.agent } : {}),
@@ -363,7 +370,10 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         ...(options.gitMode !== undefined ? { gitCommit: true } : {}),
         ...(options.commands !== undefined ? { commands: options.commands } : {}),
         ...(options.grants !== undefined ? { grants: options.grants } : {}),
+        ...(options.noConfigGrants === true ? { noConfigGrants: true } : {}),
+        ...(options.keepOut !== undefined ? { keepOut: options.keepOut } : {}),
         ...(options.clipboardBroker !== undefined ? { clipboardBroker: options.clipboardBroker } : {}),
+        ...(options.delegation !== undefined ? { delegateDir: options.delegation.dir } : {}),
         ...policyInput,
         ...(policyState?.source === 'imported' && options.policy !== undefined ? { sessionPolicyOrigin: options.policy } : {}),
         ...(loopbackPorts.length > 0 ? { loopbackPorts } : {}),
@@ -390,6 +400,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         name: options.name ?? currentActivityLog()?.name ?? defaultSessionName(knownAgent, projectRoot),
         agent: currentActivityLog()?.agent ?? knownAgent,
         command: request.kind === 'command' ? redactArgv(request.command) : null,
+        ...(options.delegation !== undefined ? { delegate: { sha256: options.delegation.ceilingHash } } : {}),
         overrides: { ...(options.grants ?? noGrants()), from: options.permissionsFrom ?? null, network: options.networkMode ?? null, git: options.gitMode ?? null },
       }
       // Each revision starts from the one before it: a settings change must not bring back a host removed since the start, nor a network change an old setting.
@@ -639,6 +650,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
     ...(options.gitMode !== undefined ? { gitCommit: true } : {}),
     ...(options.commands !== undefined ? { commands: options.commands } : {}),
     ...(options.grants !== undefined ? { grants: options.grants } : {}),
+    ...(options.noConfigGrants === true ? { noConfigGrants: true } : {}),
     ...(options.preset !== undefined ? { preset: options.preset } : {}),
     ...(request.kind === 'command' ? { command: request.command, ...(request.agent !== undefined ? { agent: request.agent } : {}) } : {}),
     ...(request.kind === 'shell' && request.agent !== undefined ? { agent: request.agent } : {}),
@@ -731,6 +743,8 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
 
   let control: Awaited<ReturnType<(typeof import('../panel/control-server.js'))['startControlServer']>> | null = null
   let controlAttempted = false
+  let controlFailed = false
+  let delegation: import('../delegate/session.js').DelegationSession | null = null
   const startControlOnce = async (): Promise<typeof control> => {
     if (headless || controlAttempted) return null
     controlAttempted = true
@@ -742,6 +756,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
         projectRoot,
         sessionPolicyStore: policyState.store,
         settings: settingsPort,
+        ...(delegation !== null ? { delegation: delegation.desk } : {}),
         controlSocket: socket,
         ...(options.preset !== undefined ? { preset: options.preset } : {}),
         appliedPolicy: () => current?.applied ?? '',
@@ -771,6 +786,10 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
       })
     } catch (error) {
       process.stderr.write(displayLine(`vajra: warning: the dashboard cannot control this session (${error instanceof Error ? error.message : String(error)}); the session runs without it\n`))
+      controlFailed = true
+      // Asked before it was known that nobody can answer.
+      const asked = delegation?.desk.pending() ?? null
+      if (asked !== null) delegation?.desk.decide(asked.id, asked.digest, false)
       return null
     }
   }
@@ -831,6 +850,18 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
   const ensureClipboardBroker = (): import('../session/clipboard.js').Broker => (clipboardBroker ??= startClipboardBroker())
   let stopWatchingDashboard: (() => void) | null = null
   try {
+    if (options.delegate !== undefined) {
+      const resolution = resolveNow(request)
+      const own = resolution.policy.config
+      delegation = await (await import('../delegate/session.js')).openDelegation({
+        file: options.delegate, projectRoot, agent: request.kind === 'command' ? request.agent : undefined, headless, home: process.env.HOME ?? homedir(),
+        own: { default: own.default, files: own.files }, note: text => { currentActivityLog()?.note(text) },
+        writable: [...resolution.grantWrite, projectCacheDir(projectRoot, resolution.home)],
+        canApprove: () => !headless && !controlFailed,
+        onWaiting: waiting => { currentActivityLog()?.setHelperWaiting(waiting) },
+      })
+      for (const line of delegation.messages) process.stderr.write(displayLine(`vajra: ${line}`))
+    }
     let next: SessionRequest = request
     for (;;) {
       // Each iteration resolves from the in-memory pending policy: no file is re-read, no consent
@@ -850,10 +881,12 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
           stopWatchingDashboard = watchDashboard({ browser })
         }
       }
-      current = await startSession(projectRoot, bubblewrap.path, next, network, { ...options, headless, ...(headless ? {} : { clipboardBroker: ensureClipboardBroker }), workingDir: resolved.workingDir, policyState, permissionsRun, settingsState, ...(learnCollector !== null ? { learnCollector } : {}) })
+      current = await startSession(projectRoot, bubblewrap.path, next, network, { ...options, headless, ...(headless ? {} : { clipboardBroker: ensureClipboardBroker }), ...(delegation !== null ? { delegation: { dir: delegation.broker.dir, ceilingHash: delegation.ceilingHash } } : {}), workingDir: resolved.workingDir, policyState, permissionsRun, settingsState, ...(learnCollector !== null ? { learnCollector } : {}) })
       controlsReady = true
       learnSessionStarted = true
       control ??= await startControlOnce()
+      // A restart opens a new record, and a request may still be waiting from before it.
+      if (delegation !== null && delegation.desk.pending() !== null) currentActivityLog()?.setHelperWaiting(true)
       if (pendingSignal !== null) {
         const early = pendingSignal
         pendingSignal = null
@@ -1007,9 +1040,12 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
     if (parentWatch !== null) clearInterval(parentWatch)
     stopWatchingDashboard?.()
     clipboardBroker?.close()
+    // Waits for a running helper to end. What helpers changed is said here, once the agent's screen is gone.
+    const helperLines = await delegation?.close().catch(() => []) ?? []
     await network.close()
     if (control !== null) await control.close()
     resetTerminal()
+    for (const line of helperLines) process.stderr.write(displayLine(`vajra: ${line}`))
     const finished = timingMeasure('activity-finish', () => finishActivity(lastCode))
     // The one permissions finish for the whole run, under the same id every revision used: how
     // it ended and, when it ended, its exit code. A run that recorded its rights but whose
@@ -1072,6 +1108,7 @@ async function finishLearnRun(projectRoot: string, options: SessionRunOptions, r
       ...(options.gitMode !== undefined ? { gitCommit: true } : {}),
       ...(options.commands !== undefined ? { commands: options.commands } : {}),
       ...(options.grants !== undefined ? { grants: options.grants } : {}),
+      ...(options.noConfigGrants === true ? { noConfigGrants: true } : {}),
       ...(request.kind === 'command' ? { command: request.command, ...(request.agent !== undefined ? { agent: request.agent } : {}) } : {}),
       ...(request.kind === 'shell' && request.agent !== undefined ? { agent: request.agent } : {}),
       ...sessionPolicyOptions(policyState),
@@ -1163,6 +1200,7 @@ function startRecording(projectRoot: string, request: SessionRequest, options: S
       ...(options.gitMode !== undefined ? { gitCommit: true } : {}),
       ...(options.commands !== undefined ? { commands: options.commands } : {}),
       ...(options.grants !== undefined ? { grants: options.grants } : {}),
+      ...(options.noConfigGrants === true ? { noConfigGrants: true } : {}),
       ...(options.preset !== undefined ? { preset: options.preset } : {}),
       ...(request.kind === 'command' ? { command: request.command } : {}),
       ...(agent !== undefined ? { agent } : {}),

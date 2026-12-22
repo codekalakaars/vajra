@@ -303,6 +303,7 @@ export const SIDEBAR_JS: string = String.raw`
     if (session.state === 'stale') flags.push(['stale', 'stale']);
     if (session.state === 'ended' && session.exitCode !== null && session.exitCode !== undefined && session.exitCode !== 0 && !stopped) flags.push(['exit ' + session.exitCode, 'changed']);
     if (session.rulesChanged) flags.push(['rules changed', 'changed']);
+    if (session.helperWaiting) flags.push(['helper waiting for your answer', 'changed']);
     if (session.overload) flags.push(['overload: ' + session.overload.level, 'changed']);
     if (stopped || flags.length) {
       var box = el('div', 'flags');

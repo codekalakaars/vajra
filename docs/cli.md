@@ -137,6 +137,7 @@ after `run` takes the value after `run`.
 
 | Option | Effect |
 |--------|--------|
+| `--delegate <file>` | Experimental: let Claude hand tasks to confined helpers, within [the limits in this file](#handing-a-task-to-a-helper) |
 | `--no-clipboard-images` | Do not let this session receive an image you copy (on by default) |
 
 ### Option details
@@ -737,6 +738,43 @@ You need `xclip` (X11) or `wl-clipboard` (Wayland) installed on the host; with
 neither, the paste says which to install. An agent running in a session where
 this is on can read an image you have copied whenever it asks, so use
 `--no-clipboard-images` when something sensitive may be on your clipboard.
+
+## Handing a task to a helper
+
+**Experimental.** `vajra --delegate <file> claude` lets Claude ask Vajra to run
+OpenCode as a helper. The option goes before the agent's name. The file is the
+ceiling: the most any helper may get.
+
+```json
+{
+  "version": 1,
+  "helpers": { "opencode": ["opencode-go/subq-savant-1.4-free"] },
+  "read": ["src/", "test/", "package.json"],
+  "write": ["test/"],
+  "hide": ["src/keys/"],
+  "hosts": [],
+  "maxMinutes": 20,
+  "maxRuns": 10
+}
+```
+
+- The file is read once, and is refused inside the project or in a folder the
+  agent can write, one you granted in your configuration included.
+- Folders you granted OpenCode in your configuration are not given to a helper.
+- A helper is not started if it could reach the project some other way, such as a
+  project inside `~/.cache/opencode`, or a `PATH` folder that holds the project.
+  Vajra names the folder.
+- A helper works on a private copy of the last commit: files that are
+  not committed, usually `node_modules` among them, are not in it.
+- A request beyond the ceiling waits for your answer in the dashboard. Its
+  session is marked in the list; open it to answer. A headless session refuses
+  the request.
+- The project is not changed. When the session ends, Vajra prints where each
+  patch is and the command that applies it. Read it first. A patch is kept for 30
+  days, then removed when a later `--delegate` session starts.
+- Claude is told which hosts a helper was refused, so it can ask for them.
+- **What a helper reads can come back to Claude**, and that includes OpenCode's
+  own login and saved conversations.
 
 ## Session permissions
 

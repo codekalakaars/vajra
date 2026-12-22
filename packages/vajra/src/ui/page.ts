@@ -84,6 +84,11 @@ ${systemCss}
   /* The selected session's rule controls, rendered by the shared control renderers (panel/control-render.ts). */
   .ctl-banner { margin: 10px 0 0; padding: 8px 12px; border: 1px solid var(--bad); border-radius: 8px; }
   .ctl-banner.problem { border-color: var(--bad); }
+  .delegation { border-color: var(--warn); }
+  .delegation h3 { margin: 0 0 6px; }
+  .delegation ul { margin: 4px 0; padding-left: 20px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .delegation pre { margin: 4px 0 10px; padding: 8px; max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid var(--line); border-radius: 8px; }
+  .delegation .actions { justify-content: flex-start; }
   /* The review of staged (unsaved) file and Git changes, in the Files tab where they were made. */
   .draft-review { margin: 14px 0 0; padding: 10px 12px; border: 1px solid var(--accent); border-radius: 8px; }
   .draft-review.conflict { border-color: var(--bad); }
@@ -1092,6 +1097,57 @@ ${SIDEBAR_JS}
     var overloadText = ctlOverloadText(controlStatus.overload);
     if (overloadText) into.appendChild(el('div', 'ctl-banner', overloadText));
     if (controlStatus.problem) into.appendChild(el('div', 'ctl-banner problem', 'The rules cannot be used: ' + controlStatus.problem));
+  }
+
+  // A request from the agent that goes beyond what the developer allowed at the start. Every word in it was
+  // chosen by the agent, so it is text only, and what is asked beyond the ceiling comes before the task.
+  var delegationSeen = { digest: null, at: 0 };
+  var DELEGATION_READ_MS = 1000;
+  function renderDelegation(into, detail) {
+    if (!controlStatus || controlSessionId !== detail.session.id || !controlStatus.delegation) return;
+    var asked = controlStatus.delegation;
+    var forId = detail.session.id;
+    if (delegationSeen.digest !== asked.digest) delegationSeen = { digest: asked.digest, at: Date.now() };
+    var box = el('div', 'ctl-banner delegation');
+    box.id = 'delegation';
+    box.appendChild(el('h3', '', 'The agent asks for a helper with more than you allowed'));
+    var names = { agent: 'Helper', model: 'Model', read: 'Read', write: 'Change', host: 'Reach host', minutes: 'Run for (minutes)', runs: 'Helper number' };
+    var list = el('ul');
+    asked.beyond.forEach(function (entry) { list.appendChild(el('li', '', names[entry.what] + ': ' + (entry.what === 'read' || entry.what === 'write' ? JSON.stringify(entry.value) : entry.value))); });
+    box.appendChild(el('div', '', 'Not in your ceiling:'));
+    box.appendChild(list);
+    box.appendChild(el('div', '', 'The whole request:'));
+    var all = el('ul');
+    all.appendChild(el('li', '', 'Helper: ' + asked.agent + ', model ' + asked.model));
+    // One path a line and quoted: a name may hold commas and spaces.
+    asked.read.forEach(function (path) { all.appendChild(el('li', '', 'Can read: ' + JSON.stringify(path))); });
+    asked.write.forEach(function (path) { all.appendChild(el('li', '', 'Can change, in its own copy: ' + JSON.stringify(path))); });
+    if (!asked.write.length) all.appendChild(el('li', '', 'Can change: nothing'));
+    all.appendChild(el('li', '', 'Can reach: its model' + (asked.hosts.length ? ', ' + asked.hosts.join(', ') : ' only')));
+    all.appendChild(el('li', '', 'For up to ' + asked.minutes + ' minutes, from commit ' + asked.commit.slice(0, 12)));
+    box.appendChild(all);
+    box.appendChild(el('div', '', 'The task, written by the agent:'));
+    box.appendChild(el('pre', '', asked.task));
+    var actions = el('div', 'actions');
+    function answer(label, allow) {
+      var button = el('button', '', label);
+      button.type = 'button';
+      button.onclick = function () {
+        // A request that appears just as the person clicks something else must not be answered by that click.
+        if (Date.now() - delegationSeen.at < DELEGATION_READ_MS) { show('This request has only just arrived. Read it, then choose again.', false); return; }
+        button.disabled = true;
+        api('/api/sessions/' + encodeURIComponent(forId) + '/control/delegation', { id: asked.id, digest: asked.digest, allow: allow }).then(function () {
+          if (forId !== selectedId) return;
+          show(allow ? 'Allowed once. Your ceiling has not changed.' : 'Denied. The agent is told so.', false);
+          pollDetail();
+        }, function (error) { if (forId !== selectedId) return; show(error.message, true); pollDetail(); });
+      };
+      actions.appendChild(button);
+    }
+    answer('Deny', false);
+    answer('Allow once', true);
+    box.appendChild(actions);
+    into.appendChild(box);
   }
 
   function renderStopBox(into, session) {
@@ -2654,6 +2710,7 @@ ${SIDEBAR_JS}
     if (confirmRemoveFor === session.id) renderRemoveConfirm(card, session);
     detailEl.appendChild(card);
     renderControlBanners(detailEl, detail);
+    renderDelegation(detailEl, detail);
     renderAttention(detailEl, detail);
     var tabs = el('div'); tabs.id = 'tabs';
     tabs.setAttribute('role', 'tablist');

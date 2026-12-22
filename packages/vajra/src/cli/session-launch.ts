@@ -44,6 +44,8 @@ import { readProjectDefaults } from '../session/settings-db.js'
 import { resolveSettings, SETTINGS, SOURCE_TEXT, settingText, type ResolvedSettings, type SettingValues } from '../settings/registry.js'
 import { cliSettingValues, globalSettingValues } from '../settings/layers.js'
 import { currentActivityLog } from '../activity/session.js'
+import { DELEGATE_DIR } from '../delegate/broker.js'
+import { writeDelegateShim } from '../delegate/client.js'
 import { CLIP_DIR, TYPING_WINDOW_MS, startBroker, terminalInputAge, type Broker } from '../session/clipboard.js'
 import { cpuMaxValue, parsePidsEvents, resolveSessionCgroup, SANDBOX_CGROUP_DIR, type CgroupLimits, type CgroupMode, type CreatedCgroup } from '../session/cgroup.js'
 
@@ -110,6 +112,9 @@ export interface SessionLaunchOptions {
   sessionPolicy?: Record<string, unknown>
   sessionPolicySource?: SessionPolicySource
   sessionPolicyHash?: string
+  noConfigGrants?: boolean
+  // Folders this session must not reach, checked against everything mounted for it.
+  keepOut?: readonly string[]
   // Where an imported policy came from, for the startup line only (never read, never part of what a resolution is reused for).
   sessionPolicyOrigin?: string
   /** Bind git config files unscrubbed: credentials in them become readable in the shell. */
@@ -130,6 +135,8 @@ export interface SessionLaunchOptions {
   traceExecOnly?: boolean
   // Returns the run's clipboard broker, made the first time it is asked for and kept for the whole run, so the images it saved last through a restart. Not given to a headless run.
   clipboardBroker?: () => Broker
+  // The folder of this run's delegation broker, when it was started with --delegate.
+  delegateDir?: string
 }
 
 export interface LaunchPolicyResolution {
@@ -192,8 +199,8 @@ export interface ProjectConsent {
   line: string | null
 }
 
-function resolutionInputsKey(options: { preset?: 'balanced' | 'review'; command?: readonly string[]; agent?: string; networkMode?: 'open' | 'restricted'; gitCommit?: boolean; commands?: CommandsPolicy; grants?: SessionGrants; settings?: LaunchPolicyOptions['settings']; sessionPolicy?: Record<string, unknown>; sessionPolicySource?: SessionPolicySource; sessionPolicyHash?: string }): string {
-  return JSON.stringify([options.settings === undefined ? null : [options.settings.session ?? null, options.settings.cli ?? null, options.settings.project ?? null, options.settings.headless === true], options.preset ?? null, options.command ?? null, options.agent ?? null, options.networkMode ?? null, options.gitCommit === true, options.commands ?? null, options.grants ?? null, options.sessionPolicy === undefined ? null : [options.sessionPolicySource ?? 'imported', hashPolicyBytes(JSON.stringify(options.sessionPolicy)), options.sessionPolicyHash ?? null]])
+function resolutionInputsKey(options: { preset?: 'balanced' | 'review'; command?: readonly string[]; agent?: string; networkMode?: 'open' | 'restricted'; gitCommit?: boolean; commands?: CommandsPolicy; grants?: SessionGrants; settings?: LaunchPolicyOptions['settings']; sessionPolicy?: Record<string, unknown>; sessionPolicySource?: SessionPolicySource; sessionPolicyHash?: string; noConfigGrants?: boolean }): string {
+  return JSON.stringify([options.settings === undefined ? null : [options.settings.session ?? null, options.settings.cli ?? null, options.settings.project ?? null, options.settings.headless === true], options.preset ?? null, options.command ?? null, options.agent ?? null, options.networkMode ?? null, options.gitCommit === true, options.commands ?? null, options.grants ?? null, options.sessionPolicy === undefined ? null : [options.sessionPolicySource ?? 'imported', hashPolicyBytes(JSON.stringify(options.sessionPolicy)), options.sessionPolicyHash ?? null], options.noConfigGrants === true])
 }
 
 interface DetectionReuse {
@@ -214,6 +221,8 @@ const sameLimits = (a: LimitsSettings, b: LimitsSettings): boolean =>
 export type SessionPolicySource = 'imported' | 'dashboard'
 
 export interface LaunchPolicyOptions {
+  // Leaves out the folders granted in the user configuration (grants.read, grants.write).
+  noConfigGrants?: boolean
   preset?: 'balanced' | 'review'
   command?: readonly string[]
   agent?: string
@@ -302,7 +311,9 @@ export function loadLaunchPolicy(projectRoot: string, options: LaunchPolicyOptio
   const agentName = direct && chosen.length === 1 ? chosen[0]!.name : null
 
   const userConfig = loadUserConfig(userConfigPath(process.env), process.env)
-  const user = userConfig === null ? null : effectiveUserSettings(userConfig, agentName)
+  const configured = userConfig === null ? null : effectiveUserSettings(userConfig, agentName)
+  // A helper gets its copy and nothing else, so folders the developer granted this agent for their own sessions are left out.
+  const user = configured !== null && options.noConfigGrants === true ? { ...configured, grantsRead: [], grantsWrite: [] } : configured
   if (userConfig !== null && user !== null) {
     validateGrantsForSession(user, {
       home,
@@ -496,6 +507,23 @@ export function loadLaunchPolicy(projectRoot: string, options: LaunchPolicyOptio
   }
 }
 
+// The last word on a helper's view: read from the mounts bubblewrap is about to make, so it holds for every way a folder can get in. Nothing writable may overlap a folder the session must not reach, and nothing readable may hold one. A readable folder inside one is left alone: that is where its program may be installed.
+export function refuseReach(keepOut: readonly string[], bwrapArgs: readonly string[]): void {
+  if (keepOut.length === 0) return
+  const holds = (folder: string, path: string): boolean => folder === '/' || path === folder || path.startsWith(`${folder}/`)
+  const end = bwrapArgs.indexOf('--')
+  for (const [index, flag] of bwrapArgs.slice(0, end < 0 ? undefined : end).entries()) {
+    if (!flag.startsWith('--') || !/bind|overlay/.test(flag)) continue
+    // Another kind of mount would need reading in its own way, so it is refused until someone adds it here.
+    if (flag !== '--bind' && flag !== '--ro-bind') throw new Error(`vajra: this session uses ${flag}, which cannot be checked against the folders it must not reach; refusing to start`)
+    const source = realPathAnywhere(bwrapArgs[index + 1] as string)
+    for (const wanted of keepOut) {
+      const kept = realPathAnywhere(wanted)
+      if (holds(source, kept) || (flag === '--bind' && holds(kept, source))) throw new Error(`vajra: this session would reach ${kept} through ${source}, which it must not; refusing to start`)
+    }
+  }
+}
+
 export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: string[] | null, options: SessionLaunchOptions = {}): SessionLaunch {
   // Verify what will be exec'd, at the exec point: re-opened and fstat-ed here against this project, so a candidate swapped or planted since resolution refuses the launch rather than being run.
   const verifiedBwrapPath = resolveBwrapForLaunch(bwrapPath, { projectRoot, env: process.env })
@@ -508,6 +536,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     ...(options.commands !== undefined ? { commands: options.commands } : {}),
     ...(options.grants !== undefined ? { grants: options.grants } : {}),
     ...(options.settings !== undefined ? { settings: options.settings } : {}),
+    ...(options.noConfigGrants === true ? { noConfigGrants: true } : {}),
     ...(options.sessionPolicy !== undefined ? { sessionPolicy: options.sessionPolicy, ...(options.sessionPolicySource !== undefined ? { sessionPolicySource: options.sessionPolicySource } : {}), ...(options.sessionPolicyHash !== undefined ? { sessionPolicyHash: options.sessionPolicyHash } : {}) } : {}),
   }
   const resolution = options.resolution !== undefined && options.resolution.resolutionKey === resolutionInputsKey(launchOptions)
@@ -648,7 +677,9 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
       : linkedWorktree.grants
     : []
   const linkedWritePaths = linkedCommit && linkedWorktree ? linkedWorktree.writableGrants : []
-  const grantPolicy = buildShellGuardPolicy(projectRoot, cacheDir, tmpDir, rawShellEnv, broker === null ? [SHIM_DIR] : [SHIM_DIR, CLIP_DIR], runtimePackages, direct ? launchCommand ?? null : null, options.agent, linkedReadPaths, { read: [...resolution.grantRead, ...(broker === null ? [] : [CLIP_DIR])], write: resolution.grantWrite }, linkedWritePaths)
+  // Folders holding a socket the shell may ask something of Vajra through.
+  const askDirs = [...(broker === null ? [] : [CLIP_DIR]), ...(options.delegateDir === undefined ? [] : [DELEGATE_DIR])]
+  const grantPolicy = buildShellGuardPolicy(projectRoot, cacheDir, tmpDir, rawShellEnv, [SHIM_DIR, ...askDirs], runtimePackages, direct ? launchCommand ?? null : null, options.agent, linkedReadPaths, { read: [...resolution.grantRead, ...askDirs], write: resolution.grantWrite }, linkedWritePaths)
   const grants = existingShellGrantPaths(grantPolicy, home, tmpDir)
   // Folders whose registration files must not exist in the shell (OpenCode's background service): rebuilt in
   // the view from a tmpfs with only the staying entries bound back, so a registration written on the host
@@ -911,6 +942,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
       ...(restricted && !learning ? { network: { mode: 'restricted' as const, allow: [...policy.network.effective] } } : {}),
     ...(direct && chosen.length === 1 ? {} : { agents: chosen.map(profile => profile.name) }),
       ...(broker === null ? {} : { clipboard: { node: nodeBinary } }),
+      ...(options.delegateDir === undefined ? {} : { delegate: { node: nodeBinary } }),
       // The agent is told what it could run into: every rule the developer wrote, and a built-in one only when its program is installed.
       commands: resolution.commands.filter(rule => rule.source !== 'built-in' || programInstalled(rule.rule.split(' ')[0] as string, process.env.PATH ?? '')),
     }
@@ -919,6 +951,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     // Without the notice there are still the refusals and the shims that reach the broker.
     writeBlockedCommands(shims)
     if (broker !== null) writeClipboardShims(shims, nodeBinary)
+    if (options.delegateDir !== undefined) writeDelegateShim(shims, nodeBinary)
   }
   const noticeBase = noticeInput
   // Written whether or not the notice is: --no-notice leaves out what the agent is told, not what is refused.
@@ -944,6 +977,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   const readOnlyMounts = [
     { source: shims, dest: SHIM_DIR },
     ...(broker === null ? [] : [{ source: broker.dir, dest: CLIP_DIR }]),
+    ...(options.delegateDir === undefined ? [] : [{ source: options.delegateDir, dest: DELEGATE_DIR }]),
     ...(gitAudit ? [{ source: auditFile, dest: auditFile }] : []),
     // Scrubbed global git config copies, laid over the real grants at the same paths; the plan's own mounts ride in view.args after these because the project binds they overlay are laid there too.
     ...globalScrubMounts,
@@ -970,7 +1004,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   const homeStage = stageHome(home, homeEntries, homeAliases)
 
   // If Vajra is killed (SIGKILL cannot be caught) these would stay behind: a helper removes them when this process is gone.
-  const forgetKilled = removeIfKilled([shims, tmpSource, homeStage, ...(broker === null ? [] : [broker.dir]), ...(scrubStore.directory ? [scrubStore.directory] : [])])
+  const forgetKilled = removeIfKilled([shims, tmpSource, homeStage, ...(broker === null ? [] : [broker.dir]), ...(options.delegateDir === undefined ? [] : [options.delegateDir]), ...(scrubStore.directory ? [scrubStore.directory] : [])])
 
   let createdCgroup: CreatedCgroup | undefined
   let cgroupUnavailable: SessionLaunch['cgroupUnavailable']
@@ -1006,6 +1040,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   let args: string[]
   try {
     args = bubblewrapArgs({ projectRoot, view, command: inner, readOnlyGrants: viewReadOnlyGrants.filter(path => path !== SHIM_DIR && !linkedGrantPaths.has(path)), readWriteGrants, viewAliases: symlinkAliases, home: { source: homeStage, dest: home }, readOnlyMounts, concealedDirs: concealedMounts, redirectedMounts, workingDir, ...(restricted ? { network: { socketPath: (options.network as NetworkSession).socketPath, sandboxSocketPath: SANDBOX_EGRESS_SOCKET, ...(inbound === undefined ? {} : { inboundDir: inbound.dir }) } } : {}), ...(createdCgroup === undefined ? {} : { cgroup: { source: createdCgroup.path, dest: SANDBOX_CGROUP_DIR } }) })
+    refuseReach(options.keepOut ?? [], args)
   } catch (error) {
     createdCgroup?.cleanup()
     throw error

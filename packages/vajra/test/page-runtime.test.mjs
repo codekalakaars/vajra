@@ -187,6 +187,7 @@ function bootDashboard({ sessions, details = {}, control = null, posts = {}, sta
     if (url === '/api/sessions') return { sessions: sessions ?? [] }
     let m = url.match(/^\/api\/sessions\/([^/]+)\/control\/status$/)
     if (m) return statusFor(decodeURIComponent(m[1]))
+    if (/^\/api\/sessions\/[^/]+\/control\/delegation$/.test(url)) return posts.delegation ?? { ok: true }
     m = url.match(/^\/api\/sessions\/([^/]+)\/control\/network$/)
     if (m) return networkFor(decodeURIComponent(m[1]))
     m = url.match(/^\/api\/sessions\/([^/]+)\/control\/network\/allow-denied$/)
@@ -3571,4 +3572,61 @@ test('dashboard: All traffic shows how much data went each way, and nothing when
   const rows = h.all('.rowline').map(row => row.textContent)
   assert.match(rows.find(text => text.includes('big.example')), /sent 5 MiB · received 1\.5 KiB/)
   assert.doesNotMatch(rows.find(text => text.includes('old.example')), /sent|received/)
+})
+
+const askedFor = (overrides = {}) => ({
+  id: 'abc123', digest: 'd'.repeat(64), commit: 'c'.repeat(40), beyond: [{ what: 'read', value: HOSTILE }], task: 'first\n<b>second</b>',
+  agent: 'opencode', model: 'm', read: ['src/', HOSTILE], write: ['src/auth/'], hosts: [], minutes: 5, ...overrides,
+})
+const delegationButton = (h, label) => {
+  const actions = h.byId('delegation').children.at(-1).children
+  return actions.find(button => button.textContent === label)
+}
+const delegationPosts = h => h.fetchCalls.filter(call => call.url.endsWith('/control/delegation'))
+
+test('dashboard: a waiting helper request is shown as text, with what is beyond the ceiling first', async () => {
+  const { harness: h } = bootDashboard({ sessions: [uiSummary('sess-1')], details: { 'sess-1': uiDetail() }, statuses: { 'sess-1': { delegation: askedFor() } } })
+  await h.flush()
+  const text = h.textOf('delegation')
+  assert.ok(text.includes('Read: ' + JSON.stringify(HOSTILE)) && text.includes('<b>second</b>'), 'the agent\'s words are shown as they are')
+  assert.ok(text.indexOf('Not in your ceiling') < text.indexOf('The whole request') && text.indexOf('The whole request') < text.indexOf('first'))
+  assert.match(text, /Can change, in its own copy: "src\/auth\/"/)
+  assert.match(text, /its model only/)
+  assert.equal(delegationPosts(h).length, 0)
+})
+
+test('dashboard: an answer names the request that was read, and a click as it appears answers nothing', async () => {
+  for (const [label, allow] of [['Allow once', true], ['Deny', false]]) {
+    const { harness: h } = bootDashboard({ sessions: [uiSummary('sess-1')], details: { 'sess-1': uiDetail() }, statuses: { 'sess-1': { delegation: askedFor() } } })
+    await h.flush()
+    h.click(delegationButton(h, label)); await h.flush()
+    assert.equal(delegationPosts(h).length, 0, 'too soon to have been read')
+    h.advanceTime(1500)
+    h.click(delegationButton(h, label)); await h.flush()
+    assert.deepEqual(delegationPosts(h).map(call => call.body), [{ id: 'abc123', digest: 'd'.repeat(64), allow }])
+  }
+})
+
+test('dashboard: with no request waiting there is no card', async () => {
+  const { harness: h } = bootDashboard({ sessions: [uiSummary('sess-1')], details: { 'sess-1': uiDetail() } })
+  await h.flush()
+  assert.doesNotMatch(h.textOf('detail'), /asks for a helper/)
+})
+
+test('a helper request in a session that is not selected shows on its row', async () => {
+  const { harness: h } = bootDashboard({ sessions: [uiSummary('sess-1'), uiSummary('sess-2', { helperWaiting: true })], details: { 'sess-1': uiDetail() } })
+  await h.flush()
+  assert.match(h.textOf('session-list'), /helper waiting for your answer/)
+  const { harness: quiet } = bootDashboard({ sessions: [uiSummary('sess-1')], details: { 'sess-1': uiDetail() } })
+  await quiet.flush()
+  assert.doesNotMatch(quiet.textOf('session-list'), /helper waiting/)
+})
+
+test('dashboard: two requests that differ only in how paths are split do not look the same', async () => {
+  const shown = async read => {
+    const { harness: h } = bootDashboard({ sessions: [uiSummary('sess-1')], details: { 'sess-1': uiDetail() }, statuses: { 'sess-1': { delegation: askedFor({ read }) } } })
+    await h.flush()
+    return h.textOf('delegation')
+  }
+  assert.notEqual(await shown(['a, b/']), await shown(['a', 'b/']))
 })

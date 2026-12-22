@@ -51,6 +51,7 @@ export interface UiSessionSummary {
   headless: boolean | null
   rulesChanged: boolean | null
   overload: { level: 'warning' | 'critical'; why: string } | null
+  helperWaiting: boolean
   cgroup: {
     mode: 'auto' | 'explicit' | 'off'
     active: boolean
@@ -210,6 +211,7 @@ function summaryOf(session: StoredSession, now: number): UiSessionSummary {
     headless: typeof meta.headless === 'boolean' ? meta.headless : null,
     rulesChanged: stateOf(session) === 'running' ? policyDriftOf(meta) : null,
     overload: stateOf(session) === 'running' && meta.overload !== undefined && (meta.overload.level === 'warning' || meta.overload.level === 'critical') ? { level: meta.overload.level, why: boundedString(String(meta.overload.why ?? '')) } : null,
+    helperWaiting: stateOf(session) === 'running' && meta.helperWaiting === true,
     cgroup: cgroupOf(session),
     deniedFileAttempts: null,
   }
