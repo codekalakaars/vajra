@@ -39,6 +39,7 @@ New here? Read the [quick start](quickstart.md).
 |------|------------|
 | [Development setup](development.md) | Set up a checkout from a clean machine |
 | [Testing](testing.md) | Run the tests |
+| [Evals](evals.md) | Check that an agent can do real work inside Vajra |
 | [Releasing](releasing.md) | Package and publish |
 | [View design](view-design.md) | What exists inside the sandbox, and why |
 | [Activity tracing](activity-trace.md) | How `--trace` works |

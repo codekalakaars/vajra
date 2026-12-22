@@ -35,6 +35,8 @@ pnpm test:all      # every package's tests
 
 Tests import from `dist/`, so **build before testing**. Run the whole suite with `packages/vajra/scripts/run-suite.sh`, never with a bare `node --test`: several worktrees can be working at once, and the script takes a machine-wide lock so full runs queue instead of piling up (five at once took a 12-core machine to a load of 52 and made timing tests fail for no reason). The script's idle watchdog (no output for `VAJRA_SUITE_IDLE_TIMEOUT` seconds, default 600) names the hung test file, dumps its process tree, terminates only that run's process group and exits 124; see `docs/testing.md`. Never rebuild while a suite runs. To run one package: `pnpm --filter @codekalakaars/vajra-sandbox test`. To run one file: `node --test packages/sandbox/test/<name>.test.mjs`.
 
+While working, run `packages/vajra/scripts/run-suite.sh --changed` (the tests nearest to your change) or name up to 12 files: such runs take one of two small slots and do not wait for a full run. Run the full suite once, when the change is finished. `docs/evals.md` covers the evals, which check whole agent tasks (`packages/vajra/evals/`): run them with a real agent after changing the notice, a refusal's wording or the default rights.
+
 ## Rules
 
 - The guard denies by default: a new grant needs a reason, and nothing under the home directory is granted without being named. `packages/vajra/test/guard.test.mjs` uses `test/support/guard-cli.mjs` to check denials against the real kernel, and `guard-project-policy.test.mjs` exercises each path right.

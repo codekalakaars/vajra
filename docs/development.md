@@ -161,9 +161,11 @@ running.
 | What | Command |
 |------|---------|
 | The whole `vajra` suite | from `packages/vajra`: `./scripts/run-suite.sh` |
-| One test file | from `packages/vajra`: `node --test test/status.test.mjs` |
+| The tests nearest to your change | from `packages/vajra`: `./scripts/run-suite.sh --changed` |
+| One test file | from `packages/vajra`: `./scripts/run-suite.sh test/status.test.mjs` |
 | One other package | `pnpm --filter @codekalakaars/vajra-sandbox test` |
-| Every package | `pnpm test:all` (run the `vajra` package through `run-suite.sh` as above) |
+| Every package | `pnpm test:all` |
+| The [evals](evals.md) | from `packages/vajra`: `node evals/run-evals.mjs` |
 
 Always use `run-suite.sh` for the full suite. It takes a machine-wide lock so
 only one full run happens at a time, runs at low priority with limited
