@@ -271,6 +271,10 @@ test('a host-side change to protected Git config during the shell is a security 
 test('git commit mode supports measured Git writes and full workflows', { skip }, t => {
   const root = project(t)
   commitMode(root)
+  // Git replaces a working file by removing the old one, so switching, merging and restoring need delete on its folder.
+  const policy = JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf-8'))
+  policy.paths['src/'].delete = true
+  writeFileSync(join(root, '.vajra.json'), JSON.stringify(policy))
   const script = [
     'git add src', 'git commit -m initial', 'git commit --amend -m amended',
     'git branch named', 'git checkout -b checkout-branch', 'git switch -c switch-branch',

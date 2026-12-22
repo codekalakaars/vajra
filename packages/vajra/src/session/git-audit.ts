@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { displayContentLine, displaySafe, labelledLines, wrapText } from '../cli/display.js'
 
 export interface GitAuditSnapshot {
-  version: 3
+  version: 4
   gitDirs: string[]
   modules: string[]
   commondirs: string[]
@@ -21,6 +21,10 @@ export interface GitAuditFinding {
 }
 
 const protectedNames = ['config', 'config.worktree', 'hooks', 'info/attributes', 'objects/info/alternates', 'objects/info/http-alternates']
+
+// What commit mode leaves empty where it was missing, so there is something to mount over (view/plan.ts). The dashboard and `vajra why` make them too, with no session to record it.
+const placeholderNames = ['config', 'config.worktree', 'hooks', 'info/attributes', 'objects/info/alternates', 'objects/info/http-alternates']
+const EMPTY = digest('')
 
 function commonDirOf(gitDir: string): string | null {
   try { return resolve(gitDir, readFileSync(join(gitDir, 'commondir'), 'utf-8').trim()) } catch { return null }
@@ -63,7 +67,7 @@ export function snapshotGitState(project: string, extraPaths: readonly string[] 
     for (const name of ['HEAD', 'packed-refs', 'shallow', 'info', 'logs/HEAD']) hashPath(join(common, name), watched)
   }
   for (const path of extraPaths) hashPath(path, watched)
-  return { version: 3, gitDirs, modules, commondirs, watched, observed, extraPaths: [...extraPaths] }
+  return { version: 4, gitDirs, modules, commondirs, watched, observed, extraPaths: [...extraPaths] }
 }
 
 export function auditGitState(project: string, before: GitAuditSnapshot): GitAuditFinding[] {
@@ -124,7 +128,10 @@ export function inspectCurrentGitState(project: string, knownModules: ReadonlySe
 
 export function compareGitState(project: string, before: GitAuditSnapshot, after: GitAuditSnapshot, reportPersisted = false): GitAuditFinding[] {
   const findings = inspectCurrentGitState(project, new Set(before.modules), reportPersisted ? new Set() : new Set(before.commondirs))
+  const placeholders = new Set(after.gitDirs.flatMap(gitDir => placeholderNames.map(name => join(gitDir, name))))
   for (const [path, hash] of Object.entries(before.watched)) {
+    // Empty ones have no effect on Git, so between sessions their arrival is not a finding. During a session it is: the shell had no way to make one.
+    if (reportPersisted && hash === 'missing' && after.watched[path] === EMPTY && placeholders.has(path)) continue
     if (after.watched[path] !== hash) {
       const change = reportPersisted
         ? 'protected Git metadata differs from the previous snapshot; the audit cannot tell whether it changed during the prior shell or afterward on the host'
@@ -184,7 +191,7 @@ export function writeGitAuditSnapshot(path: string, snapshot: GitAuditSnapshot):
 export function readGitAuditSnapshot(path: string): GitAuditSnapshot | null {
   try {
     const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'))
-    if (!parsed || typeof parsed !== 'object' || (parsed as GitAuditSnapshot).version !== 3) return null
+    if (!parsed || typeof parsed !== 'object' || (parsed as GitAuditSnapshot).version !== 4) return null
     return parsed as GitAuditSnapshot
   } catch { return null }
 }
@@ -291,7 +298,11 @@ function hashPath(path: string, output: Record<string, string>): void {
           const child = join(dir, name)
           const info = lstatSync(child)
           if (info.isDirectory() && !info.isSymbolicLink()) walk(child)
-          else entries.push(`${child}\0${info.isSymbolicLink() ? `link:${readlinkSync(child)}` : digest(readFileSync(child))}`)
+          else if (info.isSymbolicLink()) entries.push(`${child}\0link:${readlinkSync(child)}`)
+          // An empty placeholder made for commit mode in another worktree of the same repository.
+          else if (info.isFile() && info.size === 0 && (name === 'config.worktree' || (name === 'attributes' && basename(dir) === 'info'))) continue
+          // Git runs a hook only when it is executable, so turning that on is a change as much as new content is.
+          else entries.push(`${child}\0${(info.mode & 0o111) === 0 ? '' : 'x:'}${digest(readFileSync(child))}`)
         }
       }
       walk(path)
