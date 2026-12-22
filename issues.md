@@ -30,24 +30,6 @@ when explicitly asked.
 - Expect conflicts in `site/` and `ci.yml` when promoting; resolve them in
   favour of `staging`'s versions.
 
-## CI still runs everything on the first push of a branch cut from `main`
-
-**Status:** Open
-
-**What happens**
-
-A site-only pull request now skips the Ubuntu matrix and `Registry presets`,
-but the push run for a new branch cut from `main` does not. The `changes` job
-(`.github/workflows/ci.yml`) compares a new branch against the merge-base with
-`origin/staging` first, and `main` is ahead of `staging` after the merges, so
-the diff includes `ci.yml` and counts as a code change.
-
-**Possible direction**
-
-Compare against whichever of `origin/staging` and `origin/main` is closer to the
-branch. Keep "anything unclear counts as a code change". The skipped matrix job
-also shows as `matrix.name` instead of the four OS names; that part is cosmetic.
-
 ## `activity-trace` fails when the suite runs inside Claude Code
 
 **Status:** Open
