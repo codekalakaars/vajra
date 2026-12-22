@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { freePort } from './support/lifecycle.mjs'
 
 const dist = join(import.meta.dirname, '..', 'dist')
 const { parentLoopbackPorts, parentLoopbackPortNumbers } = await import(pathToFileURL(join(dist, 'network', 'parent-loopback.js')).href)
@@ -201,14 +202,14 @@ const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launc
 const view = probeBubblewrap()
 const skip = view.works ? false : `bubblewrap cannot build the view here: ${view.detail}`
 
-test('the confined program cannot create, replace, link or remove anything in the inbound directory of a published port', { skip }, t => {
+test('the confined program cannot create, replace, link or remove anything in the inbound directory of a published port', { skip }, async t => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-inb-')))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const project = join(root, 'project')
   const home = join(root, 'home')
   mkdirSync(project)
   mkdirSync(home)
-  const port = 47381
+  const port = await freePort()
   writeFileSync(join(project, 'probe.py'), `
 import os, socket
 d = '/tmp/.vajra-inbound'

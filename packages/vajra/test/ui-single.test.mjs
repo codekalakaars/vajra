@@ -82,7 +82,7 @@ function processGone(pid) {
 }
 
 async function exitedWithin(promise, ms = 10_000) {
-  return Promise.race([promise, delay(ms).then(() => null)])
+  return Promise.race([promise, delay(ms, undefined, { ref: false }).then(() => null)])
 }
 
 function rawCall(port, path, { method = 'GET', headers = {}, body } = {}) {

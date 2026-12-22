@@ -95,11 +95,11 @@ async function waitFor(predicate, what, timeoutMs = 30_000) {
 async function awaitExit(run, what, timeoutMs = 60_000) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
-    const done = await Promise.race([run.exited, delay(250).then(() => null)])
+    const done = await Promise.race([run.exited, delay(250, undefined, { ref: false }).then(() => null)])
     if (done !== null) return done
   }
   try { run.child.kill('SIGTERM') } catch {}
-  const done = await Promise.race([run.exited, delay(5000).then(() => null)])
+  const done = await Promise.race([run.exited, delay(5000, undefined, { ref: false }).then(() => null)])
   if (done !== null) return done
   try { run.child.kill('SIGKILL') } catch {}
   assert.fail(`run-suite.sh did not exit within ${timeoutMs}ms (${what}); output so far:\n${run.output()}`)

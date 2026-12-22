@@ -252,6 +252,6 @@ test('stop by name ends a real running session', { skip: skipReal }, async t => 
   }
   const stopped = fx.run(['stop', 'sleep'])
   assert.equal(stopped.status, 0, `${stopped.stdout}\n${stopped.stderr}`)
-  const end = await Promise.race([exited, new Promise(resolve => setTimeout(() => resolve(null), 10_000))])
+  const end = await Promise.race([exited, new Promise(resolve => setTimeout(() => resolve(null), 10_000).unref())])
   assert.ok(end !== null, 'the named session did not exit after stop by name')
 })

@@ -262,7 +262,7 @@ test('vajra ui --open opens the browser in every path: foreground, background st
     const url = fx.openedUrls()[openedCount - 1]
     assert.ok(text.includes(`vajra: dashboard: ${url}`), `the served dashboard line names the opened address:\n${text}`)
     child.kill('SIGTERM')
-    const end = await Promise.race([exited, delay(10_000).then(() => null)])
+    const end = await Promise.race([exited, delay(10_000, undefined, { ref: false }).then(() => null)])
     assert.ok(end !== null && end.code === 0, `ui ${args.join(' ')} did not exit cleanly on SIGTERM:\n${text}`)
     return url
   }
