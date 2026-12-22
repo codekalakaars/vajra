@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process'
-import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { lstatSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync } from 'node:fs'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { PermissionsConfig } from '@codekalakaars/vajra-sandbox'
 
 export class GitConfigProtectionError extends Error {}
@@ -87,6 +87,8 @@ export interface GitConfigProtection {
   paths: string[]
   warnings: string[]
   configFiles: string[]
+  /** The ones of `paths` that a Git hook links to. */
+  hookTargets: string[]
 }
 
 interface Setting {
@@ -107,12 +109,15 @@ export function discoverGitConfigProtection(
   writable: readonly string[],
   hidden: ReadonlySet<string>,
   strict: boolean,
+  creatable: readonly string[] = [],
 ): GitConfigProtection {
   const paths = new Set<string>()
   const warnings = new Set<string>()
   const configFiles = new Set<string>()
+  const hookFolders = new Set<string>()
   const hasUnresolvedSubmodule = repos.some(repo => repo.gitDir && !repo.worktree)
   for (const repo of uniqueRepos(repos)) {
+    for (const gitDir of gitDirsOf(repo)) hookFolders.add(join(gitDir, 'hooks'))
     const baseArgs = repo.worktree
       ? ['-C', repo.worktree, 'config']
       : repo.gitDir
@@ -136,6 +141,7 @@ export function discoverGitConfigProtection(
           }
           const target = isAbsolute(value) ? value : `${repo.worktree ?? repo.cwd}${sep}${value}`
           addTarget(target, 'directory', `core.hooksPath from ${setting.origin}`, projectRoot, policy, writable, hidden, paths, warnings)
+          hookFolders.add(resolve(target))
         }
       }
     }
@@ -149,7 +155,99 @@ export function discoverGitConfigProtection(
       }
     }
   }
-  return { paths: [...paths].sort(), warnings: [...warnings].sort(), configFiles: [...configFiles].sort() }
+  const hookTargets = new Set<string>()
+  addHookLinks(hookFolders, projectRoot, policy, writable, creatable, hidden, hookTargets, warnings)
+  // One that is an included config file as well stays that: it has its credentials removed, which a script must not.
+  for (const path of hookTargets) if (paths.has(path)) hookTargets.delete(path); else paths.add(path)
+  return { paths: [...paths].sort(), warnings: [...warnings].sort(), configFiles: [...configFiles].sort(), hookTargets: [...hookTargets].sort() }
+}
+
+/** The Git directories whose hooks run for this repository: its own, and the common one of a linked worktree. */
+function gitDirsOf(repo: GitConfigRepo): string[] {
+  let gitDir = repo.gitDir
+  if (gitDir === undefined) {
+    const dotGit = join(repo.worktree ?? repo.cwd, '.git')
+    gitDir = dotGit
+    try {
+      const match = lstatSync(dotGit).isFile() ? /^gitdir:\s*(.+)\s*$/m.exec(readFileSync(dotGit, 'utf8')) : null
+      if (match) gitDir = resolve(dirname(dotGit), match[1] as string)
+    } catch {}
+  }
+  const found = [gitDir]
+  try { found.push(resolve(gitDir, readFileSync(join(gitDir, 'commondir'), 'utf8').trim())) } catch {}
+  return found
+}
+
+interface Followed {
+  links: string[]
+  end: string
+  kind: 'file' | 'directory' | 'other' | 'missing'
+}
+
+/** Resolves a path one name at a time, keeping every link on the way: whoever can replace one of them decides where the path leads. */
+function followPath(path: string): Followed {
+  const links: string[] = []
+  const pending = path.split(sep).filter(Boolean)
+  let current: string = sep
+  while (pending.length > 0) {
+    const part = pending.shift() as string
+    if (part === '.') continue
+    if (part === '..') { current = dirname(current); continue }
+    const next = join(current, part)
+    const info = tryStat(next)
+    if (info === null) return { links, end: join(next, ...pending), kind: 'missing' }
+    if (!info.isSymbolicLink()) { current = next; continue }
+    links.push(next)
+    if (links.length > 40) return { links, end: next, kind: 'missing' }
+    const target = readlinkSync(next)
+    if (isAbsolute(target)) current = sep
+    pending.unshift(...target.split(sep).filter(Boolean))
+  }
+  const info = statSync(current)
+  return { links, end: current, kind: info.isFile() ? 'file' : info.isDirectory() ? 'directory' : 'other' }
+}
+
+// A read-only hooks folder keeps the link, not the script it leads to. Where that script is in a folder the command can change, it is kept read-only too; where that cannot be done, the session does not start.
+function addHookLinks(
+  folders: ReadonlySet<string>,
+  projectRoot: string,
+  policy: PermissionsConfig,
+  writable: readonly string[],
+  creatable: readonly string[],
+  hidden: ReadonlySet<string>,
+  targets: Set<string>,
+  warnings: Set<string>,
+): void {
+  const within = (roots: readonly string[], path: string): boolean => roots.some(root => inside(resolve(projectRoot, root), path))
+  const followed = [...folders].map(folder => ({ folder, to: followPath(folder) }))
+  const isHookFolder = new Set(followed.map(({ to }) => to.end))
+  const add = (shown: string, to: Followed, own: string | null, kind: 'file' | 'directory'): void => {
+    const changeable = to.links.find(link => link !== own && !isHookFolder.has(dirname(link)) && within(writable, link))
+    if (changeable !== undefined) throw new GitConfigProtectionError(`the Git hook ${shown} passes through the link ${changeable}, which is in a writable folder and cannot be kept read-only; point the hook straight at its script, or make that folder read-only`)
+    if (!inside(projectRoot, to.end) || isHookFolder.has(dirname(to.end))) return
+    if (to.kind === 'missing') {
+      if (within([...writable, ...creatable], to.end)) throw new GitConfigProtectionError(`the Git hook ${shown} links to ${to.end}, which is missing and could be created during the session; create it first, or remove the link`)
+      return
+    }
+    if (!writable.some(item => overlaps(projectRoot, item, to.end))) return
+    if (to.kind !== kind) {
+      // Every name Git runs has a hyphen or is `update`. Another one, such as a folder of helpers, is not a hook.
+      if (kind === 'file' && !/-|^update$/.test(basename(shown))) return
+      throw new GitConfigProtectionError(`the Git hook ${shown} links to ${to.end}, which is not a ${kind} and could be replaced during the session; remove the link, or make that folder read-only`)
+    }
+    addTarget(to.end, kind, `the Git hook ${shown}`, projectRoot, policy, writable, hidden, targets, warnings)
+  }
+  for (const { folder, to } of followed) {
+    if (to.links.length > 0) add(folder, to, null, 'directory')
+    if (to.kind !== 'directory') continue
+    let names: string[]
+    try { names = readdirSync(to.end) } catch { continue }
+    for (const name of names) {
+      const hook = join(to.end, name)
+      if (name.endsWith('.sample') || !tryStat(hook)?.isSymbolicLink()) continue
+      add(hook, followPath(hook), hook, 'file')
+    }
+  }
 }
 
 function moduleWorktreePointsAt(worktree: string, gitDir: string): boolean {
